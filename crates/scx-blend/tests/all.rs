@@ -377,6 +377,7 @@ mod screw_blade_one_edge;
 mod screw_blade_runout;
 mod seam_at_joint;
 mod seam_band;
+mod seam_in_band;
 mod seam_neighbour;
 mod seam_run_on_fans;
 mod seam_spline;

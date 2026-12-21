@@ -569,6 +569,29 @@ pub enum InsertError {
         /// Why.
         cause: scx_brep::seam::SeamError,
     },
+    /// An open round's trim crosses or runs along a seam of a cylinder beside it with no
+    /// vertex of the seam there (row `PF6107`, [`crate::seam_pieces::seams_clear`]): the trim
+    /// does not split the seam, and the face's loops would cross.
+    SeamCrossed {
+        /// The cylinder's face.
+        face: FaceId,
+        /// Its seam.
+        seam: EdgeId,
+        /// The edge of the face that meets the seam.
+        edge: EdgeId,
+        /// Where.
+        at: Point3,
+    },
+    /// Whether an open round's trim clears a seam of a cylinder beside it is not established
+    /// (row `PF6107`, [`crate::seam_pieces::seams_clear`]).
+    SeamUnresolved {
+        /// The cylinder's face.
+        face: FaceId,
+        /// Its seam.
+        seam: EdgeId,
+        /// The edge of the face not proved clear of the seam.
+        edge: EdgeId,
+    },
     /// The round between two plane faces that only touch at a vertex of the chain was not cut
     /// ahead of the chain's rounds (row `PF2082`, the pin's `touching_faces_first` and its
     /// `CornerUnsupported` there): the cut would take other material, or did not finish.
@@ -1134,7 +1157,9 @@ impl InsertError {
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
             | Self::FlatCornerNoEdge { .. }
             // a corner style picked where it does not resolve (row PF5508)
-            | Self::CornerPick { .. } => ErrorKind::Unsupported,
+            | Self::CornerPick { .. }
+            | Self::SeamCrossed { .. }
+            | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1192,6 +1217,8 @@ impl InsertError {
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
+            Self::SeamCrossed { .. } => "blend_seam_crossed",
+            Self::SeamUnresolved { .. } => "blend_seam_unresolved",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
             Self::GrooveTip { .. } => "blend_groove_tip",
@@ -1499,6 +1526,15 @@ impl fmt::Display for InsertError {
             Self::SeamAcross { cause, .. } => write!(
                 f,
                 "the seam the blend ran across was not cut across its hole: {cause}"
+            ),
+            Self::SeamCrossed { at, .. } => write!(
+                f,
+                "the round's trim crosses a cylinder's seam with no vertex there, at ({}, {}, {}) (row PF6107)",
+                at.x, at.y, at.z
+            ),
+            Self::SeamUnresolved { .. } => write!(
+                f,
+                "whether the round's trim clears a cylinder's seam is not established (row PF6107)"
             ),
             Self::ClosedTurn { cause, .. } => write!(
                 f,
@@ -3412,14 +3448,37 @@ fn blend_clean(
     if let Some(off) = crate::seam_pieces::off_short_pieces(body, asks, opts, cx) {
         return blend_off(off, opts, 0, cx);
     }
-    // a single open round beside a cylinder whose seam its End may reach: the seam turned
-    // into the widest gap the round's edge leaves first, and put back after (pin #24782);
-    // not on the Roll-over's second pass (the pin's `roll_over == RollOverStep::No`)
+    // an open round beside a cylinder whose seam its End or band may reach: the seam turned
+    // into the widest gap the round's edges leave first, and put back after on each face
+    // where the blend left its edges as the turn did, else left turned (pin #24782; one
+    // unbranched chain of one radius too, its seam to the middle of the widest gap clear of
+    // the face's other loops, row PF6107); not on the Roll-over's second pass (the pin's
+    // `roll_over == RollOverStep::No`). Turned or not, the trim is taken only where it
+    // clears those cylinders' seams (row PF6107: the rail does not split the seam)
+    // perf: PF6107: the test reads each asked edge's faces' loops once; where a cylinder's
+    // seam is off the middle of the gap, a turn and an attempt to turn it back; before the
+    // trim is taken, one certified crossing count per seam and changed edge of those faces
+    // (every edge of the face for a seam turned or put back)
     if pass == Entry::Asked
-        && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
+        && let Some(open) = crate::seam_pieces::open_round(body, asks, opts)
     {
-        return blend_turned_back(off, &turned, opts, blend_placed, cx);
+        return match crate::seam_pieces::off_open_round(body, &open, asks, cx) {
+            Some((off, turned)) => blend_turned_back(off, &turned, &open, opts, blend_placed, cx),
+            None => blend_supported(body, asks, opts, cx)
+                .and_then(|out| seams_cleared(out, open.faces(), cx)),
+        };
     }
+    blend_supported(body, asks, opts, cx)
+}
+
+/// [`blend_clean`] past its seam turns: a support split or a corner's split out first, or a
+/// crowded end's seam turned, where one applies; else [`blend_placed`].
+fn blend_supported(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
     let mut budget = cx.budget();
@@ -3461,7 +3520,8 @@ fn blend_off(
 
 /// One blend of a body: [`blend_placed`], or [`blend_once`] for a pass of
 /// [`overflow_first`].
-type BlendBy = fn(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>;
+pub(crate) type BlendBy =
+    fn(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>;
 
 /// [`blend_off`] blended by `by`.
 fn blend_off_by(
@@ -3481,23 +3541,64 @@ fn blend_off_by(
     ))
 }
 
-/// [`blend_off`] of a single open round on its turned body, each turned seam put back
-/// after ([`crate::seam_pieces::seams_back`]), blended by `by`.
-fn blend_turned_back(
+/// [`blend_off`] of an open round on its turned body, blended by `by`, its trim taken only
+/// where it clears the seams of `open`'s cylinders ([`seams_cleared`]); after it each turned
+/// seam is put back where [`crate::seam_pieces::seams_back`] finds it may be (face by face:
+/// one whose edges the blend moved stays turned), the put-back taken only where each seam put
+/// back clears the edges it now passes, the body as blended where none is.
+pub(crate) fn blend_turned_back(
     off: crate::seam_pieces::Off,
     turned: &[scx_brep::seam::Turned],
+    open: &crate::seam_pieces::OpenRound,
     opts: &BlendOptions,
     by: BlendBy,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let blended = blend_off_by(off, opts, 0, by, cx)?;
+    let blended = seams_cleared(blended, open.faces(), cx)?;
     let Some((body, back)) = crate::seam_pieces::seams_back(&blended.done.body, turned, cx) else {
         return Ok(blended);
     };
+    // the faces of the round's cylinders as blended: kept, or pieces made from them
+    let faces = crate::seam_pieces::made_from(&blended.done.changes, open.faces());
     let Blended { done, made, fills } = blended;
+    let work = done.report.work + seams_clear_charged(&body, &back, &faces, done.report.work, cx)?;
     let changes = done.changes.then(back, &body, |o| o);
-    let report = reported(&body, done.report.work);
+    let report = reported(&body, work);
     Ok(Blended::new(Done::new(body, changes, report), made, fills))
+}
+
+/// `blended` taken where its trim clears the seams of the cylinders `faces` and the faces
+/// made from them ([`crate::seam_pieces::seams_clear`], row `PF6107`), the test's work added
+/// to its report.
+fn seams_cleared(
+    mut blended: Blended,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let done = &blended.done;
+    let spent = seams_clear_charged(&done.body, &done.changes, faces, done.report.work, cx)?;
+    blended.done.report.work += spent;
+    Ok(blended)
+}
+
+/// [`crate::seam_pieces::seams_clear`] on the operation's budget less `before`, the work it
+/// spent so far: the units spent, noted as charged in `cx`'s scratch (as [`blend_after`]
+/// notes its own), whether the test passes or not.
+fn seams_clear_charged(
+    body: &Brep,
+    changes: &Changes,
+    faces: &[FaceId],
+    before: u64,
+    cx: &mut Cx<'_>,
+) -> Result<u64, InsertError> {
+    let mut budget = cx.budget();
+    budget.record(before);
+    let zone = cx.doc.resolution().zone().mm();
+    let cleared = crate::seam_pieces::seams_clear(body, changes, faces, zone, &mut budget, cx.stop);
+    let spent = budget.used() - before.min(budget.used());
+    cx.scratch.note_charged(spent);
+    cleared.map(|()| spent)
 }
 
 /// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
@@ -7837,7 +7938,7 @@ fn past_the_section(body: &Brep, e: EdgeId, v: VertexId, point: Point3) -> bool 
 /// One blend of `asks` on `body`. Its work is noted on the scratch
 /// ([`scx_brep::op::Scratch::note_charged`]) however it ends, for a blend tried again on the
 /// rest of the same budget.
-fn blend_once(
+pub(crate) fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -8048,7 +8149,7 @@ fn blend_metered(
 /// asked edge ending smoothly into an edge of theirs ([`crate::plan::plan_after`]).
 ///
 /// A lead of one open round takes the single open round's seam turn
-/// ([`crate::seam_pieces::off_open_round`], put back after; row `PF1972`), as the pin's
+/// ([`crate::seam_pieces::off_open_round`], put back after where it may be; row `PF1972`), as the pin's
 /// one-edge `together` pass is its ordinary `pass`.
 ///
 /// A round mitred to a lead round at a face's concave corner goes first with it, through
@@ -8207,12 +8308,23 @@ fn overflow_first(
     if lead_asks.is_empty() {
         return Ok(None);
     }
-    // a lead of one open round beside a cylinder whose seam its End may reach takes the seam
-    // turn as any single open round does (row PF1972, the pin's `together` pass is its `pass`,
-    // `chain_seams::seam_turns_for_open_round`)
-    let first = match crate::seam_pieces::off_open_round(body, &lead_asks, opts, cx) {
-        Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx),
-        None => blend_once(body, &lead_asks, opts, cx),
+    // a lead of open rounds beside a cylinder whose seam its End may reach takes the seam
+    // turn as any open round does (row PF1972, the pin's `together` pass is its `pass`,
+    // `chain_seams::seam_turns_for_open_round`); its trim is taken only where it clears such
+    // a seam (row PF6107)
+    let open = crate::seam_pieces::open_round(body, &lead_asks, opts);
+    let off = open.as_ref().and_then(|o| {
+        Some((
+            o,
+            crate::seam_pieces::off_open_round(body, o, &lead_asks, cx)?,
+        ))
+    });
+    let first = match (off, &open) {
+        (Some((o, (off, turned))), _) => blend_turned_back(off, &turned, o, opts, blend_once, cx),
+        (None, Some(o)) => {
+            blend_once(body, &lead_asks, opts, cx).and_then(|b| seams_cleared(b, o.faces(), cx))
+        }
+        (None, None) => blend_once(body, &lead_asks, opts, cx),
     }
     .map_err(as_main)?;
     // what the lead left of each other asked edge (the pin reads it by the edge's tag); row
@@ -25441,6 +25553,15 @@ impl scx_brep::Located for InsertError {
             }
             Self::ClosedTurn { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::SeamAcross { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::SeamCrossed {
+                face,
+                seam,
+                edge,
+                at,
+            } => [face.loci(), seam.loci(), edge.loci(), at.loci()].concat(),
+            Self::SeamUnresolved { face, seam, edge } => {
+                [face.loci(), seam.loci(), edge.loci()].concat()
+            }
             Self::Touching { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
@@ -25566,6 +25687,12 @@ impl InsertError {
             | Self::Stopped
             | Self::Foot(..)
             | Self::BreaksThrough(..) => Vec::new(),
+            Self::SeamCrossed {
+                face, seam, edge, ..
+            }
+            | Self::SeamUnresolved { face, seam, edge } => {
+                [face.loci(), seam.loci(), edge.loci()].concat()
+            }
             Self::Kept { face, .. }
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }
