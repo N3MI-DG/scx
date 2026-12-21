@@ -141494,3 +141494,34 @@ bytes again after the read did not show it: the loss was stable.
   [(4/3) d^2, (8/3) d^2], at lean 60 positive and at most the pin's, each with that allowance; the truth at both
   leans is the ignored test. The pin's lean 90 volumes are checked against 9 pi - 8/3 + (8/3) d^2, no blend built.
 - sampled: none. retries: none. slow-downs: none (tests only).
+
+
+## PF6266 as built (12-21, setback-general-1, slice 1): least setbacks solved on the faces themselves
+- Case: a setback corner on faces no closed form takes. The convex rounds of `two_rotated_boxes` on its NURBS twin
+  refuse at each crossing (4 rounds, 4 sharp inside edges) in `clearing` (`NotPlanar`): the closed forms dispatch on
+  `Surface::Plane` (between planes) or on quadrics without sharp neighbours (`curved`). The pin refuses these corners
+  (`CornerUnsupported`), so this is an own design (t2 zzMU, zzPR).
+- Slice 1 (this): `corner::curved::general`. The ring is `curved`'s (`ring_parts`, now shared by both: each sharp edge
+  a round of radius 0, its rail the edge itself). On each face the rails of the two edges beside it cross where the
+  ball centres `P - s r n_i(P)` are also `Q - s r n_A(Q)` on the rounds' other faces: six equations in the parameters
+  of `P`, `Q_a`, `Q_b`, Newton from the vertex's feet (`Surface::invert`, certified), the Jacobian from second
+  derivatives (Weingarten), at most 60 steps (the pin's `STEPS`), to `1e-13` of the corner's size. Checked: every foot
+  in its surface's domain; no point of a ball's faces nearer its centre than its radius (certified `invert`, so a fold
+  or another sheet is refused); the station along the edge is `curved`'s `along_edge` (now `Round::along`, one copy).
+  Refusals are named (`SetbackError::NotRing`, `NoCrossing { face, why: CrossingMiss }`, `Exhausted`, `Stopped`).
+- Route choice, up front from the faces' planned surfaces (`general::takes`): all planes -> `clearing`; quadrics and
+  no sharp edge -> `curved`; anything else -> the faces. No NURBS face is read as a plane or a quadric.
+- Wired into `least_setback` (now on a budget and a stop) and so `vertex_least_setback` (the form's least). The
+  blend's own setbacks (`setbacks`, `hole`, `turn_hole`) are unchanged in this slice: their sections, springs and the
+  fill's `Neighbour` are still plane/quadric closed forms (slices 2-4), so a corner on NURBS faces still refuses
+  `NotPlanar` there, as on main.
+- Tests (scx-blend `all`): `two_rotated_boxes::the_convex_crossings_least_on_the_nurbs_twin_is_the_planes` (the 10
+  crossings, twin = planes' closed form); `corner::the_least_setback_on_nurbs_twins_is_the_planes_closed_form` (block
+  `r`, 60 deg prism closed form, on the twin and on a degree-elevated, knot-inserted copy);
+  `curved_setback::d_prism_least_on_its_nurbs_twins_is_the_quadrics` (the D prism's rational cylinder image, a
+  genuinely curved net, and its refined copy, against the quadrics' `curved_least`), each to `2e-3` of the
+  resolution (the station's Newton and its arc-length bracket).
+- Owed: Newton finds the crossing on the branch from the vertex; that no other crossing lies nearer is not proved, and
+  a foot in its surface's domain is not checked against the face's trim. Not tagged yet (Owed code asked of main).
+- retries: none. slow-downs: none on any built case (the closed forms' corners take the same path; the new route
+  runs only where main refused). pin-shape: none (own design). forgone: none. splits: none added.

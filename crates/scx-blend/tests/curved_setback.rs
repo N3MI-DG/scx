@@ -447,9 +447,16 @@ fn d_prism_least_setback_is_its_rounds_largest_least() {
         )
         .unwrap();
         let want = sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max);
-        let got = least_setback(&prism.body, &prism.plan, &prism.asks, prism.corner())
-            .unwrap()
-            .mm();
+        let got = least_setback(
+            &prism.body,
+            &prism.plan,
+            &prism.asks,
+            prism.corner(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .mm();
         assert!(want > 0.0 && got == want, "at {o}: {got} != {want}");
     }
 }
@@ -587,6 +594,87 @@ fn least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc() {
         assert!((got - want).abs() <= within, "{r}: {got} != {want}");
         if let Some(pin) = pin {
             assert!((got - pin).abs() <= 1e-11 * pin, "{r}: {got} != pin {pin}");
+        }
+    }
+}
+
+/// `body`'s NURBS twin ([`scx_bodyq::nurbs_twin`]), each image then degree-elevated once in
+/// `u` where `refine`: the same surfaces in other nets, so a route that read a net's control
+/// points rather than its geometry would answer differently. (A knot inserted as well, or the
+/// block's elevated twin, the plan's rail trace refuses `KnotLine` before any corner is
+/// reached: a separate row.)
+pub(crate) fn refined_twin(body: &Brep, refine: bool) -> Brep {
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Surface;
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    if !refine {
+        return twin;
+    }
+    let ids: Vec<_> = twin.faces().map(scx_brep::Face::id).collect();
+    let mut draft = twin.edit();
+    for id in ids {
+        let Some(rec) = draft.face_mut(id) else {
+            continue;
+        };
+        let Surface::Nurbs(n) = &rec.surface else {
+            continue;
+        };
+        let m = n.elevate(ParamAxis::U, 1).unwrap();
+        rec.surface = Surface::Nurbs(std::sync::Arc::new(m));
+    }
+    let doc = Document::with_resolution(twin.resolution());
+    draft.finish(&doc).unwrap().0
+}
+
+/// Row `PF6266` (slice 1): the D prism's corner on its NURBS twin (the cylinder an exact
+/// rational image, genuinely curved) and on a refined copy of that twin, its least solved
+/// on the nets themselves, is the quadrics' (`curved_least`, the pin's closed-form route,
+/// checked against the setbacks above), at the origin and far from it: the station is found
+/// to `1e-3` of the resolution in a bracket as wide, so to `2e-3` of it.
+#[test]
+fn d_prism_least_on_its_nurbs_twins_is_the_quadrics() {
+    for o in [0.0, 1.0e3] {
+        let prism = Prism::new(o);
+        let least = |body: &Brep, label: &str| {
+            let plan = plan(
+                body,
+                &prism.asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label} at {o}: {e:?}"));
+            let v = p(o + 4.0, o + SQRT84, o + 10.0);
+            let corner = plan
+                .corners()
+                .iter()
+                .find(|c| {
+                    body.vertex(c.vertex())
+                        .is_some_and(|x| (x.point() - v).length() < 1e-6)
+                })
+                .unwrap();
+            least_setback(
+                body,
+                &plan,
+                &prism.asks,
+                corner,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label} at {o}: {e:?}"))
+            .mm()
+        };
+        let want = least(&prism.body, "quadrics");
+        let tol = Document::default().resolution().approx().mm();
+        for refine in [false, true] {
+            let got = least(
+                &refined_twin(&prism.body, refine),
+                if refine { "refined" } else { "twin" },
+            );
+            assert!(
+                want > 0.0 && (got - want).abs() <= 2e-3 * tol,
+                "at {o}, refined {refine}: {got} on the nets, {want} on the quadrics"
+            );
         }
     }
 }

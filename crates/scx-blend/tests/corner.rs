@@ -1023,7 +1023,16 @@ fn the_least_setback_at_a_box_corner_is_the_radius() {
         .iter()
         .find(|c| c.blended().len() == 3)
         .unwrap();
-    let least = least_setback(&body, &plan, &asks, corner).unwrap().mm();
+    let least = least_setback(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .mm();
     let sets = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
     close(least, sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max));
     close(least, r);
@@ -1044,6 +1053,56 @@ fn the_least_setback_at_a_60_degree_prism_corner_is_the_closed_form() {
         let upright = r * scx_num::fmath::tan(60_f64.to_radians());
         let want = top.max(upright).max(r);
         close(vertex_least(&body, p(15.0, H, 10.0), r).unwrap(), want);
+    }
+}
+
+/// Row `PF6266` (slice 1): on the NURBS twin of the block and of the 60° prism
+/// ([`crate::curved_setback::refined_twin`]; refined copies are the D prism's, the plan
+/// refusing the block's elevated twin before any corner), the least setback solved on the nets themselves
+/// is the planes' closed form: `r` at the block's corner, `max(√3 r, r tan 60°, r)` at the
+/// prism's, to `2e-3` of the resolution (the station's Newton stops within `1e-3` of it and
+/// its arc length is a bracket as wide).
+#[test]
+fn the_least_setback_on_nurbs_twins_is_the_planes_closed_form() {
+    let tol = Document::default().resolution().approx().mm();
+    let body = block();
+    let far = body
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .fold(p(0.0, 0.0, 0.0), |a, b| {
+            if b.x + b.y + b.z > a.x + a.y + a.z {
+                b
+            } else {
+                a
+            }
+        });
+    let (a, s) = (
+        scx_num::fmath::cos(60_f64.to_radians()),
+        scx_num::fmath::sin(60_f64.to_radians()),
+    );
+    {
+        let refine = false;
+        let twin = crate::curved_setback::refined_twin(&body, refine);
+        for r in [1.0, 2.5] {
+            let got = vertex_least(&twin, far, r)
+                .unwrap_or_else(|e| panic!("block, refined {refine}: {e:?}"));
+            assert!(
+                (got - r).abs() <= 2e-3 * tol,
+                "block, refined {refine}: {got} != {r}"
+            );
+        }
+        let twin = crate::curved_setback::refined_twin(&prism(), refine);
+        for r in [0.5, 1.0, 2.0] {
+            let want = ((r + r * a) / s)
+                .max(r * scx_num::fmath::tan(60_f64.to_radians()))
+                .max(r);
+            let got = vertex_least(&twin, p(15.0, H, 10.0), r)
+                .unwrap_or_else(|e| panic!("prism, refined {refine}: {e:?}"));
+            assert!(
+                (got - want).abs() <= 2e-3 * tol,
+                "prism, refined {refine}: {got} != {want}"
+            );
+        }
     }
 }
 
