@@ -84,9 +84,8 @@ fn rounded_cone_by(values: [f64; 3]) -> Brep {
 /// but its own full check refuses that body; scx builds the hollow from the law.
 ///
 /// The check finds nothing; what it leaves undecided is only where the round's law pieces
-/// meet at their crease, which the input round leaves undecided too: at most one such pair
-/// in each skin. Since the law corner's halves are marched as cubics (PF6100) the check
-/// decides one of the two skins' pairs: the hollow's report has the input's one. The wall is `0.12` thick where the law is `0.14` (at the rim's vertex) and where
+/// meet at their crease, which the input round leaves undecided too, one such pair in each
+/// skin. The wall is `0.12` thick where the law is `0.14` (at the rim's vertex) and where
 /// it is `0.28` (halfway round): points on the corner's bisector `0.06` inside the outer
 /// round are in the material, and `0.16` inside are in the cavity. A law carried round
 /// the rim the wrong way (`0.28` on `0.14`) puts the second station's material point in
@@ -114,9 +113,9 @@ fn a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchang
             .all(|u| matches!(u, Undecided::SsiRefused { .. }))
     };
     assert!(creases(&input) && creases(&report), "{report:?}");
-    assert!(
-        report.undecided.len() >= input.undecided.len()
-            && report.undecided.len() <= 2 * input.undecided.len(),
+    assert_eq!(
+        report.undecided.len(),
+        2 * input.undecided.len(),
         "{report:?}"
     );
     // the corner's inward bisector in the meridian plane y = 0: at the rim's vertex (x > 0, law
