@@ -1342,7 +1342,7 @@ impl App {
                 self.remote.connecting = None;
                 match got {
                     Ok((list, points, previews)) => {
-                        self.previews.add_files(previews);
+                        self.previews.source(previews);
                         crate::server::set_connected(Some(root.clone()));
                         self.remote.connected = Some(root);
                         self.comparable.clone_from(&list);
@@ -1373,6 +1373,7 @@ impl App {
                 if self.remote.connected.is_some() && ui.button("Built-in cases").clicked() {
                     crate::server::set_connected(None);
                     self.remote.connected = None;
+                    self.previews.source(std::collections::BTreeMap::new());
                     self.comparable = crate::CASES
                         .iter()
                         .map(|&(n, s)| (n.into(), s.into()))

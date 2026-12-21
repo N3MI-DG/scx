@@ -347,13 +347,13 @@ impl Default for Previews {
 }
 
 impl Previews {
-    /// Adds the picture files `files` (a server's, by key) to those held; a slot made from
-    /// an older file of the same key (or its placeholder) is made again.
-    pub fn add_files(&mut self, files: BTreeMap<String, Arc<[u8]>>) {
-        for key in files.keys() {
-            self.slots.remove(key);
-        }
-        self.files.extend(files);
+    /// The cases' source changed: the pictures held become the built-in ones with `server`'s
+    /// (by key; none for the built-in cases) laid over them, and every slot is made again, so
+    /// no picture of an earlier server is left.
+    pub fn source(&mut self, server: BTreeMap<String, Arc<[u8]>>) {
+        self.files = built_in();
+        self.files.extend(server);
+        self.slots.clear();
     }
 
     /// The slot of `key`, made on first asking: its file decoded, or a placeholder.
@@ -561,7 +561,9 @@ pub fn ui(
         ui.set_width(width);
         if let Some(page) = &mut state.page {
             let (pcols, _) = columns(ctx, POINT_CARD, 8);
-            let pcols = pcols.min(((width + GAP) / (POINT_CARD.x + GAP)) as usize).max(1);
+            let pcols = pcols
+                .min(((width + GAP) / (POINT_CARD.x + GAP)) as usize)
+                .max(1);
             let shown: Vec<usize> = (0..page.points.len()).collect();
             for m in &keys_moved {
                 page.at = step(&shown, page.at, *m, pcols);
@@ -618,7 +620,7 @@ pub fn ui(
         }
         ui.label(
             RichText::new(
-                "a click shows a case's test points (and opens it at its defaults); arrows move, Enter shows, Esc closes",
+                "a click shows a case's test points; arrows move, Enter shows, Esc closes",
             )
             .small()
             .weak(),
@@ -712,11 +714,16 @@ fn page_ui(
     let now = ctx.input(|i| i.time);
     let opened = *page.opened.get_or_insert(now);
     let delay = ctx.options(|o| o.input_options.max_double_click_delay);
-    // egui forgets a press's start on its release, the frame a click is told: kept here
-    if let Some(t) = ctx.input(|i| i.pointer.press_start_time()) {
-        page.press = Some(t);
+    // the frame of the latest primary press on the page, kept here: egui forgets a press's
+    // start on its release, which may come in the press's own frame; a release with no press
+    // seen on the page (pressed before it opened) is too soon
+    if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+        page.press = Some(now);
     }
     let press = page.press;
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        page.press = None;
+    }
     ui.horizontal(|ui| {
         if ui
             .button("\u{2190} all cases")
@@ -734,6 +741,7 @@ fn page_ui(
             .button("Open at defaults")
             .on_hover_text("the case with every parameter at its default (Enter, with no point marked)")
             .clicked()
+            && !too_soon(opened, press, delay)
         {
             act = PageAct::Out(Outcome::Chosen(page.case));
         }
@@ -794,10 +802,11 @@ fn page_ui(
 
 /// Whether a click whose press began at `press` came too soon after a page opened at `opened`
 /// to be a pick on it: within `delay` (a double-click's), it is the second click of a
-/// double-click begun before the page was there.
+/// double-click begun before the page was there; with no press seen on the page (`None`), it
+/// was pressed before the page opened.
 #[must_use]
 pub fn too_soon(opened: f64, press: Option<f64>, delay: f64) -> bool {
-    press.is_some_and(|t| t < opened + delay)
+    press.is_none_or(|t| t < opened + delay)
 }
 
 /// The id of case card `i` (its clicks).
@@ -1097,7 +1106,7 @@ mod tests {
     fn a_click_too_soon_after_a_page_opens_is_not_a_pick() {
         assert!(too_soon(10.0, Some(10.1), 0.3));
         assert!(!too_soon(10.0, Some(10.3), 0.3));
-        assert!(!too_soon(10.0, None, 0.3));
+        assert!(too_soon(10.0, None, 0.3));
     }
 
     /// The browser over the bundled cases, driven by input events as a window gives them.
@@ -1165,6 +1174,21 @@ mod tests {
             [a, b]
         }
 
+        /// A press and its release in one frame at time `t` (a slow frame takes both).
+        fn batched_click(&mut self, at: egui::Pos2, t: f64) -> Outcome {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let dt = t - self.time;
+            self.frame(
+                dt,
+                vec![egui::Event::PointerMoved(at), button(true), button(false)],
+            )
+        }
+
         fn centre_of(&self, id: egui::Id) -> egui::Pos2 {
             self.ctx.read_response(id).expect("drawn").rect.center()
         }
@@ -1181,6 +1205,44 @@ mod tests {
             None,
             &mut d.previews,
         )
+    }
+
+    #[test]
+    fn a_click_taken_in_one_frame_soon_after_the_page_opens_picks_none() {
+        let mut d = Driven::new();
+        for _ in 0..3 {
+            d.frame(0.01, Vec::new());
+        }
+        let case = d.list.iter().position(|c| &*c.0 == "sphere_box").unwrap();
+        let at = d.centre_of(card_id(case));
+        // the case's click: press at 0.10, release at 0.15; the page opens at 0.16
+        let dt = 0.10 - d.time;
+        assert_eq!(d.click(at, dt, 0.05), [Outcome::Open, Outcome::Open]);
+        d.frame(0.16 - d.time, Vec::new());
+        let point = d.centre_of(point_id(0));
+        // a click whose press and release come in one frame at 0.24: not a pick
+        assert_eq!(d.batched_click(point, 0.24), Outcome::Open);
+        // the same at 1.20: a pick
+        assert_eq!(d.batched_click(point, 1.20), Outcome::Point(case, 0));
+    }
+
+    #[test]
+    fn a_new_source_keeps_no_picture_of_the_last() {
+        let ctx = egui::Context::default();
+        let mut previews = Previews::default();
+        let picture = crate::thumb::Picture {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        };
+        let file: Arc<[u8]> = crate::thumb::encode(&picture).into();
+        // a server with a picture of mark "zzzz", then one with none for it
+        previews.source(BTreeMap::from([("zzzz".to_string(), file)]));
+        assert!(matches!(previews.slot(&ctx, "zzzz"), Slot::Ready(_)));
+        previews.source(BTreeMap::new());
+        assert!(matches!(previews.slot(&ctx, "zzzz"), Slot::None(_)));
+        // the built-in pictures stay
+        assert_eq!(previews.files.len(), built_in().len());
     }
 
     #[test]
