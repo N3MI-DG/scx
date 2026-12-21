@@ -1228,38 +1228,6 @@ pub fn faces_cross_except(
     })
 }
 
-/// [`loops_cross`] on the faces `on` only (those of them `body` holds): a caller that knows
-/// which faces an edit may have left with crossing edges (a blend's rail across a cylinder's
-/// seam, row `PF6107`). Reads only; the work is charged to a fresh budget of `cx`'s settings.
-///
-/// # Errors
-///
-/// As [`loops_cross`].
-pub fn loops_cross_on(body: &Brep, on: &[FaceId], cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
-    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    charged(cx, |cx, budget| {
-        let (class, _) = classify(body);
-        let Found {
-            mut list,
-            mut undecided,
-            ..
-        } = loops::run_on(body, on, budget, cx.stop)?;
-        list.sort_by_key(gaps::finding_key);
-        undecided.sort_by_key(gaps::undecided_key);
-        Ok(Findings {
-            list,
-            undecided,
-            class,
-            spent: Spent {
-                work: budget.used(),
-            },
-            knees: Vec::new(),
-            vanishing_touches: Vec::new(),
-            unchecked: Vec::new(),
-        })
-    })
-}
-
 /// Only the part of [`check`] at [`Scope::Full`] that asks each face whether its own edges
 /// cross or lie along each other ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`],
 /// [`Undecided::LoopsCross`]), with the body's class. Reads only; the work is charged to a
