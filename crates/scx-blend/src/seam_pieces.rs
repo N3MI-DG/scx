@@ -1090,8 +1090,10 @@ fn meets(
     // at an angle, and an edge on one side of it can cross the seam, t2 1221zzQX), its x side
     // the seam's side of the axis
     let own_mid = straight.from + straight.chord * 0.5;
-    let Some(at) = scx_num::frame::Frame::new(o + z * (own_mid - o).dot(z), straight.chord, radial)
-    else {
+    // its x the actual chord's middle off the axis (the vertices' middle would lose the
+    // chord's sideways displacement and could leave the plane beside it, t2 1221zzRJ)
+    let centre = o + z * (own_mid - o).dot(z);
+    let Some(at) = scx_num::frame::Frame::new(centre, straight.chord, own_mid - centre) else {
         return Meets::Unresolved;
     };
     let (oo, yy) = (at.origin(), at.y().as_vec());
@@ -3238,6 +3240,61 @@ mod tests {
             meets(
                 &axis,
                 piece_of(&ruling, unit),
+                piece_of(&rail, unit),
+                [false, false],
+                reach,
+            ),
+            Meets::Clear
+        );
+    }
+
+    /// t2 1221zzRJ's displaced seam on the unit cylinder about z, reach 1e-5: vertices at
+    /// (1, 0, 0) and (1, 0, 1), the curve itself (a line, and a degree-one spline) running up
+    /// z from `P = ((1 - u^2) / (1 + u^2), 2 u / (1 + u^2), 0)`, `u` 3e-6, 6e-6 off the
+    /// vertices; the rail `u = 1e-6 + 0.4 (s - 0.5)^2` keeps to y > 0 yet crosses that curve
+    /// twice, near s 0.49776 and 0.50224. The decision plane runs through the curve's own
+    /// chord, so the pair is met (or unresolved), never clear. The rail against the true
+    /// ruling through the vertices is clear.
+    #[test]
+    fn a_seam_displaced_off_its_vertices_is_read_where_it_runs() {
+        let axis = Frame::WORLD;
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let reach = 1e-5;
+        let u: f64 = 3e-6;
+        let p = Point3::new((1.0 - u * u) / (1.0 + u * u), 2.0 * u / (1.0 + u * u), 0.0);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let vertices = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)];
+        let rail = on_cylinder(1.0, 1.0, [0.100_001, -0.4, 0.4]);
+        for s in [0.497_763_932_022_500_2, 0.502_236_067_977_499_8] {
+            let q = rail.point(s);
+            assert!(
+                (q - Point3::new(p.x, p.y, s)).length() < 1e-12,
+                "s {s}: {q:?}"
+            );
+        }
+        let line: scx_curve::Curve = scx_curve::Line::new(p, up).unwrap().into();
+        let linear = bezier(vec![[p.x, p.y, 0.0], [p.x, p.y, 1.0]], None);
+        for seam in [&line, &linear] {
+            let got = meets(
+                &axis,
+                Piece {
+                    curve: Some((seam, unit)),
+                    ends: vertices,
+                },
+                piece_of(&rail, unit),
+                [false, false],
+                reach,
+            );
+            assert!(matches!(got, Meets::At(_) | Meets::Unresolved), "{got:?}");
+        }
+        let ruling: scx_curve::Curve = scx_curve::Line::new(vertices[0], up).unwrap().into();
+        assert_eq!(
+            meets(
+                &axis,
+                Piece {
+                    curve: Some((&ruling, unit)),
+                    ends: vertices,
+                },
                 piece_of(&rail, unit),
                 [false, false],
                 reach,
