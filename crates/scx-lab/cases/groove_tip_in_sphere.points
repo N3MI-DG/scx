@@ -748,3 +748,131 @@ point torus_chamfer_nurbs
   pin {"area":13828.091119820323,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69059.6715443762}
   expect known
   scx {"area":13828.09111562224,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69059.67155043647}
+
+point cyl_tilt_groove
+  note PF6376: the rod with its slit turned 20 degrees about z (tilt reached the torus only before). The cut is the untilted one over cos 20: 25119.156274 (tests/groove_hosts.rs), both kernels to 1e-9.
+  row PF6376
+  mode sample
+  param blend none
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 0.3
+  param tilt 20.0
+  param zA 6.0
+  pin {"area":5741.357896135905,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":25119.15627441671}
+  expect match
+
+point cyl_tilt_groove_nurbs
+  note NURBS twin of cyl_tilt_groove: PF6376: the rod with its slit turned 20 degrees about z (tilt reached the torus only before). The cut is the untilted one over cos 20: 25119.156274 (tests/groove_hosts.rs), both kernels to 1e-9.
+  mode sample
+  param blend none
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 0.3
+  param tilt 20.0
+  param zA 6.0
+  pin {"area":5741.357435583207,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":25119.156274416706}
+  expect match
+
+point cyl_wrap_za6
+  note PF6375 as the lab built it (tilt did not reach the rod): rod, chamfer 1.5 past s* = 16 tan 5 = 1.399820. Option F (zzME, tests/data/chamfer_wrap) removes 66.340817: 25053.634730. The pin builds 25092.310660, short of F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6270
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.0
+  pin {"area":5716.346313604825,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25092.310660186115}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_wrap_za6_nurbs
+  note NURBS twin of cyl_wrap_za6: PF6375 as the lab built it (tilt did not reach the rod): rod, chamfer 1.5 past s* = 16 tan 5 = 1.399820. Option F (zzME, tests/data/chamfer_wrap) removes 66.340817: 25053.634730. The pin builds 25092.310660, short of F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
+  row PF6270
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 0.0
+  param zA 6.0
+  pin {"area":5716.346517543913,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25092.3106601862}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_tilt_chamfer
+  note PF6375 at the tilt it asked for: rod, slit turned 20 degrees, both rims chamfered 1.5. Both refuse: scx blend_mitre, the pin FaceClosesToPoint. The truth is open: past s* the bevels run round the rod, and option F's trim is not established off the mirror plane (t2 zzQK). Waits on PF1992 as the untilted rod does (cyl_wrap_za6).
+  row PF6375
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 20.0
+  param zA 6.0
+  pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+
+point cyl_tilt_chamfer_nurbs
+  note NURBS twin of cyl_tilt_chamfer: PF6375 at the tilt it asked for: rod, slit turned 20 degrees, both rims chamfered 1.5. Both refuse: scx blend_mitre, the pin FaceClosesToPoint. The truth is open: past s* the bevels run round the rod, and option F's trim is not established off the mirror plane (t2 zzQK). Waits on PF1992 as the untilted rod does (cyl_wrap_za6).
+  row PF6375
+  mode sample
+  param blend chamfer
+  param half 5.0
+  param host cylinder
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 20.0
+  param zA 6.0
+  pin {"area":5721.7563362849205,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":25092.37071979899}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin pin PF6375 verdict right=undecided
+  equivalence required the shape exists on either input: the grooved rod is one solid (cyl_tilt_groove and its twin), so its chamfer is one body and neither refusal is an answer (docs/12)
+
+point torus_tilt20_chamfer
+  note PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cuts 11.68 too much: its wall setback runs 1.217 to 1.999 for the 1.5 asked (one offset held, PF1992), so the bevels meet up to 1.09 off the bisector, against 0.20: the zigzag. The pin refuses (BlendFailed).
+  row PF6374
+  mode sample
+  param blend chamfer
+  param half 32.5
+  param host torus
+  param nurbs off
+  param rims both
+  param s 1.5
+  param tilt 20.0
+  param zA 7.2
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":13835.879780846997,"edges":11,"faces":5,"outcome":"warned","rank":3,"vertices":7,"volume":68999.97083137756}
+
+point torus_tilt20_chamfer_nurbs
+  note NURBS twin of torus_tilt20_chamfer: PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cuts 11.68 too much: its wall setback runs 1.217 to 1.999 for the 1.5 asked (one offset held, PF1992), so the bevels meet up to 1.09 off the bisector, against 0.20: the zigzag. The pin refuses (BlendFailed).
+  row PF6337
+  mode sample
+  param blend chamfer
+  param half 32.5
+  param host torus
+  param nurbs on
+  param rims both
+  param s 1.5
+  param tilt 20.0
+  param zA 7.2
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6337 verdict right=undecided
+  equivalence required the shape exists on either input: the grooved torus is one solid, so its chamfer is one body and a refusal of the images is no answer (docs/12)

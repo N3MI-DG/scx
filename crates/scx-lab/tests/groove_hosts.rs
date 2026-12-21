@@ -14,12 +14,21 @@ const R: f64 = 10.0;
 /// The rod (radius 10, 80 long) less the groove z >= zA, |x| <= (z - zA) tan(half):
 /// `4 tan(half) int_zA^R (z - zA) sqrt(R^2 - z^2) dz`.
 fn rod_grooved(z_a: f64, half_deg: f64) -> f64 {
+    rod_grooved_tilted(z_a, half_deg, 0.0)
+}
+
+/// The same with the slit turned `tilt_deg` about z (PF6376). At height z the groove is the
+/// strip |x cos t + y sin t| <= (z - zA) tan(half) and the rod the band |y| <= sqrt(R^2 - z^2)
+/// (|x| <= 40 holds the strip's ends): their overlap is a parallelogram, the untilted
+/// rectangle's area over cos t, so the cut is the untilted cut over cos(tilt).
+fn rod_grooved_tilted(z_a: f64, half_deg: f64, tilt_deg: f64) -> f64 {
     let t = fmath::tan(half_deg.to_radians());
     let q = R * R - z_a * z_a;
     let circ = R * R * core::f64::consts::FRAC_PI_4
         - 0.5 * z_a * q.sqrt()
         - 0.5 * R * R * fmath::asin(z_a / R);
-    core::f64::consts::PI * R * R * 80.0 - 4.0 * t * (fmath::powf(q, 1.5) / 3.0 - z_a * circ)
+    core::f64::consts::PI * R * R * 80.0
+        - 4.0 * t * (fmath::powf(q, 1.5) / 3.0 - z_a * circ) / fmath::cos(tilt_deg.to_radians())
 }
 
 fn at(pairs: &[(&str, Value)]) -> Point {
@@ -54,6 +63,49 @@ fn the_grooved_rod_is_its_closed_form() {
     assert!((rod_grooved(6.15, 5.0) - 25121.118198404).abs() < 1e-8);
 }
 
+/// PF6376: `tilt` reaches the rod (it acted on the torus only, so a tilted rod was the
+/// untilted body). The tilted grooved rod is its closed form, which differs from the untilted
+/// one; the ball, round about z, keeps its volume when the slit turns.
+#[test]
+fn the_tilt_turns_the_slit_on_every_host() {
+    let grooved = |host: &str, z_a: f64, half: f64, tilt: f64| {
+        let p = at(&[
+            ("host", Value::Text(host.into())),
+            ("blend", Value::Text("none".into())),
+            ("zA", Value::Num(z_a)),
+            ("half", Value::Num(half)),
+            ("tilt", Value::Num(tilt)),
+        ]);
+        let case = load(CASE, &p).unwrap_or_default();
+        let r = run(&case, &[Mode::Sample]);
+        r.modes
+            .first()
+            .filter(|m| m.unmet.is_empty())
+            .and_then(|m| m.volume)
+            .map(|(v, _)| v)
+    };
+    for (z_a, half, tilt) in [(6.0, 5.0, 20.0), (8.0, 45.0, 15.0)] {
+        let want = rod_grooved_tilted(z_a, half, tilt);
+        let flat = rod_grooved(z_a, half);
+        let got = grooved("cylinder", z_a, half, tilt);
+        assert!(
+            got.is_some_and(|v| (v - want).abs() < 1e-7 * want),
+            "rod zA {z_a} half {half} tilt {tilt}: want {want}, got {got:?}"
+        );
+        // the tilted cut is larger by the factor 1 / cos(tilt): well clear of the tolerance
+        assert!((want - flat).abs() > 0.5, "{want} {flat}");
+    }
+    let (flat, turned) = (
+        grooved("sphere", 8.0, 45.0, 0.0),
+        grooved("sphere", 8.0, 45.0, 15.0),
+    );
+    assert!(
+        flat.zip(turned)
+            .is_some_and(|(a, b)| (a - b).abs() < 1e-7 * a),
+        "ball: {flat:?} {turned:?}"
+    );
+}
+
 #[test]
 fn the_rod_wraps_past_its_threshold() {
     // At the rim's lowest point (0, 0, -R) the rim's tangent is along y, so the normal plane is
@@ -82,6 +134,35 @@ fn the_rim_chamfer_on_a_rod_and_a_torus_is_option_f() {
                 |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 2e-4)
             ),
             "{host}: want {want}, {m:?}"
+        );
+    }
+}
+
+/// PF6374: the torus's slit turned 20 degrees, its rims chamfered 1.5. The truth is the D59
+/// bevels trimmed on their own intersection (`tests/data/chamfer_wrap/exposed.py`; its grids
+/// agree to 3e-4, held here to 0.01; within 1e-4 of the independent sweep at zero tilt). scx holds one offset round each
+/// rim (PF1992): its setback on the walls runs from 1.217 to 1.999 and it cuts 11.68 too much.
+#[test]
+#[ignore = "owed: PF1992 (one offset held round a rim whose wedge varies)"]
+fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
+    let p = at(&[
+        ("host", Value::Text("torus".into())),
+        ("zA", Value::Num(7.2)),
+        ("half", Value::Num(32.5)),
+        ("s", Value::Num(1.5)),
+        ("tilt", Value::Num(20.0)),
+    ]);
+    let r = run(
+        &load(CASE, &p).unwrap_or_default(),
+        &[Mode::Sample, Mode::Prove],
+    );
+    assert_eq!(r.modes.len(), 2);
+    for m in &r.modes {
+        assert!(
+            m.unmet.is_empty()
+                && m.volume
+                    .is_some_and(|(v, _)| (v - 69_011.654_594).abs() < 1e-2),
+            "{m:?}"
         );
     }
 }

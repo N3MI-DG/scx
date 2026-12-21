@@ -19,14 +19,20 @@
 //   (the rail's lowest point, where the section is the rod's straight generator) the rim
 //   chamfers run on round the rod and close on themselves on the far side;
 // - `torus`: a ring of tube radius 10 about the z axis through (0, -35, 0), so its tube runs
-//   along x at the origin like the rod; the wrap goes round the minor circle. `tilt` (torus
-//   only) turns the slit about z, taking it off the torus's symmetry plane x = 0.
+//   along x at the origin like the rod; the wrap goes round the minor circle.
+// `tilt` turns the slit about z on every host (PF6376: it acted on the torus only, so a tilted
+// rod or ball was the untilted body): on the rod it takes the slit off square to the axis (the
+// grooved rod then removes the untilted cut over cos(tilt), tests/groove_hosts.rs); on the torus
+// it takes the slit off the symmetry plane x = 0; the ball is round about z, so there the body
+// is the untilted one turned, its slit moved against the ball's seam.
 // The truths (option F, zzME: the D59 sections on the whole closed supports, each wall's cut
 // kept where its q is the larger) are in the points' notes, from the normal-plane sweep in
 // tests/data/chamfer_wrap/wrap_truth.py, which gives zzME's sphere table to the digits shown.
 // Tilted, the truth is open: the equal-q trim rests on the untilted groove's mirror symmetry,
 // and the two walls' D59 chords meet that plane in different curves (t2 zzQK); the sweep's
 // tilted volumes are exploratory.
+// Where the bevels meet short of the far side, exposed.py beside it trims them on their own
+// intersection instead, at any tilt (PF6374).
 describe("groove_tip_in_sphere", "A V-groove in a sphere, rod or torus whose rims meet in tips; the rims chamfered or rounded, wrapping round the host past s*");
 
 let zA    = param("zA", 8.0, #{ min: 6.0, max: 9.5, unit: "mm" });
@@ -48,10 +54,9 @@ let ball = if host == "cylinder" {
 };
 let c = cos_deg(half);
 let sn = sin_deg(half);
-// the slit turned about z by `tilt` on the torus only
-let tw = if host == "torus" { tilt } else { 0.0 };
-let ct = cos_deg(tw);
-let st = sin_deg(tw);
+// the slit turned about z by `tilt`
+let ct = cos_deg(tilt);
+let st = sin_deg(tilt);
 let turn = |v| [ct * v[0] - st * v[1], st * v[0] + ct * v[1], v[2]];
 // wall a: the half-space left of the plane through the apex leaning towards +x
 let wa = box(frame(turn.call([-40.0 * c, -15.0, zA + 40.0 * sn]), turn.call([sn, 0.0, c]), turn.call([c, 0.0, -sn])), 40.0, 30.0, 40.0);
@@ -85,3 +90,4 @@ gate(#{ blend: "round" });
 gate(#{ rims: "one" });
 gate(#{ host: "cylinder" });
 gate(#{ host: "torus", tilt: 15.0 });
+gate(#{ host: "cylinder", tilt: 15.0 });

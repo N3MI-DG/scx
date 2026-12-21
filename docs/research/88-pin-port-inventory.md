@@ -141420,3 +141420,18 @@ bytes again after the read did not show it: the loss was stable.
   body) goes through this one `Record for Support`; SolidCraft's model cache stores
   `scx_record::encode` under `scx_epoch::KEY` (format and epoch), so it follows; no lab or
   wasm bridge writes a support.
+
+## PF6376 as built (12-21): `tilt` turns the slit on every host; the tilted chamfers measured (PF6374, PF6375)
+
+- Case lab `groove_tip_in_sphere`: `tilt` reached the torus only, so a tilted rod was the untilted body. It now turns
+  the slit on every host (on the ball, round about z, a turn against the seam). Test
+  `the_tilt_turns_the_slit_on_every_host`: the tilted grooved rod removes the untilted cut over cos(tilt).
+- Truth at a tilt: `tests/data/chamfer_wrap/exposed.py` trims the two D59 bevels on their own intersection, where
+  `wrap_truth.py` trims them on the bisector (right at zero tilt only, t2 zzQK). The two agree to 1e-4 at zero tilt.
+- PF6374 (torus, tilt 20, zA 7.2, half 32.5, s 1.5): truth 69011.654594, scx 68999.970831, the pin refuses. scx holds
+  one offset round each rim, so its setback on the walls runs from 1.217 to 1.999 for the 1.5 asked, high at one end on
+  one wall and at the other end on the other. The bevels then meet up to 1.09 off the bisector, on opposite sides at
+  the two ends (0.20 at the asked setback): the zigzag. The cause is PF1992's law; no change to the kernel here.
+- PF6375 (rod, zA 6, half 5, s 1.5): untilted it is PF6270's refusal, past s* 1.399819; option F 25053.634730, the pin
+  25092.310660. Tilted 20 degrees both kernels refuse the analytic faces.
+- sampled: none. retries: none. slow-downs: none (no kernel code).
