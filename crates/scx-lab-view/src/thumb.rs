@@ -584,6 +584,23 @@ mod tests {
     }
 
     #[test]
+    fn tapered_stadium_design_points_mesh_whole() {
+        // PF6195: the design's points (the line start 7.46e-5 off the tangent point, with and
+        // without Fillet1) once never finished meshing; each is drawn whole
+        let (_, source) = crate::CASES
+            .iter()
+            .find(|(n, _)| *n == "tapered_stadium")
+            .unwrap();
+        let points = crate::bundled_points();
+        let file = crate::points::Points::load(points.get("tapered_stadium").map(|t| &**t));
+        for name in ["design_offset", "design_fillet1"] {
+            let p = file.list().iter().find(|p| p.name == name).unwrap();
+            let got = of_case_at(source, &p.values, p.mode, POINT_WIDTH, POINT_HEIGHT);
+            assert!(got.is_ok(), "{name}: {:?}", got.err());
+        }
+    }
+
+    #[test]
     fn an_empty_scene_draws_a_clear_picture_of_the_size_asked() {
         let p = draw(&Scene::default(), 8, 6);
         assert_eq!((p.width, p.height, p.rgba.len()), (8, 6, 8 * 6 * 4));
