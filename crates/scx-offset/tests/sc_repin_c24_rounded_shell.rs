@@ -8,6 +8,8 @@
 //! solved length, so nothing to round. The pin's test, as a geometry check: the 60 x 40 x 25
 //! block round 5 wall 3 at the origin, and the 20 cube round 8 wall 2 at the origin and far
 //! out, each also at a hundredth; the pin still refuses the 60 block far out (#32235 open).
+//! As in the pin's test, the rounded body and the shell are each reloaded from their record
+//! before the next step.
 //!
 //! The volumes by hand. A box rounded by `r` on every edge is its inner box `p x q x s` (each
 //! side less `2r`) swept by a ball of radius `r`:
@@ -53,6 +55,13 @@ fn edge_by_middle(body: &Brep, q: Point3, tol: f64) -> EdgeId {
         .id()
 }
 
+/// `body` written to its record and read back.
+fn round_trip(body: &Brep, label: &str) -> Brep {
+    let bytes = scx_record::encode(body).unwrap_or_else(|e| panic!("{label}: write: {e:?}"));
+    scx_record::decode(&bytes, &Document::default(), scx_record::Limits::default())
+        .unwrap_or_else(|e| panic!("{label}: read: {e:?}"))
+}
+
 /// Rounds every edge of the `size` block at `corner` by `r`, shells it `t` inward with no face
 /// open, and checks the result is a valid solid of the closed-form `want`.
 fn rounded_then_shelled(size: [f64; 3], r: f64, t: f64, want: f64, corner: [f64; 3]) {
@@ -91,9 +100,13 @@ fn rounded_then_shelled(size: [f64; 3], r: f64, t: f64, want: f64, corner: [f64;
         .unwrap_or_else(|e| panic!("{label}: round failed: {e:?}"))
         .done
         .body;
+    // As the pin's test (offset_surface.rs 671-676): the rounded body is reloaded from its
+    // record before the shell, and the shell before the check.
+    let rounded = round_trip(&rounded, &label);
     let hollow = with_cx(|cx| shell(&rounded, &[], Length::from_mm(-t), Join::Extend, cx))
         .unwrap_or_else(|e| panic!("{label}: shell failed: {e:?}"))
         .body;
+    let hollow = round_trip(&hollow, &label);
     let report = with_cx(|cx| scx_check::check(&hollow, cx, Scope::Full)).unwrap();
     assert!(
         report.class == Class::Solid && report.list.is_empty(),

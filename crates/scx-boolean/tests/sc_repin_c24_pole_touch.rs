@@ -12,12 +12,17 @@
 //! sphere is one annulus whose two rims touch there (it runs round under the groove), the
 //! groove one piece of the cylinder; scx keeps each as one face.
 //!
-//! The pin's check passes the touching cuts; scx's Full check lists one finding, the pole as a
-//! vertex whose faces fall into two pieces, and it is right: in the plane x = 0 the material
-//! near the pole is `2 rho e < y^2 <= 20 e` at depth `e` below it, two sides of the groove, and
-//! off that plane the cylinder rises above the sphere, so the two sides meet only at the pole
-//! (two wedges tip to tip). The pin has no vertex-manifold test (docs/12
-//! `check-passes-non-manifold-vertex`).
+//! The pin's check passes the touching cuts; scx's Full check lists one finding, the pole
+//! (0, 0, 10) as a vertex whose faces fall into two pieces, and it is right: at depth `e` below
+//! the pole the material left satisfies `x^2 + y^2 <= 20 e - e^2` and `y^2 >= 2 rho e - e^2`, so
+//! near the pole the two signs of `y` are two pieces, two wedges tip to tip at the pole; they
+//! join farther round the sphere. Splitting a face (the pin's 3) would not remove the pinch.
+//! The result is a solid with that finding, kept visible to callers needing a manifold (the
+//! radial convention and `scx-rig`'s check allow it with a warning); the cut clear of the pole
+//! is clean. The pin has no vertex-manifold test (docs/12 `check-passes-non-manifold-vertex`).
+//!
+//! The volumes, by [`sphere_less_x_cylinder`] and independently by horizontal slices (t2,
+//! 12-21), in the test's order: 3460.24373488, 4047.50769190 and 3991.86989468.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The closed form the test checks against, not code under test.
@@ -28,7 +33,7 @@ use core::f64::consts::{PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -64,9 +69,13 @@ fn sphere_less_x_cylinder(z: f64, rho: f64) -> f64 {
 }
 
 #[test]
-fn a_sphere_cut_by_a_cylinder_touching_its_pole_passes_the_check() {
+fn a_sphere_cut_by_a_cylinder_touching_its_pole_is_pinched_at_the_pole() {
     let doc = Document::default();
-    for (z, rho, touching) in [(6.0, 4.0, true), (8.0, 2.0, true), (6.0, 2.0, false)] {
+    for (z, rho, touching, sliced) in [
+        (6.0, 4.0, true, 3_460.243_734_880),
+        (8.0, 2.0, true, 4_047.507_691_900),
+        (6.0, 2.0, false, 3_991.869_894_680),
+    ] {
         let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let ball = sphere(&at, Length::from_mm(10.0), &doc).unwrap().body;
         // along +x from x = -20, its seam below the axis as the pin's
@@ -80,20 +89,26 @@ fn a_sphere_cut_by_a_cylinder_touching_its_pole_passes_the_check() {
             .unwrap_or_else(|e| panic!("z {z} rho {rho}: {}", e.name()))
             .body;
         let report = scx_check::check(&cut, &mut cx, Scope::Full).unwrap();
-        assert!(
-            report.class == Class::Solid
-                && if touching {
-                    matches!(
-                        report.list.as_slice(),
-                        [scx_check::Finding::VertexNotManifold { pieces: 2, .. }]
-                    )
-                } else {
-                    report.list.is_empty()
-                },
-            "z {z} rho {rho}: {report:?}"
-        );
+        assert_eq!(report.class, Class::Solid, "z {z} rho {rho}: {report:?}");
+        if touching {
+            // The pinch: two pieces meeting at the pole, and nothing else.
+            let [Finding::VertexNotManifold { vertex, pieces: 2 }] = report.list[..] else {
+                panic!("z {z} rho {rho}: {report:?}");
+            };
+            let pole = cut.vertex(vertex).unwrap().point();
+            assert!(
+                pole.distance(Point3::new(0.0, 0.0, 10.0)) <= 1e-9,
+                "z {z} rho {rho}: the pinch at {pole:?}, not the pole"
+            );
+        } else {
+            assert!(report.list.is_empty(), "z {z} rho {rho}: {report:?}");
+        }
         assert_eq!(cut.faces().count(), 2, "z {z} rho {rho}");
         let want = sphere_less_x_cylinder(z, rho);
+        assert!(
+            (want - sliced).abs() <= 1e-7,
+            "z {z} rho {rho}: the closed form {want} against the slices' {sliced}"
+        );
         let got = volume(
             &cut,
             RelAccuracy::new(1e-12).unwrap(),
