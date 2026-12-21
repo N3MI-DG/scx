@@ -362,3 +362,111 @@ point chamfer_large_12_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+
+point chamfer_9_8
+  note Chamfer 9.8 (Brett's report 4a7dfb07, "any larger d value fails"): every d up to 10 pi / 3 is expected to build (the foot still on the round); scx refuses blend_unrolled (the plan reads a second leave of the round link's rail at the round's bottom edge, a wrong root of the held foot); the pin refuses BlendFailed.
+  row PF6215
+  mode sample
+  param R 10.0
+  param d 9.8
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point chamfer_9_8_nurbs
+  note NURBS twin of chamfer_9_8 (chamfer 9.8, expected to build): the pin refuses NoRoom; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
+  mode sample
+  param R 10.0
+  param d 9.8
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+
+point chamfer_9_9
+  note Chamfer 9.9 (report 4a7dfb07): expected to build, as at 9.8; scx refuses blend_unrolled (the same wrong leave, at (0, 39.7, 0)); the pin refuses NoRoom.
+  row PF6215
+  mode sample
+  param R 10.0
+  param d 9.9
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point chamfer_9_9_nurbs
+  note NURBS twin of chamfer_9_9 (chamfer 9.9, expected to build): the pin refuses NoRoom; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
+  mode sample
+  param R 10.0
+  param d 9.9
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+
+point chamfer_10_2
+  note Chamfer 10.2 (report 4a7dfb07): expected to build at 20645.426405 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx in Sample builds that volume but its check finds the round link's face folds (SurfaceFlaw Folds), outside the face: the chamfer's foot on the wall turns back under the bottom; the pin refuses NoRoom.
+  row PF6214
+  mode sample
+  param R 10.0
+  param d 10.2
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":6585.681150060305,"edges":22,"faces":9,"outcome":"invalid","rank":1,"vertices":14,"volume":20645.42638746141}
+
+point chamfer_10_2_nurbs
+  note NURBS twin of chamfer_10_2 (chamfer 10.2, expected to build): the pin refuses BlendFailed; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
+  mode sample
+  param R 10.0
+  param d 10.2
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  twin scx PF6115 verdict right=undecided
+  equivalence required the shape exists on either input: the chamfer is expected to build from the NURBS images as from the analytic faces, so a refusal of the images is no answer
+
+point chamfer_10_4
+  note Chamfer 10.4 (report 4a7dfb07): expected to build at 20541.038213 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx in Sample builds that volume but its check finds the round link's face folds (SurfaceFlaw Folds), outside the face; the pin refuses NoRoom.
+  row PF6214
+  mode sample
+  param R 10.0
+  param d 10.4
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect known
+  scx {"area":6558.001163152462,"edges":22,"faces":9,"outcome":"invalid","rank":1,"vertices":14,"volume":20541.03818951517}
+
+point chamfer_10_4_nurbs
+  note NURBS twin of chamfer_10_4 (chamfer 10.4, expected to build): the pin refuses BlendFailed; scx fails with a defect, blend_flatten at node 8 (PF6115).
+  row PF6115
+  mode sample
+  param R 10.0
+  param d 10.4
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  twin scx PF6115 verdict right=undecided
+  equivalence required the shape exists on either input: the chamfer is expected to build from the NURBS images as from the analytic faces, so a refusal of the images is no answer
