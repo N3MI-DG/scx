@@ -137,14 +137,27 @@ fn band(o: &Optimum, half: f64) -> Option<Reach> {
     }
 }
 
-/// A convex piece of a body of planes (a kept term of its faces' sides, `crate::terms`): each
-/// side's outward unit normal, a point on its plane, and the body's faces on it.
-pub(crate) type Piece = Vec<(Vec3, Vec3, Vec<FaceId>)>;
+/// A side of a body of planes: its outward unit normal, a point on it, and the body's faces
+/// on it.
+pub(crate) type PlaneSide = (Vec3, Vec3, Vec<FaceId>);
 
-/// How far each side of `piece` moves away from the material under `asks`: the ask of its
-/// faces, zero where none is asked (an open face stays); `None` where its faces' asks differ.
-fn moves(piece: &Piece, asks: &[(FaceId, Length)]) -> Option<Vec<f64>> {
-    piece
+/// A body of planes that is no convex solid, read as the union of convex pieces (the kept
+/// terms of its faces' sides, `crate::terms::plane_pieces`).
+#[derive(Debug, Clone)]
+pub(crate) struct Pieces {
+    /// Every side, each once.
+    pub(crate) sides: Vec<PlaneSide>,
+    /// Each piece's sides, by index.
+    pub(crate) terms: Vec<Vec<usize>>,
+    /// The concave side pairs, by index: each piece keeps one side of a pair (or drops both
+    /// where another pair drops the other).
+    pub(crate) pairs: Vec<(usize, usize)>,
+}
+
+/// How far each side moves away from the material under `asks`: the ask of its faces, zero
+/// where none is asked (an open face stays); `None` where its faces' asks differ.
+fn side_moves(sides: &[PlaneSide], asks: &[(FaceId, Length)]) -> Option<Vec<f64>> {
+    sides
         .iter()
         .map(|(_, _, faces)| {
             let mut d: Option<f64> = None;
@@ -163,81 +176,351 @@ fn moves(piece: &Piece, asks: &[(FaceId, Length)]) -> Option<Vec<f64>> {
         .collect()
 }
 
-/// The reach of `asks` on `body` read as the union of the convex `pieces` (a body of planes
-/// that is no convex solid, row PF6299): its extended offset is the union of the pieces' own
-/// (each piece's sides moved, `crate::terms`), so it holds a solid where one piece's offset
-/// does, the largest inscribed ball of them all; it is empty where every piece's is, short by
-/// the least of theirs. Each piece is read as [`convex_reach`] reads a convex body, about
-/// `body`'s centre. `None` where a piece's bounds decide no band and no piece holds a solid,
-/// or its faces' asks differ.
+/// The reach of `asks` on `body` read as the union of its convex `pieces` (row PF6299): its
+/// extended offset is the union of the pieces' own (each piece's sides moved), so it holds a
+/// solid where one piece's offset does (the largest of their balls, a witness). A ball may
+/// straddle two pieces at an elbow, so the pieces' own balls only bound the union's from
+/// below (zzRN): it is shown empty only
+/// - where every piece's radius is shown not positive (a finite union of sets with no
+///   positive ball has none): then the walls' crossing is read as the least overshoot of the
+///   pieces (the last piece to close), as [`convex_reach`] reads one body;
+/// - where some piece keeps a positive remnant under half the zone, when an upper bound on
+///   the union's ball covering the elbows ([`elbow_bound`]) is under half the zone: gone
+///   (`short` zero).
+///
+/// Each piece is read as [`convex_reach`] reads a convex body, about `body`'s centre, its
+/// bounds kept through the decision. `None` where neither shows it (a remnant whose bound
+/// is not under half the zone, bounds across a band's edge, asks that differ on a side).
 ///
 /// # Errors
 ///
 /// [`Exhausted`] when the budget runs out.
 pub(crate) fn union_reach(
     body: &Brep,
-    pieces: &[Piece],
+    pieces: &Pieces,
     asks: &[(FaceId, Length)],
     budget: &mut Budget,
 ) -> Result<Option<Reach>, Exhausted> {
     let half = body.resolution().zone().mm() * 0.5;
-    let mut solid: Option<f64> = None;
-    let mut short: Option<f64> = None;
-    let mut undecided = false;
-    for piece in pieces {
-        let Some(d) = moves(piece, asks) else {
-            return Ok(None);
-        };
+    let Some(d) = side_moves(&pieces.sides, asks) else {
+        return Ok(None);
+    };
+    let mut optima: Vec<Optimum> = Vec::with_capacity(pieces.terms.len());
+    for piece in &pieces.terms {
         let sited: Vec<Sited> = piece
             .iter()
-            .zip(d)
-            .map(|(&(n, q, _), d)| (n, q, d, 1.0))
+            .filter_map(|&i| {
+                let (n, q, _) = pieces.sides.get(i)?;
+                Some((*n, *q, *d.get(i)?, 1.0))
+            })
             .collect();
         budget.charge(sited.len() as u64)?;
-        match largest(&local(body, &sited), budget)?.and_then(|o| band(&o, half)) {
-            Some(Reach::Solid { inner }) => solid = Some(solid.map_or(inner, |s| s.max(inner))),
-            Some(Reach::Empty { short: s }) => short = Some(short.map_or(s, |m| m.min(s))),
-            None => undecided = true,
+        match largest(&local(body, &sited), budget)? {
+            Some(o) => optima.push(o),
+            None => return Ok(None),
         }
     }
-    Ok(match (solid, short) {
-        (Some(inner), _) => Some(Reach::Solid { inner }),
-        (None, Some(short)) if !undecided => Some(Reach::Empty { short }),
-        _ => None,
-    })
+    // a piece's solid witness
+    if let Some(inner) = optima
+        .iter()
+        .filter(|o| o.lo.cmp_to(half) != Ordering::Less)
+        .map(|o| o.lo.down())
+        .reduce(f64::max)
+    {
+        return Ok(Some(Reach::Solid { inner }));
+    }
+    // every piece's radius shown not positive: no positive ball in the union
+    if optima.iter().all(|o| {
+        o.hi.as_ref()
+            .is_some_and(|h| h.cmp_to(0.0) != Ordering::Greater)
+    }) {
+        let mut short: Option<f64> = None;
+        for o in &optima {
+            match band(o, half) {
+                Some(Reach::Empty { short: s }) => short = Some(short.map_or(s, |m| m.min(s))),
+                _ => return Ok(None),
+            }
+        }
+        return Ok(short.map(|short| Reach::Empty { short }));
+    }
+    // a positive remnant: gone only under an upper bound covering the elbows
+    Ok(elbow_bound(body, pieces, &d, half, budget)?.then_some(Reach::Empty { short: 0.0 }))
 }
 
-/// The wall at which the faces of `asks` on `body`, read as the union of the convex `pieces`,
+/// A term of a row: `coef (n . x - h)` for the side `(n, q)` moved `d` away from its material
+/// (`h = n . q + d`).
+type Part = (f64, Vec3, Vec3, f64);
+
+/// The row `sum_k coef_k (n_k . x - h_k) + c t <= 0` about `body`'s centre `o`; `None` where its
+/// normal is not exact in doubles (a bound must hold for the row as written).
+fn combined(o: Vec3, parts: &[Part], c: f64) -> Option<Plane> {
+    let mut n = Vec3::new(0.0, 0.0, 0.0);
+    let mut exact = Expansion::of(0.0);
+    for &(k, m, q, d) in parts {
+        n += m * k;
+        let h = [(m.x, q.x, o.x), (m.y, q.y, o.y), (m.z, q.z, o.z)]
+            .iter()
+            .fold(Expansion::of(d), |acc, &(nk, qk, ok)| {
+                acc.add(&Expansion::of(nk).mul(&Expansion::difference(qk, ok)))
+            });
+        exact = exact.add(&Expansion::of(k).mul(&h));
+    }
+    for (sum, pick) in [
+        (n.x, (|v: Vec3| v.x) as fn(Vec3) -> f64),
+        (n.y, |v: Vec3| v.y),
+        (n.z, |v: Vec3| v.z),
+    ] {
+        let parts_sum = parts.iter().fold(Expansion::of(0.0), |acc, &(k, m, _, _)| {
+            acc.add(&Expansion::of(k).mul(&Expansion::of(pick(m))))
+        });
+        if parts_sum.sub(&Expansion::of(sum)).sign() != 0 {
+            return None;
+        }
+    }
+    Some(Plane::new(n, exact, c))
+}
+
+/// A choice of one bound's case: its rows, each `(parts, c)` for `sum parts + c r <= 0`.
+type Choice = Vec<(Vec<Part>, f64)>;
+
+/// Whether an upper bound on the radius of the largest ball in the union of `pieces` (each
+/// side moved by `d`) is under `half` (zzRN: a ball may straddle two pieces at an elbow).
+///
+/// The ball's centre `x` lies in some piece `P` and the ball within every side all pieces
+/// keep. It misses every point outside the union, so its radius is at most the distance from
+/// `x` to any point shown outside it:
+/// - the foot of `x` on a side `a` of `P` that some piece drops, `a` away (the points just
+///   past it are outside `P`), where the foot lies in no other piece;
+/// - the point of the edge of a concave pair `(a, b)` nearest `x`, `a` kept by `P` and `b`
+///   not, their normals at a right angle and `x` inside `b` by `b >= 0`: `sqrt(a^2 + b^2)`
+///   away, at most `a + (sqrt 2 - 1) b` where `a >= b` (the chord: exact at `a = b`, the
+///   elbow of equal legs, `r = sqrt 2 (w - r)`), the same swapped where `b >= a`; where it
+///   lies in no other piece.
+///
+/// Whether a point lies in a piece is a set of linear rows in `x`, so each bound splits into
+/// cases (the bound holds, or its point lies in one other piece, or for an edge `b <= 0`),
+/// which together cover every `x`: the largest ball over every combination of cases, each a
+/// linear programme in `(x, r)` bounded by a dual-feasible basis ([`upper`]), bounds the
+/// union's. A bound whose rows are not exact in doubles is left out (it only loosens).
+/// `false` where some combination's bound is not shown under `half`.
+///
+/// # Errors
+///
+/// [`Exhausted`] when the budget runs out.
+fn elbow_bound(
+    body: &Brep,
+    pieces: &Pieces,
+    d: &[f64],
+    half: f64,
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
+    let pts: Vec<Vec3> = body.vertices().map(|v| v.point().to_vec()).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let k = pts.len().max(1) as f64;
+    let o = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, &p| a + p) * (1.0 / k);
+    let spread = pts.iter().map(|&p| (p - o).length()).fold(0.0, f64::max);
+    let part = |i: usize, coef: f64| -> Option<Part> {
+        let (n, q, _) = pieces.sides.get(i)?;
+        Some((coef, *n, *q, *d.get(i)?))
+    };
+    let normal = |i: usize| pieces.sides.get(i).map(|s| s.0);
+    // `n_s . n_a`, where it is exact in doubles
+    let cosine = |s: usize, a: usize| -> Option<f64> {
+        let (ns, na) = (normal(s)?, normal(a)?);
+        let dot = ns.dot(na);
+        let exact = [(ns.x, na.x), (ns.y, na.y), (ns.z, na.z)]
+            .iter()
+            .fold(Expansion::of(0.0), |acc, &(p, q)| {
+                acc.add(&Expansion::of(p).mul(&Expansion::of(q)))
+            });
+        (exact.sub(&Expansion::of(dot)).sign() == 0).then_some(dot)
+    };
+    // the rows of `x + sum_k a_k n_k` lying in piece `q` (`a_k` the depth of `x` inside side
+    // `k`)
+    let inside = |q: &[usize], along: &[usize]| -> Option<Choice> {
+        q.iter()
+            .map(|&s| {
+                let mut parts = vec![part(s, 1.0)?];
+                for &a in along {
+                    let c = cosine(s, a)?;
+                    if c != 0.0 {
+                        parts.push(part(a, -c)?);
+                    }
+                }
+                Some((parts, 0.0))
+            })
+            .collect()
+    };
+    // the chord's slope, rounded up: a larger slope keeps the bound
+    let chord = (2.0_f64.sqrt() - 1.0).next_up();
+    let common: Vec<usize> = (0..pieces.sides.len())
+        .filter(|i| pieces.terms.iter().all(|p| p.contains(i)))
+        .collect();
+    for (at, piece) in pieces.terms.iter().enumerate() {
+        let others: Vec<&Vec<usize>> = pieces
+            .terms
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != at)
+            .map(|(_, q)| q)
+            .collect();
+        // the centre in the piece; the ball within every common side
+        let mut base: Choice = Vec::new();
+        for &i in piece {
+            let Some(p) = part(i, 1.0) else {
+                return Ok(false);
+            };
+            base.push((vec![p], 0.0));
+        }
+        for &i in &common {
+            let Some(p) = part(i, 1.0) else {
+                return Ok(false);
+            };
+            base.push((vec![p], 1.0));
+        }
+        // a side's foot: the bound, or the foot in another piece
+        let foot = |a: usize| -> Option<Vec<Choice>> {
+            let mut cases = vec![vec![(vec![part(a, 1.0)?], 1.0)]];
+            for q in &others {
+                cases.push(inside(q, &[a])?);
+            }
+            Some(cases)
+        };
+        // a concave pair's edge
+        let edge = |a: usize, b: usize| -> Option<Vec<Choice>> {
+            let pb = (vec![part(b, 1.0)?], 0.0);
+            let mut cases = vec![
+                // past `b`: no edge point
+                vec![(vec![part(b, -1.0)?], 0.0)],
+                // `a >= b >= 0`: `r <= a + chord b`
+                vec![
+                    pb.clone(),
+                    (vec![part(a, 1.0)?, part(b, -1.0)?], 0.0),
+                    (vec![part(a, 1.0)?, part(b, chord)?], 1.0),
+                ],
+                // `b >= a >= 0`: `r <= b + chord a`
+                vec![
+                    pb.clone(),
+                    (vec![part(b, 1.0)?, part(a, -1.0)?], 0.0),
+                    (vec![part(b, 1.0)?, part(a, chord)?], 1.0),
+                ],
+            ];
+            for q in &others {
+                let mut case = inside(q, &[a, b])?;
+                case.push(pb.clone());
+                cases.push(case);
+            }
+            Some(cases)
+        };
+        // each bound's cases, `None` where one is not exact (the bound left out)
+        let mut bounds: Vec<Vec<Choice>> = Vec::new();
+        for &a in piece.iter().filter(|a| !common.contains(a)) {
+            bounds.extend(foot(a));
+        }
+        for &(p, q) in &pieces.pairs {
+            let (a, b) = match (piece.contains(&p), piece.contains(&q)) {
+                (true, false) => (p, q),
+                (false, true) => (q, p),
+                _ => continue,
+            };
+            if cosine(a, b) != Some(0.0) {
+                continue;
+            }
+            bounds.extend(edge(a, b));
+        }
+        let Some(combinations) = bounds
+            .iter()
+            .try_fold(1_usize, |n, b| n.checked_mul(b.len()))
+        else {
+            return Ok(false);
+        };
+        for mut pick in 0..combinations {
+            let mut rows = base.clone();
+            for cases in &bounds {
+                if let Some(case) = cases.get(pick % cases.len()) {
+                    rows.extend(case.iter().cloned());
+                }
+                pick /= cases.len();
+            }
+            let Some(planes) = rows
+                .iter()
+                .map(|(parts, c)| combined(o, parts, *c))
+                .collect::<Option<Vec<Plane>>>()
+            else {
+                return Ok(false);
+            };
+            // a combination whose region of centres has no interior is skipped: the
+            // regions with one cover every centre but a set of no volume, and the radius is
+            // continuous in the centre, so their bounds hold at those centres too
+            let Some(region) = rows
+                .iter()
+                .filter(|(_, c)| *c == 0.0)
+                .map(|(parts, _)| combined(o, parts, 1.0))
+                .collect::<Option<Vec<Plane>>>()
+            else {
+                return Ok(false);
+            };
+            budget.charge(region.len() as u64)?;
+            if upper(
+                &Local {
+                    rows: region,
+                    spread,
+                },
+                budget,
+            )?
+            .is_some_and(|depth| depth.cmp_to(0.0) != Ordering::Greater)
+            {
+                continue;
+            }
+            budget.charge(planes.len() as u64)?;
+            match upper(
+                &Local {
+                    rows: planes,
+                    spread,
+                },
+                budget,
+            )? {
+                Some(hi) if hi.cmp_to(half) == Ordering::Less => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The wall at which the faces of `asks` on `body`, read as the union of its convex `pieces`,
 /// meet ([`meets`] of each piece, the open faces staying): the greatest of the pieces'
-/// meetings, past which no piece's offset holds a solid (row PF6299). `None` where a piece's
-/// is not read, no face moves, or a side's faces' asks differ.
+/// meetings, the last meeting over the moving supports (row PF6299), and the least, the
+/// first. `None` where a piece's is not read, no face moves, or a side's faces' asks differ.
 ///
 /// # Errors
 ///
 /// [`Exhausted`] when the budget runs out.
 pub(crate) fn union_meets(
     body: &Brep,
-    pieces: &[Piece],
+    pieces: &Pieces,
     asks: &[(FaceId, Length)],
     wall: f64,
     budget: &mut Budget,
-) -> Result<Option<f64>, Exhausted> {
+) -> Result<Option<(f64, f64)>, Exhausted> {
     if !(wall.is_finite() && wall > 0.0) {
         return Ok(None);
     }
-    let mut at: Option<f64> = None;
-    for piece in pieces {
-        let Some(d) = moves(piece, asks) else {
-            return Ok(None);
-        };
-        if d.iter().all(|&d| d >= 0.0) {
-            return Ok(None);
-        }
+    let Some(d) = side_moves(&pieces.sides, asks) else {
+        return Ok(None);
+    };
+    let mut at: Option<(f64, f64)> = None;
+    for piece in &pieces.terms {
         let sited: Vec<Sited> = piece
             .iter()
-            .zip(d)
-            .map(|(&(n, q, _), d)| (n, q, 0.0, -d / wall))
+            .filter_map(|&i| {
+                let (n, q, _) = pieces.sides.get(i)?;
+                Some((*n, *q, 0.0, -*d.get(i)? / wall))
+            })
             .collect();
+        if sited.iter().all(|s| s.3 <= 0.0) {
+            return Ok(None);
+        }
         budget.charge(sited.len() as u64)?;
         let Some(meet) = largest(&local(body, &sited), budget)?
             .filter(|o| o.hi.is_some())
@@ -246,7 +529,9 @@ pub(crate) fn union_meets(
         else {
             return Ok(None);
         };
-        at = Some(at.map_or(meet, |a| a.max(meet)));
+        at = Some(at.map_or((meet, meet), |(last, first)| {
+            (last.max(meet), first.min(meet))
+        }));
     }
     Ok(at)
 }
@@ -515,6 +800,48 @@ fn largest(prog: &Local, budget: &mut Budget) -> Result<Option<Optimum>, Exhaust
         lo,
         hi: hi.map(|(h, _)| h),
     }))
+}
+
+/// The least upper bound on `max t` shown by a dual-feasible basis of `prog` ([`largest`]'s
+/// bases, without its feasible witness), or `None` where no basis shows one.
+fn upper(prog: &Local, budget: &mut Budget) -> Result<Option<Ratio>, Exhausted> {
+    let planes = &prog.rows;
+    let m = planes.len() as u64;
+    let mut duals: Vec<([&Plane; 4], f64)> = Vec::new();
+    for (i, a) in planes.iter().enumerate() {
+        for (j, b) in planes.iter().enumerate().skip(i + 1) {
+            for (k, c) in planes.iter().enumerate().skip(j + 1) {
+                for d in planes.iter().skip(k + 1) {
+                    budget.charge(m)?;
+                    let four = [a, b, c, d];
+                    let rows = four.map(Plane::row);
+                    let Some((_, t)) = solve4(rows) else {
+                        continue;
+                    };
+                    if t.is_finite() && dual(rows).is_some() {
+                        duals.push((four, t));
+                    }
+                }
+            }
+        }
+    }
+    duals.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut hi: Option<(Ratio, f64)> = None;
+    for &(four, t) in &duals {
+        if let Some(&(_, at)) = hi.as_ref()
+            && t > at + 1e-9 * (1.0 + prog.spread + at.abs())
+        {
+            break;
+        }
+        budget.charge(m)?;
+        let Some((value, _)) = basis(four) else {
+            continue;
+        };
+        if hi.as_ref().is_none_or(|(h, _)| value.under(h)) {
+            hi = Some((value, t));
+        }
+    }
+    Ok(hi.map(|(h, _)| h))
 }
 
 /// The float bound the point `p` holds: the least `(h - n . p) / c` over the moving rows, or

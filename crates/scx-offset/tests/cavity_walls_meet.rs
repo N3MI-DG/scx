@@ -417,9 +417,12 @@ fn channel(len: f64) -> (Brep, [FaceId; 2]) {
 }
 
 /// A U channel shelled 2, its rims open: its cavity is read whole, the union of its terms'
-/// moved sides (row PF6299, zzRG 3: the U is a body of planes that is no convex solid), a
-/// strip `4 - 2 t` wide everywhere, so it has every band of the box: built, gone, refused
-/// naming the room. Before PF6299 no certificate read it whole and walls that met kept the
+/// moved sides (row PF6299, zzRG 3: the U is a body of planes that is no convex solid): a
+/// strip `4 - 2 t` wide in its legs and floor, wider at the two elbows where they join (zzRN:
+/// a ball there straddles leg and floor, its radius `r = sqrt 2 (w - r)` for the width `w`),
+/// so it has every band of the box, the gone band ending at `w = (2 + sqrt 2) Z / 4`
+/// (0.853553 Z), not Z: built, gone (the positive sample `w = Z / 2`), refused naming the
+/// room. Each rim is warned. Before PF6299 no certificate read it whole and walls that met kept the
 /// refusal (zzJN Q3: a meeting planar pair alone is local contact). The pin refuses at 2
 /// (`WallsMeetAcross`) and 2.1 (`Unsound`).
 #[test]
@@ -433,6 +436,34 @@ fn a_u_channel_whose_walls_meet_is_read_whole() {
         (60.0 - 2.0 * t) * (2.0 * w * (10.0 - t) + w * (12.0 + 2.0 * t))
     };
     bands("U open", &b, &rims, cavity, 2.0 - 2.0 * zone);
+    // the elbows' boundary: gone at 0.8 Z and 0.85 Z, kept at 0.86 Z and 0.9 Z (built, or
+    // refused by name; never the body returned)
+    for w in [0.8, 0.85] {
+        let t = 2.0 - w * zone / 2.0;
+        let case = format!("U w {w} Z");
+        gone(
+            &case,
+            &b,
+            &rims,
+            &shelled(&b, &rims, t).unwrap_or_else(|e| panic!("{case}: {e:?}")),
+        );
+    }
+    for w in [0.86, 0.9] {
+        let t = 2.0 - w * zone / 2.0;
+        let case = format!("U w {w} Z");
+        match shelled(&b, &rims, t) {
+            Ok(made) => {
+                assert!(warned(&made).is_empty(), "{case}: {:?}", made.report);
+                sound(&case, &made.body);
+                assert!(
+                    rel(vol(&made.body), vol(&b) - cavity(t)) < 1e-9,
+                    "{case}: {}",
+                    vol(&made.body)
+                );
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Refused, "{case}: {e:?}"),
+        }
+    }
 }
 
 /// zzJN Q3's controls: walls meeting in one place are not the cavity gone. A U channel 3 long

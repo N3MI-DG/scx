@@ -330,6 +330,12 @@ fn an_ell_shells_round_its_inside_corner() {
     };
     assert_eq!(asked.mm(), 6.0);
     assert!((room.mm() - (5.0 - 2.0 * zone)).abs() <= 1e-12, "{room:?}");
+    // the room offered builds (zzJN Q2): the inset L four zones wide
+    let r = room.mm();
+    held(
+        || shelled(&b, &[top], -r).unwrap().body,
+        300.0 * 10.0 - ((20.0 - 2.0 * r) * (20.0 - 2.0 * r) - 100.0) * (10.0 - r),
+    );
 }
 
 #[test]

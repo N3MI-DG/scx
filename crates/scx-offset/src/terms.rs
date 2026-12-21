@@ -690,11 +690,11 @@ pub(crate) fn by_terms(
 }
 
 /// `body` read as the union of the kept terms of its faces' sides (module docs) with `opened`
-/// faces open, for the inward wall `t < 0`, where every side is a plane: each term as a convex
-/// piece of planes ([`crate::reach::Piece`]), for the reach of its extended offset, measured
-/// whole (row PF6299: an L prism's legs, whose walls meet together). `None` where the reading
-/// is not proved, the body is one term (convex: `crate::reach::convex_reach` reads it) or a
-/// side is not a plane.
+/// faces open, for the inward wall `t < 0`, where every side is a plane: its sides, each term
+/// as a convex piece of them and the concave pairs ([`crate::reach::Pieces`]), for the reach
+/// of its extended offset, measured whole (row PF6299: an L prism's legs, whose walls meet
+/// together). `None` where the reading is not proved, the body is one term (convex:
+/// `crate::reach::convex_reach` reads it) or a side is not a plane.
 ///
 /// # Errors
 ///
@@ -705,7 +705,7 @@ pub(crate) fn plane_pieces(
     opened: &BTreeSet<FaceId>,
     t: f64,
     cx: &mut Cx<'_>,
-) -> Result<Option<Vec<crate::reach::Piece>>, OffsetError> {
+) -> Result<Option<crate::reach::Pieces>, OffsetError> {
     if !body
         .faces()
         .all(|f| matches!(f.surface(), Surface::Plane(_)))
@@ -716,6 +716,7 @@ pub(crate) fn plane_pieces(
         sides,
         of_face,
         joins,
+        pairs,
         kept,
         ..
     }) = read(body, opened, t, Samples::of, cx)?
@@ -725,26 +726,27 @@ pub(crate) fn plane_pieces(
     if joins == 0 {
         return Ok(None);
     }
-    let pieces: Option<Vec<crate::reach::Piece>> = kept
+    let sides: Option<Vec<crate::reach::PlaneSide>> = sides
         .iter()
-        .map(|ids| {
-            ids.iter()
-                .map(|&i| match sides.get(i) {
-                    Some(&Side::Plane { p, n }) => Some((
-                        n,
-                        p.to_vec(),
-                        of_face
-                            .iter()
-                            .filter(|&(_, &j)| j == i)
-                            .map(|(&f, _)| f)
-                            .collect(),
-                    )),
-                    _ => None,
-                })
-                .collect()
+        .enumerate()
+        .map(|(i, s)| match *s {
+            Side::Plane { p, n } => Some((
+                n,
+                p.to_vec(),
+                of_face
+                    .iter()
+                    .filter(|&(_, &j)| j == i)
+                    .map(|(&f, _)| f)
+                    .collect(),
+            )),
+            _ => None,
         })
         .collect();
-    Ok(pieces)
+    Ok(sides.map(|sides| crate::reach::Pieces {
+        sides,
+        terms: kept,
+        pairs,
+    }))
 }
 
 /// A body proved to be the union of the kept terms of its faces' sides (module docs).
@@ -757,6 +759,8 @@ struct Reading {
     open: BTreeSet<usize>,
     /// The concave side pairs: none for a body that is the intersection of its sides.
     joins: usize,
+    /// The concave side pairs, by side.
+    pairs: Vec<(usize, usize)>,
     /// The terms proved inside the body that cover it, by side.
     kept: Vec<Vec<usize>>,
     /// The box every term is read in, past the wall.
@@ -1061,6 +1065,7 @@ fn read(
         of_face,
         open,
         joins: pairs.len(),
+        pairs,
         kept,
         bx,
         big,

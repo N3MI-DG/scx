@@ -9,9 +9,13 @@
 //! t = 7.5, the meeting thickness; the cavity's full signed width is w = 15 - 2t. One
 //! behaviour by w and the zone Z (PF6010):
 //! - w >= Z (at +Z too): the shell builds, Full clean, its volume the closed form's;
-//! - -Z < w < Z: the walls meet and the cavity is gone: the body returned (16500 mm^3) with
-//!   `PickNotHonoured { ShellWallsMeet }` on the open face, one `CavityGone` on the solid
-//!   region with none open;
+//! - -Z < w < Z where the whole cavity holds no ball of diameter Z: the walls meet and the
+//!   cavity is gone: the body returned (16500 mm^3) with `PickNotHonoured { ShellWallsMeet }`
+//!   on the open face, one `CavityGone` on the solid region with none open. Neither leg alone
+//!   decides it (zzRN): a ball straddles the two at their elbow, its radius `r` from the
+//!   strips' width solving `r = sqrt 2 (w - r)`, so the cavity is gone only for
+//!   `w < (2 + sqrt 2) Z / 4` (0.853553 Z); from there to Z it survives (built, or refused
+//!   by name, never the body returned);
 //! - w <= -Z (at -Z, at 8, at 8.8): refused `WallTooThin { face: None, room, asked, Room }`,
 //!   the room two zones short of the meeting thickness (every room offered builds, zzJN Q2),
 //!   not the room test's `NoRoom` (its sampled `deepest` is the inscribed ball's 8.787 of a
@@ -198,10 +202,10 @@ fn the_band_edges_build_and_refuse() {
 #[test]
 fn walls_within_the_zone_of_the_meeting_are_gone() {
     let zone = l_prism(15.0).resolution().zone().mm();
-    let (plus, minus) = edges(zone);
+    let (_, minus) = edges(zone);
     for open in [false, true] {
         for t in [
-            plus.next_up(),
+            7.5 - 0.4 * zone,
             7.5 - zone / 4.0,
             7.5,
             7.5 + zone / 4.0,
@@ -229,4 +233,58 @@ fn a_wider_second_leg_survives_the_first_legs_closure() {
     for open in [false, true] {
         builds(&format!("w2 20 at 8 open {open}"), 20.0, open, 8.0);
     }
+}
+
+/// Not gone: built (the closed form), or refused by name; never the body returned.
+fn kept(case: &str, open: bool, t: f64) {
+    match shelled(&l_prism(15.0), open, t) {
+        Ok(made) => {
+            let case = format!("{case}: {:?}", made.report);
+            assert!(made.report.warnings.is_empty(), "{case}");
+            builds(&case, 15.0, open, t);
+        }
+        Err(e) => assert_eq!(e.kind(), ErrorKind::Refused, "{case}: {e:?}"),
+    }
+}
+
+/// zzRN: the strips of width `w` either side of the elbow each hold no ball of diameter Z
+/// under w = Z, but the elbow holds one from `w = (2 + sqrt 2) Z / 4` (0.853553 Z): a ball
+/// at (0.52 Z, 0.52 Z) from the cavity's outer corner at w = 0.9 Z has diameter 1.04 Z. Gone
+/// at 0.8 Z and 0.85 Z, kept at 0.86 Z, 0.9 Z and 0.99 Z, for both openings.
+#[test]
+fn the_elbow_keeps_a_ball_neither_leg_holds() {
+    let zone = l_prism(15.0).resolution().zone().mm();
+    for open in [false, true] {
+        for w in [0.8, 0.85] {
+            gone(&format!("w {w} Z open {open}"), open, 7.5 - w * zone / 2.0);
+        }
+        for w in [0.86, 0.9, 0.99] {
+            kept(&format!("w {w} Z open {open}"), open, 7.5 - w * zone / 2.0);
+        }
+    }
+}
+
+/// Past the wider leg's meeting (10) its walls cross too. Closed, the room 10 - 2Z is offered
+/// and builds. Open, no room is offered (row PF6302, zzRN: at that room the open shell's
+/// local replacement builds the leg inside out, `Orientation(Inward)`; the pin builds it):
+/// a refusal by name.
+#[test]
+fn past_the_wider_legs_meeting_the_room_waits_on_its_build() {
+    let b = l_prism(20.0);
+    let zone = b.resolution().zone().mm();
+    let e = shelled(&b, false, 11.0).err().unwrap();
+    let OffsetError::WallTooThin {
+        face: None,
+        room,
+        limit: WallLimit::Room,
+        ..
+    } = e
+    else {
+        panic!("closed: {e:?}");
+    };
+    assert!((room.mm() - (10.0 - 2.0 * zone)).abs() <= 1e-12, "{room:?}");
+    builds("w2 20 closed room", 20.0, false, room.mm());
+    let e = shelled(&b, true, 11.0).err().unwrap();
+    assert_eq!(e.kind(), ErrorKind::Refused, "open: {e:?}");
+    assert!(!matches!(e, OffsetError::WallTooThin { .. }), "open: {e:?}");
 }
