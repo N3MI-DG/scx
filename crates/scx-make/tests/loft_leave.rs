@@ -23,7 +23,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError, LoftFaces,
+    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError, LoftFaces,
     LoftRefusal, LoftSheet, RailNode, Section, Spiral, Wire, WireAt, loft, loft_guided, loft_rails,
     loft_sheet, loft_spirals, loft_to_point,
 };
@@ -636,4 +636,62 @@ fn squares_on_turned_planes_join_as_the_pins_match_and_skin_join_them() {
             }
         }
     }
+}
+
+/// The 20 x 20 square about the z axis in z = `z` whose four sides are arcs sagging in by `sag`
+/// at their middles (radius `(100 + sag²) / 2 sag`), counter-clockwise from `(-10, -10)`: its
+/// corners close to `90° - 4 atan(sag / 10)`, 0.825° at sag 4.1 and 0.042° at 4.14.
+fn concave_square(z: f64, sag: f64) -> Section {
+    let turn = |k: usize, x: f64, y: f64| match k {
+        0 => Point2::new(x, y),
+        1 => Point2::new(-y, x),
+        2 => Point2::new(-x, -y),
+        _ => Point2::new(y, -x),
+    };
+    let radius = (100.0 + sag * sag) / (2.0 * sag);
+    let sides = (0..4)
+        .map(|k| {
+            Segment::arc(
+                turn(k, 0.0, -10.0 + sag - radius),
+                turn(k, -10.0, -10.0),
+                turn(k, 10.0, -10.0),
+                Sense::Reversed,
+            )
+        })
+        .collect();
+    Section::new(level(z), sides)
+}
+
+/// PF6329: at a corner the turned walls of its two sides meet along one line, which closes
+/// onto the sides as the corner closes to a cusp. The concave square lofted to a circle r 5
+/// at z 20, leaving at 15° and arriving at 30°: at sag 4.14 (corner 0.042°) the corner's
+/// leave runs within the surface check's half degree of a side, the wall there has the
+/// check's flat corner (no normal), and the end is refused, at whichever end the square is
+/// (the pin refuses it too, as not proved regular). At sag 4.1 (0.825°) it builds and Full
+/// finds nothing.
+#[test]
+fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
+    let near = [concave_square(0.0, 4.14), circle(20.0, 5.0)];
+    assert!(matches!(
+        refusal(leaving(&near, ends)),
+        LoftRefusal::LeaveAlongSide { end: End::Start }
+    ));
+    let last = [circle(0.0, 5.0), concave_square(20.0, 4.14)];
+    assert!(matches!(
+        refusal(leaving(&last, [ends[1], ends[0]])),
+        LoftRefusal::LeaveAlongSide { end: End::End }
+    ));
+    let open = [concave_square(0.0, 4.1), circle(20.0, 5.0)];
+    let b = leaving(&open, ends).unwrap().body;
+    let doc = Document::default();
+    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+        .unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{:?} {:?}",
+        found.list,
+        found.undecided
+    );
+    assert!(vol(&b) > 0.0);
 }
