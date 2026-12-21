@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's cut-bar chamfers (`issue_2905_spline_chamfer.rs`): a 40 x 6 bar rounded 1 along
 //! its long edges, its end cut square or slanted, the end's eight-edge rim chamfered. On one
-//! distance the chain builds its 18 faces whatever the slant or width (the pin's
-//! `a_chamfer_on_a_cut_rounded_bar_keeps_its_setbacks`, `..._stays_constant_offset`). The top
+//! distance the chain builds whatever the slant or width (the pin's
+//! `a_chamfer_on_a_cut_rounded_bar_keeps_its_setbacks`, `..._stays_constant_offset`): 18 faces
+//! square, 22 slanted where each line-arc link is split at its joint (row PF6113). The top
 //! run 0.4 and the rest 0.2 is refused, typed, at the join of the unequal chamfers: the pin
 //! names `JoinOffsetsDiffer` with no fit (its geometry check), scx a setback join of unequal
 //! sizes (`ViaSetback`, `Join(Unequal)`, `UnequalSizes`), before any surface is made.
@@ -124,8 +125,8 @@ fn chamfer(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
     }
 }
 
-/// The rim chamfered on one distance: a solid of 18 faces, less than the bar.
-fn builds_on_one_distance(slope: f64, width: f64) {
+/// The rim chamfered on one distance: a solid of `faces` faces, less than the bar.
+fn builds_on_one_distance(slope: f64, width: f64, faces: usize) {
     let body = cut_bar(slope);
     let before = vol(&body);
     assert!(
@@ -140,7 +141,7 @@ fn builds_on_one_distance(slope: f64, width: f64) {
         .body;
     let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Import)).unwrap();
     assert_eq!(report.class, scx_check::Class::Solid, "{report:?}");
-    assert_eq!(out.faces().count(), 18);
+    assert_eq!(out.faces().count(), faces, "slope {slope}, width {width}");
     assert!(vol(&out) < before);
     // At relative accuracy 1e-12 the volume answers too, within its stated error of the
     // 1e-9 value's (PF1154: the rounded side face was `StepControl`).
@@ -161,14 +162,18 @@ fn builds_on_one_distance(slope: f64, width: f64) {
 
 #[test]
 fn a_chamfer_on_a_cut_rounded_bar_keeps_its_setbacks() {
-    for (slope, width) in [(0.0, 0.2), (SLANT, 0.2), (SLANT, 0.0123)] {
-        builds_on_one_distance(slope, width);
+    // Row PF6113 (ruling D59, t2 1221zzNF design A): on the slant the four line-arc links'
+    // faces end at their setback corners 0.015 past the rim's tangent vertex, where the held
+    // section changes law; each such face is split at its joint's section (22 faces, the pin
+    // 18). Square, the corners are the vertices' sections and nothing splits.
+    for (slope, width, faces) in [(0.0, 0.2, 18), (SLANT, 0.2, 22), (SLANT, 0.0123, 22)] {
+        builds_on_one_distance(slope, width, faces);
     }
 }
 
 #[test]
 fn a_near_square_cut_bar_chamfer_stays_constant_offset() {
-    builds_on_one_distance(1.0e-11, 0.2);
+    builds_on_one_distance(1.0e-11, 0.2, 18);
 }
 
 #[test]
