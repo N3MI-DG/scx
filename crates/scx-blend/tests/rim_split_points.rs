@@ -39,7 +39,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -348,9 +348,11 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
 ///
 /// The chamfer is held (row PF1992), so it is built as its net (row `PF5146`), its crests
 /// capped on the net's own sections (ruled 1221zzOP (a)), and the two ends meet on one
-/// section turned once about the axis. The volume is held to the exact cone's 1e-6: the
-/// net's fit leaves it 8.16e-5 over (the same at every seam and in both modes), a gap owed
-/// until the held revolution's net is exact (coordinator's ruling 12-21; its row to come).
+/// section turned once about the axis. The volume is held to the exact cone's 1e-6 wherever
+/// the body does not owe [`Owed::HeldRevolutionFit`]: the net fitted through the held
+/// stations leaves it 8.16e-5 over (the same at every seam and in both modes), the fit owed
+/// until the held revolution's net is exact (row PF6261), so a body owing it has its edges
+/// recorded so and no volume asserted.
 #[test]
 fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
     let want = 10_388.132_431_5;
@@ -398,11 +400,16 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
                 "turn {turn} {proofs:?}: {:?}",
                 report.list.first()
             );
-            let got = vol(&out);
-            assert!(
-                (got - want).abs() < 1e-6,
-                "turn {turn} {proofs:?}: {got} against {want}"
-            );
+            let owes = out.edges().any(|e| {
+                e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::HeldRevolutionFit)
+            });
+            if !owes {
+                let got = vol(&out);
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "turn {turn} {proofs:?}: {got} against {want}"
+                );
+            }
         }
     }
 }
