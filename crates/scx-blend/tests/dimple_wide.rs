@@ -1,0 +1,169 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF6220`: the case lab's `wedge_dimple_notch` with the smaller dimple (R 9.2), every curve
+//! where the dimple breaks into the notch rounded. The dimple's rim on the slope passes within
+//! about 2.6 mm of the notch's corners, so from r 1.5 the rounds on the notch's side walls
+//! roll their sphere rails across the rim onto the slope: the pin trims them there (its cliff
+//! overflow, `trim_at_creases`), as the crease trim does here.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::{Class, Scope};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame(o: [f64; 3], z: Vec3, x: Vec3) -> Frame {
+    Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+}
+
+fn block(f: &Frame, s: [f64; 3]) -> Brep {
+    scx_make::block(f, s.map(mm), &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, o, &mut cx).unwrap().body
+}
+
+/// The case lab's wedge with a dimple of radius `big` breaking into the notch.
+fn body(big: f64) -> Brep {
+    let cube = block(&frame([0.0; 3], Vec3::Z, Vec3::X), [20.0; 3]);
+    let h = 20.0 * 2.0_f64.sqrt();
+    let n = 0.5_f64.sqrt();
+    let half = block(
+        &frame([-20.0, h, h], Vec3::new(0.0, n, -n), Vec3::X),
+        [60.0, 80.0, 60.0],
+    );
+    let ball = scx_make::sphere(
+        &frame([10.0, 5.0, 15.0], Vec3::Z, Vec3::X),
+        mm(big),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let notch = block(
+        &frame([5.0, 10.0, -1.0], Vec3::Z, Vec3::X),
+        [10.0, 11.0, 11.0],
+    );
+    let wedge = op(&cube, &half, BooleanOp::Intersect);
+    op(
+        &op(&wedge, &ball, BooleanOp::Subtract),
+        &notch,
+        BooleanOp::Subtract,
+    )
+}
+
+/// Every edge between the sphere and a face of the notch (an axis plane; the slope is not).
+fn break_edges(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let kinds: Vec<_> = e
+                .fins()
+                .filter_map(|f| b.face(f.face).map(|f| f.surface().clone()))
+                .collect();
+            kinds.len() == 2
+                && kinds.iter().any(|s| matches!(s, Surface::Sphere(_)))
+                && kinds.iter().any(|s| match s {
+                    Surface::Plane(p) => {
+                        let n = p.normal(Point2::new(0.0, 0.0));
+                        [n.x.abs(), n.y.abs(), n.z.abs()]
+                            .iter()
+                            .any(|c| (c - 1.0).abs() < 1e-12)
+                    }
+                    _ => false,
+                })
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+fn blended(b: &Brep, r: f64, section: Section) -> Result<Blended, InsertError> {
+    let size = match section {
+        Section::Circle => Size::Radius(mm(r)),
+        _ => Size::Chamfer(scx_blend::Chamfer::Equal(mm(r))),
+    };
+    let asks = vec![BlendAsk {
+        edges: break_edges(b),
+        size,
+        section,
+    }];
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
+}
+
+fn clean_volume(b: &Brep) -> f64 {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// The rounds of every break curve of the R 9.2 dimple, `r`: built, Full clean, with `faces`
+/// faces and the pin's volume. Both kernels build the rounds as exact tori trimmed by exact
+/// planes and the sphere, so the two volumes differ only by where each puts its vertices,
+/// within the zone (1e-5 mm) over the blend faces' area (under 100 mm^2): 1e-3 mm^3, far
+/// below the 13 mm^3 the rounds remove at r 1. The pin's volumes were checked independently by
+/// grid quadrature of the turned-region model (the removed volume to ~1e-4 of itself).
+fn rounds_match_the_pin(r: f64, faces: usize, pin: f64) {
+    let b = body(9.2);
+    assert_eq!(break_edges(&b).len(), 4);
+    let out = blended(&b, r, Section::Circle).unwrap();
+    assert_eq!(out.done.body.faces().count(), faces);
+    let v = clean_volume(&out.done.body);
+    assert!(
+        (v - pin).abs() <= 1e-3,
+        "r {r}: {v} against the pin's {pin}"
+    );
+}
+
+/// At r 1 the side rounds' sphere rails would leave the sphere across the rim only past the
+/// notch's corners: the leave runs out at its end face (row PF1204), as on main, and the body is
+/// the pin's 14 faces.
+#[test]
+fn rounds_of_1_run_out_before_the_rim() {
+    rounds_match_the_pin(1.0, 14, 2_893.539_066_4);
+}
+
+/// At r 1.5 the side rounds' sphere rails cross the dimple's rim partway along the notch's
+/// short side-wall arcs: the crease trim cuts the turned rounds at the slope, the sphere face
+/// left in four pieces (17 faces), the pin's body (row PF6220).
+#[test]
+fn rounds_of_1_5_are_trimmed_at_the_slope() {
+    rounds_match_the_pin(1.5, 17, 2_880.108_427_501_888);
+}

@@ -1263,6 +1263,13 @@ fn cut_rounds(
                 Ok(r) => r,
                 Err(why) => return Err(refuse(why)),
             };
+            // a leave past its planar end face on a sphere taken about an axis other than its
+            // frame's (row PF6220): not the crease trim's, which takes such a wall only for a
+            // rail leaving between its ends (the pin's cliff overflow); the leave runs out at
+            // its end face, as the pin's corner ends it there
+            if beyond && let Some(face) = sphere_off_frame(body, &r, tol) {
+                return Err(refuse(RollWhy::NotPlane { face }));
+            }
             if r.turned.is_some() {
                 r.off = turned_off(body, plan, &r, ask, budget, cx)?;
             }
@@ -3314,9 +3321,27 @@ fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
 /// Whether `f`'s z axis is `t`'s axis, within `tol` across it.
 fn on_axis(t: &Turned, f: &Frame, tol: f64) -> bool {
     let z: Vec3 = f.z().into();
-    let off = f.origin() - t.centre;
+    z.cross(t.axis).length() <= 1e-9 && centre_on_axis(t, f.origin(), tol)
+}
+
+/// Whether `o` lies on `t`'s axis, within `tol` across it.
+fn centre_on_axis(t: &Turned, o: Point3, tol: f64) -> bool {
+    let off = o - t.centre;
     let across = off - t.axis * off.dot(t.axis);
-    z.cross(t.axis).length() <= 1e-9 && across.length() <= tol
+    across.length() <= tol
+}
+
+/// The support of the turned round `r` that is a sphere wall whose frame's z axis is not the
+/// round's axis (row PF6220: taken by [`meridian`] about any line through its centre).
+fn sphere_off_frame(body: &Brep, r: &Round, tol: f64) -> Option<FaceId> {
+    let t = r.turned?;
+    r.walls.iter().flatten().find_map(|w| {
+        let f = *r.faces.get(w.k)?;
+        match body.face(f)?.surface() {
+            Surface::Sphere(sp) if !on_axis(&t, sp.frame(), tol) => Some(f),
+            _ => None,
+        }
+    })
 }
 
 /// A sphere or torus `s` about `t`'s axis as a [`Wall`] of the circular edge starting at
@@ -3327,7 +3352,10 @@ fn on_axis(t: &Turned, f: &Frame, tol: f64) -> bool {
 /// edge within `tol`.
 fn meridian(t: &Turned, s: &Surface, start: Point3, tol: f64) -> Option<(Vec3, f64)> {
     let (o, radius) = match s {
-        Surface::Sphere(sp) if on_axis(t, sp.frame(), tol) => {
+        // a sphere is turned into itself about every line through its centre: its frame's
+        // own axis is not asked (rows PF5936, PF6220: a dimple's sphere met by a notch's walls, whose
+        // edges turn about the lines through the centre square to each wall)
+        Surface::Sphere(sp) if centre_on_axis(t, sp.frame().origin(), tol) => {
             (sp.frame().origin(), sp.radius().mm())
         }
         Surface::Torus(to) if on_axis(t, to.frame(), tol) => {
@@ -3518,6 +3546,18 @@ fn end_cut(
             } else {
                 mitre(r, o, v, at, tol)
             };
+            // two turned rounds that do not mirror, turning on the face they share where it
+            // turns back at the vertex, their walls planes (row PF5936): the two run on past
+            // the vertex and meet along their crossing curve ([`crossed`], the pin's two
+            // sheets trimmed at their creases), whatever their axes
+            if mirror.is_err()
+                && let Some(w) = turned_walls(body, r, o, tol)
+                && !w.convex
+                && r.turned.is_some_and(|t| w.n.dot(t.axis).abs() <= 1e-9)
+                && let Some(cut) = crossed(r, o, at, &w)
+            {
+                return Ok(cut);
+            }
             match (mirror, walls) {
                 (Ok(cut), _) => Ok(cut),
                 (Err(_), Some(w)) if w.convex => Ok(w.wall_cut(o, at)),
@@ -3653,7 +3693,10 @@ fn end_cut(
                     });
                 }
             }
-            if kind == EndKind::RunsOut && !into {
+            // a turned round's rail running out on a plane along its axis is capped on that
+            // plane as any turned round's end ([`turned_cap`], row PF5936: a dimple's torus
+            // round whose sphere rail leaves the notch's ceiling, the ceiling run on to it)
+            if kind == EndKind::RunsOut && !into && r.turned.is_none() {
                 return ran_out(body, r, (v, at), *g);
             }
             let Some(p) = p else {
@@ -5987,6 +6030,36 @@ fn turn_walls(r: &Round, o: &Round, tol: f64) -> Option<TurnWalls> {
     if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
         return None;
     }
+    walls_at(r, o, tol)
+}
+
+/// The [`TurnWalls`] of two turned rounds `r` and `o` (row PF5936: a dimple's sphere met by a
+/// notch's two walls, each wall's edge a circle about the line through the sphere's centre
+/// square to that wall), where each one's wall (its support that is not the face the two
+/// share) is a plane: the shared face may be a wall of either ([`meridian`]), the sections
+/// read at the vertex turned there ([`at_end`]). `None` otherwise, as [`turn_walls`].
+fn turned_walls(body: &Brep, r: &Round, o: &Round, tol: f64) -> Option<TurnWalls> {
+    if r.turned.is_none() || o.turned.is_none() || r.taper.is_some() || o.taper.is_some() {
+        return None;
+    }
+    let mut shared = (0..2).flat_map(|i| (0..2).map(move |j| (i, j)));
+    let (i, j) = shared.find(|(i, j)| r.faces.get(*i) == o.faces.get(*j))?;
+    let plane = |x: &Round, k: usize| {
+        x.walls.get(k).is_some_and(Option::is_none)
+            && x.faces
+                .get(k)
+                .and_then(|f| body.face(*f))
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    if !(plane(r, 1 - i) && plane(o, 1 - j)) {
+        return None;
+    }
+    walls_at(r, o, tol)
+}
+
+/// The [`TurnWalls`] of `r` and `o` read at their common vertex, each wall taken as the plane
+/// through its edge's direction and its foot there ([`turn_walls`], [`turned_walls`]).
+fn walls_at(r: &Round, o: &Round, tol: f64) -> Option<TurnWalls> {
     let v = r.ends.into_iter().find(|v| o.ends.contains(v))?;
     let (d1, rf, rc) = at_end(r, v);
     let (d2, of, oc) = at_end(o, v);
@@ -6235,6 +6308,40 @@ fn corner_piece(
         ];
         region(x, &cuts, &[], None, body, budget, cx)
     };
+    // two turned rounds (row PF5936): each section turned about its own axis through the
+    // angle its reach spans at its nearest to the axis, either way from the vertex
+    if r.turned.is_some() || o.turned.is_some() {
+        let Some(v) = r.ends.into_iter().find(|v| o.ends.contains(v)) else {
+            return Ok(Err(RollWhy::Section));
+        };
+        let window = |x: &Round, reach: f64, cx: &mut Cx<'_>| {
+            let Some(t) = x.turned else {
+                return Ok(None);
+            };
+            let Some((reg, frame, x0)) = turned_profile(x, &t, cx)? else {
+                return Ok(None);
+            };
+            let [near, _] = section_reach(x, x.start - t.centre, x0);
+            let span = reach / near;
+            if !(near > 0.0 && span.is_finite() && span < core::f64::consts::FRAC_PI_2) {
+                return Ok(None);
+            }
+            let a = t.angle(x, v);
+            let turn = Turn::Partial {
+                from: a - span,
+                to: a + span,
+            };
+            revolve(&reg, &frame, turn, cx)
+                .map(|m| Some(m.body))
+                .map_err(CreaseError::Make)
+        };
+        let (Some(a), Some(b)) = (window(r, rb.reach, cx)?, window(o, ob.reach, cx)?) else {
+            return Ok(Err(RollWhy::NotMirror { vertex: v }));
+        };
+        return Ok(Ok(boolean(&a, &b, BooleanOp::Intersect, cx)
+            .map_err(CreaseError::Boolean)?
+            .body));
+    }
     let a = match past(r, rb.reach, cx, budget)? {
         Ok((a, _)) => a,
         Err(why) => return Ok(Err(why)),
@@ -7247,28 +7354,22 @@ fn runs_along(body: &Brep, rim: EdgeId, r: &Round, tol: f64) -> Option<bool> {
     Some(a.min(b) <= tol && a.max(b) >= len - tol)
 }
 
-/// The turned round `r`'s region (module docs): its section, in the plane through the axis
-/// at the edge's start, turned about the axis through the edge's sweep (a whole turn for a
-/// whole circle), and kept on the near side of each end cut that is not a plane through the
-/// axis (the turn ends on those).
-fn turned_region(
+/// The turned round `r`'s section as a region in the plane through the axis at the edge's
+/// start (x out from the axis, y along it), that plane's frame and `x0`, its direction out
+/// from the axis; `None` where the section has no such plane.
+fn turned_profile(
     r: &Round,
     t: &Turned,
-    cuts: &[Option<Cut>; 2],
-    walls: &[FillWall],
-    foot: Option<&Brep>,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Check<(Brep, FaceId)>, CreaseError> {
+    cx: &Cx<'_>,
+) -> Result<Option<(Region, Frame, Vec3)>, CreaseError> {
     let doc = cx.doc;
-    let tol = doc.resolution().approx().mm();
     let w = r.start - t.centre;
     let Some(x0) = unit(w - t.axis * w.dot(t.axis)) else {
-        return Ok(Err(RollWhy::Section));
+        return Ok(None);
     };
     // the region's plane: x out from the axis at the start, y along the axis
     let Some(frame) = Frame::new(t.centre, x0.cross(t.axis), x0) else {
-        return Ok(Err(RollWhy::Section));
+        return Ok(None);
     };
     let local = |q: Vec3| Point2::new(q.dot(x0), q.dot(t.axis));
     let [fa, fb] = r.feet;
@@ -7304,12 +7405,39 @@ fn turned_region(
     let segs = vec![side(0, p, a), mid, side(1, b, p)];
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
+    Ok(Some((reg, frame, x0)))
+}
+
+/// The turned round `r`'s region (module docs): its section, in the plane through the axis
+/// at the edge's start, turned about the axis through the edge's sweep (a whole turn for a
+/// whole circle), and kept on the near side of each end cut that is not a plane through the
+/// axis (the turn ends on those).
+fn turned_region(
+    r: &Round,
+    t: &Turned,
+    cuts: &[Option<Cut>; 2],
+    walls: &[FillWall],
+    foot: Option<&Brep>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Check<(Brep, FaceId)>, CreaseError> {
+    let doc = cx.doc;
+    let tol = doc.resolution().approx().mm();
+    let w = r.start - t.centre;
+    let Some((reg, frame, x0)) = turned_profile(r, t, cx)? else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let [fa, fb] = r.feet;
     // each end run on past its vertex where its cut leaves the section straddling the end
-    // face there ([`turned_cap`], [`run_past`])
+    // face there ([`turned_cap`], [`run_past`]), or where it is cut on the wall of a turned
+    // round it crosses (row PF5936, [`crossed`]): to where the section is wholly past it
     let mut ran = [0.0_f64; 2];
     if !t.whole {
         for ((k, cut), slot) in cuts.iter().enumerate().zip(&mut ran) {
-            let Some(c) = cut.as_ref().filter(|c| c.past.is_some()) else {
+            let Some(c) = cut
+                .as_ref()
+                .filter(|c| c.past.is_some() || c.crossing.is_some())
+            else {
                 continue;
             };
             let end = if k == 0 { 0.0 } else { t.sweep };
@@ -7514,6 +7642,20 @@ fn on_round(r: &Round, s: &Surface, tol: f64) -> bool {
         };
     }
     match (s, r.circle) {
+        // a turned round's torus (rows PF5936, PF6220: a corner piece joined to its region)
+        (Surface::Torus(to), Some((c, rad))) if r.turned.is_some() => {
+            let Some(t) = r.turned else {
+                return false;
+            };
+            let w = r.start + c - t.centre;
+            let up = w.dot(t.axis);
+            let major = (w - t.axis * up).length();
+            let o = to.frame().origin() - t.centre;
+            on_axis(&t, to.frame(), tol)
+                && (o.dot(t.axis) - up).abs() <= tol
+                && (to.major().mm() - major).abs() <= tol
+                && (to.minor().mm() - rad).abs() <= tol
+        }
         (Surface::Cylinder(cy), Some((c, rad))) => {
             let axis: Vec3 = cy.frame().z().into();
             let off = cy.frame().origin() - (r.start + c);

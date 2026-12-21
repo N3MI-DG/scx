@@ -104,6 +104,7 @@ mod decided_marks;
 mod delete_chamfer;
 mod delete_corner_round;
 mod delete_later_round;
+mod dimple_wide;
 mod dual_ellipse_mitre;
 mod edge_contact;
 mod edge_turns;
