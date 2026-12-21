@@ -47,6 +47,7 @@ mod end;
 mod feature;
 mod shoulder;
 mod slide;
+mod step_bevel;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -441,6 +442,13 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    let mut remaining = cx.budget();
+    // A search that declines is absent from the following route's
+    // report but has already reduced the allowance for that route.
+    let include = |mut done: Done<Moved>, prior| {
+        done.report = done.report.plus_work(prior);
+        done
+    };
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),
@@ -457,35 +465,51 @@ fn bare(
             }
             _ => None,
         };
-        if matches!(s, Surface::Plane(_))
-            && let Some(made) = shoulder::move_end(body, *id, request, target.as_ref(), cx)?
-        {
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            step_bevel::travel(body, *id, request, target.as_ref(), cx)
+        })? {
             return Ok(own(made));
         }
-        if let Some(new @ Surface::Plane(_)) = target.as_ref()
-            && let Some(made) = end::trim(body, *id, new, None, cx)?
+        let prior = remaining.used();
+        if matches!(s, Surface::Plane(_))
+            && let Some(made) = cx.metered(&mut remaining, |cx| {
+                shoulder::move_end(body, *id, request, target.as_ref(), cx)
+            })?
         {
-            return Ok(own(made));
+            return Ok(include(own(made), prior));
+        }
+        let prior = remaining.used();
+        if let Some(new @ Surface::Plane(_)) = target.as_ref()
+            && let Some(made) =
+                cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
+        {
+            return Ok(include(own(made), prior));
         }
     }
     if let Request::Supports([a, b]) = request
         && matches!((&a.1, &b.1), (Surface::Plane(_), Surface::Plane(_)))
     {
         let (first, second) = if a.0 < b.0 { (a, b) } else { (b, a) };
-        if let Some(made) = end::trim(body, first.0, &first.1, Some(second), cx)? {
-            return Ok(own(made));
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::trim(body, first.0, &first.1, Some(second), cx)
+        })? {
+            return Ok(include(own(made), prior));
         }
     }
+    let prior = remaining.used();
     if let Some(v) = shift
         && v.is_finite()
         && v.length() > 0.
-        && let Some(made) = feature::translate(body, faces, v, cx)?
+        && let Some(made) =
+            cx.metered(&mut remaining, |cx| feature::translate(body, faces, v, cx))?
     {
-        return Ok(own(made));
+        return Ok(include(own(made), prior));
     }
+    let prior = remaining.used();
     stage(
         cx,
-        &mut cx.budget(),
+        &mut remaining,
         |cx| {
             match request {
                 Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
@@ -495,6 +519,7 @@ fn bare(
         },
         |d| Some(&d.report),
     )
+    .map(|made| include(made, prior))
 }
 
 /// Replacement faces already name their original supports. The tool
@@ -508,6 +533,67 @@ fn own(mut made: Done<Moved>) -> Done<Moved> {
         |o| o,
     );
     made
+}
+
+// A tool's cap describes the material, but its chart is incidental.
+// For an explicit support, put the surviving pieces back in that
+// chart. Reversing the natural normal also exchanges the shells and
+// reverses every loop, so the material stays on the same side.
+fn support_chart(
+    made: Done<Moved>,
+    id: FaceId,
+    request: Request<'_>,
+    cx: &Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
+        return Ok(made);
+    };
+    let kept = made.changes.faces.kept(id);
+    if kept.is_empty() {
+        return Ok(made);
+    }
+    let invalid = || topology(&[id]);
+    let mut draft = made.body.edit();
+    for piece in kept {
+        if cx.stop.is_set() {
+            return Err(OffsetError::Stopped);
+        }
+        let Surface::Plane(old) = made.body.face(piece).ok_or_else(invalid)?.surface() else {
+            return Err(invalid());
+        };
+        let flip = old.frame().z().as_vec().dot(plane.frame().z().as_vec()) < 0.;
+        draft
+            .edit_face(piece, |f| {
+                f.surface = target.clone();
+                f.made_over = None;
+                if flip {
+                    f.sides.swap(0, 1);
+                    for ring in &mut f.loops {
+                        ring.uses.reverse();
+                        for u in &mut ring.uses {
+                            u.sense = u.sense.reversed();
+                        }
+                    }
+                }
+            })
+            .ok_or_else(invalid)?;
+        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+    }
+    let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
+    Ok(made.then(Done::new(body, changes, scx_brep::op::Report::empty(0))))
+}
+
+// Even a small angle can move a distant plane origin by many
+// zones. Compare the candidate translation over the stock before
+// using it to decide which topology event the request reaches.
+fn parallel_target(b: &Brep, source: &Surface, target: &Surface, shift: Vec3) -> bool {
+    let Ok((moved, _)) = source.transformed(&Affine::translation(shift)) else {
+        return false;
+    };
+    b.bounding_box().is_some_and(|bx| {
+        scx_surface::same_surface(&moved, target, &bx, b.resolution())
+            && scx_surface::same_surface(target, &moved, &bx, b.resolution())
+    })
 }
 
 fn topology(faces: &[FaceId]) -> OffsetError {
