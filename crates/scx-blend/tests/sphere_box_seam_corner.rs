@@ -943,3 +943,125 @@ fn a_pick_at_the_seam_s_foot_is_read_before_the_join() {
         Ok([10, 27, 18])
     );
 }
+
+/// The junction of the 6 x 4 box, turned `turn`, rounded 1 on its NURBS twin with geometry
+/// promotion disabled: the seam-free solid. Built, Full-clean, no face read as a sphere or a
+/// torus, one round per side of the box (the seam parts none), and the mitred closed form's
+/// volume. Beside the ten faces of the analytic body stand four slivers, one per corner: the
+/// side rail of the shallower round of a corner runs on past its side face, whose net ends at
+/// the box's edge, and the gap there is a face of its own on that net continued (the pin's
+/// `bevel_gap_patch`, row `PF4342`). They span the 0.099 between the two rounds' ends on the
+/// box's edge, and are there wherever the seam is.
+fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs) {
+    let analytic = joined(6.0, 4.0, turn, proofs);
+    let edges = junction(&analytic);
+    let body = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let out = with_cx_unpromoted(proofs, |cx| {
+        blend_with(&body, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("turned {turn}, {proofs:?}: {e}"))
+            .done
+            .body
+    });
+    let found = with_cx_unpromoted(proofs, |cx| {
+        scx_check::check(&out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "turned {turn}, {proofs:?}: {found:?}"
+    );
+    assert!(
+        out.faces()
+            .all(|f| !matches!(f.surface(), Surface::Torus(_) | Surface::Sphere(_))),
+        "turned {turn}, {proofs:?}: a face was promoted"
+    );
+    let counts = [out.faces().len(), out.edges().len(), out.vertices().len()];
+    assert_eq!(counts, [14, 35, 22], "turned {turn}, {proofs:?}");
+    let nets = out
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .count();
+    assert_eq!(nets, 4, "turned {turn}, {proofs:?}: a round parted");
+    same_solid(vol(&out), mitred_truth(3.0, 2.0, 1.0));
+}
+
+/// Row `PF6352` (case-lab point `corner_nurbs`): the box's corner exactly on the seam of the
+/// sphere's twin. The sphere's corner there is concave between the two rounded edges, as at the
+/// box's other three corners, and the seam running into it is no edge of it. Read as one more
+/// edge, it sent this corner alone down the stepped turn, refused `blend_corner_solve` with
+/// the rails 0.31 apart. The pin refuses it (`Status`).
+#[test]
+fn a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        twin_rounds_as_the_seam_free_solid(corner_turn(6.0, 4.0), proofs);
+    }
+}
+
+/// The pin's `tests/blend_sphere_seam_corner.rs` (SolidCraft #35498, row `PF6320`): the sphere
+/// of radius 50 and the 50 x 50 x 75 box standing on z 0, centred on z and turned so its corner
+/// (25, 25) lies `off` degrees past the sphere's seam (+x), joined; every edge between two
+/// faces rounded 5. Full-clean; the volume and the area.
+fn all_rounded(off: f64, proofs: Proofs) -> [f64; 2] {
+    let body = with_cx(proofs, |cx| {
+        let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
+        let (s, c) = fmath::sin_cos((off - 45.0).to_radians());
+        let at = Point3::new(25.0 * (s - c), -25.0 * (s + c), 0.0);
+        let f = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let b = block(&f, [mm(50.0), mm(50.0), mm(75.0)], cx).unwrap().body;
+        boolean(&ball, &b, BooleanOp::Union, cx).unwrap().body
+    });
+    let edges = body
+        .edges()
+        .filter(|e| {
+            let f: Vec<_> = e.fins().map(|f| f.face).collect();
+            f.len() == 2 && f[0] != f[1]
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(5.0)),
+        section: Section::Circle,
+    }];
+    let (out, found) = with_cx(proofs, |cx| {
+        let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("{off} degrees off, {proofs:?}: {e}"))
+            .done
+            .body;
+        let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+        (out, found)
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{off} degrees off, {proofs:?}: {found:?}"
+    );
+    let area = scx_mass::area(
+        &out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    [vol(&out), area]
+}
+
+/// Row `PF6320`, the pin's `a_corner_on_the_spheres_seam_rounds_as_one_off_it`: the sphere is
+/// symmetric about z, so the box with a corner on its seam and the same box 15 degrees on are
+/// one solid turned. The pin built the corner on the seam lopsided (volumes 5.5e-6 apart) and
+/// turns the seam off the corner first; here the seam is no edge of the corner, so it is
+/// built as the others are. The pin's bound, 1e-6 of each.
+#[test]
+fn a_corner_on_the_sphere_s_seam_rounds_as_one_off_it() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (on, off) = (all_rounded(0.0, proofs), all_rounded(15.0, proofs));
+        for (x, y) in on.into_iter().zip(off) {
+            assert!((x - y).abs() <= 1e-6 * x, "{proofs:?}: {on:?} vs {off:?}");
+        }
+    }
+}

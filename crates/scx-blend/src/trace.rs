@@ -9618,7 +9618,9 @@ fn seam_at_joint(
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
 /// face turns from `e` (row `PF4882`: a cylinder's rim chamfered whole under a ridge roof, its
 /// seam at the ridge's end), leaning back along `e` there ([`leans_toward`] `e`, at the blend's
-/// `size`): a NURBS face with no period that closes exactly along one axis, as
+/// `size`), or leaving it between the two rails' run-ons ([`between_run_ons`], row `PF6352`:
+/// a box's corner on a sphere's NURBS twin, its seam down the sphere from the corner): a NURBS
+/// face with no period that closes exactly along one axis, as
 /// [`seam_at_joint`] reads it at a joined end. The rail beside `e` on that face meets the cut
 /// before the turn's vertex and runs on across it to the turn's mitre, which cuts it back
 /// where the two rails cross; the pin traces it so on the face's domain continued past its
@@ -9647,13 +9649,29 @@ fn seam_at_turn(
             let Surface::Nurbs(n) = face.surface() else {
                 return false;
             };
-            // another asked edge on `f` at `v`: the turn's two blends share `f`
-            let turns_on_f = |v: VertexId| {
-                body.vertex(v).is_some_and(|vx| {
-                    vx.edges().any(|x| {
-                        x.id() != e && rims.is_asked(x.id()) && x.fins().any(|fin| fin.face == f)
-                    })
+            // the other asked edges on `f` at `v`: the turn's two blends share `f`
+            let turning = |v: VertexId| -> Vec<EdgeId> {
+                body.vertex(v).map_or_else(Vec::new, |vx| {
+                    vx.edges()
+                        .filter(|x| {
+                            x.id() != e
+                                && rims.is_asked(x.id())
+                                && x.fins().any(|fin| fin.face == f)
+                        })
+                        .map(scx_brep::Edge::id)
+                        .collect()
                 })
+            };
+            // the seam leaning back along `e`, or leaving `v` between the run-ons of `e` and
+            // the other blend's edge past `v` (row PF6352): either way one rail or the other
+            // crosses it on the way to the mitre
+            let crossed = |x: EdgeId, v: VertexId| {
+                let others = turning(v);
+                !others.is_empty()
+                    && (leans_toward(body, x, e, v, size)
+                        || others
+                            .iter()
+                            .any(|&o| between_run_ons(body, x, [e, o], v, size)))
             };
             d.u.period().is_none()
                 && d.v.period().is_none()
@@ -9668,13 +9686,27 @@ fn seam_at_turn(
                                 && body.edge(x).is_some_and(|xe| {
                                     turns.iter().any(|&v| {
                                         (v == xe.start().id() || v == xe.end().id())
-                                            && turns_on_f(v)
-                                            && leans_toward(body, x, e, v, size)
+                                            && crossed(x, v)
                                     })
                                 })
                         })
                 })
         })
+    })
+}
+
+/// Whether seam `x` leaves the turn's vertex `v` between the run-ons past `v` of its two edges
+/// `pair` (row `PF6352`): leaning back from each by more than the zone over the blend's `size`
+/// ([`leans_toward`]'s measure, its sign turned). Each rail runs on past `v` to the turn's
+/// mitre where they cross, so the seam between the run-ons is crossed by one of them. A
+/// tangent that cannot be read lies between nothing.
+fn between_run_ons(body: &Brep, x: EdgeId, pair: [EdgeId; 2], v: VertexId, size: f64) -> bool {
+    let Some(seam) = crate::runout::leaving(body, x, v) else {
+        return false;
+    };
+    let zone = body.resolution().zone().mm();
+    pair.iter().all(|&b| {
+        crate::runout::leaving(body, b, v).is_some_and(|back| seam.dot(back) * size < -zone)
     })
 }
 
