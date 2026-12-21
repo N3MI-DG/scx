@@ -61,10 +61,10 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
-    UseGeom, VertexId,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, LoopRecord,
+    Origin, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -412,11 +412,24 @@ pub(crate) fn ring(
             crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
         }
     }
+    // a dip's crescent no face at the resolution, not cut: its record on the body
+    for r in creases.iter().filter_map(|c| c.collapsed) {
+        draft.note_removed(r);
+    }
     let Ok((done, changes)) = draft.finish(&doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
     if crate::crease::solids(&done) != crate::crease::solids(body) {
         return Err(unrolled(RollWhy::Blocked { face: round }));
+    }
+    // and its warning, named on the cut face whose plane it lay on
+    for c in creases.iter().filter(|c| c.collapsed.is_some()) {
+        cx.scratch.note_warning(Warning {
+            entity: Entity::Face(c.face),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Closed,
+            },
+        });
     }
     let made = vec![crate::MadeFace {
         face: round,
@@ -1735,7 +1748,155 @@ fn far_cut(
         on_wall: [w0p, w1p],
         seam,
         seam_t,
+        crossing: x,
     })
+}
+
+/// The reaches [`release`] reads a [`Dip`]'s crescent against: `allowed`, the reach scx-check
+/// reads at its vertices and edges (the zone, or their records); `err`, how far a traced
+/// point may stand from the crease (its branch's bound and the net's gap from the round);
+/// `zone`, the resolution's.
+#[derive(Clone, Copy)]
+struct Limits {
+    allowed: f64,
+    err: f64,
+    zone: f64,
+}
+
+/// A gap search's bracket: a spent budget and a stop kept as the op's own, a bracket floating
+/// point cannot cut finer read as it stands (it decides nothing where it straddles), any other
+/// failure the caller's refusal.
+fn gap_or(
+    r: Result<scx_surface::Bracket, scx_surface::GapError>,
+    miss: impl FnOnce() -> InsertError,
+) -> Result<scx_surface::Bracket, InsertError> {
+    use scx_surface::{GapError, Short};
+    match r {
+        Ok(b)
+        | Err(GapError::Undecided {
+            reached: b,
+            why: Short::Precision,
+        }) => Ok(b),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        }) => Err(InsertError::Exhausted(x)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(InsertError::Stopped),
+        Err(_) => Err(miss()),
+    }
+}
+
+/// Whether a [`Dip`]'s crescent is a face at the resolution (review 1221zzSK's release
+/// condition): its vertex on the rib (`at`) and the conic's on the support's seam each stand
+/// from the other side's edges past `allowed` and both points' error, decided on the
+/// constructed curves (the conic over both spans, each piece over its branch). Then `None`:
+/// the dip is built. Where they do not, and each piece and the conic's span beside it lie
+/// within `allowed` of each other both ways all along (no face at the resolution, as two
+/// edges within their reaches are one place), the dip is not cut: the crease is the plain
+/// [`Seam`], and the round's cusp past the plane between it and rail 1's support, thinner
+/// than the gap everywhere, stays, as the void a cut thinner than the resolution would leave
+/// is filled ([`Removal::Closed`]); its record (the cusp's side and volume bounded below).
+/// Near the upper transition the crescent narrows to nothing much faster than its rail
+/// interval does (1.5e-5 mm at lean 30.3, 5.4e-7 at 30.31, rb 0.49). `rail`: rail 1 and its
+/// parameters at the pieces' ends; `ball`: the round's radius (none refuses the cusp).
+///
+/// # Errors
+///
+/// `refused` for a crescent that is neither (a bracket that decides neither, or paired
+/// boundaries apart somewhere though its vertices are not); a spent budget or a stop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one crescent, each read once"
+)]
+fn release(
+    pieces: &[Piece],
+    at: Point3,
+    cut: &Far,
+    rail: (&FaceRail, [f64; 2]),
+    ball: Option<f64>,
+    lim: Limits,
+    refused: impl Fn() -> InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Removed>, InsertError> {
+    use scx_surface::{Aim, curve_curve_gap, point_curve_gap};
+    let [p0, p1] = pieces else {
+        return Err(refused());
+    };
+    let [o0, o1] = cut.over;
+    let whole = Extent1d::new(o0.min(), o1.max()).ok_or_else(&refused)?;
+    let curve_of = |p: &Piece| {
+        let d = p.branch.curve.domain();
+        Extent1d::new(d.min(), d.max())
+            .map(|over| (Curve::Nurbs(Arc::clone(&p.branch.curve)), over))
+            .ok_or_else(&refused)
+    };
+    let traced = [curve_of(p0)?, curve_of(p1)?];
+    let apart = lim.allowed + lim.err;
+    let ask = Aim::Against(apart);
+    let rib_off = gap_or(
+        point_curve_gap(at, &cut.arc, &whole, ask, budget, stop),
+        &refused,
+    )?;
+    let mut separate = rib_off.exceeds(apart) == Some(true);
+    for (c, over) in &traced {
+        let seam_off = gap_or(
+            point_curve_gap(cut.crossing, c, over, ask, budget, stop),
+            &refused,
+        )?;
+        separate = separate && seam_off.exceeds(apart) == Some(true);
+    }
+    if separate {
+        return Ok(None);
+    }
+    // each pair within the reach both ways all along, or the crescent is refused
+    let within = Aim::Against(lim.allowed);
+    let mut width = 0.0_f64;
+    for ((c, over), span) in traced.iter().zip(cut.over) {
+        let there = gap_or(
+            curve_curve_gap(c, over, &cut.arc, &span, within, budget, stop),
+            &refused,
+        )?;
+        let back = gap_or(
+            curve_curve_gap(&cut.arc, &span, c, over, within, budget, stop),
+            &refused,
+        )?;
+        let one =
+            there.exceeds(lim.allowed) == Some(false) && back.exceeds(lim.allowed) == Some(false);
+        if !one {
+            return Err(refused());
+        }
+        width = width.max(there.upper()).max(back.upper());
+    }
+    // what stays past the plane: the round's cusp on rail 1's support between rail 1's parts
+    // past the plane (its ends, the net's seam, outside the pieces' ends) and the crescent.
+    // In a section of the round the ball's circle (radius `rho`) leaves the support's convex
+    // section at least `s^2 / (2 rho)` at `s` from the rail, so the cusp reaches the plane,
+    // where it is no wider than `width`, within `s = sqrt(2 rho width)` of the rail, and is no
+    // wider anywhere: its side at most the rail's length past the plane times `s` (the
+    // sections fanning out by at most `1 + s / rho`), its volume that times `width`
+    let (r1, [t0, t1]) = rail;
+    let rho = ball.ok_or_else(&refused)?;
+    let long = |o: Option<Extent1d>| {
+        o.and_then(|o| r1.curve.length_bracket(o, 0.0).ok())
+            .map(|b| b.upper)
+            .ok_or_else(&refused)
+    };
+    let past = long(Extent1d::new(r1.over.min(), t0))? + long(Extent1d::new(t1, r1.over.max()))?;
+    let s = (2.0 * rho * width).sqrt();
+    let area = past * s * (1.0 + s / rho) * (1.0 + 4.0 * f64::EPSILON);
+    // a positive bound, so a NaN refuses
+    if !(area >= 0.0 && area.is_finite()) {
+        return Err(refused());
+    }
+    Ok(Some(Removed {
+        how: Removal::Closed,
+        area,
+        bound: area * width.max(lim.zone),
+    }))
 }
 
 /// A branch of a crease's trace: its index, its two ends, and whether each lies on the net's
@@ -1784,6 +1945,9 @@ struct Crease {
     /// Where the rib at the round's seam dips back across the cut face's plane ([`Dip`]): the
     /// crease's part from rail 1 back to it across the seam.
     dip: Option<Dip>,
+    /// A dip whose crescent is no face at the resolution, not cut ([`release`],
+    /// [`Removal::Closed`]): its record.
+    collapsed: Option<Removed>,
 }
 
 /// The second crease of a cut across the round's seam where both rails run past the cut
@@ -1794,7 +1958,9 @@ struct Crease {
 /// pieces each from rail 1 to the net's end, meeting on the rib. The rib is kept between the
 /// two meetings. Between the pieces' ends on rail 1 the plane cuts rail 1's support along
 /// its conic ([`far_cut`]), which takes the place of rail 1's part past the plane on the
-/// support and closes, with the two pieces, a planar face of its own on the plane.
+/// support and closes, with the two pieces, a planar face of its own on the plane: built only
+/// where that crescent is a face at the resolution ([`release`]; near the upper transition,
+/// from about lean 30.3023, it is not, and the dip is not cut).
 struct Dip {
     /// The two pieces, the first on the seam's side at the net's `u` min.
     pieces: Vec<Piece>,
@@ -1827,6 +1993,8 @@ struct Far {
     /// Rail 1's support's seam and its parameter where the plane crosses it.
     seam: EdgeId,
     seam_t: f64,
+    /// The seam's point there (the vertex the conic's spans meet at).
+    crossing: Point3,
 }
 
 /// A crease across the round's seam: the net, traced whole round the edge from the edge's
@@ -1862,7 +2030,8 @@ struct Piece {
 /// on the round's seam nor two each from rail 0 on to rail 1 with the rib past the plane
 /// ([`Far`]) nor four, two from rail 0 and two from rail 1 each to the net's end, meeting on
 /// the rib in two places (the rib dipping back across the plane, row PF6104 topology iii:
-/// [`Dip`]).
+/// [`Dip`]), those two places within their vertices' reach of each other, or the dip's
+/// crescent neither a face at the resolution nor within the reach all along ([`release`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of one trace, each read once"
@@ -2116,6 +2285,7 @@ fn creases(
         let mut edge_t = [0.0; 2];
         let mut far = None;
         let mut dip = None;
+        let mut collapsed = None;
         let (pieces, seam) = match ends.as_slice() {
             // one arc from rail 0 back to rail 0
             [(k, pts, [false, false])] => {
@@ -2182,8 +2352,21 @@ fn creases(
                         if on { Ok((t, t)) } else { Err(not_exact()) }
                     };
                 let back = seam_pair(c, d, &on_rail1_end, budget)?;
-                // the two arcs meet the rib apart (their order along it is the write's check)
-                let apart = (two.at - back.at).length() > tol;
+                // the reach the check reads at the dip's vertices and edges (the zone, or
+                // their records: the rail's gap and the branches' bounds), and the error of
+                // the points they stand at (a branch's bound, the net's gap from the round)
+                let mut own4 = 0.0_f64;
+                for k in two.branches.into_iter().chain(back.branches) {
+                    own4 = own4.max(own_of(k).ok_or_else(not_exact)?);
+                }
+                let allowed = res.zone().mm().max(rail1_acc + own4);
+                let err = own4 + gap;
+                // the two arcs meet the rib apart, past the reach of their vertices there
+                // (their order along it is the write's check); nearer, the rib's piece
+                // between them is no edge at the resolution: the lower transition (lean
+                // 29.869446 at rb 0.49), where the arcs reconnect into [`Far`]'s two, which
+                // these pieces do not make (refused)
+                let apart = (two.at - back.at).length() > allowed + err;
                 if !apart {
                     return Err(not_exact());
                 }
@@ -2215,12 +2398,29 @@ fn creases(
                             .ok_or_else(not_exact)?,
                     );
                 }
-                dip = Some(Dip {
-                    pieces: dips,
-                    at: back.at,
-                    rail_end: back.rail_end,
-                    far: cut,
-                });
+                // the crescent a face of its own only where its vertex on the rib and the
+                // conic's on the seam stand apart past the reach; one no face at the
+                // resolution (near the upper transition, lean 30.312363 at rb 0.49) is not
+                // cut, the crease the plain [`Seam`]
+                let lim = Limits {
+                    allowed,
+                    err,
+                    zone: res.zone().mm(),
+                };
+                let rail = (r1, back.rail_t);
+                match release(
+                    &dips, back.at, &cut, rail, face.ball, lim, not_exact, budget, cx.stop,
+                )? {
+                    None => {
+                        dip = Some(Dip {
+                            pieces: dips,
+                            at: back.at,
+                            rail_end: back.rail_end,
+                            far: cut,
+                        });
+                    }
+                    Some(r) => collapsed = Some(r),
+                }
                 (rail_t, edge_t) = (two.rail_t, two.edge_t);
                 let pieces = two
                     .branches
@@ -2321,6 +2521,7 @@ fn creases(
             moved: [false; 2],
             far,
             dip,
+            collapsed,
         });
     }
     Ok(out)
