@@ -85,6 +85,9 @@ pub enum SpringWhy {
     Behind,
     /// A weight would not stay positive.
     Weight,
+    /// The face is neither a plane nor a quadric (or a quadric beside an edge left sharp):
+    /// springs on it are not built yet (row `PF6266`, its shape law open).
+    General,
 }
 
 impl core::fmt::Display for SpringWhy {
@@ -97,6 +100,9 @@ impl core::fmt::Display for SpringWhy {
             Self::Parallel => "the rails run parallel in the face's parameter plane",
             Self::Behind => "the rails cross behind an end in the face's parameter plane",
             Self::Weight => "a weight of the spring would not stay positive",
+            Self::General => {
+                "springs on a face that is neither a plane nor a quadric are not built"
+            }
         })
     }
 }

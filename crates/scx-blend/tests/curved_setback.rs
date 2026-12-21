@@ -20,8 +20,9 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, SectionForm, SetBack, SetbackError, Size,
-    SpringForm, least_setback, plan, setback_fill, setback_hole, setbacks,
+    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, HoleError, SectionForm, SetBack,
+    SetbackError, Size, SpringForm, SpringWhy, least_setback, plan, setback_fill, setback_hole,
+    setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
@@ -677,4 +678,107 @@ fn d_prism_least_on_its_nurbs_twins_is_the_quadrics() {
             );
         }
     }
+}
+
+/// Row `PF6266` (slice 2): the D prism's setbacks on its NURBS twin and on a refined copy,
+/// solved on the nets themselves (the least, the far end's claim, the default within the
+/// room, and the ball's feet in the plane square to the edge), are the quadrics'
+/// (`d_prism_setbacks_are_one_and_a_half_radii_with_their_feet`): the leasts to `2e-3` of
+/// the resolution (a station's Newton and bracket), the chosen setbacks (each its default)
+/// alike, and the feet to `2e-3` of it more (the station along the edge, then Newton to
+/// `1e-13` of the corner's size). An asked setback is held to the same room: 30 along the
+/// arc is taken, 40 refused naming the same largest. The hole there refuses its springs on
+/// the nets (`SpringWhy::General`): not built yet, refused after the setbacks.
+#[test]
+fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
+    let tol = Document::default().resolution().approx().mm();
+    for o in [0.0, 1.0e3] {
+        let prism = Prism::new(o);
+        let want = setbacks(
+            &prism.body,
+            &prism.plan,
+            &prism.asks,
+            prism.corner(),
+            &BlendOptions::default(),
+        )
+        .unwrap();
+        let too_long = |plan: &scx_blend::Plan, body: &Brep| {
+            let corner = corner_at(plan, body, prism.corner().vertex());
+            setbacks(body, plan, &prism.asks, corner, &prism.opts(&[(2, 40.0)]))
+        };
+        let Err(SetbackError::TooLong { largest, .. }) = too_long(&prism.plan, &prism.body) else {
+            panic!("at {o}: 40 along the arc is not refused on the quadrics");
+        };
+        for refine in [false, true] {
+            let label = format!("at {o}, refined {refine}");
+            let body = refined_twin(&prism.body, refine);
+            let plan = plan(
+                &body,
+                &prism.asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let corner = corner_at(&plan, &body, prism.corner().vertex());
+            let got = setbacks(&body, &plan, &prism.asks, corner, &BlendOptions::default())
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_eq!(got.len(), want.len(), "{label}");
+            for w in &want {
+                let g = got.iter().find(|g| g.edge == w.edge).unwrap();
+                for (what, a, b) in [
+                    ("least", g.least.mm(), w.least.mm()),
+                    ("default", g.default.mm(), w.default.mm()),
+                    ("chosen", g.chosen.mm(), w.chosen.mm()),
+                ] {
+                    assert!(
+                        (a - b).abs() <= 2e-3 * tol,
+                        "{label}, edge {:?}: {what} {a} on the nets, {b} on the quadrics",
+                        w.edge
+                    );
+                }
+                assert_eq!(g.faces, w.faces, "{label}");
+                for (a, b) in g.section.iter().zip(&w.section) {
+                    assert!(
+                        (*a - *b).length() <= 4e-3 * tol + 1e-9 * (1.0 + o.abs()),
+                        "{label}, edge {:?}: foot {a:?} on the nets, {b:?} on the quadrics",
+                        w.edge
+                    );
+                }
+            }
+            let arc = prism.opts(&[(2, 30.0)]);
+            let taken = setbacks(&body, &plan, &prism.asks, corner, &arc)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert!(
+                taken
+                    .iter()
+                    .any(|s| s.edge == prism.edges[2] && (s.chosen.mm() - 30.0).abs() < 1e-12),
+                "{label}: 30 along the arc"
+            );
+            match too_long(&plan, &body) {
+                Err(SetbackError::TooLong { largest: l, .. }) => assert!(
+                    (l.mm() - largest.mm()).abs() <= 4e-3 * tol,
+                    "{label}: room {} on the nets, {} on the quadrics",
+                    l.mm(),
+                    largest.mm()
+                ),
+                other => panic!("{label}: 40 along the arc gave {other:?}"),
+            }
+            match setback_hole(&body, &plan, &prism.asks, corner, &BlendOptions::default()) {
+                Err(HoleError::Spring {
+                    why: SpringWhy::General,
+                    ..
+                }) => {}
+                other => panic!("{label}: the hole gave {other:?}"),
+            }
+        }
+    }
+}
+
+/// The corner of `plan` at `vertex` of `body`.
+fn corner_at<'a>(plan: &'a scx_blend::Plan, body: &Brep, vertex: scx_brep::VertexId) -> &'a Corner {
+    plan.corners()
+        .iter()
+        .find(|c| c.vertex() == vertex && body.vertex(vertex).is_some())
+        .expect("the corner")
 }

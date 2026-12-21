@@ -5483,6 +5483,15 @@ pub enum SetbackError {
         /// The step that failed.
         why: CrossingMiss,
     },
+    /// At a corner solved on its faces (row `PF6266`), the end of the round along `edge` at
+    /// its setback (its ball's feet in the plane square to the edge) was not found, or failed
+    /// a check: [`CrossingMiss::Oblique`] where the ball's path there is not along the edge.
+    NoSection {
+        /// The round's edge.
+        edge: EdgeId,
+        /// The step that failed.
+        why: CrossingMiss,
+    },
     /// The work budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the operation.
@@ -5506,6 +5515,24 @@ pub enum CrossingMiss {
     NearerFoot,
     /// A ball's centre has no station on its round's edge.
     NoStation,
+    /// The ball's path at a round's end is not along its edge: its contact circle is not in
+    /// the plane square to the edge there (an oblique end), which the section does not take.
+    Oblique,
+}
+
+impl CrossingMiss {
+    /// What failed, in words.
+    const fn says(self) -> &'static str {
+        match self {
+            Self::NoFoot => "a point has no foot on a face",
+            Self::Singular => "a step is singular",
+            Self::NotFound => "Newton did not settle",
+            Self::OffDomain => "a foot lies off its surface",
+            Self::NearerFoot => "a face comes nearer a ball than its radius",
+            Self::NoStation => "a ball has no station on its edge",
+            Self::Oblique => "the ball's path is not along the edge",
+        }
+    }
 }
 
 impl SetbackError {
@@ -5562,14 +5589,12 @@ impl fmt::Display for SetbackError {
             Self::NoCrossing { why, .. } => write!(
                 f,
                 "the rails beside the face were not found crossing on it: {}",
-                match why {
-                    CrossingMiss::NoFoot => "the vertex has no foot on a face",
-                    CrossingMiss::Singular => "a step is singular",
-                    CrossingMiss::NotFound => "Newton did not settle",
-                    CrossingMiss::OffDomain => "a foot lies off its surface",
-                    CrossingMiss::NearerFoot => "a face comes nearer a ball than its radius",
-                    CrossingMiss::NoStation => "a ball has no station on its edge",
-                }
+                why.says()
+            ),
+            Self::NoSection { why, .. } => write!(
+                f,
+                "the round's end along the edge was not found on its faces: {}",
+                why.says()
             ),
             Self::Exhausted(_) => write!(f, "the work budget ran out"),
             Self::Stopped => write!(f, "the operation was stopped"),
@@ -5670,7 +5695,9 @@ fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, S
 /// [`SetbackError::NotLine`], [`SetbackError::NotPlanar`] and [`SetbackError::FaceCorner`]
 /// where the closed form does not hold; [`SetbackError::NoSize`] for a round the plan does
 /// not hold; [`SetbackError::TooShort`] for an asked setback under the least, and
-/// [`SetbackError::TooLong`] for one past the edge's room ([`room`]).
+/// [`SetbackError::TooLong`] for one past the edge's room ([`room`]). On faces neither
+/// closed form takes, solved on the faces (row `PF6266`, as [`least_setback`]):
+/// [`SetbackError::NotRing`], [`SetbackError::NoCrossing`] and [`SetbackError::NoSection`].
 pub fn setbacks(
     body: &Brep,
     plan: &Plan,
@@ -5681,6 +5708,22 @@ pub fn setbacks(
     // beside a curved face (#2343): its own setbacks, where the corner is in its terms
     if let Some(c) = curved::curved_setbacks(body, plan, asks, corner, opts)? {
         return Ok(c.ends.into_iter().map(|e| e.set).collect());
+    }
+    // on faces neither closed form takes (a NURBS face, a torus, a quadric beside a sharp
+    // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
+    // `least_setback` chooses. perf: no budget reaches here (this signature has none); the
+    // solves are bounded (at most STEPS Newton steps a crossing and a section, and the
+    // certified inverts that seed and check them), and a stop is not polled
+    if curved::general::takes(body, plan, corner) {
+        return curved::general::setbacks(
+            body,
+            plan,
+            asks,
+            corner,
+            opts,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
     }
     let v = corner.vertex();
     let blended = corner.blended();
@@ -8988,6 +9031,7 @@ impl scx_brep::Located for SetbackError {
             | Self::NoSize { edge }
             | Self::TooShort { edge, .. }
             | Self::TooLong { edge, .. }
+            | Self::NoSection { edge, .. }
             | Self::LawNotLinear { edge } => edge.loci(),
             Self::NotPlanar { face }
             | Self::FaceCorner { face }

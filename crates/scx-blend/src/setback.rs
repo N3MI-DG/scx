@@ -55,7 +55,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks};
+use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks, general};
 use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, setbacks};
 
 pub(crate) mod piece;
@@ -365,6 +365,10 @@ impl HoleError {
             | Self::NotCircle { .. }
             | Self::Setback(_)
             | Self::Seam { .. } => Some("BL14g"),
+            Self::Spring {
+                why: SpringWhy::General,
+                ..
+            } => Some("PF6266"),
             _ => None,
         }
     }
@@ -572,6 +576,16 @@ pub(crate) fn hole(
         return curved_hole(v, &curved);
     }
     let sets = setbacks(body, plan, asks, corner, opts)?;
+    // row PF6266: at a corner on faces neither closed form takes (a NURBS face, a torus, a
+    // quadric beside a sharp edge) the setbacks are solved on the faces, but no spring on
+    // such a face is built yet (its shape law is open): refused, explicitly, after the
+    // setbacks' own refusals
+    if let Some(face) = general::curved_face(body, plan, corner) {
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::General,
+        });
+    }
     let order = loop_order(v, &sets)?;
     let scale = sets.iter().fold(0.0_f64, |m, s| m.max(s.chosen.mm()));
     let n = order.len();
@@ -949,6 +963,16 @@ fn turn_hole(
     let sharps = corner.others();
     let first = *sharps.first().ok_or(bad_loop)?;
     let sets = setbacks(body, plan, asks, corner, opts)?;
+    // row PF6266: at a corner on faces neither closed form takes (a NURBS face, a torus, a
+    // quadric beside a sharp edge) the setbacks are solved on the faces, but no spring on
+    // such a face is built yet (its shape law is open): refused, explicitly, after the
+    // setbacks' own refusals
+    if let Some(face) = general::curved_face(body, plan, corner) {
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::General,
+        });
+    }
     // the two faces of a sharp edge
     let faces_of = |e: EdgeId| -> Result<[FaceId; 2], HoleError> {
         let not_taken = HoleError::SharpEdge { edge: e };

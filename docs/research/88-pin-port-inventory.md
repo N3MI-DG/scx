@@ -141525,3 +141525,23 @@ bytes again after the read did not show it: the loss was stable.
   a foot in its surface's domain is not checked against the face's trim. Not tagged yet (Owed code asked of main).
 - retries: none. slow-downs: none on any built case (the closed forms' corners take the same path; the new route
   runs only where main refused). pin-shape: none (own design). forgone: none. splits: none added.
+
+## PF6266 as built (12-21, setback-general-2, slice 2): setbacks and sections solved on the faces
+- `corner::setbacks` takes the general route where `general::takes` (after `curved_setbacks`, before `clearing`; the
+  same up-front choice as `least_setback`): `general::setbacks` gives each round's least, the far end's claim, the
+  default within the room and the asked or chosen setback as `curved_setbacks` does, and its section by
+  `Net::section`: Newton in the four parameters of the ball's feet on its two faces, the centre in the plane square to
+  the edge at the setback, seeded by the faces' certified nearest points to the tangent-plane centre; checked (feet
+  in domain, no nearer foot), and the ball's path `n_0 x n_1` along the edge to `tol / r`, else refused
+  `NoSection { why: Oblique }` (t2 zzPR: the contact circle is square to the path, not to the edge; oblique ends are
+  not built). A far corner on a face that is no quadric claims its own least (`general::far_claim`, `general::least`).
+- Holes: `setback_hole`/`hole` and `turn_hole` on such a corner compute the setbacks (their refusals first) and then
+  refuse `HoleError::Spring { why: SpringWhy::General }` (row PF6266): springs on a general face wait on the shape
+  law (t2 zzPR). The blend's corner route still refuses these corners up front (`planar`), as on main.
+- Owed: `CrossingNewton = 75` (pending; the crossing and section Newton, no Prove arm).
+- Tests: corner.rs `the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form`; curved_setback.rs
+  `d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics` (twin and refined, o = 0 and 1e3; asked 30/40 on the arc).
+- retries: none. slow-downs: none on built cases (route chosen up front; only corners main refused take it); `setbacks`
+  and a far claim there run without a budget (the public signature has none), bounded by STEPS per solve.
+- splits: `curved_setbacks`' far claim still reads 0 for a far corner on a free-form face (`claim`), where the general
+  route solves it; the gap is in the quadric route (row asked).
