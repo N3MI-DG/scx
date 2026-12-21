@@ -17,7 +17,13 @@
 //!   in [`Converted::inexact`], and such curves counted in [`Converted::curves_left`]
 //!   (scx-lab-pin).
 //!
-//! The same JSON on both sides: `nurbs: {node, exact, error, inputs: [...]}`.
+//! The final operation then runs on scx with geometry promotion disabled (PF6194,
+//! [`scx_brep::op::Settings::disable_geometry_promotion`]): an operation does not prove a
+//! converted face a plane, or a curve a line, mid-operation and take the analytic route, so
+//! the twin exercises the NURBS routes. The pin has no such switch: its operations recognise
+//! as they always do. [`Conversion::promotion`] says which ran.
+//!
+//! The same JSON on both sides: `nurbs: {node, exact, error, promotion, inputs: [...]}`.
 
 use crate::json::Json;
 
@@ -75,6 +81,10 @@ pub struct Conversion {
     pub inputs: Vec<Converted>,
     /// Why the conversion failed, where it did (the final operation is then not made).
     pub error: Option<String>,
+    /// Whether the final operation ran with geometry promotion (its mid-operation recognition
+    /// of NURBS geometry as analytic): `false` on scx, which disables it for the twin
+    /// (PF6194); `true` on the pin, which has no switch.
+    pub promotion: bool,
 }
 
 impl Conversion {
@@ -94,6 +104,7 @@ impl Conversion {
             .with("node", self.node)
             .with("exact", self.exact())
             .with("error", self.error.clone())
+            .with("promotion", if self.promotion { "on" } else { "disabled" })
             .with("inputs", inputs)
     }
 }

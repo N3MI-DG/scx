@@ -298,6 +298,10 @@ fn intersection_has_material(
         Labels::PLAIN,
         false,
         scx_brep::op::MergeFaces::KeepOperandEdges,
+        // only whether material is left is read, which no face's surface kind changes; this
+        // test has no context (it proves under `Proofs::Prove` whatever the caller's), so
+        // it keeps promotion as before (PF6194)
+        true,
         doc,
         budget,
         stop,

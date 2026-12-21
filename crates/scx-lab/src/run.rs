@@ -1026,21 +1026,27 @@ fn build_all(
 ) -> (Built, Option<Conversion>) {
     let doc = scx_brep::Document::default();
     let settings = Settings::new().with_proofs(mode.proofs());
+    // the NURBS twin's final operation runs with geometry promotion disabled (PF6194), so it
+    // takes the NURBS routes rather than proving its converted faces analytic again
+    let twin = settings.with_geometry_promotion_disabled(true);
     let need = needed(case);
     let last = case.nurbs().then(|| case.final_operation()).flatten();
     let mut conversion = None;
     let mut built: Built = Vec::new();
     for i in 0..case.nodes.len() {
-        let r = need.contains(&i).then(|| {
-            let mut cx = Cx::new(&doc, &settings, scratch, stop, &NoTrace);
-            match &last {
-                Some((n, inputs)) if *n == i => {
-                    let (r, c) = build_converted(case, i, inputs, &mut built, &mut cx);
-                    conversion = Some(c);
-                    r
-                }
-                _ => build(case, i, &built, &mut cx),
+        let r = need.contains(&i).then(|| match &last {
+            Some((n, inputs)) if *n == i => {
+                let mut cx = Cx::new(&doc, &twin, scratch, stop, &NoTrace);
+                let (r, c) = build_converted(case, i, inputs, &mut built, &mut cx);
+                conversion = Some(c);
+                r
             }
+            _ => build(
+                case,
+                i,
+                &built,
+                &mut Cx::new(&doc, &settings, scratch, stop, &NoTrace),
+            ),
         });
         built.push(r);
     }
@@ -1059,6 +1065,7 @@ fn build_converted(
 ) -> (Result<Made, NotMade>, Conversion) {
     let mut c = Conversion {
         node: i,
+        promotion: cx.promotes(),
         ..Conversion::default()
     };
     let mut kept = Vec::new();

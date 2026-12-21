@@ -74,7 +74,13 @@ pub fn nurbs_text(j: Option<&Json>) -> Option<String> {
     } else {
         format!("{} faces not exact ({})", inexact.len(), inexact.join("; "))
     };
-    Some(format!("{faces}; {curves} curves not NURBS"))
+    // scx runs the twin with geometry promotion disabled (PF6194); the pin has no switch
+    let promotion = match text(j.get("promotion")).as_deref() {
+        Some("disabled") => "; geometry promotion disabled",
+        Some("on") => "; geometry promotion on",
+        _ => "",
+    };
+    Some(format!("{faces}; {curves} curves not NURBS{promotion}"))
 }
 
 /// The comparison at one point: both sides' numbers, how they stand, the edges that differ,

@@ -622,6 +622,8 @@ fn build(
     if convert {
         *conversion = Some(Conversion {
             node: i,
+            // the pin has no switch: its operations recognise NURBS geometry as they always do
+            promotion: true,
             ..Conversion::default()
         });
     }

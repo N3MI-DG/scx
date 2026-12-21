@@ -111,6 +111,13 @@ impl<'a> Cx<'a> {
         self.settings.proofs.defers()
     }
 
+    /// Whether this operation may promote general geometry to an analytic form mid-operation
+    /// ([`Settings::promotes`], row `PF6194`): the test a promotion site asks first.
+    #[must_use]
+    pub const fn promotes(&self) -> bool {
+        self.settings.promotes()
+    }
+
     /// Whether this operation takes the pin's sampled decisions at named sites
     /// ([`Proofs::samples`]: under [`Proofs::Sample`] only).
     #[must_use]
@@ -364,6 +371,15 @@ pub struct Settings {
     pub budget: u64,
     /// Whether refinement-only proofs run or are deferred (research 99, fast mode).
     pub proofs: Proofs,
+    /// Whether operations skip **geometry promotion** (row `PF6194`): the mid-operation test
+    /// that general geometry (a NURBS or fitted face, curve or net) is really analytic (a
+    /// plane, a line, an extrusion) and the switch to the analytic route that follows. Off
+    /// (`false`, the default) keeps every such test. On, each promotion site answers "not
+    /// analytic": the general route runs, or the operation refuses with its own typed error
+    /// where it has none. Tests on the stored kind (`Surface::Plane`), planes an operation
+    /// builds from its own data, and import or display recognition are not promotion and run
+    /// either way. The case lab sets it on its NURBS twins, so they exercise NURBS routes.
+    pub disable_geometry_promotion: bool,
 }
 
 impl Settings {
@@ -374,6 +390,7 @@ impl Settings {
             seed: Rng::DEFAULT_SEED,
             budget: u64::MAX,
             proofs: Proofs::Prove,
+            disable_geometry_promotion: false,
         }
     }
 
@@ -396,6 +413,21 @@ impl Settings {
     pub const fn with_proofs(mut self, proofs: Proofs) -> Self {
         self.proofs = proofs;
         self
+    }
+
+    /// These settings with geometry promotion disabled (`true`) or kept (`false`)
+    /// ([`Settings::disable_geometry_promotion`]).
+    #[must_use]
+    pub const fn with_geometry_promotion_disabled(mut self, disabled: bool) -> Self {
+        self.disable_geometry_promotion = disabled;
+        self
+    }
+
+    /// Whether a promotion site may test general geometry for an analytic form
+    /// ([`Settings::disable_geometry_promotion`] off).
+    #[must_use]
+    pub const fn promotes(&self) -> bool {
+        !self.disable_geometry_promotion
     }
 
     /// A fresh budget of the limit.
