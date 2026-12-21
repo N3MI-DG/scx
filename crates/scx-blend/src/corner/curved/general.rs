@@ -198,7 +198,7 @@ fn reach(surface: &Surface) -> f64 {
         Surface::Nurbs(_) | Surface::Procedural(_) => {
             return net_under(surface).map_or(f64::INFINITY, |n| {
                 n.points()
-                    .as_slice()
+                    .points()
                     .iter()
                     .flatten()
                     .fold(0.0_f64, |m, x| m.max(x.abs()))
@@ -255,7 +255,7 @@ impl Side {
             turn(suv.cross(sv) + su.cross(svv)),
         ];
         Some(Station {
-            p: j.point().to_vec(),
+            p: j.point(),
             d: [su, sv],
             n: n * self.out,
             dn,
@@ -294,7 +294,7 @@ impl Side {
         };
         let weights = net.weights().map_or(1.0, |w| {
             let (lo, hi) = w
-                .as_slice()
+                .points()
                 .iter()
                 .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &x| {
                     (lo.min(x), hi.max(x))
