@@ -101,6 +101,20 @@ impl Evaluator<'_> {
         if let Some((budget, stop)) = &mut meter {
             scx_field::charge(budget, stop, self.tape.len() as u64)?;
         }
+        self.trace_ranges(b, meter, false)?
+            .last()
+            .copied()
+            .ok_or(Error::Invalid)
+    }
+
+    // The caller validates the domain and reserves instruction work. When
+    // specializing, also cover the CPU's scaled primitive calculations.
+    pub(super) fn trace_ranges(
+        &self,
+        b: Aabb,
+        mut meter: Meter,
+        execution: bool,
+    ) -> Result<Vec<Interval>, Error> {
         let fields = self.resolve_externals(&meter)?;
         let mut boxes = Vec::with_capacity(self.frames.len() + 1);
         boxes.push(b);
@@ -140,6 +154,7 @@ impl Evaluator<'_> {
                 }
                 Instruction::Rotate(i, _) => at(&ranges, i)?,
                 Instruction::External(..) => external.next().ok_or(Error::Defect)?,
+                _ if execution => super::regional::ranges::primitive(ins, at(&boxes, *frame)?)?,
                 _ => self.leaf(ins)?.bounds(at(&boxes, *frame)?)?,
             };
             if !range.lo.is_finite() || !range.hi.is_finite() || range.lo > range.hi {
@@ -147,6 +162,6 @@ impl Evaluator<'_> {
             }
             ranges.push(range);
         }
-        ranges.last().copied().ok_or(Error::Invalid)
+        Ok(ranges)
     }
 }
