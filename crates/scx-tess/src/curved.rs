@@ -216,7 +216,7 @@ impl Rules {
             edge: spec.edge_length().map(Length::mm),
             ask: spec.ask(),
             most: f64::INFINITY,
-            shaped: spec.min_angle().is_some(),
+            shaped: spec.curved_min_angle().is_some(),
             cap: None,
             cap_basis: None,
             folds: false,
