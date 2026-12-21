@@ -1001,6 +1001,17 @@ fn a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it() {
     }
 }
 
+/// Row `PF6209` (case-lab point `seam_off_corner_nurbs`): the box turned 40 degrees, the twin's
+/// seam ending inside one round. It is turned in the net's `u` to the nearer corner first, as
+/// the analytic sphere's is (row `PF6154`), and parts no round: before, 15 faces. The pin
+/// refuses it (`BlendFailed`).
+#[test]
+fn a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        twin_rounds_as_the_seam_free_solid(40_f64.to_radians(), proofs);
+    }
+}
+
 /// The pin's `tests/blend_sphere_seam_corner.rs` (SolidCraft #35498, row `PF6320`): the sphere
 /// of radius 50 and the 50 x 50 x 75 box standing on z 0, centred on z and turned so its corner
 /// (25, 25) lies `off` degrees past the sphere's seam (+x), joined; every edge between two
