@@ -133,6 +133,7 @@ mod sc_d6b_cuts;
 mod sc_d8_cases;
 mod sc_repin_c17_booleans;
 mod sc_repin_c18_booleans;
+mod sc_repin_c24_pole_touch;
 mod sc_sheet_cuts;
 mod scaled_trace;
 mod seam_drill;
