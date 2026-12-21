@@ -1753,6 +1753,15 @@ impl App {
             if let Some(sig) = &p.signature {
                 ui.label(RichText::new(format!("signature {sig}")).small());
             }
+            // a truth point (PF6093): the truth, each kernel's distance and who is right
+            let full = self
+                .report
+                .as_ref()
+                .filter(|(s, _)| *s == Scope::Full && !self.building)
+                .map(|(_, r)| scx_lab::points::Answer::of_scx(r));
+            for line in points::truth_lines(p, full.as_ref()).unwrap_or_default() {
+                ui.label(RichText::new(line).small());
+            }
             // the CI's judgement is of the Full check: say so when it is that
             match self.report.as_ref().filter(|(s, _)| *s == Scope::Full) {
                 Some((_, r)) if !self.building => {

@@ -60,7 +60,7 @@ pub struct Card {
     pub points: usize,
     /// The known failures among them.
     pub known: usize,
-    /// The points scx is ahead of the pin on.
+    /// The points scx is ahead of the pin on (`ahead`, and `truth` points: PF6093).
     pub ahead: usize,
 }
 
@@ -78,7 +78,8 @@ impl Card {
         for p in list.list() {
             match p.expect {
                 scx_lab::points::Expect::Known(_) => known += 1,
-                scx_lab::points::Expect::Ahead => ahead += 1,
+                // a truth the pin misses (PF6093): scx is ahead of the pin there too
+                scx_lab::points::Expect::Ahead | scx_lab::points::Expect::Truth(_) => ahead += 1,
                 scx_lab::points::Expect::Match => {}
             }
         }
@@ -269,13 +270,14 @@ pub fn values_text(p: &scx_lab::points::TestPoint, defaults: &scx_lab::Point) ->
 }
 
 /// A point's expected standing in a word or two, and whether it is a known failure: `match`,
-/// `ahead`, `known PF1234`.
+/// `ahead`, `truth` (PF6093), `known PF1234`.
 #[must_use]
 pub fn status_word(p: &scx_lab::points::TestPoint) -> (String, bool) {
     use scx_lab::points::Expect;
     match &p.expect {
         Expect::Match => ("match".to_string(), false),
         Expect::Ahead => ("ahead".to_string(), false),
+        Expect::Truth(_) => ("truth".to_string(), false),
         Expect::Known(_) => (
             format!(
                 "known{}",
@@ -1342,6 +1344,12 @@ mod tests {
         let mut k = p.clone();
         k.expect = scx_lab::points::Expect::Ahead;
         assert_eq!(status_word(&k), ("ahead".to_string(), false));
+        k.expect = scx_lab::points::Expect::Truth(scx_lab::points::Truth {
+            volume: 1000.0,
+            tol: 0.001,
+            bug: "a-slug".to_string(),
+        });
+        assert_eq!(status_word(&k), ("truth".to_string(), false));
     }
 
     #[test]
