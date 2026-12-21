@@ -4185,6 +4185,10 @@ struct Tracer<'a> {
     /// PF1992, [`room`]): each step is cut where a foot's prediction leaves its domain, and
     /// the march ends where a foot stands on that boundary. `None` elsewhere.
     grown: Option<room::Domains>,
+    /// The planned end of a run on past a net's open end (row PF1992, [`room::EndCut`]): the
+    /// march ends at its first knot whose section lies wholly past the end faces' planes, as
+    /// the pin solves the sections past an end only up to there. `None` elsewhere.
+    planned: Option<&'a room::EndCut>,
 }
 
 /// The boundary queries of a march and of the tracers made from it (`..tracer`), each
@@ -5533,6 +5537,7 @@ fn run<R: Reach>(
         exit_past_end: None,
         proofs: rims.proofs(),
         grown: None,
+        planned: None,
     };
 
     let speed = |t: f64| spine.jet::<1>(t, Approach::Above).d[0].length();
@@ -11160,6 +11165,18 @@ impl<'a> Tracer<'a> {
         let mut at_bound: Option<ExtensionLimit> = None;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
+            // row PF1992: a run on past a net's open end goes no farther than its planned end,
+            // the first knot whose section lies wholly past the end faces' planes (the pin's
+            // sections past an end stop there, `support_plan.rs`): its search past it would
+            // only meet what the net does not keep (the touching pipes' arc run on to the
+            // pipes' touching point, where its sections vanish and the march stalls)
+            if !leg.spans.is_empty()
+                && here
+                    .planned
+                    .is_some_and(|cut| cut.past(cur.near().feet[0], cur.near().feet[1]))
+            {
+                break;
+            }
             // past a knot of the spine the next piece's derivatives (the trace the caller
             // samples too, its difference read on that side: row PF4411; the pin's other
             // sampled traces step across as they did)
@@ -14183,6 +14200,7 @@ mod tests {
             exit_past_end: None,
             proofs: Proofs::Prove,
             grown: None,
+            planned: None,
         }
     }
 
@@ -15425,6 +15443,7 @@ mod tests {
             exit_past_end: None,
             proofs: Proofs::Prove,
             grown: None,
+            planned: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

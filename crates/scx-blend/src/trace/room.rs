@@ -29,8 +29,10 @@
 
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_num::domain::ParamDomain;
+use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
 use scx_surface::Surface;
@@ -295,6 +297,51 @@ fn dir(end: usize) -> f64 {
     if end == 0 { -1.0 } else { 1.0 }
 }
 
+/// The planes of the end faces that cut a net at an open end past its rails' ends, each
+/// normal turned away from the run's inside: the pin's planned end there
+/// (`fillet_executive/session/support_plan.rs`, `planned.rs`: the rails' ends on the end face,
+/// the net built one section past them, `LastPieceEnd::of_end`). The pin solves the sections
+/// past an end only up to that end, never on to its supports' grown boundary: the grown
+/// domains bound where a foot may be solved ([`Room`]), the planned end where the trace stops
+/// (t2 1221zzRL, search vs keep).
+#[derive(Clone, Debug)]
+pub(crate) struct EndCut {
+    outs: Vec<(Point3, Vec3)>,
+}
+
+impl EndCut {
+    /// The cut by `planes`, oriented away from `inner`, a point on the run's inside; `None`
+    /// where there is no plane (the run is then kept by its room alone).
+    pub(crate) fn new(planes: &[Frame], inner: Point3) -> Option<Self> {
+        if planes.is_empty() {
+            return None;
+        }
+        let outs = planes
+            .iter()
+            .map(|f| {
+                let z = f.z().as_vec();
+                let n = if z.dot(inner - f.origin()) > 0.0 {
+                    -z
+                } else {
+                    z
+                };
+                (f.origin(), n)
+            })
+            .collect();
+        Some(Self { outs })
+    }
+
+    /// Whether the section on the feet `p` and `q` lies wholly past every plane: both feet
+    /// past each by more than their chord (a round's arc is at most a half turn, inside the
+    /// circle on its chord; a chamfer is its chord).
+    pub(crate) fn past(&self, p: Point3, q: Point3) -> bool {
+        let w = (q - p).length();
+        self.outs
+            .iter()
+            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w)
+    }
+}
+
 /// Each of `blend`'s supports' domains grown as the pin grows its base surfaces' before a
 /// trace past an end (module docs): `faces` the edge `e`'s faces the supports are read on,
 /// `reach` WR-609's (`2 d + r`, [`super`]'s).
@@ -467,7 +514,7 @@ pub(crate) fn along_reach(
     if v0 == v1 {
         return 0.0;
     }
-    let leaving = |x: EdgeId, v| -> Option<scx_num::vector3d::Vec3> {
+    let leaving = |x: EdgeId, v| -> Option<Vec3> {
         let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
         let ends = body.edge(x)?.ends();
         let (t, sign, side) = if ends[0] == v {
@@ -524,9 +571,26 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use scx_num::frame::Frame;
     use scx_num::units::Length;
-    use scx_num::vector3d::Point3;
+
+    /// Row PF1992: the planned end past an end face z = 2, the run's inside below it. A section
+    /// lies past it where both feet stand above the plane by more than their chord: feet 2
+    /// apart at z 4.5 are past (2.5 > 2); at z 3.5 the lower foot is not (1.5 < 2), as the
+    /// arc on that chord can still dip to the plane; with no plane there is no planned end.
+    #[test]
+    fn a_section_is_past_the_end_faces_where_both_feet_clear_them_by_its_chord() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let plane = Frame::new(Point3::new(0.0, 0.0, 2.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        // the plane's normal is turned away from the inside whichever way it was made
+        for z in [up, -up] {
+            let plane = Frame::new(plane.origin(), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let cut = EndCut::new(&[plane], Point3::new(0.0, 0.0, -5.0)).unwrap();
+            assert!(cut.past(Point3::new(0.0, 0.0, 4.5), Point3::new(2.0, 0.0, 4.5)));
+            assert!(!cut.past(Point3::new(0.0, 0.0, 3.5), Point3::new(0.0, 2.0, 5.5)));
+            assert!(!cut.past(Point3::new(0.0, 0.0, -4.5), Point3::new(2.0, 0.0, -4.5)));
+        }
+        assert!(EndCut::new(&[], Point3::new(0.0, 0.0, 0.0)).is_none());
+    }
 
     /// The pin's along-edge reach (`oblique_end_reach`): a prism's top edge from (0, 0) to
     /// (10, 0) whose top face's side leaves its end (10, 0) back toward (14, 10), an obtuse

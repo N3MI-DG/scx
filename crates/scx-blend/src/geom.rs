@@ -4271,10 +4271,7 @@ fn build_face(
         if !on {
             continue;
         }
-        let planes = ends
-            .get(end)
-            .map(|e| end_planes(body, e))
-            .unwrap_or_default();
+        let planes = ends.get(end).map_or_else(Vec::new, |e| end_planes(body, e));
         let planned = (planes.as_slice(), inner);
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
@@ -4890,12 +4887,12 @@ fn run_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
-    let on =
-        crate::trace::past_end(ctx.body, run, end, ctx.tol, budget, stop).map_err(|cause| {
-            match cause {
-                crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                _ => GeomError::Stopped,
-            }
+    // the march stops at the planned end, as the pin's sections past an end do
+    let cut = crate::trace::room::EndCut::new(planned.0, planned.1);
+    let on = crate::trace::past_end(ctx.body, run, end, cut.as_ref(), ctx.tol, budget, stop)
+        .map_err(|cause| match cause {
+            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+            _ => GeomError::Stopped,
         })?;
     // the net runs on over the marched leg as far as its spans keep both feet in their grown
     // domains, proved over each span (t2 1221zzRL): the march's clipped predictor does not
@@ -4959,7 +4956,7 @@ fn end_planes(body: &Brep, end: &EndAt) -> Vec<Frame> {
     };
     let planes: Option<Vec<Frame>> = faces
         .iter()
-        .map(|&f| match body.face(f).map(|face| face.surface()) {
+        .map(|&f| match body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Plane(p)) => Some(*p.frame()),
             _ => None,
         })
@@ -4987,33 +4984,15 @@ fn planned_until(
     planes: &[Frame],
     inner: Point3,
 ) -> Option<f64> {
-    if planes.is_empty() {
-        return None;
-    }
+    let cut = crate::trace::room::EndCut::new(planes, inner)?;
     let sign = if end == 0 { -1.0 } else { 1.0 };
-    // each plane's normal oriented away from the run's inside
-    let outs: Vec<(Point3, Vec3)> = planes
-        .iter()
-        .map(|f| {
-            let z = f.z().as_vec();
-            let n = if z.dot(inner - f.origin()) > 0.0 {
-                -z
-            } else {
-                z
-            };
-            (f.origin(), n)
-        })
-        .collect();
     let [s0, s1] = blend.supports();
     // whether the section at `t` lies wholly past every plane, its feet read on the rails
     let past = |t: f64| {
-        let (p, q) = (
+        cut.past(
             s0.surface().point(s0.rail().point(t)),
             s1.surface().point(s1.rail().point(t)),
-        );
-        let w = (q - p).length();
-        outs.iter()
-            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w)
+        )
     };
     let ordered: Vec<&RailSpan> = if end == 0 {
         spans.iter().rev().collect()

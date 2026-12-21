@@ -433,6 +433,7 @@ impl Rolling<'_> {
             exit_past_end: None,
             proofs: self.run.proofs(),
             grown: None,
+            planned: None,
         };
         let face = pick(self.faces, first);
         let other = pick(self.faces, !first);

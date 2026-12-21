@@ -22,6 +22,7 @@
 //!
 //! [`trace_past`]: super::trace_past
 
+use super::room::EndCut;
 use super::{Run, Tracer, own_closes, placeholder, valleys_on};
 use scx_brep::Brep;
 use scx_curve::Curve2;
@@ -32,7 +33,8 @@ use scx_surface::blend::{Blend, RailSpan, rail_curve_closed};
 use crate::TraceError;
 use crate::chain::curve_of;
 
-/// `run` with its spans marched on past its `end` (0 or 1, the module docs). `None` where there is nothing to run on: a
+/// `run` with its spans marched on past its `end` (0 or 1, the module docs), no farther than
+/// its planned end where the end faces' planes `planned` cut it ([`EndCut`]). `None` where there is nothing to run on: a
 /// closed-form run (its ends are its faces' edges), a run that closes on a vertex at that
 /// end, spans already at the run's limit, or a march that does not go on (its first station
 /// not solved, a fold, a stall); the net is then built over the run as traced.
@@ -44,6 +46,7 @@ pub(crate) fn past_end(
     body: &Brep,
     run: &Run,
     end: usize,
+    planned: Option<&EndCut>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -53,13 +56,14 @@ pub(crate) fn past_end(
         Err(_) => Ok(None),
         ok => ok,
     };
-    typed(march_past(body, run, end, tol, budget, stop))
+    typed(march_past(body, run, end, planned, tol, budget, stop))
 }
 
 fn march_past(
     body: &Brep,
     run: &Run,
     end: usize,
+    planned: Option<&EndCut>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -113,6 +117,7 @@ fn march_past(
         exit_past_end: run.exit_past_end,
         proofs: run.proofs,
         grown: Some(room.grown),
+        planned,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = from

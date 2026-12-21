@@ -861,8 +861,7 @@ fn group(
                 }
             })
             .and_then(|(_, (r, _), _)| r.ends.get(end))
-            .map(|e| super::end_planes(body, e))
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |e| super::end_planes(body, e));
         let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
