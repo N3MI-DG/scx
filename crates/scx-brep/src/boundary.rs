@@ -192,6 +192,9 @@ pub(crate) struct Seed {
     c: Option<u64>,
     /// By loop of the edited face. Trailing forgotten loops can be omitted.
     loops: Vec<Option<Kept>>,
+    /// The whole UV rectangle mapped on the same surface. A read
+    /// after a trim edit must match all four endpoints before reuse.
+    pub(crate) whole: Option<Box<(Extent2d, Extent3d)>>,
 }
 
 /// One loop's part of a [`Seed`].
@@ -264,16 +267,36 @@ impl Seed {
         // The caller must preserve those indices and forget each edited loop.
         let loops: Vec<_> = if core::ptr::eq(was, rec) {
             (0..rec.loops.len()).map(take).collect()
+        } else if was.loops.len() >= 32 && rec.loops.len() >= 32 {
+            // perf: avoid the quadratic scan on faces with many holes.
+            // Index the first use only as a filter. A cut can keep
+            // that edge while changing the rest of the loop. Retain
+            // the first full match, including repeated or empty loops.
+            let key = |lp: &LoopRecord| lp.uses.first().map(|u| u.edge);
+            let mut spans = HashMap::with_capacity_and_hasher(was.loops.len(), FixedState);
+            for (i, lp) in was.loops.iter().enumerate() {
+                let span = spans.entry(key(lp)).or_insert((i, i));
+                span.1 = i;
+            }
+            rec.loops
+                .iter()
+                .map(|lp| {
+                    let &(i, last) = spans.get(&key(lp))?;
+                    let j = was.loops.get(i..=last)?.iter().position(|l| l == lp)?;
+                    take(i + j)
+                })
+                .collect()
         } else {
             rec.loops
                 .iter()
                 .map(|lp| take(was.loops.iter().position(|l| l == lp)?))
                 .collect()
         };
-        loops
-            .iter()
-            .any(Option::is_some)
-            .then_some(Self { c, loops })
+        loops.iter().any(Option::is_some).then_some(Self {
+            c,
+            loops,
+            whole: None,
+        })
     }
 
     /// Invalidate a loop without disturbing the indices of its neighbours.
@@ -1765,6 +1788,92 @@ mod tests {
             cells.forget_loop(last);
             assert!(!cells.can_seed());
             assert!(cells.is_empty());
+        }
+    }
+
+    #[test]
+    fn many_edited_loops_keep_only_equal_records_in_the_new_order() {
+        let outer = polygon(&[(-2., -2.), (104., -2.), (104., 2.), (-2., 2.)]);
+        let mut loops = vec![outer];
+        for i in 1u32..=100 {
+            let mut lp = hole(f64::from(i), 0.);
+            for u in &mut lp.uses {
+                u.edge = EdgeId::from_raw(i);
+            }
+            loops.push(lp);
+        }
+        let old = face(plane(), loops);
+        let boundary = Boundary::build(&old);
+        let mut edited = old.loops.clone();
+        edited.remove(1);
+        edited.get_mut(1..).unwrap().reverse();
+        let mut shifted = hole(101., 0.);
+        // The new loop and an unchanged loop have the same key.
+        shifted.uses.first_mut().unwrap().edge = EdgeId::from_raw(100);
+        edited.insert(4, shifted);
+        let new = face(plane(), edited);
+        let seed = Seed::of_boundary(&old, &boundary, None, &new).unwrap();
+        assert_eq!(seed.loops.len(), new.loops.len());
+        for (i, k) in seed.loops.iter().enumerate() {
+            assert_eq!(k.is_some(), i != 4);
+        }
+        let check = |r: &FaceRecord, s: &Seed| {
+            assert_eq!(
+                format!("{:?}", Boundary::made(r, Some(s))),
+                format!("{:?}", Boundary::build(r))
+            );
+        };
+        check(&new, &seed);
+        let back = Seed::of_seed(&new, &seed, true, &old).unwrap();
+        check(&old, &back);
+        for (i, k) in back.loops.iter().enumerate() {
+            assert_eq!(k.is_some(), i != 1);
+        }
+    }
+
+    #[test]
+    fn curved_boxes_follow_both_the_domain_and_the_surface_across_edits() {
+        use crate::cells::{FaceCell, FaceCells, SurfaceBox};
+        use scx_surface::{Sphere, Torus};
+        let sphere = |r| {
+            Surface::Sphere(Sphere::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let torus = Surface::Torus(
+            Torus::new(
+                Frame::WORLD,
+                Length::from_mm(6.),
+                Length::from_mm(2.),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let border = |u| polygon(&[(0.1, 0.1), (u, 0.1), (u, 0.8), (0.1, 0.8)]);
+        let mapped = |f: &FaceRecord| SurfaceBox::of(f).get().unwrap();
+        let check = |f: &FaceRecord| {
+            let cold = face(f.surface.clone(), f.loops.clone());
+            assert_eq!(format!("{:?}", mapped(f)), format!("{:?}", mapped(&cold)));
+        };
+        for s in [sphere(4.), torus] {
+            let old = face(s.clone(), vec![border(0.45), hole(0.2, 0.2)]);
+            let before = mapped(&old);
+            let mut first = face(s.clone(), vec![border(0.45), hole(0.25, 0.3)]);
+            first.cells = FaceCells::seeded(&old, &first);
+            assert!(first.cells.is_seeded());
+            // A second edit before the first box is read.
+            let mut back = face(s.clone(), vec![border(0.45)]);
+            back.cells = FaceCells::seeded(&first, &back);
+            check(&back);
+            check(&first);
+            assert_eq!(mapped(&back), before);
+            // Same hole, larger trim. The old domain cannot bound it.
+            let mut wider = face(s, vec![border(0.85), hole(0.2, 0.2)]);
+            wider.cells = FaceCells::seeded(&old, &wider);
+            check(&wider);
+            assert_ne!(mapped(&wider), before);
+            let mut other = face(sphere(13.), old.loops.clone());
+            other.cells = FaceCells::seeded(&old, &other);
+            check(&other);
+            assert_ne!(mapped(&other), before);
         }
     }
 
