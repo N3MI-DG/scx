@@ -4,7 +4,7 @@
 //! `tapered_stadium` the tapered stadium (with its bosses), by their closed-form volumes.
 
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, ModeReport, run};
+use scx_lab::run::{Mode, ModeReport, run, shown_body};
 use scx_lab::taper::{Piece, Profile};
 use scx_lab::{Point, load};
 use scx_num::fmath;
@@ -245,4 +245,116 @@ fn the_waist_is_the_stadium_without_its_discs() {
         offset: 0.0,
     };
     assert!(touching.pieces().is_none());
+}
+
+/// PF6094 (t2, 1220zzLZ): merged, cones above, halves: circle a's top break is where the
+/// drafted right-hand line meets the top's circle, not `offset` along. With u from
+/// P = (o, -sqrt(R^2 - o^2)) to (L, -R), n its left normal, c = n.P, s0 = u.P and d = H tan:
+/// Q = (c + d) n + s u, s = s0 sqrt(1 - 2 d / (R - c)), x = 0.000955255305 at o = 1e-3 and
+/// 5 degrees. At that offset and at 7.46e-5 and 15 degrees, before Fillet1: the break's
+/// generator runs up the boss from Q, both its ends on Q's generator to 1e-7 mm, and only one
+/// vertex lies within 1e-3 of Q (no stray break beside the joint). After Fillet1 (at 5e-4 in
+/// place of 1e-3, PF6164) the generator, extended down to the round, on Q's to the zone, and
+/// no stray vertex at Q. The face gates met.
+#[test]
+fn the_raised_halves_break_where_the_drafted_line_meets_the_top() {
+    let (r0, l, h): (f64, f64, f64) = (10.0, 30.0, 10.0);
+    for (o, draft) in [(1e-3_f64, 5.0_f64), (0.000_074_612_531_254_136_48, 15.0)] {
+        let d = h * fmath::tan(draft * PI / 180.0);
+        // the line from P = (o, -sqrt(R^2 - o^2)) to (L, -R): its unit u, left normal n
+        let un = |o: f64| {
+            let p = [o, -((r0 - o) * (r0 + o)).sqrt()];
+            let (ux, uy) = (l - p[0], -r0 - p[1]);
+            let ul = fmath::hypot(ux, uy);
+            let u = [ux / ul, uy / ul];
+            (p, u, [-u[1], u[0]])
+        };
+        let c_at = |o: f64| {
+            let (p, _, n) = un(o);
+            n[0] * p[0] + n[1] * p[1]
+        };
+        let s0_at = |o: f64| {
+            let (p, u, _) = un(o);
+            u[0] * p[0] + u[1] * p[1]
+        };
+        let q_at = |o: f64, s: f64| {
+            let (_, u, n) = un(o);
+            let c = c_at(o);
+            [(c + d) * n[0] + s * u[0], (c + d) * n[1] + s * u[1], h]
+        };
+        if o == 1e-3 {
+            let s = s0_at(o) * (1.0 - 2.0 * d / (r0 - c_at(o))).sqrt();
+            let q = q_at(o, s);
+            assert!((q[0] - 0.000_955_255_305).abs() < 1e-12, "{q:?}");
+        }
+        // Fillet1 at o >= 9e-4 (5 degrees) on this body is invalid (FacesCross; before the Q
+        // split a blend_trim defect), and the round's end on the break drifts off it with
+        // the offset (2.6e-6 mm at 7.46e-5 and 15 degrees, 1.01e-5 at 8e-4): a round bug of
+        // its own, PF6164. After Fillet1 the check runs at 5e-4 instead.
+        let rounds = if o == 1e-3 {
+            vec![("none", o), ("on", 5e-4)]
+        } else {
+            vec![("none", o), ("on", o)]
+        };
+        for (fillet1, o) in rounds {
+            let s = s0_at(o) * (1.0 - 2.0 * d / (r0 - c_at(o))).sqrt();
+            let q = q_at(o, s);
+            let point = at(&[
+                ("rise", Value::Num(10.0)),
+                ("offset", Value::Num(o)),
+                ("draft", Value::Num(draft)),
+                ("cones", Value::Text("above".into())),
+                ("discs", Value::Text("halves".into())),
+                ("fillet1", Value::Text(fillet1.into())),
+            ]);
+            let case = load(CASE, &point).unwrap_or_default();
+            let m = sample(CASE, &point);
+            assert!(
+                m.not_made.is_none() && m.unmet.is_empty(),
+                "{o} {fillet1}: {m:?}"
+            );
+            let body = shown_body(&case, Mode::Sample).unwrap();
+            let gap = |v: scx_num::vector3d::Point3| {
+                let e = [v.x - q[0], v.y - q[1], v.z - q[2]];
+                (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+            };
+            let near = body.vertices().filter(|v| gap(v.point()) < 1e-3).count();
+            let angle = |v: scx_num::vector3d::Point3| fmath::atan2(v.y, v.x);
+            let want = fmath::atan2(q[1], q[0]);
+            // the break's generator: the edge from the boss's cap (z = H + rise) down the
+            // cone near Q's angle, both its ends on Q's generator
+            let up = body.edges().find(|e| {
+                let (a, b) = (e.start().point(), e.end().point());
+                let (lo, hi) = if a.z < b.z { (a, b) } else { (b, a) };
+                (hi.z - (h + 10.0)).abs() < 1e-6
+                    && lo.z < h + 1e-3
+                    && (angle(hi) - want).abs() < 1e-3
+                    && fmath::hypot(hi.x, hi.y) < r0
+            });
+            let up = up.unwrap_or_else(|| panic!("{o} {draft} {fillet1}: no break up the boss"));
+            let ends = [up.start().point(), up.end().point()];
+            // before the round to 1e-7 mm; after it the round extends the generator down the
+            // stadium's end cone to its own end, placed to the zone (1e-5 mm)
+            let allow = if fillet1 == "none" { 1e-7 } else { 1e-5 };
+            for e in ends {
+                assert!(
+                    (angle(e) - want).abs() * fmath::hypot(e.x, e.y) < allow,
+                    "{o} {draft} {fillet1}: break end {e:?} off Q's generator ({want})"
+                );
+            }
+            if fillet1 == "none" {
+                // the joint itself: one vertex near Q, at Q, the break's foot
+                assert_eq!(near, 1, "{o} {draft}: vertices near Q");
+                let foot = if ends[0].z < ends[1].z {
+                    ends[0]
+                } else {
+                    ends[1]
+                };
+                assert!(gap(foot) < 1e-7, "{o} {draft}: foot {foot:?}, Q {q:?}");
+            } else {
+                // the round takes the top's corner at Q: no stray vertex left beside it
+                assert!(near <= 1, "{o} {draft}: {near} vertices near Q");
+            }
+        }
+    }
 }
