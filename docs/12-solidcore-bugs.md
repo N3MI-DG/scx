@@ -5468,3 +5468,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 201c9b5c48, fixes on): 4188.777615486 about z and 4188.777588940 about y (off by 2.3e-5 and 4.9e-5), invalid (`CheckLevel::All`), for both the cut and the union; at `|x| < 1e-3` and on an oblique axis it is right.
 - scx (PF6263): 4188.777638327 about z, 4188.777638424 about y, 4 faces, Full clean.
 - Row: none (scx right). Seen: pin 201c9b5c48.
+
+### `pin-slit-rim-chamfer-run-on-refused`
+
+**solidcore refuses the chamfer of a blind slit's rim once the chamfer runs on past the thin wall's side face and off through the slit's end faces; its NURBS input refuses even at the knife edge.**
+- Input (case-lab `slit_in_block`, points `blind_run_on`, `blind_end_knife`, `blind_run_off`, `blind_run_off_prove`, `blind_knife_edge_nurbs`): a 60 x 20 x 10 block; a slit 3 wide and 4 deep, 2 from the side face (`e`), its ends 3 from the end faces (`g`, `ends blind`); the slit's whole top rim chamfered `s` (D59: setback `s` along both faces).
+- Truth (exact, planar; `tests/slit_in_block.rs`): level t below the top loses the slit's rectangle grown by t, clipped by the block. s 2 (= e, knife edge) 33340/3, s 2.5 43929/4, s 3 (= g) 32498/3, s 3.5 63997/6.
+- solidcore (pins 201c9b5c48 and 3be001b3ab, Sample and Prove, `scx-lab-pin run`): builds s 1 and s 2 (`nurbs off`) at the truth; refuses `BlendFailed` from s 2.5 (the D59 plane past the side face) and at s 2 with `nurbs on`. The through slit (no end faces) builds at every s, run-on included (s 3: 10770, the truth).
+- scx (main f08d0fc324): builds every point at the truth, Sample and Prove, both twins; since PF6194 (geometry promotion off on the twins, main 836e63b2d3) it refuses the NURBS twins of the run-on points (`blend_unrolled`, PF6003; `blend_corner`, PF6289).
+- Row: none (scx right on the analytic block). Seen: pins 201c9b5c48, 3be001b3ab.
+
+### `pin-groove-rim-chamfer-short-of-option-f`
+
+**solidcore's chamfer of a V-groove's rims on a rod or torus never wraps round the host: from s 1.2 it builds a body that removes far less than option F (D95), and past the wrap threshold s* it keeps the unwrapped answer.**
+- Input (rows PF6109, PF6270; case-lab `groove_tip_in_sphere`, `host cylinder|torus`, points `cyl_tip_1_2`, `cyl_below_sstar`, `cyl_above_sstar`, `cyl_wrap`, `cyl_wrap_prove`, `torus_tip_1_2`, `torus_wrap`, `torus_tilt_wrap`, `torus_tilt_between`): a rod of radius 10 along x (or a torus 35/10, its slit optionally turned 15 degrees), the groove z >= 6.15, |x| <= (z - 6.15) tan 5; both rims chamfered s (D59).
+- Truth (option F, zzME: the D59 sections on the whole closed supports, each wall's cut kept where its q is the larger; normal-plane sweep `crates/scx-lab/tests/data/chamfer_wrap/wrap_truth.py`, checked by its divergence-theorem twin): rod s 1.2 25082.417393, s 1.41 25064.625573, s 1.42 25063.664820, s 1.5 25055.554355; torus s 1.2 69036.95441, s 1.5 69010.15243; s* = (10 + zA) tan(half) = 1.412941916 on the rod. The tilted torus (`torus_tilt_wrap`, `torus_tilt_between`) has no truth yet: the equal-q trim rests on the untilted groove's mirror symmetry (t2 zzQK), so the sweep's tilted volumes and rail-to-plane thresholds are exploratory.
+- solidcore (pins 201c9b5c48 and 3be001b3ab, the same answers; Sample and Prove): builds valid bodies, rod 25102.076770, 25096.803669, 25096.556005, 25094.602359; torus 69056.385691, 69048.892387 (20 to 40 short of F's removal); the tilted torus 69049.519527 at s 1.5 and 69051.494504 at s 1.412966.
+- scx (main f08d0fc324): refuses (`blend_mitre`; `blend_corner_solve` on the tilted NURBS twins).
+- Row: PF6109 (wrap past s*), PF6270 (scx refuses from s 1.2). Seen: pins 201c9b5c48, 3be001b3ab.
