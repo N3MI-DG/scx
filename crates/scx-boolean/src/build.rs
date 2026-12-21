@@ -465,10 +465,14 @@ pub(crate) fn other_kinds(s: &Surface, t: &Surface) -> bool {
     rank(s).zip(rank(t)).is_some_and(|(a, b)| a != b)
 }
 
+/// A piece of a closed crevice's roof: its opened pair, itself, its side and an upper bound on
+/// its area.
+type RoofPiece = ([FaceId; 2], FaceId, Side, f64);
+
 /// The pieces of a union's closed crevice roof (PF2995's tilt band, the 12-12 ruling: the
 /// roof goes with the closed crevice), each with its opened pair, its side and an upper bound
-/// on its area ([`crate::removed::area_over`] its uv box), removed from `m`'s draft. Decided from topology alone,
-/// never a width: for each pair stage 4 opened, its walls between the mouth's lines are the
+/// on its area ([`crate::removed::area_over`] its uv box), removed from `m`'s draft. Decided from topology,
+/// never a width (an edge of one operand is matched with its twin by proof, [`one_place`]): for each pair stage 4 opened, its walls between the mouth's lines are the
 /// pair's pieces the selection dropped as lying on each other ([`Class::On`]); the crevice's
 /// vertices are theirs. A kept face every edge of which runs between crevice vertices where
 /// the operands meet (pieces of both bound it), and is an edge of a wall or of another such
@@ -478,14 +482,18 @@ pub(crate) fn other_kinds(s: &Surface, t: &Surface) -> bool {
 /// rim, which together bound nothing but the void the closing fills. Any edge elsewhere keeps
 /// the piece, and with it every piece it alone joins to the walls.
 // perf: one pass over the kept faces per opened pair, only in a union that opened one.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn crevice_roof(
+    ops: Operands<'_>,
     m: &mut Imprint,
     cls: &Classes,
     kept: &BTreeMap<FaceId, Kept>,
     ff: &FaceFace,
     face_edges: &BTreeMap<FaceId, Vec<EdgeId>>,
     edge_faces: &BTreeMap<EdgeId, Vec<(Side, FaceId)>>,
-) -> Vec<([FaceId; 2], FaceId, Side, f64)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<RoofPiece>, BooleanError> {
     // An edge where the operands meet: pieces of both bound it.
     let met = |e: EdgeId| {
         edge_faces
@@ -526,17 +534,32 @@ fn crevice_roof(
         let inside = |e: EdgeId| ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)));
         // A mouth's closing arc is one place with its lying twin (the stage dropped the arc's
         // piece on the other face for it, `faceface::closing_twins`): an edge between the same
-        // two crevice vertices as an edge where the operands meet is met through that twin.
-        let same_ends = |e: EdgeId, t: EdgeId| {
-            let sorted = |e: EdgeId| ends(e).map(|[a, b]| if a <= b { [a, b] } else { [b, a] });
-            sorted(e).is_some() && sorted(e) == sorted(t)
-        };
-        let met_through = |e: EdgeId| {
-            met(e)
-                || edge_faces
-                    .keys()
-                    .any(|&t| t != e && met(t) && inside(t) && same_ends(e, t))
-        };
+        // two crevice vertices as an edge where the operands meet, and proved within
+        // coincidence of it, is met through that twin. The ends alone do not say it: the rest
+        // of the arc's own rim runs between the same two vertices, round a bore the crevice
+        // only touches.
+        let sorted = |e: EdgeId| ends(e).map(|[a, b]| if a <= b { [a, b] } else { [b, a] });
+        let mut meeting: BTreeMap<[VertexId; 2], Vec<EdgeId>> = BTreeMap::new();
+        for &t in edge_faces.keys().filter(|&&t| met(t) && inside(t)) {
+            if let Some(v) = sorted(t) {
+                meeting.entry(v).or_default().push(t);
+            }
+        }
+        let mut twinned: BTreeSet<EdgeId> = BTreeSet::new();
+        // perf: one curve proof per edge of one operand beside a meeting edge on its ends.
+        for &e in edge_faces.keys().filter(|&&e| !met(e) && inside(e)) {
+            for &t in sorted(e)
+                .and_then(|v| meeting.get(&v))
+                .into_iter()
+                .flatten()
+            {
+                if one_place(ops, &m.draft, e, t, budget, stop)? {
+                    twinned.insert(e);
+                    break;
+                }
+            }
+        }
+        let met_through = |e: EdgeId| met(e) || twinned.contains(&e);
         let mut roof: BTreeSet<FaceId> = kept
             .keys()
             .copied()
@@ -577,7 +600,49 @@ fn crevice_roof(
             out.push((pair, f, side, area));
         }
     }
-    out
+    Ok(out)
+}
+
+/// Whether the draft edge `e` is proved to run within coincidence of the edge `t`, which has
+/// the same two end vertices, those vertices' own balls taken at the ends.
+fn one_place(
+    ops: Operands<'_>,
+    draft: &Draft,
+    e: EdgeId,
+    t: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(e_view), Some(t_view)) = (draft.edge(e), draft.edge(t)) else {
+        return Ok(false);
+    };
+    let (ge, gt) = (e_view.geometry(), t_view.geometry());
+    let (
+        EdgeShape::Curve { curve, interval },
+        EdgeShape::Curve {
+            curve: other,
+            interval: over,
+        },
+    ) = (&ge.shape, &gt.shape)
+    else {
+        return Ok(false);
+    };
+    let reach = ops.coincidence(
+        recorded(ge.accuracy.as_deref()),
+        recorded(gt.accuracy.as_deref()),
+    );
+    let balls: Vec<(Point3, f64)> = ge
+        .ends
+        .iter()
+        .filter_map(|&v| draft.vertex(v))
+        .map(|v| {
+            let held = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
+            (v.point(), reach + held)
+        })
+        .collect();
+    curve
+        .proved_near(interval, other, over, reach, &balls, budget, stop)
+        .map_err(|err| crate::faceface::curve_failed(err, e, Side::A))
 }
 
 /// Where a recorded removal lies, for a shortened edge's piece to be held by it (PF3794): a
@@ -1179,8 +1244,17 @@ fn selected(
         }
     }
     if unites {
-        for (pair, f, side, area) in crevice_roof(&mut m, cls, &kept, ff, &face_edges, &edge_faces)
-        {
+        for (pair, f, side, area) in crevice_roof(
+            ops,
+            &mut m,
+            cls,
+            &kept,
+            ff,
+            &face_edges,
+            &edge_faces,
+            budget,
+            stop,
+        )? {
             kept.remove(&f);
             mouth_pieces.push((pair, side, f, area));
         }

@@ -22,8 +22,8 @@ use scx_testkit::bodies::made::{block, cylinder};
 /// The cylinders' seams, as the recorded operands have them: off the touch line.
 const SEAM: f64 = -35.13;
 
-fn cyl(c: [f64; 3], r: f64, h: f64) -> Brep {
-    let (sin, cos) = SEAM.to_radians().sin_cos();
+fn cyl(c: [f64; 3], r: f64, h: f64, seam: f64) -> Brep {
+    let (sin, cos) = seam.to_radians().sin_cos();
     let f = Frame::new(
         Point3::new(c[0], c[1], c[2]),
         Vec3::new(0.0, 0.0, 1.0),
@@ -46,30 +46,28 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
         .body
 }
 
-/// The plug filling a bore tangent inside a wider, shallower one joins into one solid, the
-/// touch line kept (radial contacts), the volume the closed form's.
-#[test]
-fn a_plug_filling_a_bore_tangent_inside_a_wider_one_joins() {
+fn slab() -> Brep {
     let f = Frame::new(
         Point3::new(-50.0, -30.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let slab = block(
+    block(
         &f,
         [100.0, 60.0, 20.0].map(Length::from_mm),
         &Document::default(),
     )
     .unwrap()
-    .body;
-    let part = run(&slab, &cyl([0.0, 0.0, 15.0], 8.0, 6.0), BooleanOp::Subtract);
-    let part = run(&part, &cyl([5.0, 0.0, 8.0], 3.0, 13.0), BooleanOp::Subtract);
-    let out = run(&part, &cyl([5.0, 0.0, 8.0], 3.0, 12.0), BooleanOp::Union);
+    .body
+}
+
+/// `out` a body with its touch line held, of volume `want`.
+fn holds(out: &Brep, want: f64) {
     let doc = Document::default();
-    scx_check::contract(&out, &mut PlainCx::new().cx(&doc), Contacts::Radial).unwrap();
+    scx_check::contract(out, &mut PlainCx::new().cx(&doc), Contacts::Radial).unwrap();
     let v = scx_mass::volume(
-        &out,
+        out,
         RelAccuracy::new(1e-12).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
@@ -77,6 +75,47 @@ fn a_plug_filling_a_bore_tangent_inside_a_wider_one_joins() {
     )
     .unwrap()
     .value;
-    let want = 120_000.0 - 275.0 * PI;
     assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+}
+
+/// The plug filling a bore tangent inside a wider, shallower one joins into one solid, the
+/// touch line kept (radial contacts), the volume the closed form's.
+#[test]
+fn a_plug_filling_a_bore_tangent_inside_a_wider_one_joins() {
+    let slab = slab();
+    let part = run(
+        &slab,
+        &cyl([0.0, 0.0, 15.0], 8.0, 6.0, SEAM),
+        BooleanOp::Subtract,
+    );
+    let part = run(
+        &part,
+        &cyl([5.0, 0.0, 8.0], 3.0, 13.0, SEAM),
+        BooleanOp::Subtract,
+    );
+    let out = run(
+        &part,
+        &cyl([5.0, 0.0, 8.0], 3.0, 12.0, SEAM),
+        BooleanOp::Union,
+    );
+    holds(&out, 120_000.0 - 275.0 * PI);
+}
+
+/// A closed bore of radius 8, 10 deep inside the block, and a rod of radius 3 as tall standing
+/// in it, touching its wall along a line, both seams on that line: the rims' long arcs run
+/// between the touch's vertices as the short ones do, and the cavity round the rod stays,
+/// `120000 - (64 - 9) 10 pi`.
+#[test]
+fn a_rod_touching_the_wall_of_a_closed_bore_leaves_the_cavity_round_it() {
+    let part = run(
+        &slab(),
+        &cyl([0.0, 0.0, 5.0], 8.0, 10.0, 0.0),
+        BooleanOp::Subtract,
+    );
+    let out = run(
+        &part,
+        &cyl([5.0, 0.0, 5.0], 3.0, 10.0, 0.0),
+        BooleanOp::Union,
+    );
+    holds(&out, 120_000.0 - 550.0 * PI);
 }
