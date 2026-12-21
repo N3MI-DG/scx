@@ -187,7 +187,7 @@ fn loft_seams_round_the_four_corner_seams_only() {
     let pin = 5168.779839;
     assert!((volume(&off) - pin).abs() <= MEASURE_GAP * pin, "{off:?}");
     // split: 8 walls, but still 4 rounds (the smooth seams at the arcs' middles are not taken)
-    let on = sample(CASE, &Point::new());
+    let on = sample(CASE, &at(&[("side", Value::Num(2.0))]));
     assert!(on.not_made.is_none(), "{on:?}");
     assert_eq!(on.counts.map(|c| c[0]), Some(14), "{on:?}");
 }

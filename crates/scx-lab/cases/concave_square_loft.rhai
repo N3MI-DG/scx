@@ -10,6 +10,8 @@
 // a1 = 30 deg, strength 1 (positive: turned out from the free loft's way). Then `side` rounds
 // the four corner seams (the design's Fillet1, r 2; `loft_seams`), `top` the top rim and `bot`
 // the base outline (Brett: "add filleting the top and the bottom as well"), in that order.
+// The defaults are the loft alone (side 0): the design's seam rounds are refused under Prove
+// (trace_rail, PF6126), and the viewer opens every case at its defaults; side 2 is the design.
 //
 //   split  on: the sketch's inner square touches each side at its middle, so each side is two
 //          pieces with a smooth vertex between (the design's 5 regions merged); off: one piece
@@ -42,7 +44,7 @@ let cw      = choice("cw", "no", ["no", "yes"]);
 let leave   = choice("leave", "both", ["both", "first", "last", "none"]);
 let a0      = param("a0", 15.0, #{ min: -85.0, max: 85.0, unit: "deg" });
 let a1      = param("a1", 30.0, #{ min: -85.0, max: 85.0, unit: "deg" });
-let side    = param("side", 2.0, #{ min: 0.0, max: 3.0, unit: "mm" });
+let side    = param("side", 0.0, #{ min: 0.0, max: 3.0, unit: "mm" });
 let top     = param("top", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });
 let bot     = param("bot", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });
 
@@ -89,11 +91,11 @@ sweep("leave", #{ leave: ["both", "first", "last", "none"], split: ["on", "off"]
 sweep("order", #{ start: [0.0, 1.0, 2.0, 3.0], cw: ["no", "yes"], split: ["off"] });
 sweep("rims", #{ top: [0.0, 0.5, 1.0, 2.0], bot: [0.0, 0.5, 1.0, 2.0], side: [0.0, 2.0] });
 
-gate(#{ side: 0.0 });                                 // the loft alone
-gate(#{});                                            // Brett's design
-gate(#{ split: "off", side: 0.0 });                   // the unsplit loft
-gate(#{ split: "off" });                              // its seams rounded, loop from -y
-gate(#{ split: "off", start: 1.0 });                  // the same from +x (PF6126)
-gate(#{ side: 0.0, top: 1.0, bot: 1.0 });             // top and base rounds, no seams
-gate(#{ bot: 1.0 });                                  // seams and base (PF6129)
-gate(#{ sag: 4.0, side: 0.0 });                       // the near-cusp corners (PF6128)
+gate(#{});                                            // the loft alone
+gate(#{ side: 2.0 });                                 // Brett's design
+gate(#{ split: "off" });                              // the unsplit loft
+gate(#{ split: "off", side: 2.0 });                   // its seams rounded, loop from -y
+gate(#{ split: "off", side: 2.0, start: 1.0 });       // the same from +x (PF6126)
+gate(#{ top: 1.0, bot: 1.0 });                        // top and base rounds, no seams
+gate(#{ side: 2.0, bot: 1.0 });                       // seams and base (PF6129)
+gate(#{ sag: 4.0 });                                  // the near-cusp corners (PF6128)
