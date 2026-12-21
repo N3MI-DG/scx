@@ -57,7 +57,7 @@ tags! {
         Front = 0, "front";
         Back = 1, "back";
         /// Format versions 21 to 23: one face rolled off, the first only where the support
-        /// had several (row `PF6336`). Read as the one lead; no longer written.
+        /// had several (row `PF6336`), so refused on read ([`ReadCause::FirstLeadOnly`]).
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
@@ -131,8 +131,10 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// ends read back led past one). A lead whose surface or seam has no record refuses with
 /// [`crate::error::WriteCause::NoRecord`], so a cache replays the operation rather than store
 /// a support without it (row `PF5550`). Format versions 21 to 23's one lead
-/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) still reads; an empty list is no writer's
-/// spelling and is refused ([`ReadCause::NonCanonical`]).
+/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) is refused whatever the record's version
+/// ([`ReadCause::FirstLeadOnly`]): it may be the first of several, and a list of one is the
+/// one spelling of a support with one lead. An empty list is no writer's spelling and is
+/// refused ([`ReadCause::NonCanonical`]).
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
@@ -152,40 +154,33 @@ impl Record for Support {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        /// How many faces rolled off follow the rail.
-        enum Led {
-            None,
-            One,
-            List,
-        }
         let surface = Surface::take(r)?;
+        let at = r.at();
         let (side, led) = match r.tag()? {
-            SideTag::Front => (Side::Front, Led::None),
-            SideTag::Back => (Side::Back, Led::None),
-            SideTag::FrontLed => (Side::Front, Led::One),
-            SideTag::BackLed => (Side::Back, Led::One),
-            SideTag::FrontLeads => (Side::Front, Led::List),
-            SideTag::BackLeads => (Side::Back, Led::List),
+            SideTag::Front => (Side::Front, false),
+            SideTag::Back => (Side::Back, false),
+            SideTag::FrontLed | SideTag::BackLed => {
+                return Err(ReadError::new(at, ReadCause::FirstLeadOnly));
+            }
+            SideTag::FrontLeads => (Side::Front, true),
+            SideTag::BackLeads => (Side::Back, true),
         };
         let rail = Curve2::take(r)?;
         let support = Self::new(Arc::new(surface), side, rail);
-        Ok(match led {
-            Led::None => support,
-            Led::One => support.led_by(take_lead(r)?),
-            Led::List => {
-                let at = r.at();
-                let leads = r.list(take_lead)?;
-                if leads.is_empty() {
-                    return Err(ReadError::new(
-                        at,
-                        ReadCause::NonCanonical {
-                            record: SideTag::RECORD,
-                        },
-                    ));
-                }
-                leads.into_iter().fold(support, Self::led_by)
-            }
-        })
+        if !led {
+            return Ok(support);
+        }
+        let at = r.at();
+        let leads = r.list(take_lead)?;
+        if leads.is_empty() {
+            return Err(ReadError::new(
+                at,
+                ReadCause::NonCanonical {
+                    record: SideTag::RECORD,
+                },
+            ));
+        }
+        Ok(support.led_by_all(leads))
     }
 }
 

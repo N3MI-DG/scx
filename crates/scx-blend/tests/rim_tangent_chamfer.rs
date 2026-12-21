@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Section, Support};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -325,4 +325,66 @@ fn a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads() {
     let report = scx_check::check(&back, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.is_clean(), "{report:?}");
+}
+
+/// Row `PF6336`: the body of the test above as format version 23 wrote it, each led support its
+/// first lead alone. The bytes do not tell that a lead is missing, so the body is refused by
+/// name in both encodings rather than read as another definition and written again as if it
+/// were whole.
+#[test]
+fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
+    use crate::toilet_rim_chamfer::held_nets;
+    use scx_record::{ReadCause, Record, TextWriter, Writer};
+    fn bin<T: Record>(v: &T) -> Vec<u8> {
+        let mut w = Writer::new();
+        v.put(&mut w).unwrap();
+        w.finish()
+    }
+    fn txt<T: Record>(v: &T) -> String {
+        let mut w = TextWriter::new();
+        v.put(&mut w).unwrap();
+        // the words alone, without the new line that ends a record
+        w.finish().trim_end().to_owned()
+    }
+    let made = built_at(12.0, 4.0, 22_827.407_640);
+    let mut bytes = scx_record::encode(&made).unwrap();
+    let mut words = scx_record::write_text(&made).unwrap();
+    let mut lost = 0;
+    for net in held_nets(&made) {
+        for s in net.blend().supports() {
+            let Some(lead) = s.lead() else { continue };
+            let one =
+                Support::new(s.shared().clone(), s.side(), s.rail().clone()).led_by(lead.clone());
+            // the list of one, its count dropped and its tag the old one
+            let (now, mut old) = (bin(s), bin(&one));
+            let tag = bin(s.surface()).len();
+            let count = tag + 1 + bin(s.rail()).len();
+            old[tag] -= 2;
+            old.drain(count..count + 4);
+            // every face the support is written with; none left where an earlier net shared it
+            let mut found = 0;
+            while let Some(at) = bytes.windows(now.len()).position(|w| w == now) {
+                bytes.splice(at..at + now.len(), old.iter().copied());
+                found += 1;
+            }
+            let rail = txt(s.rail());
+            let old = txt(&one).replacen(&format!("_leads {rail} 1 "), &format!("_led {rail} "), 1);
+            assert_eq!(words.matches(&txt(s)).count(), found);
+            words = words.replace(&txt(s), &old);
+            lost += s.leads().len() - 1;
+        }
+    }
+    assert!(lost > 0, "no support led past both joints");
+    // the version follows the four letters of the magic
+    bytes[4..6].copy_from_slice(&23_u16.to_le_bytes());
+    let version = format!("SCXB {}", scx_record::FORMAT_VERSION);
+    assert!(words.starts_with(&version), "{}", &words[..12]);
+    let words = words.replacen(&version, "SCXB 23", 1);
+    let (doc, limits) = (Document::default(), scx_record::Limits::default());
+    for e in [
+        scx_record::decode(&bytes, &doc, limits).unwrap_err(),
+        scx_record::read_text(&words, &doc, limits).unwrap_err(),
+    ] {
+        assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+    }
 }

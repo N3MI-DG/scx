@@ -5338,12 +5338,8 @@ fn run<R: Reach>(
             [Vec::new(), Vec::new()]
         };
         let [l0, l1] = leads;
-        for l in l0 {
-            s0 = s0.led_by(l);
-        }
-        for l in l1 {
-            s1 = s1.led_by(l);
-        }
+        s0 = s0.led_by_all(l0);
+        s1 = s1.led_by_all(l1);
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
     }

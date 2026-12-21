@@ -141385,20 +141385,37 @@ bytes again after the read did not show it: the loss was stable.
 - Format version 24: a led support writes the side tag 4 or 5 (`front_leads`, `back_leads`)
   and, after its rail, the list of its faces rolled off in the order `led_by` added them, each
   as before (`put_lead`). One writer form: a support with one lead is a list of one.
-- Versions 21 to 23's tags 2 and 3 (`front_led`, `back_led`, one lead, no count) still read,
-  as that one lead; no writer writes them now. A list of none is no writer's spelling and is
+- **Compatibility.** Versions 21 to 23's tags 2 and 3 (`front_led`, `back_led`: one lead, no
+  count) are refused (`ReadCause::FirstLeadOnly`) in a record of any version. A v23 record
+  written since PF6113 holds the hx 12, d 4 body's two-lead support in exactly the bytes of a
+  support with one lead, so reading it as one lead and writing it again would make the lost
+  definition permanent: the ambiguity version 20's held chords are refused for (PF5550). The
+  versions before PF6113 could not lose a lead, but a version 23 record does not say which side
+  of it wrote it, so no version of the two tags is read. Refusing the tags whatever the version
+  also keeps one spelling per value: a support with one lead is a list of one. A support with
+  no lead reads as before, in every version. A list of none is no writer's spelling and is
   refused (`ReadCause::NonCanonical { record: "blend_side" }`).
+- **Who replays.** A client that keys its store by `scx_epoch::KEY` and enforces it (SolidCraft's
+  model cache) never reads such a record: the key holds the format version, which this moves.
+  Nothing is promised to any other reader of old records: the public reader gets no epoch, and
+  such a record is refused there; the body has to be made again from its design.
 - `Support::leads` (scx-surface) gives every lead; `Support::lead` (the first) is unchanged.
-- Old v23 records written by a PF6113 build may hold a two-lead support spelled as one; their
-  bytes cannot tell. Only caches hold such records, and every cache key carries the results
-  epoch, which this change moves, so they replay rather than read.
+  `Support::led_by_all` adds a list, taken as it is by a support with no lead yet: the reader
+  hands over the list it decoded and the round's trace the leads it found (adding them one at
+  a time copied every earlier lead at each step).
 - Tests: scx-record `a_support_led_past_both_ends_keeps_both_leads` (two leads, in order, back
   to the bit in both encodings, `lead_at` the same either side of both joints),
-  `a_support_with_one_lead_of_version_23_still_reads` (the old spelling reads as the one lead
-  and writes back as a list of one; an empty list refused); scx-blend
+  `a_support_that_recorded_its_first_lead_alone_is_refused` (the old spelling of a support with
+  one lead and of one with two, front and back, alone and in a blend, both encodings; the list
+  of one reads back; an empty list refused); scx-blend
   `a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads` (hx 12, d 4: a support with
   two leads, `encode`/`decode`, the same supports leads included, the same bytes again, faces,
-  edges and vertices the same, volume within 1e-9 relative, Full clean).
+  edges and vertices the same, volume within 1e-9 relative, Full clean) and
+  `a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused` (that body as version 23 wrote it,
+  both encodings).
+- **Found beside it, not fixed here (row PF6347).** `Support::standing_for`'s analytic surface is
+  not in the record either: a NURBS or offset support the plan proved a quadric reads back as
+  its surface alone, so `Blend::exact` classes the blend otherwise after a round trip.
 - Other serialisers of `Support`: none. Every record of a blend (`Blend`, `BlendSurface`, the
   body) goes through this one `Record for Support`; SolidCraft's model cache stores
   `scx_record::encode` under `scx_epoch::KEY` (format and epoch), so it follows; no lab or

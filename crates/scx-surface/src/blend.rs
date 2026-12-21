@@ -209,10 +209,22 @@ impl Support {
     /// run on past both its ends is led past each by its own ([`RolledOff::past`], row
     /// `PF6113`).
     #[must_use]
-    pub fn led_by(mut self, lead: RolledOff) -> Self {
-        let mut leads = self.leads.as_deref().cloned().unwrap_or_default();
-        leads.push(lead);
-        self.leads = Some(Arc::new(leads));
+    pub fn led_by(self, lead: RolledOff) -> Self {
+        self.led_by_all(vec![lead])
+    }
+
+    /// [`Support::led_by`] each of `leads`, in order; none leaves the support as it is. The
+    /// list is taken as it is where the support has none yet, and added to in place where the
+    /// support's own is not shared, so no lead is copied.
+    #[must_use]
+    pub fn led_by_all(mut self, mut leads: Vec<RolledOff>) -> Self {
+        if leads.is_empty() {
+            return self;
+        }
+        match &mut self.leads {
+            Some(own) => Arc::make_mut(own).append(&mut leads),
+            None => self.leads = Some(Arc::new(leads)),
+        }
         self
     }
 

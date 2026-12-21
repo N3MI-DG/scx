@@ -57,6 +57,11 @@ fn txt<T: Record>(v: &T) -> String {
     w.finish()
 }
 
+/// [`txt`]'s words without the new line that ends a record, as they stand inside another one.
+fn words<T: Record>(v: &T) -> String {
+    txt(v).trim_end().to_owned()
+}
+
 fn from_bin<T: Record>(bytes: &[u8]) -> Result<T, ReadError> {
     let mut r = Reader::new(bytes);
     let v = T::take(&mut r)?;
@@ -488,32 +493,76 @@ fn a_support_led_past_both_ends_keeps_both_leads() {
     }
 }
 
-/// Row `PF6336`: format versions 21 to 23 wrote a led support's one lead behind the side tags
-/// `front_led` and `back_led`, with no count. Such a record still reads, as that one lead;
-/// the writer now spells it as a list of one (`front_leads`), and a list of none is no
-/// writer's spelling and is refused.
+/// The bytes and words format versions 21 to 23 wrote for a led support (row `PF6336`): its
+/// first lead alone, behind the side tags 2 and 3 (`front_led`, `back_led`), with no count.
+fn first_lead_only(s: &Support) -> (Vec<u8>, String) {
+    let one = Support::new(s.shared().clone(), s.side(), s.rail().clone())
+        .led_by(s.lead().unwrap().clone());
+    let (tag, new, old) = match s.side() {
+        Side::Front => (2, "front_leads", "front_led"),
+        Side::Back => (3, "back_leads", "back_led"),
+    };
+    let mut bytes = bin(&one);
+    let at = bin(s.surface()).len();
+    let count = at + 1 + bin(s.rail()).len();
+    assert_eq!(bytes[at], tag + 2);
+    bytes[at] = tag;
+    assert_eq!(
+        bytes.drain(count..count + 4).collect::<Vec<_>>(),
+        [1, 0, 0, 0]
+    );
+    let (now, rail) = (words(&one), words(s.rail()));
+    let new = format!("{new} {rail} 1 ");
+    assert_eq!(now.matches(&new).count(), 1, "{now}");
+    (bytes, now.replacen(&new, &format!("{old} {rail} "), 1))
+}
+
+/// Row `PF6336`: format versions 21 to 23 wrote a led support's first lead alone, so a support
+/// led past both its ends and one led past its first alone have the same bytes. Those bytes are
+/// refused by name, in both encodings, whichever support was written, on either side: the
+/// support alone and its blend. The support with one lead has one spelling, a list of one,
+/// which reads back to the bit; a list of none is no writer's spelling and is refused.
 #[test]
-fn a_support_with_one_lead_of_version_23_still_reads() {
-    for past in [false, true] {
-        let led = held(Some(past));
-        let support = &led.supports()[0];
-        assert_eq!(support.leads().len(), 1);
-        let now = txt(support);
-        // the rail alone, its record ended by a new line
-        let rail = txt(support.rail()).trim_end().to_owned();
-        let (new_form, old_form) = (
-            format!("front_leads {rail} 1 "),
-            format!("front_led {rail} "),
+fn a_support_that_recorded_its_first_lead_alone_is_refused() {
+    let refused = |e: ReadError, at: usize| {
+        assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+        assert_eq!((e.name(), e.at), ("first_lead_only", at));
+    };
+    let back = {
+        let led = held(Some(true));
+        let s = &led.supports()[0];
+        Support::new(s.shared().clone(), Side::Back, s.rail().clone())
+            .led_by(s.lead().unwrap().clone())
+    };
+    let (one, two) = (held(Some(true)), held_past_both_ends());
+    for s in [&one.supports()[0], &two.supports()[0], &back] {
+        let (bytes, old) = first_lead_only(s);
+        refused(
+            from_bin::<Support>(&bytes).unwrap_err(),
+            bin(s.surface()).len(),
         );
-        assert_eq!(now.matches(&new_form).count(), 1, "{now}");
-        let old = now.replacen(&new_form, &old_form, 1);
-        let back: Support = from_txt(&old).unwrap();
-        assert_eq!(&back, support);
-        assert_eq!(back.leads(), support.leads());
-        // read once, written in the list form
-        assert_eq!(txt(&back), now);
-        let cut = now.find(&new_form).unwrap();
-        let none = format!("{}front_leads {rail} 0", &now[..cut]);
+        refused(
+            from_txt::<Support>(&format!("{old}\n")).unwrap_err(),
+            words(s.surface()).len() + 1,
+        );
+    }
+    for blend in [&one, &two] {
+        let s = &blend.supports()[0];
+        let (bytes, old) = first_lead_only(s);
+        // the blend's first support is its record's first field
+        let rest = &bin(blend)[bin(s).len()..];
+        let e = from_bin::<Blend>(&[&bytes[..], rest].concat()).unwrap_err();
+        refused(e, bin(s.surface()).len());
+        let e = from_txt::<Blend>(&txt(blend).replacen(&words(s), &old, 1)).unwrap_err();
+        refused(e, words(s.surface()).len() + 1);
+    }
+    for s in [&one.supports()[0], &back] {
+        assert_eq!(s.leads().len(), 1);
+        assert_eq!(&from_bin::<Support>(&bin(s)).unwrap(), s);
+        assert_eq!(&from_txt::<Support>(&txt(s)).unwrap(), s);
+        let (now, rail) = (words(s), words(s.rail()));
+        let cut = now.find(&format!("_leads {rail} 1 ")).unwrap() + "_leads ".len();
+        let none = format!("{}{rail} 0\n", &now[..cut]);
         let e = from_txt::<Support>(&none).unwrap_err();
         assert!(
             matches!(

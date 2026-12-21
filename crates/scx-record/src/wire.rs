@@ -92,8 +92,10 @@ use crate::tag::{SlotKind, Tag};
 /// - 24: records every lead of a support (row PF6336: a link led past both its ends,
 ///   `Support::leads`, row PF6113), behind the side tags 4 and 5 (`front_leads`,
 ///   `back_leads`): after the rail, the list of the faces rolled off. Versions 21 to 23 wrote
-///   only the first, behind tags 2 and 3, which still read as that one lead; no writer
-///   writes them now.
+///   only the first, behind tags 2 and 3, and the bytes do not tell whether there were more,
+///   so a support of theirs with a lead is refused (`ReadCause::FirstLeadOnly`) rather than
+///   read as another definition; so are the two tags in a record of any version. A support
+///   with no lead reads as before.
 pub const FORMAT_VERSION: u16 = 24;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
