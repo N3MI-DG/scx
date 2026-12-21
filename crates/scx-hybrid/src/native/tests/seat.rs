@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 use super::*;
-use scx_num::{frame::Sense, vector2d::Point2};
+use scx_num::{fmath::hypot, frame::Sense, vector2d::Point2};
 use scx_planar::{Region, Segment};
 
 // Extrude a semicircle and its diameter in the XY plane along +Z.
@@ -67,5 +67,55 @@ fn seat_recheck_is_metered_and_cancellable() -> Result<(), Error> {
     assert_eq!(src.query(p, &mut short, &stop), Err(Error::Limit));
     stop.set();
     assert_eq!(src.query(p, &mut total, &stop), Err(Error::Cancelled));
+    Ok(())
+}
+
+// Closed-form signed distance to {x^2 + y^2 <= 25, y >= 0, 0 <= z <= 12}.
+// The solid is a product of a convex half disk and an interval, so the
+// outside distance combines the two factors and the inside distance is the
+// nearest of the four supports.
+fn half_disk_truth([x, y, z]: [f64; 3]) -> f64 {
+    let r = hypot(x, y);
+    let dz = (-z).max(z - 12.).max(0.);
+    let planar = if y < 0. {
+        if x.abs() <= 5. {
+            -y
+        } else {
+            hypot(x.abs() - 5., y)
+        }
+    } else {
+        (r - 5.).max(0.)
+    };
+    if planar > 0. || dz > 0. {
+        hypot(planar, dz)
+    } else {
+        -y.min(5. - r).min(z).min(12. - z)
+    }
+}
+
+#[test]
+fn every_answered_probe_matches_the_closed_form() -> Result<(), Error> {
+    // Control for the support exclusion: an excluded face must never hide
+    // the true nearest point. Probes near the seat, the wall, both caps and
+    // their rims; every numerical answer must equal the closed form.
+    let src = half_disk()?;
+    let mut answered = 0;
+    for i in 0..=16 {
+        for j in 0..=14 {
+            for z in [-0.4, 0.02, 6., 11.97, 12.6] {
+                let p = [-6. + 0.75 * f64::from(i), -1. + 0.5 * f64::from(j), z];
+                match src.signed_distance(p) {
+                    Ok(d) => {
+                        answered += 1;
+                        assert!((d - half_disk_truth(p)).abs() < 1e-9, "{p:?}: {d}");
+                    }
+                    Err(Error::Unknown) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    // 1,275 probes: 1,081 answered before the support exclusion, 1,186 with it.
+    assert!(answered >= 1186, "{answered}");
     Ok(())
 }
