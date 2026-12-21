@@ -566,3 +566,52 @@ fn a_sphere_slit_along_its_seam_holds_its_closed_form() {
         assert_outward(&ball.body, "ball");
     }
 }
+
+/// Removing the seam of a trimmed sphere leaves a point loop at
+/// each pole. The cut is still a hole in the whole sphere chart.
+#[test]
+fn isolated_poles_keep_the_area_and_flux_of_a_cut_sphere() {
+    use scx_brep::{LoopRecord, UseGeom};
+    use scx_num::{frame::Frame, units::Length, vector2d::Point2};
+    use scx_testkit::bodies::made::cut_sphere;
+    let doc = Document::default();
+    let made = cut_sphere(
+        &Frame::WORLD,
+        Length::from_mm(5.),
+        Length::from_mm(2.25),
+        &doc,
+    )
+    .unwrap();
+    let mut draft = made.body.into_draft();
+    let face = draft.face_mut(made.faces.sphere).unwrap();
+    let outer = face.loops.remove(0);
+    let seam = outer.uses[0].edge;
+    for (i, v) in [(1, 0.), (3, 1.)] {
+        let mut pole = outer.uses[i].clone();
+        pole.geom = UseGeom::Point(Point2::new(0., v));
+        face.loops.insert(0, LoopRecord::new(vec![pole]));
+    }
+    draft.remove_edge(seam).unwrap();
+    let h = 2.75;
+    let want = PI * (4. * 125. - h * h * (15. - h)) / 3.;
+    let want_area = PI * (100. - 10. * h + 25. - 2.25 * 2.25);
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    let b = finish(draft);
+    let mut mirrored = b.clone().into_draft();
+    mirrored
+        .transform(
+            &Affine::from_axes(-Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN),
+            &doc,
+        )
+        .unwrap();
+    for b in [b, finish(mirrored)] {
+        let (mut budget, stop) = run();
+        let mut scratch = Scratch::new();
+        let v = volume(&b, acc, &mut scratch, &mut budget, &stop).unwrap();
+        let a = scx_mass::area(&b, acc, &mut scratch, &mut budget, &stop).unwrap();
+        assert!((v.value - want).abs() < 1e-7, "{v:?}");
+        assert!((a.value - want_area).abs() < 1e-7, "{a:?}");
+        let bound = enclose(&b, 1e-3);
+        assert!(bound.holds(want) && bound.width() <= 1e-3, "{bound:?}");
+    }
+}

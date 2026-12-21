@@ -242,6 +242,29 @@ fn join<'a>(from: Point2, to: Point2, periods: Periods) -> (Vec2, Option<Piece<'
     (d, piece)
 }
 
+/// With the seam removed, a spherical face can have a whole pole as
+/// a loop of just one point. There are no neighbouring pcurves to
+/// join, but the boundary in the unit sphere chart still runs once
+/// along that parallel, keeping the domain to the left. Omitting both
+/// such loops loses the flux of a whole sphere. Ordinary interior
+/// point contacts, and poles already on a trim, add no such turn.
+pub(crate) fn pole_turn(face: Face<'_>, lp: scx_brep::Loop<'_>) -> Option<(Point2, Vec2)> {
+    let mut uses = lp.uses();
+    if uses.len() != 1 || !matches!(face.surface(), Surface::Sphere(_)) {
+        return None;
+    }
+    let u = uses.next()?;
+    let (UseGeom::Point(p), EdgeShape::Collapsed) = (u.geom(), u.edge().shape()) else {
+        return None;
+    };
+    // Sphere::domain is periodic with period one in u, v in [0,1].
+    match p.y {
+        0.0 => Some((Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))),
+        1.0 => Some((Point2::new(1.0, 1.0), Vec2::new(-1.0, 0.0))),
+        _ => None,
+    }
+}
+
 /// The face's loops as pieces, joined; refuses the windings the integral cannot close.
 fn pieces(
     face: Face<'_>,
@@ -252,6 +275,16 @@ fn pieces(
     let mut corners = Vec::new();
     let mut net_u = 0.0;
     for lp in face.loops() {
+        if let Some((a, d)) = pole_turn(face, lp) {
+            out.push(Piece {
+                path: Path::Segment { a, d },
+                lo: 0.0,
+                hi: 1.0,
+                strip: None,
+            });
+            net_u += d.x;
+            continue;
+        }
         let curves: Vec<Piece<'_>> = lp
             .uses()
             .filter_map(|u| match u.geom() {
