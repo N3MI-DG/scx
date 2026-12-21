@@ -229,8 +229,9 @@ impl<'a> Evaluator<'a> {
                 return Err(Error::Cancelled);
             }
             scratch.node = Some(*id);
-            let result = match *ins {
+            let mut result = match *ins {
                 Instruction::Scalar(op, i, j) => op.eval(
+                    *id,
                     at(&scratch.points, *frame)?,
                     &scratch.values,
                     i,
@@ -238,7 +239,7 @@ impl<'a> Evaluator<'a> {
                     gradients,
                 )?,
                 Instruction::Boolean(op, a, b) => {
-                    merge(op, at(&scratch.values, a)?, at(&scratch.values, b)?)
+                    merge(*id, op, at(&scratch.values, a)?, at(&scratch.values, b)?)
                 }
                 Instruction::Rotate(a, r) => {
                     let mut v = at(&scratch.values, a)?;
@@ -269,11 +270,19 @@ impl<'a> Evaluator<'a> {
                     } else {
                         Err(Error::Unknown)
                     };
-                    Value { v, grad }
+                    Value {
+                        v,
+                        grad: grad.map_err(|cause| GradientError { node: *id, cause }),
+                    }
                 }
             };
             if !result.v.is_finite() {
                 return Err(Error::Unknown);
+            }
+            // A finite value can have a nonfinite derivative. Retain its origin
+            // until Boolean selection determines whether the branch contributes.
+            if gradients && result.grad.is_ok_and(|g| !finite(g)) {
+                result.grad = Err(GradientError::unknown(*id));
             }
             scratch.values.push(result);
         }
@@ -352,13 +361,37 @@ struct Scratch {
     values: Vec<Value>,
 }
 
+// Soft gradient failures travel with the selected tape value. Hard failures
+// still abort evaluation immediately at the failing instruction.
+#[derive(Clone, Copy)]
+struct GradientError {
+    node: Id,
+    cause: Error,
+}
+
+impl GradientError {
+    fn unknown(node: Id) -> Self {
+        Self {
+            node,
+            cause: Error::Unknown,
+        }
+    }
+}
+
+// The Field interface exposes only the cause. Typed queries retain the node.
+impl From<GradientError> for Error {
+    fn from(error: GradientError) -> Self {
+        error.cause
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Value {
     v: f64,
-    grad: Result<Vec3, Error>,
+    grad: Result<Vec3, GradientError>,
 }
 
-fn merge(op: Op, a: Value, mut b: Value) -> Value {
+fn merge(id: Id, op: Op, a: Value, mut b: Value) -> Value {
     if matches!(op, Op::Difference) {
         b.v = -b.v;
         b.grad = b.grad.map(|g| g.map(|v| -v));
@@ -369,7 +402,7 @@ fn merge(op: Op, a: Value, mut b: Value) -> Value {
             grad: if a.grad.as_ref().ok() == b.grad.as_ref().ok() {
                 a.grad
             } else {
-                Err(Error::Unknown)
+                Err(GradientError::unknown(id))
             },
         };
     }
@@ -399,14 +432,9 @@ impl Field for Evaluator<'_> {
             .map(|x| x.v)
     }
     fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
-        let g = self
-            .evaluate(p, true, &mut Scratch::default(), &|| false, None)?
-            .grad?;
-        if finite(g) {
-            Ok(g)
-        } else {
-            Err(Error::Unknown)
-        }
+        self.evaluate(p, true, &mut Scratch::default(), &|| false, None)?
+            .grad
+            .map_err(Error::from)
     }
     fn batch(&self, ps: &[Vec3]) -> Result<Vec<f64>, Error> {
         self.batch_cancellable(ps, || false)
@@ -416,14 +444,9 @@ impl Field for Evaluator<'_> {
             .map(|x| x.v)
     }
     fn gradient_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
-        let g = self
-            .metered(p, true, &mut Scratch::default(), budget, stop)?
-            .grad?;
-        if finite(g) {
-            Ok(g)
-        } else {
-            Err(Error::Unknown)
-        }
+        self.metered(p, true, &mut Scratch::default(), budget, stop)?
+            .grad
+            .map_err(Error::from)
     }
     fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
         self.enclose(b, None)
