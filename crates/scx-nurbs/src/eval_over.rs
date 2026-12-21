@@ -711,6 +711,7 @@ fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {
     a
 }
 
+// perf: same values either way; the branch only changes code size and build time (PR #265).
 // Keep large dual/series values behind a reference while repeating them. Otherwise
 // LLVM can expand a whole basis table into individual field stores. Keep the direct
 // repeat for small scalars, including f64 and intervals.
