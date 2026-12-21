@@ -378,9 +378,12 @@ pub fn compare_built(
     compare_with_pin(case, scx, pin, asks, clock)
 }
 
-/// [`compare_built`] after the pin's run: the standing, the bodies compared, scx's check of
-/// the pin's body where asked.
-fn compare_with_pin(
+/// [`compare_built`] after the pin's run ([`side::run_asked`], `certify` as scx's mode is
+/// Prove): the standing, the bodies compared, scx's check of the pin's body where asked. Apart
+/// so that a caller can hand the pin's body on and take the next pin run while this runs on
+/// (lab-pin-early-2: the viewer's comparing thread).
+#[must_use]
+pub fn compare_with_pin(
     case: &Case,
     scx: Built,
     pin: PinRun,

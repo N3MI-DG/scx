@@ -707,8 +707,47 @@ fn local_with(
     mode: Mode,
     scx: &ScxSide,
     scx_check: bool,
-    mut body: Option<&mut dyn FnMut(String)>,
+    body: Option<&mut dyn FnMut(String)>,
 ) -> Result<(String, String), String> {
+    let half = pin_half(source, point, mode, scx, scx_check)?;
+    let apart = body.is_some();
+    if let Some(b) = body {
+        b(half.body_line());
+    }
+    Ok(half.compare(apart))
+}
+
+/// The pin's half of a comparison ([`pin_half`]): the pin has run and its body can be handed on
+/// ([`PinHalf::body_line`]); [`PinHalf::compare`] finishes the comparison. Apart so that the
+/// native runner draws the pin's body and takes the next pin run while the comparison runs on
+/// its own thread (lab-pin-early-2).
+pub struct PinHalf {
+    #[cfg(feature = "pin")]
+    case: scx_lab::Case,
+    #[cfg(feature = "pin")]
+    built: scx_lab_pin::Built,
+    #[cfg(feature = "pin")]
+    pin: scx_lab_pin::side::PinRun,
+    #[cfg(feature = "pin")]
+    asks: scx_lab_pin::view::Asks,
+    #[cfg(not(feature = "pin"))]
+    never: std::convert::Infallible,
+}
+
+/// Runs the pin on the case `source` at `point` under `mode`, scx's side `scx` as the viewer
+/// built it (checked against the input first, [`side_fits`]), as [`local`] does before it
+/// compares.
+///
+/// # Errors
+///
+/// As [`local`].
+pub fn pin_half(
+    source: &str,
+    point: &Point,
+    mode: Mode,
+    scx: &ScxSide,
+    scx_check: bool,
+) -> Result<PinHalf, String> {
     side_fits(source, point, mode, scx)?;
     #[cfg(feature = "pin")]
     {
@@ -723,25 +762,57 @@ fn local_with(
             pin_mesh: true,
             scx_check,
         };
-        let apart = body.is_some();
-        let mut first = |pin: &scx_lab_pin::side::PinRun| {
-            if let Some(b) = body.as_mut() {
-                b(scx_lab_pin::pin_body_json(pin, asks).line());
-            }
-        };
-        let s = scx_lab_pin::compare_built(&case, built, asks, &clock, &mut first);
-        let timing = Json::obj().with("timing", s.timing_json()).line();
-        let line = if apart {
-            s.json_after_pin_body()
-        } else {
-            s.json(true)
-        };
-        Ok((line.line(), timing))
+        // as scx-lab-pin's compare_built runs it
+        let certify = built.report.mode == Mode::Prove;
+        let pin = scx_lab_pin::side::run_asked(&case, asks, certify, &clock);
+        Ok(PinHalf {
+            case,
+            built,
+            pin,
+            asks,
+        })
     }
     #[cfg(not(feature = "pin"))]
     {
-        let _ = (source, point, scx, scx_check, body.take());
+        let _ = scx_check;
         Err(NO_PIN.to_string())
+    }
+}
+
+impl PinHalf {
+    /// The pin's side alone (scx-lab-pin's `pin_body_json`, as `run --body-first` prints it).
+    #[must_use]
+    pub fn body_line(&self) -> String {
+        #[cfg(feature = "pin")]
+        {
+            scx_lab_pin::pin_body_json(&self.pin, self.asks).line()
+        }
+        #[cfg(not(feature = "pin"))]
+        match self.never {}
+    }
+
+    /// The comparison's line and its timing line; with `apart` the line leaves the pin's record
+    /// and mesh out (`pin_body: "apart"`), its body having gone ahead ([`PinHalf::body_line`]).
+    #[must_use]
+    pub fn compare(self, apart: bool) -> (String, String) {
+        #[cfg(feature = "pin")]
+        {
+            let clock = crate::clock::now;
+            let s =
+                scx_lab_pin::compare_with_pin(&self.case, self.built, self.pin, self.asks, &clock);
+            let timing = Json::obj().with("timing", s.timing_json()).line();
+            let line = if apart {
+                s.json_after_pin_body()
+            } else {
+                s.json(true)
+            };
+            (line.line(), timing)
+        }
+        #[cfg(not(feature = "pin"))]
+        {
+            let _ = apart;
+            match self.never {}
+        }
     }
 }
 
@@ -1296,7 +1367,10 @@ impl PinDone {
 /// viewer built it ([`ScxSide`]): only the pin runs.
 pub struct PinRunner {
     #[cfg(not(target_arch = "wasm32"))]
-    asks: std::sync::mpsc::Sender<Ask>,
+    asks: std::sync::mpsc::Sender<(u64, Ask)>,
+    /// The newest ask sent to the pinning thread: the comparing thread runs only its rest.
+    #[cfg(not(target_arch = "wasm32"))]
+    newest: std::sync::Arc<std::sync::atomic::AtomicU64>,
     receive: std::sync::Arc<std::sync::Mutex<Vec<PinDone>>>,
     #[cfg(target_arch = "wasm32")]
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
@@ -1305,10 +1379,10 @@ pub struct PinRunner {
     worker: std::sync::Mutex<(crate::job::web::Worker, Option<u64>)>,
 }
 
-/// A comparison asked natively: the ask's number, the case's script, the point, whether scx's
-/// check of the pin's body is asked (PF5920) and scx's side.
+/// A comparison asked natively (sent with the ask's number): the case's script, the point, the mode,
+/// whether scx's check of the pin's body is asked (PF5920) and scx's side.
 #[cfg(not(target_arch = "wasm32"))]
-type Ask = (u64, std::sync::Arc<str>, Point, Mode, bool, Box<ScxSide>);
+type Ask = (std::sync::Arc<str>, Point, Mode, bool, Box<ScxSide>);
 
 /// Whether this viewer has a solidcore side: the comparison runs where the viewer runs (the
 /// `pin` feature), on any script, edited or not (rows PF5766, PF5962, PF5972).
@@ -1331,22 +1405,98 @@ fn computed(
     })
 }
 
-/// Runs ask `req` here, the pin's body handed to `give` as soon as it is in.
+/// The rest of an ask's work once its first stage has handed on what it had: run on the
+/// comparing thread ([`two_stages`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn run_native(req: &Ask, give: &dyn Fn(PinDone)) -> PinDone {
-    let seq = req.0;
+type Rest<T> = Box<dyn FnOnce() -> T + Send>;
+
+/// The first stage of ask `req` (numbered `seq`), on the pinning thread: the pin runs, its body
+/// goes to `give` at once, and the comparison is returned to run on the comparing thread; or
+/// the ask's last word where the pin cannot run (no comparison follows).
+#[cfg(not(target_arch = "wasm32"))]
+fn pin_first(seq: u64, req: Ask, give: &dyn Fn(u64, Got)) -> Result<Rest<Got>, Got> {
+    let (source, point, mode, scx_check, scx) = req;
+    let started = crate::clock::now();
+    let half =
+        pin_half(&source, &point, mode, &scx, scx_check).map_err(|why| Got::Compared(Err(why)))?;
     // the pin's body read and meshed here, on this thread, and drawn at once
-    let mut first = |line: String| {
-        if let Ok(b) = body_of(&line) {
-            give(PinDone {
-                seq,
-                got: Got::Body(Box::new(b)),
-            });
-        }
-    };
-    let (answer, took) =
-        crate::clock::timed(|| local_streamed(&req.1, &req.2, req.3, &req.5, req.4, &mut first));
-    PinDone::compared(seq, computed(answer, Some(took)))
+    if let Ok(b) = body_of(&half.body_line()) {
+        give(seq, Got::Body(Box::new(b)));
+    }
+    Ok(Box::new(move || {
+        let answer = Ok(half.compare(true));
+        // the whole comparison's time, the pin's run included, as one call timed it before
+        Got::Compared(computed(answer, Some(crate::clock::now() - started)))
+    }))
+}
+
+/// The native runner's two threads (lab-pin-early-2, Brett 12-21: the pin's body waited for
+/// the comparison of an earlier edit, the one thread running each ask whole). The pinning
+/// thread takes the newest ask, runs its `first` stage (what it gives goes to `give` at once)
+/// and hands the rest to the comparing thread, then takes the next ask: a pin's body never
+/// waits for a comparison. The comparing thread runs the newest rest only while its ask is the
+/// newest asked (older ones are dropped unanswered: the viewer awaits only the newest ask);
+/// one that is running finishes (in-process work cannot be stopped) and the next waits for it.
+/// The sender of asks and the newest ask's number, which the sender sets before sending.
+#[cfg(not(target_arch = "wasm32"))]
+fn two_stages<A, T>(
+    first: impl Fn(u64, A, &dyn Fn(u64, T)) -> Result<Rest<T>, T> + Send + 'static,
+    give: impl Fn(u64, T) + Send + Sync + 'static,
+) -> (
+    std::sync::mpsc::Sender<(u64, A)>,
+    std::sync::Arc<std::sync::atomic::AtomicU64>,
+)
+where
+    A: Send + 'static,
+    T: Send + 'static,
+{
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
+    let (asks, rx) = mpsc::channel::<(u64, A)>();
+    let (rests, rest_rx) = mpsc::channel::<(u64, Rest<T>)>();
+    let newest = Arc::new(AtomicU64::new(0));
+    let give = Arc::new(give);
+    let comparing = give.clone();
+    let current = newest.clone();
+    // large stacks, as the build and check threads': the pin builds the case on the first,
+    // and scx checks the pin's body on the second
+    let spawned = std::thread::Builder::new()
+        .name("lab-compare".into())
+        .stack_size(256 << 20)
+        .spawn(move || {
+            while let Ok(mut job) = rest_rx.recv() {
+                while let Ok(newer) = rest_rx.try_recv() {
+                    job = newer;
+                }
+                let (seq, rest) = job;
+                if current.load(Ordering::SeqCst) == seq {
+                    comparing(seq, rest());
+                }
+            }
+        });
+    debug_assert!(spawned.is_ok(), "the comparing thread did not start");
+    let spawned = std::thread::Builder::new()
+        .name("lab-pin".into())
+        .stack_size(256 << 20)
+        .spawn(move || {
+            while let Ok(mut req) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    req = newer;
+                }
+                let (seq, a) = req;
+                match first(seq, a, &|s, t| give(s, t)) {
+                    Ok(rest) => {
+                        // the comparing thread gone: the ask answered, never left waiting
+                        if let Err(mpsc::SendError((s, rest))) = rests.send((seq, rest)) {
+                            give(s, rest());
+                        }
+                    }
+                    Err(last) => give(seq, last),
+                }
+            }
+        });
+    debug_assert!(spawned.is_ok(), "the pin thread did not start");
+    (asks, newest)
 }
 
 impl PinRunner {
@@ -1354,31 +1504,19 @@ impl PinRunner {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         use std::sync::{Arc, Mutex};
-        let (asks, rx) = std::sync::mpsc::channel::<Ask>();
         let receive = Arc::new(Mutex::new(Vec::new()));
         let inbox = receive.clone();
-        // a large stack, as the build and check threads': the pin builds the case on it
-        let spawned = std::thread::Builder::new()
-            .name("lab-pin".into())
-            .stack_size(256 << 20)
-            .spawn(move || {
-                // in-process work cannot be killed: a newer ask waits for this one, then only
-                // the newest runs
-                while let Ok(mut req) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        req = newer;
-                    }
-                    let give = |done: PinDone| {
-                        if let Ok(mut i) = inbox.lock() {
-                            i.push(done);
-                        }
-                        wake();
-                    };
-                    give(run_native(&req, &give));
-                }
-            });
-        debug_assert!(spawned.is_ok(), "the pin thread did not start");
-        Self { asks, receive }
+        let (asks, newest) = two_stages(pin_first, move |seq, got| {
+            if let Ok(mut i) = inbox.lock() {
+                i.push(PinDone { seq, got });
+            }
+            wake();
+        });
+        Self {
+            asks,
+            newest,
+            receive,
+        }
     }
 
     /// A runner; the comparison is computed in its own Web Worker (the `pin` feature).
@@ -1420,13 +1558,16 @@ impl PinRunner {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let _ = name;
+                self.newest.store(seq, std::sync::atomic::Ordering::SeqCst);
                 let sent = self.asks.send((
                     seq,
-                    source.clone(),
-                    point.clone(),
-                    mode,
-                    scx_check,
-                    Box::new(scx),
+                    (
+                        source.clone(),
+                        point.clone(),
+                        mode,
+                        scx_check,
+                        Box::new(scx),
+                    ),
                 ));
                 // the comparing thread gone: the ask answered, never left waiting
                 if sent.is_err() {
@@ -1894,6 +2035,123 @@ mod tests {
         assert!(p.take(b, Err("no pin".into())));
         assert_eq!(p.error(9), Some("no pin"));
         assert!(p.side(9, Some(9)).is_none());
+    }
+
+    /// The native runner's stages ([`two_stages`]) with the pin and the comparison played by
+    /// stand-ins: each ask's first stage gives "body N" at once; its comparison says it started
+    /// (`started`), then gives "compared N" once the test opens it (`open`).
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Stages {
+        asks: std::sync::mpsc::Sender<(u64, ())>,
+        newest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        got: std::sync::mpsc::Receiver<String>,
+        started: std::sync::mpsc::Receiver<u64>,
+        open: std::sync::mpsc::Sender<u64>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Stages {
+        fn new() -> Self {
+            use std::sync::{Arc, Mutex, mpsc};
+            let (out, got) = mpsc::channel::<String>();
+            let (open, opened) = mpsc::channel::<u64>();
+            let (start, started) = mpsc::channel::<u64>();
+            let opened = Arc::new(Mutex::new(opened));
+            let start = Mutex::new(start);
+            let out = Mutex::new(out);
+            let (asks, newest) = two_stages(
+                move |seq, (), give: &dyn Fn(u64, String)| {
+                    give(seq, format!("body {seq}"));
+                    let opened = opened.clone();
+                    let start = start.lock().expect("start").clone();
+                    let rest: Rest<String> = Box::new(move || {
+                        let _ = start.send(seq);
+                        let gate = opened.lock().expect("gate");
+                        while gate.recv().is_ok_and(|n| n != seq) {}
+                        format!("compared {seq}")
+                    });
+                    Ok(rest)
+                },
+                move |_, t| {
+                    let _ = out.lock().map(|o| o.send(t));
+                },
+            );
+            Self {
+                asks,
+                newest,
+                got,
+                started,
+                open,
+            }
+        }
+
+        /// Asks as [`PinRunner::ask`] does: the newest number set, then sent.
+        fn ask(&self, seq: u64) {
+            self.newest.store(seq, std::sync::atomic::Ordering::SeqCst);
+            self.asks.send((seq, ())).expect("the pinning thread runs");
+        }
+
+        fn next(&self) -> String {
+            self.got
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|e| panic!("nothing came: {e}"))
+        }
+
+        fn started(&self) -> u64 {
+            self.started
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|e| panic!("no comparison started: {e}"))
+        }
+
+        fn quiet(&self) -> bool {
+            self.got
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        }
+    }
+
+    /// Brett 12-21 (lab-pin-early-2): the pin's body of a newer edit waited for the comparison
+    /// of the older one, one thread running each ask whole. The next ask's body comes while the
+    /// earlier comparison still runs; the comparisons fill in after.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pin_body_never_waits_for_a_comparison() {
+        let s = Stages::new();
+        s.ask(1);
+        assert_eq!(s.next(), "body 1");
+        assert_eq!(s.started(), 1);
+        // ask 1's comparison runs, held: the next edit's body still comes, before any comparison
+        s.ask(2);
+        assert_eq!(s.next(), "body 2");
+        assert!(s.quiet(), "no comparison is open yet");
+        // ask 1's comparison was running: it finishes (the viewer's Pairing drops its answer)
+        s.open.send(1).expect("gate");
+        assert_eq!(s.next(), "compared 1");
+        assert_eq!(s.started(), 2);
+        s.open.send(2).expect("gate");
+        assert_eq!(s.next(), "compared 2");
+    }
+
+    /// A comparison not started whose ask is no longer the newest is dropped: after the one
+    /// running, only the newest ask's comparison runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn only_the_newest_asks_comparison_runs_next() {
+        let s = Stages::new();
+        s.ask(1);
+        assert_eq!(s.next(), "body 1");
+        assert_eq!(s.started(), 1);
+        s.ask(2);
+        assert_eq!(s.next(), "body 2");
+        s.ask(3);
+        assert_eq!(s.next(), "body 3");
+        s.open.send(1).expect("gate");
+        assert_eq!(s.next(), "compared 1");
+        // ask 2's comparison never starts
+        assert_eq!(s.started(), 3);
+        s.open.send(3).expect("gate");
+        assert_eq!(s.next(), "compared 3");
+        assert!(s.quiet(), "ask 2 was never compared");
     }
 
     #[test]
