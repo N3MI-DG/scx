@@ -258,15 +258,15 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
             .edges()
             .filter_map(|e| match e.shape() {
                 scx_brep::EdgeShape::Curve { curve, interval } => {
-                    Some(curve.point(interval.mid()).x.signum())
+                    Some(curve.point(interval.mid()).x)
                 }
                 scx_brep::EdgeShape::Collapsed => None,
             })
             .collect();
         assert!(!rims.is_empty(), "{tag}: no rim at the pole {pole:?}");
         assert!(
-            rims.windows(2).all(|w| w[0] == w[1]),
-            "{tag}: the pole {pole:?} on both rims {rims:?}"
+            rims.iter().all(|&x| x > 0.0),
+            "{tag}: the pole {pole:?} on a rim off the +x cap: midpoints' x {rims:?}"
         );
     }
     let (got, want) = (volume(&cut), two_caps(d));
@@ -305,6 +305,42 @@ fn a_ball_about_z_less_a_strip_a_hair_under_the_zone_is_refused_whatever_the_cut
     }
 }
 
+/// PF6219 review (zzRF): the strip one zone wide each side, tilted in `xy` (normal
+/// (0.6, 0.8, 0)), its walls' planes placed from a corner 1e4 away. The pole's height off
+/// such a wall is read through the plane's frame, whose rounding there is larger than the
+/// margin a sub-zone strip leaves (a wall 9.9999996671e-6 off the pole read 1.0000000076e-5),
+/// so no clearance is claimed off a plane not square to an axis: refused at a pole, never
+/// built on a rounding.
+#[test]
+fn a_ball_about_z_less_a_tilted_strip_placed_from_far_is_refused_at_a_pole() {
+    let doc = Document::default();
+    let z = 1e-5;
+    let n = Vec3::new(0.6, 0.8, 0.0);
+    let along = Vec3::new(-0.8, 0.6, 0.0);
+    let corner = Point3::ORIGIN - n * z - along * 1e4 - Vec3::Z * 20.0;
+    let frame = Frame::new(corner, Vec3::Z, n).unwrap();
+    let size = [2.0 * z, 2e4, 40.0].map(Length::from_mm);
+    let strip = block(&frame, size, &doc).unwrap().body;
+    let (_, zz, xx, _) = FRAMES[0];
+    let ball = ball(zz, xx, doc);
+    match try_op(&ball, &strip, BooleanOp::Subtract, doc) {
+        Err(scx_boolean::BooleanError::Unsupported(
+            scx_boolean::BooleanUnsupported::PoleBetweenFaces { operand, vertex },
+        )) => {
+            assert_eq!(operand.raw(), 0);
+            let at = ball.vertex(vertex).map(scx_brep::Vertex::point);
+            assert!(
+                at.is_some_and(|q| q.x.abs() < 1e-9
+                    && q.y.abs() < 1e-9
+                    && (q.z.abs() - R).abs() < 1e-9),
+                "refused at {at:?}, not a pole"
+            );
+        }
+        Err(e) => panic!("tilted strip: {e}"),
+        Ok(b) => panic!("tilted strip: built {} faces", b.faces().len()),
+    }
+}
+
 /// PF6219 / PF6281, still owed: in the frame (Y, Z) the ball's seam (the meridian in `x = 0`)
 /// lies the reach from both walls along its length and is read lying on both. The cut
 /// refuses, located at the seam (operand 0, e0); reading the seam on neither (as the pole)
@@ -324,9 +360,11 @@ fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_refused_at_its_seam() 
             let seam = ball.edge(edge).expect("the edge");
             let ends = [seam.start().point(), seam.end().point()];
             assert!(
-                ends.iter()
-                    .all(|q| q.x.abs() < 1e-9 && (q.y.abs() - R).abs() < 1e-9),
-                "YZ d {d:e}: refused at {ends:?}, not the seam"
+                matches!(seam.shape(), scx_brep::EdgeShape::Curve { .. })
+                    && ends.iter().all(|q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9)
+                    && (ends[0].y.abs() - R).abs() < 1e-9
+                    && (ends[0].y + ends[1].y).abs() < 1e-9,
+                "YZ d {d:e}: refused at {ends:?}, not the seam from pole to pole"
             );
         }
         Err(e) => panic!("YZ d {d:e}: {e}"),

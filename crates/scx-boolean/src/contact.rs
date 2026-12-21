@@ -2504,6 +2504,10 @@ fn pole_apart(
     near_face(other, side.other(), q, reach, budget, stop)
 }
 
+/// [`between_faces`]'s witness on a face: the pole's foot, its height off the face where
+/// known exactly ([`clearance`]), the normal turned to the pole, and the bend bound.
+type Witness = (Point3, Option<f64>, Vec3, f64);
+
 /// PF6219: whether the pole `v`, within `reach` of `other` and not proved apart from it,
 /// stands between `other` and a second face of the same side that passes on its far side,
 /// the two more than `reach` apart there. Coincidence is not transitive: the pole cannot be
@@ -2519,8 +2523,8 @@ fn pole_apart(
 /// opposed, or a foot within the reach of the other's plane), is not between them. A NURBS
 /// or procedural face has no bound read: never between.
 ///
-/// Between two such faces, the pole is on neither only where it stands the zone (the
-/// resolution) from both, to within the rounding of the operation's copies: it goes with the gap, and a rim crossing the sphere's
+/// Between two such faces, the pole is on neither only where it stands, proved, at least
+/// the zone (the resolution) from both ([`clearance`]): it goes with the gap, and a rim crossing the sphere's
 /// seam within the resolution of the pole keeps the pole as that crossing, the other rim
 /// the zone from it (the strip `|x| < d`, `d` the resolution: two clean caps). Nearer to
 /// either face, the seam's crossing and the other rim come within the zone of each other
@@ -2546,11 +2550,10 @@ fn between_faces(
         return Ok(false);
     };
     let fside = side.other();
-    // A witness on `face`: its foot on the face's region, its height off the face and its
-    // normal turned towards the pole, and its bend bound.
-    let witness = |face: Face<'_>,
-                   budget: &mut Budget|
-     -> Result<Option<(Point3, f64, Vec3, f64)>, BooleanError> {
+    // A witness on `face`: its foot on the face's region, the pole's height off the face
+    // where known exactly ([`clearance`]), the normal turned towards the pole, and its bend
+    // bound.
+    let witness = |face: Face<'_>, budget: &mut Budget| -> Result<Option<Witness>, BooleanError> {
         if matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
             || !face
                 .bounding_box()
@@ -2574,7 +2577,7 @@ fn between_faces(
         };
         Ok(Some((
             foot.point,
-            clearance(face.surface(), p, h),
+            clearance(face.surface(), p),
             *n * h.signum(),
             k,
         )))
@@ -2583,7 +2586,7 @@ fn between_faces(
         return Ok(false);
     };
     // The other rim stands at least its foot's height from the pole kept as a seam
-    // crossing: clean only where that height, read low ([`clearance`]), is at least what
+    // crossing: clean only where that height, known exactly ([`clearance`]), is at least what
     // the result's check allows two vertices to be apart and still one: the zone, or the
     // pole's recorded accuracy where wider. No rounding of copies is spent as clearance
     // (review zzRC: it grew with the cutter's size and admitted strips a hair narrower).
@@ -2607,7 +2610,7 @@ fn between_faces(
         if (gat - at).dot(n) - bent <= reach || (at - gat).dot(gn) - bent <= reach {
             continue;
         }
-        if h.min(gh) >= clear {
+        if h.zip(gh).is_some_and(|(h, gh)| h.min(gh) >= clear) {
             return Ok(true);
         }
         return Err(BooleanError::Unsupported(
@@ -2620,27 +2623,28 @@ fn between_faces(
     Ok(false)
 }
 
-/// PF6219: a lower bound on the height of `p` off the surface `s`, read `h` along its
-/// normal. Off a plane square to an axis, the actual coordinate offset of `p` from the
-/// plane's origin along that axis: exact where Sterbenz's lemma holds (the two coordinates
-/// within a factor of two of each other, or either zero), so a pole exactly the zone off
-/// the plane reads the zone; else `h` less its rounding (the rounding of copies at `p`), so
-/// no rounding error is read as clearance.
-fn clearance(s: &Surface, p: Point3, h: f64) -> f64 {
-    let low = h.abs() - rounding_of_copies(size_of(&[p])).mm();
+/// PF6219: the height of `p` off the surface `s`, where it is known exactly: off a plane
+/// square to an axis, the actual coordinate offset of `p` from the plane's origin along that
+/// axis, exact under Sterbenz's lemma (the two coordinates within a factor of two of each
+/// other, or either zero), so a pole exactly the zone off the plane reads the zone. `None`
+/// elsewhere: a height read through the surface's frame carries the rounding of the foot's
+/// reconstruction, which grows with the frame's distance (review zzRF: a tilted wall whose
+/// origin lies 1e4 away read 1.0000000076e-5 low for a pole 9.9999996671e-6 off it), and no
+/// bound of it is read here, so no clearance is claimed (the caller refuses).
+fn clearance(s: &Surface, p: Point3) -> Option<f64> {
     let Surface::Plane(pl) = s else {
-        return low;
+        return None;
     };
     let (n, o) = (*pl.frame().z(), pl.frame().origin());
     let axes = [(n.x, p.x, o.x), (n.y, p.y, o.y), (n.z, p.z, o.z)];
-    let square = axes.iter().filter(|(c, _, _)| *c == 0.0).count() == 2;
-    let Some(&(_, a, b)) = axes.iter().find(|(c, _, _)| c.abs() == 1.0) else {
-        return low;
-    };
+    if axes.iter().filter(|(c, _, _)| *c == 0.0).count() != 2 {
+        return None;
+    }
+    let &(_, a, b) = axes.iter().find(|(c, _, _)| c.abs() == 1.0)?;
     let exact = a == 0.0
         || b == 0.0
         || (a.signum() == b.signum() && a.abs() <= 2.0 * b.abs() && b.abs() <= 2.0 * a.abs());
-    if square && exact { (a - b).abs() } else { low }
+    exact.then(|| (a - b).abs())
 }
 
 /// PF2882: the greatest curvature of the analytic surface `s` within `span` of its point
@@ -4004,6 +4008,63 @@ mod pole_tests {
             [(0, -d), (1, -d)],
         );
         assert_eq!(got, [false; 2]);
+    }
+
+    /// PF6219 review (zzRF): walls one zone each side of both poles of a ball (radius 10 at
+    /// the origin), tilted (normal (0.6, 0.8, 0)) and placed from a corner 1e4 away: the
+    /// pole's height off them is not known exactly, so no clearance is claimed: refused at
+    /// each pole, against either wall.
+    #[test]
+    fn both_poles_between_tilted_walls_placed_from_far_are_refused() {
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let a = sphere(&at, Length::from_mm(10.0), &doc).unwrap().body;
+        let z = 1e-5;
+        let n = Vec3::new(0.6, 0.8, 0.0);
+        let along = Vec3::new(-0.8, 0.6, 0.0);
+        let corner = Point3::ORIGIN - n * z - along * 1e4 - Vec3::Z * 20.0;
+        let frame = Frame::new(corner, Vec3::Z, n).unwrap();
+        let b = block(&frame, [2.0 * z, 2e4, 40.0].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let ops = Operands { a: &a, b: &b };
+        let reach = ops.coincidence(None, None);
+        let walls: Vec<_> = b
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(pl) => pl.frame().z().dot(n).abs() > 0.99,
+                _ => false,
+            })
+            .collect();
+        assert_eq!(walls.len(), 2);
+        for pole in [Point3::new(0.0, 0.0, 10.0), Point3::new(0.0, 0.0, -10.0)] {
+            let v = a
+                .vertices()
+                .find(|v| v.point().distance(pole) < 1e-9)
+                .expect("the pole")
+                .id();
+            for &wall in &walls {
+                let got = pole_apart(
+                    ops,
+                    Side::A,
+                    v,
+                    wall,
+                    None,
+                    reach,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert!(
+                    matches!(
+                        got,
+                        Err(crate::BooleanError::Unsupported(
+                            crate::BooleanUnsupported::PoleBetweenFaces { vertex, .. }
+                        )) if vertex == v
+                    ),
+                    "{pole:?}: {got:?}"
+                );
+            }
+        }
     }
 
     /// PF2882: in the band of a shallow crossing (B 4e-3 aside, square to the axes) the pole
