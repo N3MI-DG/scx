@@ -3181,6 +3181,7 @@ impl Grid {
                 }
             }
         }
+        off_boundary(s)?;
         // A pole's line crossed: one more point on it, the pole's.
         for &c in &self.creases {
             let mut k = 0;
@@ -3627,6 +3628,49 @@ impl Grid {
 /// A band of rows of a grid's cells, `(first, past the last)`, and its runs of columns, each
 /// `(first, past the last, bend)` ([`Grid::blocks`]).
 type Band = ((usize, usize), Vec<(usize, usize, Bend)>);
+
+/// Takes out the inner points that lie on a boundary segment along a parameter line: where a
+/// crease runs a hair inside a side of the face (a net's joint knot at `u = 2e-13`, the side's
+/// pcurve at 0), [`Grid::constrain`] moves the side's points onto it, and the lattice's points
+/// laid between the two are left on the boundary, a crack or a twin of a boundary point
+/// (PF6396). The crease stays: the side's corners take its limits from the face's side.
+fn off_boundary(s: &mut Points) -> Result<(), ()> {
+    // The segments along a line `u = at` and `v = at`: `(at, from, to)`, sorted.
+    let mut runs: [Vec<(f64, f64, f64)>; 2] = [Vec::new(), Vec::new()];
+    let [us, vs] = &mut runs;
+    for &[a, b] in &s.segments {
+        let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
+            return Err(());
+        };
+        if p.x == q.x {
+            us.push((p.x, p.y.min(q.y), p.y.max(q.y)));
+        }
+        if p.y == q.y {
+            vs.push((p.y, p.x.min(q.x), p.x.max(q.x)));
+        }
+    }
+    for r in &mut runs {
+        r.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    }
+    // Two of a line's segments share an end at most, so the last to start by `y` holds it if
+    // any does.
+    let on = |r: &[(f64, f64, f64)], x: f64, y: f64| {
+        let k = r.partition_point(|&(at, from, _)| at < x || (at == x && from <= y));
+        k.checked_sub(1)
+            .and_then(|k| r.get(k))
+            .is_some_and(|&(at, _, to)| at == x && y <= to)
+    };
+    let [us, vs] = &runs;
+    let gone: Vec<bool> =
+        s.uv.iter()
+            .zip(&s.mesh)
+            .map(|(p, mesh)| mesh.is_none() && (on(us, p.x, p.y) || on(vs, p.y, p.x)))
+            .collect();
+    if gone.contains(&true) {
+        s.drop(&gone).ok_or(())?;
+    }
+    Ok(())
+}
 
 /// The refusal for a lattice that needs `needed` points at least ([`Grid::lattice`]): the
 /// budget's where it has fewer left, else the face's too fine for a mesh's index.
@@ -5097,6 +5141,29 @@ mod tests {
                 // Moved in `uv` alone: its point is the body's vertex.
                 assert_eq!((s.uv[1].x, s.at[1]), (0.5, at));
                 assert_eq!(s.uv.get(6..), Some(&[Point2::new(0.5, 0.5)][..]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_lattice_point_snapped_onto_a_side_with_it_is_taken_out() {
+        // The face's left side runs a hair before the crease: its points are moved onto the
+        // crease, and so is the lattice point between the two, which is then on the side. The
+        // same where the point was laid on the crease itself. One inside the face stays.
+        let (surface, grid) = creased();
+        for off in [f64::EPSILON, 2.27e-13, 9e-10] {
+            for part in [0.25, 1.0] {
+                let x = 0.5 - off;
+                let ring = [(x, 0.0), (1.0, 0.0), (1.0, 1.0), (x, 1.0), (x, 0.5)];
+                let mut s = polygon(&surface, &ring);
+                for (u, v) in [(x + part * off, 0.3), (0.75, 0.3)] {
+                    let uv = Point2::new(u, v);
+                    s.push(uv, surface.point(uv), None, false);
+                }
+                grid.constrain(&surface, &mut s).unwrap();
+                assert_eq!(s.uv.get(5..), Some(&[Point2::new(0.75, 0.3)][..]), "{off}");
+                assert!(s.creases.is_empty(), "{off}: a slit along the side");
+                assert_eq!([s.uv[0].x, s.uv[3].x, s.uv[4].x], [0.5; 3], "{off}");
             }
         }
     }
