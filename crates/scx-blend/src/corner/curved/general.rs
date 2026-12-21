@@ -79,7 +79,7 @@ use super::{STEPS, ring_bend, ring_parts};
 use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
-use crate::{Bend, BlendAsk, Corner, CornerKind, Plan};
+use crate::{Bend, BlendAsk, Corner, Plan};
 
 /// The proof every least and section solved here owes (module docs, **What is owed**): a
 /// pending site, so Prove takes the same solve and reports it as Sample does
