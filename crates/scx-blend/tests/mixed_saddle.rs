@@ -1027,3 +1027,145 @@ fn a_mixed_corner_meets_the_wall_only_at_its_boundary() {
         }
     }
 }
+
+/// Synthetic stock from an edge-edit sequence. Union a centred
+/// 21 x 24 x 19 block and a Z cylinder (r 7, h 13, centre -11,3,5).
+/// Turn edges 18 and 8 about Y by -0.045 radians, then scale edges
+/// 17 and 12 about the origin by 0.99. Keep the resulting record to
+/// preserve the oblique trims and the post-edit edge numbering. The
+/// edge editing front end is outside this crate's dependency graph.
+/// The two rounds meet at a collapsed corner. A small unsigned
+/// tangent angle can hide a reversal near the end of their common rib.
+#[test]
+fn the_transverse_tangent_keeps_its_side_up_to_a_collapsed_end() {
+    use scx_blend::{BlendOptions, TurnChoice, blend_with};
+    use scx_brep::UseGeom;
+    use scx_nurbs::Approach;
+    let doc = Document::default();
+    let stock = scx_record::read_text(
+        include_str!("data/turned_rib.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let options = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..Default::default()
+    };
+    // Volume references from the fixed-tolerance fit at 080bab66,
+    // integrated at 1e-12 relative accuracy (errors below 2e-9 mm^3).
+    for (radius, reference) in [
+        (0.3, 9828.182109429661),
+        (0.35, 9828.105970392648),
+        (0.4, 9828.017943109482),
+    ] {
+        let ask = BlendAsk {
+            edges: vec![EdgeId::from_raw(18), EdgeId::from_raw(22)],
+            size: Size::Radius(mm(radius)),
+            section: Section::Circle,
+        };
+        let b = with_cx(|cx| blend_with(&stock, &[ask], &options, cx))
+            .unwrap()
+            .done
+            .body;
+        let full = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert_eq!(full.class, Class::Solid);
+        assert!(full.list.is_empty(), "r {radius}: {:?}", full.list);
+        // The oblique spline trim can leave two surface intersections
+        // undecided. No other pair or kind of uncertainty is expected.
+        for issue in &full.undecided {
+            assert!(
+                matches!(issue, scx_check::Undecided::SsiRefused { a, b, .. }
+                if [2, 10].contains(&a.index()) && b.index() == 11),
+                "r {radius}: {issue:?}"
+            );
+        }
+        // First variation of volume: one zone of normal displacement
+        // over the refitted faces. Both integrations add their errors.
+        let mut scratch = Scratch::new();
+        let goal = RelAccuracy::new(1e-12).unwrap();
+        let area: f64 = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_) | Surface::Nurbs(_)))
+            .map(|f| {
+                scx_mass::face_area(
+                    f,
+                    goal,
+                    &mut scratch,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value
+            })
+            .sum();
+        let v = volume(
+            &b,
+            goal,
+            &mut scratch,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let allowance = area * doc.resolution().zone().mm() + v.error + 2e-9;
+        assert!(
+            (v.value - reference).abs() <= allowance,
+            "r {radius}: {} vs {reference}, allowance {allowance}",
+            v.value
+        );
+        let mut ribs = 0;
+        for face in b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        {
+            for u in face.uses() {
+                let edge = u.edge();
+                let Some(other) = edge
+                    .fins()
+                    .filter_map(|fin| b.face(fin.face))
+                    .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                else {
+                    continue;
+                };
+                let v = other.uses().find(|r| r.edge().id() == edge.id()).unwrap();
+                let UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                } = u.geom()
+                else {
+                    panic!()
+                };
+                let UseGeom::Pcurve { curve: qc, .. } = v.geom() else {
+                    panic!()
+                };
+                let mut sense = None;
+                let mut gap = 0f64;
+                for k in 1..256 {
+                    let t = interval.min() + interval.length() * f64::from(k) / 256.;
+                    let x = pc.point(t);
+                    let y = qc.point(t);
+                    let a = face.surface();
+                    let b = other.surface();
+                    let normal =
+                        |s: &Surface, at| s.normal(at, [Approach::Above; 2]).unwrap().as_vec();
+                    let dot = normal(a, x).dot(normal(b, y));
+                    assert_eq!(
+                        *sense.get_or_insert(dot > 0.),
+                        dot > 0.,
+                        "radius {radius}, t {t}"
+                    );
+                    gap = gap.max(a.point(x).distance(b.point(y)));
+                }
+                let recorded = edge.accuracy().unwrap().acc.length().mm();
+                assert!(gap <= recorded, "r {radius}: {gap} vs {recorded}");
+                // For a transverse speed ratio of at least one, even
+                // a perpendicular cut needs the three height terms
+                // and the final gap to fit within the allowance.
+                assert!(4. * recorded <= doc.resolution().approx().mm());
+                assert!(gap < doc.resolution().zone().mm() / 16.);
+                ribs += 1;
+            }
+        }
+        assert_eq!(ribs, 1);
+    }
+}
