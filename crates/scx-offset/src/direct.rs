@@ -18,7 +18,13 @@
 //! on one sphere (two faces in all), cylinder or cone (at most four
 //! faces, all others planar). A cylindrical notch can close again on
 //! an extrusion with just two end planes and two planar neighbours of
-//! the notch between them. Other inputs go to the local operator.
+//! the notch between them. A planar end takes a parallel shoulder
+//! with it after closing the step between them.
+//! A single bore may cross straight or circular risers and open corners
+//! in stock with a common interior section (up to two supports at
+//! each height). A partially exposed
+//! floor keeps its depth when the wall moves across the step.
+//! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
 //! Use `done.changes.faces.kept(old)` to follow an old face through an
@@ -39,6 +45,8 @@ use crate::OffsetError;
 
 mod end;
 mod feature;
+mod shoulder;
+mod slide;
 mod step_bevel;
 
 /// Move a selection as one operation, preserving the sizes of recognised
@@ -58,9 +66,28 @@ pub fn move_faces(
     edit(body, faces, Request::Motion(by), cx)
 }
 
+/// Delete the selected faces and heal the opening. A complete corner
+/// round with both its end patches is removed between the two rims.
+/// Other selections use the ordinary local face deletion.
+///
+/// # Errors
+///
+/// Invalid picks, failed closure or a rim which cannot be restored
+/// on both supports are refused. Cancellation and work limits apply.
+pub fn delete_faces(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    validate(body, faces, cx)?;
+    evaluate(cx, |cx| crate::blends::heal(body, faces, cx))
+}
+
 /// Replace supports together. A hinge edit supplies the new plane through
 /// the fixed hinge and the moved edge. Its old finite boundary is not a
-/// limit on the extension of the adjacent faces.
+/// limit on the extension of the adjacent faces. A cylinder supplied
+/// with its plane in a closed chain of rounds sets the new radius.
+/// The rebuilt round must lie on that cylinder.
 ///
 /// # Errors
 ///
@@ -89,8 +116,19 @@ pub(crate) fn stage<T, K>(
     op: impl FnOnce(&mut Cx<'_>) -> Result<T, OffsetError>,
     report: impl FnOnce(&T) -> Option<&scx_brep::op::Report<K>>,
 ) -> Result<T, OffsetError> {
+    use scx_local::{LocalDefect, LocalError};
+
     let before = budget.used();
-    let out = cx.metered(budget, op)?;
+    // A projection inside a local edit can hit the reduced allowance
+    // before the edit returns a report. Keep the stop distinct from a
+    // geometric defect, just as when charging the report below.
+    let out = cx.metered(budget, op).map_err(|e| match e {
+        OffsetError::Local(LocalError::Defect(
+            LocalDefect::Surface(scx_surface::SurfaceError::Exhausted(_))
+            | LocalDefect::Curve(scx_curve::CurveError::Exhausted(_)),
+        )) => OffsetError::Exhausted,
+        other => other,
+    })?;
     // Borrow the full report. The caller retains the step for Done::then,
     // including its warnings, skipped items and accuracy raises.
     let work = report(&out).map_or(0, |r| r.work);
@@ -107,16 +145,149 @@ fn edit(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     validate(body, faces, cx)?;
-    let mark = cx.scratch.owed_mark();
-    let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, faces, request, cx);
+    evaluate(cx, |cx| {
+        let mut budget = cx.budget();
+        if let Request::Supports(with) = request
+            && let Some(out) = cx.metered(&mut budget, |cx| replace_chain(body, with, cx))?
+        {
+            return Ok(out);
+        }
+        if let Some(done) = cx.metered(&mut budget, |cx| {
+            slide::slide(body, faces, request, &[], cx)
+        })? {
+            return Ok(done);
+        }
+        let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, faces, request, cx);
+
+        let turn = cx.metered(&mut budget, |cx| {
+            crate::blends::prepare_turn(body, faces, &[], cx)
+        })?;
+        cx.metered(&mut budget, |cx| match turn {
+            Some(turn) => turn.once(body, cx, step),
+            None => step(body, cx),
+        })
+    })
+}
+
+/// A loop of rails stays closed even after a change of radius splits
+/// it into several equal-radius chains. Use the loop to find candidates.
+/// Recognition below distinguishes a round from an ordinary wall.
+fn closed_rails(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeSet<FaceId> {
+    let mut rounds = BTreeSet::new();
+    if !with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_))) {
+        return rounds;
+    }
+    for (id, new) in with {
+        let Some(face) = body.face(*id) else { continue };
+        if !matches!(
+            (face.surface(), new),
+            (Surface::Plane(_), Surface::Plane(_))
+        ) {
+            continue;
+        }
+        for ring in face.loops() {
+            let peers = ring
+                .uses()
+                .map(|u| {
+                    let edge = u.edge();
+                    let other = edge.fins().find(|f| f.face != *id)?.face;
+                    crate::blends::rules(body.face(other)?.surface(), edge.shape()).then_some(other)
+                })
+                .collect::<Option<BTreeSet<_>>>();
+            if let Some(peers) = peers
+                && peers.len() > 1
+            {
+                rounds.extend(peers);
+            }
+        }
+    }
+    rounds
+}
+
+/// A named cylinder on a closed chain cannot stay behind when its
+/// neighbours come off. Rebuild the chain on the new supports, then
+/// check the whole cylinder: a radius alone does not fix its axis.
+fn replace_chain(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let rails = closed_rails(body, with);
+    if rails.is_empty() {
+        return Ok(None);
+    }
     let mut budget = cx.budget();
-    let turn = cx.metered(&mut budget, |cx| {
-        crate::blends::prepare_turn(body, faces, &[], cx)
+    let mut constrained = BTreeSet::new();
+    for (id, new) in with {
+        if rails.contains(id)
+            && matches!(new, Surface::Cylinder(_))
+            && body
+                .face(*id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            && matches!(
+                cx.metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
+                    .map_err(OffsetError::Local)?,
+                scx_local::blend::Recognised::Found(_)
+            )
+        {
+            constrained.insert(*id);
+        }
+    }
+    let Some(&first) = constrained.first() else {
+        return Ok(None);
+    };
+    let remaining: Vec<_> = with
+        .iter()
+        .filter(|(id, _)| !constrained.contains(id))
+        .cloned()
+        .collect();
+    let ids: Vec<_> = remaining.iter().map(|(id, _)| *id).collect();
+    let invalid = |face| crate::blends::unsupported(face, crate::BlendWhy::Supports);
+    let mut turn = cx
+        .metered(&mut budget, |cx| {
+            crate::blends::prepare_turn(body, &ids, &[], cx)
+        })?
+        .ok_or_else(|| invalid(first))?;
+    let targets = || with.iter().filter(|(id, _)| constrained.contains(id));
+    for (id, s) in targets() {
+        if let Surface::Cylinder(c) = s {
+            turn.set_radius(*id, c.radius())?;
+        }
+    }
+    let out = cx.metered(&mut budget, |cx| {
+        turn.once(body, cx, |b, cx| {
+            bare(b, &ids, Request::Supports(&remaining), cx)
+        })
     })?;
-    let mut made = cx.metered(&mut budget, |cx| match turn {
-        Some(turn) => turn.once(body, cx, step),
-        None => step(body, cx),
-    })?;
+    for (id, s) in targets() {
+        let kept = out.changes.faces.kept(*id);
+        if kept.is_empty()
+            || !kept.iter().all(|&f| {
+                out.body.face(f).is_some_and(|face| {
+                    face.bounding_box().is_some_and(|over| {
+                        scx_surface::same_surface(face.surface(), s, &over, body.resolution())
+                    })
+                })
+            })
+        {
+            return Err(invalid(*id));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The budget covers exactly this call, including the final crossing
+/// check. A prepared sample carries the heal's provenance and warnings
+/// without charging its work again.
+fn evaluate<K>(
+    cx: &mut Cx<'_>,
+    op: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    let mark = cx.scratch.owed_mark();
+    let before = cx.scratch.charged();
+    let mut made = op(cx)?;
+    let report = &mut made.report;
+    report.work = cx.scratch.charged().saturating_sub(before);
     made.settle(cx.scratch, mark);
     Ok(made)
 }
@@ -152,6 +323,7 @@ fn validate(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<(), OffsetErro
 pub struct Prepared<'a> {
     body: &'a Brep,
     faces: Vec<FaceId>,
+    chamfers: Vec<FaceId>,
     turn: Option<crate::blends::Turn>,
 }
 
@@ -187,6 +359,7 @@ pub fn prepare_with_chamfers<'a>(
     Ok(Prepared {
         body,
         faces: faces.to_vec(),
+        chamfers: chamfers.to_vec(),
         turn,
     })
 }
@@ -205,11 +378,73 @@ impl Prepared<'_> {
             return Err(OffsetError::OtherDocument);
         }
         let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, &self.faces, Request::Motion(by), cx);
-        match &self.turn {
-            Some(turn) => turn.apply(self.body, cx, step),
-            None => step(self.body, cx),
-        }
+        evaluate(cx, |cx| {
+            let mut budget = cx.budget();
+            if let Some(done) = cx.metered(&mut budget, |cx| {
+                slide::slide(
+                    self.body,
+                    &self.faces,
+                    Request::Motion(by),
+                    &self.chamfers,
+                    cx,
+                )
+            })? {
+                return Ok(done);
+            }
+            match &self.turn {
+                Some(turn) => turn.apply(self.body, cx, step),
+                None => step(self.body, cx),
+            }
+        })
     }
+}
+
+/// A single replacement vector must reproduce the cylinder origins.
+/// Use the same representative in either selection order.
+fn translated_walls(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Vec3> {
+    let pair = |(id, s): &(FaceId, Surface)| {
+        let Surface::Cylinder(old) = body.face(*id)?.surface() else {
+            return None;
+        };
+        let Surface::Cylinder(new) = s else {
+            return None;
+        };
+        (old.radius() == new.radius()
+            && old.sense() == new.sense()
+            && old.frame().z() == new.frame().z())
+        .then_some((old.frame().origin(), new.frame().origin()))
+    };
+    if let [one] = with {
+        let (a, b) = pair(one)?;
+        return Some(b - a);
+    }
+    // A translated coordinate farther from zero can lose more of
+    // the displacement to rounding. Take each component from the
+    // finest destination, then require exact agreement throughout.
+    let pairs = with
+        .iter()
+        .map(|item| pair(item).map(|(x, y)| (item.0, x, y)))
+        .collect::<Option<Vec<_>>>()?;
+    let component = |coord: fn(scx_num::vector3d::Point3) -> f64| {
+        let &(_, a, b) = pairs.iter().min_by(|p, q| {
+            coord(p.2)
+                .abs()
+                .total_cmp(&coord(q.2).abs())
+                .then(p.0.cmp(&q.0))
+        })?;
+        let delta = coord(b) - coord(a);
+        // A sum at a coarser spacing can land on a tie. Try the
+        // immediate neighbours of this difference, always demanding
+        // the exact given destination at every origin.
+        [delta, delta.next_down(), delta.next_up()]
+            .into_iter()
+            .find(|&v| pairs.iter().all(|&(_, x, y)| coord(x) + v == coord(y)))
+    };
+    Some(Vec3::new(
+        component(|p| p.x)?,
+        component(|p| p.y)?,
+        component(|p| p.z)?,
+    ))
 }
 
 fn bare(
@@ -226,24 +461,16 @@ fn bare(
         done
     };
     // Choose from the input surfaces. Never retry a refused construction.
-    let mut shift = match request {
+    let shift = match request {
+        Request::Supports(with) => translated_walls(body, with),
         Request::Motion(Motion::Translate(v)) => Some(v),
-        _ => None,
+        Request::Motion(_) => None,
     };
     if let [id] = faces
         && let Some(s) = body.face(*id).map(scx_brep::Face::surface)
     {
         let target = match request {
-            Request::Supports([(_, new)]) => {
-                if let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s, new)
-                    && a.radius() == b.radius()
-                    && a.frame().z() == b.frame().z()
-                    && a.sense() == b.sense()
-                {
-                    shift = Some(b.frame().origin() - a.frame().origin());
-                }
-                Some(new.clone())
-            }
+            Request::Supports([(_, new)]) => Some(new.clone()),
             Request::Motion(by) if matches!(s, Surface::Plane(_)) => {
                 rigid(by).and_then(|m| s.transformed(&m).ok().map(|v| v.0))
             }
@@ -255,9 +482,29 @@ fn bare(
             return Ok(own(made));
         }
         let prior = remaining.used();
-        if let Some(new @ Surface::Plane(_)) = target.as_ref()
-            && let Some(made) = cx.metered(&mut remaining, |cx| end::trim(body, *id, new, cx))?
+        if matches!(s, Surface::Plane(_))
+            && let Some(made) = cx.metered(&mut remaining, |cx| {
+                shoulder::move_end(body, *id, request, target.as_ref(), cx)
+            })?
         {
+            return Ok(include(own(made), prior));
+        }
+        let prior = remaining.used();
+        if let Some(new @ Surface::Plane(_)) = target.as_ref()
+            && let Some(made) =
+                cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
+        {
+            return Ok(include(own(made), prior));
+        }
+    }
+    if let Request::Supports([a, b]) = request
+        && matches!((&a.1, &b.1), (Surface::Plane(_), Surface::Plane(_)))
+    {
+        let (first, second) = if a.0 < b.0 { (a, b) } else { (b, a) };
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::trim(body, first.0, &first.1, Some(second), cx)
+        })? {
             return Ok(include(own(made), prior));
         }
     }
@@ -289,7 +536,13 @@ fn bare(
 /// Replacement faces already name their original supports. The tool
 /// is private, including at the new rims.
 fn own(mut made: Done<Moved>) -> Done<Moved> {
-    made.changes = crate::shell::one_operand(made.changes);
+    // Recompose after replacing tool origins. A bore can yield two
+    // disjoint walls, and the split order follows their final boundaries.
+    made.changes = scx_brep::Changes::default().then(
+        crate::shell::one_operand(made.changes),
+        &made.body,
+        |o| o,
+    );
     made
 }
 
@@ -372,4 +625,46 @@ fn rigid(m: Motion) -> Option<Affine> {
         } => Some(Affine::translation(shift) * Affine::rotation(point, axis.as_vec(), angle).ok()?),
         Motion::Offset(_) => None,
     }
+}
+
+#[cfg(test)]
+#[path = "../tests/direct/post.rs"]
+mod post;
+
+/// Inspect the report before evaluate replaces it with the scratch delta.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_declined_strip_is_charged_before_the_local_edit() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::units::Length;
+
+    let doc = Document::default();
+    let (cut, id) = post::bevelled(&mut PlainCx::new().cx(&doc));
+    let small = Motion::Offset(Length::from_mm(0.2571546823684345 / 2.));
+    let request = Request::Motion(small);
+    let mut scan = PlainCx::new();
+    assert!(
+        step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
+    let prior = scan.charged();
+    assert!(prior > 0);
+    let mut edit = PlainCx::new();
+    let start = edit.charged();
+    let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
+    let total = edit.charged() - start;
+    assert_eq!(made.report.work, total);
+    assert!(total > prior);
+    // Projections can need headroom beyond the reported work. Verify
+    // the local edit fits, even one unit below the combined spend.
+    let only = total - 1;
+    let mut alone = PlainCx::with_budget(only);
+    let local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
+    assert_eq!(local.report.work + prior, total);
+    let mut tight = PlainCx::with_budget(only);
+    assert!(matches!(
+        bare(&cut, &[id], request, &mut tight.cx(&doc)),
+        Err(OffsetError::Exhausted)
+    ));
 }
