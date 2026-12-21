@@ -2081,6 +2081,17 @@ fn chord_corner(
         // pin's bevel N x N corner, `calc_fillet_int_2_fillets`): they meet on their sections
         // from each support's crossing ([`crate::turn::curved_apex`])
         CornerRoute::Built(event)
+    } else if corner.kind() == CornerKind::Turn
+        && !law
+        && blended.iter().any(|&e| crease_takes(body, plan, e))
+    {
+        // a turn one of whose chords or chamfers the crease trim takes (row PF6244: a chamfer
+        // wider than its face's bridge to the rim, off that face, its neighbours leaving across
+        // the rim): the trim cuts the turned regions where they meet and builds the corner with
+        // them, as the pin's cliff overflow trims its sheets at the creases
+        // (`trim_at_creases`). No rail of the off chain reaches the vertex, so the turn's own
+        // tests below cannot read it
+        CornerRoute::Built(event)
     } else if event == CornerEvent::Setback
         || law
         || (corner.others().len() != sharp

@@ -1486,10 +1486,14 @@ fn prepare(
     } = cut_rounds(body, plan, asks, overflow, entry, budget, cx)?;
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
-    if let Some(chain) = near
-        && !all_apart(&rounds, &ends_of, cx.doc.resolution().zone().mm(), budget)?
-    {
-        return Err(refuse(RollWhy::Interacts { chain }));
+    let gap = cx.doc.resolution().zone().mm();
+    // the pairs with a turned round, left to their regions' boxes (below)
+    let mut boxed: Option<(usize, Vec<(usize, usize)>)> = None;
+    if let Some(chain) = near {
+        match all_apart(&rounds, &ends_of, gap, budget)? {
+            Some(pairs) => boxed = Some((chain, pairs)),
+            None => return Err(refuse(RollWhy::Interacts { chain })),
+        }
     }
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
@@ -1565,6 +1569,22 @@ fn prepare(
         // across either one's edges are its creases
         let cliff = cuts.iter().flatten().any(|c| c.cliff.is_some());
         cliffs_of.push(if cliff { r.faces.map(Some) } else { [None; 2] });
+    }
+    // a turned round's region and another's that meet at no vertex: proved apart by their
+    // boxes, the regions themselves now made (row PF6244), or the rounds may meet over a face
+    // both swallow
+    if let Some((chain, pairs)) = &boxed {
+        for &(i, j) in pairs {
+            budget.charge(1)?;
+            let held = |k: usize| {
+                regions
+                    .get(k)
+                    .and_then(|(w, _): &(Brep, FaceId)| w.bounding_box())
+            };
+            if !matches!((held(i), held(j)), (Some(a), Some(b)) if a.min_distance(&b) > gap) {
+                return Err(refuse(RollWhy::Interacts { chain: *chain }));
+            }
+        }
     }
     // two circular rounds of unequal radii at a turn ([`crossed`]): their common part past
     // the corner, once for the two
@@ -6133,27 +6153,37 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
 }
 
 /// Whether every two rounds' regions are proved apart ([`apart`]), their end cuts `ends`:
-/// the Booleans then take each away on its own, in any order.
+/// the Booleans then take each away on its own, in any order. A turned round's region may
+/// pass a plane through its axis again, so a pair with one is read otherwise (row PF6244):
+/// two that meet at a vertex are that corner's, cut there by their end cuts as the corner's
+/// pieces are; any other such pair is answered (indices into `rounds`) to be proved apart by
+/// its regions' boxes once they are made. `None` where a pair of straight rounds is not proved
+/// apart.
 fn all_apart(
     rounds: &[Round],
     ends: &[[Option<Cut>; 2]],
     gap: f64,
     budget: &mut Budget,
-) -> Result<bool, InsertError> {
+) -> Result<Option<Vec<(usize, usize)>>, InsertError> {
     let mut seen: Vec<(&Round, [Cut; 2])> = Vec::with_capacity(rounds.len());
+    let mut boxed = Vec::new();
     for (r, cuts) in rounds.iter().zip(ends) {
         let [Some(c0), Some(c1)] = *cuts else {
-            return Ok(false);
+            return Ok(None);
         };
-        for (o, theirs) in &seen {
+        for (j, (o, theirs)) in seen.iter().enumerate() {
             budget.charge(1)?;
-            if !apart((r, &[c0, c1]), (o, theirs), gap) {
-                return Ok(false);
+            if r.turned.is_some() || o.turned.is_some() {
+                if !r.ends.iter().any(|v| o.ends.contains(v)) {
+                    boxed.push((seen.len(), j));
+                }
+            } else if !apart((r, &[c0, c1]), (o, theirs), gap) {
+                return Ok(None);
             }
         }
         seen.push((r, [c0, c1]));
     }
-    Ok(true)
+    Ok(Some(boxed))
 }
 
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
@@ -6166,7 +6196,8 @@ fn all_apart(
 ///   corners ([`region`] refuses cuts that cross inside it). The normals of both prisms'
 ///   sides and ends are tried, the corners' heights bounded by intervals.
 ///
-/// A turned round is not read: its region may pass a plane through its axis again.
+/// A turned round is not read here: its region may pass a plane through its axis again
+/// ([`all_apart`] reads it).
 fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -> bool {
     if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
         return false;
@@ -7726,21 +7757,27 @@ fn turned_region(
         });
     let (from, to) = (-ran[0], t.sweep + ran[1]);
     // the split: the middle of the longest stretch of the sweep where both cuts keep the whole
-    // section ([`kept_turns`]; [`turned_cap`] proved each keeps it somewhere)
+    // section ([`kept_turns`]; [`turned_cap`] proved each keeps it somewhere). Where no turn
+    // keeps it from both, the two cuts' planes cross within the section all along the sweep: an
+    // arc shorter than its round is wide, both ends mitred on its neighbours at a turn (row
+    // PF6244, the dimple's side arcs 1.25 long chamfered 2). Neither plane then clips a part of
+    // the region the other keeps, so the region is the section turned whole and cut by both,
+    // the wedge between the two mitres, as a straight round's region between end planes
     let middle = if split {
         let mut spans = vec![(0.0, t.sweep)];
         for c in cuts.iter().flatten().filter(|c| !c.touches) {
             spans = kept_turns(r, t, c.at, c.normal, tol, spans);
         }
-        let Some((a, b)) = spans
+        spans
             .into_iter()
             .max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)))
-        else {
-            return Ok(Err(RollWhy::Short { edge: r.edge }));
-        };
-        0.5 * (a + b)
+            .map(|(a, b)| 0.5 * (a + b))
     } else {
-        0.5 * t.sweep
+        None
+    };
+    let (split, middle) = match middle {
+        Some(m) => (true, m),
+        None => (false, 0.5 * t.sweep),
     };
     let halves: &[(Turn, &[usize])] = if t.whole {
         &[(Turn::Full, &[0, 1])]

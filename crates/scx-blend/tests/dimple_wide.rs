@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, CornerError, InsertError, Size, blend_with};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -299,6 +299,95 @@ fn rounds_of_2_under_prove_are_refused_at_the_united_nurbs_edge() {
                 }
             ),
             "picks {order:?}: {e:?}"
+        );
+    }
+}
+
+/// The dimple's faces (spheres) in `b`.
+fn spheres(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .count()
+}
+
+/// Every break curve of the R 9.2 dimple chamfered `r` (row PF6244, Brett's case-lab report):
+/// wider than the 0.65 mm bridge of sphere left between the notch's window and the dimple's rim
+/// past the short side-wall arcs, the side chamfers are off the sphere and the ceiling's and
+/// front's leave across the rim; the crease trim takes all four, cut at the slope, and builds
+/// the four turns where they meet. 15 faces as the pin's, the sphere left in two, Full clean,
+/// under Sample and Prove, in every order of the picks.
+///
+/// Truth (D59, docs/12 `chamfer-section-chord-setback`): each chamfer is its section turned about
+/// the line through the sphere's centre square to its wall, the wall foot `r` from the edge
+/// along the wall, the sphere foot `r` round the sphere's meridian (`r / R` rad); the removed
+/// volume is the union of the four turned wedges, each kept on the notch's side of its two
+/// neighbours' walls, cut by the slope. Grid midpoint quadrature of that indicator (independent
+/// of both kernels) at h 0.0125 and 0.00625 mm: `removed`, with `spread` the two grids' gap and
+/// more. The pin's body takes the chord (each foot the straight `r`, `2 asin(r / 2R)` rad): the
+/// same quadrature with chord feet removes `chord_more` more, the pin's distance from scx.
+fn chamfers_of(r: f64, removed: f64, spread: f64, pin: f64, chord_more: f64) {
+    let b = body(9.2);
+    let whole = clean_volume(&b);
+    let truth = whole - removed;
+    let edges = break_edges(&b);
+    assert_eq!(edges.len(), 4);
+    let mut first: Option<f64> = None;
+    let runs = orders_of(&edges)
+        .into_iter()
+        .map(|o| (Proofs::Sample, o))
+        .chain([(Proofs::Prove, edges.clone())]);
+    for (proofs, order) in runs {
+        let out = blended_in(proofs, &b, order.clone(), r, Section::Chord)
+            .unwrap_or_else(|e| panic!("r {r} {proofs:?}, picks {order:?}: {e:?}"));
+        let got = &out.done.body;
+        assert_eq!(got.faces().count(), 15, "r {r} {proofs:?}, picks {order:?}");
+        assert_eq!(spheres(got), 2, "r {r} {proofs:?}, picks {order:?}");
+        let v = clean_volume(got);
+        assert!(
+            (v - truth).abs() <= spread,
+            "r {r} {proofs:?}, picks {order:?}: {v} against the truth {truth}"
+        );
+        assert!(
+            ((v - pin) - chord_more).abs() <= 1e-3,
+            "r {r} {proofs:?}, picks {order:?}: {v} against the pin's {pin} by the chord's law"
+        );
+        let same = *first.get_or_insert(v);
+        assert!(
+            (v - same).abs() <= 1e-9 * same,
+            "r {r} {proofs:?}, picks {order:?}: {v} against {same}"
+        );
+    }
+}
+
+#[test]
+fn chamfers_of_1_5_are_trimmed_at_the_slope() {
+    chamfers_of(1.5, 26.908_883, 0.02, 2_879.636_550_085_809, 0.029_543);
+}
+
+/// At r 2 each side arc (1.25 long) is shorter than its chamfer is wide: the mitres at its two
+/// ends cross within the section all along it, and its region is the wedge between them.
+#[test]
+fn chamfers_of_2_are_trimmed_at_the_slope() {
+    chamfers_of(2.0, 49.066_355, 0.03, 2_857.404_669_165_269, 0.093_922);
+}
+
+/// Below the bridge (r 1) and on the larger dimple (R 10, r 2) the side chamfers' rails stay on
+/// the sphere and reach the notch's corners apart from their neighbours': refused naming the
+/// gap, as the pin refuses both (beyond the pin, row PF6244's controls).
+#[test]
+fn chamfers_whose_rails_end_apart_are_refused() {
+    for (big, r) in [(9.2, 1.0), (10.0, 2.0)] {
+        let b = body(big);
+        let got = blended_in(Proofs::Sample, &b, break_edges(&b), r, Section::Chord);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::CornerSolve {
+                    cause: CornerError::Apart { .. },
+                    ..
+                })
+            ),
+            "R {big} r {r}: {got:?}"
         );
     }
 }
