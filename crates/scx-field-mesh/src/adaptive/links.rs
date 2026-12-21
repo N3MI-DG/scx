@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn subnormal_area_cannot_hide_a_sixty_degree_rotation() {
-        let s = 2_f64.powi(-537);
+        let s = f64::from_bits(1).sqrt();
         // True normals (0,-1,1) and (-1,-1,0) up to scale. Squaring
         // the edge length gives the least positive subnormal.
         assert!(!preserves_face(
