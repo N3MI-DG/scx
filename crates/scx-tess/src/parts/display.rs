@@ -663,6 +663,55 @@ mod tests {
     }
 
     #[test]
+    fn replay_filling_the_counter_exactly_keeps_the_known_charges() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let body = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        let stop = Stop::new();
+        let mut cache = DisplayCache::default();
+        let mut fresh = Budget::unlimited();
+        let expected = display_mesh_cached(&body, &spec, &mut cache, &mut fresh, &stop).unwrap();
+        let mut exact = Budget::unlimited();
+        exact.record(u64::MAX - fresh.used());
+        let mut finite = Budget::new(fresh.used());
+        for work in [&mut exact, &mut finite] {
+            let got = display_mesh_cached(&body, &spec, &mut cache, work, &stop).unwrap();
+            assert_eq!(got, expected);
+            assert_eq!(work.remaining(), 0);
+            assert_eq!(cache.reused_faces(), body.faces().len());
+        }
+    }
+
+    #[test]
+    fn a_saturated_display_must_not_undercharge_the_next_one() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let body = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        let stop = Stop::new();
+        let mut fresh = Budget::unlimited();
+        let expected = display_mesh(&body, &spec, &mut fresh, &stop).unwrap();
+        for start in [u64::MAX, u64::MAX - fresh.used() / 2] {
+            let mut cache = DisplayCache::default();
+            let mut full = Budget::unlimited();
+            full.record(start);
+            let first = display_mesh_cached(&body, &spec, &mut cache, &mut full, &stop).unwrap();
+            assert_eq!(first, expected);
+            assert_eq!(full.used(), u64::MAX);
+            for limit in [fresh.used() - 1, fresh.used()] {
+                let mut plain = Budget::new(limit);
+                let mut replay = Budget::new(limit);
+                let want = display_mesh(&body, &spec, &mut plain, &stop);
+                let got = display_mesh_cached(&body, &spec, &mut cache, &mut replay, &stop);
+                assert_eq!(want.is_ok(), limit == fresh.used());
+                assert_eq!(got, want);
+                assert_eq!(replay.used(), plain.used());
+            }
+        }
+    }
+
+    #[test]
     fn cylinder_spacing_and_budget_follow_the_current_display() {
         use scx_num::{frame::Sense, vector2d::Point2};
         use scx_planar::{Region, Segment};
