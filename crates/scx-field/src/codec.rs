@@ -1,8 +1,11 @@
 // Written for solidcorex.
 //! Binary v1 and v2. All integers and IEEE-754 floats are little-endian. The header
-//! consists of SCXF, version byte, u32 count, u32 root. Each node begins with
+//! consists of SCFG, version byte, u32 count, u32 root. Each node begins with
 //! a tag followed by the fields in declaration order. No payload executes.
 use crate::{Error, Graph, Id, NODE_LIMIT, Node, Vec3, check};
+
+// Registered by xtask layers. The field layer lies below scx-record.
+const RECORD_MAGIC: [u8; 4] = *b"SCFG";
 
 fn put_vec(v: Vec3, b: &mut Vec<u8>) {
     for x in v {
@@ -14,7 +17,7 @@ impl Graph {
     /// Encode a validated graph, preserving floating-point bits.
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
         self.validate()?;
-        let mut b = b"SCXF".to_vec();
+        let mut b = RECORD_MAGIC.to_vec();
         let extended = self.nodes.iter().any(|n| {
             !matches!(
                 n,
@@ -132,7 +135,7 @@ impl Graph {
     /// Decode one graph. Reject oversized, truncated, trailing or malformed input.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let mut r = Reader(bytes);
-        check(r.take::<4>()? == *b"SCXF")?;
+        check(r.take::<4>()? == RECORD_MAGIC)?;
         let [version] = r.take()?;
         if !matches!(version, 1 | 2) {
             return Err(Error::Unsupported);
@@ -261,7 +264,7 @@ mod tests {
         // A fixed wire vector catches symmetric encoder/decoder regressions.
         // Keep full-width IDs, including values beyond JS Number precision.
         let wire =
-            b"SCXF\x01\x01\0\0\0\0\0\0\0\x07\x01\0\0\0\0\0\0\x80\xff\xff\xff\xff\xff\xff\xff\xff";
+            b"SCFG\x01\x01\0\0\0\0\0\0\0\x07\x01\0\0\0\0\0\0\x80\xff\xff\xff\xff\xff\xff\xff\xff";
         let graph = Graph::from_bytes(wire)?;
         assert_eq!(
             graph.nodes,
@@ -271,6 +274,20 @@ mod tests {
             }]
         );
         assert_eq!(graph.to_bytes()?, wire);
+        Ok(())
+    }
+    #[test]
+    fn field_header_cannot_alias_a_prismatic_hole() -> Result<(), Error> {
+        // Version 2 followed by a 768-node count starts with 02 00 03.
+        // Under SCXF that would be record version 2, feature tag 3.
+        let graph = Graph {
+            nodes: vec![Node::X; 768],
+            root: 767,
+        };
+        let mut bytes = graph.to_bytes()?;
+        assert_eq!(&bytes[..7], b"SCFG\x02\x00\x03");
+        bytes[..4].copy_from_slice(b"SCXF");
+        assert_eq!(Graph::from_bytes(&bytes), Err(Error::Invalid));
         Ok(())
     }
 }

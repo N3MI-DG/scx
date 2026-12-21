@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 def reciprocal():
     """Author 1/x with a shared portable graph format."""
-    header = pack("<4sBII", b"SCXF", 2, 3, 2)
+    header = pack("<4sBII", b"SCFG", 2, 3, 2)
     return header + pack("<BdBBII", 11, 1.0, 8, 15, 0, 1)
 
 

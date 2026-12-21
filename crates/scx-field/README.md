@@ -15,7 +15,9 @@ Run `cargo test -p scx-field` from the SCX workspace.
 ## Prototype wire format
 
 SCXF v1 and v2 are prototype encodings with no stability guarantee.
-All multibyte fields are little endian. The header consists of ASCII SCXF, a single version byte 1, a u32 node count (1–65536) and u32 root index. Append records in graph order. Each record has a one-byte tag followed by its payload, without padding. IDs are zero-based u32 indices pointing to earlier records. A vector is three f64 components in X,Y,Z order.
+Both versions use the four-byte magic `SCFG` (SCX field graph). The file extension remains `.scxf`. Earlier experimental files with the `SCXF` prefix must be regenerated from their source graphs. That prefix belongs to scx-prismatic and is rejected by the field decoder.
+
+All multibyte fields are little endian. The header consists of ASCII `SCFG`, a single version byte (1 or 2), a u32 node count (1–65536) and u32 root index. Append records in graph order. Each record has a one-byte tag followed by its payload, without padding. IDs are zero-based u32 indices pointing to earlier records. A vector is three f64 components in X,Y,Z order.
 
 | Tag | Operation | Payload in order |
 | --- | --- | --- |

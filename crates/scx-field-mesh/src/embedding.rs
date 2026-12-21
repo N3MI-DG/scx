@@ -40,6 +40,14 @@ fn projection([a, b, c]: [Point3; 3]) -> Option<Project> {
     maps.into_iter()
         .find(|f| orient2d(f(a), f(b), f(c)) != Equal)
 }
+
+// The three projected orientations are the components of the exact cross
+// product. A nonzero rounded normal alone cannot rule out collinearity.
+pub(super) fn noncollinear_triangle(xyz: [Vec3; 3]) -> Option<[Point3; 3]> {
+    let points = xyz.map(|[x, y, z]| Point3::new(x, y, z));
+    projection(points).map(|_| points)
+}
+
 fn edges<T: Copy>([a, b, c]: [T; 3]) -> [(T, T); 3] {
     [(a, b), (b, c), (c, a)]
 }
@@ -136,10 +144,9 @@ impl Mesh {
         let mut faces = Vec::with_capacity(self.triangles.len());
         for (index, &ids) in self.triangles.iter().enumerate() {
             let xyz = self.triangle(ids)?;
-            let points = xyz.map(|[x, y, z]| Point3::new(x, y, z));
-            if projection(points).is_none() {
+            let Some(points) = noncollinear_triangle(xyz) else {
                 return Ok(Contact::Unresolved);
-            }
+            };
             let [a, b, c] = xyz;
             let mut min = a;
             let mut max = a;
