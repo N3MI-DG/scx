@@ -540,23 +540,7 @@ const TAPERED_STADIUM: &str = include_str!("../cases/tapered_stadium.rhai");
 /// `round-into-boss-ends-not-mirror-alike`.
 #[test]
 fn tapered_stadium_round_ends_are_mirror_alike() {
-    let end = |x0: f64, y0: f64| {
-        let src = TAPERED_STADIUM.replace(
-            "    show(out);\n}\n\nsweep(\"grid\"",
-            &format!(
-                "    show(intersect(out, box(frame([{x0:?}, {y0:?}, 8.0], up, [1.0, 0.0, 0.0]), 9.0, 7.0, 5.0)));\n}}\n\nsweep(\"grid\""
-            ),
-        );
-        built(
-            &src,
-            &[
-                ("blend", text("round")),
-                ("size", Value::Num(1.0)),
-                ("rise", Value::Num(10.0)),
-            ],
-        )
-        .0
-    };
+    let end = |x0: f64, y0: f64| stadium_round(Some((x0, y0)), Mode::Sample).0;
     let ends = [
         end(-3.0, -12.0),
         end(-3.0, 5.0),
@@ -564,6 +548,328 @@ fn tapered_stadium_round_ends_are_mirror_alike() {
         end(24.0, 5.0),
     ];
     for e in ends {
+        // each end is part of the clipping box (9 x 7 x 5 = 315), not the whole stadium
+        assert!(e > 0.0 && e < 315.0, "{ends:?}");
         assert!((e - ends[0]).abs() <= 1e-9, "{ends:?}");
     }
+}
+
+/// `tapered_stadium` at rise 10 with its top's outline rounded 1 under `mode`: the volume and
+/// its estimated integration error of the body, or of its part in the box 9 x 7 x 5 with its
+/// lowest corner at (x0, y0, 8) where `clip` is given (one round end).
+fn stadium_round(clip: Option<(f64, f64)>, mode: Mode) -> (f64, f64) {
+    let src = match clip {
+        None => TAPERED_STADIUM.to_string(),
+        Some((x0, y0)) => {
+            let shown = "    show(out);\n}\n\nsweep(\"grid\"";
+            // the script's blend `show` once, so the clip replaces exactly it
+            assert_eq!(TAPERED_STADIUM.matches(shown).count(), 1);
+            TAPERED_STADIUM.replace(
+                shown,
+                &format!(
+                    "    show(intersect(out, box(frame([{x0:?}, {y0:?}, 8.0], up, [1.0, 0.0, 0.0]), 9.0, 7.0, 5.0)));\n}}\n\nsweep(\"grid\""
+                ),
+            )
+        }
+    };
+    let point = at(&[
+        ("blend", text("round")),
+        ("size", Value::Num(1.0)),
+        ("rise", Value::Num(10.0)),
+    ]);
+    let case = load(&src, &point).unwrap_or_else(|e| unreachable!("{e}"));
+    let r = run(&case, &[mode]);
+    let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
+    assert!(
+        m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
+        "{m:?}"
+    );
+    m.volume.unwrap_or_else(|| unreachable!("{m:?}"))
+}
+
+/// Gauss-Legendre nodes and weights on [-1, 1] (Newton on the Legendre polynomial).
+fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+    let nf = n as f64;
+    (1..=n)
+        .map(|i| {
+            let mut x = fmath::cos(core::f64::consts::PI * (i as f64 - 0.25) / (nf + 0.5));
+            let mut dp = 1.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let kf = k as f64;
+                    (p0, p1) = (p1, ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf);
+                }
+                dp = nf * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+/// The ideal rolling-ball solid of `tapered_stadium` with its top's outline rounded 1 at rise
+/// 10 (draft 5 deg; t2 review zzQM, rows PF5989/PF6284), by the divergence theorem with the
+/// field (x, 0, 0): the volume is the flux of `x n_x` over the boundary, and only faces with
+/// `n_x != 0` count (the walls, their rounds, the top and the bottom have none).
+///
+/// The quarter x <= 15, y >= 0 about the left boss (axis the z axis): with t = tan(draft),
+/// b = sec(draft) and R(z) = 10 - t z the cone, the side wall y = R(z) is tangent to it along
+/// phi = 90 deg (phi from +x), its round's axis is the line (x, w, 9), w = R(9) - b, and the
+/// fillet's ball (centre circle radius r0 = R(11) + b at z = 11) runs round the boss until its
+/// centre reaches y = w, at `phi_f = asin(w / r0)`. Past it, at the end, the ball rolls on the
+/// wall's round and the cone: its centre C(v) = (X, w + 2 cos v, 9 + 2 sin v), v from the
+/// draft to 90 deg, at 2 from the round's axis and b + R(Z) from the boss's (X^2 = rho^2 - Y^2,
+/// factored so nothing cancels at the start, X = 0), and the face is the arc of contact
+/// normals from the round's A = (0, cos v, sin v) to the cone's B, P = C - n.
+struct RollingStadium {
+    draft: f64,
+    t: f64,
+    b: f64,
+    w: f64,
+    r0: f64,
+    rule: Vec<(f64, f64)>,
+}
+
+impl RollingStadium {
+    fn new() -> Self {
+        let draft = 5f64.to_radians();
+        let t = fmath::tan(draft);
+        let b = 1.0 / fmath::cos(draft);
+        let w = 10.0 - 9.0 * t - b;
+        let r0 = 10.0 - 11.0 * t + b;
+        Self {
+            draft,
+            t,
+            b,
+            w,
+            r0,
+            rule: gauss_legendre(48),
+        }
+    }
+
+    fn r(&self, z: f64) -> f64 {
+        10.0 - self.t * z
+    }
+
+    /// The integral of `f` over [a, b] on `panels` panels of the 48-point rule.
+    fn quad(&self, f: &dyn Fn(f64) -> f64, a: f64, b: f64, panels: u32) -> f64 {
+        let h = (b - a) / f64::from(panels);
+        (0..panels)
+            .map(|i| {
+                let m = a + h * (f64::from(i) + 0.5);
+                self.rule
+                    .iter()
+                    .map(|&(x, w)| h / 2.0 * w * f(m + h / 2.0 * x))
+                    .sum::<f64>()
+            })
+            .sum()
+    }
+
+    /// The rolling ball's centre at `v` and its distance from the boss's axis.
+    fn centre(&self, v: f64) -> ([f64; 3], f64) {
+        let z = 9.0 + 2.0 * fmath::sin(v);
+        let y = self.w + 2.0 * fmath::cos(v);
+        let rho = self.r(z) + self.b;
+        let x = 2.0 * fmath::sin((v - self.draft) / 2.0) * (self.b * (rho + y)).sqrt();
+        ([x, y, z], rho)
+    }
+
+    /// The rolling face's point at `v` and `s` in [0, 1] of its contact arc, and the normal
+    /// towards the ball's centre there.
+    fn rolling(&self, s: f64, v: f64) -> ([f64; 3], [f64; 3]) {
+        let (c, rho) = self.centre(v);
+        let a = [0.0, fmath::cos(v), fmath::sin(v)];
+        let k = fmath::cos(self.draft) / rho;
+        let bn = [k * c[0], k * c[1], fmath::sin(self.draft)];
+        let beta = fmath::acos((a[1] * bn[1] + a[2] * bn[2]).clamp(-1.0, 1.0));
+        let (sb, cb) = (fmath::sin(beta), fmath::cos(beta));
+        let (su, cu) = (fmath::sin(s * beta), fmath::cos(s * beta));
+        let n: [f64; 3] = std::array::from_fn(|i| a[i] * cu + (bn[i] - a[i] * cb) / sb * su);
+        (std::array::from_fn(|i| c[i] - n[i]), n)
+    }
+
+    /// The flux of `x n_x` over one rolling face.
+    fn rolling_flux(&self) -> f64 {
+        self.rolling_integral(&|p, n| p[0] * n[0])
+    }
+
+    /// The integral of `f(point, normal)` over one rolling face (its derivatives by central
+    /// differences, step 1e-5: error under 1e-10 here).
+    fn rolling_integral(&self, f: &dyn Fn([f64; 3], [f64; 3]) -> f64) -> f64 {
+        let h = 1e-5;
+        let d = |p: [f64; 3], q: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| (p[i] - q[i]) / (2.0 * h))
+        };
+        self.quad(
+            &|v| {
+                self.quad(
+                    &|s| {
+                        let (p, n) = self.rolling(s, v);
+                        let pv = d(self.rolling(s, v + h).0, self.rolling(s, v - h).0);
+                        let ps = d(self.rolling(s + h, v).0, self.rolling(s - h, v).0);
+                        let c = [
+                            pv[1] * ps[2] - pv[2] * ps[1],
+                            pv[2] * ps[0] - pv[0] * ps[2],
+                            pv[0] * ps[1] - pv[1] * ps[0],
+                        ];
+                        f(p, n) * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+                    },
+                    0.0,
+                    1.0,
+                    1,
+                )
+            },
+            self.draft,
+            core::f64::consts::FRAC_PI_2,
+            4,
+        )
+    }
+
+    /// The area of one rolling face.
+    fn rolling_area(&self) -> f64 {
+        self.rolling_integral(&|_, _| 1.0)
+    }
+
+    /// The integral of cos^2 phi.
+    fn q(phi: f64) -> f64 {
+        phi / 2.0 + fmath::sin(2.0 * phi) / 4.0
+    }
+
+    /// The flux over the inner cone where the rolling face meets it: phi from the contact's
+    /// azimuth to 90 deg at the contact's height Z - sin(draft).
+    fn inner_cone_by_roll(&self) -> f64 {
+        let half = core::f64::consts::FRAC_PI_2;
+        self.quad(
+            &|v| {
+                let (c, _) = self.centre(v);
+                let r = self.r(c[2] - fmath::sin(self.draft));
+                r * r * (Self::q(half) - Self::q(fmath::atan2(c[1], c[0]))) * 2.0 * fmath::cos(v)
+            },
+            self.draft,
+            half,
+            4,
+        )
+    }
+
+    /// The whole body's volume: four quarters.
+    fn whole(&self) -> f64 {
+        let (half, quarter) = (core::f64::consts::FRAC_PI_2, core::f64::consts::FRAC_PI_4);
+        let top = 11.0 - fmath::sin(self.draft);
+        // x = 15: the half waist, a drafted trapezoid with its top corner (90 deg + draft)
+        // rounded 1
+        let waist = (100.0 - 50.0 * self.t)
+            - (1.0 / fmath::tan(quarter + self.draft / 2.0) - (half - self.draft) / 2.0);
+        let cone2 = |z: f64| self.r(z) * self.r(z);
+        let outer = self.quad(&cone2, 0.0, 20.0, 1) * quarter;
+        let inner = self.inner_cone_by_roll() + self.quad(&cone2, top, 20.0, 1) * quarter;
+        let phi_f = fmath::asin(self.w / self.r0);
+        let fillet = self.quad(
+            &|u| fmath::powi(self.r0 - fmath::sin(u), 2) * fmath::sin(u),
+            0.0,
+            half - self.draft,
+            1,
+        ) * (Self::q(phi_f) - Self::q(0.0));
+        4.0 * (15.0 * waist + outer + inner + fillet + self.rolling_flux())
+    }
+
+    /// The part of the body in the box x in [-3, 6], y in [5, 12], z in [8, 13] about the left
+    /// boss's +y end, which holds that end's rolling face whole: the box's x faces' sections
+    /// and the cone and fillet clipped to the box.
+    fn end(&self) -> f64 {
+        let half = core::f64::consts::FRAC_PI_2;
+        let (sd, top) = (fmath::sin(self.draft), 11.0 - fmath::sin(self.draft));
+        let cone2 = |z: f64| self.r(z) * self.r(z);
+        // x = 6 (outward): the wall, its round (z = 9 + sin th), the fillet (z = 11 - cos u)
+        // and the cone above, each from y = 5
+        let near = self.quad(&|z| self.r(z) - 5.0, 8.0, 9.0 + sd, 1)
+            + self.quad(
+                &|th| (self.w + fmath::cos(th) - 5.0) * fmath::cos(th),
+                self.draft,
+                half,
+                1,
+            )
+            + self.quad(
+                &|u| {
+                    ((fmath::powi(self.r0 - fmath::sin(u), 2) - 36.0).sqrt() - 5.0) * fmath::sin(u)
+                },
+                0.0,
+                half - self.draft,
+                1,
+            )
+            + self.quad(&|z| (cone2(z) - 36.0).sqrt() - 5.0, top, 13.0, 1);
+        // x = -3 (outward -x): the boss alone
+        let far = self.quad(&|z| (cone2(z) - 9.0).sqrt() - 5.0, 8.0, 13.0, 1);
+        // the outer cone from 90 deg to x = -3; the inner from x = 6 (which passes the
+        // contact's azimuth nowhere) to 90 deg; the fillet from x = 6 to phi_f
+        let outer = self.quad(
+            &|z| cone2(z) * (Self::q(fmath::acos(-3.0 / self.r(z))) - Self::q(half)),
+            8.0,
+            13.0,
+            1,
+        );
+        let inner = self.inner_cone_by_roll()
+            + self.quad(
+                &|z| cone2(z) * (Self::q(half) - Self::q(fmath::acos(6.0 / self.r(z)))),
+                top,
+                13.0,
+                1,
+            );
+        let phi_f = fmath::asin(self.w / self.r0);
+        let fillet = self.quad(
+            &|u| {
+                let r = self.r0 - fmath::sin(u);
+                r * r * fmath::sin(u) * (Self::q(phi_f) - Self::q(fmath::acos(6.0 / r)))
+            },
+            0.0,
+            half - self.draft,
+            1,
+        );
+        6.0 * near + 3.0 * far + outer + inner + fillet + self.rolling_flux()
+    }
+}
+
+/// T at rise 10, its top's outline rounded 1 (rows PF5989, PF6284): the body and one round
+/// end against the ideal rolling-ball solid ([`RollingStadium`], t2 review zzQM:
+/// 13356.633343494 whole, 167.837983060 an end), in both modes.
+///
+/// - Prove builds the ideal solid: whole and end within the build's own integration error and
+///   the reference's (its 24- and 48-point rules agree to 1e-9 mm³). Read 12-21: 3.8e-10 and
+///   9.2e-11 off.
+/// - Sample samples the four rolling faces' sections (`BandSectionSolve`, `SampledTrace`), each
+///   within the resolution (the zone) of the ideal face, so each end may be off by the zone
+///   times the face's area (4.2 mm²: 4.2e-5 mm³). Read 12-21: 2.09e-6 low at each end, and the
+///   whole body 8.35e-6 low, four ends' worth: the middle of every fillet and round is the
+///   ideal one, as Prove's.
+/// - The pin is 1.056e-4 low (docs/12 `round-into-boss-ends-not-mirror-alike`).
+#[test]
+fn tapered_stadium_round_has_the_rolling_ball_volume() {
+    const REFERENCE: f64 = 1e-9;
+    let ideal = RollingStadium::new();
+    let (whole, end) = (ideal.whole(), ideal.end());
+    let zone = scx_num::Resolution::DEFAULT.zone().mm();
+    let sampled = zone * ideal.rolling_area();
+    let (v, err) = stadium_round(None, Mode::Prove);
+    assert!((v - whole).abs() <= err + REFERENCE, "Prove {v} {whole}");
+    let (e, eerr) = stadium_round(Some((-3.0, 5.0)), Mode::Prove);
+    assert!((e - end).abs() <= eerr + REFERENCE, "Prove end {e} {end}");
+    let (v, err) = stadium_round(None, Mode::Sample);
+    assert!(
+        (v - whole).abs() <= err + REFERENCE + 4.0 * sampled,
+        "Sample {v} {whole}"
+    );
+    let (e, eerr) = stadium_round(Some((-3.0, 5.0)), Mode::Sample);
+    assert!(
+        (e - end).abs() <= eerr + REFERENCE + sampled,
+        "Sample end {e} {end}"
+    );
+    // the whole body's gap is its four ends' (mirror-alike, `tapered_stadium_round_ends_are_mirror_alike`)
+    assert!(
+        ((v - whole) - 4.0 * (e - end)).abs() <= err + 4.0 * eerr + 5.0 * REFERENCE,
+        "Sample {v} end {e}"
+    );
 }
