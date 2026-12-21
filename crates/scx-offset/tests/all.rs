@@ -38,6 +38,7 @@ mod form_box_shell;
 mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;
+mod kept_contact;
 mod mid_surface;
 mod moved_face_extend;
 mod moved_form_shell;

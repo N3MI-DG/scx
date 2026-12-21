@@ -141239,3 +141239,51 @@ A saved-model check proves that a face of one body lies on a face of another who
   over); each with a `twin scx PF6099 ... right=analytic` line. The analytic points and the default-mode twin
   tests build the truth.
 - sampled: none new. retries: none. slow-downs: none (two passes where scx refused before).
+## PF6263 as built (12-21, pole-sphere-1, slice 1)
+- Case: two caps of one ball (radius 10) either side of its parametric pole, `x >= d` and `x <= -d`: their union,
+  and the ball less the strip `|x| < d`, frames (Z, X) (pole in the strip) and (Y, Z) (pole by its end). Main refused
+  the union at `d` 1e-3 (`SsiPair Sphere/Sphere Unresolved` at the pole, size 6.7e-6), ran its budget out at 1e-4
+  (a hang on an unlimited budget), and at 2e-5 built it in 6 s; every cut and union left the caps' pair undecided
+  in the Full check (`SsiRefused` at the pole).
+- Cause: the faces are one sphere, so the closed forms read their boxes' overlap (`scx_ssi` coaxial `overlap`). The
+  boxes' angles do not overlap (a gap `2 asin(d / r)`), but over all of `v` the angle reads apart only past
+  `asin(slack / rho_min)`, and both boxes reach within `d` of the poles, so the reading was undecided and the pair
+  went to the general method, which cannot trace a sphere against itself (Boolean stage 4 and scx-check cross.rs
+  both ask the closed forms first, so both fell through).
+- Fix: where the whole reading is undecided, `polar` halves the `v` pieces and reads each by its chords
+  (`chord_angle`: points `g` apart in angle at least `rho_min` from the axis are at least `2 rho_min sin(g / 2)`
+  apart, and at one height exactly that): apart (nothing), or within the tolerance (a piece of no width, the boxes'
+  corners about the poles). The one piece left holding the distance where the chord is the tolerance is read at
+  its least distance once it cannot be halved (`Reading::Last`). A pair whose frames differ (slack past the
+  tolerance) can stay undecided there and goes on as before.
+  Review zzPZ: `polar` reads only a sphere's pair (`overlap`'s `by_pieces`; a torus's distances from the axis are
+  the same for every piece, so halving gained nothing and halved both halves to the depth), reads at most 512
+  pieces, and a piece undecided at depth 64 leaves the pair undecided; `Reading::Last` only where a piece's ends
+  are a rounding apart. Tests: scx-ssi `two_patches_of_one_torus_a_hair_apart_are_no_touch` (the review's torus,
+  no touch, bounded) and `polar_tests::a_reading_that_never_decides_is_undecided_on_bounded_work`.
+  Review zzQN: the piece-by-piece reading spends the whole tolerance on the angle at one radius, so it is only for
+  one geometric sphere (delta 0: centres and axes exactly one; radii exactly one). Spheres a radius or frame apart
+  within the tolerance keep the whole reading (General where undecided, as before). Tests:
+  `two_spheres_a_radius_hair_apart_patches_beside_each_other_are_no_touch` (radii 10 / 10.000009, 1.109e-5 apart:
+  no touch both ways) and `polar_tests::the_walk_stops_at_its_visit_limit` (exactly 512 reads, None).
+  Review zzQY: nor across a latitude gap. `spans` pairs latitude ranges up to `touch` apart as one zero-width piece
+  with different ends, which the chords leave out; the piece-by-piece reading now also needs every piece's latitudes
+  one on the two (`b = dir * a`). Test: `two_patches_of_one_sphere_a_latitude_hair_apart_near_its_pole_are_no_touch`
+  (one sphere r 10, latitudes 0.9e-6 apart near the pole, at least 1.4005e-5 apart: no touch both ways).
+  On main 5f7377d13c (PF6109 merged), groove_tip's strip check now decides the pole-by-the-strip frame at both
+  sizes and the in-strip frame at 2e-5: `just_past_s_star_the_report_groove_runs_round` expects each to build (Full
+  clean, closed-form volume, both closings warned) and keeps the refusal (`Broken` at the pole) only for PF6219,
+  d one zone with the pole in the strip. Stage 4 drops pieces of no width and the check scores
+  their points as touches, so neither asks the general method; the caps' own edges settle the rest.
+- Pin route: the pin merges two coincident faces' edges into each other (`MergeCoincidentSurfaces`,
+  topology_intersector/p3.rs) and never intersects the surfaces; scx's coincident route (closed-form pieces, the
+  faces' own edges outlining them) is its counterpart (ledger: replaced), and this fixes its reading near a pole.
+  Pin (201c9b5c48, fixes on): builds every `d` 1e-3 case valid; at 2e-5 about z and y invalid and of the wrong
+  volume (docs/12 `pin-pole-strip-two-caps-wrong`).
+- Tests: scx-boolean `pole_caps.rs` (union both ways round, the cut; `d` 1e-3, 1e-4, 2e-5; both frames; Full clean,
+  4 faces, no vertex by the pole, volume in closed form within 1e-9; each Boolean on a 2e6-unit budget); the case at
+  `d` one zone (1e-5) is ignored, owed against PF6219. scx-ssi unit test
+  `two_caps_of_one_sphere_across_its_pole_share_no_piece_with_width`.
+- sampled: none. retries: none. slow-downs: `polar` runs only where the reading was undecided (the general method
+  before): at most two `spans` calls per halving, about 130 per pair; the union at `d` 1e-3 went from 5e6 units
+  spent and refused (10.8 s) to 2.4 ms.
