@@ -90,21 +90,30 @@ pub fn refit_keeping(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
-    // The refit spends at most a share of what the call has left, charged to it after: a
-    // branch too costly to refit stays refused, and the call keeps the rest to build with.
-    // A refit that runs out records the batch it was charging past its share; the call is
-    // charged the share at most.
-    let share = budget.remaining() / REFIT_BUDGET_SHARE;
-    let mut own = Budget::new(share);
-    let pin = pin.is_some();
-    let out = refit_within(
-        curve, pcurves, contact, walls, surfaces, tol, pin, &mut own, stop,
-    );
-    budget.charge(own.used().min(share))?;
-    out
+    // The refit runs on the call's own budget (row PF6291, one behaviour per operation): its
+    // work is bounded by the geometry alone, never by a share of what the call has left, so
+    // whether a branch is refitted does not depend on the limit. With M =
+    // [`MAX_HERMITE_SPANS`], each charged turn of [`hermite_spans`] either halves a span
+    // (`out` + `ahead` grows by one, below M) or accepts one (moved from `ahead` to `out`,
+    // at most M), so one nonempty interval charges at most 2M - 1 turns (as the pin's march
+    // bounds its spans); kept strip spans can leave several intervals, and they all draw on
+    // this one balance. Where the old quarter share sufficed the units charged are the same.
+    // A limit that cannot pay for the refit is the call's exhaustion (`SsiError::Budget`), as
+    // `march::on_share` rules for the march's own work.
+    refit_within(
+        curve,
+        pcurves,
+        contact,
+        walls,
+        surfaces,
+        tol,
+        pin.is_some(),
+        budget,
+        stop,
+    )
 }
 
-/// [`refit_keeping`] within the budget it is given; `pin` with a sampled arm's licence.
+/// [`refit_keeping`] on the call's budget; `pin` with a sampled arm's licence.
 #[allow(clippy::too_many_arguments)]
 fn refit_within(
     curve: &NurbsCurve<3>,
@@ -393,9 +402,6 @@ pub(crate) const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
 /// [`onto`] then takes the guide's point within the tolerance, or the surfaces' contact
 /// beside the end (row PF4442).
 const PIN_NEAR_TANGENT: f64 = 3.0 * (std::f64::consts::PI / 180.0);
-
-/// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
-const REFIT_BUDGET_SHARE: u64 = 4;
 
 /// The most Hermite spans a refit makes: [`scx_nurbs::fit::MAX_CONTROL_POINTS`] control
 /// points of the chain.
@@ -1102,10 +1108,10 @@ fn bezier3_d1<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
 /// where the test fails. The spans in order, and whether an end or a sample of one was
 /// placed where the surfaces touch ([`Taken`]). Every span longer than `tol` also keeps the
 /// pin's tangent turn, [`PIN_SPAN_TURN`] (PF3111); `None` where more than [`MAX_HERMITE_SPANS`]
-/// are needed, a failing span's middle is not inside it, an end does not solve, or the
-/// refit's budget share runs out. The pin passes a span shorter than `1/1500` of the
-/// interval untested; here every span is tested, and the span count and budget bound the
-/// work instead.
+/// are needed, a failing span's middle is not inside it, or an end does not solve; a budget
+/// that runs out is the caller's exhaustion (an error), never `None` (row PF6291). The pin
+/// passes a span shorter than `1/1500` of the interval untested; here every span is tested,
+/// and the span count bounds the work instead.
 ///
 /// With `strip` (the branch runs through a crossing strip, [`refit_keeping`]), a span both
 /// of whose ends are in the strip (a kept strip span's end, or a point where the walls'
@@ -1230,10 +1236,9 @@ fn hermite_spans(
     let mut touched = false;
     while let Some(&next) = ahead.last() {
         stop.check().map_err(|_| SsiError::Stopped)?;
-        // Out of the refit's share: not refitted (the call keeps the rest).
-        if budget.charge(1).is_err() {
-            return Ok(None);
-        }
+        // A limit that cannot pay for the next span is the call's exhaustion, never a branch
+        // left unrefitted (row PF6291).
+        budget.charge(1)?;
         // A span is short where the guide between its ends stays within `tol` of one, not
         // where its ends alone are: a closed branch's two ends are one point, and the chord
         // between them is rounding with no direction, which turned the refit's end

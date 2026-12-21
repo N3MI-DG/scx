@@ -2403,7 +2403,15 @@ mod tests {
     /// The blend's whole work under `limit` units (Sample), or its error (t2's public call): the case lab's
     /// round 26 of the bitten disc's top rim (row PF6211).
     fn blend_under(body: &Brep, rims: &[EdgeId], limit: u64) -> Result<u64, InsertError> {
-        blend_injected(body, rims, limit, false)
+        blend_injected(body, rims, limit, false).map(|(work, _)| work)
+    }
+
+    /// The faces' surfaces and the edges' shapes of `body`, in table order: two runs of one
+    /// operation that cut the same body read the same.
+    fn shapes(body: &Brep) -> Vec<String> {
+        let faces = body.faces().map(|f| format!("{:?}", f.surface()));
+        let edges = body.edges().map(|e| format!("{:?}", e.geometry().shape));
+        faces.chain(edges).collect()
     }
 
     /// [`blend_under`], with `inject` the first face read finding the picked edges again on
@@ -2413,7 +2421,7 @@ mod tests {
         rims: &[EdgeId],
         limit: u64,
         inject: bool,
-    ) -> Result<u64, InsertError> {
+    ) -> Result<(u64, Brep), InsertError> {
         let doc = Document::default();
         let settings = Settings::new()
             .with_proofs(Proofs::Sample)
@@ -2429,10 +2437,10 @@ mod tests {
             section: Section::Circle,
         };
         let made = crate::blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
-            .map(|b| b.done.report.work);
+            .map(|b| (b.done.report.work, b.done.body));
         // the work reported is all the call charged
-        if let Ok(work) = made {
-            assert_eq!(work, scratch.charged(), "{limit}");
+        if let Ok((work, _)) = &made {
+            assert_eq!(*work, scratch.charged(), "{limit}");
         }
         if inject {
             let armed = std::mem::take(&mut *INJECT.lock().unwrap());
@@ -2447,14 +2455,21 @@ mod tests {
     #[test]
     fn the_round_over_a_bite_fits_its_budget() {
         let (body, rims, _, _) = bitten_disc(false);
-        let full = blend_under(&body, &rims, 100_000_000).unwrap();
-        // (a limit near the full work may build or run out: the cut's Sample refit takes a
-        // share of what is left, scx-ssi's `refit_keeping`)
-        for limit in [full + 1, full, full - 1, full * 3 / 4, full / 2] {
-            match blend_under(&body, &rims, limit) {
-                Ok(work) => assert!(work <= limit, "{limit}: {work}"),
-                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
-            }
+        let (full, round) = blend_injected(&body, &rims, 100_000_000, false).unwrap();
+        let round = shapes(&round);
+        // One behaviour per operation (row PF6291): a limit that pays builds the same round
+        // at the same work; the cut's Sample refit once took a quarter of what was left and,
+        // at the full work's limit, was dropped (15,898 units for the cut, not 15,948).
+        for limit in [full, full + 1] {
+            let (work, made) = blend_injected(&body, &rims, limit, false)
+                .unwrap_or_else(|e| panic!("{limit} of {full}: {e:?}"));
+            assert_eq!(work, full, "{limit}");
+            assert!(shapes(&made) == round, "{limit}: another round");
+        }
+        // and a limit short of it is exhaustion, never a body built on less
+        for limit in [full - 1, full * 3 / 4, full / 2] {
+            let e = blend_under(&body, &rims, limit).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e:?}");
         }
     }
 
