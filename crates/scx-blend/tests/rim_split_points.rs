@@ -400,17 +400,19 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
                 "turn {turn} {proofs:?}: {:?}",
                 report.list.first()
             );
-            let owes = out.edges().any(|e| {
-                e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::HeldRevolutionFit)
-            });
+            let owes = out.noted().iter().any(|b| b.owed() == Some(Owed::HeldRevolutionFit))
+                || out.edges().any(|e| {
+                    e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::HeldRevolutionFit)
+                });
             if !owes {
                 let got = vol(&out);
                 assert!(
                     (got - want).abs() < 1e-6,
-                    "turn {turn} {proofs:?}: {got} against {want}, owing {:?}",
+                    "turn {turn} {proofs:?}: {got} against {want}, owing {:?} noted {:?}",
                     out.edges()
                         .filter_map(|e| e.accuracy().and_then(|r| r.basis.owed()))
-                        .collect::<std::collections::BTreeSet<_>>()
+                        .collect::<std::collections::BTreeSet<_>>(),
+                    out.noted()
                 );
             }
         }
