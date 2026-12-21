@@ -1,13 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 
-//! t2 1221zzPK and 1221zzQD on PF6232 (rig `24992-offset-face-past-two-pins-overlapping-
+//! t2 1221zzPK, 1221zzQD and 1221zzRA on PF6232 (rig `24992-offset-face-past-two-pins-overlapping-
 //! by-a-hair`): the controls of keeping an existing contact, on bodies made here. The body
 //! is a 4 x 4 x 1 block with two pins of radius 0.07 and length 0.14 hanging from its
 //! bottom, their axes `0.14 - o` apart. A pin moved (its wall offset 1e-5 out, the overlap
 //! deepened) is a new contact, met again as two crossings; the same pins united at the
 //! default resolution cross along two edges, a fresh lens made under the zone rule, and the
-//! same offset builds them with no exception asked. A legacy touch recorded as two edges is
-//! kept by the gate but refused by the replacement (row PF6282). The recorded pinch itself
+//! same offset builds them with no exception asked; each counts the lens once, to 2e-10. A
+//! legacy touch recorded as two edges stays under the zone rule (walls that share an edge,
+//! t2 1221zzRA) and is refused by the replacement first (row PF6282). The recorded pinch itself
 //! is read on the rig's body (`t_kept_contact` in scx-difftest).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -137,11 +138,11 @@ fn valid(b: &Brep) -> bool {
 }
 
 /// A legacy body's touch recorded as two edges (the pins united at 1e-4, carried into the
-/// default document) is kept by the gate as the contact it records; the offset of the bottom
-/// by 0.07 is then the block 1.07 tall and the pins' 0.07 below it, their section the two
-/// disks less the lens once. The replacement refuses it before the gate (row PF6282), a
-/// regression of its own, kept apart from the recorded pinch (`t_kept_contact` in
-/// scx-difftest).
+/// default document), its bottom offset by 0.07: the block 1.07 tall and the pins' 0.07
+/// below it, their section the two disks less the lens once. Tracked under row PF6282: the
+/// replacement refuses it before the gate, and walls that share an edge stay under the zone
+/// rule at the gate (t2 1221zzRA), so a fix needs both, the gate's showing each generator's
+/// crossing covered. Kept apart from the recorded pinch (`t_kept_contact` in scx-difftest).
 #[test]
 #[ignore = "scx-local replace refuses GapDoesNotClose on the moved bottom; PF6282"]
 fn a_recorded_edge_touch_the_offset_leaves_as_it_was_is_kept() {
@@ -173,7 +174,7 @@ fn a_pin_moved_deeper_is_a_new_contact_met_under_the_zone_rule() {
     let out = moved(&legacy, &asks).unwrap();
     assert!(valid(&out), "not a valid solid");
     let (got, want) = (vol(&out), moved_want(1e-5));
-    assert!((got - want).abs() <= 1e-9 * want, "{got}, want {want}");
+    assert!((got - want).abs() <= 2e-10, "{got}, want {want}");
 }
 
 #[test]
@@ -182,5 +183,5 @@ fn pins_crossing_at_the_zone_are_offset_with_no_contact_kept() {
     let out = moved(&crossed, &[(bottom(&crossed), mm(0.07))]).unwrap();
     assert!(valid(&out), "not a valid solid");
     let (got, want) = (vol(&out), want(O));
-    assert!((got - want).abs() <= 1e-9 * want, "{got}, want {want}");
+    assert!((got - want).abs() <= 2e-10, "{got}, want {want}");
 }

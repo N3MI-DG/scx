@@ -1733,17 +1733,18 @@ fn pairs_asked_kept(
 
 /// Whether the crossing of faces `a` and `b` of `result` the gate found at `witness` is a
 /// contact `input` records between them, kept as it was (t2 1221zzPK and 1221zzQD on
-/// PF6232: option B, limited to preserving a recorded contact). A contact made under the
+/// PF6232: option B, limited to preserving a recorded contact; 1221zzRA: through vertices
+/// only). A contact made under the
 /// reach that read a lens of two parallel walls as one touch (PF1179, before the zone rule)
 /// is read by the zone rule as two crossings; where the offset leaves it as it was, it is not
 /// a change of topology. It is read from the stored topology, not by a switch of the depth
 /// rule, so a new, deepened, extended or unproved contact keeps the zone rule. Both ways
 /// need the same pair: each face's surface the same as in `input` (a moved pin, an offset
-/// wall, is a new contact), both cylinders whose axes are parallel. Then either
-///
-/// - [`edge_contact_kept`]: a common edge records the contact, or
-/// - [`vertex_contact_kept`]: the walls pinch through vertices (the pin's `pinch_at`), no
-///   edge between them.
+/// wall, is a new contact), both cylinders whose axes are parallel; then
+/// [`vertex_contact_kept`]: the walls pinch through vertices (the pin's `pinch_at`), no edge
+/// between them. Walls that share an edge stay under the zone rule (t2 1221zzRA): a shared
+/// edge kept as it was does not show that each generator's crossing was covered, as a trim
+/// of one wall alone can change the crossing on the other generator.
 ///
 /// Two faces of one body with no recorded contact, or one whose geometry moved, are asked by
 /// the zone rule as any new pair is. A common transport (both faces moved alike) is not read
@@ -1771,8 +1772,7 @@ pub fn contact_kept(input: &Brep, result: &Brep, a: FaceId, b: FaceId, witness: 
     if walls.d() <= 0.0 {
         return false;
     }
-    edge_contact_kept(input, result, a, b, &walls, witness)
-        || vertex_contact_kept(input, result, a, b, &walls, witness)
+    vertex_contact_kept(input, result, a, b, &walls, witness)
 }
 
 /// Two parallel cylinder walls: their axes' points and common direction, and radii.
@@ -1831,109 +1831,14 @@ fn faces_at(body: &Brep, v: VertexId) -> BTreeSet<FaceId> {
     })
 }
 
-/// [`contact_kept`] through common edges (t2 1221zzPK, 1221zzQD and 1221zzQS): the pair is
-/// waived whole, so every edge of `result` with one fin on each of `a` and `b` and no other
-/// must be the contact kept, and they are the same edges as `input`'s between the two faces
-/// (none lost, none new). Each is on the same curve as in `input`, a line along the axes,
-/// over an interval holding the result's (its extent kept or trimmed against its own ends,
-/// never grown or newly exposed), with a recorded reach; the line within that reach of both
-/// walls and the lens's depth within twice it, with the rounding of reading it. `witness`
-/// stands where both walls are within an edge's reach (the band about the lens where they are
-/// held to touch), along that edge within its extent widened by the reach, not in a gap
-/// between edges. The line's direction is its velocity: `witness`'s place along it and the
-/// reach are read in its parameter's units.
-fn edge_contact_kept(
-    input: &Brep,
-    result: &Brep,
-    a: FaceId,
-    b: FaceId,
-    walls: &Walls,
-    witness: Point3,
-) -> bool {
-    let on_pair = |e: &scx_brep::Edge<'_>| {
-        let mut faces: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
-        faces.sort_unstable();
-        faces == [a.min(b), a.max(b)]
-    };
-    let shared = |body: &Brep| -> Vec<EdgeId> {
-        body.edges()
-            .filter(|e| on_pair(e))
-            .map(scx_brep::Edge::id)
-            .collect()
-    };
-    // The whole crossing is waived with the pair, so every edge of it must be the recorded
-    // contact kept, not only the one nearest `witness`: the same edges in both bodies.
-    let ids = shared(result);
-    if ids.is_empty() || shared(input) != ids {
-        return false;
-    }
-    let mut near = false;
-    for id in ids {
-        let (Some(e), Some(was)) = (result.edge(id), input.edge(id)) else {
-            return false;
-        };
-        let (
-            EdgeShape::Curve { curve, interval },
-            EdgeShape::Curve {
-                curve: was_curve,
-                interval: was_interval,
-            },
-        ) = (e.shape(), was.shape())
-        else {
-            return false;
-        };
-        let Some(reach) = was.accuracy().map(|r| r.acc.length().mm()) else {
-            return false;
-        };
-        let (Curve::Line(line), true) = (curve, curve == was_curve) else {
-            return false;
-        };
-        let (lo, hi) = (interval.min(), interval.max());
-        if lo < was_interval.min() || hi > was_interval.max() {
-            return false;
-        }
-        let vel = line.direction();
-        let speed = vel.length();
-        if speed.is_nan()
-            || speed <= 0.0
-            || walls.za.cross(vel * (1.0 / speed)).length() > 4.0 * f64::EPSILON
-        {
-            return false;
-        }
-        let p = line.origin();
-        let err = walls.err(&[p, witness]);
-        // The edge as recorded stands its reach off one wall (a boolean's line of the lens
-        // held within it), so it is read within the reach and the rounding of reading it.
-        if !(walls.on_both(p, reach + err) && walls.depth() <= 2.0 * reach + err) {
-            return false;
-        }
-        near |= walls.on_both(witness, reach + err)
-            && within_span(p, vel, (lo, hi), witness, reach + err);
-    }
-    near
-}
-
-/// Whether `witness` lies along the line `p + t vel` within `(lo, hi)` widened by `reach`:
-/// its place along the line read in the line's parameter (the velocity's units), and the
-/// reach, a length, as a span of it (t2 1221zzQD).
-fn within_span(p: Point3, vel: Vec3, (lo, hi): (f64, f64), witness: Point3, reach: f64) -> bool {
-    let speed2 = vel.dot(vel);
-    if speed2.is_nan() || speed2 <= 0.0 {
-        return false;
-    }
-    let t = (witness - p).dot(vel) / speed2;
-    let slack = reach / speed2.sqrt();
-    t >= lo - slack && t <= hi + slack
-}
-
 /// [`contact_kept`] through a pinch at vertices (t2 1221zzQD and 1221zzQS; the pin's
 /// `pinch_at` and `walls_meet`, research 88): the walls share no edge, but `input` records
 /// their contact at two vertices with edges on both walls, one at each end of one continuous
 /// span. It is kept only where all of these hold, each end read under its own input vertex's
 /// recorded accuracy (at least the zone), the original local allowance:
 ///
-/// - no edge of `input` between the walls (a recorded edge is read by [`edge_contact_kept`]
-///   alone; a fresh lens is cut along two);
+/// - no edge of `input` between the walls (walls that share an edge stay under the zone
+///   rule; a fresh lens is cut along two);
 /// - one continuous span on each generator: each wall, in `input` and in `result`, a whole
 ///   cylinder band between transverse end rims (its edges its seams and circles about its axis
 ///   at two levels), so the walls meet along the lens's two generators over one interval, the
@@ -2540,40 +2445,11 @@ mod tests {
         Point2::new(x, y)
     }
 
-    /// t2 1221zzPK: [`contact_kept`] reads a crossing as a kept contact only between two
-    /// faces the body records a contact between. Two pins of radius 0.07 overlapping by 1e-5
-    /// under a block, united at 1e-4 (one touch edge between their walls): at the lens's
-    /// crossing their walls are the kept contact; a pin's wall and the block's side, two
-    /// faces of the same body with no common edge, are not, wherever the witness; nor are the
-    /// walls where a result moved one of them.
-    /// t2 1221zzQD: a line's place is read in its parameter, its direction a velocity. At
-    /// speed 0.1 over `[0, 1]` the segment is 0.1 long: a witness 0.05 along it is on it, one
-    /// 0.5 along is not (read as a unit direction, it would be); a reach of 0.01 is a tenth of
-    /// the parameter. A trim past the recorded interval is read against the interval.
-    #[test]
-    fn a_witness_is_read_along_a_line_in_its_parameter() {
-        let p = Point3::new(0.0, 0.0, 0.0);
-        let at = |z: f64| Point3::new(0.0, 0.0, z);
-        for speed in [0.1, 1.0, 7.0] {
-            let vel = Vec3::new(0.0, 0.0, speed);
-            let end = speed;
-            assert!(within_span(p, vel, (0.0, 1.0), at(0.5 * end), 0.0));
-            assert!(within_span(p, vel, (0.0, 1.0), at(end + 0.009), 0.01));
-            assert!(!within_span(p, vel, (0.0, 1.0), at(end + 0.011), 0.01));
-            assert!(!within_span(p, vel, (0.0, 1.0), at(-0.011), 0.01));
-        }
-        let slow = Vec3::new(0.0, 0.0, 0.1);
-        assert!(within_span(p, slow, (0.0, 1.0), at(0.05), 0.0));
-        assert!(!within_span(p, slow, (0.0, 1.0), at(0.5), 0.0));
-        // A newly exposed trim: the part of `[0, 2]` past the recorded `[0, 1]`.
-        assert!(!within_span(p, slow, (0.0, 1.0), at(0.15), 0.0));
-    }
-
     /// t2 1221zzQS: each end of a kept span is held to its own recorded end and allowance.
     /// An end extended 3.5e-5 where its own allowance is 3e-5 is newly exposed, though the
     /// other end allows 4e-5 and a witness stays inside the old overall extent; a span read
-    /// out of order is not one; and a witness in the gap between two recorded segments
-    /// (`[0, 1]` and `[2, 3]`, one trimmed to `[0, 1.5]`) is on neither.
+    /// out of order is not one; and a span grown into a gap (`[0, 1]` to `[0, 1.5]`) is
+    /// refused by its own end.
     #[test]
     fn each_end_of_a_kept_span_is_held_to_its_own_bound() {
         let was = [(0.0, 3e-5), (1.0, 4e-5)];
@@ -2586,17 +2462,17 @@ mod tests {
         assert!(!ends_kept([(1.0, 3e-5), (0.0, 4e-5)], [0.25, 0.5]));
         assert!(within_ends([(0.0, 3e-5), (1.0, 4e-5)], -2.9e-5));
         assert!(!within_ends([(0.0, 3e-5), (1.0, 4e-5)], -3.5e-5));
-        // Two recorded segments along one line: a witness in their gap is on neither.
-        let (p, vel) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-        let w = Point3::new(0.0, 0.0, 1.25);
-        assert!(!within_span(p, vel, (0.0, 1.0), w, 1e-4));
-        assert!(!within_span(p, vel, (2.0, 3.0), w, 1e-4));
-        // The first segment newly grown to `[0, 1.5]` is refused by its own interval.
+        // A span grown past its own end into a gap.
         assert!(!ends_kept([(0.0, 0.0), (1.0, 0.0)], [0.0, 1.5]));
     }
 
+    /// t2 1221zzRA: walls that share an edge stay under the zone rule. Two pins of radius
+    /// 0.07 overlapping by 1e-5 under a block, united at 1e-4 (their walls' touch recorded as
+    /// two line edges): the crossing between their walls is not kept, wherever the witness,
+    /// nor between a pin's wall and the block's side (no recorded contact), nor where a
+    /// result moved one of them.
     #[test]
-    fn a_contact_is_kept_only_between_the_faces_that_record_it() {
+    fn walls_that_share_an_edge_keep_the_zone_rule() {
         use scx_brep::Document;
         use scx_brep::op::{NoTrace, Scratch, Settings};
         use scx_num::budget::Stop;
@@ -2651,7 +2527,7 @@ mod tests {
         // A point of the lens's crossing: half its chord off the pins' midline, at mid-height.
         let half = (r * r - y * y).sqrt();
         let witness = Point3::new(1.5 + half, 0.0, -r);
-        assert!(contact_kept(&body, &body, a, c, witness));
+        assert!(!contact_kept(&body, &body, a, c, witness));
         assert!(!contact_kept(&body, &body, a, side, witness));
         assert!(!contact_kept(&body, &body, side, c, witness));
         // A witness away from the lens, past the reach: a new intersection.
