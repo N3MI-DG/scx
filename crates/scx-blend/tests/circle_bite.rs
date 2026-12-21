@@ -309,14 +309,21 @@ fn an_arc_between_two_bites_is_not_turned_whole() {
     assert!(rounded(&body, e, 22.0).is_err());
 }
 
-/// Row `PF4988` (the pin's parity): a cylinder `r 25`, `z 0..19`, its top rim rounded `r 20`.
-/// The ball, tangent to the top and passing through the rim, has its centre at `rho 5`,
-/// `z -1`: past the wall (it reaches `rho 5 + sqrt(399) < 25` at the bottom) and nearer the
-/// axis than its radius, so the round is a spindle torus's apple band from the top disc `r 5`
-/// down to the bottom, the wall gone. With `u = z + 1` the section's radius is
-/// `5 + sqrt(400 - u^2)`, so the volume is
+/// Row `PF4988` (the pin's parity): a cylinder `r 25`, `z 0..19`, its top rim rounded `r 20`
+/// rolled past ([`EdgeOverflow::RollPast`]). The ball, tangent to the top and to the wall
+/// continued, has its centre at `rho 5`, `z -1`: past the wall (it reaches
+/// `rho 5 + sqrt(399) < 25` at the bottom) and nearer the axis than its radius, so the round is
+/// a spindle torus's apple band from the top disc `r 5` down to the bottom, the wall gone. With
+/// `u = z + 1` the section's radius is `5 + sqrt(400 - u^2)`, so the volume is
 /// `pi [25 u + 10 (u/2 sqrt(400 - u^2) + 200 asin(u/20)) + 400 u - u^3/3]` from `u 1` to `20`
-/// (the pin's 26233.375233737712: 3 faces).
+/// (the pin's 26233.375233737712: 3 faces; the pin builds this body under `keep_edges` too,
+/// docs/12 `pin-keep-edges-spindle-rolls-past`).
+///
+/// Kept (row `PF6105`, [`EdgeOverflow::KeepEdges`], the default) the ball is tangent to the top
+/// and passes through the bottom rim: its centre at `rho k = 25 - sqrt(399)`, `z -1`, still a
+/// spindle, the region it takes (`rho k` out to the rim) clear of the axis; the section's
+/// radius `k + sqrt(400 - u^2)` integrates to
+/// `pi [k^2 u + k (u sqrt(400 - u^2) + 400 asin(u/20)) + 400 u - u^3/3]` over the same `u`.
 #[test]
 fn a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom() {
     let body = with_cx(|cx| scx_make::cylinder(&upright(0.0, 0.0), mm(25.0), mm(19.0), cx))
@@ -333,25 +340,31 @@ fn a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom() {
         })
         .unwrap()
         .id();
-    let out = rounded(&body, e, 20.0).unwrap();
-    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
-    assert_eq!(report.class, Class::Solid, "{report:?}");
-    assert!(
-        report.list.is_empty() && report.undecided.is_empty(),
-        "{report:?}"
-    );
-    let f = |u: f64| {
-        25.0 * u
-            + 10.0 * (u / 2.0 * (400.0 - u * u).sqrt() + 200.0 * fmath::asin(u / 20.0))
-            + 400.0 * u
-            - u * u * u / 3.0
-    };
-    let want = PI * (f(20.0) - f(1.0));
-    assert!((want - 26_233.375_233_737_712).abs() <= 1e-6, "{want}");
-    let v = vol(&out);
-    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
-    // the top disc, the round and the bottom
-    assert_eq!(out.faces().count(), 3);
+    let kept = 25.0 - 399f64.sqrt();
+    for (law, k) in [
+        (EdgeOverflow::RollPast, 5.0),
+        (EdgeOverflow::KeepEdges, kept),
+    ] {
+        let out = blended(&body, e, 20.0, law).unwrap();
+        let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{law:?} {report:?}");
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "{law:?} {report:?}"
+        );
+        let f = |u: f64| {
+            let s = (400.0 - u * u).sqrt();
+            k * k * u + k * (u * s + 400.0 * fmath::asin(u / 20.0)) + 400.0 * u - u * u * u / 3.0
+        };
+        let want = PI * (f(20.0) - f(1.0));
+        if law == EdgeOverflow::RollPast {
+            assert!((want - 26_233.375_233_737_712).abs() <= 1e-6, "{want}");
+        }
+        let v = vol(&out);
+        assert!((v - want).abs() <= 1e-9 * want, "{law:?}: {v} != {want}");
+        // the top disc, the round and the bottom
+        assert_eq!(out.faces().count(), 3, "{law:?}");
+    }
 }
 
 /// Row `PF5931`: the part's volume after the round `r` rolled past the wall's bottom rim, with
@@ -457,40 +470,51 @@ fn rounds_rolled_past_the_wall_build_at_the_derived_volume() {
 }
 
 /// Row `PF5959` (the peer's `A_disc_bite_r30_roll_past` and `A_disc_bite_r30_keep_edges`, the
-/// case lab's `disc_rim_overflow` at `r 30`): the ball's centre `(20, -10)` is nearer the axis
-/// than its radius, so the round is a spindle torus's apple band (its arc from the top at
-/// `rho 20` down to the bottom at `20 + sqrt(800)`, off the axis). Under both laws it rolls
-/// past at the derived volume (under `KeepEdges` the ball through the bottom rim, centre
-/// `(50 - sqrt(800), -10)`, is decided, but its torus would reach the axis, so the outline's
-/// ring-torus test gives it up, as the pin's does, and the round rolls past): the pin's
+/// case lab's `disc_rim_overflow` at `r 30`): rolled past, the ball's centre `(20, -10)` is
+/// nearer the axis than its radius, so the round is a spindle torus's apple band (its arc from
+/// the top at `rho 20` down to the bottom at `20 + sqrt(800)`, off the axis), at the pin's
 /// 105557.40933118832 and the peer's quadrature 105557.409335 (`expect/disc.py`, R50 H20 b10
-/// r30). Also a bite `r 5` (the peer's `b5`) and `r 26`.
+/// r30); also a bite `r 5` (the peer's `b5`). Kept (row `PF6105`, superseding `PF5959`'s
+/// roll-past under `KeepEdges` here) the ball through the bottom rim, centre
+/// `(50 - sqrt(800), -10)`, sweeps a spindle torus too, but the arc the round uses (from `rho
+/// 21.72` out to the rim) stays clear of the axis, so the rim is kept at the keep law's
+/// 114144.152095 (the pin rolls past here as well: docs/12
+/// `pin-keep-edges-spindle-rolls-past`). And the horn control `r 26`, just past the horn
+/// torus, under each law (kept: centre `rho 50 - sqrt(640)`, 24.70 < 26).
 #[test]
-fn a_round_whose_ball_crosses_the_axis_rolls_past_as_a_spindle_band() {
+fn a_round_whose_ball_crosses_the_axis_is_a_spindle_band_under_each_law() {
     let want = rolled_truth(30.0, 10.0, fmath::hypot(BITE[0], BITE[1]));
     assert!((want - 105_557.409_335).abs() <= 1e-5, "{want}");
-    for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
-        rolls_past_under(BITE, 10.0, 30.0, law);
-    }
+    rolls_past(BITE, 10.0, 30.0);
     rolls_past(BITE, 5.0, 30.0);
-    // just past the horn torus, under both laws: KeepEdges' ball through the bottom rim
-    // (centre `rho 50 - sqrt(640)`, 24.70 < 26) would cross the axis, so the outline gives the
-    // round up and it rolls past, as the pin's does
-    for law in [EdgeOverflow::RollPast, EdgeOverflow::KeepEdges] {
-        rolls_past_under(BITE, 10.0, 26.0, law);
+    rolls_past(BITE, 10.0, 26.0);
+    assert!(
+        (truth(30.0) - 114_144.152_095).abs() <= 1e-5,
+        "{}",
+        truth(30.0)
+    );
+    let body = part(&[BITE]);
+    let e = top_arc(&body, PI);
+    for r in [30.0, 26.0] {
+        let out =
+            blended(&body, e, r, EdgeOverflow::KeepEdges).unwrap_or_else(|x| panic!("r {r}: {x}"));
+        let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "r {r}");
+        let (v, want) = (vol(&out), truth(r));
+        assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} != {want}");
     }
 }
 
-/// Row `PF5959` (review 1220zzLM): `KeepEdges` either side of `r 25.27864045`, where the kept
-/// ball's centre circle `50 - sqrt(40 r - 400)` equals `r` (`r = 70 - sqrt(2000)`, the root of
-/// `r^2 - 140 r + 2900`). Below it the outline keeps the bottom rim (a ring torus, an on-edge round,
-/// the circle `r 50` on the bottom kept, at the keep law's volume); above it the kept ball's
-/// torus would reach the axis, so the round rolls past (a rolled round, the bottom's outer
-/// circle at `50 - r + sqrt(r^2 - (20 - r)^2)`, the pick named `EdgeRolledPast`, at the
-/// rolled-past volume). The limits there (review's quadrature): 120913.35 kept, 118009.10
-/// rolled: the result jumps as the round passes the switch.
+/// Row `PF6105` (review 1221zzPB, superseding `PF5959`'s switch of review 1220zzLM):
+/// `KeepEdges` either side of `r 25.27864045`, where the kept ball's centre circle
+/// `50 - sqrt(40 r - 400)` equals `r` (`r = 70 - sqrt(2000)`, the root of `r^2 - 140 r + 2900`).
+/// Below it the kept round is a ring torus, above it a spindle torus's apple band; the arc the
+/// round uses stays clear of the axis either way, so the boundary changes only the torus's form:
+/// both sides keep the bottom rim (an on-edge round, the circle `r 50` on the bottom kept, no
+/// `EdgeRolledPast` warning) at the keep law's volume, which runs on through the boundary (about
+/// 120913.35 there; the rolled-past 118009.10 is not taken).
 #[test]
-fn keep_edges_keeps_the_rim_up_to_the_kept_torus_reaching_the_axis() {
+fn keep_edges_keeps_the_rim_across_the_spindle_boundary() {
     let switch = 70.0 - 2000.0_f64.sqrt();
     assert!((switch - 25.278_640_45).abs() <= 1e-8, "{switch}");
     let d = fmath::hypot(BITE[0], BITE[1]);
@@ -506,7 +530,7 @@ fn keep_edges_keeps_the_rim_up_to_the_kept_torus_reaching_the_axis() {
     );
     let body = part(&[BITE]);
     let e = top_arc(&body, PI);
-    for (r, kept) in [(switch - 0.02, true), (switch + 0.02, false)] {
+    for (r, kept) in [(switch - 0.02, true), (switch + 0.02, true)] {
         let asks = [BlendAsk {
             edges: vec![e],
             size: Size::Radius(mm(r)),

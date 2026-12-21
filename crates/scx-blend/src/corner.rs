@@ -663,15 +663,17 @@ pub enum NamedFit {
 #[non_exhaustive]
 pub enum EdgeOverflow {
     /// Prefer the outline: where the outline takes the round (one ball touching the far edge
-    /// and tangent to the other face, cutting neither, its round an exact cylinder or a torus
-    /// clear of the round's axis: the pin's `fillet_outline`), the edge is kept and the round
-    /// ends on the body's outline. Where it does not, the round rolls past the edge as under
-    /// [`EdgeOverflow::RollPast`] and the edge is gone: a preference, not a promise. On an
-    /// open circular arc rolled past so, the pick is named by a
-    /// [`NotHonoured::EdgeRolledPast`](scx_brep::op::NotHonoured::EdgeRolledPast) warning and
-    /// its faces are [`MadeBlend::Rolled`](crate::MadeBlend::Rolled) (row `PF5959`; on the
-    /// bitten disc of `tests/circle_bite.rs` the switch is at `r 25.27864045`, where the kept
-    /// ball's torus would reach the axis).
+    /// and tangent to the other face, cutting neither, its round an exact cylinder or, about an
+    /// axis, a torus whose arc the round uses stays clear of the axis: a ring torus, or a
+    /// spindle torus's apple band, row `PF6105`; the pin's `fillet_outline` takes only the
+    /// ring), the edge is kept and the round ends on the body's outline. Where it does not,
+    /// the round rolls past the edge as under [`EdgeOverflow::RollPast`] and the edge is gone:
+    /// a preference, not a promise. On an open circular arc rolled past so, the pick is named
+    /// by a [`NotHonoured::EdgeRolledPast`](scx_brep::op::NotHonoured::EdgeRolledPast) warning
+    /// and its faces are [`MadeBlend::Rolled`](crate::MadeBlend::Rolled) (row `PF5959`). The
+    /// spindle boundary (on the bitten disc of `tests/circle_bite.rs`, `r 25.27864045`) is a
+    /// change of the torus's form only: the kept round holds on both sides of it (row
+    /// `PF6105`, superseding `PF5959`'s switch there).
     #[default]
     KeepEdges,
     /// The round is built on the face continued past its far edge and trimmed at its crease
