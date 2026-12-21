@@ -28,7 +28,7 @@ point rounded_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
 
 point rim_chamfer_small
-  note The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins).
+  note The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins). scx at the D59 truth 23150.293600 (PF5986); the pin 0.0296 above (docs/12 chamfer-held-at-feet-short-on-a-round).
   mode sample
   param R 10.0
   param d 0.5
@@ -39,7 +39,7 @@ point rim_chamfer_small
   expect match
 
 point rim_chamfer_small_nurbs
-  note NURBS twin of rim_chamfer_small: The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins).
+  note NURBS twin of rim_chamfer_small: The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins). scx at the D59 truth 23150.293600 (PF5986); the pin 0.0296 above (docs/12 chamfer-held-at-feet-short-on-a-round).
   mode sample
   param R 10.0
   param d 0.5
