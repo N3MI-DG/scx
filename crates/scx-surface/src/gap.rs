@@ -2090,12 +2090,16 @@ fn square_circle_closed_form(
     };
     // The ends, from the circle's own enclosure of its point. Between them, away from `t*`
     // and `t* + pi`, `h` runs monotone, so `rho^2` stands within `2 delta` of an end's.
+    // Every point of the circle has its `rho^2` within the extremes' hull, so an end's
+    // enclosure, wide where `t` is far out, is cut to it.
     let two_delta = delta + delta;
+    let (least, most) = (base - Ivl::from(2.0) * m, base + Ivl::from(2.0) * m);
+    let cut = |q2: Ivl| Ivl::new(q2.lo.max(least.lo), q2.hi.min(most.hi));
     for t in [lo, hi] {
         let p = rel(circle.point_over(Ivl::from(t)));
         let q2 = dot(p, p);
-        take(q2, true);
-        take(q2 + two_delta, false);
+        take(cut(q2), true);
+        take(cut(q2 + two_delta), false);
     }
     // `t*` and `t* + pi`, each placed within `mu` of the true angle: the box of `(alpha,
     // beta)` turns its direction by at most its widths over `m`'s least (an arcsine, at most
@@ -2106,23 +2110,31 @@ fn square_circle_closed_form(
     let wid = (alpha.hi - alpha.lo) + (beta.hi - beta.lo);
     let mu = (m.lo > 0.0)
         .then(|| 2.0 * wid / m.lo + 16.0 * f64::EPSILON * (1.0 + lo.abs().max(hi.abs())));
+    // An arc of a whole turn or more holds both extremes (`hi - lo` rounded down by at most
+    // a unit in its last place). Else a bounded number of copies is read: the arc and its
+    // `mu` on each side span under two turns, so at most three copies fall in it from the
+    // first; where `mu` reaches half a turn, or the turn's number is past the floats' whole
+    // numbers, the copies cannot be placed and each extreme may lie in the arc, not surely.
+    let whole = hi - lo >= TAU * (1.0 + 4.0 * f64::EPSILON);
     for (turn, sign) in [(0.0, 1.0), (PI, -1.0)] {
         let at = star + turn;
         let (maybe, sure) = match mu {
-            None => (true, false),
-            Some(mu) => {
-                let first = ((lo - at - mu) / TAU).floor();
-                let last = ((hi - at + mu) / TAU).ceil();
-                let mut j = first;
-                let (mut maybe, mut sure) = (false, false);
-                while j <= last {
-                    let x = at + j * TAU;
-                    maybe |= x + mu >= lo && x - mu <= hi;
-                    sure |= x - mu >= lo && x + mu <= hi;
-                    j += 1.0;
+            _ if whole => (true, true),
+            Some(mu) if mu < PI => {
+                let first = ((lo - at - mu) / TAU).floor() - 1.0;
+                if !first.is_finite() || first + 1.0 == first {
+                    (true, false)
+                } else {
+                    (0..4).fold((false, false), |(maybe, sure), k| {
+                        let x = at + (first + f64::from(k)) * TAU;
+                        (
+                            maybe || (x + mu >= lo && x - mu <= hi),
+                            sure || (x - mu >= lo && x + mu <= hi),
+                        )
+                    })
                 }
-                (maybe, sure)
             }
+            _ => (true, false),
         };
         if maybe {
             take(base + Ivl::from(2.0 * sign) * m, sure);

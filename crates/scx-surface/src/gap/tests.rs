@@ -2012,6 +2012,45 @@ fn a_circle_square_to_a_cylinder_is_read_in_closed_form() {
     assert!(b.upper() < 1e-5 + 1e-13 && b.width() < 1e-13, "{b:?}");
 }
 
+/// t2 1221zzPK: the closed form's work is bounded on any finite range. A range of many
+/// turns, and one far from zero where a turn's number is past the floats' whole numbers,
+/// each hold both extremes and read the whole turn's gap at one charge; a short range far
+/// out, whose copies of the extremes cannot be placed, is still answered within the whole
+/// turn's gap.
+#[test]
+fn a_square_circle_over_many_turns_or_far_out_is_read_at_one_charge() {
+    let f = tilted();
+    let (r, e) = (2.0, 0.3);
+    let c = circle(&f, (e, 0.1, 0.0), r);
+    let s = cylinder(f, r + 0.05);
+    let d = fmath::hypot(e, 0.1);
+    let truth = (r + d - (r + 0.05)).abs().max((r - d - (r + 0.05)).abs());
+    for (lo, hi) in [(0.0, 1e12), (1e17, 1e17 + 32.0)] {
+        let mut budget = Budget::new(3);
+        let b = curve_surface_gap(
+            &c,
+            &over(lo, hi),
+            &s,
+            Aim::Width(W),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        holds_within(b, truth, 1e-9);
+    }
+    let mut budget = Budget::new(3);
+    let b = curve_surface_gap(
+        &c,
+        &over(1e17, 1e17 + 1.0),
+        &s,
+        Aim::Width(1.0),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(b.upper() <= truth + 1e-9, "{b:?}");
+}
+
 #[test]
 fn a_budget_run_out_is_undecided_with_the_bracket_reached() {
     let f = tilted();
