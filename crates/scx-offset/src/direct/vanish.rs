@@ -44,9 +44,15 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
     if !d.is_finite() || d.abs() <= zone || f.loops().len() != 1 {
         return None;
     }
+    // A circular end can run arbitrarily fast near a tangency.
+    // Allow only rounding in the contact calculation, capped at
+    // a millionth of the zone, not a zone of normal travel.
     if let Some(at) = rail_meeting(b, id, ids, p, n) {
         return Some(
-            at.is_finite() && at * d > 0. && at.abs() > zone && d.abs() + zone >= at.abs(),
+            at.is_finite()
+                && at * d > 0.
+                && at.abs() > zone
+                && at.abs() - d.abs() <= (128. * f64::EPSILON * at.abs()).min(zone * 1e-6),
         );
     }
     let moves = n * d.signum();
@@ -93,7 +99,16 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
             first = first.min(along.dot(along) / rate);
         }
     }
-    if !first.is_finite() || first <= zone || first + zone >= next_vertex || d.abs() + zone < first
+    if !first.is_finite() || first <= zone || first + zone >= next_vertex {
+        return None;
+    }
+    // A small gap along the normal need not be small along the
+    // spokes of an oblique cap. Before contact, bound the whole
+    // straight rim by its endpoints, including both ridge ends.
+    if d.abs() < first
+        && ring
+            .iter()
+            .any(|&(_, v)| v.length() * (first - d.abs()) > zone)
     {
         return None;
     }

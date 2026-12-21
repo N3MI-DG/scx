@@ -5053,11 +5053,17 @@ fn unbounded(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
     Ok(on_axis(cyl.frame(), circle.frame()).is_some())
 }
 
+#[derive(Clone, Copy)]
+enum PlanarEnd {
+    Apex,
+    Ridge(usize),
+}
+
 /// A polygon truncating an apex has one straight spoke per vertex.
-/// All spokes must extend to the same point. Use the first spoke and
-/// the next nonincident plane for the input test, just as in `meet_point`.
-/// In particular, do not choose a diagonal on a square truncation.
-fn planar_apex(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<()> {
+/// Four spokes can also meet in two pairs very close to a tip.
+/// Choose the first meetings along the spokes before testing their
+/// separation. A small miss from one spoke does not bound the ridge.
+fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<PlanarEnd> {
     let [id] = faces else { return None };
     let cap = body.face(*id)?;
     if cap.loops().len() != 1 || !matches!(cap.surface(), Surface::Plane(_)) {
@@ -5089,16 +5095,22 @@ fn planar_apex(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<
             (v.point() - other.point()).normalized()?.as_vec(),
         ))
     };
-    let (a, t) = ray(runs.first()?)?;
-    let Surface::Plane(plane) = body.face(runs.get(2)?.face)?.surface() else {
-        return None;
+    let hit = |i: usize| {
+        let (a, t) = ray(runs.get(i)?)?;
+        let Surface::Plane(plane) = body.face(runs.get((i + 2) % runs.len())?.face)?.surface()
+        else {
+            return None;
+        };
+        let n = plane.frame().z().as_vec();
+        let den = n.dot(t);
+        if den.abs() <= 128. * f64::EPSILON {
+            return None;
+        }
+        let travel = (plane.frame().origin() - a).dot(n) / den;
+        (travel.is_finite() && travel > tol).then_some(a + t * travel)
     };
-    let n = plane.frame().z().as_vec();
-    let den = n.dot(t);
-    if den.abs() <= 128. * f64::EPSILON {
-        return None;
-    }
-    let tip = a + t * ((plane.frame().origin() - a).dot(n) / den);
+    let tip = hit(0)?;
+    let zone = body.resolution().zone().mm();
     let mut seen = BTreeSet::new();
     for r in runs {
         if r.bounds.len() != 1
@@ -5113,7 +5125,41 @@ fn planar_apex(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<
             return None;
         }
     }
-    Some(())
+    if let [r0, r1, r2, r3] = runs {
+        // Point i lies on spokes i and i+1. For each of the two
+        // possible ridges the ends are opposite points in this list.
+        let points = [tip, hit(1)?, hit(2)?, hit(3)?];
+        let mut pick = None;
+        for (i, r) in [r0, r1, r2, r3].into_iter().enumerate() {
+            let (origin, dir) = ray(r)?;
+            let previous = (i + 3) % 4;
+            let here = *points.get(i)?;
+            let back = *points.get(previous)?;
+            let delta = (here - back).dot(dir);
+            if delta.abs() <= 128. * f64::EPSILON * here.distance(origin) {
+                continue;
+            }
+            let t = if delta < 0. { i % 2 } else { previous % 2 };
+            if pick.is_some_and(|p| p != t) {
+                return None;
+            }
+            pick = Some(t);
+        }
+        // Meeting points are obtained by extending the finite
+        // spokes. Allow for rounding in those extensions right at
+        // the coincidence threshold.
+        let scale = runs
+            .iter()
+            .filter_map(|r| body.vertex(r.junction))
+            .map(|v| tip.distance(v.point()))
+            .fold(0., f64::max);
+        if let Some(t) = pick
+            && points.get(t)?.distance(*points.get(t + 2)?) > zone + 128. * f64::EPSILON * scale
+        {
+            return Some(PlanarEnd::Ridge(t));
+        }
+    }
+    Some(PlanarEnd::Apex)
 }
 
 /// Plans a collapse of the one cycle `c` (module docs).
@@ -5155,8 +5201,10 @@ fn collapse(
                 .face(r.face)
                 .is_some_and(|f| is_analytic(f.surface()))
         });
-    let apex = k >= 4 && !stack && planar_apex(work.body, faces, &runs, work.tol).is_some();
-    if k != 3 && k != 4 && !stack && !apex {
+    let end = (k >= 4 && !stack)
+        .then(|| planar_end(work.body, faces, &runs, work.tol))
+        .flatten();
+    if k != 3 && k != 4 && !stack && end.is_none() {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
             count: k,
@@ -5173,7 +5221,7 @@ fn collapse(
     // perf: a stack cycle (six runs or more read as a stack, PF3200) copies the plan and the
     // continued surfaces once before its attempt; no other cycle does.
     let before = stack.then(|| (plan.clone(), work.wide.clone()));
-    let closed = collapse_runs(work, faces, (runs, stack, apex), given, plan);
+    let closed = collapse_runs(work, faces, (runs, stack, end), given, plan);
     match closed {
         Err(
             LocalError::Stopped
@@ -5202,7 +5250,7 @@ fn collapse(
 fn collapse_runs(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
-    (runs, stack, apex): (Vec<Run>, bool, bool),
+    (runs, stack, end): (Vec<Run>, bool, Option<PlanarEnd>),
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
@@ -5393,12 +5441,15 @@ fn collapse_runs(
             }
             .into());
         }
-    } else if k == 3 || apex {
+    } else if k == 3 || matches!(end, Some(PlanarEnd::Apex)) {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
             found.push(cand);
         }
     } else {
         for t in 0..2 {
+            if matches!(end, Some(PlanarEnd::Ridge(pick)) if t != pick) {
+                continue;
+            }
             match meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior) {
                 Ok(Some(cand)) => found.push(cand),
                 Ok(None) => {}
@@ -8066,7 +8117,18 @@ fn meet_edge(
         pieces = Some(found);
         (pa, pb)
     };
-    if pa.distance(pb) <= tol {
+    // The intersection tolerance bounds the surface residual.
+    // The length of a straight ridge uses the coincidence zone.
+    let reach = if spokes.iter().all(|(_, c)| matches!(c, Curve::Line(_)))
+        && runs.iter().all(|r| {
+            body.face(r.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        }) {
+        work.res.zone().mm()
+    } else {
+        tol
+    };
+    if pa.distance(pb) <= reach {
         return Ok(None);
     }
     let (ja, jb) = (
@@ -8955,6 +9017,18 @@ fn pcurves(
     budget: &mut Budget,
     raised: &mut Vec<Raise>,
 ) -> Result<(), LocalError> {
+    let fit_error = |e: scx_brep::PcurveWriteError| match e {
+        _ if cx.stop.is_set() => LocalError::Stopped,
+        scx_brep::PcurveWriteError::Fit {
+            cause: scx_brep::FitCause::Stopped,
+            ..
+        } => LocalError::Stopped,
+        scx_brep::PcurveWriteError::Fit {
+            cause: scx_brep::FitCause::Exhausted(x),
+            ..
+        } => CurveError::Exhausted(x).into(),
+        other => LocalDefect::Pcurves(other).into(),
+    };
     if fitted(draft, f, plan) {
         // A ring's new edge built on a decided section (row PF1146, [`ring`] under
         // `Proofs::Sample`), on a face still on the surface the section was traced on, takes
@@ -8983,10 +9057,7 @@ fn pcurves(
             .collect();
         let fit = draft
             .write_pcurves_fitting_given(f, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
-            .map_err(|e| match cx.stop.check() {
-                Err(_) => LocalError::Stopped,
-                Ok(()) => LocalDefect::Pcurves(e).into(),
-            })?;
+            .map_err(fit_error)?;
         raised.extend(fit.into_iter().filter_map(|u| u.raise));
     } else {
         // A retained analytic edge need not have an exact pcurve on its
@@ -8997,10 +9068,7 @@ fn pcurves(
             Err(e @ scx_brep::PcurveWriteError::NeedsFit { .. }) => {
                 let fit = draft
                     .write_pcurves_fitting(f, cx.doc, Proofs::Prove, budget, cx.stop)
-                    .map_err(|e| match cx.stop.check() {
-                        Err(_) => LocalError::Stopped,
-                        Ok(()) => LocalError::from(LocalDefect::Pcurves(e)),
-                    })?;
+                    .map_err(fit_error)?;
                 if !fit.iter().all(|u| u.proved && u.raise.is_none()) {
                     return Err(LocalDefect::Pcurves(e).into());
                 }

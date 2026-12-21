@@ -207,11 +207,14 @@ impl Prepared<'_> {
         if self.body.resolution() != cx.doc.resolution() {
             return Err(OffsetError::OtherDocument);
         }
+        let mark = cx.scratch.owed_mark();
         let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, &self.faces, Request::Motion(by), cx);
-        match &self.turn {
+        let mut made = match &self.turn {
             Some(turn) => turn.apply(self.body, cx, step),
             None => step(self.body, cx),
-        }
+        }?;
+        made.settle(cx.scratch, mark);
+        Ok(made)
     }
 }
 
@@ -227,7 +230,15 @@ fn bare(
         let made = stage(
             cx,
             &mut budget,
-            |cx| scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local),
+            |cx| {
+                scx_local::delete_faces(body, faces, cx).map_err(|error| match error {
+                    scx_local::LocalError::Stopped => OffsetError::Stopped,
+                    scx_local::LocalError::Defect(scx_local::LocalDefect::Curve(
+                        scx_curve::CurveError::Exhausted(_),
+                    )) => OffsetError::Exhausted,
+                    other => OffsetError::Local(other),
+                })
+            },
             |d| Some(&d.report),
         )?;
         cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;

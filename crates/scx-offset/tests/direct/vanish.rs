@@ -163,13 +163,15 @@ fn the_rail_can_end_on_a_cylinder() {
     .0;
     let id = b.faces().find(sloped).unwrap().id();
     for delta in [0.5, std::f64::consts::FRAC_1_SQRT_2, 0.9] {
-        let out = direct::move_faces(&b, &[id], Motion::Offset(mm(delta)), cx).unwrap();
-        let volume = valid(&out.body, cx);
-        if delta < 0.7 {
-            assert!(volume < valid(&stock, cx));
-        } else {
-            assert_eq!(out.body.faces().len(), stock.faces().len());
-            assert!((volume - valid(&stock, cx)).abs() < 1e-7);
+        for route in 0..3 {
+            let out = advance(&b, id, delta, route, cx);
+            let volume = valid(&out.body, cx);
+            if delta < 0.7 {
+                assert!(volume < valid(&stock, cx));
+            } else {
+                assert_eq!(out.body.faces().len(), stock.faces().len());
+                assert!((volume - valid(&stock, cx)).abs() < 1e-7);
+            }
         }
     }
 }
@@ -277,25 +279,30 @@ fn the_rail_can_run_along_a_cylinder() {
         let reflected = draft.finish(&d).unwrap().0;
         for b in [&b, &reflected] {
             let plan = direct::prepare(b, &[id], cx).unwrap();
-            for factor in [-1., 0.5, 1., 1.001, 5.] {
-                let out = plan
-                    .apply(Motion::Offset(mm(factor * distance)), cx)
-                    .unwrap_or_else(|e| panic!("{sign} {factor} {e:?}"));
-                let v = valid(&out.body, cx);
-                if factor < 1. {
-                    assert!(v < volume - 1e-4);
-                    assert_eq!(out.body.faces().len(), b.faces().len());
-                } else {
-                    assert!((v - volume).abs() < 1e-7);
-                    assert_eq!(out.body.faces().len(), stock.faces().len());
-                    assert!(
-                        out.body
-                            .edges()
-                            .any(|e| [e.start(), e.end()].iter().all(|v| {
-                                let p = v.point();
-                                (p.x - corner.x).abs() < 1e-8 && (p.y - corner.y).abs() < 1e-8
-                            }))
-                    );
+            for route in 0..3 {
+                for factor in [-1., 0.5, 1., 1.001, 5.] {
+                    let out = if route == 1 {
+                        plan.apply(Motion::Offset(mm(factor * distance)), cx)
+                            .unwrap_or_else(|e| panic!("{sign} {factor} {e:?}"))
+                    } else {
+                        advance(b, id, factor * distance, route, cx)
+                    };
+                    let v = valid(&out.body, cx);
+                    if factor < 1. {
+                        assert!(v < volume - 1e-4);
+                        assert_eq!(out.body.faces().len(), b.faces().len());
+                    } else {
+                        assert!((v - volume).abs() < 1e-7);
+                        assert_eq!(out.body.faces().len(), stock.faces().len());
+                        assert!(
+                            out.body
+                                .edges()
+                                .any(|e| [e.start(), e.end()].iter().all(|v| {
+                                    let p = v.point();
+                                    (p.x - corner.x).abs() < 1e-8 && (p.y - corner.y).abs() < 1e-8
+                                }))
+                        );
+                    }
                 }
             }
         }
@@ -402,6 +409,12 @@ fn closing_a_bevel_preserves_an_oblique_sphere_trim() {
     .compact()
     .0;
     let id = cut.faces().find(sloped).unwrap().id();
+    let mut low = PlainCx::with_budget(10);
+    assert!(matches!(
+        direct::move_faces(&cut, &[id], Motion::Offset(mm(0.9)), &mut low.cx(&d)),
+        Err(scx_offset::OffsetError::Exhausted)
+    ));
+
     let out = direct::move_faces(&cut, &[id], Motion::Offset(mm(0.9)), cx).unwrap();
     assert!((valid(&out.body, cx) - volume).abs() < 1e-6);
     assert_eq!(out.body.faces().len(), stock.faces().len());
@@ -460,6 +473,194 @@ fn a_bevel_ending_on_a_sphere_keeps_the_other_planar_component() {
             assert!((v - volume).abs() < 1e-6);
             assert_eq!(out.body.faces().len(), stock.faces().len());
             assert_eq!(out.body.faces().filter(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z.abs()>0.999 && (p.frame().origin().z-9.75).abs()<1e-8)).count(),2);
+        }
+    }
+}
+
+// Shift the first corner as well as turning the ridge through 90 degrees.
+fn two_rings(cx: &mut Cx<'_>, slope: f64, shear: f64, e: f64, start: usize) -> (Brep, FaceId) {
+    let mut pts = Vec::new();
+    for z in [0., 3.] {
+        for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
+            pts.push(Point3::new(
+                shear * z + slope * x * (5. - z),
+                slope * y * (5. - (1. + e * 0.5) * z),
+                z,
+            ));
+        }
+    }
+    let mut rings = vec![
+        vec![3, 2, 1, 0],
+        (0..4).map(|i| 4 + (i + start) % 4).collect(),
+    ];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![i, j, j + 4, i + 4]);
+    }
+    let b = scx_make::polyhedron(&pts, &rings, cx).unwrap().body;
+    let lid = b
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z > 2.))
+        .unwrap()
+        .id();
+    (b, lid)
+}
+
+fn advance(
+    b: &Brep,
+    id: FaceId,
+    d: f64,
+    route: u8,
+    cx: &mut Cx<'_>,
+) -> scx_brep::op::Done<scx_local::Moved> {
+    let by = Motion::Offset(mm(d));
+    match route {
+        0 => direct::move_faces(b, &[id], by, cx).unwrap(),
+        1 => direct::prepare(b, &[id], cx)
+            .unwrap()
+            .apply(by, cx)
+            .unwrap(),
+        _ => {
+            let face = b.face(id).unwrap();
+            let Surface::Plane(plane) = face.surface() else {
+                panic!()
+            };
+            let n = plane.frame().z().as_vec()
+                * if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
+                    -1.
+                } else {
+                    1.
+                };
+            let (target, _) = b
+                .face(id)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(n * d))
+                .unwrap();
+            direct::replace_faces(b, &[(id, target)], cx).unwrap()
+        }
+    }
+}
+
+#[test]
+fn normal_travel_does_not_bound_a_fast_spoke() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, id) = two_rings(cx, 12., 24., 0., 0);
+    for route in 0..3 {
+        for d in [1.999_990_1, 2., 2.1] {
+            let out = advance(&b, id, d, route, cx);
+            let max_x = out
+                .body
+                .vertices()
+                .map(|v| v.point().x)
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (max_x - (120. - 12. * (2. - d).max(0.))).abs() < 1e-8,
+                "{route} {d} {max_x}"
+            );
+            assert_eq!(out.body.vertices().len(), if d < 2. { 8 } else { 5 });
+            valid(&out.body, cx);
+        }
+    }
+}
+
+#[test]
+fn the_first_pair_of_spokes_sets_the_finite_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for e in [2e-6, 3e-6, 4e-6, 5e-6, -2e-6, -3e-6, -4e-6, -5e-6] {
+        for start in 0..4 {
+            let (b, id) = two_rings(cx, 1., 0., e, start);
+            let z = 5. / (1. + e.max(0.) * 0.5);
+            let half = if e > 0. { 5. - z } else { -2.5 * e };
+            let axis = if e > 0. { Vec3::X } else { Vec3::Y };
+            let centre = Point3::new(0., 0., z);
+            let deleted = scx_local::delete_faces(&b, &[id], cx).unwrap().body;
+            for out in [deleted, advance(&b, id, 2., 0, cx).body] {
+                valid(&out, cx);
+                let mut ends = out
+                    .vertices()
+                    .filter(|v| v.point().z > 4.)
+                    .collect::<Vec<_>>();
+                ends.sort_by(|a, b| {
+                    (a.point() - centre)
+                        .dot(axis)
+                        .total_cmp(&(b.point() - centre).dot(axis))
+                });
+                if 2. * half <= b.resolution().zone().mm() {
+                    assert_eq!(ends.len(), 1);
+                    continue;
+                }
+                let [a, b] = ends.as_slice() else {
+                    panic!("e={e} start={start}, got {} ends", ends.len())
+                };
+                assert!(
+                    a.point().distance(centre - axis * half) < 1e-9,
+                    "{e} {start} {:?}",
+                    a.point()
+                );
+                assert!(b.point().distance(centre + axis * half) < 1e-9);
+                assert!(
+                    a.edges()
+                        .any(|edge| edge.fins().len() == 2 && edge.ends().contains(&b.id()))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sampled_heal_records_the_gate_on_every_route() {
+    use scx_brep::op::{NoTrace, Settings, WarningKind};
+    use scx_num::cert::{Owed, Proofs};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let (stock, id) = two_rings(&mut pc.cx(&doc), 1., 0., 0., 0);
+    let bottom = stock
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z < 1.))
+        .unwrap();
+    let n = bottom
+        .surface()
+        .to_nurbs(&bottom.uv_box().unwrap())
+        .unwrap();
+    let mut draft = stock.edit();
+    draft.face_mut(bottom.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(n));
+    draft
+        .write_pcurves_fitting(
+            bottom.id(),
+            &doc,
+            Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        for route in 0..3 {
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = advance(&b, id, 2., route, &mut cx);
+            let owed = Owed::GateLiftSampled;
+            let sample = proofs == Proofs::Sample;
+            assert_eq!(
+                scx_brep::op::decided(&out.body)
+                    .iter()
+                    .any(|&(_, o)| o == owed),
+                sample
+            );
+            assert_eq!(
+                out.report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::Decided { owed: o } if o == owed)),
+                sample
+            );
         }
     }
 }
