@@ -141124,3 +141124,22 @@ An offset net fitted at the body's aim whose fit runs past a knot budget is fitt
 - sampled: the site is unchanged (`rib_march::between`, Owed RibTrace / RibTangentEnd, ScxRetry where the Close route
   retries), Sample and Prove the same march. retries: none added; the RD53/PF4046 closes run on tangent ends as before.
   slow-downs: three corrections per step instead of one (far fewer steps).
+
+## PF6150 round 3 as built (12-21, area-measure-cost-2): the chained piece meets the join link's section
+
+- Cause (hex_nut corner, one_corner_rounds_under_sample, RollOn): the roll-on of run 121 across both
+  seams (row PF5535, `roll_on::chained`) marched its last piece to run 121's own station plane at the
+  join, while the short cylinder/plane link 122 starts on its own station plane at the vertex. Both
+  balls lie on the same supports, so they are one ball only where the two planes are one; with the r 1
+  rounds' ribs C1 cubics the planes tilt apart and the feet read 1.26e-5 apart (tol 5e-6), so no link
+  met the piece. On polyline ribs the two read one ball by accident.
+- Fix: `chained` passes `join_link_section` (the station of the link at the join whose faces are the
+  piece's, `joined_section`) to `march_piece`, as `roll_on::piece` already does (row PF5769): the
+  pin's one Join section (`calc_join_section`), read by both. No tolerance changed.
+- Faces 26 -> 25: the piece and link 122 (one pair of supports, a Join between them) now form a net
+  group (row PF2489) whose joined march holds (on main it declined), so insert merges them across
+  the Join rib. Volume 0.0262668779 (main 0.0262668780, truth 0.02626677); Full clean.
+  Picture: coord pictures PF6150/hex_nut_corner_join.png. The pin probe's count was 26.
+- Count files: 27 fillet progress lines bless `owed=RibTangentEnd` (was SideFaceTurn; ScxRetry for
+  851#3): same rank, pin built, no volume flag.
+- sampled: none new. retries: none new. slow-downs: none measured.
