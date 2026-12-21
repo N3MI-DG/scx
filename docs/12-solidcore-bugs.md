@@ -57,6 +57,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
+- [`thin-wall-cut-builds-invalid`](#thin-wall-cut-builds-invalid): a small box, cylinder or cone less a copy a hundredth narrower leaves a wall thinner than the resolution, which solidcore builds as a body its own check rejects.
+- [`hair-apart-boxes-union-drops-slabs`](#hair-apart-boxes-union-drops-slabs): a block united with a copy whose faces stand 1e-8 to 1e-5 off its own comes back as the first block, with nothing said.
 - [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
 - [`hair-apart-balls-whole-ball`](#hair-apart-balls-whole-ball): two balls whose centres are a hair past the resolution apart come back as one whole ball, or refused, or invalid.
 - [`step-operator-axis1-without-axis2`](#step-operator-axis1-without-axis2): a STEP transformation operator with `axis1` along +Y and no `axis2` is indeterminate in the standard; scx takes the pin's `axis3` x `axis1` so the item is placed.
@@ -759,6 +761,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: no wrong body over the same sweep in eight seam frames (PF3559, PF3560: a section that holds a vertex of each operand at one place makes one merged point there, `pole_join`). In the seam frames whose seams cross the circle, U, I and S are built Full-clean at the closed form at 1.2e-5, 1.6e-5 and 2e-5. Where both seams run along the circle (the frame above), the op is refused `Defect(Trace)` (PF3599). Some mixed and aslant frames are refused by name (PF3600).
 - Evidence: `crates/scx-boolean/tests/close_balls.rs` `balls_a_hair_past_the_resolution_join_their_poles_on_the_circle`; research 88, "PF3559, PF3560 (pole-imprint-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `thin-wall-cut-builds-invalid`
+
+**A small box, cylinder or cone less a copy a hundredth narrower leaves a wall thinner than the resolution, which solidcore builds as a body its own check rejects.**
+
+- Input (brep-bench `tangent/small-box-widened-a-hundredth-cut`, `small-cylinder-widened-a-hundredth-cut`, `small-cone-widened-a-hundredth-cut`), default resolution 1e-5: a 0.001515 square prism less a 0.0015 square one, both about the z axis from z 0 to 0.0015; a cylinder of radius 0.0007575 less one of radius 0.00075, both 0.0015 tall from z 0; a cone of base radius 0.0007575 less one of base radius 0.00075, the same base plane and the same apex 0.0015 above it.
+- Truth: walls 7.5e-6 thick (the cone's thinning to its apex), under the resolution. The closed-form volumes are `h (W^2 - w^2)` 6.78375e-11, `pi h (R^2 - r^2)` 5.327945e-11 and `pi h (R^2 - r^2) / 3` 1.775982e-11. Under Brett's 12-12 ruling (PF3173, "sub-resolution geometry is gone") the right answer is the empty result, named.
+- solidcore (201c9b5c48, release probe of `solidcore_ops::boolean`, every upstream fix on): bodies of exactly those volumes (counts 10/24/16, 4/6/4 and 3/4/3), each of which its own `CheckLevel::All` check calls invalid.
+- scx: empty, each with `FeatureRemoved { Opened }` warnings and removal records whose bounds (9.0e-11, 2.19e-10, 3.46e-10) cover the walls' volumes.
+- Evidence: `crates/scx-boolean/tests/thin_wall.rs` (the same walls on a radius 5 cylinder and cone); rows PF6221 (closed: scx right) and PF6224.
+- Seen: pin 201c9b5c48.
+
+### `hair-apart-boxes-union-drops-slabs`
+
+**A block united with a copy whose faces stand 1e-8 to 1e-5 off its own comes back as the first block, with nothing said.**
+
+- Input (brep-bench `tangent/boxes-a-hair-apart-united`, from brep-conformance `booleans/tolerance/box-faces-a-hair-apart`), default resolution 1e-5: the block from the origin to (10, 6, 4) united with the block from (-1e-7, 2e-7, -1e-5) to (10 + 1e-6, 6 - 1e-8, 4 + 5e-8).
+- Truth: `V_A + V_B - V_{A n B}`, each a product of its sides: 240.0006294000443. The second block adds slabs 1e-7, 1e-6, 1e-5 and 5e-8 thick on four sides. Under the 12-12 ruling the three under the resolution are gone with a warning, and the one 1e-5 thick, at the resolution, stays (clause (e)).
+- solidcore (201c9b5c48, probe as above): the first block, volume 240, six faces, its check valid, no warning.
+- scx: the same 240 and six faces, also with no warning or removal record (row PF6222, tier X: beyond the pin).
+- Evidence: the brep-bench case and the probe; scx's PF6222 row.
+- Seen: pin 201c9b5c48.
 
 ### `near-touch-union-two-lumps`
 
