@@ -1,6 +1,8 @@
 // Written for solidcorex.
 //! Conservative field bounds with shared accounting.
-use super::{Aabb, Error, Evaluator, Frame, Instruction, Interval, Ivl, Meter, Op, at, transpose};
+use super::{
+    Aabb, Error, Evaluator, Field, Frame, Instruction, Interval, Ivl, Meter, Op, at, transpose,
+};
 
 // Enclose the pullback R^T (p-t) in local coordinates. Each subtraction,
 // multiplication and addition widens by one ULP under ordinary binary64
@@ -29,23 +31,47 @@ fn pullback(f: &Frame, b: Aabb) -> Result<Aabb, Error> {
 }
 
 impl Evaluator<'_> {
-    // Resolve and evaluate every reachable provider before any soft failure
-    // can short-circuit an enclosing Boolean. Never prune using a stale asset.
-    fn external_ranges(&self, boxes: &[Aabb], meter: &mut Meter) -> Result<Vec<Interval>, Error> {
-        let mut results = Vec::new();
-        let mut uncertain = None;
+    // Bind once per reachable occurrence before a fallible frame pullback.
+    // A soft resolution failure must not mask another asset's missing revision.
+    pub(super) fn bindings(&self, meter: &Meter) -> Result<Vec<(usize, &dyn Field)>, Error> {
+        let mut bindings = Vec::new();
         if self.packed {
-            return Ok(results);
+            return Ok(bindings);
         }
+        let mut uncertain = None;
         for (frame, ins, _) in &self.tape {
             if let Some((_, stop)) = meter {
                 stop.check().map_err(|_| Error::Cancelled)?;
             }
-            if !matches!(ins, Instruction::External(..)) {
-                continue;
+            if matches!(ins, Instruction::External(..)) {
+                match self.leaf(ins) {
+                    Ok(field) => bindings.push((*frame, field)),
+                    Err(e @ (Error::Unknown | Error::Unsupported)) => {
+                        uncertain.get_or_insert(e);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
-            let field = self.leaf(ins)?;
-            let cell = at(boxes, *frame)?;
+        }
+        if let Some(e) = uncertain {
+            return Err(e);
+        }
+        Ok(bindings)
+    }
+
+    // Check every provider before any soft failure can short-circuit a Boolean.
+    fn external_ranges(
+        bindings: Vec<(usize, &dyn Field)>,
+        boxes: &[Aabb],
+        meter: &mut Meter,
+    ) -> Result<Vec<Interval>, Error> {
+        let mut results = Vec::with_capacity(bindings.len());
+        let mut uncertain = None;
+        for (frame, field) in bindings {
+            if let Some((_, stop)) = meter {
+                stop.check().map_err(|_| Error::Cancelled)?;
+            }
+            let cell = at(boxes, frame)?;
             let range = match meter {
                 Some((budget, stop)) => field.bounds_with(cell, budget, stop),
                 None => field.bounds(cell),
@@ -83,6 +109,7 @@ impl Evaluator<'_> {
         mut meter: Meter,
         execution: bool,
     ) -> Result<Vec<Interval>, Error> {
+        let bindings = self.bindings(&meter)?;
         let mut boxes = Vec::with_capacity(self.frames.len() + 1);
         boxes.push(b);
         for f in &self.frames {
@@ -91,7 +118,7 @@ impl Evaluator<'_> {
             }
             boxes.push(pullback(f, at(&boxes, f.parent)?)?);
         }
-        let mut external = self.external_ranges(&boxes, &mut meter)?.into_iter();
+        let mut external = Self::external_ranges(bindings, &boxes, &mut meter)?.into_iter();
         let mut ranges = Vec::<Interval>::with_capacity(self.tape.len());
         for (frame, ins, _) in &self.tape {
             if let Some((_, stop)) = &meter {
@@ -128,5 +155,106 @@ impl Evaluator<'_> {
             ranges.push(range);
         }
         Ok(ranges)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Budget, Graph, Node, Provider, Stop, Vec3};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Asset(AtomicUsize);
+    impl Provider for Asset {
+        fn resolve(&self, _: u64, revision: u64) -> Result<&dyn Field, Error> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            match revision {
+                1 => Ok(self),
+                2 => Err(Error::Unknown),
+                _ => Err(Error::Missing),
+            }
+        }
+    }
+    impl Field for Asset {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Err(Error::Defect)
+        }
+        fn bounds(&self, _: Aabb) -> Result<Interval, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    #[test]
+    fn uncertain_resolution_cannot_hide_stale_revision() -> Result<(), Error> {
+        let graph = Graph {
+            nodes: vec![
+                Node::External { id: 7, revision: 2 },
+                Node::External { id: 8, revision: 3 },
+                Node::Union(0, 1),
+            ],
+            root: 2,
+        };
+        let asset = Asset(AtomicUsize::new(0));
+        let plan = Evaluator::new(&graph, Some(&asset))?;
+        let cell = Aabb {
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+        assert_eq!(plan.candidate_cells(&[], 0.), Err(Error::Missing));
+        assert_eq!(plan.candidate_cells(&[cell], 0.), Err(Error::Missing));
+        Ok(())
+    }
+
+    #[test]
+    fn overflow_cannot_hide_unresolved_bindings() -> Result<(), Error> {
+        let graph = Graph {
+            nodes: vec![
+                Node::External { id: 7, revision: 1 },
+                Node::Rigid {
+                    child: 0,
+                    rotation: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                    translation: [-f64::MAX / 2., 0., 0.],
+                },
+            ],
+            root: 1,
+        };
+        let cell = Aabb {
+            min: [f64::MAX, 0., 0.],
+            max: [f64::MAX, 0., 0.],
+        };
+        let unbound = Evaluator::new(&graph, None)?;
+        assert_eq!(unbound.candidate_cells(&[], 0.), Err(Error::Missing));
+        assert_eq!(unbound.candidate_cells(&[cell], 0.), Err(Error::Missing));
+        let stop = Stop::new();
+        let mut budget = Budget::new(2);
+        assert_eq!(
+            unbound.bounds_with(cell, &mut budget, &stop),
+            Err(Error::Missing)
+        );
+        assert_eq!(budget.used(), 2);
+
+        let asset = Asset(AtomicUsize::new(0));
+        let bound = Evaluator::new(&graph, Some(&asset))?;
+        assert_eq!(bound.bounds(cell), Err(Error::Unknown));
+        assert_eq!(bound.candidate_cells(&[cell], 0.), Ok(vec![0]));
+        let mut budget = Budget::new(2);
+        assert_eq!(
+            bound.candidate_cells_with_budget(&[cell], 0., &mut budget, &stop),
+            Ok(vec![0])
+        );
+        assert_eq!(budget.used(), 2);
+        assert_eq!(
+            bound.bounds_with(cell, &mut budget, &stop),
+            Err(Error::Limit)
+        );
+        assert_eq!(budget.used(), 4);
+        stop.set();
+        assert_eq!(
+            bound.bounds_with(cell, &mut budget, &stop),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(budget.used(), 4);
+        assert_eq!(asset.0.load(Ordering::Relaxed), 3);
+        Ok(())
     }
 }

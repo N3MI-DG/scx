@@ -147,6 +147,22 @@ fn bow_tie_and_damaged_previews_are_rejected() {
 }
 
 #[test]
+fn exactly_collinear_faces_with_nonzero_rounded_normals_are_rejected() {
+    // All four points lie exactly on y = 3x. Rounding the edge differences
+    // and products gives a nonzero cross product on every face.
+    let e = f64::EPSILON;
+    let m = Mesh {
+        vertices: [-1. - 6. * e, -1. + 6. * e, 1. - 8. * e, 1. - 4. * e]
+            .map(|x| [x, 3. * x, 0.])
+            .to_vec(),
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        ..Mesh::default()
+    };
+    closed(&m);
+    assert!(!m.is_closed_preview());
+}
+
+#[test]
 fn distance_bound_includes_triangle_interior() -> Result<(), MeshError> {
     let m = Mesh {
         vertices: vec![[1., 0., 0.], [-1., 0., 0.], [0., 1., 0.]],
