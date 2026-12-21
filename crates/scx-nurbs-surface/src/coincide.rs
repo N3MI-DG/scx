@@ -982,20 +982,20 @@ fn span_of_exact(knots: &[Rational], p: usize, n: usize, t: &Rational) -> Option
     Some(k)
 }
 
+/// Inserts `t` once into the degree-`p` curve of `knots` and `points` (Boehm), in place: the
+/// `p` points the insertion changes are worked out and put in for the `p - 1` they replace, the
+/// others only shift, and `t` goes in after its span.
 fn insert_knot_exact(
-    knots: &[Rational],
+    knots: &mut Vec<Rational>,
     p: usize,
-    points: &[[Rational; 4]],
+    points: &mut Vec<[Rational; 4]>,
     t: &Rational,
-) -> Option<(Vec<Rational>, Vec<[Rational; 4]>)> {
+) -> Option<()> {
     let n = points.len().checked_sub(1)?;
     let k = span_of_exact(knots, p, n, t)?;
-    let mut out = try_vec(points.len().checked_add(1)?)?;
     let head_end = k.checked_sub(p)?;
-    for pt in points.get(..=head_end)? {
-        out.push(pt.clone());
-    }
     let one = Rational::one();
+    let mut changed = try_vec(p)?;
     for i in (head_end + 1)..=k {
         let ki = knots.get(i)?;
         let kip = knots.get(i + p)?;
@@ -1021,20 +1021,15 @@ fn insert_knot_exact(
                 .checked_mul(&a[3])?
                 .checked_add(&alpha.checked_mul(&b[3])?)?,
         ];
-        out.push(h);
+        changed.push(h);
     }
-    for pt in points.get(k..)? {
-        out.push(pt.clone());
+    // Points `head_end + 1 .. k` give way to the `p` changed ones; `k ..` shift on by one.
+    if p == 0 || k > n || k.checked_add(1)? > knots.len() {
+        return None;
     }
-    let mut grown = try_vec(knots.len().checked_add(1)?)?;
-    for kv in knots.get(..=k)? {
-        grown.push(kv.clone());
-    }
-    grown.push(t.clone());
-    for kv in knots.get((k + 1)..)? {
-        grown.push(kv.clone());
-    }
-    Some((grown, out))
+    points.splice((head_end + 1)..k, changed);
+    knots.splice((k + 1)..=k, [t.clone()]);
+    Some(())
 }
 
 fn decompose_curve_exact(
@@ -1060,7 +1055,7 @@ fn decompose_curve_exact(
     for t in values {
         let mut mult = knots.iter().filter(|&k| k == &t).count();
         while mult < p {
-            (knots, points) = insert_knot_exact(&knots, p, &points, &t)?;
+            insert_knot_exact(&mut knots, p, &mut points, &t)?;
             mult += 1;
         }
     }
