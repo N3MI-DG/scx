@@ -5149,6 +5149,44 @@ fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<P
         let travel = (plane.frame().origin() - a).dot(n) / den;
         (travel.is_finite() && travel > tol).then_some(a + t * travel)
     };
+    if runs.len() > 4 {
+        // A small perpendicular miss from every infinite line does not
+        // put the finite ends together, particularly for shallow spokes.
+        // Parameterize the rays by the travel of the cap. The first
+        // closing side gives the event at which to compare all vertices.
+        let Surface::Plane(plane) = cap.surface() else {
+            return None;
+        };
+        let axis = plane.frame().z().as_vec();
+        let normal = axis * ray(runs.first()?)?.1.dot(axis).signum();
+        let mut spokes = Vec::with_capacity(runs.len());
+        for r in runs {
+            let (p, v) = ray(r)?;
+            let speed = v.dot(normal);
+            if speed <= 128. * f64::EPSILON {
+                return None;
+            }
+            spokes.push((p, v / speed));
+        }
+        let mut first = f64::INFINITY;
+        for (&(p, u), &(q, v)) in spokes.iter().zip(spokes.iter().cycle().skip(1)) {
+            let edge = q - p;
+            let rate = edge.dot(u - v);
+            if rate > 0. {
+                first = first.min(edge.dot(edge) / rate);
+            }
+        }
+        if !first.is_finite() || first <= 0. {
+            return None;
+        }
+        // The diagonal bounds every pair, in linear time and with no
+        // dependence on which lid vertex started the walk. A finite
+        // multi-sided ridge needs a separate construction.
+        let ends = Extent3d::hull(spokes.into_iter().map(|(p, v)| p + v * first))?;
+        if ends.min().distance(ends.max()) > body.resolution().zone().mm() {
+            return None;
+        }
+    }
     let tip = hit(0)?;
     let zone = body.resolution().zone().mm();
     let mut seen = BTreeSet::new();

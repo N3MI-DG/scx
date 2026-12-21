@@ -505,6 +505,72 @@ fn check_sphere_end(center_x: f64) {
     }
 }
 
+#[test]
+fn a_five_sided_cap_must_not_lose_a_finite_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for shear in [0., 12.] {
+        for d in [0., 11e-6, 13e-6, 15e-6, 19e-6, 21e-6, 30e-6] {
+            let mut pts = Vec::new();
+            for z in [0., 3.] {
+                let w = 5. - z;
+                for (x, y) in [(-w, -w), (d + w, -w), (d + 2. * w, 0.), (d + w, w), (-w, w)] {
+                    pts.push(Point3::new(x + shear * z, y, z));
+                }
+            }
+            for start in 0..5 {
+                let mut rings = vec![
+                    vec![4, 3, 2, 1, 0],
+                    (0..5).map(|i| 5 + (i + start) % 5).collect(),
+                ];
+                for i in 0..5 {
+                    let j = (i + 1) % 5;
+                    rings.push(vec![i, j, j + 5, i + 5]);
+                }
+                let b = scx_make::polyhedron(&pts, &rings, cx).unwrap().body;
+                valid(&b, cx);
+                let id = b
+                    .faces()
+                    .find(|f| f.uses().all(|u| u.start().point().z > 2.))
+                    .unwrap()
+                    .id();
+                for out in [
+                    scx_local::delete_faces(&b, &[id], cx).ok().map(|m| m.body),
+                    direct::move_faces(&b, &[id], Motion::Offset(mm(2.)), cx)
+                        .ok()
+                        .map(|m| m.body),
+                ] {
+                    let Some(out) = out else {
+                        assert!(d > 0., "apex refused, shear {shear}, start {start}");
+                        continue;
+                    };
+                    valid(&out, cx);
+                    let mut ends = out
+                        .vertices()
+                        .filter(|v| v.point().z > 4.)
+                        .collect::<Vec<_>>();
+                    ends.sort_by(|a, b| a.point().x.total_cmp(&b.point().x));
+                    assert_eq!(
+                        ends.len(),
+                        if d == 0. { 1 } else { 2 },
+                        "shear {shear}, d {d}, start {start}"
+                    );
+                    for (v, x) in ends.iter().zip([0., d]) {
+                        assert!(v.point().distance(Point3::new(5. * shear + x, 0., 5.)) < 1e-8);
+                    }
+                    if let [a, b] = ends.as_slice() {
+                        assert!(
+                            a.edges()
+                                .any(|e| e.ends().contains(&b.id()) && e.fins().len() == 2)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Shift the first corner as well as turning the ridge through 90 degrees.
 fn two_rings(cx: &mut Cx<'_>, slope: f64, shear: f64, e: f64, start: usize) -> (Brep, FaceId) {
     let mut pts = Vec::new();
