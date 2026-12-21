@@ -615,7 +615,8 @@ fn a_round_of_1_2_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_fr
 /// step's edge: they end on the step and the lower front, cut where the round, run on past
 /// its rails' ends (they end apart, the step's edge lying past both), crosses the two faces'
 /// shared edge (row PF6231, the pin's trace past the end): sound solids, the round taking
-/// less than the chamfer of its size. With a plane
+/// less than the chamfer of its size; the chamfer's up edge takes two faces, its held lower
+/// foot on the cove past the joint, then on the front. With a plane
 /// front, which makes a crease there, they end on the crease's two faces, the slope's net
 /// rail stopping at the one it meets first (row `PF823`, PF820's end on a net): a sound solid,
 /// a round taking less than the chamfer of its size. The pin's answer on this body was not
@@ -631,14 +632,32 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
         Segment::arc(wider, low, mid, Sense::Forward)
     });
     let smooth_before = vol(&smooth);
-    let [cut, rounded] = [chamfer(0.5), round(0.5)].map(|size| {
+    let [cut, rounded] = [(chamfer(0.5), 3), (round(0.5), 2)].map(|(size, more)| {
+        let held = matches!(size, Size::Chamfer(_));
         let out = with_cx(|cx| blend(&smooth, &end_ask(&smooth, size), cx))
             .unwrap()
             .done
             .body;
         sound(&out);
-        // one face for each of the two edges
-        assert_eq!(counts(&out)[0], smooth.faces().count() + 2);
+        // one face for each of the two edges; the chamfer's held feet (D59, D70=B) make the
+        // up edge's a second face where its lower foot still lies on the cove: past the
+        // joint at y = 29.963 its sections (square to the edge, along (0, 1, -1)) reach the
+        // front's own plane only from y = 29.963 + d / sqrt 2, a rib from the front's foot
+        // on the cove's line out to the slope's foot d along x
+        assert_eq!(
+            counts(&out)[0],
+            smooth.faces().count() + more,
+            "held {held}"
+        );
+        if held {
+            let h = 0.5 / 2f64.sqrt();
+            let (y, z) = (29.962_912_017_836_1 + h, 43.0 - 29.962_912_017_836_1 - h);
+            between(
+                &out,
+                Point3::new(-4.9, y - h, z - h),
+                Point3::new(-4.4, y, z),
+            );
+        }
         smooth_before - vol(&out)
     });
     assert!(0.0 < rounded && rounded < cut, "{rounded} {cut}");
@@ -646,7 +665,9 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
     let before = vol(&crease);
     for d in [0.5, 1.0] {
         let taken = [chamfer(d), round(d)].map(|size| {
+            let shown = format!("{d} {size:?}");
             let out = with_cx(|cx| blend(&crease, &end_ask(&crease, size), cx))
+                .map_err(|e| format!("{shown}: {e:?}"))
                 .unwrap()
                 .done
                 .body;
