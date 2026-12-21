@@ -182,14 +182,56 @@ fn joint_at_corner(
     }
 }
 
-/// Row `PF6113` (t2 1221zzQH): a D59 chord piece's normal across its ruling at `u` (on the
-/// side `side` of a joint there), between the net's rows `v`: the net is degree 1 in `v`
-/// with unit weights (`Layout::Chord`), `S(u, v) = A(u) + t D(u)`, so `S_u` is affine in
-/// `t` and the unnormalised normal `S_u x D` is `(1 - t) n0 + t n1`. Returns `[n0, n1]` and
-/// the ruling's length `|D|`; `None` where the jets are not read or the piece does not read
+/// Row `PF6113` (t2 1221zzQT): a ruling's two end normals `n` (the unnormalised `S_u x D`
+/// at its rows), each within `r` of the exact one on the row data (`S_u` read at the rows,
+/// `D` their points' difference), and an upper bound `len` on the ruling's length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RulingNormals {
+    n: [Vec3; 2],
+    r: f64,
+    len: f64,
+}
+
+/// Row `PF6113` (t2 1221zzQT): [`RulingNormals`] from a ruling's row data, its points `p` and
+/// `S_u` there `su`: each normal component `a_y d_z - a_z d_y` subtracts two rounded products
+/// of a rounded difference, so it is off the exact one on the data by at most
+/// `2.01 EPS (|a_y| |d_z| + |a_z| |d_y|)` (the products and subtraction, and the difference's
+/// own rounding through `a`); taken at twice that, so its own evaluation's rounding is covered.
+/// `None` where the data are not finite.
+fn ruling_normals(p: [Vec3; 2], su: [Vec3; 2]) -> Option<RulingNormals> {
+    let d = p[1] - p[0];
+    let abs = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+    let ad = abs(d);
+    let mut r: f64 = 0.0;
+    for a in su {
+        let aa = abs(a);
+        // the cross's components' terms, unsigned: what cancellation may have rounded off
+        let terms = Vec3::new(
+            aa.y * ad.z + aa.z * ad.y,
+            aa.z * ad.x + aa.x * ad.z,
+            aa.x * ad.y + aa.y * ad.x,
+        );
+        r = r.max(4.0 * f64::EPSILON * terms.length());
+    }
+    // the difference is off by at most EPS of each component, the length's rounding a few more
+    let len = d.length() * (1.0 + 8.0 * f64::EPSILON);
+    let n = su.map(|a| a.cross(d));
+    let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+    (r.is_finite() && len.is_finite() && n.iter().all(|&v| finite(v))).then_some(RulingNormals {
+        n,
+        r,
+        len,
+    })
+}
+
+/// Row `PF6113` (t2 1221zzQH, 1221zzQT): a D59 chord piece's normal across its ruling at `u`
+/// (on the side `side` of a joint there), between the net's rows `v`: the net is degree 1 in
+/// `v` with unit weights (`Layout::Chord`), `S(u, v) = A(u) + t D(u)`, so `S_u` is affine in
+/// `t` and the unnormalised normal `S_u x D` is `(1 - t) n0 + t n1`, enclosed from the rows'
+/// data ([`ruling_normals`]). `None` where the jets are not read or the piece does not read
 /// as so ruled (its `S_v` at either row, or its `S_u` midway, off the affine form beyond
 /// rounding), so no turn is claimed from it.
-fn ruled_normals(piece: &Surface, u: f64, v: [f64; 2], side: Approach) -> Option<([Vec3; 2], f64)> {
+fn ruled_normals(piece: &Surface, u: f64, v: [f64; 2], side: Approach) -> Option<RulingNormals> {
     let [v0, v1] = v;
     let dv = v1 - v0;
     if !(dv > 0.0) {
@@ -212,31 +254,44 @@ fn ruled_normals(piece: &Surface, u: f64, v: [f64; 2], side: Approach) -> Option
     if !len.is_finite() || off(sv0 * dv, d) || off(sv1 * dv, d) || off(sum, (su0 + su1) * 0.5) {
         return None;
     }
-    Some(([su0.cross(d), su1.cross(d)], len))
+    ruling_normals([j0.point(), j1.point()], [su0, su1])
 }
 
-/// Row `PF6113` (t2 1221zzQH): whether two affine normal fields along one ruling, `near` and
-/// `far` (each `(1 - t) n0 + t n1`, `t` in `[0, 1]`), turn by at most `allowed` radians
-/// everywhere on it, proved. Their dot and cross are quadratic in `t`, so each is enclosed by
+/// Row `PF6113` (t2 1221zzQH, 1221zzQT): whether two affine normal fields along one ruling,
+/// `near` and `far` (each `(1 - t) n0 + t n1`, `t` in `[0, 1]`, each end within its `r` of
+/// the exact one), turn by at most `allowed` radians everywhere on it, proved for every pair
+/// of fields within those enclosures. Their dot and cross are quadratic in `t`, so each is enclosed by
 /// its Bernstein coefficients on a span, halved while a span is not decided (at most
 /// [`TURN_DEPTH`] times): a span holds where the dot is positive and the cross's length at
 /// most `allowed` times the dot (`tan` of the turn at most `allowed`, so the turn is too),
-/// with the coefficients' rounding taken against it. `false` where a span's end turns past
-/// it, the dot is not positive, or a span is undecided at the depth: a turn not ruled out.
+/// with the coefficients' rounding and the enclosures' reach taken against it (a field's
+/// error is a convex mix of its ends', so within its `r` all along: the dot and cross move by
+/// at most `|n| r_f + |f| r_n + r_n r_f`). `false` where an enclosure does not tell a
+/// normal's direction, a span's end turns past it, the dot is not positive, or a span is
+/// undecided at the depth: a turn not ruled out.
 fn turn_within(
-    near: [Vec3; 2],
-    far: [Vec3; 2],
+    near: RulingNormals,
+    far: RulingNormals,
     allowed: f64,
     budget: &mut Budget,
 ) -> Result<bool, Exhausted> {
-    let [n0, n1] = near;
-    let [f0, f1] = far;
-    let scale = n0.length().max(n1.length()) * f0.length().max(f1.length());
-    if !(allowed >= 0.0 && scale.is_finite() && scale > 0.0) {
+    let [n0, n1] = near.n;
+    let [f0, f1] = far.n;
+    let (rn, rf) = (near.r, far.r);
+    let (n_most, f_most) = (n0.length().max(n1.length()), f0.length().max(f1.length()));
+    let (n_least, f_least) = (n0.length().min(n1.length()), f0.length().min(f1.length()));
+    let scale = n_most * f_most;
+    // an enclosure reaching the origin does not tell its normal's direction
+    if !(allowed >= 0.0 && scale.is_finite() && rn < n_least && rf < f_least) {
         return Ok(false);
     }
-    // the rounding of a coefficient and of its halvings, against the products' size
-    let err = 64.0 * f64::EPSILON * scale;
+    // the rounding of a coefficient and of its halvings, against the products' size, and the
+    // enclosures' reach into the dot and the cross
+    let reach = (n_most * rf + f_most * rn + rn * rf) * (1.0 + 8.0 * f64::EPSILON);
+    let err = 64.0 * f64::EPSILON * scale + reach;
+    if !err.is_finite() {
+        return Ok(false);
+    }
     let dot = [n0.dot(f0), 0.5 * (n0.dot(f1) + n1.dot(f0)), n1.dot(f1)];
     let cross = [
         n0.cross(f0),
@@ -260,8 +315,8 @@ fn turn_within(
             .fold(Vec3::new(0.0_f64, 0.0, 0.0), |m: Vec3, v| {
                 Vec3::new(m.x.max(v.x), m.y.max(v.y), m.z.max(v.z))
             });
-        let reach = most.length() + err;
-        if least > 0.0 && reach <= allowed * least {
+        let side = most.length() + err;
+        if least > 0.0 && side <= allowed * least {
             continue;
         }
         if depth >= TURN_DEPTH {
@@ -9927,8 +9982,10 @@ impl Ctx<'_> {
                     ruled_normals(near, u, [lo, hi], Approach::Below),
                     ruled_normals(far, u, [lo, hi], Approach::Above),
                 ) {
-                    (Some((n, len)), Some((f, _))) if len > 0.0 => {
-                        turn_within(n, f, self.tol / len, budget)?
+                    (Some(n), Some(f)) if n.len > 0.0 && f.len > 0.0 => {
+                        // the turn over the ruling's longest length: allowed rounded down
+                        let allowed = self.tol / n.len.max(f.len) * (1.0 - 4.0 * f64::EPSILON);
+                        turn_within(n, f, allowed, budget)?
                     }
                     _ => false,
                 };
@@ -12746,19 +12803,25 @@ mod tests {
         );
     }
 
-    /// Row PF6113 (t2 1221zzQH): the turn between two pieces' affine normal fields along a
-    /// ruling is bounded over the whole ruling, not read at stations. t2's narrow peak: on a 1
-    /// mm ruling the fields `(1, k w)` and `(a + (1 - a) w, k w)` (a = 1/1024, k = 5.5e-6) turn
-    /// by at most 4.775e-6 at the ninths' stations `w = i/8` but by 5.167e-6 at `w = 1/33`,
-    /// past a 5e-6 tolerance: the rib stays. A smooth join, and a turn of 1e-6 everywhere,
-    /// clear it; a turn of 1e-5 does not.
+    /// Row PF6113 (t2 1221zzQH, 1221zzQT): the turn between two pieces' affine normal fields
+    /// along a ruling is bounded over the whole ruling, not read at stations, from normals built
+    /// from the rows' data ([`ruling_normals`]). On a 1 mm ruling `D = z` a row's `S_u` of
+    /// `(-n_y, n_x, 0)` has the normal `(n_x, n_y, 0)`. t2's narrow peak: the fields `(1, k w)`
+    /// and `(a + (1 - a) w, k w)` (a = 1/1024, k = 5.5e-6) turn by at most 4.775e-6 at the
+    /// ninths' stations `w = i/8` but by 5.167e-6 at `w = 1/33`, past a 5e-6 tolerance: the rib
+    /// stays. A smooth join, and a turn of 1e-6 everywhere, clear it; a turn of 1e-5 does not.
     #[test]
     fn a_joints_turn_is_bounded_over_its_whole_ruling() {
-        use super::turn_within;
+        use super::{ruling_normals, turn_within};
         let (a, k) = (1.0 / 1024.0, 5.5e-6);
-        let near = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, k, 0.0)];
-        let far = [Vec3::new(a, 0.0, 0.0), Vec3::new(1.0, k, 0.0)];
-        let allowed = 5e-6;
+        let rows = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+        let su = |n: Vec3| Vec3::new(-n.y, n.x, n.z);
+        let near_n = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, k, 0.0)];
+        let far_n = [Vec3::new(a, 0.0, 0.0), Vec3::new(1.0, k, 0.0)];
+        let build = |n: [Vec3; 2]| ruling_normals(rows, n.map(su)).unwrap();
+        let (near, far) = (build(near_n), build(far_n));
+        assert_eq!(near.n, near_n);
+        let allowed = 5e-6 / near.len;
         // the stations alone would clear it
         let at = |w: f64| {
             let (p, q) = (
@@ -12775,12 +12838,45 @@ mod tests {
         assert!(turn_within(near, near, allowed, &mut budget).unwrap());
         let turned = |angle: f64| {
             let (c, s) = (scx_num::fmath::cos(angle), scx_num::fmath::sin(angle));
-            near.map(|n| Vec3::new(c * n.x - s * n.y, s * n.x + c * n.y, n.z))
+            build(near_n.map(|n| Vec3::new(c * n.x - s * n.y, s * n.x + c * n.y, n.z)))
         };
         assert!(turn_within(near, turned(1e-6), allowed, &mut budget).unwrap());
         assert!(!turn_within(near, turned(1e-5), allowed, &mut budget).unwrap());
         // opposed normals are no smooth join
-        let opposed = near.map(|n| n * -1.0);
-        assert!(!turn_within(near, opposed, allowed, &mut budget).unwrap());
+        assert!(!turn_within(near, build(near_n.map(|n| n * -1.0)), allowed, &mut budget).unwrap());
+    }
+
+    /// Row PF6113 (t2 1221zzQT): a normal built from a ruling `D` and two pieces' `S_u` (`U`
+    /// and `V`, the same at both rows) whose cross product cancels: the rounded normals turn
+    /// within a 5e-6 mm tolerance over the ruling, or not at all, while the exact ones on the
+    /// same data do not. The enclosures keep the rib; with no reach (the rounded normals taken
+    /// as exact) the turn would be cleared.
+    #[test]
+    fn a_joints_turn_counts_the_rounding_of_its_normals() {
+        use super::{RulingNormals, ruling_normals, turn_within};
+        let mut budget = Budget::unlimited();
+        let examples = [
+            // exact turn times length 5.00000006938894e-6 mm, rounded 4.99999993061106e-6
+            (
+                Vec3::new(0.6, 0.8, 0.0),
+                Vec3::new(0.6, 0.8, 0.000_159_999_993_253_111_56),
+                Vec3::new(0.599_999_999, 0.8, 0.000_159_999_993_253_111_56),
+            ),
+            // the determinant 6.66133814775094e-17 lost: turn times length 1.33226762953e-5 mm
+            (
+                Vec3::new(1.2, 1.5, 0.0),
+                Vec3::new(1.2, 1.5, 5e-12),
+                Vec3::new(1.200_000_000_000_000_2, 1.500_000_000_000_000_2, 5e-12),
+            ),
+        ];
+        for (d, u, v) in examples {
+            let rows = [Vec3::new(0.0, 0.0, 0.0), d];
+            let near = ruling_normals(rows, [u, u]).unwrap();
+            let far = ruling_normals(rows, [v, v]).unwrap();
+            let allowed = 5e-6 / near.len.max(far.len);
+            assert!(!turn_within(near, far, allowed, &mut budget).unwrap());
+            let bare = |e: RulingNormals| RulingNormals { r: 0.0, ..e };
+            assert!(turn_within(bare(near), bare(far), allowed, &mut budget).unwrap());
+        }
     }
 }
