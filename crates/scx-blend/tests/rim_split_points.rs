@@ -402,7 +402,10 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
                 "turn {turn} {proofs:?}: {:?}",
                 report.list.first()
             );
-            let owes = out.noted().iter().any(|b| b.owed() == Some(Owed::HeldRevolutionFit));
+            let owes = out
+                .noted()
+                .iter()
+                .any(|b| b.owed() == Some(Owed::HeldRevolutionFit));
             let got = vol(&out);
             match (proofs, proved) {
                 // under Sample the trace's decisions mark the net instead (a re-run under

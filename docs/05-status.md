@@ -981,7 +981,7 @@ place leaves that table in the change that does.
 
 ### `ChamferAlong`
 
-- Proof owed: an enclosure of the section's length over a box of feet and spine parameters (the section's arc as a certified integral, or a closed form per surface class), tier L.
+- Proof owed: an enclosure of the section's length over a box of feet and spine parameters (the section's arc as a certified integral, or a closed form per surface class), and of the sign of `min(d - L, g_1, g_2)` that picks the wedge's limit over it, tier L.
 - Pin method: none (no pin twin)
 - Sites: 2: `scx-blend/src/crease_sheet.rs (place)`, `scx-blend/src/geom.rs (sampled_net)`
 - Cases: none
@@ -1040,6 +1040,13 @@ place leaves that table in the change that does.
 - Proof owed: an enclosure of the six crossing equations over the box of parameters between the vertex's feet and the crossing found (an interval Newton or Krawczyk test) proving one root in it and none nearer the vertex, with the evaluations' rounding enclosed.
 - Pin method: none (no pin twin)
 - Sites: 1: `scx-blend/src/corner/curved/general.rs (OWED)`
+- Cases: none
+
+### `HeldRevolutionFit`
+
+- Proof owed: the exact rational revolution net (row PF6261): the feet read in the meridian from the held distances in closed form (a plane: the distance along the line; a sphere: the angle d/R along the meridian; a cylinder or cone: the distance along the line), the section the line between them, revolved by quarter arcs (as `scx_surface` blend/exact.rs `revolved`), which discharges this kind and the feet's `ChamferAlong` debt together.
+- Pin method: none (no pin twin)
+- Sites: 1: `scx-blend/src/geom.rs (sampled_net)`
 - Cases: none
 
 ## Deferred proofs and sample sites (research 99, 105)
