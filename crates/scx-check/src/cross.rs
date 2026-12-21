@@ -1770,14 +1770,19 @@ fn pair<'n, 'b: 'n>(
         }
     };
     let [(side_a, side_pad_a), (side_b, side_pad_b)] = [read_as_net(a, b), read_as_net(b, a)];
-    if side::meets_near_sides_only(
-        &side_a,
-        &side_b,
-        [ea, eb],
-        [side_pad_a, side_pad_b],
-        allowed,
-        fits,
-    ) {
+    // A crossing confined to a rim can still be contact between
+    // separate shells. Leave those pairs to the touch classifier.
+    let check_contact = touch && shared.is_empty() && apart_shells(a, b);
+    if !check_contact
+        && side::meets_near_sides_only(
+            &side_a,
+            &side_b,
+            [ea, eb],
+            [side_pad_a, side_pad_b],
+            allowed,
+            fits,
+        )
+    {
         return Ok(());
     }
     // A plane and a NURBS face meeting along shared edges, decided whole from the net's
@@ -1993,31 +1998,38 @@ fn pair<'n, 'b: 'n>(
         };
         let corner_wide = on_net.map(|acc| (allowed - acc).max(0.0));
         let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice()));
-        let (Some(ia_box), Some(ib_box)) = (
-            inner(
-                a,
-                &nets[0],
-                ea,
-                face_speeds[0].as_ref(),
-                narrow[0],
-                wide[0],
-                at_a,
-            )
-            .and_then(|x| narrow::less(x, &ends[0])),
-            inner(
-                b,
-                &nets[1],
-                eb,
-                face_speeds[1].as_ref(),
-                narrow[1],
-                wide[1],
-                at_b,
-            )
-            .and_then(|x| narrow::less(x, &ends[1])),
-        ) else {
-            // A face wholly within its strips (or its narrow ends) scores within them
-            // everywhere.
-            return Ok(());
+        // A rim strip can rule out a crossing, but it contains precisely
+        // the edge and corner witnesses needed for shell contact.
+        let (ia_box, ib_box) = if check_contact {
+            (ea, eb)
+        } else {
+            let (Some(ia_box), Some(ib_box)) = (
+                inner(
+                    a,
+                    &nets[0],
+                    ea,
+                    face_speeds[0].as_ref(),
+                    narrow[0],
+                    wide[0],
+                    at_a,
+                )
+                .and_then(|x| narrow::less(x, &ends[0])),
+                inner(
+                    b,
+                    &nets[1],
+                    eb,
+                    face_speeds[1].as_ref(),
+                    narrow[1],
+                    wide[1],
+                    at_b,
+                )
+                .and_then(|x| narrow::less(x, &ends[1])),
+            ) else {
+                // A face wholly within its strips (or its narrow ends) scores within them
+                // everywhere.
+                return Ok(());
+            };
+            (ia_box, ib_box)
         };
         // The bands beside shared edges (module doc): each edge's two bands are proved
         // apart, so the first face less all its bands is asked against the other as the
@@ -2483,7 +2495,7 @@ fn pair<'n, 'b: 'n>(
         .collect();
     // Faces of shells that share neither and meet on no edge: their contacts too (module doc,
     // shells touching).
-    let touch = (touch && shared.is_empty() && apart_shells(a, b)).then(|| {
+    let touch = check_contact.then(|| {
         let mut t = Touch {
             curves: Vec::new(),
             points: Vec::new(),
