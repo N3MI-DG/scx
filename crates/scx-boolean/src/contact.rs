@@ -2185,6 +2185,7 @@ fn in_band_of(
                     (other.surface(), oe),
                     point,
                     Length::from_mm(tol),
+                    ops.a.resolution().zone(),
                     // The faces read as stage 4 reads them (`geom::rims`).
                     touched.rims(ops, side, own, other),
                 )
@@ -2307,6 +2308,7 @@ fn in_plane_band(
             (other.surface(), oe),
             p,
             Length::from_mm(tol),
+            ops.a.resolution().zone(),
             touched.rims(ops, side, own, other),
         )
     })

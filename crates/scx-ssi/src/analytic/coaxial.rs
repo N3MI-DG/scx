@@ -27,6 +27,7 @@
 //! falls in two. The torus's tube keeps the contact reading (`revolved_contact_tol`, #15049):
 //! a line no deeper than the tolerance into it is one touch.
 
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -191,7 +192,7 @@ fn cross(a: Vec2, b: Vec2) -> f64 {
 
 /// The meeting of two meridians within `tol`; `None` for an answer between `tol` and
 /// `slack` (module docs).
-fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
+fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64, depth: Depth) -> Option<Meet> {
     match (*m1, *m2) {
         (
             Meridian::Line {
@@ -212,7 +213,7 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
             line_circle(p, u, apex, c, r, contact, tol, slack)
         }
         (Meridian::Circle { c: c1, r: r1, .. }, Meridian::Circle { c: c2, r: r2, .. }) => {
-            circles(c1, r1, c2, r2, tol, slack).map(|m| match m {
+            circles(c1, r1, c2, r2, tol, slack, depth).map(|m| match m {
                 // Two spheres' meridians are mirror images across the axis: one circle, not
                 // two.
                 Meet::Points(mut found) if found.len() == 2 => {
@@ -227,7 +228,12 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
 
 /// Whether two meridians are one within `tol` ([`meet`]'s [`Meet::Coincident`]).
 fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
-    matches!(meet(m1, m2, tol, tol), Some(Meet::Coincident))
+    // Only coincidence is asked: no lens is read, so its depth's zone is immaterial.
+    let depth = Depth {
+        zone: 0.0,
+        moved: 0.0,
+    };
+    matches!(meet(m1, m2, tol, tol, depth), Some(Meet::Coincident))
 }
 
 /// Two lines: one over the heights both extents share, or crossing at a point.
@@ -343,9 +349,39 @@ pub(super) fn line_circle(
     (near > slack).then(|| Meet::Points(Vec::new()))
 }
 
+/// How deep a lens between two crossing circles may be and still read as one touch: only
+/// where its depth is proved under the document's zone (the 12-12 point touch-vs-crossing
+/// ruling and its PF3404 clarification; PF6232). A lens at the zone or deeper is a true
+/// crossing (12-10 (e): nothing at or above the resolution is removed), and so is one whose
+/// bound straddles the zone. The search reach the caller's `tol` carries (the zone, the
+/// operands' accuracies and the rounding of their copies) decides only what is apart or one;
+/// past the zone it never makes a crossing a touch (two cylinders overlapping by the zone,
+/// acid-4 stage 4, are one solid).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Depth {
+    /// The document's zone (its resolution).
+    pub(super) zone: f64,
+    /// How far the circles as given may stand from the surfaces' own cuts: the rounding of
+    /// placing them in the plane, and a snap's move of the meridians.
+    pub(super) moved: f64,
+}
+
+impl Depth {
+    /// Whether a lens computed `depth` deep, from circles whose radii, centres' distance and
+    /// centres' distances from the plane's origin sum to `scale`, is proved thinner than the
+    /// zone. The depth is `r1 + r2 - d` or `d - |r1 - r2|`, `d` the length of the centres'
+    /// difference: the difference rounds each coordinate by a unit in the last place of the
+    /// centres' sizes, the length by three more of `d`, and the sum by two of its terms, all
+    /// within `gamma(8)` of `scale`. `moved` is added whole.
+    pub(super) fn under(self, depth: f64, scale: f64) -> bool {
+        depth + gamma(8) * scale + self.moved < self.zone
+    }
+}
+
 /// Two circles in a plane: coincident, apart, a touch, or two crossings on their radical
 /// line (the half-chord by Heron's product of the gaps, after the pin's WR-79). Two meridians
-/// and two parallel cylinders' cross-sections alike.
+/// and two parallel cylinders' cross-sections alike. A gap up to `tol` is a touch; a lens
+/// between crossing circles is one only where `depth` proves it thinner than the zone.
 pub(super) fn circles(
     c1: Point2,
     r1: f64,
@@ -353,6 +389,7 @@ pub(super) fn circles(
     r2: f64,
     tol: f64,
     slack: f64,
+    depth: Depth,
 ) -> Option<Meet> {
     let v = c2 - c1;
     let d = v.length();
@@ -394,12 +431,15 @@ pub(super) fn circles(
             None
         };
     }
-    // Crossing: the lens between them no thicker than the tolerance (`out` across the
-    // overlap, `inn` across the gap of one nearly inside the other) is one touch.
-    if out <= inn && out <= tol {
+    // Crossing: the lens between them (`out` across the overlap, `inn` across the gap of one
+    // nearly inside the other) is one touch only where it is proved thinner than the zone
+    // ([`Depth`]); at the zone or deeper, or where its bound straddles the zone, the two
+    // crossings stand.
+    let scale = r1 + r2 + d + c1.to_vec().length() + c2.to_vec().length();
+    if out <= inn && depth.under(out, scale) {
         return touch(0.5 * (d + r1 - r2));
     }
-    if inn <= tol {
+    if depth.under(inn, scale) {
         return touch(if r1 >= r2 {
             0.5 * (r1 + d + r2)
         } else {
@@ -684,8 +724,9 @@ pub(super) fn coaxial(
     b: &Surface,
     be: &Extent2d,
     tol: Length,
+    zone: f64,
 ) -> Closed<Intersection> {
-    coaxial_lens(a, ae, b, be, tol, ThinLens::Touch)
+    coaxial_lens(a, ae, b, be, tol, zone, ThinLens::Touch)
 }
 
 /// [`coaxial`], a thin lens between two leaning cylinders read as `lens` says
@@ -696,6 +737,7 @@ pub(super) fn coaxial_lens(
     b: &Surface,
     be: &Extent2d,
     tol: Length,
+    zone: f64,
     lens: ThinLens,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
@@ -719,10 +761,23 @@ pub(super) fn coaxial_lens(
         }
     }
     let Some(on) = shared(&ra, &rb, tol) else {
-        return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol, lens);
+        return super::quadric::pair(
+            (a, ae),
+            b,
+            [&ra, &rb],
+            &Clip::new(pa, pb, tol),
+            tol,
+            zone,
+            lens,
+        );
     };
     let [ma, mb] = on.meridians;
-    let Some(found) = meet(&ma, &mb, tol, tol + on.delta) else {
+    // The meridians as `shared` places them, the snap moving `b`'s by up to `delta`.
+    let depth = Depth {
+        zone,
+        moved: on.delta,
+    };
+    let Some(found) = meet(&ma, &mb, tol, tol + on.delta, depth) else {
         return Closed::General;
     };
     let points = match found {
@@ -742,6 +797,7 @@ pub(super) fn coaxial_lens(
                 [&ra, &rb],
                 &Clip::new(pa, pb, tol),
                 tol,
+                zone,
                 lens,
             );
         }
