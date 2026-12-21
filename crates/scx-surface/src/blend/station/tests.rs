@@ -705,6 +705,9 @@ fn a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it() {
             span: [-10.0, 10.0],
             seed: Point2::new(FRAC_PI_2 + th, -t),
             past: None,
+            fin: Sense::Reversed,
+            vertex: None,
+            before: None,
         };
         Blend::new(
             [
@@ -797,6 +800,9 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
                 span: [-1.0, 1.0],
                 seed: Point2::new(0.0, 0.0),
                 past: None,
+                fin: Sense::Forward,
+                vertex: None,
+                before: None,
             };
             let b = Blend::new(
                 [
@@ -882,13 +888,13 @@ fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
     let f = wall.jet::<0>(uv, super::ABOVE).get(0, 0).unwrap();
     let chord = (f - c).length();
     assert!((chord - 0.8).abs() < 1e-8, "{chord}");
-    let l = super::led_arc(&known, &wall, t, c, d, uv).unwrap().0;
+    let l = led_len(&known, &wall, t, c, d, uv).unwrap();
     assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
     // a station not told of the vertex crosses the seam's line at the spine's point, and the
     // foot lies past it by the topology's side, not the rounding's
     for l in [
-        super::led_arc(&unknown, &wall, t, c, d, uv),
-        super::led_arc(&known, &wall, t - 1e-3, c, d, uv),
+        led_len(&unknown, &wall, t, c, d, uv),
+        led_len(&known, &wall, t - 1e-3, c, d, uv),
     ] {
         let l = l.unwrap();
         assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
@@ -898,7 +904,7 @@ fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
         fin: Sense::Forward,
         ..unknown.clone()
     };
-    let l = super::led_arc(&other, &wall, t, c, d, uv).unwrap();
+    let l = led_len(&other, &wall, t, c, d, uv).unwrap();
     assert!((l + chord).abs() < 1e-12, "{l} vs -{chord}");
 }
 
@@ -948,7 +954,7 @@ fn a_seam_nearly_square_to_the_plane_is_crossed_where_its_sign_changes() {
         .unwrap();
         let (lead, flat) = coplanar_lead(z, seam, [0.0, 16.0], Point2::new(0.125, 0.0));
         let c = Vec3::new(0.0, 0.0, z);
-        let l = super::led_arc(
+        let l = led_len(
             &lead,
             &flat,
             0.0,
@@ -956,8 +962,7 @@ fn a_seam_nearly_square_to_the_plane_is_crossed_where_its_sign_changes() {
             Vec3::new(0.0, 1.0, 0.0),
             Point2::new(0.1875, 0.0),
         )
-        .unwrap()
-        .0;
+        .unwrap();
         assert!((l - 0.1875).abs() < 1e-12, "z {z}: {l}");
     }
 }
@@ -976,7 +981,7 @@ fn a_seam_point_a_hair_from_the_spine_keeps_its_direction() {
         let c = Vec3::new(0.0, 0.0, z);
         let d = Vec3::new(0.0, 1.0, 0.0);
         for (x, expect) in [(-0.1875, -0.1875), (0.1875, 0.1875)] {
-            let l = super::led_arc(&lead, &flat, 0.0, c, d, Point2::new(x, 0.0)).unwrap().0;
+            let l = led_len(&lead, &flat, 0.0, c, d, Point2::new(x, 0.0)).unwrap();
             assert!((l - expect).abs() < 1e-12, "z {z}, x {x}: {l}");
         }
     }
@@ -993,7 +998,7 @@ fn a_spine_point_past_the_seam_reads_its_part_back() {
     let (lead, flat) = coplanar_lead(0.0, seam, [-1.0, 1.0], Point2::new(-0.0625, 0.0));
     let c = Vec3::new(0.0, 0.0, 0.0);
     let d = Vec3::new(0.0, 1.0, 0.0);
-    let l = super::led_arc(&lead, &flat, 0.0, c, d, Point2::new(0.1875, 0.0)).unwrap();
+    let l = led_len(&lead, &flat, 0.0, c, d, Point2::new(0.1875, 0.0)).unwrap();
     assert!((l - 0.1875).abs() < 1e-12, "{l}");
 }
 
@@ -1072,7 +1077,7 @@ fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_fac
     let (c, d, uv) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Point2::new(1.25, 0.0));
     let truth = 1.250_594_978_190;
     for lead in [&unknown, &known] {
-        let l = super::led_arc(lead, &flat, 0.0, c, d, uv).unwrap().0;
+        let l = led_len(lead, &flat, 0.0, c, d, uv).unwrap();
         assert!(
             (l - truth).abs() < 1e-9,
             "{:?}: {l} vs {truth}",
@@ -1133,10 +1138,10 @@ fn a_chain_of_leads_measures_over_each_face_rolled_off() {
     let c = Vec3::new(0.0, 0.0, 0.0);
     let d = Vec3::new(0.0, 1.0, 0.0);
     let foot = Point2::new(2.5, 0.0);
-    let l = super::led_arc(&chained, &top, 0.0, c, d, foot).unwrap();
+    let l = led_len(&chained, &top, 0.0, c, d, foot).unwrap();
     let want = 1.0 + core::f64::consts::SQRT_2 + 0.5;
     assert!((l - want).abs() < 1e-12, "{l} vs {want}");
-    let one = super::led_arc(&alone, &top, 0.0, c, d, foot);
+    let one = led_len(&alone, &top, 0.0, c, d, foot);
     assert!(one.is_none_or(|one| (one - want).abs() > 0.1), "{one:?}");
 }
 
@@ -1175,10 +1180,10 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
     };
     let c = Vec3::new(0.0, 0.0, 0.0);
     let d = Vec3::new(0.0, 1.0, 0.0);
-    let l = super::led_arc(&lead, &ramp, 0.0, c, d, Point2::new(0.5, 0.0)).unwrap();
+    let l = led_len(&lead, &ramp, 0.0, c, d, Point2::new(0.5, 0.0)).unwrap();
     assert!((l - 1.5).abs() < 1e-12, "{l}");
     // the foot back on the far side of the seam's line, 0.25 short of it: signed, 0.75
-    let back = super::led_arc(&lead, &ramp, 0.0, c, d, Point2::new(-0.25, 0.0)).unwrap();
+    let back = led_len(&lead, &ramp, 0.0, c, d, Point2::new(-0.25, 0.0)).unwrap();
     assert!((back - 0.75).abs() < 1e-12, "{back}");
 }
 
@@ -1234,7 +1239,7 @@ fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
         };
         for (name, lead) in [("forward", &forward), ("reversed", &reversed)] {
             for d in [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0)] {
-                let l = super::led_arc(lead, &flat, 0.0, c, d, foot).unwrap();
+                let l = led_len(lead, &flat, 0.0, c, d, foot).unwrap();
                 assert!(
                     (l - 0.1875).abs() < 1e-12,
                     "a {a}, q {q}, {name}, d {d:?}: {l}"
@@ -1296,7 +1301,19 @@ fn an_earlier_lead_is_judged_at_the_station_not_the_seam_s_root() {
             before: Some(first.clone()),
         };
         let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
-        let l = super::led_arc(&chained, &top, 0.0, c, d, Point2::new(2.5, 0.0)).unwrap();
+        let l = led_len(&chained, &top, 0.0, c, d, Point2::new(2.5, 0.0)).unwrap();
         assert!((l - want).abs() < 1e-12, "origin y {y}: {l} vs {want}");
     }
+}
+
+/// [`super::led_arc`]'s length alone (its gradient is the station's, tested there).
+fn led_len(
+    lead: &super::super::RolledOff,
+    s: &Surface,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<f64> {
+    super::led_arc(lead, s, t, c, d, uv).map(|(l, _)| l)
 }

@@ -469,9 +469,12 @@ fn led_arc(
         .surface
         .point_near(x, lead.seed, &mut budget, &stop)
         .ok()??;
-    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
-    let x = x - Point3::ORIGIN;
     let on = lead_on(lead, x_uv, s_at, d)?;
+    // the slope's sense at the seam is the section's own way across it ([`lead_on`]), as the
+    // length's below: the chord `X - c` has no direction where the plane meets the seam at the
+    // spine's point
+    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, on))?;
+    let x = x - Point3::ORIGIN;
     // row PF1992: a lead rolled off an earlier lead's face measures over that one first
     let before = match lead.before.as_deref().filter(|b| b.holds(t)) {
         // row PF5695: the spine's point past the seam (on the support's side of it, as near
@@ -482,7 +485,7 @@ fn led_arc(
             let arc = section_arc(&lead.surface, c, d, c, x_uv)?;
             if (x - c).dot(on) >= 0.0 { arc } else { -arc }
         }
-        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?,
+        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?.0,
     };
     let after = section_arc(s, c, d, x, uv)?;
     // `before` reads only the spine's point and the seam's: the foot moves `after` alone
