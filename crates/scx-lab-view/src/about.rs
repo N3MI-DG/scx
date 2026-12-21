@@ -275,6 +275,12 @@ fn profile_about(p: &Profile) -> String {
             format!("waist r {}, l {}", num(*radius), num(span(ends)))
         }
         Profile::Polygon(corners) => format!("polygon of {} corners", corners.len()),
+        Profile::ArcPolygon { corners, .. } => format!("arc polygon of {} corners", corners.len()),
+        Profile::SplinePolygon { corners, through } => format!(
+            "spline polygon of {} corners, {} spline points",
+            corners.len(),
+            through.len()
+        ),
         Profile::Arcs {
             corners,
             split,
