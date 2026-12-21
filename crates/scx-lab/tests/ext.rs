@@ -527,3 +527,43 @@ fn spindle_kept_rounds_have_their_closed_forms() {
         );
     }
 }
+
+const TAPERED_STADIUM: &str = include_str!("../cases/tapered_stadium.rhai");
+
+/// T, the stadium top's outline rounded 1 at rise 10 (row PF5989): the body is its own mirror
+/// image in `y = 0` and in `x = 15`, so the round's four ends, where the side walls' rounds
+/// (convex) run into the bosses' fillets (concave) at the walls' tangent points, are the same.
+/// scx builds the four alike to 1e-9 (each end in the box 9 x 7 x 5 at its corner,
+/// 167.837980972). The pin's are not alike: 167.837948 at two ends point-symmetric about the
+/// middle and 167.837965 at the other two, and those 9.7e-5 are the whole of its gap to scx
+/// (the middle of each fillet and of each wall's round agree to 1e-13): docs/12
+/// `round-into-boss-ends-not-mirror-alike`.
+#[test]
+fn tapered_stadium_round_ends_are_mirror_alike() {
+    let end = |x0: f64, y0: f64| {
+        let src = TAPERED_STADIUM.replace(
+            "    show(out);\n}\n\nsweep(\"grid\"",
+            &format!(
+                "    show(intersect(out, box(frame([{x0:?}, {y0:?}, 8.0], up, [1.0, 0.0, 0.0]), 9.0, 7.0, 5.0)));\n}}\n\nsweep(\"grid\""
+            ),
+        );
+        built(
+            &src,
+            &[
+                ("blend", text("round")),
+                ("size", Value::Num(1.0)),
+                ("rise", Value::Num(10.0)),
+            ],
+        )
+        .0
+    };
+    let ends = [
+        end(-3.0, -12.0),
+        end(-3.0, 5.0),
+        end(24.0, -12.0),
+        end(24.0, 5.0),
+    ];
+    for e in ends {
+        assert!((e - ends[0]).abs() <= 1e-9, "{ends:?}");
+    }
+}

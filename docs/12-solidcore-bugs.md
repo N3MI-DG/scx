@@ -324,6 +324,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
 - [`tangent-chain-open-shell-edge-vanishes`](#tangent-chain-open-shell-edge-vanishes): a torus-and-ball part with a rounded and a chamfered valley, shelled open at its bottom cap, round and torus (the cap's tangent chain), is refused.
 - [`open-tube-shell-keeps-cap-wall-wrong`](#open-tube-shell-keeps-cap-wall-wrong): a torus-and-ball part shelled open at its bottom cap and its torus builds a valid body far too big for the one wall left.
+- [`round-into-boss-ends-not-mirror-alike`](#round-into-boss-ends-not-mirror-alike): a round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.
 
 ## Wrong solids
 
@@ -5394,3 +5395,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512 via the lab's pin side): its outline route asks for a ring torus (`fillet_outline` "a turned ball clear of the axis"), so below R 43.909 it builds the rolled-past body: R 42 no bite 86648.483853 (the roll_past closed form), with the bite 85175.526787; R 50 r 30 with the bite 105557.409331. Above it, with no bite, it keeps the edge (R 44: 96595.892176, the keep_edges closed form). With the bite it rolls past at every R (its outline takes no open arc, `open-arc-round-past-its-wall-status-1001`).
 - scx (PF6105): builds the kept round on the spindle's apple band at every R where the region clears the axis, at the closed forms above (main rolled the closed rim past as the pin does and refused the bitten one, `blend_unrolled`).
 - Row: none for the pin (PF6105 is the scx work). Seen: pin 040be9a512.
+
+### `round-into-boss-ends-not-mirror-alike`
+
+**A round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.**
+- Input (case lab `tapered_stadium` point `round`, row `PF5989`, 12-21): two circles of radius 10 at 30 mm centres joined by their tangent lines, extruded 10 with a 5 degree inward draft, a disc on each circle extruded 20 with the same draft and the three united; the top's outline (the side walls' top edges, convex, and the arcs where the top meets each boss, concave) rounded 1. The body is its own mirror image in `y = 0` and in `x = 15`.
+- Truth: the four ends of the round (where each wall's round runs into a boss's fillet, at the walls' tangent points) are alike. Not derived in closed form: there the fillet's ball rolls on the cone and the wall's round instead of the top plane. Each end's part of the body in the box 9 x 7 x 5 at its corner (`x` from -3 or 24, `y` from -12 or 5, `z` from 8): scx 167.837980972 at all four (to 1e-13).
+- solidcore (pin 3be001b3ab): the body 13356.633237920 (17 faces, 7 NURBS), scx 13356.633335140. The ends' boxes: 167.837948 at `(-3, -12)` and `(24, 5)`, 167.837965 at `(-3, 5)` and `(24, -12)`: alike only by the half turn about the middle (the arcs' parametrisation), so at least two of its ends are wrong by 8e-6 or more. Those four differences, 9.7e-5 in all, are the whole of the gap: the middle of each fillet (a box 6 x 10 x 5 at `(6, -5, 8)`) and of each wall's round agree with scx to 1e-13. The comparison of the bodies has the ends' edges 2e-5 to 3.9e-5 apart.
+- scx (main 822abaf35b): mirror-alike (`crates/scx-lab/tests/ext.rs` `tapered_stadium_round_ends_are_mirror_alike`); the ends are rolling-ball faces (procedural, sections solved, sampled bound).
+- Row: `PF5989` (scx right by symmetry; its ends' volume not proven in closed form). Seen: pin 3be001b3ab.

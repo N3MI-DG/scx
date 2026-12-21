@@ -148,7 +148,7 @@ point above
   expect match
 
 point round
-  note The stadium top's outline rounded 1: into each boss and back out.
+  note The stadium top's outline rounded 1: into each boss and back out. scx's four ends mirror-alike (PF5989); the pin's not, 9.7e-5 below in all (docs/12 round-into-boss-ends-not-mirror-alike).
   mode sample
   param blend round
   param cones through
