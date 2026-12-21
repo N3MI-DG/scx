@@ -1696,26 +1696,20 @@ fn tools_of(
         // the body's order of the edges, not the plan's
         let mut by_edge = members.clone();
         by_edge.sort_by_key(|m| edge(*m));
-        let mut parts: Vec<(Brep, BTreeMap<FaceId, (usize, bool)>)> = Vec::new();
-        for &m in &by_edge {
-            let Some((w, round)) = regions.get_mut(m).and_then(Option::take) else {
-                continue;
-            };
-            let faces = w.faces().map(|f| (f.id(), (m, f.id() == round))).collect();
-            parts.push((w, faces));
-        }
-        let mut mine: Vec<(usize, usize, Brep)> = pieces
+        let mut mine: Vec<Option<(usize, usize, Brep)>> = pieces
             .iter_mut()
             .filter(|p| p.as_ref().is_some_and(|(i, _, _)| root(&set, *i) == k))
-            .filter_map(Option::take)
+            .map(Option::take)
             .collect();
-        mine.sort_by_key(|(i, j, _)| {
-            let (a, b) = (edge(*i), edge(*j));
-            (a.min(b), a.max(b))
+        mine.sort_by_key(|p| {
+            p.as_ref().map(|(i, j, _)| {
+                let (a, b) = (edge(*i), edge(*j));
+                (a.min(b), a.max(b))
+            })
         });
-        for (i, j, p) in mine {
-            // a piece's face on either round's surface is that round's; its other faces
-            // belong to the round of the lower edge
+        // a piece's face on either round's surface is that round's; its other faces belong
+        // to the round of the lower edge
+        let piece = |(i, j, p): (usize, usize, Brep)| {
             let (low, high) = if edge(i) <= edge(j) { (i, j) } else { (j, i) };
             let on = |m: usize, s: &Surface| rounds.get(m).is_some_and(|r| on_round(r, s, tol));
             let faces = p
@@ -1732,7 +1726,28 @@ fn tools_of(
                     (f.id(), owner)
                 })
                 .collect();
-            parts.push((p, faces));
+            (p, faces)
+        };
+        // each region in the body's order of the edges, after the pieces that join it to the
+        // regions before it: a region meets the rest through its pieces, so each union is of
+        // a piece and the region it lies against
+        let mut parts: Vec<(Brep, BTreeMap<FaceId, (usize, bool)>)> = Vec::new();
+        let mut taken: Vec<usize> = Vec::new();
+        for &m in &by_edge {
+            for slot in &mut mine {
+                let joins = slot.as_ref().is_some_and(|(i, j, _)| {
+                    (*i == m && taken.contains(j)) || (*j == m && taken.contains(i))
+                });
+                if joins && let Some(p) = slot.take() {
+                    parts.push(piece(p));
+                }
+            }
+            let Some((w, round)) = regions.get_mut(m).and_then(Option::take) else {
+                continue;
+            };
+            let faces = w.faces().map(|f| (f.id(), (m, f.id() == round))).collect();
+            parts.push((w, faces));
+            taken.push(m);
         }
         let mut parts = parts.into_iter();
         let Some(first) = parts.next() else {
