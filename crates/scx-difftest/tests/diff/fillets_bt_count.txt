@@ -191,8 +191,8 @@
 3456-chamfer-the-convex-edge-of-an-l-plate-alone-d1#5 built truth pin=built -
 4047-chamfer-wall-edge-ending-on-a-cylinder-at-10-01-deg-d1#5 built truth pin=built -
 4047-chamfer-wall-edge-ending-on-a-cylinder-at-12-deg-d1#5 built truth pin=built -
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1#5 built truth pin=refused -
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-9-99-deg-d1#5 built truth pin=refused -
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1#5 built truth pin=built -
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-9-99-deg-d1#5 built truth pin=built -
 4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1#5 built truth pin=built -
 431-fillet-sloped-roof-rounded-block-top-loop-r12#6 built - pin=built -
 9516-fillet-g2-cylinder-rim-full-top-width-r10#3 refused - pin=refused trace_stands_still (the ball is as wide as a face it rolls on: its centre does not move along the edge, and its round is not built on the other face)
