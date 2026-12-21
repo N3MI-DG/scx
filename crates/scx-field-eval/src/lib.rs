@@ -327,14 +327,7 @@ impl<'a> Evaluator<'a> {
             if let Some((budget, stop)) = &mut meter {
                 scx_field::charge(budget, stop, self.tape.len() as u64)?;
             }
-            for (_, op, _) in &self.tape {
-                if let Some((_, stop)) = &meter {
-                    stop.check().map_err(|_| Error::Cancelled)?;
-                }
-                if matches!(op, Instruction::External(..)) {
-                    self.leaf(op)?;
-                }
-            }
+            self.bindings(&meter)?;
         }
         let mut candidates = Vec::new();
         for (i, &cell) in cells.iter().enumerate() {

@@ -81,7 +81,7 @@ export class FieldGraph {
   encode(root: Expr): Uint8Array {
     const id = this.#id(root);
     const bytes = new Uint8Array(this.#records.reduce((n, r) => n + r.length, 13));
-    bytes.set([83, 67, 88, 70, this.#version]);
+    bytes.set([83, 67, 70, 71, this.#version]); // SCFG, version
     const view = new DataView(bytes.buffer);
     view.setUint32(5, this.#records.length, true);
     view.setUint32(9, id, true);

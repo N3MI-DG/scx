@@ -35,6 +35,7 @@ test("rigid and Boolean nodes round-trip through the Rust evaluator",async()=>{
   const ball = g.sphere([0,0,0],1);
   const moved = g.rigid(ball,[[0,-1,0],[1,0,0],[0,0,1]],[3,0,0]);
   const data = g.encode(g.binary("union",ball,moved));
+  assert.equal(Buffer.from(data.subarray(0,4)).toString("ascii"),"SCFG");
   assert.equal(data[4],1);
   assert.deepEqual(await sample(data,[[0,0,0],[3,0,0],[1.5,0,0]]),[-1,-1,0.5]);
 });
