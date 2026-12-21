@@ -442,6 +442,13 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    let mut remaining = cx.budget();
+    // A search that declines is absent from the following route's
+    // report but has already reduced the allowance for that route.
+    let include = |mut done: Done<Moved>, prior| {
+        done.report = done.report.plus_work(prior);
+        done
+    };
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),
@@ -459,39 +466,52 @@ fn bare(
             _ => None,
         };
         if matches!(s, Surface::Plane(_))
-            && let Some(made) = shoulder::move_end(body, *id, request, target.as_ref(), cx)?
+            && let Some(made) = cx.metered(&mut remaining, |cx| {
+                shoulder::move_end(body, *id, request, target.as_ref(), cx)
+            })?
         {
             return Ok(own(made));
         }
+        let prior = remaining.used();
         if matches!(s, Surface::Plane(_))
-            && let Some(made) = end::recess(body, *id, request, target.as_ref(), cx)?
+            && let Some(made) = cx.metered(&mut remaining, |cx| {
+                end::recess(body, *id, request, target.as_ref(), cx)
+            })?
         {
-            return Ok(own(made));
+            return Ok(include(own(made), prior));
         }
+        let prior = remaining.used();
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
-            && let Some(made) = end::trim(body, *id, new, None, cx)?
+            && let Some(made) =
+                cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
         {
-            return Ok(own(made));
+            return Ok(include(own(made), prior));
         }
     }
     if let Request::Supports([a, b]) = request
         && matches!((&a.1, &b.1), (Surface::Plane(_), Surface::Plane(_)))
     {
         let (first, second) = if a.0 < b.0 { (a, b) } else { (b, a) };
-        if let Some(made) = end::trim(body, first.0, &first.1, Some(second), cx)? {
-            return Ok(own(made));
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::trim(body, first.0, &first.1, Some(second), cx)
+        })? {
+            return Ok(include(own(made), prior));
         }
     }
+    let prior = remaining.used();
     if let Some(v) = shift
         && v.is_finite()
         && v.length() > 0.
-        && let Some(made) = feature::translate(body, faces, v, cx)?
+        && let Some(made) =
+            cx.metered(&mut remaining, |cx| feature::translate(body, faces, v, cx))?
     {
-        return Ok(own(made));
+        return Ok(include(own(made), prior));
     }
+    let prior = remaining.used();
     stage(
         cx,
-        &mut cx.budget(),
+        &mut remaining,
         |cx| {
             match request {
                 Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
@@ -501,6 +521,7 @@ fn bare(
         },
         |d| Some(&d.report),
     )
+    .map(|made| include(made, prior))
 }
 
 /// Replacement faces already name their original supports. The tool

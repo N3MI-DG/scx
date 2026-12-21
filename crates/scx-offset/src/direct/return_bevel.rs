@@ -25,33 +25,38 @@ fn closes_at(d: f64, limit: f64, da: f64, dc: f64, zone: f64) -> bool {
     d >= limit || (limit - d <= EPS * limit && (limit - d) * speed <= zone * 1e-6)
 }
 
-fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
+fn plan(
+    b: &Brep,
+    id: FaceId,
+    p: Point3,
+    n: Vec3,
+    d: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Patch> {
     let zone = b.resolution().zone().mm();
     let face = b.face(id)?;
-    if face.loops().len() != 1
-        || !face.uses().any(|u| {
-            matches!(
-                u.edge().shape(),
-                scx_brep::EdgeShape::Curve {
-                    curve: scx_curve::Curve::Circle(_),
-                    ..
-                }
-            )
-        })
-    {
+    if face.loops().len() != 1 {
         return None;
     }
+    let mut circle = false;
     let mut ball = None;
     let mut sides = Vec::new();
     let mut caps = Vec::new();
-    let mut local = vec![id];
+    let mut local = std::collections::BTreeSet::from([id]);
     for u in face.uses() {
+        tick()?;
         let e = u.edge();
+        circle |= matches!(
+            e.shape(),
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(_),
+                ..
+            }
+        );
         let w = e.fins().find(|f| f.face != id)?.face;
-        if local.contains(&w) {
+        if !local.insert(w) {
             continue;
         }
-        local.push(w);
         let g = b.face(w)?;
         if let Surface::Sphere(s) = g.surface() {
             if ball.is_some()
@@ -72,11 +77,14 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
             return None;
         }
     }
+    if !circle {
+        return None;
+    }
     let ball = ball?;
     let &[(base, z), (top, other)] = caps.as_slice() else {
         return None;
     };
-    if (z + other).length() > EPS || b.lumps().count() != 1 {
+    if (z + other).length() > EPS || b.lumps().take(2).count() != 1 {
         return None;
     }
     let y = z.cross(n);
@@ -88,6 +96,7 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
     }
     let (mut l, mut r) = (None, None);
     for (a, v) in sides {
+        tick()?;
         let t = v.dot(y);
         if v.dot(z).abs() > EPS || t.abs() <= EPS {
             return None;
@@ -141,6 +150,7 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
     // The old trim must lie inside the rectangle. Check the
     // extrema of circular trims as well as their endpoints.
     for u in face.uses() {
+        tick()?;
         let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             return None;
         };
@@ -154,6 +164,7 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
     // A different patch at the picked height could be another
     // island of the same bevel. Never extend it by association.
     for g in b.faces() {
+        tick()?;
         if local.contains(&g.id()) {
             continue;
         }
@@ -166,6 +177,7 @@ fn plan(b: &Brep, id: FaceId, p: Point3, n: Vec3, d: f64) -> Option<Patch> {
             return None;
         }
         for u in g.uses() {
+            tick()?;
             let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
                 return None;
             };
@@ -203,12 +215,12 @@ pub(super) fn restore(
     request: super::Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let Some(a) = plan(b, id, p, n, d) else {
+    let mut budget = cx.budget();
+    let Some(a) = super::end::scan(cx, &mut budget, |tick| plan(b, id, p, n, d, tick))? else {
         return Ok(None);
     };
     let invalid = || super::topology(&[id]);
     let profile = Region::new(a.boundary, Vec::new(), b.resolution()).map_err(|_| invalid())?;
-    let mut budget = cx.budget();
     let prism = cx
         .metered(&mut budget, |cx| {
             scx_make::extrude(&profile, &a.frame, a.span, cx)
@@ -252,6 +264,10 @@ pub(super) fn restore(
     }
     made = super::support_chart(made, id, request, cx)?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    made.report = scx_brep::op::Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
 
