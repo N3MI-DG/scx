@@ -96,7 +96,7 @@ pub(crate) enum CutIn {
     /// Cut in as the pin reads it, not proved: an edge's proof did not decide and the pin's
     /// radial-sector read there was made. `sampled`: a read found no sample concave (a
     /// result taking the feature off owes [`Owed::SectorSampled`]); `failed`: a read failed
-    /// as the pin's fails (no radial partner, a normal or binormal with no value), which the
+    /// as the pin's fails (no radial partner, a normal established to have no value), which the
     /// pin takes as passed (a result taking the feature off owes [`Owed::PinRetry`]).
     ///
     /// [`Owed::SectorSampled`]: scx_num::cert::Owed::SectorSampled
@@ -154,12 +154,14 @@ fn proof_read(proof: Result<ConvexAlong, BodyqError>) -> Result<Option<EdgeRead>
 /// faces too) as an edge's answer:
 /// - no sample concave: [`EdgeRead::Sampled`], cut in as the pin reads it;
 /// - a sample concave: [`EdgeRead::Stands`];
-/// - the pin's own failures, no radial partner or a normal or binormal with no value:
-///   [`EdgeRead::Failed`], which the pin takes as passed (`cut_into`'s doc);
-/// - what only scx cannot read, where the pin reads an answer: a face bounding material on
-///   both sides or neither (its use outside the material not told), a sample whose enclosure
-///   holds the limit, a normal the reading refuses: [`EdgeRead::Stands`], the feature kept,
-///   never taken off on a failure the pin does not have.
+/// - the pin's own failures, established: no radial partner, a normal proved to have no
+///   value (its enclosure the zero vector), an edge with no curve: [`EdgeRead::Failed`],
+///   which the pin takes as passed (`cut_into`'s doc);
+/// - what only scx cannot read, where the pin may read an answer: a face bounding material
+///   on both sides or neither (its use outside the material not told), a sample not
+///   resolved (a normal not enclosed, enclosures too wide to decide, a vanishing tangent),
+///   a normal the reading refuses: [`EdgeRead::Stands`], the feature kept, never taken off
+///   on uncertainty (t2 1221zzPD).
 ///
 /// # Errors
 ///

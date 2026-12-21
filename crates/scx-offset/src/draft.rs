@@ -228,25 +228,31 @@ fn pocketed(
     }
 }
 
-/// Whether `e` ends the draft whatever route is tried next: the stop flag's, from the draft
-/// or a stage under it, the budget spent, or the draft's own defect (a query's under the
-/// passed features' scan, [`OffsetDefect::Query`], too): a retry never runs past one, nor
-/// hides it behind the first refusal. Read on [`normalized`] errors (a spent budget or a stop
-/// wrapped in a local defect is the budget's or the stop's).
+/// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any
+/// depth (its kind, or a local defect's wrapped error's: a surface's exhaustion inside a
+/// face deletion), or a defect of the draft's own (a query's under the passed features'
+/// scan, [`OffsetDefect::Query`], an offset frame's, a blend's): a retry never runs past
+/// one, nor hides it behind the first refusal, nor reads it as nothing found.
 ///
-/// A local operation's own defect ([`LocalError::Defect`]) under a retry point is what the
-/// pin's retry is for (`move_draft_onto`, `move_onto`, `move_onto_past`: every error but a
-/// cancel or an unported one goes on to the next route): taking a countersunk notch off
-/// (`draft_passed`) fails `Boundary` in the face deletion, and the draft as before refuses
-/// it `MissesWall`, as the pin does.
+/// A local operation's own defect ([`LocalError`] of kind [`ErrorKind::Defect`]) under a
+/// retry point is what the pin's retry is for (`move_draft_onto`, `move_onto`,
+/// `move_onto_past`: every error but a cancel or an unported one goes on to the next route):
+/// taking a countersunk notch off (`draft_passed`) fails `Boundary` in the face deletion, and
+/// the draft as before refuses it `MissesWall`, as the pin does (PF6247 keeps that defect
+/// open).
 fn ends(e: &OffsetError) -> bool {
+    let wrapped_kind = match e {
+        OffsetError::Local(LocalError::Defect(d)) => wrapped(d),
+        _ => None,
+    };
     matches!(
-        e,
-        OffsetError::Stopped
-            | OffsetError::Local(LocalError::Stopped)
-            | OffsetError::Exhausted
-            | OffsetError::Defect(_)
-    )
+        wrapped_kind,
+        Some(ErrorKind::Cancelled | ErrorKind::Exhausted)
+    ) || match e.kind() {
+        ErrorKind::Cancelled | ErrorKind::Exhausted => true,
+        ErrorKind::Defect => !matches!(e, OffsetError::Local(_)),
+        _ => false,
+    }
 }
 
 /// The kind of the error a local defect wraps, where it wraps one with a kind.
@@ -320,9 +326,10 @@ fn reached_off(
         return Ok(None);
     };
     // The pin reads nothing reached where the blends cannot be read.
+    // A stop, a spent budget or the draft's own defect is never read as no blends.
     let blends = match turned_rounds(body, faces, cx).map_err(normalized) {
         Ok(b) => b,
-        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(e) if ends(&e) => return Err(e),
         Err(_) => return Ok(None),
     };
     let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -385,9 +392,10 @@ fn past(
     // The blends that follow are made again, never passed (the pin's #26102); where they are
     // not read, the pass is skipped and the draft reports why.
     let read = cx.metered(budget, |cx| turned_blends(body, faces, cx));
+    // A stop, a spent budget or the draft's own defect is never read as an empty discovery.
     let excluded = match within(budget, read) {
         Ok(b) => b,
-        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(e) if ends(&e) => return Err(e),
         Err(_) => return Ok(None),
     };
     let passed = if excluded.is_empty() {
@@ -456,10 +464,14 @@ mod tests {
     /// refusal; a local operation's own defect goes on to the next route, as the pin's.
     #[test]
     fn a_nested_exhaustion_and_a_query_defect_end_the_draft() {
-        let wrapped = OffsetError::Local(LocalError::Defect(LocalDefect::Surface(
-            SurfaceError::Exhausted(Exhausted { limit: 0 }),
-        )));
-        assert!(matches!(normalized(wrapped), OffsetError::Exhausted));
+        let wrapped = || {
+            OffsetError::Local(LocalError::Defect(LocalDefect::Surface(
+                SurfaceError::Exhausted(Exhausted { limit: 0 }),
+            )))
+        };
+        // at any depth, before or after it is normalised
+        assert!(ends(&wrapped()));
+        assert!(matches!(normalized(wrapped()), OffsetError::Exhausted));
         assert!(matches!(
             normalized(scan_error(BodyqError::Exhausted { limit: 4 })),
             OffsetError::Exhausted
