@@ -2024,40 +2024,56 @@ fn take(
             let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
             let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
             let walls = walls_of.get(i).map_or(&[][..], Vec::as_slice);
+            // the faces the tool's other rounds' regions may change, each by its own checks
+            // (row PF6256: one Boolean takes them all, `done.changes` names their cuts too);
+            // none for a region taken alone
+            let others: Vec<FaceId> = tool
+                .members
+                .iter()
+                .filter(|o| **o != i)
+                .filter_map(|o| Some((*o, rounds.get(*o)?)))
+                .flat_map(|(o, x)| {
+                    let walls = walls_of.get(o).map_or(&[][..], Vec::as_slice);
+                    let pasts = cuts_of
+                        .get(o)
+                        .copied()
+                        .unwrap_or([None; 2])
+                        .map(|p| p.map(|(g, _)| g));
+                    let cliffs = cliffs_of.get(o).copied().unwrap_or([None; 2]);
+                    let mut ok = stray_ok(body, plan, x, walls);
+                    ok.extend(past_ok(body, plan, x, &pasts).into_iter().flatten());
+                    ok.extend(past_ok(body, plan, x, &cliffs).into_iter().flatten());
+                    ok
+                })
+                .collect();
+            let off = |ok: Option<Vec<FaceId>>| {
+                let mut ok = ok?;
+                ok.extend(&others);
+                changed_off(body, (&at, changes.as_ref()), &ok, &done.changes)
+            };
             // the strayed and run-past checks read the faces `done.changes` names on this
             // step's input `at`, a face an earlier step split or made from one of `body`'s
             // traced back to it through the steps so far (row PF5598, as
             // [`crate::room::opened`])
             if r.turned.is_some()
-                && let Some(face) =
-                    strayed(body, (&at, changes.as_ref()), plan, r, walls, &done.changes)
+                && let Some(face) = off(Some(stray_ok(body, plan, r, walls)))
             {
                 return Err(refuse(RollWhy::Blocked { face }));
             }
             // a run-on that changed a face farther off answers the refusal it had before
             if let Some(v) = ran_on
-                && ran_past(
-                    body,
-                    (&at, changes.as_ref()),
-                    plan,
-                    r,
-                    &pasts.map(|p| p.map(|(g, _)| g)),
-                    &done.changes,
-                )
-                .is_some()
+                && off(past_ok(body, plan, r, &pasts.map(|p| p.map(|(g, _)| g)))).is_some()
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
             }
             // a region run off a face across its cliff that changed a face farther off: the
             // roll's refusal (row BL16-rest)
-            if let Some(face) = ran_past(
+            if let Some(face) = off(past_ok(
                 body,
-                (&at, changes.as_ref()),
                 plan,
                 r,
                 &cliffs_of.get(i).copied().unwrap_or([None; 2]),
-                &done.changes,
-            ) {
+            )) {
                 return Err(refuse(RollWhy::Blocked { face }));
             }
             // a convex region that opened other air (a closed hollow, or past a sealed
@@ -5439,6 +5455,11 @@ fn strayed(
     walls: &[FillWall],
     changes: &Changes,
 ) -> Option<FaceId> {
+    changed_off(body, step, &stray_ok(body, plan, r, walls), changes)
+}
+
+/// The faces of `body` [`strayed`] lets `r`'s region change.
+fn stray_ok(body: &Brep, plan: &Plan, r: &Round, walls: &[FillWall]) -> Vec<FaceId> {
     let faces_of = |e: EdgeId| -> Vec<FaceId> {
         body.edge(e)
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
@@ -5469,7 +5490,7 @@ fn strayed(
     ok.extend(openings(body, plan, r));
     // the walls a concave round is kept behind, its region added up against them
     ok.extend(walls.iter().map(|w| w.face));
-    changed_off(body, step, &ok, changes)
+    ok
 }
 
 /// The walls of the openings a rail of the whole circle `r` runs over (row `PF676`): the
@@ -5537,6 +5558,18 @@ fn ran_past(
     pasts: &[Option<FaceId>; 2],
     changes: &Changes,
 ) -> Option<FaceId> {
+    let ok = past_ok(body, plan, r, pasts)?;
+    changed_off(body, step, &ok, changes)
+}
+
+/// The faces of `body` [`ran_past`] lets `r`'s region change; `None` where nothing is run
+/// past (`pasts` empty: no check).
+fn past_ok(
+    body: &Brep,
+    plan: &Plan,
+    r: &Round,
+    pasts: &[Option<FaceId>; 2],
+) -> Option<Vec<FaceId>> {
     if pasts.iter().all(Option::is_none) {
         return None;
     }
@@ -5572,7 +5605,7 @@ fn ran_past(
             }
         }
     }
-    changed_off(body, step, &ok, changes)
+    Some(ok)
 }
 
 /// The first face a step changed (`changes`: replaced, split or removed) that came from a
