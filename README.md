@@ -257,6 +257,7 @@ with the change.
 
 | Document | What it holds |
 |---|---|
+| [AGENTS.md](AGENTS.md) | How to submit a pull request for review and landing, including stacked changes |
 | [docs/01-architecture.md](docs/01-architecture.md) | The design: principles, crates, the body model, tolerances as data, errors, determinism |
 | [docs/02-testing.md](docs/02-testing.md) | How results are proved: pin comparison, properties, determinism, tiers |
 | [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its date and evidence, and what is still open |

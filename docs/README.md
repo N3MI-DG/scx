@@ -9,6 +9,8 @@ doing anything, then the index in `research/README.md`. Keep these files current
 findings go in `research/` as a numbered report with an index line; decisions go in `04-decisions.md`
 with the date, who decided, and the evidence; status changes go in `05-status.md`.
 
+Before handing off a change, follow the [pull request instructions](../AGENTS.md#sending-a-pull-request-for-review).
+
 | File | What it is |
 |---|---|
 | [01-architecture.md](01-architecture.md) | solidcorex's own design (v2, 11-26): principles, the crates, the body model, caches, tolerances as data, errors, settings, interface style, determinism, validation, order of work, faults avoided, differences from earlier documents |
