@@ -9730,6 +9730,13 @@ impl Ctx<'_> {
     /// [`held_revolution`], [`Owed::HeldRevolutionFit`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
+        // a held chamfer turned about its spine's axis owes its exact revolution net, which
+        // would read its feet in closed form and trace nothing (row PF6261): its net is the
+        // sampled fit in every mode whatever the trace owes or decided (a decision's mark
+        // stays noted on the body, settled where the trace made it)
+        if self.held_along() && held_revolution(self.blend, self.tol) {
+            return Some(Owed::HeldRevolutionFit);
+        }
         // each kind spelled out, so the sampled ledger finds its site
         match self.run.sampled() {
             Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
@@ -9737,11 +9744,6 @@ impl Ctx<'_> {
             // a decision site's kind (only the fork's sampled arm writes one on a run)
             Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),
-            // a held chamfer turned about its spine's axis owes its exact revolution net,
-            // which would also read its feet in closed form (row PF6261)
-            None if self.held_along() && held_revolution(self.blend, self.tol) => {
-                Some(Owed::HeldRevolutionFit)
-            }
             None if self.held_along() => Some(Owed::ChamferAlong),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
