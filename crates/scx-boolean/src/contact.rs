@@ -32,7 +32,7 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
@@ -2486,7 +2486,7 @@ fn pole_apart(
     let left =
         h.abs() - sin * arc - arc * arc / (2.0 * r) - bend * across * across / 2.0 * (1.0 + y * y);
     if left <= rounding_of_copies(size_of(&[p])).mm() {
-        return between_faces(ops, side, p, other, at, reach, budget, stop);
+        return between_faces(ops, side, v, other, reach, budget, stop);
     }
     let s = h.abs() / sin;
     // The first-order step holds only for a crossing within the arc's reading (`s / r` at
@@ -2504,67 +2504,106 @@ fn pole_apart(
     near_face(other, side.other(), q, reach, budget, stop)
 }
 
-/// PF6219: whether the pole `p`, within `reach` of `other` (its foot `at`) and not proved
-/// apart from it, stands between `other` and a second face of the same side that passes on
-/// its far side, the two faces more than `reach` apart there: a ball less a strip one zone
-/// wide across its pole (`|x| < d`, `d` the reach) has its pole `d` from both of the strip's
-/// walls. Coincidence is not transitive: the pole cannot be on two faces that are not on
-/// each other, and taken onto both it pinches the two caps at one vertex (or the result is
-/// refused non-manifold). It is on neither: it stands in the gap, and the cut takes it away
-/// with the gap (truth: two caps `2d` apart, the pole removed). Apart by more than `reach`:
-/// each foot beyond `reach` from the other along the way from it to the pole, less what
-/// either face may bend towards the other within twice the reach of its foot
-/// ([`bend_bound`]). A pole that sits on one face (no width to its side) or that the faces
-/// close about (a wedge's edge: each foot within the reach of the other face's plane) is
-/// not between them. A NURBS or procedural face has no bound read: never between.
+/// PF6219: whether the pole `v`, within `reach` of `other` and not proved apart from it,
+/// stands between `other` and a second face of the same side that passes on its far side,
+/// the two more than `reach` apart there. Coincidence is not transitive: the pole cannot be
+/// on two faces that are not on each other, and taken onto both it pinches the result at
+/// one vertex (a ball less a strip narrower than twice the reach across its pole).
+///
+/// The witnesses: each face's foot of the pole on the face's own region (inside or on its
+/// boundary, never where the region test cannot tell), each face's surface normal there
+/// turned towards the pole, the normals opposed, and each foot beyond `reach` from the
+/// other face's tangent plane along that normal, less what either face may bend towards
+/// the other within twice the reach of its foot ([`bend_bound`]). A pole on one face (no
+/// height off it), or by two faces that close about it (a wedge's edge: the normals not
+/// opposed, or a foot within the reach of the other's plane), is not between them. A NURBS
+/// or procedural face has no bound read: never between.
+///
+/// Between two such faces, the pole is on neither only where it stands the zone (the
+/// resolution) from both, to within the rounding of the operation's copies: it goes with the gap, and a rim crossing the sphere's
+/// seam within the resolution of the pole keeps the pole as that crossing, the other rim
+/// the zone from it (the strip `|x| < d`, `d` the resolution: two clean caps). Nearer to
+/// either face, the seam's crossing and the other rim come within the zone of each other
+/// at the pole, which no placement of the two caps keeps apart: refused,
+/// [`BooleanUnsupported::PoleBetweenFaces`], located at the pole.
 ///
 /// # Errors
 ///
-/// [`face_foot`]'s.
-// perf: one foot per analytic face of the other side whose box holds the pole within the
-// reach, only for a pole within the reach of `other` and not proved apart from it.
-#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+/// [`face_foot`]'s; [`BooleanUnsupported::PoleBetweenFaces`] as above.
+// perf: one foot on `other` and one per analytic face of the other side whose box holds
+// the pole within the reach, only for a pole within the reach of `other` and not proved
+// apart from it.
 fn between_faces(
     ops: Operands<'_>,
     side: Side,
-    p: Point3,
+    v: VertexId,
     other: Face<'_>,
-    at: Point3,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let Some(toward) = (p - at).normalized() else {
+    let Some(p) = ops.of(side).vertex(v).map(scx_brep::Vertex::point) else {
         return Ok(false);
     };
-    let Some(k) = bend_bound(other.surface(), at, 2.0 * reach) else {
-        return Ok(false);
-    };
-    for g in ops.of(side.other()).faces() {
-        if g.id() == other.id()
-            || matches!(g.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
-            || !g.bounding_box().is_some_and(|b| b.contains_point(p, reach))
+    let fside = side.other();
+    // A witness on `face`: its foot on the face's region, its height off the face and its
+    // normal turned towards the pole, and its bend bound.
+    let witness = |face: Face<'_>,
+                   budget: &mut Budget|
+     -> Result<Option<(Point3, f64, Vec3, f64)>, BooleanError> {
+        if matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+            || !face
+                .bounding_box()
+                .is_some_and(|b| b.contains_point(p, reach))
         {
+            return Ok(None);
+        }
+        let foot = face_foot(face, fside, p, budget, stop)?;
+        if foot.distance > reach || !matches!(foot.side, Some(UvSide::Inside | UvSide::Near)) {
+            return Ok(None);
+        }
+        let Some(n) = face.surface().normal(foot.uv, [Approach::Above; 2]) else {
+            return Ok(None);
+        };
+        let h = (p - foot.point).dot(*n);
+        if h == 0.0 {
+            return Ok(None);
+        }
+        let Some(k) = bend_bound(face.surface(), foot.point, 2.0 * reach) else {
+            return Ok(None);
+        };
+        Ok(Some((foot.point, h.abs(), *n * h.signum(), k)))
+    };
+    let Some((at, h, n, k)) = witness(other, budget)? else {
+        return Ok(false);
+    };
+    // The other rim stands at least its foot's height from the pole kept as a seam
+    // crossing: clean only where that is the zone (two places closer are one), to within
+    // the rounding of the operation's copies.
+    let clear = ops.a.resolution().zone().mm() - rounding_of_copies(ops.size()).mm();
+    for g in ops.of(fside).faces() {
+        if g.id() == other.id() {
             continue;
         }
-        let foot = face_foot(g, side.other(), p, budget, stop)?;
-        if foot.distance > reach || foot.side == Some(UvSide::Outside) {
-            continue;
-        }
-        let Some(back) = (p - foot.point).normalized() else {
+        let Some((gat, gh, gn, gk)) = witness(g, budget)? else {
             continue;
         };
-        if back.dot(*toward) >= 0.0 {
+        if n.dot(gn) >= 0.0 {
             continue;
         }
-        let Some(kg) = bend_bound(g.surface(), foot.point, 2.0 * reach) else {
+        let bent = (k + gk) * (2.0 * reach) * (2.0 * reach);
+        if (gat - at).dot(n) - bent <= reach || (at - gat).dot(gn) - bent <= reach {
             continue;
-        };
-        let bent = (k + kg) * (2.0 * reach) * (2.0 * reach);
-        let gaps = [(foot.point - at).dot(*toward), (at - foot.point).dot(*back)];
-        if gaps.iter().all(|&gap| gap - bent > reach) {
+        }
+        if h.min(gh) >= clear {
             return Ok(true);
         }
+        return Err(BooleanError::Unsupported(
+            BooleanUnsupported::PoleBetweenFaces {
+                operand: side.operand(),
+                vertex: v,
+            },
+        ));
     }
     Ok(false)
 }

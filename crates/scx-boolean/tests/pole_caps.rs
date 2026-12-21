@@ -162,35 +162,66 @@ fn a_ball_less_a_strip_across_its_pole_is_two_caps() {
     }
 }
 
+/// The Boolean of `a` with `b` by `which`, unchecked: the result or the refusal.
+fn try_op(
+    a: &Brep,
+    b: &Brep,
+    which: BooleanOp,
+    doc: Document,
+) -> Result<Brep, scx_boolean::BooleanError> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut budget = Budget::new(UNITS);
+    cx.metered(&mut budget, |cx| boolean(a, b, which, cx))
+        .map(|done| done.body)
+}
+
+/// The ball in frame `i` of [`FRAMES`] less the block `lo <= x <= hi` (y, z within 20).
+fn ball_less_strip(i: usize, lo: f64, hi: f64) -> Result<Brep, scx_boolean::BooleanError> {
+    let doc = Document::default();
+    let big = 2.0 * R;
+    let (_, z, x, _) = FRAMES[i];
+    let strip = cuboid([lo, -big, -big], [hi, big, big], doc);
+    try_op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc)
+}
+
 /// PF6219: at `d` one zone (1e-5), the reach, the pole stands the reach from both walls of
 /// the strip. Taken onto both, it pinched the two caps at one vertex (frame (Z, X):
 /// `VertexNotManifold`, built silently). Coincidence is not transitive: the walls are `2d`
 /// apart, more than the reach, so the pole is on neither and goes with the strip
-/// (`contact::between_faces`). The cut is two caps, Full clean, volume in closed form, each
-/// its own shell. The `+x` circle crosses the ball's seam `d` along it from the pole, one
-/// resolution: that crossing is the pole (no edge shorter than the resolution), so the pole
-/// stays a vertex of that cap's circle, the reach from the circle as built, of that cap only.
+/// (`contact::between_faces`). The cut is two caps, Full clean, volume in closed form, two
+/// solid regions of one two-face shell each. The `+x` circle crosses the ball's seam `d`
+/// along it from each pole, one resolution: that crossing is the pole (no edge shorter than
+/// the resolution), so each pole stays a vertex of that cap's circle, the reach from the
+/// circle as built, of that cap only.
 #[test]
 fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let doc = Document::default();
-    let big = 2.0 * R;
     let d = 1e-5;
-    let (name, z, x, pole) = FRAMES[0];
-    let tag = format!("{name} d {d:e}");
-    let strip = cuboid([-d, -big, -big], [d, big, big], doc);
-    let cut = op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc, &tag);
-    assert_eq!(cut.faces().len(), 4, "{tag}");
-    // Shells of two faces each (a cap's sphere and plane faces; no face of the strip).
-    let shells: Vec<usize> = cut.shells().map(|s| s.faces().count()).collect();
+    let tag = format!("ZX d {d:e}");
+    let cut = ball_less_strip(0, -d, d).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let mut cx_scratch = Scratch::new();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut cx_scratch, &stop, &NoTrace);
+    let found = scx_check::check(&cut, &mut cx, Scope::Full).unwrap();
     assert!(
-        shells.len() >= 2 && shells.iter().all(|&n| n == 2),
-        "{tag}: {shells:?}"
+        found.is_clean(),
+        "{tag}: {:?} {:?}",
+        found.list,
+        found.undecided
     );
-    for v in cut.vertices() {
-        // On a circle `x = d` or `x = -d` to within the reach (the pole: `d` exactly).
-        let off = (v.point().x.abs() - d).abs();
-        assert!(off <= d, "{tag}: a vertex at {:?}", v.point());
-        if v.point().distance(pole) <= 0.5 * d {
+    assert_eq!(cut.faces().len(), 4, "{tag}");
+    let solids: Vec<Vec<usize>> = cut
+        .regions()
+        .filter(|r| !r.is_outside())
+        .map(|r| r.shells().map(|s| s.faces().count()).collect())
+        .collect();
+    assert_eq!(solids, [vec![2], vec![2]], "{tag}");
+    for pole in [Point3::new(0.0, 0.0, -R), Point3::new(0.0, 0.0, R)] {
+        for v in cut.vertices() {
+            if v.point().distance(pole) > 0.5 * d {
+                continue;
+            }
             let caps: Vec<f64> = v
                 .edges()
                 .filter_map(|e| match e.shape() {
@@ -202,7 +233,7 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
                 .collect();
             assert!(
                 caps.windows(2).all(|w| w[0] == w[1]),
-                "{tag}: the pole on both circles {caps:?}"
+                "{tag}: the pole {pole:?} on both circles {caps:?}"
             );
         }
     }
@@ -213,12 +244,50 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     );
 }
 
-/// PF6219, still owed: in the frame (Y, Z) the ball's seam (the meridian in `x = 0`) lies
-/// the reach from both walls, along its length, and is read lying on both: the cut refuses,
-/// "a lying piece ends at no merged point", located at the seam. Reading the seam on
-/// neither (as the pole) built the whole ball (the strip's circles lost): not taken.
+/// PF6219 review (zzQJ): the walls more than the reach apart but the pole nearer one of them
+/// than the reach (X limits in zones: [-0.99, 0.99], [-0.99, 1], [-1, 0.99]). Read on
+/// neither, the `+x` rim's seam crossing kept the pole and the `-x` rim's vertices stood
+/// within the reach of it (`VerticesWithinCoincidence`, or `TrimShape::Sharp`): built and
+/// not clean; on both (before), pinched. No placement keeps the two caps apart at the pole:
+/// refused, located at the pole (`PoleBetweenFaces`).
 #[test]
-#[ignore = "PF6219: the seam lies the reach from both walls of the strip (refused, located)"]
+fn a_ball_about_z_less_a_strip_nearer_one_wall_than_the_zone_is_refused_at_its_pole() {
+    let z = 1e-5;
+    for (lo, hi) in [(-0.99, 0.99), (-0.99, 1.0), (-1.0, 0.99)] {
+        let tag = format!("ZX x in [{lo}, {hi}] zones");
+        match ball_less_strip(0, lo * z, hi * z) {
+            Err(scx_boolean::BooleanError::Unsupported(
+                scx_boolean::BooleanUnsupported::PoleBetweenFaces { .. },
+            )) => {}
+            Err(e) => panic!("{tag}: {e}"),
+            Ok(b) => panic!("{tag}: built {} faces", b.faces().len()),
+        }
+    }
+}
+
+/// PF6219 / PF6281, still owed: in the frame (Y, Z) the ball's seam (the meridian in `x = 0`)
+/// lies the reach from both walls along its length and is read lying on both. The cut
+/// refuses, located at the seam (operand 0, e0); reading the seam on neither (as the pole)
+/// built the whole ball (the strip's circles lost), so it was not taken. This guard holds
+/// the located refusal until the two-cap target below holds.
+#[test]
+fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_refused_at_its_seam() {
+    let d = 1e-5;
+    match ball_less_strip(1, -d, d) {
+        Err(scx_boolean::BooleanError::Defect(scx_boolean::BooleanDefect::LooseSpan {
+            ..
+        })) => {}
+        Err(e) => panic!("YZ d {d:e}: {e}"),
+        Ok(b) => panic!(
+            "YZ d {d:e}: built {} faces (PF6281: un-ignore the target)",
+            b.faces().len()
+        ),
+    }
+}
+
+/// PF6281: the target for the frame (Y, Z): two caps, as in (Z, X).
+#[test]
+#[ignore = "PF6281: the seam lies the reach from both walls of the strip (refused, located)"]
 fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let doc = Document::default();
     let big = 2.0 * R;
