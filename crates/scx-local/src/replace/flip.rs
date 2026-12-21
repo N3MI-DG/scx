@@ -160,6 +160,46 @@ impl Work<'_, '_> {
             }
             let along = (p1 - p0).dot(run) / run.length();
             if p0.distance(p1) <= self.tol {
+                // Two parallel rails running in the same direction from
+                // this short side would be folded onto one another by
+                // the squeeze. The end of a thin strip is not an apex.
+                for face in [w, a] {
+                    let ray = |v, p| {
+                        let mut edges = body
+                            .vertex(v)?
+                            .edges()
+                            .filter(|x| x.id() != e && x.fins().any(|u| u.face == face));
+                        let rail = edges.next()?;
+                        if edges.next().is_some()
+                            || !matches!(
+                                rail.shape(),
+                                EdgeShape::Curve {
+                                    curve: Curve::Line(_),
+                                    ..
+                                }
+                            )
+                        {
+                            return None;
+                        }
+                        let far = if rail.start().id() == v {
+                            rail.end()
+                        } else {
+                            rail.start()
+                        };
+                        let q = vertices
+                            .get(&far.id())
+                            .copied()
+                            .unwrap_or_else(|| far.point());
+                        let dir: Vec3 = q - p;
+                        (dir.length() > self.tol).then_some(dir)
+                    };
+                    if let (Some(a), Some(b)) = (ray(v0, p0), ray(v1, p1))
+                        && a.dot(b) > 0.
+                        && a.cross(b).length() <= 128. * f64::EPSILON * a.length() * b.length()
+                    {
+                        return Err(super::gap(vec![face]).into());
+                    }
+                }
                 out.squeezed.push((e, v0, v1));
             } else if along < -self.tol
                 && let Some(flip) = self.flip(body, e, [v0, v1], [w, a], [pw, pa], [p0, p1])?

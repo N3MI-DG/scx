@@ -476,6 +476,21 @@ fn check_sphere_end(center_x: f64) {
     .compact()
     .0;
     let id = cut.faces().find(sloped).unwrap().id();
+    // Just before contact a curved end can move much farther than
+    // the straight end. A bevel may remain, or the edit can decline,
+    // but no result may fold two rails onto a single vertex.
+    let at = std::f64::consts::FRAC_1_SQRT_2;
+    let zone = d.resolution().zone().mm();
+    for left in [10. * zone, zone, zone / 10.] {
+        let out = direct::move_faces(&cut, &[id], Motion::Offset(mm(at - left)), cx);
+        if left > zone {
+            assert!(out.is_ok(), "{:?}", out.as_ref().err());
+        }
+        if let Ok(out) = out {
+            valid(&out.body, cx);
+            assert_eq!(out.body.faces().len(), cut.faces().len());
+        }
+    }
     for by in [0.5, std::f64::consts::FRAC_1_SQRT_2, 0.9] {
         let out = direct::move_faces(&cut, &[id], Motion::Offset(mm(by)), cx).unwrap();
         let v = valid(&out.body, cx);
