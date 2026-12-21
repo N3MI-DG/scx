@@ -39,7 +39,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -124,19 +124,12 @@ fn joint(body: &Brep, lean: f64) -> Vec<EdgeId> {
         .collect()
 }
 
-/// Row `PF6104`: the round of 0.1 whose rail on `a` runs over the end disc's rim builds in
-/// Prove and Sample, Full clean, one face more than the union (the round), the disc grown by
-/// the round's section, at the derived volume.
-#[test]
-fn a_leaning_boss_s_round_run_past_the_rod_s_end_is_cut_by_its_end_disc() {
+/// Builds the round of 0.1 on each `(lean, union, adds, more)` in Prove and Sample: Full clean,
+/// a solid, `more` faces more than the union, the union and the round's volume within
+/// [`BOUND`] of the derived truths. Each failure, one line per case and mode.
+fn rounds(cases: &[(f64, f64, f64, usize)]) -> Vec<String> {
     let mut failed = Vec::new();
-    for (lean, union, adds) in [
-        (30.5, 20.404_204_099_131, 0.016_321_584_758),
-        (30.7, 20.403_933_062_297, 0.016_186_638_657),
-        // both rails past the disc's plane: the crease from the rod's rail to the boss's
-        (29.0, 20.406_363_258_026, 0.013_775_284_950),
-        (28.0, 20.407_938_470_474, 0.009_813_242_648),
-    ] {
+    for &(lean, union, adds, more) in cases {
         let body = joined(lean);
         assert!((vol(&body) - union).abs() <= 1e-9, "lean {lean}: the union");
         let edges = joint(&body, lean);
@@ -164,7 +157,7 @@ fn a_leaning_boss_s_round_run_past_the_rod_s_end_is_cut_by_its_end_disc() {
             if !report.is_clean()
                 || report.class != Class::Solid
                 || !near
-                || faces != body.faces().count() + 1
+                || faces != body.faces().count() + more
             {
                 failed.push(format!(
                     "lean {lean} {proofs:?}: {faces} faces, v {v} vs {}, {report:?}",
@@ -173,40 +166,39 @@ fn a_leaning_boss_s_round_run_past_the_rod_s_end_is_cut_by_its_end_disc() {
             }
         }
     }
+    failed
+}
+
+/// Row `PF6104`: the round of 0.1 whose rail on `a` runs over the end disc's rim builds in
+/// Prove and Sample, Full clean, one face more than the union (the round), the disc grown by
+/// the round's section, at the derived volume.
+#[test]
+fn a_leaning_boss_s_round_run_past_the_rod_s_end_is_cut_by_its_end_disc() {
+    let failed = rounds(&[
+        (30.5, 20.404_204_099_131, 0.016_321_584_758, 1),
+        (30.7, 20.403_933_062_297, 0.016_186_638_657, 1),
+        // both rails past the disc's plane: the crease from the rod's rail to the boss's
+        (29.0, 20.406_363_258_026, 0.013_775_284_950, 1),
+        (28.0, 20.407_938_470_474, 0.009_813_242_648, 1),
+    ]);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// Row `PF6104`'s open part (topology iii): between leans 29.87 and 30.31236 both rails run
-/// past the disc's plane but the rib at the round's seam dips back across it (its lowest `x`,
-/// the ball's centre less 0.1, under 3), so the plane cuts the round in two: a crease from
-/// the rail on `a` back to it across the seam (the disc's crescent) and one from the rail on
-/// `b` back to it across the seam (a planar crescent on `b`'s ellipse, a face of its own).
-/// The crease ring takes neither pairing, so it refuses there as the roll's unfinished class
-/// (`Unrolled`, `NotExact`), the refusal main gives, and builds no solid with a wrong crease.
+/// Row `PF6104` topology iii: between leans 29.87 and 30.31236 both rails run past the disc's
+/// plane but the rib at the round's seam dips back across it (its lowest `x`, the ball's
+/// centre less 0.1, under 3), so the plane cuts the round in two: a crease from the rail on
+/// `a` back to it across the seam (the disc grows by the round's section there, as at 30.5)
+/// and one from the rail on `b` back to it across the seam, which with the plane's ellipse on
+/// `b`'s wall between its ends bounds a planar crescent of its own. Two faces more than the
+/// union (the round and the crescent), Prove and Sample, Full clean, at the derived volume
+/// (module docs: the same sums).
 #[test]
-fn a_rib_dipping_back_across_the_disc_s_plane_is_refused() {
-    let mut failed = Vec::new();
-    for lean in [30.3, 30.0] {
-        let body = joined(lean);
-        let edges = joint(&body, lean);
-        assert_eq!(edges.len(), 1, "lean {lean}: one joint edge");
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let ask = BlendAsk {
-                edges: edges.clone(),
-                size: Size::Radius(mm(0.1)),
-                section: Section::Circle,
-            };
-            match within(proofs, |cx| blend(&body, &[ask], cx)) {
-                Err(InsertError::Unrolled {
-                    why: RollWhy::NotExact,
-                    ..
-                }) => {}
-                other => failed.push(format!(
-                    "lean {lean} {proofs:?}: {:?}",
-                    other.map(|d| d.done.body.faces().count())
-                )),
-            }
-        }
-    }
+fn a_rib_dipping_back_across_the_disc_s_plane_is_cut_by_it_twice() {
+    let failed = rounds(&[
+        // near the band's lower edge, 29.87
+        (29.9, 20.405_040_288_080, 0.016_461_595_688, 2),
+        (30.0, 20.404_898_463_553, 0.016_508_433_155, 2),
+        (30.3, 20.404_478_931_955, 0.016_439_026_147, 2),
+    ]);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
