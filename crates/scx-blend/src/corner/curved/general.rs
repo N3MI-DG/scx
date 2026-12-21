@@ -669,7 +669,7 @@ impl Net<'_> {
             // a crossing behind the vertex along a round's edge claims nothing of it (as
             // `clearing`'s least is at least zero): a face whose rounds' crossings both lie
             // behind adds nothing, and its feet (on the faces continued past the vertex) are
-            // not read
+            // not read; one within the station's own accuracy of the vertex claims nothing either
             let ahead = |r: &super::Round, c: Vec3| {
                 let side = if r.forward {
                     Approach::Above
@@ -679,7 +679,8 @@ impl Net<'_> {
                 let j = r.curve.jet::<1>(r.start(), side);
                 let [d] = j.d;
                 let d = if r.forward { d } else { -d };
-                r.radius > 0.0 && (c - j.point.to_vec()).dot(d) > 0.0
+                let along = (c - j.point.to_vec()).dot(d);
+                r.radius > 0.0 && along > 1e-3 * tol * d.length()
             };
             let counts = [ahead(ra, ca), ahead(rb, cb)];
             if counts == [false; 2] {
@@ -1017,3 +1018,6 @@ impl Net<'_> {
         Ok(feet.map(|p| self.parts.at + p))
     }
 }
+
+#[cfg(test)]
+mod tests;

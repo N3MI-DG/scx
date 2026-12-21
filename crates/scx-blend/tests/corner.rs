@@ -322,7 +322,16 @@ fn unequal_rounds_at_a_corner_are_set_back_by_closed_forms_and_filled() {
     );
     // on a block each rail lies r into each face, so the least along an edge is the larger
     // of its neighbours' radii, and the default max(1.5 r, least + r/4)
-    let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let want = [(x, 3.0, 3.25), (y, 3.0, 3.5), (z, 2.0, 4.5)];
     for (e, least, default) in want {
         let s = got.iter().find(|s| s.edge == e).unwrap();
@@ -368,7 +377,16 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
         }],
         ..BlendOptions::default()
     };
-    let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     for s in &got {
         close(s.least.mm(), 1.0);
         close(s.default.mm(), 1.5);
@@ -393,7 +411,16 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
         }],
         ..BlendOptions::default()
     };
-    let err = setbacks(&body, &plan, &asks, corner, &short).unwrap_err();
+    let err = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &short,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     let SetbackError::TooShort { edge, least } = err else {
         panic!("{err:?}");
     };
@@ -731,7 +758,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
     let v = three(&planned(&body, &[ask(vec![x, y, z], 1.0)])).vertex();
     let asks = [linear(x, v, 1.0, 6.0), ask(vec![y, z], 1.0)];
     let plan = planned(&body, &asks);
-    let got = setbacks(&body, &plan, &asks, three(&plan), &BlendOptions::default()).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     // x clears its neighbours' rails at 1 (its radius 1 at the corner: default 1.5); y's
     // rail, 1 off y, crosses the face 1 along x, where x's rail lies 1.5 out: y's least is
     // 1.5, and z's the same
@@ -754,7 +790,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         ask(vec![z], 1.0),
     ];
     let plan = planned(&body, &apart);
-    let err = setbacks(&body, &plan, &apart, three(&plan), &BlendOptions::default()).unwrap_err();
+    let err = setbacks(
+        &body,
+        &plan,
+        &apart,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     assert!(matches!(err, SetbackError::NeverClears { .. }), "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Refused);
     // a law that bends has no straight rail
@@ -775,7 +820,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         ask(vec![y, z], 1.0),
     ];
     let plan = planned(&body, &bent);
-    let err = setbacks(&body, &plan, &bent, three(&plan), &BlendOptions::default()).unwrap_err();
+    let err = setbacks(
+        &body,
+        &plan,
+        &bent,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     assert_eq!(err, SetbackError::LawNotLinear { edge: x });
     // evenly stepped values are linear whatever the degree: 1, 2, 3 is the 1 -> 3 line
     let even = [
@@ -795,7 +849,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         ask(vec![y, z], 1.0),
     ];
     let plan = planned(&body, &even);
-    let same = setbacks(&body, &plan, &even, three(&plan), &BlendOptions::default()).unwrap();
+    let same = setbacks(
+        &body,
+        &plan,
+        &even,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(same, got);
 }
 
@@ -810,7 +873,17 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
         section: Section::Circle,
     }];
     let plan = planned(&body, &asks);
-    for s in setbacks(&body, &plan, &asks, three(&plan), &BlendOptions::default()).unwrap() {
+    for s in setbacks(
+        &body,
+        &plan,
+        &asks,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    {
         close(s.least.mm(), 1.0);
         close(s.default.mm(), 1.5);
     }
@@ -839,7 +912,16 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
         classify(&body, &plan, &asks, corner, &BlendOptions::default()),
         CornerRoute::ConvexNxN
     );
-    let got = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     // y shares the top with x (rail 1), z the side (rail 2); x's radius at the corner is its
     // larger offset, 2, so its default is 3
     for (e, least, default) in [(x, 1.0, 3.0), (y, 1.0, 1.5), (z, 2.0, 2.25)] {
@@ -1035,7 +1117,16 @@ fn the_least_setback_at_a_box_corner_is_the_radius() {
     .unwrap();
     assert_eq!(least.owed, None, "the planes' closed form owes nothing");
     let least = least.length.mm();
-    let sets = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+    let sets = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     close(least, sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max));
     close(least, r);
 }
@@ -1192,7 +1283,15 @@ fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
                 .find(|c| c.blended().len() == 3)
                 .unwrap()
                 .clone();
-            let s = setbacks(b, &plan, &asks, &corner, &BlendOptions::default());
+            let s = setbacks(
+                b,
+                &plan,
+                &asks,
+                &corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
             let hole =
                 scx_blend::setback_hole(b, &plan, &asks, &corner, &BlendOptions::default()).err();
             (s, hole)
