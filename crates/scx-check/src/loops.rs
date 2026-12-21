@@ -161,6 +161,27 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
     Ok(out)
 }
 
+/// [`run`] on the faces `on` only, those of them the body holds.
+pub(crate) fn run_on(
+    body: &Brep,
+    on: &[scx_brep::FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    let mut out = Found::default();
+    let faces: Vec<Face<'_>> = on.iter().filter_map(|&f| body.face(f)).collect();
+    let n = faces.len();
+    let mut read = Read::new();
+    for (i, f) in faces.into_iter().enumerate() {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let share = budget.remaining() / (n - i).max(1) as u64;
+        let mut sub = Budget::new(share);
+        face(body, f, &mut read, &mut sub, stop, &mut out)?;
+        budget.record(sub.used().min(share));
+    }
+    Ok(out)
+}
+
 /// The edges' enclosures, which the two faces of an edge share.
 type Read<'a> = BTreeMap<EdgeId, Rc<Spans<'a>>>;
 

@@ -24,7 +24,7 @@ use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
-use scx_make::cylinder;
+use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -348,4 +348,41 @@ fn a_seam_in_a_wide_band_goes_to_the_gap_middle() {
     let (v, a) = at(154.0);
     assert!((v - v0).abs() < 1e-6, "seam 154: volume {v} against {v0}");
     assert!((a - a0).abs() < 1e-5, "seam 154: area {a} against {a0}");
+}
+
+/// The cut post with a small pocket low on its back (the block x -12 to -8, y -1 to 1, z 1 to
+/// 3, t2's): the middle of the gap the cut leaves, 180 degrees, lies in the pocket, where no
+/// seam can go. With the seam at 100 or 260 it goes to the middle of the widest gap clear of
+/// the pocket as well, and the round builds the body of the seam at 170 (the clear control,
+/// where it stays); with the seam left in the band the rail would cross it.
+#[test]
+fn a_seam_in_the_band_avoids_another_loop_of_the_wall() {
+    let at = |seam: f64| {
+        let b = cut_post(seam);
+        let doc = Document::default();
+        let corner = Frame::new(
+            Point3::new(-12.0, -1.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let size = [mm(4.0), mm(2.0), mm(2.0)];
+        let tool = block(&corner, size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let b = with_cx(|cx| boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body);
+        let edges = cut_edges(&b);
+        assert_eq!(edges.len(), 2, "seam {seam}: the cut's edges");
+        let what = format!("pocket, seam {seam}");
+        blended_in(Proofs::Sample, &b, &[round(edges, 2.0)], &what)
+    };
+    let (v0, a0) = at(170.0);
+    for seam in [100.0, 260.0] {
+        let (v, a) = at(seam);
+        assert!(
+            (v - v0).abs() < 1e-6,
+            "seam {seam}: volume {v} against {v0}"
+        );
+        assert!((a - a0).abs() < 1e-5, "seam {seam}: area {a} against {a0}");
+    }
 }

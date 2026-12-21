@@ -3415,15 +3415,34 @@ fn blend_clean(
     // an open round beside a cylinder whose seam its End or band may reach: the seam turned
     // into the widest gap the round's edges leave first, and put back after on each face
     // where the blend left its edges as the turn did, else left turned (pin #24782; one
-    // unbranched chain of one radius too, row PF6107); not on the Roll-over's second pass
-    // (the pin's `roll_over == RollOverStep::No`)
-    // perf: PF6107: on a chain the test reads each asked edge's faces' loops once; where a
-    // cylinder's seam is off the middle of the gap, a turn and an attempt to turn it back
+    // unbranched chain of one radius too, its seam to the middle of the widest gap clear of
+    // the face's other loops, row PF6107); not on the Roll-over's second pass (the pin's
+    // `roll_over == RollOverStep::No`). Turned or not, a rail that crosses such a seam
+    // refuses the round (row PF6107: the rail does not split the seam)
+    // perf: PF6107: the test reads each asked edge's faces' loops once; where a cylinder's
+    // seam is off the middle of the gap, a turn and an attempt to turn it back; after the
+    // blend, a crossing check of those cylinders' faces' own edges
     if pass == Entry::Asked
-        && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
+        && let Some(open) = crate::seam_pieces::open_round(body, asks, opts)
     {
-        return blend_turned_back(off, &turned, opts, blend_placed, cx);
+        let out = match crate::seam_pieces::off_open_round(body, &open, asks, cx) {
+            Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_placed, cx)?,
+            None => blend_supported(body, asks, opts, cx)?,
+        };
+        crate::seam_pieces::seams_uncrossed(&out.done.body, &out.done.changes, &open, cx)?;
+        return Ok(out);
     }
+    blend_supported(body, asks, opts, cx)
+}
+
+/// [`blend_clean`] past its seam turns: a support split or a corner's split out first, or a
+/// crowded end's seam turned, where one applies; else [`blend_placed`].
+fn blend_supported(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
     let mut budget = cx.budget();
@@ -8214,11 +8233,22 @@ fn overflow_first(
     }
     // a lead of open rounds beside a cylinder whose seam its End may reach takes the seam
     // turn as any open round does (row PF1972, the pin's `together` pass is its `pass`,
-    // `chain_seams::seam_turns_for_open_round`)
-    let first = match crate::seam_pieces::off_open_round(body, &lead_asks, opts, cx) {
+    // `chain_seams::seam_turns_for_open_round`), and is refused where its rail crosses such a
+    // seam (row PF6107)
+    let open = crate::seam_pieces::open_round(body, &lead_asks, opts);
+    let off = open
+        .as_ref()
+        .and_then(|o| crate::seam_pieces::off_open_round(body, o, &lead_asks, cx));
+    let first = match off {
         Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx),
         None => blend_once(body, &lead_asks, opts, cx),
     }
+    .and_then(|b| match &open {
+        Some(o) => {
+            crate::seam_pieces::seams_uncrossed(&b.done.body, &b.done.changes, o, cx).map(|()| b)
+        }
+        None => Ok(b),
+    })
     .map_err(as_main)?;
     // what the lead left of each other asked edge (the pin reads it by the edge's tag); row
     // PF3138 (review fix): where the lead cut an edge longer than the reach at which the

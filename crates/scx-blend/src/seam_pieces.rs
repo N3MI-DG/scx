@@ -64,10 +64,12 @@ use std::collections::BTreeMap;
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, SeamSplit, Turned, join_across_seam, seam_frame, seam_room,
+    Hull, Region, SeamError, SeamRoom, SeamSplit, Turned, join_across_seam, seam_frame, seam_room,
     seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
-use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{
+    Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, Origin, VertexId,
+};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -680,13 +682,14 @@ fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
 /// the round's edges nor their ends has its seam turned into the widest gap the round's
 /// edges leave on it ([`Region::Band`] of the asked edges on it), unless the seam already
 /// lies in that gap's middle ([`SeamRoom::Clear`]). The asks are those given: the turn joins
-/// nothing on the chain. `None` for anything but asks of open edges, each a circle section
-/// of one constant radius common to all, with no setback, and, for more than one edge, one
-/// chain ([`one_chain`]: connected, unbranched, an open path or a closed cycle, in any order
-/// and grouping of the asks); where no face is turned; or where the draft does not finish.
-/// Anything else (two radii, two pieces, a branch) takes the blend's own route with its split
-/// and crowded-end checks. The blend's caller puts each seam back after only where
-/// [`seams_back`] finds its face's edges as the turn left them.
+/// nothing on the chain. The round is `open`'s ([`open_round`]: asks of open edges, each a
+/// circle section of one constant radius common to all, with no setback, and, for more than
+/// one edge, one chain, [`one_chain`]: connected, unbranched, an open path or a closed cycle,
+/// in any order and grouping of the asks); anything else (two radii, two pieces, a branch)
+/// takes the blend's own route with its split and crowded-end checks. `None` where no face
+/// is turned, or where the draft does not finish. The blend's caller puts each seam back
+/// after only where [`seams_back`] finds its face's edges as the turn left them, and refuses
+/// the round where its rail crosses one of these seams, turned or not ([`seams_uncrossed`]).
 ///
 /// **A chain of more than one edge** (row `PF6107`, case lab `post_cross_cut_seam`, the
 /// post's seam a few degrees past where the cut's curved edge turns back). The pin builds
@@ -700,9 +703,11 @@ fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
 /// across the top share both ends on the top rim. A seam is no feature: scx takes the open
 /// round's turn set for one such chain too,
 /// decided from the body before the blend, so the round runs on unsplit with the seam out
-/// of its band wherever the seam was given. On a chain the seam goes to the gap's middle
-/// ([`centred`]), not only into its middle third: the rail runs far past the edges' hull
-/// where an edge turns back along the cylinder.
+/// of its band wherever the seam was given. On a chain the seam goes to the middle of the
+/// widest gap clear of both the chain's edges (widened by the radius) and the face's other
+/// loops ([`seam_room_beside`], [`centred`]), not only into its middle third: the rail runs
+/// far past the edges' hull where an edge turns back along the cylinder, and a turn into
+/// another loop of the wall (a pocket in the gap's middle) is refused.
 ///
 /// The pin's other conditions: no overflow stop (its `overflow` is set only on a pass of
 /// more than one asked edge, or on a probe of one edge's overflow, which scx reads from the
@@ -711,81 +716,34 @@ fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
 /// one edge).
 pub(crate) fn off_open_round(
     body: &Brep,
+    open: &OpenRound,
     asks: &[BlendAsk],
-    opts: &BlendOptions,
     cx: &Cx<'_>,
 ) -> Option<(Off, Vec<Turned>)> {
-    let [first, ..] = asks else { return None };
-    let Size::Radius(radius) = first.size else {
-        return None;
-    };
-    if !opts.setbacks.is_empty()
-        || asks
-            .iter()
-            .any(|a| a.section != Section::Circle || a.size != Size::Radius(radius))
-    {
-        return None;
-    }
-    let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let mut ends: Vec<VertexId> = Vec::new();
-    let mut faces: Vec<FaceId> = Vec::new();
-    for &e in &asked {
-        let edge = body.edge(e)?;
-        let [a, b] = edge.ends();
-        if a == b {
-            return None;
-        }
-        ends.extend([a, b]);
-        for fin in edge.fins() {
-            if !faces.contains(&fin.face) {
-                faces.push(fin.face);
-            }
-        }
-    }
-    if asked.len() > 1 && !one_chain(&asked, &ends) {
-        return None;
-    }
     let mut draft: Option<Draft> = None;
     let mut turned: Vec<Turned> = Vec::new();
-    for f in faces {
-        let face = body.face(f)?;
-        if !matches!(face.surface(), Surface::Cylinder(_)) {
-            continue;
-        }
-        let (mut seamed, mut seam_meets) = (false, false);
-        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
-            let Some(x) = body.edge(u.edge) else { continue };
-            if !x.fins().all(|fin| fin.face == f) {
+    for &f in &open.faces {
+        let room = if open.chain {
+            // a chain's rail may reach far past its edges' hull: the seam goes to the middle
+            // of the widest gap clear of the face's other loops as well (row PF6107)
+            let Some(band) = band(body, f, asks) else {
                 continue;
+            };
+            seam_room_beside(body, f, &band).ok().and_then(centred)
+        } else {
+            let band = Region::Band {
+                edges: on_face(body, f, &open.asked),
+                margin: Length::ZERO,
+            };
+            match seam_room(body, f, &band) {
+                Ok(room @ SeamRoom::Turn { .. }) => Some(room),
+                _ => None,
             }
-            seamed = true;
-            seam_meets |= asked.contains(&u.edge) || x.ends().iter().any(|v| ends.contains(v));
-        }
-        if !seamed || seam_meets {
-            continue;
-        }
-        let on: Vec<EdgeId> = asked
-            .iter()
-            .copied()
-            .filter(|&e| {
-                body.edge(e)
-                    .is_some_and(|x| x.fins().any(|fin| fin.face == f))
-            })
-            .collect();
-        let band = Region::Band {
-            edges: on,
-            margin: Length::ZERO,
-        };
-        let room = match seam_room(body, f, &band) {
-            // a chain's rail may reach far past its edges' hull: the seam goes to the gap's
-            // middle (row PF6107)
-            Ok(room) if asked.len() > 1 => centred(room),
-            Ok(room @ SeamRoom::Turn { .. }) => Some(room),
-            _ => None,
         };
         let Some(room) = room else { continue };
         let d = draft.get_or_insert_with(|| body.edit());
-        // a refused turn leaves the draft as it was
+        // a refused turn leaves the draft as it was, and the seam where it is: the blend's
+        // check ([`seams_uncrossed`]) refuses the round if its rail crosses it
         if let Ok(t) = turn_seam(d, f, &room, cx.doc) {
             turned.push(t);
         }
@@ -804,13 +762,147 @@ pub(crate) fn off_open_round(
     ))
 }
 
-/// `room`'s gap with the seam at its middle: the turn to the nearest sixty-fourth of a turn
-/// to the middle ([`CENTRE_STEP`], dyadic, as [`SeamRoom::Turn`] takes it), `None` where the
-/// seam is there already. A chain's rail can reach far past its edges' hull where an edge turns
-/// back along the cylinder (the post cut across, row PF6107: at r 4.8 from 90 to about 157.4
-/// degrees, so a seam at 154 the middle third holds was crossed); the middle is the place
-/// farthest from both sides, which a rail reaches only where the round's two sides meet
-/// across the gap.
+/// The asked edges among `asked` that bound `face`.
+fn on_face(body: &Brep, face: FaceId, asked: &[EdgeId]) -> Vec<EdgeId> {
+    asked
+        .iter()
+        .copied()
+        .filter(|&e| {
+            body.edge(e)
+                .is_some_and(|x| x.fins().any(|fin| fin.face == face))
+        })
+        .collect()
+}
+
+/// An open round [`off_open_round`] may turn seams for: its asked edges, whether they are a
+/// chain of more than one, and the cylinders beside them whose own seam meets neither the
+/// asked edges nor their ends.
+pub(crate) struct OpenRound {
+    asked: Vec<EdgeId>,
+    chain: bool,
+    faces: Vec<FaceId>,
+}
+
+/// The [`OpenRound`] of `asks` ([`off_open_round`]'s conditions), `None` for anything else or
+/// where no cylinder beside it has such a seam.
+pub(crate) fn open_round(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Option<OpenRound> {
+    let [first, ..] = asks else { return None };
+    let Size::Radius(radius) = first.size else {
+        return None;
+    };
+    if !opts.setbacks.is_empty()
+        || asks
+            .iter()
+            .any(|a| a.section != Section::Circle || a.size != Size::Radius(radius))
+    {
+        return None;
+    }
+    let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut ends: Vec<VertexId> = Vec::new();
+    let mut beside: Vec<FaceId> = Vec::new();
+    for &e in &asked {
+        let edge = body.edge(e)?;
+        let [a, b] = edge.ends();
+        if a == b {
+            return None;
+        }
+        ends.extend([a, b]);
+        for fin in edge.fins() {
+            if !beside.contains(&fin.face) {
+                beside.push(fin.face);
+            }
+        }
+    }
+    let chain = asked.len() > 1;
+    if chain && !one_chain(&asked, &ends) {
+        return None;
+    }
+    let mut faces: Vec<FaceId> = Vec::new();
+    for f in beside {
+        let face = body.face(f)?;
+        if !matches!(face.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        let (mut seamed, mut seam_meets) = (false, false);
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let Some(x) = body.edge(u.edge) else { continue };
+            if !x.fins().all(|fin| fin.face == f) {
+                continue;
+            }
+            seamed = true;
+            seam_meets |= asked.contains(&u.edge) || x.ends().iter().any(|v| ends.contains(v));
+        }
+        if seamed && !seam_meets {
+            faces.push(f);
+        }
+    }
+    (!faces.is_empty()).then_some(OpenRound {
+        asked,
+        chain,
+        faces,
+    })
+}
+
+/// The blended `body` refused where the rail crosses a seam of `open`'s cylinders (turned,
+/// left where it was by a refused turn, or in a gap it was thought clear in): a face of
+/// theirs, kept or made from one, with its own edges crossing ([`scx_check::loops_cross_on`]
+/// on those faces only). The rail does not split the seam it crosses, and the crossing
+/// face is no solid's; the round is refused rather than returned so (row `PF6107`).
+///
+/// # Errors
+///
+/// [`InsertError::SeamAcross`] naming the face and the edge that crosses its seam;
+/// [`InsertError::Stopped`] where the check is stopped. A check that runs out of its budget
+/// or cannot decide a crossing lets the body through, as a blend's other reads do.
+pub(crate) fn seams_uncrossed(
+    body: &Brep,
+    changes: &Changes,
+    open: &OpenRound,
+    cx: &mut Cx<'_>,
+) -> Result<(), InsertError> {
+    let made: Vec<FaceId> = changes
+        .faces
+        .created
+        .iter()
+        .filter(|(_, from)| {
+            from.as_slice()
+                .iter()
+                .any(|o| matches!(o, Origin::Face(f) if open.faces.contains(f)))
+        })
+        .map(|(f, _)| *f)
+        .collect();
+    let on: Vec<FaceId> = open.faces.iter().copied().chain(made).collect();
+    let found = match scx_check::loops_cross_on(body, &on, cx) {
+        Ok(found) => found,
+        Err(scx_check::CheckError::Cancelled) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(()),
+    };
+    for f in &found.list {
+        if let scx_check::Finding::LoopsCross { face, a, b, .. } = f {
+            let seam = |e: EdgeId| {
+                body.edge(e)
+                    .is_some_and(|x| x.fins().all(|fin| fin.face == *face))
+            };
+            let edge = if seam(*a) { *b } else { *a };
+            if seam(*a) || seam(*b) {
+                return Err(InsertError::SeamAcross {
+                    face: *face,
+                    cause: SeamError::Crossing { face: *face, edge },
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `room`'s gap with the seam at its middle, the preference for a chain's seam: the turn to
+/// the nearest sixty-fourth of a turn to the middle ([`CENTRE_STEP`], dyadic, as
+/// [`SeamRoom::Turn`] takes it, so up to 2.8125 degrees off it), `None` where the seam is
+/// there already. A chain's rail can reach far past its edges' hull where an edge turns back
+/// along the cylinder (the post cut across, row PF6107: at r 4.8 from 90 to about 157.4
+/// degrees, so a seam at 154 the middle third holds was crossed). The middle is no proof of
+/// clearance, on an asymmetric chain least of all: the blend checks its rail against the seam
+/// after ([`seams_uncrossed`]).
 fn centred(room: SeamRoom) -> Option<SeamRoom> {
     let gap = match room {
         SeamRoom::Clear { gap } | SeamRoom::Turn { gap, .. } => gap,
@@ -2185,7 +2277,10 @@ mod tests {
     }
 
     fn turns(b: &Brep, asks: &[BlendAsk]) -> bool {
-        with_cx(|cx| off_open_round(b, asks, &BlendOptions::default(), cx).is_some())
+        with_cx(|cx| {
+            open_round(b, asks, &BlendOptions::default())
+                .is_some_and(|o| off_open_round(b, &o, asks, cx).is_some())
+        })
     }
 
     /// The cut's two edges share both their ends on the top rim: the post's chain is a closed
@@ -2256,5 +2351,39 @@ mod tests {
             &b,
             &[round(vec![e0, e1], 2.0), round(vec![e0], 2.0)]
         ));
+    }
+
+    /// A seam left in the band, as a refused or partial turn leaves it: the post's seam at 100
+    /// degrees, the round blended with no turn ([`crate::insert::blend_placed`]), runs its
+    /// rail across the seam with no vertex; the check refuses that body, naming the wall. With
+    /// the seam at 180, clear of the rail, it lets the body through.
+    #[test]
+    fn a_rail_across_a_seam_left_in_the_band_is_refused() {
+        for (seam, crossed) in [(100.0, true), (180.0, false)] {
+            let b = post(seam, false);
+            let asks = [round(cut_edges(&b), 2.0)];
+            let open = open_round(&b, &asks, &BlendOptions::default()).unwrap();
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out =
+                crate::insert::blend_placed(&b, &asks, &BlendOptions::default(), &mut cx).unwrap();
+            let checked = seams_uncrossed(&out.done.body, &out.done.changes, &open, &mut cx);
+            if crossed {
+                assert!(
+                    matches!(
+                        checked,
+                        Err(InsertError::SeamAcross {
+                            cause: SeamError::Crossing { .. },
+                            ..
+                        })
+                    ),
+                    "seam {seam}: {checked:?}"
+                );
+            } else {
+                assert!(checked.is_ok(), "seam {seam}: {checked:?}");
+            }
+        }
     }
 }
