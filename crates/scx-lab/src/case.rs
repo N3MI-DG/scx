@@ -302,6 +302,9 @@ pub enum Node {
         size: f64,
         /// The overflow law asked, else each kernel's default (both keep the edges).
         overflow: Option<Overflow>,
+        /// A round's radius law along its edges, `size` its radius at the start
+        /// ([`crate::law`], PF6354); none for a constant size.
+        law: Option<crate::law::Law>,
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),
@@ -560,6 +563,8 @@ pub struct Expect {
     pub edges: Option<usize>,
     /// The vertex count.
     pub vertices: Option<usize>,
+    /// A variable round's rails gate ([`crate::law`], PF6354): the shape is a round with a law.
+    pub rails: Option<crate::law::Rails>,
 }
 
 /// A grid sweep: every combination of each axis' values.
