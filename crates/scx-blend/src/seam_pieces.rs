@@ -962,18 +962,10 @@ enum Meets {
     Unresolved,
 }
 
-/// How `edge` meets the seam `seam` of a cylinder with frame `axis`: where it crosses the
-/// seam's ruling half-plane ([`scx_brep::seam::crossings_off_ends`]: certified plane counts,
-/// each crossing proved single, an end of the edge on the half-plane's plane taken as its
-/// own), and where its ends lie. An end of both is a shared vertex and allowed; a crossing
-/// or an end on the seam's span anywhere else is [`Meets::At`] (a crossing near an end of
-/// the seam the edge does not end at runs through the seam's vertex: no proper meeting
-/// either). A line lying along the seam overlaps it unless it reaches no farther than a
-/// shared end. Each nearness is the larger of the two edges' recorded accuracy and `zone`.
-/// The seam is the line through its ends where its whole curve is proved to lie on it
-/// ([`on_line`]: a line, or a spline whose control points do) and that line lies in the
-/// ruling's half-plane; anything else (a bowed seam whose ends and middle are on a ruling)
-/// is [`Meets::Unresolved`].
+/// How `edge` meets the seam `seam` of a cylinder with frame `axis` ([`meets`] on the two
+/// edges' geometry): nearness is the larger of the two edges' recorded accuracy and `zone`,
+/// and an end of the edge that is a vertex of the seam is shared. A missing edge, or a seam
+/// with no curve, is [`Meets::Unresolved`].
 fn seam_meets(
     body: &Brep,
     axis: &scx_num::frame::Frame,
@@ -986,10 +978,76 @@ fn seam_meets(
     };
     let reach_of = |x: &Edge| x.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone));
     let reach = reach_of(&s).max(reach_of(&e));
-    // the seam is a ruling of the cylinder, whatever curve records it (a line, a degree-one
-    // spline): the line through its ends, its span 0 to 1
-    let origin = s.start().point();
-    let dir = s.end().point() - origin;
+    let EdgeShape::Curve { curve, interval } = s.shape() else {
+        return Meets::Unresolved;
+    };
+    let seam_ends = [s.start().id(), s.end().id()];
+    let shared = [e.start().id(), e.end().id()].map(|v| seam_ends.contains(&v));
+    let other = match e.shape() {
+        EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+        EdgeShape::Collapsed => None,
+    };
+    meets(
+        axis,
+        Piece {
+            curve: Some((curve, *interval)),
+            ends: [s.start().point(), s.end().point()],
+        },
+        Piece {
+            curve: other,
+            ends: [e.start().point(), e.end().point()],
+        },
+        shared,
+        reach,
+    )
+}
+
+/// An edge's geometry for [`meets`]: its curve over its interval (`None` for a collapsed
+/// edge) and its end points.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    curve: Option<(&'a scx_curve::Curve, scx_num::extent1d::Extent1d)>,
+    ends: [Point3; 2],
+}
+
+/// How the edge `edge` meets the seam `seam` of a cylinder with frame `axis`, `shared` telling
+/// which of the edge's ends are vertices of the seam, `reach` the nearness.
+///
+/// **The seam.** It is the segment between its ends, widened by `dev`, only where all of its
+/// curve is proved there ([`ruling_deviation`]: a line; or a spline inside its domain, with
+/// positive weights, every control point within `reach` of the line through the ends and
+/// between the ends along it, so nothing overshoots the span), and that segment lies in the
+/// ruling's half-plane: both ends on the plane through the axis and the seam's middle, both
+/// on the seam's side of the axis, farther than `reach` (so is all the segment, being
+/// convex). Anything else is [`Meets::Unresolved`].
+///
+/// **A known ruling** (a line, or a spline whose control points stand off the line by no
+/// more than the rounding of their coordinates): where the edge crosses the ruling's
+/// half-plane ([`scx_brep::seam::crossings_off_ends`]: certified plane counts, each crossing
+/// proved single, an end of the edge on the plane taken as its own), and where its ends lie.
+/// An end of both is a shared vertex and allowed; a crossing or an end on the seam's span
+/// anywhere else is [`Meets::At`] (a crossing near an end of the seam the edge does not end
+/// at runs through the seam's vertex: no proper meeting either). A line lying along the
+/// seam overlaps it unless it reaches no farther than a shared end.
+///
+/// **An approximate seam** (control points off the line by `dev` past rounding): a single
+/// plane no longer tells the edge's sides of the seam (an edge can stay on one side of the
+/// plane and cross the bowed seam twice, t2 1221zzPU). An end of the edge on the seam's span
+/// is still [`Meets::At`]; otherwise the edge is [`Meets::Clear`] only where it is proved
+/// never to enter the slab within `dev + reach` of the plane (no certified crossing of
+/// either face of the slab, its start outside it), else [`Meets::Unresolved`].
+fn meets(
+    axis: &scx_num::frame::Frame,
+    seam: Piece<'_>,
+    edge: Piece<'_>,
+    shared: [bool; 2],
+    reach: f64,
+) -> Meets {
+    let Some((seam_curve, seam_iv)) = seam.curve else {
+        return Meets::Unresolved;
+    };
+    let origin = seam.ends[0];
+    let dir = seam.ends[1] - origin;
     let per = dir.length_squared();
     if !per.is_normal() {
         return Meets::Unresolved;
@@ -1001,24 +1059,11 @@ fn seam_meets(
         let t = along(p);
         t >= -s_reach && t <= 1.0 + s_reach && off_line(p) <= reach
     };
-    // the seam on the line through its ends over its whole interval, else nothing is
+    // the seam on the segment between its ends over its whole interval, else nothing is
     // established (an edge used twice by the face is no ruling by that alone)
-    let EdgeShape::Curve {
-        curve: seam_curve,
-        interval: seam_iv,
-    } = s.shape()
-    else {
+    let Some(dev) = ruling_deviation(seam_curve, seam_iv, origin, dir, reach) else {
         return Meets::Unresolved;
     };
-    if !on_line(seam_curve, *seam_iv, origin, dir, reach) {
-        return Meets::Unresolved;
-    }
-    let seam_ends: Vec<(VertexId, Point3)> = [s.start(), s.end()]
-        .iter()
-        .map(|v| (v.id(), v.point()))
-        .collect();
-    let ends = [e.start(), e.end()];
-    let shared = |v: VertexId| seam_ends.iter().any(|(w, _)| *w == v);
     // the ruling half-plane: through the axis and the seam's middle
     let mid = line_point(origin, dir, 0.5);
     let (o, z) = (axis.origin(), axis.z().as_vec());
@@ -1026,23 +1071,39 @@ fn seam_meets(
     let Some(frame) = scx_num::frame::Frame::new(o, z, radial) else {
         return Meets::Unresolved;
     };
-    let y = frame.y().as_vec();
+    let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
     let plane = |p: Point3| (p - o).dot(y).abs() <= reach;
-    // the line in the ruling's half-plane: both its ends (so all of it) on the plane, on the
-    // seam's side of the axis
-    if !plane(origin) || !plane(origin + dir) || (mid - o).dot(frame.x().as_vec()) <= reach {
+    // the segment in the ruling's half-plane: both ends on the plane and on the seam's side
+    // of the axis, farther than `reach`
+    if seam
+        .ends
+        .iter()
+        .any(|&p| !plane(p) || (p - o).dot(x) <= reach)
+    {
         return Meets::Unresolved;
     }
     // an end on the seam's span that is no vertex of the seam
-    for v in ends {
-        if !shared(v.id()) && on_span(v.point()) {
-            return Meets::At(v.point());
+    for (&p, &at_seam) in edge.ends.iter().zip(&shared) {
+        if !at_seam && on_span(p) {
+            return Meets::At(p);
         }
     }
     // a collapsed edge is its vertex, read above
-    let EdgeShape::Curve { curve, interval } = e.shape() else {
+    let Some((curve, interval)) = edge.curve else {
         return Meets::Clear;
     };
+    // a known ruling's deviation is the rounding of its stored coordinates
+    let rounding = 4.0 * f64::EPSILON * (origin - Point3::ORIGIN).length().max(dir.length());
+    if dev > rounding {
+        let w = dev + reach;
+        let outside = |at: Point3| curve.plane_crossings(interval, at, y) == Some(0);
+        let start = (curve.point(interval.min()) - o).dot(y).abs();
+        return if start > w && outside(o + y * w) && outside(o - y * w) {
+            Meets::Clear
+        } else {
+            Meets::Unresolved
+        };
+    }
     if let scx_curve::Curve::Line(_) = curve {
         let [p, q] = [curve.point(interval.min()), curve.point(interval.max())];
         if off_line(p) <= reach && off_line(q) <= reach {
@@ -1060,7 +1121,7 @@ fn seam_meets(
         plane(curve.point(interval.min())),
         plane(curve.point(interval.max())),
     ];
-    let Some(found) = scx_brep::seam::crossings_off_ends(curve, *interval, &frame, reach, end_on)
+    let Some(found) = scx_brep::seam::crossings_off_ends(curve, interval, &frame, reach, end_on)
     else {
         return Meets::Unresolved;
     };
@@ -1078,37 +1139,48 @@ fn seam_meets(
     Meets::Clear
 }
 
-/// Whether `curve` over `over` lies within `reach` of the line through `origin` along `dir`,
-/// over all of it: a line along it (its ends on it), or a NURBS curve whose interval is
-/// inside its domain, with positive weights and every control point within `reach` of the
-/// line (the curve lies in its control points' hull, and the points within `reach` of a line
-/// are convex). Anything else is not established.
-fn on_line(
+/// How far `curve` over `over` stands off the segment from `origin` to `origin + dir`, proved
+/// over all of it: 0 for a line (its ends on the segment's line, as the seam's ends are), or
+/// for a NURBS curve whose interval is inside its domain, with positive weights, the largest
+/// distance of a control point from the line, each control point between the segment's ends
+/// along it (the curve lies in its control points' hull, so within that distance of the line
+/// and nowhere past the ends). `None` where a control point stands farther than `reach` off,
+/// or past an end by more than `reach`, or for anything else.
+fn ruling_deviation(
     curve: &scx_curve::Curve,
     over: scx_num::extent1d::Extent1d,
     origin: Point3,
     dir: Vec3,
     reach: f64,
-) -> bool {
+) -> Option<f64> {
     let per = dir.length_squared();
-    let off = |p: Point3| {
-        let t = (p - origin).dot(dir) / per;
-        (line_point(origin, dir, t) - p).length()
-    };
+    let along = |p: Point3| (p - origin).dot(dir) / per;
+    let off = |p: Point3| (line_point(origin, dir, along(p)) - p).length();
+    let s_reach = reach / per.sqrt();
     match curve {
-        scx_curve::Curve::Line(_) => {
-            off(curve.point(over.min())) <= reach && off(curve.point(over.max())) <= reach
-        }
+        scx_curve::Curve::Line(_) => (off(curve.point(over.min())) <= reach
+            && off(curve.point(over.max())) <= reach)
+            .then_some(0.0),
         scx_curve::Curve::Nurbs(n) => {
             let domain = n.domain();
-            over.min() >= domain.min()
-                && over.max() <= domain.max()
-                && n.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0))
-                && n.points()
-                    .iter()
-                    .all(|&[x, y, z]| off(Point3::new(x, y, z)) <= reach)
+            if over.min() < domain.min()
+                || over.max() > domain.max()
+                || !n.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0))
+            {
+                return None;
+            }
+            let mut dev = 0.0_f64;
+            for &[x, y, z] in n.points() {
+                let p = Point3::new(x, y, z);
+                let (d, t) = (off(p), along(p));
+                if d > reach || t < -s_reach || t > 1.0 + s_reach {
+                    return None;
+                }
+                dev = dev.max(d);
+            }
+            Some(dev)
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -2883,45 +2955,199 @@ mod tests {
         measure(1000);
     }
 
-    /// A seam is taken as a ruling only where all of it is proved on the line through its
+    /// The NURBS curve over `[0, 1]` of one Bezier piece with control points `points` and,
+    /// where given, `weights`.
+    fn bezier(points: Vec<[f64; 3]>, weights: Option<Vec<f64>>) -> scx_curve::Curve {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let n = points.len() - 1;
+        let mut knots = vec![0.0; n + 1];
+        knots.extend(vec![1.0; n + 1]);
+        let knots = KnotVector::new(n, knots).unwrap();
+        scx_curve::Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(knots, points, weights).unwrap(),
+        ))
+    }
+
+    /// `c` over `unit` as a [`Piece`], its ends the curve's points there.
+    fn piece_of(c: &scx_curve::Curve, unit: scx_num::extent1d::Extent1d) -> Piece<'_> {
+        Piece {
+            curve: Some((c, unit)),
+            ends: [c.point(unit.min()), c.point(unit.max())],
+        }
+    }
+
+    /// The product of two polynomials in power form (lowest degree first).
+    fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
+        let mut out = vec![0.0; a.len() + b.len() - 1];
+        for (i, x) in a.iter().enumerate() {
+            for (j, y) in b.iter().enumerate() {
+                out[i + j] += x * y;
+            }
+        }
+        out
+    }
+
+    /// `C(s) = ((1 - u^2) / (1 + u^2), 2 u / (1 + u^2), 0.01 s)` on the unit cylinder about z,
+    /// `u` the quadratic `u[0] + u[1] s + u[2] s^2`, as one rational Bezier of degree five
+    /// (the four polynomials' Bernstein coefficients, the first three divided by the fourth):
+    /// t2 1221zzPU's curves.
+    fn on_unit_cylinder(u: [f64; 3]) -> scx_curve::Curve {
+        let uu = times(&u, &u);
+        let pad = |mut v: Vec<f64>| {
+            v.resize(6, 0.0);
+            v
+        };
+        let x = pad(vec![1.0 - uu[0], -uu[1], -uu[2], -uu[3], -uu[4]]);
+        let y = pad(u.iter().map(|c| 2.0 * c).collect());
+        let w = pad(vec![1.0 + uu[0], uu[1], uu[2], uu[3], uu[4]]);
+        let z = pad(times(&[0.0, 0.01], &w[..5]));
+        // power to Bernstein, degree 5: b_i = sum over j <= i of C(i, j) / C(5, j) a_j
+        let choose = |n: usize, k: usize| -> f64 {
+            (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
+        };
+        let bern = |a: &[f64]| -> Vec<f64> {
+            (0..6)
+                .map(|i| (0..=i).map(|j| choose(i, j) / choose(5, j) * a[j]).sum())
+                .collect()
+        };
+        let (bx, by, bz, bw) = (bern(&x), bern(&y), bern(&z), bern(&w));
+        let points = (0..6)
+            .map(|i| [bx[i] / bw[i], by[i] / bw[i], bz[i] / bw[i]])
+            .collect();
+        bezier(points, Some(bw))
+    }
+
+    /// A seam is taken as a ruling only where all of it is proved on the segment between its
     /// ends: a straight spline (degree one, and a cubic with collinear control points) and a
-    /// line are; a cubic from (1, 0, 0) to (1, 0, 6) bowed sideways by its two inner control
-    /// points, `y = 3 s (1 - s) (1 - 2 s) d` for `d` 0.4, its ends and middle on the line,
-    /// is not (t2's bowed-seam control); nor is the straight cubic read past its domain.
+    /// line are, deviation 0; a cubic from (1, 0, 0) to (1, 0, 6) bowed sideways by its two
+    /// inner control points, `y = 3 s (1 - s) (1 - 2 s) d` for `d` 0.4, its ends and middle on
+    /// the line, is not (t2's first control); nor is the straight cubic read past its domain,
+    /// nor one whose control points overshoot an end along the line.
     #[test]
     fn only_a_seam_proved_straight_is_a_ruling() {
-        use scx_nurbs::{KnotVector, NurbsCurve};
-        use std::sync::Arc;
         let (origin, dir) = (Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 6.0));
         let reach = 1e-5;
-        let cubic = |d: f64| {
-            let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
-            let points = vec![
-                [1.0, 0.0, 0.0],
-                [1.0, d, 2.0],
-                [1.0, -d, 4.0],
-                [1.0, 0.0, 6.0],
-            ];
-            scx_curve::Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        let cubic = |d: f64, top: f64| {
+            bezier(
+                vec![
+                    [1.0, 0.0, 0.0],
+                    [1.0, d, top],
+                    [1.0, -d, 4.0],
+                    [1.0, 0.0, 6.0],
+                ],
+                None,
+            )
         };
         let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
-        let bowed = cubic(0.4);
+        let bowed = cubic(0.4, 2.0);
         let mid = bowed.point(0.5);
         assert!(
             (mid.y).abs() < 1e-12 && (mid.x - 1.0).abs() < 1e-12,
             "{mid:?}"
         );
         assert!(bowed.point(0.25).y.abs() > 0.1);
-        assert!(!on_line(&bowed, unit, origin, dir, reach));
-        assert!(on_line(&cubic(0.0), unit, origin, dir, reach));
+        assert_eq!(ruling_deviation(&bowed, unit, origin, dir, reach), None);
+        assert_eq!(
+            ruling_deviation(&cubic(0.0, 2.0), unit, origin, dir, reach),
+            Some(0.0)
+        );
+        // a control point above the top: the hull reaches past the end
+        assert_eq!(
+            ruling_deviation(&cubic(0.0, 7.0), unit, origin, dir, reach),
+            None
+        );
         let past = scx_num::extent1d::Extent1d::new(0.0, 1.5).unwrap();
-        assert!(!on_line(&cubic(0.0), past, origin, dir, reach));
-        let knots = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
-        let points = vec![[1.0, 0.0, 0.0], [1.0, 0.0, 6.0]];
-        let linear =
-            scx_curve::Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
-        assert!(on_line(&linear, unit, origin, dir, reach));
+        assert_eq!(
+            ruling_deviation(&cubic(0.0, 2.0), past, origin, dir, reach),
+            None
+        );
+        let linear = bezier(vec![[1.0, 0.0, 0.0], [1.0, 0.0, 6.0]], None);
+        assert_eq!(
+            ruling_deviation(&linear, unit, origin, dir, reach),
+            Some(0.0)
+        );
         let line: scx_curve::Curve = scx_curve::Line::new(origin, dir).unwrap().into();
-        assert!(on_line(&line, unit, origin, dir, reach));
+        assert_eq!(ruling_deviation(&line, unit, origin, dir, reach), Some(0.0));
+    }
+
+    /// t2 1221zzPU's pair on the unit cylinder about z, reach 1e-5, four distinct ends: the
+    /// seam `u = 0.000015 s (1 - s)` (control points within 0.000009 of its ends' line) and
+    /// the rail `u = 0.000001 + 0.1 (2 s - 1)^2`, which stays on one side of the plane through
+    /// the seam's ends (y > 0) yet crosses the bowed seam twice, near s 0.4974 and 0.5026.
+    /// The pair is not let through: not proved clear of the seam's slab, it is unresolved.
+    /// Controls: the straight degree-one seam crossed by a rail running round the cylinder
+    /// is crossed at the ruling; a rail that keeps off it is clear.
+    #[test]
+    fn a_bowed_seam_crossed_twice_is_not_clear() {
+        let axis = Frame::WORLD;
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let reach = 1e-5;
+        let seam = on_unit_cylinder([0.0, 0.000_015, -0.000_015]);
+        let rail = on_unit_cylinder([0.100_001, -0.4, 0.4]);
+        for s in [0.497_378_027, 0.502_621_973] {
+            let (p, q) = (seam.point(s), rail.point(s));
+            assert!((p - q).length() < 1e-12, "s {s}: {p:?} {q:?}");
+        }
+        assert!(rail.point(0.5).y > 0.0 && rail.point(0.5).y < seam.point(0.5).y);
+        let got = meets(
+            &axis,
+            piece_of(&seam, unit),
+            piece_of(&rail, unit),
+            [false, false],
+            reach,
+        );
+        assert_eq!(got, Meets::Unresolved);
+        // the straight seam at y 0, x 1, z 0 to 0.01
+        let straight = bezier(vec![[1.0, 0.0, 0.0], [1.0, 0.0, 0.01]], None);
+        let round = |z: f64, from: f64| {
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let c: scx_curve::Curve =
+                scx_curve::Circle::new(f, Length::from_mm(1.0), scx_num::frame::Sense::Forward)
+                    .unwrap()
+                    .into();
+            (
+                c,
+                scx_num::extent1d::Extent1d::new(from, from + 1.0).unwrap(),
+            )
+        };
+        let (across, iv) = round(0.005, -0.5);
+        let crossing = Piece {
+            curve: Some((&across, iv)),
+            ends: [across.point(iv.min()), across.point(iv.max())],
+        };
+        let got = meets(
+            &axis,
+            piece_of(&straight, unit),
+            crossing,
+            [false, false],
+            reach,
+        );
+        let Meets::At(at) = got else {
+            panic!("{got:?}");
+        };
+        assert!(
+            (at - Point3::new(1.0, 0.0, 0.005)).length() < 1e-9,
+            "{at:?}"
+        );
+        let (apart, iv) = round(0.005, 0.5);
+        let clear = Piece {
+            curve: Some((&apart, iv)),
+            ends: [apart.point(iv.min()), apart.point(iv.max())],
+        };
+        assert_eq!(
+            meets(
+                &axis,
+                piece_of(&straight, unit),
+                clear,
+                [false, false],
+                reach
+            ),
+            Meets::Clear
+        );
     }
 }
