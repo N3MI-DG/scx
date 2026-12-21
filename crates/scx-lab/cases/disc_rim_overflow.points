@@ -135,3 +135,35 @@ point keep_edges_ring
   pin {"area":14729.679965944966,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":94673.46982663164}
   expect known
   scx {"area":14785.239504437046,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":95092.53968151395}
+
+point rim_bite_passes_over
+  note Brett's report afaaeefa: round 26 under h 40 (no overflow); its top rail (radius 54) runs past the bite (reaching radius 60) while the side rail is cut by the bite's wall, so the band passes over the bite's end face. The round and the vertical bite commute: the rounded disc less the bite, 717962.854390550 mm3. scx refuses geom_passes_over_end_face, the pin TooLarge.
+  row PF6211
+  mode sample
+  param R 80.0
+  param at -30.0
+  param b 20.0
+  param blend round
+  param h 40.0
+  param nurbs off
+  param overflow keep_edges
+  param r 26.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":5,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+
+point rim_bite_passes_over_small
+  note The family at the defaults' size: R 50, h 20, bite 10, round 15 (between b and h), top rail at 35 inside the bite's reach (40). Every round between b and h refuses so on both kernels (R 80: r 21 to 30, bites 12 and 20, at -30 and 90; chamfers too); r 19 under b 20 builds on both.
+  row PF6211
+  mode sample
+  param R 50.0
+  param at -8.34
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 15.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":5,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
