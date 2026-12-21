@@ -5494,3 +5494,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, #34747): the shell is still refused far out after #34747's fix to the corner ball's length test (the pin's test skips the case; #32235 stays open there). The 20 cube rounded 8, wall 2, builds at both places.
 - scx (repin-c24-2): builds the block far out at the closed-form volume to 1e-9, Full clean (scx continues a sphere by its own form, so no solved length to round): `crates/scx-offset/tests/sc_repin_c24_rounded_shell.rs` `a_fully_rounded_block_hollows_far_from_the_origin`.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `post-bevel-offset-reach-uncertified`
+
+**solidcore refuses every offset of a chamfer on the re-entrant corner of a block and a round post (ReachUncertified). scx builds the closed form, in and out, including past the end of the flat wall.**
+- Input: block 23 x 22.75 x 18.5 at (-11.5, -11.375, -9.25), joined with a post of radius 7 and height 13 at (-11, 3, -1.5). The vertical concave edge at x = -11.5, y ~ 9.98 is chamfered 1 (equal). Then the chamfer face is offset by -0.9 to 0.3 (offset_faces). The probe also ran radii 3/5/9 and the wall 2 mm either side of the axis.
+- Truth: the wedge is a prism 10.75 high over a 2D section: the triangle (corner, wall point, circle point) less the circular segment. Past the block corner it is the polygon (corner, block corner, point on the return face's plane, circle point) less the segment. The ruling's ends lie at the circle point.
+- solidcore (pin 040be9a512, fixes on, offset_faces under Proved and Closed): every offset refused, "the offset is refused at face N: how far its neighbours extend to meet it has no certified bound". 6 shapes x 24 offsets.
+- scx (PR #214, voki6): builds the closed form. Volume rel <= 1e-9, ruling ends <= 1e-7, Full clean. Refusals remain beyond the PR's reach: past the corner with the post axis outside the block (chamfer 0.5 or flipped post), and points just short of the outward tangency.
+- Row: none for the pin. Evidence: crates/scx-offset/tests/direct.rs `the_two_ends_of_a_ruling_extend_the_same_branch`, `a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post`.
+- Seen: pin 040be9a512.
