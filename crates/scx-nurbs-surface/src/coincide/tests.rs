@@ -10,7 +10,9 @@
 // `apart_surfaces_are_not_certified`,
 // `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical`,
 // `the_exact_work_budget_answers_not_certified_once_spent`,
-// `the_probes_and_the_cell_witness_disprove_only_surfaces_apart`.
+// `the_probes_and_the_cell_witness_disprove_only_surfaces_apart`,
+// `a_knot_goes_into_a_degree_one_curve_between_its_points`,
+// `a_knot_goes_in_beside_its_equal_on_a_rational_curve`.
 //! Tests of the certified coincidence.
 
 use scx_num::fmath::{cos, sin};
@@ -916,4 +918,45 @@ fn the_probes_and_the_cell_witness_disprove_only_surfaces_apart() {
     assert!(cell_apart((&a, &near), m, cell, tol));
     assert!(!cell_apart((&a, &a), m, cell, tol));
     assert!(!cell_apart((&a, &close), m, cell, tol));
+}
+
+fn homogeneous(rows: &[[f64; 4]]) -> Vec<[Rational; 4]> {
+    rows.iter().map(|r| r.map(rat)).collect()
+}
+
+/// A degree-one insertion replaces no point: the one new point is the segment's at the knot,
+/// here `3/4 a + 1/4 b` of the homogeneous ends.
+#[test]
+fn a_knot_goes_into_a_degree_one_curve_between_its_points() {
+    let mut knots: Vec<Rational> = [0.0, 0.0, 1.0, 1.0].map(rat).to_vec();
+    let mut points = homogeneous(&[[0.0, 4.0, 8.0, 1.0], [8.0, 0.0, 8.0, 2.0]]);
+    let done = insert_knot_exact(&mut knots, 1, &mut points, &rat(0.25));
+    assert_eq!(done, Some(()));
+    assert_eq!(knots, [0.0, 0.0, 0.25, 1.0, 1.0].map(rat));
+    assert_eq!(
+        points,
+        homogeneous(&[
+            [0.0, 4.0, 8.0, 1.0],
+            [2.0, 3.0, 8.0, 1.25],
+            [8.0, 0.0, 8.0, 2.0],
+        ])
+    );
+}
+
+/// A second `1/2` in a rational quadratic: Boehm's ratios there are `1/2` and `0`, so the points
+/// are `a, b, (b + c) / 2, c, d` of the homogeneous ones, with the knot beside its equal.
+#[test]
+fn a_knot_goes_in_beside_its_equal_on_a_rational_curve() {
+    let mut knots: Vec<Rational> = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0].map(rat).to_vec();
+    let (a, b, c, d) = (
+        [1.0, 0.0, 0.0, 1.0],
+        [2.0, 4.0, 0.0, 2.0],
+        [6.0, 8.0, 2.0, 0.5],
+        [9.0, 1.0, 3.0, 1.0],
+    );
+    let mut points = homogeneous(&[a, b, c, d]);
+    let done = insert_knot_exact(&mut knots, 2, &mut points, &rat(0.5));
+    assert_eq!(done, Some(()));
+    assert_eq!(knots, [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0].map(rat));
+    assert_eq!(points, homogeneous(&[a, b, [4.0, 6.0, 1.0, 1.25], c, d]));
 }

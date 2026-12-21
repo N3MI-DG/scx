@@ -1027,6 +1027,10 @@ fn insert_knot_exact(
     if p == 0 || k > n || k.checked_add(1)? > knots.len() {
         return None;
     }
+    // Room for one more of each before either is touched: a capacity that cannot be had declines
+    // the proof (as `try_vec` does) and leaves both as they were.
+    points.try_reserve(1).ok()?;
+    knots.try_reserve(1).ok()?;
     points.splice((head_end + 1)..k, changed);
     knots.splice((k + 1)..=k, [t.clone()]);
     Some(())
