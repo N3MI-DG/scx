@@ -1,3 +1,4 @@
+# Written for solidcorex. Apache-2.0.
 """Exercise shared arithmetic across repeated and distinct rigid placements."""
 from argparse import ArgumentParser
 from array import array
