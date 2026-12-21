@@ -19,8 +19,13 @@
 //! its own box, over all the sheet covers: the crease beside a rod's end disc runs outside
 //! the disc's rim, and the disc grows by the round's section (row PF6104). A crease across the
 //! round's seam (the section at the edge's vertex, where the net starts and ends) is traced in
-//! two pieces, each from rail 0 to the net's end, meeting on the rib ([`Seam`]). Then, in one
-//! draft:
+//! two pieces, each from rail 0 to the net's end, meeting on the rib ([`Seam`]). Where both
+//! rails run past a planar face (a rod's end disc below the lean where the boss's rail reaches
+//! its plane, row PF6104 topology ii), the crease is two arcs, each from rail 0 on to rail 1,
+//! and the round's part past them goes whole with the net's seam and the rib ([`Far`]): the
+//! plane cuts rail 1's support along its conic between the arcs' ends, which closes the cut
+//! face's loop and takes the place of rail 1's part past the plane, crossing the support's
+//! seam ([`far_cut`], [`far_wall`]). Then, in one draft:
 //! - each such edge is split at its crease's ends, and the crease takes the middle piece's
 //!   place in the cut face's loop ([`notch`]);
 //! - rail 0 is cut at the creases' ends and at the rib's vertex; its support loses the strip
@@ -367,7 +372,7 @@ pub(crate) fn ring(
         cx.stop,
     )?;
     let mut draft = body.edit();
-    let notched = notch(&mut draft, &creases).map_err(|()| unrolled(RollWhy::NotExact))?;
+    let notched = notch(&mut draft, &creases, *v0).map_err(|()| unrolled(RollWhy::NotExact))?;
     let round = write(
         &mut draft,
         face,
@@ -384,6 +389,13 @@ pub(crate) fn ring(
             if moved {
                 crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
             }
+        }
+    }
+    // a far crease's vertices on rail 1 and on the seam cover the arcs', the rail's and the
+    // conic's ends there
+    for f in notched.iter().filter_map(|n| n.far.as_ref()) {
+        for v in [f.rail[0], f.rail[1], f.seam_at] {
+            crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
         }
     }
     let Ok((done, changes)) = draft.finish(&doc) else {
@@ -446,14 +458,17 @@ fn write(
     // a crease across the round's seam (at most one): the round's part past it goes with the
     // rib's part from rail 0 to it, so rail 0 is kept from that crease's first end to its
     // second, not from the rib's vertex round to it
-    let wrap = creases.iter().position(|c| c.seam.is_some());
-    if creases.is_empty() || creases.iter().filter(|c| c.seam.is_some()).count() > 1 {
+    // likewise a crease whose arcs run on to rail 1 ([`Far`]): the round's part past it goes
+    // whole, with the rib
+    let wraps = |c: &Crease| c.seam.is_some() || c.far.is_some();
+    let wrap = creases.iter().position(wraps);
+    if creases.is_empty() || creases.iter().filter(|c| wraps(c)).count() > 1 {
         return Err(trim);
     }
     // rail 0's cuts: each other crease's two ends, beside each other in rail 0's order
     let mut cuts: Vec<(f64, VertexId, usize)> = Vec::with_capacity(2 * creases.len());
     for (k, (c, n)) in creases.iter().zip(notched).enumerate() {
-        if c.seam.is_some() {
+        if wraps(c) {
             continue;
         }
         for (t, v) in c.rail_t.into_iter().zip(n.ends) {
@@ -463,15 +478,26 @@ fn write(
     cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
     let o0 = r0.over;
     budget.charge(1)?;
-    let (first, last, rib_at) =
-        if let Some((c, n)) = wrap.and_then(|k| creases.get(k).zip(notched.get(k))) {
+    let wrapped = wrap.and_then(|k| creases.get(k).zip(notched.get(k)));
+    let far = wrapped.filter(|(c, _)| c.far.is_some());
+    let seam = wrapped.filter(|(c, _)| c.seam.is_some());
+    let (first, last, rib_at) = match wrapped {
+        Some((c, n)) if c.far.is_some() => (
+            (c.rail_t[0], n.ends[0]),
+            (c.rail_t[1], n.ends[1]),
+            n.ends[0],
+        ),
+        Some((c, n)) => {
             let at = n.at.ok_or_else(|| trim.clone())?;
             ((c.rail_t[0], n.ends[0]), (c.rail_t[1], n.ends[1]), at)
-        } else {
+        }
+        None => {
             let v = draft.add_vertex(scx_brep::VertexRecord::new(r0.curve.point(o0.min())))?;
             ((o0.min(), v), (o0.max(), v), v)
-        };
-    if wrap.is_some() && notched.iter().filter(|n| n.at.is_some()).count() != 1 {
+        }
+    };
+    let seamed = notched.iter().filter(|n| n.at.is_some()).count();
+    if wrap.is_some() && far.is_none() && seamed != 1 {
         return Err(trim);
     }
     let inside = cuts.iter().all(|c| c.0 > first.0 && c.0 < last.0);
@@ -502,54 +528,64 @@ fn write(
     }
     split_top(draft, top, edge, notched, &pieces, r0, bound0.as_ref())?;
     let bound1 = rail_bound(r1)?;
-    let (rail1, at1) = ring_wall(
-        draft,
-        wall,
-        edge,
-        v0,
-        r1,
-        bound1.as_ref(),
-        reach,
-        budget,
-        stop,
-    )?;
-    // the rib, from rail 0's vertex (or the crease across the seam) to rail 1's
-    let rs = rib0.curve.point(rib0.over.min());
-    let p0 = r0.curve.point(o0.min());
-    let p1 = r1.curve.point(r1.over.min());
-    let rib_fw = (rs - p0).length() <= (rs - p1).length();
-    let seam = wrap.and_then(|k| creases.get(k).zip(notched.get(k)));
-    let over = match seam.and_then(|(c, _)| c.seam.as_ref()) {
-        None => rib0.over,
-        Some(s) => {
-            let scx_curve::Inversion::Inside(on) = rib0
-                .curve
-                .invert_within(s.at, Some(&rib0.over), budget, stop)
-                .map_err(|e| curve_miss(e, || trim.clone()))?
-            else {
-                return Err(trim);
-            };
-            if (rib0.curve.point(on.at) - s.at).length() > reach {
-                return Err(trim);
+    // rail 1 on its support, and the rib with its span (none where the round's part past a
+    // far crease takes it)
+    let (rail1, rib) = if let Some((c, n)) = far {
+        let (Some(fr), Some(ids)) = (&c.far, &n.far) else {
+            return Err(trim);
+        };
+        let one = far_wall(draft, wall, edge, v0, r1, fr, ids, bound1.as_ref())?;
+        (vec![one], None)
+    } else {
+        let (rail1, at1) = ring_wall(
+            draft,
+            wall,
+            edge,
+            v0,
+            r1,
+            bound1.as_ref(),
+            reach,
+            budget,
+            stop,
+        )?;
+        // the rib, from rail 0's vertex (or the crease across the seam) to rail 1's
+        let rs = rib0.curve.point(rib0.over.min());
+        let p0 = r0.curve.point(o0.min());
+        let p1 = r1.curve.point(r1.over.min());
+        let rib_fw = (rs - p0).length() <= (rs - p1).length();
+        let over = match seam.and_then(|(c, _)| c.seam.as_ref()) {
+            None => rib0.over,
+            Some(s) => {
+                let scx_curve::Inversion::Inside(on) = rib0
+                    .curve
+                    .invert_within(s.at, Some(&rib0.over), budget, stop)
+                    .map_err(|e| curve_miss(e, || trim.clone()))?
+                else {
+                    return Err(trim);
+                };
+                if (rib0.curve.point(on.at) - s.at).length() > reach {
+                    return Err(trim);
+                }
+                let (a, b) = if rib_fw {
+                    (on.at, rib0.over.max())
+                } else {
+                    (rib0.over.min(), on.at)
+                };
+                Extent1d::new(a, b).ok_or_else(|| trim.clone())?
             }
-            let (a, b) = if rib_fw {
-                (on.at, rib0.over.max())
-            } else {
-                (rib0.over.min(), on.at)
-            };
-            Extent1d::new(a, b).ok_or_else(|| trim.clone())?
-        }
+        };
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: rib0.curve.clone(),
+                interval: over,
+            },
+            if rib_fw { [rib_at, at1] } else { [at1, rib_at] },
+        );
+        g.accuracy.clone_from(&rib0.sampled);
+        let rib = draft.add_edge(g)?;
+        draft.derive(rib, Origin::Vertex(v0))?;
+        (rail1, Some((rib, over, rib_fw)))
     };
-    let mut g = EdgeGeom::new(
-        EdgeShape::Curve {
-            curve: rib0.curve.clone(),
-            interval: over,
-        },
-        if rib_fw { [rib_at, at1] } else { [at1, rib_at] },
-    );
-    g.accuracy.clone_from(&rib0.sampled);
-    let rib = draft.add_edge(g)?;
-    draft.derive(rib, Origin::Vertex(v0))?;
     // the round's loop: rail 0's pieces and the creases in turn, the rib, rail 1, the rib back
     // (across the seam: from the crease's meeting on the rib, its first piece, rail 0's
     // pieces and the other creases, its second piece back to the rib)
@@ -610,19 +646,51 @@ fn write(
         uses.push(piece_use(p, id, sense.reversed())?);
         at = rib_at;
     }
-    if at != rib_at {
-        return Err(InsertError::Loop { face: top });
-    }
-    let (to1, to0) = if rib_fw {
-        (Sense::Forward, Sense::Reversed)
-    } else {
-        (Sense::Reversed, Sense::Forward)
+    let rail1_back = |uses: &mut Vec<EdgeUse>| {
+        for (id, span) in rail1.iter().rev() {
+            uses.push(EdgeUse::new(*id, Sense::Reversed, pc(&r1.on_blend, *span)));
+        }
     };
-    uses.push(EdgeUse::new(rib, to1, pc(&rib1.on_blend, over)));
-    for (id, span) in rail1.iter().rev() {
-        uses.push(EdgeUse::new(*id, Sense::Reversed, pc(&r1.on_blend, *span)));
+    match (rib, far) {
+        (Some((rib, over, rib_fw)), _) => {
+            if at != rib_at {
+                return Err(InsertError::Loop { face: top });
+            }
+            let (to1, to0) = if rib_fw {
+                (Sense::Forward, Sense::Reversed)
+            } else {
+                (Sense::Reversed, Sense::Forward)
+            };
+            uses.push(EdgeUse::new(rib, to1, pc(&rib1.on_blend, over)));
+            rail1_back(&mut uses);
+            uses.push(EdgeUse::new(rib, to0, pc(&rib0.on_blend, over)));
+        }
+        // a far crease: from its second end on rail 0, its second piece to rail 1, rail 1
+        // back, its first piece back to rail 0
+        (None, Some((c, n))) => {
+            let (Some(fr), Some(ids), [p0, p1]) = (&c.far, &n.far, c.pieces.as_slice()) else {
+                return Err(InsertError::Loop { face: top });
+            };
+            if at != n.ends[1] {
+                return Err(InsertError::Loop { face: top });
+            }
+            let along = |from_rail: bool| {
+                if from_rail {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                }
+            };
+            uses.push(piece_use(p1, ids.pieces[1], along(fr.from_rail[1]))?);
+            rail1_back(&mut uses);
+            uses.push(piece_use(
+                p0,
+                ids.pieces[0],
+                along(fr.from_rail[0]).reversed(),
+            )?);
+        }
+        (None, None) => return Err(InsertError::Loop { face: top }),
     }
-    uses.push(EdgeUse::new(rib, to0, pc(&rib0.on_blend, over)));
     let surface = &face.surface;
     if !crate::insert::fit_loop(&mut uses, 0, &surface.domain()) {
         return Err(InsertError::Loop { face: top });
@@ -968,6 +1036,92 @@ fn ring_wall(
     Ok((pieces, start))
 }
 
+/// Puts rail 1's part kept by a [`Far`] crease in place of the edge on the cylinder `wall`,
+/// closed by the plane's conic: in the rail's sense, the conic from the seam back to the first
+/// arc's end, the rail to the second's, and the conic on to the seam. The seam's piece below
+/// the conic goes, with the edge's vertex `v0` and the edge itself. The rail's edge and span.
+///
+/// # Errors
+///
+/// [`InsertError::Trim`] where the rail's ends do not rise; [`InsertError::Loop`] where the
+/// cylinder's loop is not as read.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one write, each read once"
+)]
+fn far_wall(
+    draft: &mut Draft,
+    wall: FaceId,
+    edge: EdgeId,
+    v0: VertexId,
+    r1: &FaceRail,
+    fr: &Far,
+    ids: &FarIds,
+    bound: Option<&Arc<Recorded>>,
+) -> Result<(EdgeId, Extent1d), InsertError> {
+    let lost = InsertError::Loop { face: wall };
+    let span =
+        Extent1d::new(fr.rail_t[0], fr.rail_t[1]).ok_or(InsertError::Trim { edge, vertex: v0 })?;
+    let id = draft.add_edge(EdgeGeom::new(
+        EdgeShape::Curve {
+            curve: r1.curve.clone(),
+            interval: span,
+        },
+        ids.rail,
+    ))?;
+    draft.derive(id, Origin::Edge(edge))?;
+    let pc = |curve: &Curve2, interval: Extent1d| UseGeom::Pcurve {
+        curve: curve.clone(),
+        interval,
+    };
+    let mut rail = EdgeUse::new(id, Sense::Forward, pc(&r1.on_support, span));
+    rail.bound = bound.cloned();
+    let [w0, w1] = &fr.on_wall;
+    let news = [
+        EdgeUse::new(ids.arcs[0], Sense::Reversed, pc(w0, fr.over[0])),
+        rail,
+        EdgeUse::new(ids.arcs[1], Sense::Reversed, pc(w1, fr.over[1])),
+    ];
+    let surface = draft
+        .face(wall)
+        .ok_or_else(|| lost.clone())?
+        .record()
+        .surface
+        .clone();
+    let mine = [ids.arcs[0], id, ids.arcs[1]];
+    let mut fitted = true;
+    let n = draft.edit_face(wall, |r| {
+        let mut n = 0;
+        for l in &mut r.loops {
+            l.uses.retain(|u| u.edge != ids.lower);
+            if let Some(k) = l.uses.iter().position(|u| u.edge == edge) {
+                let sense = l.uses.get(k).map_or(Sense::Forward, |u| u.sense);
+                // the edge's use ran in the rail's sense, or against it
+                let mut put: Vec<EdgeUse> = news.to_vec();
+                if sense == Sense::Reversed {
+                    put.reverse();
+                    for u in &mut put {
+                        u.sense = u.sense.reversed();
+                    }
+                }
+                l.uses.splice(k..=k, put);
+                n += 1;
+            }
+            if let Some(k) = l.uses.iter().position(|u| !mine.contains(&u.edge)) {
+                fitted &= crate::insert::fit_loop(&mut l.uses, k, &surface.domain());
+            }
+        }
+        n
+    });
+    if n != Some(1) || !fitted {
+        return Err(lost);
+    }
+    draft.remove_edge(ids.lower).ok_or_else(|| lost.clone())?;
+    draft.remove_edge(edge).ok_or_else(|| lost.clone())?;
+    draft.remove_vertex(v0).ok_or(lost)?;
+    Ok((id, span))
+}
+
 /// Moves each crease end that lies past rail 0's support face (row `PF2397`) to rail 0's
 /// crossing of that face's boundary, so every use of the rail's pieces stays inside its
 /// face's domain.
@@ -1025,7 +1179,7 @@ fn onto_support(
             }
             // away from the round's part past the crease: past the other end, or (a crease
             // across the round's seam, which goes with the part past it) towards it
-            let wraps = c.seam.is_some();
+            let wraps = c.seam.is_some() || c.far.is_some();
             let dir = if (rt >= other) == wraps { -1.0 } else { 1.0 };
             // a parameter inside: the step doubled from the end's own spacing
             let mut step = f64::EPSILON * rt.abs().max(1.0);
@@ -1095,6 +1249,18 @@ struct Notch {
     ends: [VertexId; 2],
     at: Option<VertexId>,
     middle: EdgeId,
+    far: Option<FarIds>,
+}
+
+/// A [`Far`] crease's parts in the draft: its two pieces' edges, their vertices on rail 1,
+/// the conic's two edges (from piece 0's end to the seam, and on), the vertex on the seam and
+/// the seam's piece below it (from the edge's vertex), which goes.
+struct FarIds {
+    pieces: [EdgeId; 2],
+    rail: [VertexId; 2],
+    arcs: [EdgeId; 2],
+    seam_at: VertexId,
+    lower: EdgeId,
 }
 
 /// Splits each crease's shared edge at its two ends and puts the crease in place of the
@@ -1104,7 +1270,7 @@ struct Notch {
 /// pcurve's interval and its accuracy record.
 type ChainPiece = (EdgeId, Sense, Curve2, Extent1d, Option<Arc<Recorded>>);
 
-fn notch(draft: &mut Draft, creases: &[Crease]) -> Result<Vec<Notch>, ()> {
+fn notch(draft: &mut Draft, creases: &[Crease], v0: VertexId) -> Result<Vec<Notch>, ()> {
     let mut out = Vec::with_capacity(creases.len());
     for c in creases {
         let [lo, hi] = if c.edge_t[0] <= c.edge_t[1] {
@@ -1128,8 +1294,15 @@ fn notch(draft: &mut Draft, creases: &[Crease]) -> Result<Vec<Notch>, ()> {
             None => None,
         };
         // each piece's edge, its sense along the crease, and its pcurve on the cut face
-        let mut chain: Vec<ChainPiece> = Vec::with_capacity(2);
-        for (k, p) in c.pieces.iter().enumerate() {
+        let mut chain: Vec<ChainPiece> = Vec::with_capacity(4);
+        let mut far = None;
+        if let Some(fr) = &c.far {
+            let (chain4, ids) = far_chain(draft, c, fr, by_end, v0)?;
+            chain = chain4;
+            far = Some(ids);
+        }
+        // (a far crease's chain is [`far_chain`]'s)
+        for (k, p) in c.pieces.iter().enumerate().filter(|_| c.far.is_none()) {
             let d = p.branch.curve.domain();
             let over = Extent1d::new(d.min(), d.max()).ok_or(())?;
             // the piece's ends in its branch's order, and whether that is the crease's
@@ -1209,9 +1382,250 @@ fn notch(draft: &mut Draft, creases: &[Crease]) -> Result<Vec<Notch>, ()> {
             ends: by_end,
             at,
             middle,
+            far,
         });
     }
     Ok(out)
+}
+
+/// A [`Far`] crease's chain on the cut face, from its first end on rail 0 to its second:
+/// piece 0 to rail 1, the conic to the seam of rail 1's support and on to piece 1's end, and
+/// piece 1 back to rail 0; the seam split where the plane crosses it, its piece from the
+/// edge's vertex `v0` the one that goes.
+fn far_chain(
+    draft: &mut Draft,
+    c: &Crease,
+    fr: &Far,
+    by_end: [VertexId; 2],
+    v0: VertexId,
+) -> Result<(Vec<ChainPiece>, FarIds), ()> {
+    let [p0, p1] = c.pieces.as_slice() else {
+        return Err(());
+    };
+    let [o0, o1] = fr.over;
+    let [r0, r1] = [o0.min(), o1.max()].map(|t| {
+        draft
+            .add_vertex(scx_brep::VertexRecord::new(fr.arc.point(t)))
+            .map_err(|_| ())
+    });
+    let rail = [r0?, r1?];
+    let ends = draft.edge(fr.seam).map(scx_brep::Edge::ends).ok_or(())?;
+    if !ends.contains(&v0) {
+        return Err(());
+    }
+    let (seam_at, upper) = draft.split_edge(fr.seam, fr.seam_t).map_err(|_| ())?;
+    let lower = if ends[0] == v0 { fr.seam } else { upper };
+    // each piece's edge, ends in its branch's order; along the chain piece 0 runs from rail 0
+    // to rail 1, piece 1 back
+    let mut piece = |first: bool, p: &Piece, q: VertexId, r: VertexId, from_rail: bool| {
+        let d = p.branch.curve.domain();
+        let over = Extent1d::new(d.min(), d.max()).ok_or(())?;
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::clone(&p.branch.curve)),
+                interval: over,
+            },
+            if from_rail { [q, r] } else { [r, q] },
+        );
+        g.accuracy.clone_from(&p.accuracy);
+        let id = draft.add_edge(g).map_err(|_| ())?;
+        let sense = if from_rail == first {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let item: ChainPiece = (
+            id,
+            sense,
+            p.branch.pcurves[1].clone(),
+            over,
+            p.on_face.clone(),
+        );
+        Ok::<_, ()>(item)
+    };
+    let first = piece(true, p0, by_end[0], rail[0], fr.from_rail[0])?;
+    let second = piece(false, p1, by_end[1], rail[1], fr.from_rail[1])?;
+    // the conic between, from piece 0's end through the seam to piece 1's
+    let mut arc = |span: Extent1d, ab: [VertexId; 2]| {
+        draft
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: fr.arc.clone(),
+                    interval: span,
+                },
+                ab,
+            ))
+            .map_err(|_| ())
+    };
+    let arcs = [arc(o0, [rail[0], seam_at])?, arc(o1, [seam_at, rail[1]])?];
+    let [f0, f1] = fr.on_face.clone();
+    let ids = FarIds {
+        pieces: [first.0, second.0],
+        rail,
+        arcs,
+        seam_at,
+        lower,
+    };
+    let chain = vec![
+        first,
+        (arcs[0], Sense::Forward, f0, o0, None),
+        (arcs[1], Sense::Forward, f1, o1, None),
+        second,
+    ];
+    Ok((chain, ids))
+}
+
+/// The cut of rail 1's support by the plane of a face both rails run past ([`Far`]): the
+/// plane's section of the support (`scx_ssi::analytic::section_by_plane`, a conic) through
+/// both arcs' ends on rail 1, run from the first through the support's seam to the second
+/// (the seam runs from the edge's vertex, the net's start, past the plane: the arc it
+/// crosses is the one on the round's side, nearer rail 1's start than the other), with its
+/// exact pcurves on the plane and the support (`scx_surface::pcurve_of`).
+///
+/// `ends`: each arc's end on rail 1, rail 1's parameter there and whether the arc starts on
+/// rail 0. `reach`: how far an end may stand from the section (the arcs' bounds and rail 1's).
+///
+/// # Errors
+///
+/// `refused` where the plane's section is not one closed conic through both ends, the seam is
+/// not a line crossing the plane on the arc on the round's side, or a pcurve has no closed
+/// form; a spent budget or a stop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one cut, each read once"
+)]
+fn far_cut(
+    body: &Brep,
+    r1: &FaceRail,
+    face: &Surface,
+    plane: &scx_surface::Plane,
+    fbox: &Extent2d,
+    ends: [(Point3, f64, bool); 2],
+    reach: f64,
+    res: scx_num::units::Resolution,
+    refused: impl Fn() -> InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Far, InsertError> {
+    use core::f64::consts::TAU;
+    let wall = body.face(r1.face).ok_or_else(&refused)?;
+    let wbox = wall.uv_box().ok_or_else(&refused)?;
+    let fine = scx_num::units::Resolution::new(res.approx()).unwrap_or(res);
+    let scx_surface::Closed::Solved(scx_ssi::analytic::Intersection::Pieces { curves, .. }) =
+        scx_ssi::analytic::section_by_plane(wall.surface(), &wbox, plane, fbox, fine)
+    else {
+        return Err(refused());
+    };
+    let [(e0, s0, f0), (e1, s1, f1)] = ends;
+    // the closed conic through both ends, and its parameters there
+    let mut found = None;
+    for c in curves {
+        if !matches!(c.curve, Curve::Ellipse(_) | Curve::Circle(_))
+            || c.near != scx_num::units::Length::ZERO
+        {
+            continue;
+        }
+        let mut t = [0.0; 2];
+        let mut on = true;
+        for (slot, p) in t.iter_mut().zip([e0, e1]) {
+            let i = c
+                .curve
+                .invert_within(p, None, budget, stop)
+                .map_err(|e| curve_miss(e, &refused))?;
+            // a NaN is no incidence
+            if i.foot().distance <= reach {
+                *slot = i.foot().at;
+            } else {
+                on = false;
+            }
+        }
+        if on {
+            found = Some((c.curve, t));
+            break;
+        }
+    }
+    let (curve, [t0, t1]) = found.ok_or_else(&refused)?;
+    // the support's seam (the edge its loop uses twice), a line, where it crosses the plane
+    let all: Vec<EdgeId> = wall
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .collect();
+    let seam = all
+        .iter()
+        .copied()
+        .find(|e| all.iter().filter(|x| *x == e).count() == 2)
+        .ok_or_else(&refused)?;
+    let Some(EdgeShape::Curve {
+        curve: line @ Curve::Line(_),
+        interval,
+    }) = body.edge(seam).map(|x| x.shape().clone())
+    else {
+        return Err(refused());
+    };
+    let (a, b) = (line.point(interval.min()), line.point(interval.max()));
+    let n = Vec3::from(plane.frame().z());
+    let o = plane.frame().origin();
+    let across = n.dot(b - a);
+    let k = n.dot(o - a) / across;
+    // the line's point is affine in its parameter: the crossing's parameter in closed form
+    let inside = 0.0 < k && k < 1.0;
+    if !inside {
+        return Err(refused());
+    }
+    let seam_t = interval.min() + k * interval.length();
+    let x = line.point(seam_t);
+    let at_seam = curve
+        .invert_within(x, None, budget, stop)
+        .map_err(|e| curve_miss(e, &refused))?;
+    let on = at_seam.foot().distance <= reach;
+    if !on {
+        return Err(refused());
+    }
+    // run from the first end through the seam to the second: the conic as it is where the
+    // seam comes first going up from the first end, else reversed (`C'(t) = C(-t)`)
+    let up = (at_seam.foot().at - t0).rem_euclid(TAU);
+    let to = (t1 - t0).rem_euclid(TAU);
+    let apart = up > 0.0 && to > 0.0 && up != to;
+    if !apart {
+        return Err(refused());
+    }
+    let (arc, start, mid, end) = if up < to {
+        (curve, t0, t0 + up, t0 + to)
+    } else {
+        (curve.reversed(), -t0, -t0 + (TAU - up), -t0 + (TAU - to))
+    };
+    // the arc on the round's side: rail 1's start (on the net's seam, past the plane) nearer
+    // its middle than the other arc's
+    let r1s = r1.curve.point(r1.over.min());
+    let inner = arc.point(0.5 * (start + end));
+    let outer = arc.point(end + 0.5 * (TAU - (end - start)));
+    let nearer = (r1s - inner).length() < (r1s - outer).length();
+    if !nearer {
+        return Err(refused());
+    }
+    let over = [
+        Extent1d::new(start, mid).ok_or_else(&refused)?,
+        Extent1d::new(mid, end).ok_or_else(&refused)?,
+    ];
+    let pc = |s: &Surface, o: Extent1d| scx_surface::pcurve_of(&arc, s, o, res).ok();
+    let (Some(f0p), Some(f1p), Some(w0p), Some(w1p)) = (
+        pc(face, over[0]),
+        pc(face, over[1]),
+        pc(wall.surface(), over[0]),
+        pc(wall.surface(), over[1]),
+    ) else {
+        return Err(refused());
+    };
+    Ok(Far {
+        rail_t: [s0, s1],
+        from_rail: [f0, f1],
+        arc,
+        over,
+        on_face: [f0p, f1p],
+        on_wall: [w0p, w1p],
+        seam,
+        seam_t,
+    })
 }
 
 /// One crease: where the round's sheet meets a face of the body across a sharp edge its rail
@@ -1233,6 +1647,31 @@ struct Crease {
     /// Each end moved from the branch's own end to rail 0's crossing of its support's
     /// boundary ([`onto_support`]): its vertex covers the gap between them.
     moved: [bool; 2],
+    /// Where the crease's two arcs each run from rail 0 on to rail 1 ([`Far`]).
+    far: Option<Far>,
+}
+
+/// A crease of two arcs, each from rail 0 to rail 1: both rails run past the cut face's
+/// plane, so the round's part past it goes whole, the net's seam with it (row PF6104 below
+/// lean 29.87, the rib past the plane too). Its pieces are in rail 0's order; between their ends on rail 1 the plane
+/// cuts rail 1's support along a conic ([`far_cut`]), which takes the place of rail 1's part
+/// past the plane on the support and closes the cut face's loop, crossing the support's seam.
+struct Far {
+    /// Rail 1's parameter at each piece's end on it, rising.
+    rail_t: [f64; 2],
+    /// Whether each piece's branch starts on rail 0.
+    from_rail: [bool; 2],
+    /// The section of rail 1's support by the plane, run from piece 0's end through the
+    /// support's seam to piece 1's.
+    arc: Curve,
+    /// Its spans: from piece 0's end to the seam, and on to piece 1's end.
+    over: [Extent1d; 2],
+    /// Each span's pcurve on the cut face's plane and on rail 1's support.
+    on_face: [Curve2; 2],
+    on_wall: [Curve2; 2],
+    /// Rail 1's support's seam and its parameter where the plane crosses it.
+    seam: EdgeId,
+    seam_t: f64,
 }
 
 /// A crease across the round's seam: the net, traced whole round the edge from the edge's
@@ -1265,7 +1704,9 @@ struct Piece {
 ///
 /// `refused` ([`InsertError::Unrolled`], [`RollWhy::NotExact`]) where a pair is refused or a
 /// crease is neither one arc with both ends on rail 0 and on the shared edge nor two meeting
-/// on the round's seam (a crease running on to rail 1, both rails past the face: row PF6104).
+/// on the round's seam nor two each from rail 0 on to rail 1 with the rib past the plane
+/// ([`Far`]): a crease from rail 1 back to it, the rib dipping back across the plane (row
+/// PF6104 topology iii, leans 29.87 to 30.31236), is refused.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of one trace, each read once"
@@ -1442,8 +1883,29 @@ fn creases(
                 }
                 Ok((r.at, e.at))
             };
+        // a branch's end on rail 1 (its parameter there), within the branch's bound and the
+        // rail's gap to the net
+        let r1 = &face.rails[1];
+        let rail1_acc = tol + gap + r1.bound.unwrap_or(0.0);
+        let on_rail1 = |q: Point3, budget: &mut Budget| -> Result<(f64, f64), InsertError> {
+            let scx_curve::Inversion::Inside(r) = r1
+                .curve
+                .invert_within(q, Some(&r1.over), budget, cx.stop)
+                .map_err(|e| curve_miss(e, not_exact))?
+            else {
+                return Err(not_exact());
+            };
+            Ok((r.at, (r1.curve.point(r.at) - q).length()))
+        };
+        let own_of = |branch: usize| -> Option<f64> {
+            traced
+                .branches
+                .get(branch)
+                .map(|b| b.certificate.curve.cert(Reads::NONE).bound.mm())
+        };
         let mut rail_t = [0.0; 2];
         let mut edge_t = [0.0; 2];
+        let mut far = None;
         let (pieces, seam) = match ends.as_slice() {
             // one arc from rail 0 back to rail 0
             [(k, pts, [false, false])] => {
@@ -1501,6 +1963,78 @@ fn creases(
                 ];
                 (pieces, Some(Seam { at: x0, rail_end }))
             }
+            // two arcs, each from rail 0 on to rail 1: both rails run past the face (row
+            // PF6104 below lean 29.87); the round's part past them goes whole, the net's
+            // seam with it ([`Far`])
+            [a, b] if a.2 == [false, false] && b.2 == [false, false] => {
+                let Surface::Plane(plane) = f.surface() else {
+                    return Err(not_exact());
+                };
+                // per arc: its end on rail 0 (rail 0's and the edge's parameters), on rail 1
+                // (rail 1's, and the point), whether it starts on rail 0, its bound
+                let mut two = Vec::with_capacity(2);
+                for e in [a, b] {
+                    let own = own_of(e.0).ok_or_else(not_exact)?;
+                    let [q0, q1] = e.1;
+                    let ((t0, d0), (t1, d1)) = (on_rail1(q0, budget)?, on_rail1(q1, budget)?);
+                    // the end on rail 1 is the nearer; the other must be on rail 0 and the edge
+                    let (from_rail, t, d, q, p) = if d1 < d0 {
+                        (true, t1, d1, q0, q1)
+                    } else {
+                        (false, t0, d0, q1, q0)
+                    };
+                    // a NaN is no incidence
+                    let on = d <= rail1_acc + own;
+                    if !on {
+                        return Err(not_exact());
+                    }
+                    let (rt, et) = on_rail_edge(q, e.0, budget)?;
+                    two.push((rt, et, t, from_rail, e.0, p, own));
+                }
+                two.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let [lo, hi] = two.as_slice() else {
+                    return Err(not_exact());
+                };
+                // both rails rise from the first arc to the second, and the part of rail 0 kept
+                // between them lies on the joint's side of the plane, the net's start (its
+                // seam) past it
+                let n = Vec3::from(plane.frame().z());
+                let o = plane.frame().origin();
+                let side = |x: Point3| n.dot(x - o);
+                let joint = match body.edge(face.edge).map(|x| x.shape().clone()) {
+                    Some(EdgeShape::Curve { curve, interval }) => curve.point(interval.mid()),
+                    _ => return Err(not_exact()),
+                };
+                let kept = side(rail.curve.point(0.5 * (lo.0 + hi.0))) * side(joint);
+                let gone = side(rail.curve.point(rail.over.min())) * side(joint);
+                // a NaN is no side
+                let ordered = lo.2 < hi.2 && kept > 0.0 && gone < 0.0;
+                if !ordered {
+                    return Err(not_exact());
+                }
+                rail_t = [lo.0, hi.0];
+                edge_t = [lo.1, hi.1];
+                far = Some(far_cut(
+                    body,
+                    r1,
+                    f.surface(),
+                    plane,
+                    &fbox,
+                    [(lo.5, lo.2, lo.3), (hi.5, hi.2, hi.3)],
+                    rail1_acc + lo.6.max(hi.6),
+                    res,
+                    not_exact,
+                    budget,
+                    cx.stop,
+                )?);
+                (
+                    vec![
+                        piece(traced.branches.get(lo.4).ok_or_else(not_exact)?),
+                        piece(traced.branches.get(hi.4).ok_or_else(not_exact)?),
+                    ],
+                    None,
+                )
+            }
             _ => return Err(not_exact()),
         };
         let mut recorded = Vec::with_capacity(pieces.len());
@@ -1515,6 +2049,7 @@ fn creases(
             rail_t,
             edge_t,
             moved: [false; 2],
+            far,
         });
     }
     Ok(out)

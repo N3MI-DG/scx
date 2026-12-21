@@ -8,6 +8,14 @@
 //! past the rim on `a`'s wall continued and is cut by the disc's plane, the disc growing by
 //! the round's section there (the crease trim, as for every round past its face's edge).
 //!
+//! Below lean 29.87 the rail on `b` passes the disc's plane too, and so does the whole rib at
+//! the round's seam (the reported 29, and 28; the joint itself reaches the disc near 27.4;
+//! between 29.87 and 30.31236 see the last test): the crease on the disc is two
+//! arcs, each from the rail on `a` to the rail on `b`, the round's part past the plane goes
+//! whole (its seam and rib with it), and the plane cuts `b`'s wall along its ellipse between
+//! the arcs' ends, the disc growing by the round's section there. The same truth applies
+//! (the field's flux through the plane is zero).
+//!
 //! Truth, derived apart from both kernels: the union's volume is `6 pi` plus `b` outside `a`
 //! (a double Gauss integral over `b`'s disc of how far each line along `b` runs past `a`'s
 //! wall), 20.404204099131 and 20.403933062297, scx's union within 2e-12; the round adds the
@@ -125,6 +133,9 @@ fn a_leaning_boss_s_round_run_past_the_rod_s_end_is_cut_by_its_end_disc() {
     for (lean, union, adds) in [
         (30.5, 20.404_204_099_131, 0.016_321_584_758),
         (30.7, 20.403_933_062_297, 0.016_186_638_657),
+        // both rails past the disc's plane: the crease from the rod's rail to the boss's
+        (29.0, 20.406_363_258_026, 0.013_775_284_950),
+        (28.0, 20.407_938_470_474, 0.009_813_242_648),
     ] {
         let body = joined(lean);
         assert!((vol(&body) - union).abs() <= 1e-9, "lean {lean}: the union");
@@ -165,16 +176,17 @@ fn a_leaning_boss_s_round_run_past_the_rod_s_end_is_cut_by_its_end_disc() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// Row `PF6104`'s open part: below lean 30.31236 `b`'s rail passes the disc's plane too, and
-/// the crease on the disc ends on it (lean 30.3, just below, and the reported 29). The crease
-/// ring takes only a crease from rail 0 back to rail 0, or two meeting on the round's seam,
-/// each rail end on rail 0 and on the edge it crosses within their reach; a crease ending on
-/// rail 1 is neither, so it refuses there as the roll's unfinished class (`Unrolled`,
-/// `NotExact`), the refusal main gives, and builds no solid with a wrong crease.
+/// Row `PF6104`'s open part (topology iii): between leans 29.87 and 30.31236 both rails run
+/// past the disc's plane but the rib at the round's seam dips back across it (its lowest `x`,
+/// the ball's centre less 0.1, under 3), so the plane cuts the round in two: a crease from
+/// the rail on `a` back to it across the seam (the disc's crescent) and one from the rail on
+/// `b` back to it across the seam (a planar crescent on `b`'s ellipse, a face of its own).
+/// The crease ring takes neither pairing, so it refuses there as the roll's unfinished class
+/// (`Unrolled`, `NotExact`), the refusal main gives, and builds no solid with a wrong crease.
 #[test]
-fn a_crease_ending_on_the_boss_s_rail_is_refused() {
+fn a_rib_dipping_back_across_the_disc_s_plane_is_refused() {
     let mut failed = Vec::new();
-    for lean in [30.3, 29.0] {
+    for lean in [30.3, 30.0] {
         let body = joined(lean);
         let edges = joint(&body, lean);
         assert_eq!(edges.len(), 1, "lean {lean}: one joint edge");
