@@ -26,6 +26,10 @@
 //!   bound's far end. Equal slopes on different surfaces never meet:
 //!   [`NoClosure::NoMeet`](crate::NoClosure::NoMeet).
 //!
+//! **The pierced hole.** The wall of a hole that runs through the deleted faces is one surface
+//! on either side of them, and its two mouths are the rims: the gap is the longest run of a
+//! ruling between them, split as above.
+//!
 //! **The collapse** (`PT39`, blend-removal 9). Each neighbour of a collapse grows over its
 //! spokes' added parts and the new edge between its runs; its reach bounds the distance of
 //! every point of them from the gap edges it had (a branch and bound on their parameters, each

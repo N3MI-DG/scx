@@ -17,11 +17,16 @@
 //! the second face's mouth edges stay as the edges the two faces share, and the heal makes them
 //! one face.
 //!
+//! **The reach** (`PT39`). The two faces of the hole's wall are one surface, so any split of the
+//! gap between their mouths closes it, as a ring's two supports on one surface do
+//! ([`crate::reach`]): where a face has a reach, the two together must cover the longest gap
+//! along a ruling ([`longest_gap`]). The dropped loops grow nothing and meet any reach.
+//!
 //! **What is decided, not tried.** The cycles' kinds are read off the gap: a cycle that is
 //! neither, a pair that is not on one surface, a mouth that is not one run round from a seam
 //! vertex, or seam vertices off one ruling, leave the gap to the routes after this one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeShape, EdgeUse, FaceId, FaceRecord, VertexId};
 use scx_curve::{Curve, Line};
@@ -29,8 +34,9 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use super::{
     Bound, Ins, Plan, Reach, gap_box, loop_cover, nth, one_surface, out_reversed, whole_loop,
@@ -144,12 +150,50 @@ fn winding(
     Ok(turn)
 }
 
+/// An upper bound of the longest run of a ruling of `wall` between its mouths on the deleted
+/// `faces`. Where they are one cylinder it is that cylinder's chord along the wall's axis,
+/// longest on the ruling nearest its own axis (the wall's rulings stand off that axis by every
+/// distance within the wall's radius of the two axes'). It is never more than the faces' box
+/// along the axis, which alone bounds it over any other faces.
+fn longest_gap(work: &Work<'_, '_>, faces: &[FaceId], wall: &Cylinder) -> Result<f64, LocalError> {
+    let body = work.body;
+    let (o, k) = (wall.frame().origin(), wall.frame().z().as_vec());
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &g in faces {
+        for q in work.held.corners(&gap_box(body, work.held, g)?) {
+            let h = (q - o).dot(k);
+            (lo, hi) = (lo.min(h), hi.max(h));
+        }
+    }
+    let boxed = hi - lo;
+    let first = *nth(faces, 0)?;
+    for &g in faces {
+        if g != first && !one_surface(work, first, g)? {
+            return Ok(boxed);
+        }
+    }
+    let Some(Surface::Cylinder(bore)) = body.face(first).map(scx_brep::Face::surface) else {
+        return Ok(boxed);
+    };
+    let n = k.cross(bore.frame().z().as_vec());
+    let sin = n.length();
+    let off = ((o - bore.frame().origin()).dot(n) / sin).abs();
+    let (r, near) = (bore.radius().mm(), (off - wall.radius().mm()).max(0.0));
+    let chord = 2.0 * fmath::sqrt(r * r - near * near) / sin;
+    Ok(if chord.is_finite() {
+        chord.min(boxed)
+    } else {
+        boxed
+    })
+}
+
 /// The closure of the [module](self), where the gap's `cycles` are its kinds; `None` where they
 /// are not.
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
+    reach: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Option<Reach>, LocalError> {
     let body = work.body;
@@ -225,6 +269,15 @@ pub(super) fn close(
         return Ok(None);
     };
     let interval = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
+    // The two faces' reaches, against the longest gap between their mouths.
+    if reach.contains_key(&m0.face) || reach.contains_key(&m1.face) {
+        let (o, surface) = (wall.frame().origin(), Surface::Cylinder(wall.clone()));
+        let far = o + axis * longest_gap(work, faces, &wall)?;
+        let ends = [(m0.face, &surface, o), (m1.face, &surface, far)];
+        if !crate::reach::ring(ends, true, faces, reach, work.tol)? {
+            return Ok(None);
+        }
+    }
     // The patch: the deleted faces, and each whole loop's cover.
     let mut patch: Option<Extent3d> = None;
     for &g in faces {

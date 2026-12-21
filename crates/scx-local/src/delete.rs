@@ -3435,7 +3435,7 @@ fn close(
         return Ok(reach);
     }
     // Whole hole loops and a hole pierced through between them ([`pierced`]).
-    if let Some(reach) = pierced::close(work, faces, cycles, plan)? {
+    if let Some(reach) = pierced::close(work, faces, cycles, reach, plan)? {
         return Ok(reach);
     }
     let [c] = cycles else {
