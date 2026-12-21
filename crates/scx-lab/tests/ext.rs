@@ -174,6 +174,21 @@ fn a_rounds_face_keeps_the_origins_of_the_faces_it_joins() {
     assert!((v - 21698.958397).abs() <= 1e-6, "{v}");
 }
 
+/// H, the whole rim chamfered 0.5 (row PF5986): each foot 0.5 along its face's section in the
+/// plane square to the rim (Brett's ruling D59). The section integrator of PF5366 (`hrim3.py`:
+/// the wedge's section in each normal plane of the rim, swept, 10-point Gauss on 8 and 16
+/// panels per quarter, 50 to 400 chords per face section) gives 23150.293600 at every
+/// resolution from 100 chords on (23150.293602 at 50), the base 23154.281738 less 3.988138.
+/// scx builds 9 faces at it (6e-6 high under Sample). The pin's 23150.323154 (10 faces) holds
+/// the setback at every station, short on the round: docs/12
+/// `chamfer-held-at-feet-short-on-a-round`.
+#[test]
+fn hole_rim_over_round_small_chamfer_has_the_d59_volume() {
+    let (v, faces) = built(HOLE_RIM_OVER_ROUND, &[("d", Value::Num(0.5))]);
+    assert!((v - 23_150.293_600).abs() <= 2e-5, "{v}");
+    assert_eq!(faces, 9);
+}
+
 /// E4, `torus(frame, R, r)`: a ring torus, volume 2 pi^2 R r^2 and one face.
 #[test]
 fn a_torus_has_its_closed_form_volume() {
