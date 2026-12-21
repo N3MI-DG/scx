@@ -751,7 +751,7 @@ fn a_sampled_heal_records_the_gate_on_every_route() {
         )
         .unwrap();
     let b = draft.finish(&doc).unwrap().0;
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
         let settings = Settings::new().with_proofs(proofs);
         for route in 0..3 {
             let mut scratch = Scratch::new();
