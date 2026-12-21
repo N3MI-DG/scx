@@ -809,3 +809,119 @@ fn a_spheres_display_mesh_draws_its_seam_alone() {
         scx_tess::tessellate(&body, &spec(0.016), &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(whole.edges.len(), 3);
 }
+
+fn without_meridian(body: Brep, id: scx_brep::FaceId, doc: Document) -> Brep {
+    use scx_brep::{LoopRecord, UseGeom};
+    use scx_num::vector2d::Point2;
+    let mut draft = body.into_draft();
+    let face = draft.face_mut(id).unwrap();
+    let outer = face.loops.remove(0);
+    let seam = outer.uses[0].edge;
+    for (i, v) in [(1, 0.), (3, 1.)] {
+        let mut pole = outer.uses[i].clone();
+        pole.geom = UseGeom::Point(Point2::new(0., v));
+        face.loops.insert(0, LoopRecord::new(vec![pole]));
+    }
+    draft.remove_edge(seam).unwrap();
+    draft
+        .finish_unoriented(&doc)
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn isolated_poles_follow_the_current_chord() {
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_cached};
+    let doc = Document::default();
+    let made = sphere(&Frame::WORLD, mm(5.), &doc).unwrap();
+    let body = without_meridian(made.body, made.faces.face, doc);
+    let mut cache = DisplayCache::default();
+    let stop = Stop::new();
+    // Cross a meridian count threshold without changing the wires.
+    for chord in [0.1, 0.09793, 0.09793, 0.1] {
+        let ask = spec(chord);
+        let mut budget = Budget::unlimited();
+        let fresh = display_mesh(&body, &ask, &mut budget, &stop).unwrap();
+        let mut cached = Budget::new(budget.used());
+        let got = display_mesh_cached(&body, &ask, &mut cache, &mut cached, &stop).unwrap();
+        assert_eq!(got, fresh);
+        assert_eq!(budget.used(), cached.used());
+    }
+}
+
+/// A spherical recess can lose the meridian at a union. Its rim
+/// still bounds the missing cap and each pole survives on its own.
+#[test]
+fn a_sphere_without_a_meridian_keeps_a_closed_mesh() {
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_cached, tessellate};
+    use scx_testkit::bodies::made::cut_sphere;
+    let doc = Document::default();
+    let stop = Stop::new();
+    for frame in [Frame::WORLD, at()] {
+        let made = cut_sphere(&frame, mm(5.), mm(2.25), &doc).unwrap();
+        let b = without_meridian(made.body, made.faces.sphere, doc);
+        let mut cache = DisplayCache::default();
+        for chord in [0.1, 0.01, 0.1] {
+            let ask = spec(chord);
+            on_forms("seamless", &display(&b, chord));
+            let fresh = display_mesh(&b, &ask, &mut Budget::unlimited(), &stop).unwrap();
+            let cached =
+                display_mesh_cached(&b, &ask, &mut cache, &mut Budget::unlimited(), &stop).unwrap();
+            assert_eq!(cached, fresh);
+            let mesh = tessellate(&b, &ask, &mut Budget::unlimited(), &stop).unwrap();
+            for (positions, triangles) in [
+                (mesh.positions.as_slice(), mesh.triangles.as_slice()),
+                (fresh.0.positions(), fresh.0.triangles()),
+            ] {
+                let mut sides = std::collections::BTreeMap::new();
+                let mut volume = 0.;
+                for tri in triangles {
+                    let [a, b, c] = tri.map(|i| positions[i as usize] - frame.origin());
+                    volume += a.dot(b.cross(c)) / 6.;
+                    for k in 0..3 {
+                        *sides.entry((tri[k], tri[(k + 1) % 3])).or_insert(0) += 1;
+                    }
+                }
+                assert!(
+                    sides
+                        .iter()
+                        .all(|(&(a, b), &n)| n == 1 && a != b && sides.contains_key(&(b, a)))
+                );
+                let h = 2.75;
+                let want = std::f64::consts::PI * (4. * 125. - h * h * (15. - h)) / 3.;
+                // The volume lost to sag is bounded by the retained
+                // spherical area 2 pi R (2 R - h) times that thickness.
+                let area = 2. * std::f64::consts::PI * 5. * (10. - h);
+                assert!((volume - want).abs() <= area * chord, "{volume} vs {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_virtual_meridian_obeys_the_size_field_on_both_sides() {
+    use scx_tess::{SizeField, tessellate};
+    let doc = Document::default();
+    let made = sphere(&Frame::WORLD, mm(5.), &doc).unwrap();
+    let body = without_meridian(made.body, made.faces.face, doc);
+    let ask = spec(0.1).with_size_field(SizeField::new(|_| Some(mm(0.5))));
+    let mesh = tessellate(&body, &ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    // Both copies must form a single path between the two poles.
+    let mut seam = std::collections::BTreeSet::new();
+    for tri in &mesh.triangles {
+        for j in 0..3 {
+            let (a, b) = (tri[j], tri[(j + 1) % 3]);
+            let [p, q] = [a, b].map(|i| mesh.positions[i as usize]);
+            if [p, q]
+                .into_iter()
+                .all(|v| v.y.abs() < 1e-10 && v.x >= -1e-10)
+            {
+                assert!(p.distance(q) <= 0.5 + 1e-12);
+                assert!(seam.insert((a, b)));
+            }
+        }
+    }
+    assert!(!seam.is_empty());
+    assert!(seam.iter().all(|&(a, b)| seam.contains(&(b, a))));
+}
