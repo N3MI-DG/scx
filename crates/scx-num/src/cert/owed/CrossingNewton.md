@@ -11,3 +11,6 @@ surface's domain is not checked against the face's trim. The pin refuses these c
 Owed: an enclosure of the six crossing equations over the box of parameters between the vertex's
 feet and the crossing found (an interval Newton or Krawczyk test) proving one root in it and
 none nearer the vertex, and each foot classified against its face's trim.
+Unused: named with its site (row PF6266, slice 2) before any result records it; no corner on
+these supports reaches a built body until the hole's springs and fill are built (slices 3 and
+4), where the hole's or the fill's basis gives it.
