@@ -20,8 +20,8 @@
 //!
 //! scx's analytic supports have no natural domain in an unbounded direction (the pin's
 //! planes and cylinders carry their NURB's, made over the body's face): there the face's
-//! own box in that parameter stands for it. A periodic direction is not grown: the run keeps
-//! to one period about the face's box (the pin's trace stops where it comes back onto
+//! own box in that parameter stands for it. A periodic direction's natural range is its whole
+//! turn, grown a tenth of a turn past each end (the pin's trace stops where it comes back onto
 //! itself, `extension_stops_on_closure`). The along-edge reach at an oblique end is ported
 //! ([`along_reach`], the pin's `oblique_end_reach` / `trace_reach_along`). With no closing
 //! extension the run's spine limit is a bound the grown domains always meet first
@@ -55,9 +55,46 @@ pub(crate) struct Room {
     pub(crate) caps: [f64; 2],
     /// Each support's domain grown by the trace's reach ([`grown`]).
     pub(crate) grown: Domains,
+    /// Each support's period per axis, where periodic ([`periods`]): a periodic axis's window
+    /// is read in the turn that holds the run's feet ([`Room::aligned`]).
+    pub(crate) periods: [[Option<f64>; 2]; 2],
+}
+
+/// Each of `blend`'s supports' periods, per axis (`None` where not periodic).
+pub(crate) fn periods(blend: &Blend) -> [[Option<f64>; 2]; 2] {
+    blend.supports().each_ref().map(|s| {
+        let d = s.surface().domain();
+        [d.u, d.v].map(|p| match p {
+            ParamDomain::Periodic { period, .. } => Some(period),
+            _ => None,
+        })
+    })
 }
 
 impl Room {
+    /// The room with each periodic axis's window moved by whole periods to the turn that holds
+    /// `uv`, the feet the run leaves from: the feet's parameters run on continuously from
+    /// there, in whichever turn the trace read them.
+    pub(crate) fn aligned(&self, uv: [Point2; 2]) -> Self {
+        let mut out = *self;
+        for (j, p) in uv.iter().enumerate() {
+            for (i, c) in [p.x, p.y].into_iter().enumerate() {
+                let (Some(Some(period)), Some(w)) = (
+                    self.periods.get(j).and_then(|a| a.get(i)).copied(),
+                    out.grown.get_mut(j).and_then(|a| a.get_mut(i)),
+                ) else {
+                    continue;
+                };
+                if !(period > 0.0) || !w[0].is_finite() || (w[0] <= c && c <= w[1]) {
+                    continue;
+                }
+                let k = ((c - w[0]) / period).floor();
+                *w = [w[0] + k * period, w[1] + k * period];
+            }
+        }
+        out
+    }
+
     /// Whether both feet `uv` lie inside their grown domains.
     pub(crate) fn holds(&self, uv: [Point2; 2]) -> bool {
         self.grown.iter().zip(uv).all(|(axes, p)| {
@@ -82,6 +119,13 @@ impl Room {
     /// over its parts ([`Piece::reach`]) up to the first exit or the first part not settled.
     /// `None` where nothing past `from` is admitted.
     pub(crate) fn spans_until(&self, spans: &[RailSpan], from: f64, end: usize) -> Option<f64> {
+        // the windows in the turn of the feet at `from` (the span holding it, its near end)
+        let at = spans
+            .iter()
+            .find(|x| x.t()[0] <= from && from <= x.t()[1])
+            .map(|x| x.controls().map(|c| if end == 0 { c[3] } else { c[0] }));
+        let aligned = at.map(|uv| self.aligned(uv));
+        let room = aligned.as_ref().unwrap_or(self);
         let pieces: Vec<Piece> = spans
             .iter()
             .map(|span| Piece {
@@ -91,7 +135,7 @@ impl Room {
                 deviation: span.deviation(),
             })
             .collect();
-        self.pieces_until(&pieces, from, end)
+        room.pieces_until(&pieces, from, end)
     }
 
     /// [`Room::spans_until`] over the pieces `pieces`, in spine order.
@@ -297,8 +341,12 @@ fn grown_one(
     let natural = |p: ParamDomain, boxed: Option<[f64; 2]>| -> Option<[f64; 2]> {
         match p {
             ParamDomain::Bounded(x) => Some([x.min(), x.max()]),
+            // the pin's periodic support is made over its whole turn (both touching pipes'
+            // cylinders: u over [0, 2 pi r] whatever part of the turn the face holds, probe
+            // 12-21): one period from the box's start
             ParamDomain::Periodic { period, base, .. } => {
-                Some(boxed.unwrap_or([base, base + period]))
+                let lo = boxed.map_or(base, |[lo, _]| lo);
+                Some([lo, lo + period])
             }
             ParamDomain::AtLeast { from, .. } => boxed.map(|[lo, hi]| [lo.max(from), hi]),
             ParamDomain::AtMost { to, .. } => boxed.map(|[lo, hi]| [lo, hi.min(to)]),
@@ -336,7 +384,7 @@ fn grown_one(
     // the extension (the pin's `domain_extension`): half the size, at least the reaches
     // converted to the parameter; a fifth of it on a periodic axis (`setup_offset_extension`'s
     // `periodic_extension_factor`), whose run past one turn stops where it closes (the pin's
-    // `extension_stops_on_closure`: here the axis is held to one period about the box); a
+    // `extension_stops_on_closure`: its turn grown a tenth past each end); a
     // collapsed side not grown through
     let grow = |p: ParamDomain,
                 a: Option<[f64; 2]>,
@@ -354,10 +402,11 @@ fn grown_one(
         if along && along_reach > 0.0 && d3d > EFF_ZERO_SQRT {
             by = by.max(along_reach * size / d3d);
         }
-        if let ParamDomain::Periodic { period, .. } = p {
+        // a periodic axis's natural range is its whole turn: its ends meet in 3D, so no reach
+        // term is read (`d3d` vanishes, as the pin's closed direction) and it is extended by a
+        // fifth of half the turn each way, the pin's tenth of a turn past its seam
+        if let ParamDomain::Periodic { .. } = p {
             by *= PERIODIC_EXTENSION;
-            let room = (0.5 * (period - size)).max(0.0);
-            by = by.min(room);
         }
         let [c_lo, c_hi] = sides;
         [
@@ -514,6 +563,7 @@ mod tests {
         let blendless = Room {
             caps: [0.0, 0.0],
             grown: [[[-1.0, 1.0], [-1.0, 1.0]], [[0.0, 2.0], [0.0, 2.0]]],
+            periods: [[None; 2]; 2],
         };
         assert!(blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0, 0.0)]));
         assert!(!blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0 + 1e-12, 0.0)]));
@@ -539,6 +589,7 @@ mod tests {
         let room = Room {
             caps: [0.0, 1.0],
             grown: [[[0.0, 1.0], [0.0, 1.0]]; 2],
+            periods: [[None; 2]; 2],
         };
         let (exit_fwd, exit_back) = ((3.0 - 3.0_f64.sqrt()) / 6.0, (3.0 + 3.0_f64.sqrt()) / 6.0);
         assert!((exit_fwd - 0.211_324_865_4).abs() < 1e-10);

@@ -509,16 +509,18 @@ fn the_split_is_trimmed_back_to_the_rail_and_keeps_its_id() {
 /// Row `PF953` (B): from about 0.85 on the rail that rolled on over the split leaves the
 /// cove's lower face too, over its smooth edge with the slanted front. The round is planned
 /// on over the split to the free end, and the end is cut by the chain round the vertex less
-/// the cove: the top and the front. Faces, edges and vertices: those of the smaller sizes
-/// above, the pin's (row `PF2402`: the round runs on over the split of one surface whole).
+/// the cove: the top and the front. Faces, edges and vertices: the round's those of the
+/// smaller sizes above, the pin's (row `PF2402`: the round runs on over the split of one
+/// surface whole); the held chamfer's one face split at its spine's joint more (row PF6113).
 /// Each size is its own test (t2 1221zzQZ), so a failure at one does not hide the others.
 ///
 /// This is the test of the up-front run-on at a Cuts end with a face beyond (`geom.rs`
 /// `Ready::ahead`, row `PF953`): the branch fires in these blends, and with it switched off
 /// each blend is refused `EndFaces` (`Crossing` of the split's edge and the front's), which
 /// the `unwrap` below would fail on (checked by switching it off, 12-07). The chamfer of 1's
-/// net is run on to the run's own limit (row PF5697): half the traced span stopped it 0.0056
-/// short of where the front's top edge crosses it.
+/// net is run on while both feet stay in their supports' grown domains and kept to its
+/// planned end past the end faces' cut (row PF1992): half the traced span stopped it 0.0056
+/// short of where the front's top edge crosses it (row PF5697).
 fn runs_past_its_whole_cylinder(d: f64, rounded: bool, truths: &[f64], at: &[[f64; 3]]) {
     let part = part();
     for map in [Map::IDENTITY, turned(), mirrored()] {
@@ -535,7 +537,13 @@ fn runs_past_its_whole_cylinder(d: f64, rounded: bool, truths: &[f64], at: &[[f6
             out.edges().count(),
             out.vertices().count(),
         ];
-        assert_eq!(counts, [16, 38, 24], "{shown}");
+        // a chamfer is held (D59): its link round the cove's arc runs on past the spine's
+        // joint with the straight up the slope, and its face is split there by one rib edge
+        // shared by both pieces (row PF6113, t2 1221zzNF design A), each rail split at the
+        // joint's section: one face, three edges (the rib, a piece of each rail) and two
+        // vertices (the rib's ends) more than the round's (its link not held, one face)
+        let want = if rounded { [16, 38, 24] } else { [17, 41, 26] };
+        assert_eq!(counts, want, "{shown}");
         // the placement: each given point (the identity's) is a vertex of the blend, within
         // the resolution's zone
         let zone = out.resolution().zone().mm();

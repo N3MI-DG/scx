@@ -1220,7 +1220,14 @@ fn march_piece(
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
-            room: None,
+            // the run on past an open end goes to the piece's own limit, its supports not
+            // grown (the piece's reach is not the edge's): the net kept to its planned end
+            // ([`super::room`]; a declared limitation, as a centre curve's run keeps its lims)
+            room: Some(super::room::Room {
+                caps: lo_hi(last),
+                grown: [[[f64::NEG_INFINITY, f64::INFINITY]; 2]; 2],
+                periods: [[None; 2]; 2],
+            }),
             tol,
             swapped: [None; 2],
             ruled: tracer.ruled,

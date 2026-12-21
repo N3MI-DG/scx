@@ -123,6 +123,12 @@ fn march_past(
         .blend
         .station_from(t0, seeds)
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    // the room in the turn of the feet the march leaves from
+    let room = room.aligned(station.near().uv);
+    let tracer = Tracer {
+        grown: Some(room.grown),
+        ..tracer
+    };
     // a foot already outside its grown domain at the spans' end: no room past it
     if !room.holds(station.near().uv) {
         return Ok(None);

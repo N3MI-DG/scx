@@ -4907,11 +4907,8 @@ fn run_on(
             .room()
             .and_then(|room| room.spans_until(on.spans(), from, end));
         // the net kept to the planned end, however far the search reached
-        let to = kept_to(
-            to,
-            planned_until(on.blend(), on.spans(), from, end, planned.0, planned.1),
-            end,
-        );
+        let pl = planned_until(on.blend(), on.spans(), from, end, planned.0, planned.1);
+        let to = kept_to(to, pl, end);
         let over = match to {
             Some(to) if end == 0 => Extent1d::new(to.min(wide.min()), wide.max()),
             Some(to) => Extent1d::new(wide.min(), to.max(wide.max())),
@@ -4936,11 +4933,11 @@ fn spans_on(
         return wide;
     };
     let from = if end == 0 { along.min() } else { along.max() };
-    let Some(to) = kept_to(
+    let (rm, pl) = (
         room.spans_until(run.spans(), from, end),
         planned_until(run.blend(), run.spans(), from, end, planned.0, planned.1),
-        end,
-    ) else {
+    );
+    let Some(to) = kept_to(rm, pl, end) else {
         return wide;
     };
     let over = if end == 0 {
@@ -5008,6 +5005,16 @@ fn planned_until(
         })
         .collect();
     let [s0, s1] = blend.supports();
+    // whether the section at `t` lies wholly past every plane, its feet read on the rails
+    let past = |t: f64| {
+        let (p, q) = (
+            s0.surface().point(s0.rail().point(t)),
+            s1.surface().point(s1.rail().point(t)),
+        );
+        let w = (q - p).length();
+        outs.iter()
+            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w)
+    };
     let ordered: Vec<&RailSpan> = if end == 0 {
         spans.iter().rev().collect()
     } else {
@@ -5015,20 +5022,34 @@ fn planned_until(
     };
     for span in ordered {
         let [a, b] = span.t();
-        let far = if end == 0 { a } else { b };
+        let (near, far) = if end == 0 { (b, a) } else { (a, b) };
         if (far - from) * sign <= 0.0 {
             continue;
         }
-        let [c0, c1] = span.controls();
-        let pick = |c: [Point2; 4]| if end == 0 { c[0] } else { c[3] };
-        let (p, q) = (s0.surface().point(pick(c0)), s1.surface().point(pick(c1)));
-        let w = (q - p).length();
-        let past = outs
-            .iter()
-            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w);
-        if past {
-            return Some(far);
+        if !past(far) {
+            continue;
         }
+        // the first station past, to the spine's resolution: bisected over the span's part
+        // past `from` (a span is the trace's step, not a section: a long leg is one span)
+        let mut lo = if (near - from) * sign < 0.0 {
+            from
+        } else {
+            near
+        };
+        if past(lo) {
+            return Some(lo);
+        }
+        let mut hi = far;
+        let res = 1e-9 * (1.0 + far.abs().max(lo.abs()));
+        while (hi - lo).abs() > res {
+            let mid = 0.5 * (lo + hi);
+            if past(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return Some(hi);
     }
     None
 }

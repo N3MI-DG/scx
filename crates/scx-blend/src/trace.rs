@@ -8144,6 +8144,7 @@ fn march_run<R: Reach>(
     .map_err(|cause| TraceError::Blend { cause })?;
     let exact = blend.exact();
     let grown = room::grown(tracer.body, e, reading.faces, &blend, [reach, along_reach]);
+    let periods = room::periods(&blend);
     Ok(R::ran(Run {
         edge: e,
         faces: reading.faces,
@@ -8163,7 +8164,11 @@ fn march_run<R: Reach>(
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
         proofs: tracer.proofs,
         lims,
-        room: Some(room::Room { caps, grown }),
+        room: Some(room::Room {
+            caps,
+            grown,
+            periods,
+        }),
         tol: tracer.tol,
         swapped: tracer.swapped,
         ruled: tracer.ruled,
