@@ -4277,9 +4277,9 @@ fn build_face(
             // ends, a run on the centre curve, row `PF1087`), or an end whose trace reached
             // the run's own limit there before `run_on` (row PF1906: a slot wall's round on
             // a spindle, its end face the slot's ceiling, which cuts the net past the rails'
-            // span). The net covers them as far as half the run's span (the pin's
-            // `surface_extension_factor`); spans that end at the rails' ends leave it as it
-            // is
+            // span). The net covers them as far as they keep both feet in their supports'
+            // grown domains (row PF1992, [`spans_on`]); spans that end at the rails' ends
+            // leave it as it is
             wide = spans_on(run, wide, along, end);
         }
     }
@@ -4900,23 +4900,22 @@ fn run_on(
     }))
 }
 
-/// `wide` run on at `end` over `run`'s own spans past it, by at most half of `along` (the
-/// pin's `surface_extension_factor`).
+/// `wide` run on at `end` over `run`'s own spans past `along`, as far as they carry both feet
+/// inside their supports' grown domains and within the run's own limits there
+/// ([`crate::trace::Run::room`], row PF1992): the same rule as the march past an open end, so
+/// the net's room does not depend on whether the trace already reached it (t2 1221zzQZ).
 fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d {
-    let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+    let Some(room) = run.room() else {
         return wide;
     };
-    let most = 0.5 * along.length();
+    let from = if end == 0 { along.min() } else { along.max() };
+    let Some(to) = room.spans_until(run.spans(), from, end) else {
+        return wide;
+    };
     let over = if end == 0 {
-        Extent1d::new(
-            first.t()[0].max(along.min() - most).min(wide.min()),
-            wide.max(),
-        )
+        Extent1d::new(to.min(wide.min()), wide.max())
     } else {
-        Extent1d::new(
-            wide.min(),
-            last.t()[1].min(along.max() + most).max(wide.max()),
-        )
+        Extent1d::new(wide.min(), to.max(wide.max()))
     };
     over.unwrap_or(wide)
 }

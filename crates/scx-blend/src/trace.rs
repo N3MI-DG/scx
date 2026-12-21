@@ -50,6 +50,7 @@ mod past_end;
 mod radial;
 mod rest;
 mod roll_on;
+pub(crate) mod room;
 mod seam_ball;
 mod sections;
 pub(crate) use ball_regular::section_at as ball_section_at;
@@ -217,6 +218,9 @@ pub struct Run {
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
+    /// The room the run has past each open end for the net's run on there (row PF1992,
+    /// [`room`]); `None` for a run with nothing to run on (a closed form, a roll-on piece).
+    room: Option<room::Room>,
     /// The tolerance it was traced to.
     tol: f64,
     /// Per support, the certified distance of a closed chamfer's support net from its face's
@@ -334,6 +338,11 @@ impl Run {
     #[must_use]
     pub(crate) fn lim(&self, end: usize) -> Option<f64> {
         self.lims.get(end).copied()
+    }
+
+    /// The room the run has past its open ends ([`room::Room`]).
+    pub(crate) const fn room(&self) -> Option<&room::Room> {
+        self.room.as_ref()
     }
 
     /// The proof owed for a retry this run's trace took: [`Owed::ScxRetry`] where the
@@ -4172,6 +4181,10 @@ struct Tracer<'a> {
     /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
     /// out kept for the next ([`Sides`]).
     sides: Sides<'a>,
+    /// The supports' grown domains a run on past a net's open end keeps both feet in (row
+    /// PF1992, [`room`]): each step is cut where a foot's prediction leaves its domain, and
+    /// the march ends where a foot stands on that boundary. `None` elsewhere.
+    grown: Option<room::Domains>,
 }
 
 /// The boundary queries of a march and of the tracers made from it (`..tracer`), each
@@ -5159,6 +5172,8 @@ fn run<R: Reach>(
     }
     // WR-609: the trace reaches twice the feet's distance plus the radius past an open end
     let reach = 2.0 * d_hi + r_hi;
+    // the pin's along-edge reach at an oblique end (row PF1992, [`room::along_reach`])
+    let along = room::along_reach(body, e, reading.faces, [d_hi, r_hi], tol);
 
     // a side that rolls over (row `PF80`, [`crate::tangent_roll`]): its support is the face
     // beyond the smooth far edge of the face it rolls off, whose surface the seed is read on;
@@ -5517,6 +5532,7 @@ fn run<R: Reach>(
         exits: None,
         exit_past_end: None,
         proofs: rims.proofs(),
+        grown: None,
     };
 
     let speed = |t: f64| spine.jet::<1>(t, Approach::Above).d[0].length();
@@ -5572,6 +5588,24 @@ fn run<R: Reach>(
         limit(start_join, across[0], ta, -1.0, to_crossing[0]),
         limit(end_join, across[1], tb, 1.0, to_crossing[1]),
     ];
+    // row PF1992 (t2 1221zzQZ item 1): the same limits with no reach, for the run on past a
+    // net's open end, where the supports' grown domains take the reach's place ([`room`])
+    // with no closing extension, a bound the grown domains always meet first: a foot in its
+    // grown domain lies within the body's box grown by half its diagonal or the reaches
+    // ([`room::grown`]), and the spine within the reach of its feet
+    let room_bound = body.bounding_box().map_or(f64::INFINITY, |b| {
+        let diag = (b.max() - b.min()).length();
+        1.5 * diag + 2.0 * reach.max(along)
+    });
+    let cap = |join: Option<VertexId>, across: bool, t: f64, dir: f64| match join {
+        Some(_) if !across => t,
+        _ if still(t) => t,
+        _ => closing.map_or_else(|| t + dir * room_bound / speed(t), |c| t + dir * c),
+    };
+    let mut caps = [
+        cap(start_join, across[0], ta, -1.0),
+        cap(end_join, across[1], tb, 1.0),
+    ];
     // run on past an open end (row `PT10b`), no further than an arc's closing extension,
     // or than the turn an open arc leaves where the runs at its two ends share it (row
     // `PF2593`, [`crate::runout::share_turn`])
@@ -5580,12 +5614,25 @@ fn run<R: Reach>(
         [ta, tb],
         on,
     );
-    for ((l, o), (t, dir)) in lims.iter_mut().zip(on).zip([(ta, -1.0), (tb, 1.0)]) {
+    for (((l, c), o), (t, dir)) in lims
+        .iter_mut()
+        .zip(&mut caps)
+        .zip(on)
+        .zip([(ta, -1.0), (tb, 1.0)])
+    {
         if let Some(o) = o {
             let most = t + dir * closing.filter(|_| !shared).unwrap_or(f64::INFINITY);
             *l = if (o - most) * dir > 0.0 { most } else { o };
+            *c = *l;
         }
     }
+    // a law past an end is traced no farther than five extension factors of its interval
+    // (the pin's `LoadInitialValues` reach for a variable round, `extend_trace_to_its_rails`)
+    let law_past = 5.0 * room::SURFACE_EXTENSION * (tb - ta).abs();
+    let law_cap = |t: f64, dir: f64, c: f64| {
+        let most = t + dir * law_past;
+        if (c - most) * dir > 0.0 { most } else { c }
+    };
     let mut zeros = [None, None];
     if let Some(l) = law {
         let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
@@ -5596,13 +5643,25 @@ fn run<R: Reach>(
     {
         // the law runs to zero at an end: the march ends there, and the other end's limit is
         // held above half the law's least value from the first station to that end
-        for (((lim, t), zero), join) in lims.iter_mut().zip([ta, tb]).zip(zeros).zip(joins) {
-            *lim = match zero {
+        for ((((lim, c), (t, dir)), zero), join) in lims
+            .iter_mut()
+            .zip(&mut caps)
+            .zip([(ta, -1.0), (tb, 1.0)])
+            .zip(zeros)
+            .zip(joins)
+        {
+            (*lim, *c) = match zero {
                 Some(_) if join.is_some() => {
                     return Err(size_err(SizeError::LawNotPositive { edge: e, low: 0.0 }));
                 }
-                Some(_) => t,
-                None => law_held(l, t, *lim, 0.5 * law_low(l, e, [tm, t])?),
+                Some(_) => (t, t),
+                None => {
+                    let floor = 0.5 * law_low(l, e, [tm, t])?;
+                    (
+                        law_held(l, t, *lim, floor),
+                        law_held(l, t, law_cap(t, dir, *c), floor),
+                    )
+                }
             };
         }
     } else if let Some(l) = law {
@@ -5613,6 +5672,10 @@ fn run<R: Reach>(
         lims = [
             law_held(l, ta, lims[0], 0.5 * low),
             law_held(l, tb, lims[1], 0.5 * low),
+        ];
+        caps = [
+            law_held(l, ta, law_cap(ta, -1.0, caps[0]), 0.5 * low),
+            law_held(l, tb, law_cap(tb, 1.0, caps[1]), 0.5 * low),
         ];
     }
     // the trace's run past each end, as far as `lims` take it: how far the round, cut by an
@@ -5777,6 +5840,7 @@ fn run<R: Reach>(
                 exit_past_end: None,
                 proofs: tracer.proofs,
                 lims: m.lims,
+                room: None,
                 tol,
                 swapped: [None; 2],
                 ruled: tracer.ruled,
@@ -5982,22 +6046,32 @@ fn run<R: Reach>(
     // BL44's second march after a fold or stall (RD68): where the edge's planes may fold,
     // the centre curve's run is taken from the start ([`planes_may_fold`])
     let ring = beside.iter().all(|b| *b == Some(e));
+    // `caps` the limits past each end with no reach ([`room::Room::caps`]): the edge's own on
+    // its spine; a run along the centre curve keeps its limits there (its spine is not the
+    // edge's)
+    let marched_with = |tracer: &Tracer<'_>,
+                        from: f64,
+                        first: Station,
+                        [lims, caps]: [[f64; 2]; 2],
+                        budget: &mut Budget| {
+        let got = march_run::<R>(
+            tracer,
+            &reading,
+            from,
+            first,
+            seeds,
+            [lims, [reach, along], caps],
+            (joins, plain),
+            size,
+            section,
+            budget,
+            stop,
+        );
+        tight.name(got, budget, stop)
+    };
     let marched_from =
         |tracer: &Tracer<'_>, from: f64, first: Station, lims: [f64; 2], budget: &mut Budget| {
-            let got = march_run::<R>(
-                tracer,
-                &reading,
-                from,
-                first,
-                seeds,
-                [lims, [reach, 0.0]],
-                (joins, plain),
-                size,
-                section,
-                budget,
-                stop,
-            );
-            tight.name(got, budget, stop)
+            marched_with(tracer, from, first, [lims, caps], budget)
         };
     let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
         marched_from(tracer, tm, first, lims, budget)
@@ -6168,7 +6242,7 @@ fn run<R: Reach>(
                 Ok(first) => match rolls_across(&on, &reading, &first, reach, budget, stop) {
                     Ok(false) => {
                         return Some(
-                            marched_from(&on, tm, first, lims, budget)
+                            marched_with(&on, tm, first, [lims, lims], budget)
                                 .map(|o| R::seamed(o, crosses)),
                         );
                     }
@@ -6178,7 +6252,7 @@ fn run<R: Reach>(
                             Ok(Some(from)) => Some(from),
                             Ok(None) => {
                                 return Some(
-                                    marched_from(&on, tm, first, lims, budget)
+                                    marched_with(&on, tm, first, [lims, lims], budget)
                                         .map(|o| R::seamed(o, crosses)),
                                 );
                             }
@@ -6209,7 +6283,7 @@ fn run<R: Reach>(
             },
         };
         // the run's seam-ball ends are its rails' crossings there (row PF2076)
-        Some(marched_from(&on, t, first, lims, budget).map(|o| R::seamed(o, crosses)))
+        Some(marched_with(&on, t, first, [lims, lims], budget).map(|o| R::seamed(o, crosses)))
     };
     // row `PF1087` (c): the march starts at a station proved to have a section. Where the
     // edge's middle plane holds none (its planes fold over the link: the balls lie only in
@@ -6467,7 +6541,9 @@ fn run<R: Reach>(
         seeds,
         near: nears,
         lims,
+        caps,
         reach,
+        along,
         joins,
         size,
         held: held_asked.map(DefSize::Chords),
@@ -7800,7 +7876,7 @@ fn march_run<R: Reach>(
     tm: f64,
     first: Station,
     seeds: [Point2; 2],
-    [lims, [reach, _]]: [[f64; 2]; 2],
+    [lims, [reach, along_reach], caps]: [[f64; 2]; 3],
     (joins, plain): ([Option<VertexId>; 2], [bool; 2]),
     size: DefSize,
     section: Section,
@@ -8067,6 +8143,7 @@ fn march_run<R: Reach>(
     )
     .map_err(|cause| TraceError::Blend { cause })?;
     let exact = blend.exact();
+    let grown = room::grown(tracer.body, e, reading.faces, &blend, [reach, along_reach]);
     Ok(R::ran(Run {
         edge: e,
         faces: reading.faces,
@@ -8086,6 +8163,7 @@ fn march_run<R: Reach>(
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
         proofs: tracer.proofs,
         lims,
+        room: Some(room::Room { caps, grown }),
         tol: tracer.tol,
         swapped: tracer.swapped,
         ruled: tracer.ruled,
@@ -11190,14 +11268,19 @@ impl<'a> Tracer<'a> {
             // goes on to that bound. A cut step too short to move `t` off `cur.t()` is the
             // pin's zero clipped step (`StepSolve`: `is_zero(step_size)`), the hit too.
             let asked = t1 - cur.t();
-            let clip = here.blend.clip_to_extension(
-                &cur,
-                asked,
-                [0, 1].map(|j| {
-                    !here.past.get(j).copied().unwrap_or(true)
-                        && !open.get(j).copied().unwrap_or(true)
-                }),
-            );
+            let clip = match here.grown {
+                // row PF1992: the run on past a net's open end, both feet held in their
+                // supports' grown domains (`StepSolve`'s clip on the pin's trace domains)
+                Some(grown) => here.blend.clip_within(&cur, asked, grown),
+                None => here.blend.clip_to_extension(
+                    &cur,
+                    asked,
+                    [0, 1].map(|j| {
+                        !here.past.get(j).copied().unwrap_or(true)
+                            && !open.get(j).copied().unwrap_or(true)
+                    }),
+                ),
+            };
             let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
             if asked * dir > 0.0
                 && bound.is_some_and(|(b, l)| (b - cur.t()) * dir <= 0.0 || at_bound == Some(l))
@@ -14094,6 +14177,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             proofs: Proofs::Prove,
+            grown: None,
         }
     }
 
@@ -15335,6 +15419,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             proofs: Proofs::Prove,
+            grown: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

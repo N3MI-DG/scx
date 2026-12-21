@@ -113,7 +113,11 @@ pub(super) struct Start<'r> {
     /// Each slot's seed point in space, before it was found on its face.
     pub(super) near: [Point3; 2],
     pub(super) lims: [f64; 2],
+    /// The limits with no reach ([`super::room::Room::caps`]).
+    pub(super) caps: [f64; 2],
     pub(super) reach: f64,
+    /// The along-edge reach at an oblique end ([`super::room::along_reach`]).
+    pub(super) along: f64,
     pub(super) joins: [Option<scx_brep::VertexId>; 2],
     pub(super) size: DefSize,
     /// The setbacks held from the edge where the chamfer is asked so ([`DefSize::Chords`]),
@@ -268,6 +272,7 @@ pub(super) fn on_neighbour(
             exits: tracer.exits,
             exit_past_end: None,
             proofs: tracer.proofs,
+            grown: None,
         };
         let reading = Reading {
             faces,
@@ -281,7 +286,7 @@ pub(super) fn on_neighbour(
                     start.tm,
                     first,
                     seeds,
-                    [start.lims, [start.reach, 0.0]],
+                    [start.lims, [start.reach, start.along], start.caps],
                     (start.joins, [false; 2]),
                     size,
                     start.section,

@@ -1020,6 +1020,7 @@ fn march_piece(
         proofs: run.proofs(),
         entry: None,
         past: [false, false],
+        grown: None,
     };
 
     // the first station: the same ball as the run's (the round is tangent to the face it
@@ -1219,6 +1220,7 @@ fn march_piece(
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
+            room: None,
             tol,
             swapped: [None; 2],
             ruled: tracer.ruled,

@@ -10,10 +10,11 @@
 //! by `reaching_extension` (`fillet_solver/trace_reach.rs`): the larger of half the
 //! support's domain (`surface_extension_factor`) and the trace reach, an arc's march held
 //! to its extension clipping (`fillet_solver/p4.rs`). Here the run is marched on from its
-//! last span's end with both rails on their supports continued ([`trace_past`]) as far as
-//! the run's own limit there ([`super::Run::lim`]: the WR-609 reach, an arc's closing
-//! extension, a law's held span). Row PF5697: the former limit, half the traced spans'
-//! parameter, stopped a held chamfer's net 0.0056 short of its end face's crossing
+//! last span's end with both rails on their supports continued ([`trace_past`]) while both
+//! feet stay inside those grown domains, within the run's own constraints there (row PF1992,
+//! [`super::room`]: an arc's closing extension, a shared turn, a joined end, a law's held
+//! span). Row PF5697: the former limit, half the traced spans' parameter, stopped a held
+//! chamfer's net 0.0056 short of its end face's crossing
 //! (`stepped_chamfers`, the chamfer of 1 past its whole cylinder). The rails, their ends and
 //! every other part of the run stay as traced: only the spans and the blend's rails, over
 //! which the net is built, run on (a vanishing other end keeps its closing piece, row
@@ -70,17 +71,20 @@ fn march_past(
     if run.closed.is_some() || run.closes.get(end).is_some_and(Option::is_some) {
         return Ok(None);
     }
+    let Some(room) = run.room() else {
+        return Ok(None);
+    };
     let (lo, hi) = (first.t()[0], last.t()[1]);
-    let [lim_lo, lim_hi] = run.lims;
-    let (dir, from, lim) = if end == 0 {
-        (-1.0, *first, lim_lo)
+    let (dir, from) = if end == 0 {
+        (-1.0, *first)
     } else {
-        (1.0, *last, lim_hi)
+        (1.0, *last)
     };
     let t0 = if end == 0 { lo } else { hi };
-    // perf: PF5697, the march runs on to the run's limit, no longer half its span: longer
-    // run-on legs and nets at every such end
-    let limit = lim;
+    // perf: PF1992, the march runs on while both feet stay in their supports' grown domains
+    // (no longer to the run's reach, PF5697, nor half its span before it): longer run-on legs
+    // and nets at every such end where a support is broad
+    let limit = room.caps.get(end).copied().unwrap_or(t0);
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
     }
@@ -108,6 +112,7 @@ fn march_past(
         exits: run.exits,
         exit_past_end: run.exit_past_end,
         proofs: run.proofs,
+        grown: Some(room.grown),
     };
     // each rail's control at the span's end the march leaves from
     let seeds = from
@@ -118,6 +123,10 @@ fn march_past(
         .blend
         .station_from(t0, seeds)
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    // a foot already outside its grown domain at the spans' end: no room past it
+    if !room.holds(station.near().uv) {
+        return Ok(None);
+    }
     budget.charge(1)?;
     let k0 = tracer
         .rail_knot(&station, Approach::Above)

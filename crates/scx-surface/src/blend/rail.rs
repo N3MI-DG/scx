@@ -2324,6 +2324,16 @@ impl Blend {
         clip_to_domains(self.trace_domains(), at, ahead, h, which)
     }
 
+    /// [`Blend::clip_to_extension`] against the given domains, both rails clipped: the run on
+    /// past a net's open end, whose supports' domains are grown by the trace's reach as well
+    /// (the pin's `reaching_extension`, row PF1992; `scx_blend`'s `trace::room`).
+    #[must_use]
+    pub fn clip_within(&self, k: &RailKnot, h: f64, domains: [[[f64; 2]; 2]; 2]) -> ExtensionClip {
+        let at = k.near().uv.map(|p| [p.x, p.y]);
+        let ahead = k.ahead(h).map(|q| [q.x, q.y]);
+        clip_to_domains(domains, at, ahead, h, [true, true])
+    }
+
     /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
     /// the whole support's (before any cut at a knot line), grown as the pin grows its base
     /// surface's natural domain ([`extended`]).

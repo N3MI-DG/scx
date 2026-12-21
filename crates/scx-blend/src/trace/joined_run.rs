@@ -227,6 +227,7 @@ fn march_joined(
         exits: first.exits,
         exit_past_end: first.exit_past_end,
         proofs: first.proofs,
+        grown: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span
@@ -294,6 +295,8 @@ fn march_joined(
         spans,
         joints,
         lims,
+        // the joined spine's parameter is not the member's: its run on keeps these limits
+        room: run.room.map(|r| super::room::Room { caps: lims, ..r }),
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,
