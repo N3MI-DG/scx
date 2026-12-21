@@ -224,8 +224,25 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    // Choose from the input surfaces. Never retry a refused construction.
-    if vanish::all(body, faces, request) {
+    let mut budget = cx.budget();
+    // A declined search also spends part of this call's allowance.
+    let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    let scan = budget.used();
+    let mut made = cx.metered(&mut budget, |cx| {
+        construct(body, faces, request, closes, cx)
+    })?;
+    made.report.work = made.report.work.saturating_add(scan);
+    Ok(made)
+}
+
+fn construct(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    closes: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    if closes {
         let mut budget = cx.budget();
         let mut made = stage(
             cx,

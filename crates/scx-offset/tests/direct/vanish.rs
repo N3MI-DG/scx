@@ -55,6 +55,24 @@ fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
         assert_eq!(ids.len(), if both { 2 } else { 1 });
         let h = 2. * second / (4. + second * second).sqrt();
         let plan = direct::prepare(&cut, &ids, cx).unwrap();
+        if both {
+            let movement = Motion::Offset(mm(h));
+            let mut short = PlainCx::with_budget(3);
+            assert!(matches!(
+                plan.apply(movement, &mut short.cx(&d)),
+                Err(scx_offset::OffsetError::Exhausted)
+            ));
+            let mut full = PlainCx::new();
+            let out = plan.apply(movement, &mut full.cx(&d)).unwrap();
+            assert_eq!(out.report.work, full.charged());
+            // Crossing work is divided among the remaining face pairs.
+            // Its minimum allowance may exceed the final spend.
+            let mut roomy = PlainCx::with_budget(full.charged() * 32);
+            let repeated = plan.apply(movement, &mut roomy.cx(&d)).unwrap();
+            assert_eq!(out.report.work, repeated.report.work);
+            let mut short = PlainCx::with_budget(full.charged() - 1);
+            assert!(plan.apply(movement, &mut short.cx(&d)).is_err());
+        }
         for factor in [-0.5, 0.5, 1., 1.001, 2., 0.25] {
             let by = Motion::Offset(mm(factor * h));
             let out = plan

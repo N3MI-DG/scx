@@ -5,10 +5,13 @@
 //! Only a whole patch reducing to a single ridge or apex is removed.
 //! A corner lost from a larger surviving polygon is a different event.
 
-use super::{Brep, FaceId, Motion, Request, Surface, Vec3};
+use std::collections::BTreeSet;
+
+use super::{Brep, Cx, FaceId, Motion, OffsetError, Request, Surface, Vec3};
 use crate::thin::outward_plane;
 use scx_brep::{Edge, EdgeShape};
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::vector3d::Point3;
 
 fn straight(edge: Edge<'_>) -> bool {
@@ -21,12 +24,12 @@ fn straight(edge: Edge<'_>) -> bool {
     )
 }
 
-fn distance(request: Request<'_>, id: FaceId, p: Point3, n: Vec3) -> Option<f64> {
+fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
     match request {
         Request::Motion(Motion::Offset(d)) => Some(d.mm()),
         Request::Motion(Motion::Translate(v)) => Some(v.dot(n)),
         Request::Supports(with) => {
-            let (_, Surface::Plane(q)) = with.iter().find(|(i, _)| *i == id)? else {
+            let (_, Surface::Plane(q)) = with.get(index)? else {
                 return None;
             };
             (q.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON)
@@ -36,10 +39,17 @@ fn distance(request: Request<'_>, id: FaceId, p: Point3, n: Vec3) -> Option<f64>
     }
 }
 
-fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<bool> {
+fn closes(
+    b: &Brep,
+    id: FaceId,
+    ids: &BTreeSet<FaceId>,
+    request: Request<'_>,
+    index: usize,
+    tick: &mut impl FnMut() -> Option<()>,
+) -> Option<bool> {
     let f = b.face(id)?;
     let (p, n) = outward_plane(f)?;
-    let d = distance(request, id, p, n)?;
+    let d = distance(request, index, p, n)?;
     let zone = b.resolution().zone().mm();
     if !d.is_finite() || d.abs() <= zone || f.loops().len() != 1 {
         return None;
@@ -59,6 +69,7 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
     let mut ring = Vec::new();
     let mut next_vertex = f64::INFINITY;
     for u in f.uses() {
+        tick()?;
         let edge = u.edge();
         let other = edge.fins().find(|a| a.face != id)?.face;
         if !straight(edge)
@@ -69,11 +80,17 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
             return None;
         }
         let v = u.start();
-        let mut spokes = v.edges().filter(|e| e.fins().all(|fin| fin.face != id));
-        let spoke = spokes.next()?;
-        if spokes.next().is_some() || !straight(spoke) || spoke.fins().len() != 2 {
-            return None;
+        let mut found = None;
+        for e in v.edges() {
+            tick()?;
+            if e.fins().len() != 2 {
+                return None;
+            }
+            if e.fins().all(|fin| fin.face != id) && (!straight(e) || found.replace(e).is_some()) {
+                return None;
+            }
         }
+        let spoke = found?;
         let far = if spoke.start().id() == v.id() {
             spoke.end()
         } else {
@@ -93,6 +110,7 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
     }
     let mut first = f64::INFINITY;
     for (&(a, x), &(b, y)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        tick()?;
         let along = b - a;
         let rate = along.dot(x - y);
         if rate > 0. {
@@ -105,33 +123,72 @@ fn closes(b: &Brep, id: FaceId, ids: &[FaceId], request: Request<'_>) -> Option<
     // A small gap along the normal need not be small along the
     // spokes of an oblique cap. Before contact, bound the whole
     // straight rim by its endpoints, including both ridge ends.
-    if d.abs() < first
-        && ring
+    let mut ends = [None, None];
+    for (q, v) in ring {
+        tick()?;
+        if d.abs() < first && v.length() * (first - d.abs()) > zone {
+            return None;
+        }
+        let at = q + v * first;
+        if ends
             .iter()
-            .any(|&(_, v)| v.length() * (first - d.abs()) > zone)
-    {
-        return None;
+            .flatten()
+            .all(|&end: &Point3| (at - end).length() > zone)
+        {
+            *ends.iter_mut().find(|x| x.is_none())? = Some(at);
+        }
     }
-    let mut destinations = ring.iter().map(|&(q, v)| q + v * first);
-    let a = destinations.next()?;
-    let Some(b) = destinations.find(|q| (*q - a).length() > zone) else {
-        return Some(true);
-    };
-    Some(destinations.all(|q| (q - a).length() <= zone || (q - b).length() <= zone))
+    Some(true)
 }
 
-pub(super) fn all(body: &Brep, faces: &[FaceId], request: Request<'_>) -> bool {
-    !faces.is_empty()
-        && faces
-            .iter()
-            .all(|&id| closes(body, id, faces, request) == Some(true))
+/// Face IDs and replacement supports are in the same order. Index
+/// neighbours once, even when the selection contains many separate
+/// patches. A resource limit must propagate through a geometric miss.
+pub(super) fn all(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    if !matches!(
+        request,
+        Request::Motion(Motion::Translate(_) | Motion::Offset(_)) | Request::Supports(_)
+    ) {
+        return Ok(false);
+    }
+    let mut ids = BTreeSet::new();
+    let mut tick = || {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        cx.scratch.note_charged(1);
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)
+    };
+    if faces.len() > 1 {
+        for &id in faces {
+            tick()?;
+            ids.insert(id);
+        }
+    }
+    for (index, &id) in faces.iter().enumerate() {
+        tick()?;
+        let mut status = Ok(());
+        let closed = closes(body, id, &ids, request, index, &mut || {
+            status = tick();
+            status.as_ref().ok().copied()
+        });
+        status?;
+        if closed != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(!faces.is_empty())
 }
 
 /// A cylindrical or spherical end can give the bevel a curved boundary and curved
 /// spokes. Its two planar rails still meet on a straight line. Intersect
 /// the supports in a section normal to that line. The ordinary deletion
 /// must then certify the finite ends on the trimmed neighbouring faces.
-fn rail_meeting(b: &Brep, id: FaceId, ids: &[FaceId], p: Point3, n: Vec3) -> Option<f64> {
+fn rail_meeting(b: &Brep, id: FaceId, ids: &BTreeSet<FaceId>, p: Point3, n: Vec3) -> Option<f64> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
     if edges.len() != 4 {
