@@ -829,15 +829,24 @@ fn a_slanted_flat_s_round_ends_oblique_and_is_refused() {
     let body = with_cx(|cx| boolean(&disc, &cut, BooleanOp::Subtract, cx))
         .unwrap()
         .body;
-    let flat_x = |z: f64| 4.0 - z * sin / cos;
-    let on_disc = |x: f64, z: f64| p(x, (100.0 - x * x).sqrt(), z);
-    let top = on_disc(flat_x(10.0), 10.0);
-    let ellipse = edge_at(&body, on_disc(flat_x(9.0), 9.0));
-    let theta = fmath::atan2(top.y, top.x) + 0.1;
-    let arc = edge_at(
-        &body,
-        p(10.0 * fmath::cos(theta), 10.0 * fmath::sin(theta), 10.0),
-    );
+    let flat_x = 4.0 - 10.0 * sin / cos;
+    let top = p(flat_x, (100.0 - flat_x * flat_x).sqrt(), 10.0);
+    let v = vertex_at(&body, top);
+    // the edges at the corner: the ellipse runs down to the foot, the top's arc leaves the
+    // flat's line `x = 4 - 10 tan 20°`, the top's chord (left sharp) stays on it
+    let (mut ellipse, mut arc) = (None, None);
+    for e in body.edges().filter(|e| e.ends().contains(&v)) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let mid = curve.point(0.5 * (interval.min() + interval.max()));
+        if mid.z < 10.0 - 1e-6 {
+            ellipse = Some(e.id());
+        } else if (mid.x - flat_x).abs() > 1e-6 {
+            arc = Some(e.id());
+        }
+    }
+    let (ellipse, arc) = (ellipse.unwrap(), arc.unwrap());
     let asks = [ask(ellipse, 1.0), ask(arc, 1.0)];
     let plan = plan(
         &body,
