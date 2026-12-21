@@ -864,3 +864,76 @@ fn a_run_out_past_half_the_face_or_on_blended_toes_is_refused() {
         );
     }
 }
+
+/// The size a run-out fill advises builds with the run-out, or none is advised (t2 1221zzPN:
+/// the advice is sized without the run-out, and the pin offers it unchecked). In the
+/// rectangle a convex face of height 6 is past its half chord: with a run-out of 12 or 10.01
+/// the face at 5 still has its run-outs off the chord, so no fit; with a run-out of 1 the fit
+/// 5 is kept and builds. A concave face too deep the same. (A face too shallow is refused
+/// only under a floor far below the default zone, where it is built flat instead.)
+#[test]
+fn a_run_out_fill_advises_only_a_size_that_builds_with_it() {
+    let check = |face: Contour, o: f64| {
+        let asked = FillOptions {
+            run_out: Some(o),
+            ..opts(face, None, None)
+        };
+        let FillError::Refused { fit, .. } = fill(&rect(10.0), &asked, res()).unwrap_err() else {
+            panic!("{face:?} {o}: not a refusal")
+        };
+        if let Some(f) = fit {
+            let sized = match face {
+                Contour::Convex { .. } => Contour::Convex { height: f },
+                Contour::Concave { .. } => Contour::Concave { depth: f },
+                _ => unreachable!(),
+            };
+            let retry = FillOptions {
+                face: sized,
+                ..asked
+            };
+            assert!(
+                fill(&rect(10.0), &retry, res()).is_ok(),
+                "{face:?} {o}: fit {f}"
+            );
+        }
+        fit
+    };
+    for o in [12.0, 10.01] {
+        assert_eq!(check(Contour::Convex { height: 6.0 }, o), None, "{o}");
+    }
+    assert_eq!(check(Contour::Convex { height: 6.0 }, 1.0), Some(5.0));
+    for o in [12.0, 1.0] {
+        check(Contour::Concave { depth: 6.0 }, o);
+    }
+}
+
+/// A run-out at or below the zone is invalid input, checked before a face's size: also with a
+/// face too high, which would otherwise advise a size (t2 1221zzPN).
+#[test]
+fn a_run_out_within_the_zone_is_invalid_before_any_size_is_advised() {
+    let zone = res().zone().mm();
+    for face in [Contour::Flat, Contour::Convex { height: 6.0 }] {
+        for o in [zone, 0.9 * zone] {
+            let asked = FillOptions {
+                run_out: Some(o),
+                ..opts(face, None, None)
+            };
+            assert_eq!(
+                fill(&rect(10.0), &asked, res()).unwrap_err(),
+                FillError::Invalid(FillInvalid::RunOutWithinZone),
+                "{face:?} {o}"
+            );
+        }
+    }
+    // just past the zone it is no longer invalid as such (a run-out that small may still not
+    // make a region); a run-out of 1 builds
+    let past = |o: f64| FillOptions {
+        run_out: Some(o),
+        ..opts(Contour::Flat, None, None)
+    };
+    assert_ne!(
+        fill(&rect(10.0), &past(1.1 * zone), res()).err(),
+        Some(FillError::Invalid(FillInvalid::RunOutWithinZone))
+    );
+    assert!(fill(&rect(10.0), &past(1.0), res()).is_ok());
+}

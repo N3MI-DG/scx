@@ -2086,7 +2086,6 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Evidence: `scx-make/src/loft/runs.rs` tests `near_simple_knots_of_other_sections_are_held_and_stay_simple`, `held_knots_a_rounding_apart_are_one_simple_knot`, `a_free_corner_moves_onto_a_held_knot_beside_it`; research 88, "PF2889 as built". PF4876: `held_knots_share_the_mean_only_where_they_stay_tangent`, `tests/loft_runs.rs` `sections_alike_within_a_millionth_share_their_knots`; research 88, "PF4876 as built".
 - Seen: current pin (probed).
 
-
 ### `end-tangent-at-interior-knot`
 
 **An edge whose curve is one span of a longer curve (a polyline outline written as one degree-1 B-spline, each edge an interval of it) reads, at one of its ends, the tangent of the next span: the pin takes a sharp corner for a tangent run-on, ends the round there at its section (WR-674) and refuses it.**
@@ -2895,7 +2894,6 @@ Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 
 
 Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 17". Current pin.
 
-
 ### `cone-wall-round-curves-fail-check`
 
 **A round along a ruling of a cone, wide enough for its rail to leave the cone over the far side edge, is built at the right volume but fails the pin's own check.** The body is the trapezoid (0, 0) (5, 0) (10, 10) (0, 10), turned TURN rad about y, with its ruling (5, 0, 0)-(10, 10, 0) between the cone and the start cap rounded r. The pin (its `blend`, every upstream fix) returns Ok for TURN 0.2 r 1.2, 1.5, 2; 0.3 r 1.5, 2; 0.4 r 1.8, 2, 2.5; 0.6 r 2, 3. Its `check(All)` finds four failures on each: B-spline curves with coincident inner control points (test 15) and a 2D curve with a near-cusp (test 13). The volumes match a separate integration within its 1e-4 resolution (0.2 r 1.5: 50.877664 against 50.87780; 0.4 r 2: 100.739469 against 100.74050). That integration is the body less the corner under the envelope of the balls whose centres run where the offset plane meets the offset cone, continued past both faces. Where the rail stays on the cone (0.2 r 1, 0.4 r 1.5), the pin's body is valid at the same truth. At 0.4 r 3 and 4, where the centres fold back on the edge itself, the pin collapses to 4 faces and fails the check too; scx refuses those `ConeWall` `Folds`. scx builds them by the stitched cone-wall region (`scx_blend::cone_wall`, row `PF1174`, ruling (a)), passing `scx_check` within 3e-9 of a smooth quadrature (research 88, "fillet corner p7 port slice 1"): 0.2 r 1.5, 0.4 r 1.8, and 0.1 r 1, where the pin refuses. 0.2 r 1.2 and 0.3 r 1.5 still refuse in the Boolean (`PF1217`), as do 0.2 r 2, 0.3 r 2, 0.4 r 2 and 0.6 r 2 (`PF1229`). 0.4 r 2.5 stays refused (`Folds`): its centres fold back within the end face's height, so slices there have no ball. Chamfers on the same ruling (row PF1290) do the same: the pin builds the equal chamfers 0.5 to 2 at TURN 0.2, 0.3, 0.4 and 0.6, and its check fails 0.2 d 0.5, 1.5 and 2, 0.3 d 1, 1.5 and 2, 0.4 d 0.5 and 2, and 0.6 d 1 and 2; at 0.4 d 2.5 and 3 it collapses to 4 or 5 faces and fails it too. scx builds the chamfers by the same cone-wall region, valid, within 1e-9 of the pin's volumes, and refuses 2.5 and 3 `ConeWall` `Folds` (`crates/scx-blend/tests/cone_wall.rs`, research 88 "blend-trim2 port slice 1"). Evidence: a pin probe on the pin's `blend` and research 88. Current pin.
@@ -3603,7 +3601,6 @@ Evidence: scx-blend tests/knuckle_cap.rs `a_round_or_chamfer_on_a_knuckle_cap_ci
 - scx: refused before the build as `TooLarge`, naming 9.99 (`taken_whole::square_across`), at r 10, 10.001 and 12.
 
 Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge`; research 88, "bl16-overflow-2 port slice 1 as built". Current pin.
-
 
 ### `law-corner-at-seam-zone-lost`
 
@@ -4626,7 +4623,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: scx-blend `tests/chamfer_g1_seam.rs`, `tests/hell_rim_chamfer.rs` (F20), `coord/notes/pf5145-truth/seam_turn.py`.
 - Seen: pin 22ba5d37ce, 22d4cd3e4c, 5f720d856c.
 
-
 ### `g2-band-over-hole-refused-near-the-wall`
 
 **solidcore refuses a block's top back edge rounded G2 when the band only just reaches a through hole: r 5.2 over a triangular hole, r 5.05 to 5.2 over a pocket. scx builds them at the closed form.**
@@ -4637,7 +4633,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds both bodies at every radius tried, 5.05 to 7 under Sample and 5.1 to 7 under Prove, Full clean, in the bracket (triangle r 5.2: 10025.914990; pocket r 5.1: 9332.546188), the pin's volume within 1e-9 wherever the pin builds.
 - Row: none (scx right). PF5187 made the Sample radii build.
 - Evidence: scx-blend `tests/g2_band_over_hole.rs` (the `_sampled` tests).
-
 
 ### `ellipse-lobe-bottom-rim-under-truth-or-refused`
 
@@ -4650,7 +4645,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). The finding at r 5 is PF5229's, folded into PF5293.
 - Evidence: rim-setback-1's probes (research 88, "PF5293 as built").
 - Seen: pin 5f720d856c.
-
 
 ### `geodesic-offset-quarters-unread`
 
@@ -5392,3 +5386,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512 via the lab's pin side): its outline route asks for a ring torus (`fillet_outline` "a turned ball clear of the axis"), so below R 43.909 it builds the rolled-past body: R 42 no bite 86648.483853 (the roll_past closed form), with the bite 85175.526787; R 50 r 30 with the bite 105557.409331. Above it, with no bite, it keeps the edge (R 44: 96595.892176, the keep_edges closed form). With the bite it rolls past at every R (its outline takes no open arc, `open-arc-round-past-its-wall-status-1001`).
 - scx (PF6105): builds the kept round on the spindle's apple band at every R where the region clears the axis, at the closed forms above (main rolled the closed rim past as the pin does and refused the bitten one, `blend_unrolled`).
 - Row: none for the pin (PF6105 is the scx work). Seen: pin 040be9a512.
+
+### `prism-fill-run-out-fit-unchecked`
+
+**solidcore's prism fill, asked a run-out, advises a face size (the convex height, the concave depth) sized without the run-out, which the retry then refuses.**
+- Input (scx-planar `tests/fill.rs` `a_run_out_fill_advises_only_a_size_that_builds_with_it`; t2 1221zzPN): toes (0, 0) and (10, 0), walls straight down 10, depth normal (0, 1), a convex face of height 6, run-out 12 (or 10.01).
+- Truth: the convex face's limit is the half chord 5, but at 5 each run-out still meets the face outside its own toe's half, so no size of the face builds with that run-out: no fit. A run-out within the zone is invalid before any size.
+- solidcore (pin 3be001b3ab, #35311): `ConvexFaceTooHigh` with fit 5 (the face's limits are checked before the run-out); the retry at 5 is refused `BlendedToesOffChord` with no fit. At a run-out of the zone, fit 5, then `RunOutWithinZone` on the retry.
+- scx (repin-c23-2): the zone is checked first; a fit advised with a run-out is kept only where the face at that size builds with it, else none.
+- Row: to come (X, asked of the coordinator). Seen: pin 3be001b3ab.
+
+### `prism-fill-run-out-half-face-refusal`
+
+**solidcore's prism fill refuses a run-out whose circle meets an asymmetric curved face outside its own toe's half, even where both run-outs meet the face in order.**
+- Input (t2 1221zzPN): toes (0, 0) and (10, 0), walls straight down to (0, -6) and (4, -6), depth normal (0, 1), a convex face of height 1 (radius 13), run-out 6.1.
+- Truth: the run-outs touch the face at x 5.072021608 and 5.659247882, both interior and in order; the fill with them is a region of area 60.718571300 (t2's probe with the half rule replaced by "both contacts interior and ordered", the side checks kept).
+- solidcore (pin 3be001b3ab, #35311): `BlendedToesOffChord`, no fit (the half-face rule; exact for a flat face, where a middle needs width > 2 o, conservative for an asymmetric curved one).
+- scx (repin-c23-2): the same, kept for parity. A general rule checks each contact's directed order, tangency, clearance and the retained span.
+- Row: to come (X, asked of the coordinator). Seen: pin 3be001b3ab.

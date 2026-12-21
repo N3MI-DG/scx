@@ -21156,8 +21156,8 @@ solidcore::prism::extrude::affine_extremes	solidcore-sweep	prism/extrude.rs	314	
 solidcore::prism::extrude::span_extremes	solidcore-sweep	prism/extrude.rs	388	66	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::fill::fill	solidcore-sweep	prism/fill.rs	268	4	planar	ported	scx_planar::fill::fill	JUDGED	R10K	PT34 as built: whole
 solidcore::prism::fill::second	solidcore-sweep	prism/fill.rs	292	3	planar	replaced	direct call of `unwrap_or` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::fill::build	solidcore-sweep	prism/fill.rs	297	405	planar	partial	scx_planar::fill::build	JUDGED	R10K	PT34 as built: whole; body changed at pin 1dd23931a8 (repin4, speed, naming or layout only): #27828 #30069; changed at pin 3be001b3ab (repin-c23): #35311; missing: build the two run-outs and keep the face between them (slice repin-c23-2)
-solidcore::prism::fill::check_input	solidcore-sweep	prism/fill.rs	703	94	planar	partial	scx_planar::fill::check_input	JUDGED	R10K	PT34 as built: 14 typed FillInvalid causes; changed at pin 3be001b3ab (repin-c23): #35311; missing: check the run-out, and refuse it on blended toes (slice repin-c23-2)
+solidcore::prism::fill::build	solidcore-sweep	prism/fill.rs	297	405	planar	ported	scx_planar::fill::build	JUDGED	R10K	PT34 as built: whole; body changed at pin 1dd23931a8 (repin4, speed, naming or layout only): #27828 #30069; changed at pin 3be001b3ab (repin-c23): #35311; repin-c23-2: #35311 run-out ported (FillOptions::run_out)
+solidcore::prism::fill::check_input	solidcore-sweep	prism/fill.rs	703	94	planar	ported	scx_planar::fill::check_input	JUDGED	R10K	PT34 as built: 14 typed FillInvalid causes; changed at pin 3be001b3ab (repin-c23): #35311; repin-c23-2: #35311 run-out checks ported (BadRunOut, RunOutOnBlendedToes)
 solidcore::prism::fill::finite	solidcore-sweep	prism/fill.rs	929	3	planar	replaced	direct call of `is_finite` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::fill::scale	solidcore-sweep	prism/fill.rs	943	20	planar	ported	scx_planar::fill::scale	JUDGED	R10K	PT34 as built
 solidcore::prism::fill::left_normal	solidcore-sweep	prism/fill.rs	965	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
@@ -43188,7 +43188,7 @@ solidcore::blend::foot_blend::FootBlend::long_piece	solidcore-kernel	blend/foot_
 solidcore::blend::foot_blend::FootBlend::cut_stretch	solidcore-kernel	blend/foot_blend.rs	9107	39	blend	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)
 solidcore::blend::weld_bead::<OutsideCorners as From>::from	solidcore-blend	blend/weld_bead.rs	991	6	weld	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)
 solidcore::blend::weld_bead::OutsideCorners::of	solidcore-blend	blend/weld_bead.rs	1001	7	weld	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)
-solidcore::prism::fill::run_out	solidcore-sweep	prism/fill.rs	804	124	planar	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)
+solidcore::prism::fill::run_out	solidcore-sweep	prism/fill.rs	804	124	planar	ported	scx_planar::fill::run_out	JUDGED	PI-ledger	new at pin 3be001b3ab (repin-c23); repin-c23-2: whole (#35311)
 solidcore_ops::bead::corner_reads	solidcore-ops	bead.rs	38	17	ops	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)
 solidcore_ops::bead::weld_among_along	solidcore-ops	bead.rs	480	194	ops	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)
 solidcore_ops::bead::overlap	solidcore-ops	bead.rs	676	13	ops	unmapped			PI-ledger	new at pin 3be001b3ab (repin-c23)

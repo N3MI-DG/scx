@@ -55,7 +55,11 @@
 //! same circle as a blend at two levels. The face is kept between the two tangent points; the
 //! loop runs toe, side to `T`, run-out, face, run-out, side back to the other toe. Refused
 //! ([`FillFailure::BlendedToesOffChord`], no fit) where a run-out meets the face outside its own
-//! toe's half, or an arc side turns a quarter circle or more in `o`.
+//! toe's half, or an arc side turns a quarter circle or more in `o`. The half-face rule is
+//! the pin's, kept for parity: it refuses some asymmetric curved faces whose run-outs meet the
+//! face in order (docs/12). A run-out within the zone is invalid before any size is advised;
+//! a fit advised for a face's size is kept only where the face at that size builds with the
+//! run-out (the pin offers it unchecked, docs/12).
 //!
 //! **Depth `s`.** From the deeper toe along `-depth_normal` where given (the fill's bottom
 //! square to it), else from the chord. The rest of the channel stays empty, and the second
@@ -506,7 +510,48 @@ pub fn fill(
     res: Resolution,
 ) -> Result<Filled, FillError> {
     check_input(section, options)?;
-    build(section, options, res.zone().mm(), res)
+    let zone = res.zone().mm();
+    // a run-out within the zone is invalid before any size is advised
+    if options.run_out.is_some_and(|o| o <= zone) {
+        return Err(invalid(FillInvalid::RunOutWithinZone));
+    }
+    match build(section, options, zone, res) {
+        // the size advice is made without the run-out: kept only where the face at the fit
+        // builds with it (t2 1221zzPN; the pin offers it unchecked, docs/12)
+        Err(FillError::Refused { why, fit: Some(f) }) if options.run_out.is_some() => {
+            let builds = with_fit(options, why, f)
+                .is_some_and(|retry| build(section, &retry, zone, res).is_ok());
+            Err(refused(why, builds.then_some(f)))
+        }
+        built => built,
+    }
+}
+
+/// `options` with the size `why` names set to `fit`: a face's height or depth, on its side;
+/// `None` where `why` names no size of a contour.
+fn with_fit(options: &FillOptions, why: FillFailure, fit: f64) -> Option<FillOptions> {
+    let (FillFailure::ConvexFaceTooHigh { side, .. }
+    | FillFailure::ConcaveFaceTooDeep { side, .. }
+    | FillFailure::ConcaveFaceCrossesWall { side, .. }
+    | FillFailure::FaceTooShallow { side, .. }) = why
+    else {
+        return None;
+    };
+    let sized = |c: Contour| match c {
+        Contour::Convex { .. } => Some(Contour::Convex { height: fit }),
+        Contour::ConvexBlended { overlap, .. } => Some(Contour::ConvexBlended {
+            height: fit,
+            overlap,
+        }),
+        Contour::Concave { .. } => Some(Contour::Concave { depth: fit }),
+        Contour::Flat => None,
+    };
+    let mut retry = *options;
+    match side {
+        FillSide::Face => retry.face = sized(options.face)?,
+        FillSide::Second => retry.second_face = Some(sized(options.second_face?)?),
+    }
+    Some(retry)
 }
 
 /// The second face's contour: flat without one.
@@ -778,9 +823,6 @@ fn build(
     }
     let mut face = face_path.ok_or_else(|| unbuilt_at(FillSide::Face, l0, r0, options.face))?;
     if let Some(o) = options.run_out {
-        if o <= zone {
-            return Err(invalid(FillInvalid::RunOutWithinZone));
-        }
         let built = match (left.first(), right.first()) {
             (Some(lw), Some(rw)) => run_out(&face, (l0, r0), [lw, rw], options.face, o),
             _ => None,
