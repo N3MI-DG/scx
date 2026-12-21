@@ -38,10 +38,13 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, CornerAt, CornerChoice, EdgeTurn, InsertError, SetBack, Size,
+    TurnChoice, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
 use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
@@ -324,7 +327,8 @@ fn a_seam_passed_over_at_the_mitre_is_read_by_the_turn() {
 /// (`SsiRefused`), in either pick order. The vertex's record bounds where the seam ends, not
 /// how far the rounds' trims lie from the mitre's edge (measured at 4.6e-6 and 5.4e-6, as at
 /// the box's other corner, which has no record): the band is laid on those, and the pair is
-/// decided. This placement no longer reaches that route (PF6154).
+/// decided. This placement no longer reaches that route (PF6154); the route keeps its
+/// coverage with the seam left in place in `src/insert/seam_stays.rs`.
 #[test]
 fn a_mitre_ending_where_a_seam_was_carried_is_decided() {
     let (w, d, a) = (0.5, 14.0, 0.724_470_957_035_081_2);
@@ -620,7 +624,9 @@ fn a_sphere_seam_near_a_box_corner_adds_no_round() {
     for (deg, proofs) in [
         (0.0, Proofs::Prove),
         (0.0, Proofs::Sample),
+        (corner - 1e-6, Proofs::Prove),
         (corner - 1e-6, Proofs::Sample),
+        (corner + 1e-6, Proofs::Prove),
         (corner + 1e-6, Proofs::Sample),
         (corner - 1.0, Proofs::Prove),
         (corner - 1.0, Proofs::Sample),
@@ -630,4 +636,222 @@ fn a_sphere_seam_near_a_box_corner_adds_no_round() {
         let at = format!("{deg} degrees");
         seam_adds_no_round(6.0, 4.0, deg.to_radians(), 1.0, proofs, &at);
     }
+}
+
+/// The sphere's seam on `body`: its edge with the sphere on both sides.
+fn seam_edge(body: &Brep) -> scx_brep::Edge<'_> {
+    body.edges()
+        .find(|e| {
+            let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+            faces.len() == 2
+                && faces[0] == faces[1]
+                && matches!(body.face(faces[0]).unwrap().surface(), Surface::Sphere(_))
+        })
+        .unwrap()
+}
+
+/// The two pieces of the junction the sphere's seam parts on `body`, each with its far end
+/// (a corner of the box's foot) and the junction's other edge there: `(piece, next, corner)`.
+fn seam_pieces(body: &Brep) -> Vec<(EdgeId, EdgeId, VertexId)> {
+    let loop_ = junction(body);
+    let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+    let at = seam_edge(body)
+        .ends()
+        .into_iter()
+        .find(|&v| loop_.iter().any(|&e| ends(e).contains(&v)))
+        .unwrap();
+    loop_
+        .iter()
+        .filter(|&&e| ends(e).contains(&at))
+        .map(|&piece| {
+            let corner = ends(piece).into_iter().find(|&v| v != at).unwrap();
+            let next = *loop_
+                .iter()
+                .find(|&&e| e != piece && ends(e).contains(&corner))
+                .unwrap();
+            (piece, next, corner)
+        })
+        .collect()
+}
+
+/// The junction of [`joined`]`(6, 4, 40 degrees)` rounded 1 under `opts`, in Sample: its counts,
+/// or the refusal's name, vertex and reason.
+fn rounded_with(body: &Brep, opts: &BlendOptions) -> Result<[usize; 3], String> {
+    let asks = [BlendAsk {
+        edges: junction(body),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    with_cx(Proofs::Sample, |cx| {
+        match blend_with(body, &asks, opts, cx) {
+            Ok(b) => {
+                let out = b.done.body;
+                Ok([out.faces().len(), out.edges().len(), out.vertices().len()])
+            }
+            Err(InsertError::TurnRefused { vertex, why }) => {
+                Err(format!("turn refused at {vertex:?}: {why:?}"))
+            }
+            Err(InsertError::ViaSetback { vertex, why, .. }) => {
+                Err(format!("via setback at {vertex:?}: {why:?}"))
+            }
+            Err(e) => Err(e.name().to_owned()),
+        }
+    })
+}
+
+/// A swept turn asked at `corner` on `edge`, in group 1; `None`: at both its ends.
+fn swept(edge: EdgeId, corner: Option<VertexId>) -> BlendOptions {
+    BlendOptions {
+        edge_turns: vec![EdgeTurn {
+            vertex: corner,
+            ..EdgeTurn::new(edge, TurnChoice::Swept, 1)
+        }],
+        ..BlendOptions::default()
+    }
+}
+
+/// A setback of 1.5 asked at `corner` on `edge`; `None`: at both its ends.
+fn set_back(edge: EdgeId, corner: Option<VertexId>) -> BlendOptions {
+    BlendOptions {
+        setbacks: vec![SetBack {
+            edge,
+            vertex: corner,
+            distance: mm(1.5),
+        }],
+        ..BlendOptions::default()
+    }
+}
+
+/// t2 review 1221zzNY: Brett's 40-degree case, where PF6154 turns the seam to a corner of the
+/// box's foot and joins the two pieces of the junction it parted, a corner rule asked on
+/// either edge at a foot's corner reaches the same decision. Each joined end keeps the rule
+/// of the piece it was the end of. A swept turn is refused at either seam piece's corner
+/// (the rounds' common support there is the sphere, which cannot carry a square turn): asked
+/// on the piece (one of them is the absorbed one) or on the junction's next edge alike. A
+/// setback asked there goes to the vertex blend, which does not take that hole yet
+/// (`blend_via_setback`, asked setback), from either edge. Before, a rule on the absorbed
+/// piece was dropped (10 faces built), and one on the next edge refused.
+#[test]
+fn a_corner_rule_holds_whichever_seam_piece_it_was_asked_on() {
+    let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
+    let pieces = seam_pieces(&body);
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(
+        rounded_with(&body, &BlendOptions::default()),
+        Ok([10, 27, 18])
+    );
+    for &(piece, next, corner) in &pieces {
+        let on_piece = rounded_with(&body, &swept(piece, Some(corner)));
+        assert_eq!(on_piece, rounded_with(&body, &swept(next, Some(corner))));
+        assert!(
+            on_piece
+                .as_ref()
+                .is_err_and(|e| e.starts_with(&format!("turn refused at {corner:?}"))),
+            "{on_piece:?}"
+        );
+        let on_piece = rounded_with(&body, &set_back(piece, Some(corner)));
+        assert_eq!(on_piece, rounded_with(&body, &set_back(next, Some(corner))));
+        assert_eq!(
+            on_piece,
+            Err(format!("via setback at {corner:?}: AskedSetback")),
+        );
+    }
+}
+
+/// t2 review 1221zzNY: a rule asked on a whole seam piece holds at its far corner only, as
+/// on the body as given (the vertex where the seam parted the junction is no corner): the
+/// joined edge's other end, the other piece's corner, keeps no rule from it. The same
+/// refusal at the same corner as the rule asked at that corner alone, for each piece (one
+/// the joined edge's survivor, one absorbed into it).
+#[test]
+fn a_seam_piece_s_whole_edge_rule_does_not_spread_to_the_joined_edge_s_other_end() {
+    let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
+    for (piece, _, corner) in seam_pieces(&body) {
+        assert_eq!(
+            rounded_with(&body, &swept(piece, None)),
+            rounded_with(&body, &swept(piece, Some(corner))),
+            "swept on {piece:?}"
+        );
+        assert_eq!(
+            rounded_with(&body, &set_back(piece, None)),
+            rounded_with(&body, &set_back(piece, Some(corner))),
+            "setback on {piece:?}"
+        );
+    }
+}
+
+/// The vertex where the sphere's seam parts the junction on `body`.
+fn seam_foot(body: &Brep) -> VertexId {
+    let loop_ = junction(body);
+    seam_edge(body)
+        .ends()
+        .into_iter()
+        .find(|&v| {
+            loop_
+                .iter()
+                .any(|&e| body.edge(e).unwrap().ends().contains(&v))
+        })
+        .unwrap()
+}
+
+/// t2 review 1221zzNY, the picks tied to the vertex the join takes away (where the seam parted
+/// the junction): the two pieces run on there, so a corner style or turn rule there has no
+/// corner or turn to style. On the body as given each builds what no pick builds (11/30/20,
+/// the seam's vertex parting the round, checked for `Setback`, `RollingBall` and `Swept`
+/// before the join kept them): the join drops them, and the seam is turned as with none (the
+/// corner's 10/27/18). A setback asked there is read on the
+/// body as given, before the seam is turned: the two pieces run on there, a join of one chain
+/// with no corner to set back, so it is named `SetbackAtJoin` at that vertex and the rest is
+/// blended as without it (row PF3149): the turned body's 10/27/18 with that warning.
+#[test]
+fn a_pick_at_the_seam_s_foot_is_read_before_the_join() {
+    let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
+    let foot = seam_foot(&body);
+    let (piece, _, _) = seam_pieces(&body)[0];
+    let auto = BlendOptions {
+        corner_at: vec![CornerAt {
+            vertex: foot,
+            corner: CornerChoice::Auto,
+        }],
+        edge_turns: vec![EdgeTurn {
+            vertex: Some(foot),
+            ..EdgeTurn::new(piece, TurnChoice::Auto, 1)
+        }],
+        ..BlendOptions::default()
+    };
+    assert_eq!(rounded_with(&body, &auto), Ok([10, 27, 18]));
+    let asks = [BlendAsk {
+        edges: junction(&body),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let got = with_cx(Proofs::Sample, |cx| {
+        blend_with(&body, &asks, &set_back(piece, Some(foot)), cx).unwrap()
+    });
+    let out = &got.done.body;
+    assert_eq!(
+        [out.faces().len(), out.edges().len(), out.vertices().len()],
+        [10, 27, 18]
+    );
+    let named = got.done.report.warnings.iter().any(|w| {
+        w.kind
+            == WarningKind::PickNotHonoured {
+                why: NotHonoured::SetbackAtJoin { vertex: foot },
+            }
+    });
+    assert!(named, "{:?}", got.done.report.warnings);
+    for corner in [CornerChoice::Setback, CornerChoice::RollingBall] {
+        let o = BlendOptions {
+            corner_at: vec![CornerAt {
+                vertex: foot,
+                corner,
+            }],
+            ..BlendOptions::default()
+        };
+        assert_eq!(rounded_with(&body, &o), Ok([10, 27, 18]), "{corner:?}");
+    }
+    assert_eq!(
+        rounded_with(&body, &swept(piece, Some(foot))),
+        Ok([10, 27, 18])
+    );
 }

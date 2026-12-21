@@ -5253,6 +5253,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, the lab's pin runner): CornerUnsupported, nurbs off and on.
 - scx: 9915.139950 (104.484885 taken off, 4.154472 more than the cubes apart over the 10 crossings: a mean of 0.415447 each, not a per-crossing value), 220 faces (40 plane, 44 cylinder, 16 sphere, 120 NURBS), Full clean under Sample (owed BandSectionSolve, PointClass, RoomCross); Prove's check leaves 112 undecided (PF6112); the NURBS twin refuses `blend_via_setback` (PF6111).
 - Row: none for the pin's refusal. Evidence: crates/scx-lab/cases/two_rotated_boxes.points `round_convex`.
+- Seen: pin 040be9a512.
 
 ### `pin-sphere-seam-adds-a-blend-face`
 

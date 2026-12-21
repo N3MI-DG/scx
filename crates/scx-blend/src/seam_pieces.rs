@@ -1139,9 +1139,21 @@ const TOUCH_SINE: f64 = 0.034_899_496_702_500_97;
 /// tip, a vertex blend's corner or a corner where the chain leaves the sphere is no target,
 /// and the seam stays.
 ///
-/// `None` where none applies, a turn is refused, a join would change what is asked, or the
-/// draft does not finish: the blend then runs on the body as given.
-pub(crate) fn off_mitre_tips(body: &Brep, asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Off> {
+/// **The caller's rules** ([`rules_through`]): each joined edge's ends keep the turn rules
+/// and setbacks of the asked edge they were the end of, so a rule at a corner holds whichever
+/// piece of the chain it was asked on, as where the blend takes out its own splits
+/// ([`crate::own_splits`], the pin's `EdgeEndTurns`). A turn rule or corner style at a vertex
+/// a join takes away, where the pieces ran on, styles nothing and is dropped.
+///
+/// With the options on the turned body; `None` where none applies, a turn is refused, a join
+/// would change what is asked or take a vertex a setback names, or the draft does not finish:
+/// the blend then runs on the body as given.
+pub(crate) fn off_mitre_tips(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Option<(Off, BlendOptions)> {
     let first = asks.first()?;
     if asks
         .iter()
@@ -1173,7 +1185,68 @@ pub(crate) fn off_mitre_tips(body: &Brep, asks: &[BlendAsk], cx: &Cx<'_>) -> Opt
     if plan.turns.is_empty() && joins.is_empty() {
         return None;
     }
-    mapped(draft, &joins, asks, cx)
+    let opts = rules_through(body, &joins, opts)?;
+    Some((mapped(draft, &joins, asks, cx)?, opts))
+}
+
+/// `opts` on the body `joins` make of `body`, in order (the pin's `EdgeEndTurns` through
+/// `without_splits_with_ends`, #16654, as [`crate::own_splits`] carries it): the joined edge
+/// runs from the survivor's far end to the absorbed edge's, and each end keeps the turn rules
+/// ([`BlendOptions::edge_turns`]) and setbacks ([`BlendOptions::setbacks`]) of the asked edge
+/// it was the end of, their groups and distances as asked. A rule of both ends of a joined
+/// piece holds at its far end only, since the vertex between is gone. A turn rule or corner
+/// style ([`BlendOptions::corner_at`]) at a vertex a join takes away is dropped: the pieces run
+/// on there, and the body as given builds the same with or without it. `None` where a setback
+/// names such a vertex (named and left out before the blend gets here, `SetbackAtJoin`), or a
+/// joined edge's ends cannot be read: the body is then blended as given. A joined piece closed on that vertex has no
+/// far end to keep a rule at either. Options with no rules are returned as they are.
+fn rules_through(body: &Brep, joins: &[EdgeJoin], opts: &BlendOptions) -> Option<BlendOptions> {
+    let mut out = opts.clone();
+    if joins.is_empty()
+        || (opts.edge_turns.is_empty() && opts.setbacks.is_empty() && opts.corner_at.is_empty())
+    {
+        return Some(out);
+    }
+    let gone = |v: VertexId| joins.iter().any(|j| j.vertex == v);
+    // a turn rule or corner style at the vertex between two joined pieces has no turn or
+    // corner to style there on the body as given either (the pieces run on: it builds as
+    // without it), and goes; a setback there is named and left out before this
+    // (`SetbackAtJoin`, row PF3149), and any left keeps the body as given
+    if opts.setbacks.iter().any(|s| s.vertex.is_some_and(gone)) {
+        return None;
+    }
+    out.edge_turns.retain(|t| !t.vertex.is_some_and(gone));
+    out.corner_at.retain(|c| !gone(c.vertex));
+    let mut ends: BTreeMap<EdgeId, [VertexId; 2]> = BTreeMap::new();
+    for j in joins {
+        let far = |e: EdgeId| -> Option<VertexId> {
+            let two = if let Some(&two) = ends.get(&e) {
+                two
+            } else {
+                let x = body.edge(e)?;
+                [x.start().id(), x.end().id()]
+            };
+            two.into_iter().find(|&w| w != j.vertex)
+        };
+        let (s, a) = (far(j.survivor)?, far(j.absorbed)?);
+        ends.insert(j.survivor, [s, a]);
+        let kept = |edge: EdgeId, vertex: Option<VertexId>| {
+            if edge == j.survivor {
+                (j.survivor, vertex.or(Some(s)))
+            } else if edge == j.absorbed {
+                (j.survivor, vertex.or(Some(a)))
+            } else {
+                (edge, vertex)
+            }
+        };
+        for t in &mut out.edge_turns {
+            (t.edge, t.vertex) = kept(t.edge, t.vertex);
+        }
+        for b in &mut out.setbacks {
+            (b.edge, b.vertex) = kept(b.edge, b.vertex);
+        }
+    }
+    Some(out)
 }
 
 /// The turns [`off_mitre_tips`] makes.
