@@ -1467,30 +1467,98 @@ fn check_seams(
     (lines, parabolas)
 }
 
-/// t2's review of PF5937 (1220zzLA): the half disc of radius 20 drafted 1.5e-10 degrees over
-/// 10. The seams' parabola has its vertex `R / (2 tan)` = 3.8e11 mm out, where binary64 holds
-/// the ends' heights only to about 2e-4 mm; each seam is one branch whose chord is within
-/// 1e-18 mm of it, so it is written as that chord. Checked from the stored numbers, not
-/// `Curve::point`: both seams on the line's plane `y = z t` and the cone `r = 20 - z t`, ends
-/// on their vertices, to the zone; a solid, the full check clean but for a cone-cap crossing
-/// it reports on the tilted frame (see below). The tilted frame gives the same seams.
+/// t2's review of PF5937 (1220zzLA, zzLZ): the half disc of radius 20 drafted 1.5e-10 degrees
+/// over 10. The seams' parabola has its vertex `R / (2 tan)` = 3.819718634e12 mm out, where
+/// binary64 holds the ends' heights only to about 2e-4 mm; each seam is one branch whose
+/// chord is within 1e-18 mm of it, so it is written as that chord. Checked from the stored
+/// numbers, not `Curve::point`: both seams on the line's plane `y = z t` and the cone
+/// `r = 20 - z t`, ends on their vertices, to the zone. The top's rim from the stored circle
+/// and cone in the frame's coordinates (not the cone's apex, 7.6e12 mm out): at height 10,
+/// radius `20 - 10 t`, on the cone's own radius there. A solid, nothing undecided, the full
+/// check clean on the plain frame; on the tilted frame (the control) clean or the one
+/// crossing PF6120 is open for, the cone against its top cap (the checker's bracket, not a
+/// measured depth).
 #[test]
 fn a_tiny_draft_on_a_half_disc_keeps_its_seams_on_their_walls() {
     let t = fmath::tan(1.5e-10_f64.to_radians());
     for (k, frame) in [plain(), tilted()].into_iter().enumerate() {
         let (b, _) = built(&half_disc(), &frame, [0.0, 10.0], 1.5e-10, Corner::Extend);
+        let local = |p: Point3| {
+            let q = p - frame.origin();
+            [q.dot(*frame.x()), q.dot(*frame.y()), q.dot(*frame.z())]
+        };
+        // the cone, and the top cap: the plane face at height 10 sharing its rim
+        let cones: Vec<_> = b
+            .faces()
+            .filter_map(|f| match f.surface() {
+                scx_surface::Surface::Cone(c) => Some((f, *c)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cones.len(), 1, "{frame:?}");
+        let (cone_face, cone) = cones[0];
+        let rim_of = |f: scx_brep::Face<'_, scx_brep::Finished>| {
+            f.uses().find_map(|u| {
+                let e = u.edge();
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } = e.shape()
+                else {
+                    return None;
+                };
+                cone_face
+                    .uses()
+                    .any(|v| v.edge().id() == e.id())
+                    .then_some(*c)
+            })
+        };
+        let caps: Vec<_> = b
+            .faces()
+            .filter(|f| match f.surface() {
+                scx_surface::Surface::Plane(p) => {
+                    (local(p.frame().origin())[2] - 10.0).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .filter_map(|f| rim_of(f).map(|c| (f.id(), c)))
+            .collect();
+        assert_eq!(caps.len(), 1, "{frame:?}");
+        let (cap, rim) = caps[0];
+        let centre = local(rim.frame().origin());
+        assert!(
+            centre[0].abs() < 1e-9 && centre[1].abs() < 1e-9,
+            "{centre:?}"
+        );
+        assert!((centre[2] - 10.0).abs() < 1e-12, "{centre:?}");
+        let want = 20.0 - 10.0 * t;
+        assert!(
+            (rim.radius().mm() - want).abs() < 1e-12,
+            "{} vs {want}",
+            rim.radius().mm()
+        );
+        let base = local(cone.frame().origin());
+        assert!(base[0].abs() < 1e-9 && base[1].abs() < 1e-9 && base[2].abs() < 1e-12);
+        assert!(cone.frame().z().dot(*frame.z()) > 1.0 - 1e-15);
+        let on_cone = cone.radius().mm() + cone.slope() * (centre[2] - base[2]);
+        assert!(
+            (rim.radius().mm() - on_cone).abs() < 1e-12,
+            "{on_cone} vs {}",
+            rim.radius().mm()
+        );
+        // the full check
         let doc = Document::default();
         let r = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
         assert_eq!(r.class, Class::Solid);
-        // On the tilted frame the full check reports the cone crossing the top cap by 2.5e-4
-        // (the checker's section of a cone whose apex is 7.6e12 mm out); the cap's circle is
-        // the cone's own section, radius 20 - 10 tan to the last bit. PF6120.
+        assert!(r.undecided.is_empty(), "{r:?}");
+        let pf6120 = |f: &scx_check::Finding| match f {
+            scx_check::Finding::FacesCross { a, b, .. } => {
+                (*a, *b) == (cone_face.id(), cap) || (*a, *b) == (cap, cone_face.id())
+            }
+            _ => false,
+        };
         assert!(
-            r.is_clean()
-                || (k == 1
-                    && r.list
-                        .iter()
-                        .all(|f| matches!(f, scx_check::Finding::FacesCross { .. }))),
+            r.is_clean() || (k == 1 && r.list.len() == 1 && pf6120(&r.list[0])),
             "{r:?}"
         );
         let (lines, parabolas) = check_seams(
