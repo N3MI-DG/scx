@@ -39,6 +39,10 @@ use scx_surface::blend::{Blend, RailSpan};
 /// The pin's `surface_extension_factor` (`fillet_solver/p1.rs`): half a domain's size.
 pub(crate) const SURFACE_EXTENSION: f64 = 0.5;
 
+/// The pin's `periodic_extension_factor` (`setup_offset_extension`, `fillet_solver/p1.rs`):
+/// a periodic direction is extended by a fifth of the extension.
+const PERIODIC_EXTENSION: f64 = 0.2;
+
 /// Each support's grown domain, `[u, v]` each `[lo, hi]` (infinite where unclipped).
 pub(crate) type Domains = [[[f64; 2]; 2]; 2];
 
@@ -62,71 +66,189 @@ impl Room {
         })
     }
 
-    /// The farthest spine parameter past the span `ends` (`[lo, hi]` of the spans `spans`) at
-    /// `end` (0 or 1) to which `spans` carry both feet inside the grown domains and within
-    /// [`Room::caps`], read on the spans' own Bézier rails (the existing spans are reused by
-    /// the same rule as a march, t2 1221zzQZ: the room must not depend on whether the trace
-    /// already reached it). `None` where no span past `from` is admitted.
+    /// Whether the box `cell` of support `j`'s uv lies inside its grown domain.
+    fn holds_box(&self, j: usize, [lo, hi]: [Point2; 2]) -> bool {
+        self.grown
+            .get(j)
+            .is_some_and(|[u, v]| u[0] <= lo.x && hi.x <= u[1] && v[0] <= lo.y && hi.y <= v[1])
+    }
+
+    /// The farthest spine parameter past `from` at `end` (0 or 1) to which `spans` carry both
+    /// feet inside the grown domains and within [`Room::caps`] (t2 1221zzQZ: the same rule
+    /// as a march, so the room does not depend on whether the trace already reached it;
+    /// 1221zzRL: proved over each span, never read at its ends alone). The spans are read in
+    /// traversal order away from `from`; each is admitted whole where its cells (boxes holding
+    /// the exact feet and the stored rails over it, [`RailSpan::cells`]) lie inside, else
+    /// over its parts ([`Piece::reach`]) up to the first exit or the first part not settled.
+    /// `None` where nothing past `from` is admitted.
     pub(crate) fn spans_until(&self, spans: &[RailSpan], from: f64, end: usize) -> Option<f64> {
+        let pieces: Vec<Piece> = spans
+            .iter()
+            .map(|span| Piece {
+                t: span.t(),
+                controls: span.controls(),
+                cells: Some(span.cells().map(|c| [c.min(), c.max()])),
+                deviation: span.deviation(),
+            })
+            .collect();
+        self.pieces_until(&pieces, from, end)
+    }
+
+    /// [`Room::spans_until`] over the pieces `pieces`, in spine order.
+    fn pieces_until(&self, pieces: &[Piece], from: f64, end: usize) -> Option<f64> {
         let cap = self.caps.get(end).copied()?;
-        let mut reached: Option<f64> = None;
-        let ordered: Vec<&RailSpan> = if end == 0 {
-            spans.iter().rev().collect()
+        let ordered: Vec<&Piece> = if end == 0 {
+            pieces.iter().rev().collect()
         } else {
-            spans.iter().collect()
+            pieces.iter().collect()
         };
-        for span in ordered {
-            let [a, b] = span.t();
-            let (near, far) = if end == 0 { (b, a) } else { (a, b) };
+        let mut reached: Option<f64> = None;
+        for piece in ordered {
+            let [a, b] = piece.t;
+            let far = if end == 0 { a } else { b };
             // only the part past `from`
             if (far - from) * dir(end) <= 0.0 {
                 continue;
             }
-            let start = if (near - from) * dir(end) < 0.0 {
-                from
-            } else {
-                near
-            };
-            let c = span.controls();
-            let at = |t: f64| {
-                let s = if b > a { (t - a) / (b - a) } else { 0.0 };
-                c.map(|k| bezier(k, s))
-            };
-            let inside = |t: f64| (t - cap) * dir(end) <= 0.0 && self.holds(at(t));
-            if !inside(start) {
-                break;
-            }
-            if inside(far) {
-                reached = Some(far);
-                continue;
-            }
-            // the crossing inside this span, by bisection on its rails
-            let (mut good, mut bad) = (start, far);
-            for _ in 0..52 {
-                let mid = 0.5 * (good + bad);
-                if inside(mid) {
-                    good = mid;
-                } else {
-                    bad = mid;
+            match self.reach(piece, from, cap, end) {
+                Reach::Whole(t) => reached = Some(t),
+                Reach::Stops(t) => {
+                    if (t - from) * dir(end) > 0.0 {
+                        reached = Some(t);
+                    }
+                    break;
                 }
             }
-            reached = Some(good);
-            break;
         }
         reached
     }
+
+    /// How far toward `end` past `from` (and within `cap`) the piece `p` keeps both stored
+    /// rails, padded by their certified uv deviation (so the exact feet too), inside the grown
+    /// domains: [`Reach::Whole`] to the piece's far end, or [`Reach::Stops`] at the start of
+    /// the first part that leaves them or that bisection to the spine's resolution does not
+    /// settle. Parts are read in traversal order, so a rail that leaves and comes back (a
+    /// cubic bulging out of the domain) stops at its first exit.
+    fn reach(&self, p: &Piece, from: f64, cap: f64, end: usize) -> Reach {
+        let [a, b] = p.t;
+        let (near, far) = if end == 0 { (b, a) } else { (a, b) };
+        let start = if (near - from) * dir(end) < 0.0 {
+            from
+        } else {
+            near
+        };
+        // the cap cuts the piece: no farther than it
+        let capped = (far - cap) * dir(end) > 0.0;
+        let stop = if capped { cap } else { far };
+        if (stop - start) * dir(end) <= 0.0 {
+            return Reach::Stops(start);
+        }
+        let whole = !capped
+            && start == near
+            && p.cells.is_some_and(|c| {
+                c.iter()
+                    .enumerate()
+                    .all(|(j, cell)| self.holds_box(j, *cell))
+            });
+        if whole {
+            return Reach::Whole(far);
+        }
+        // the parts in traversal order, bisected where unsettled; the stack holds parts not
+        // yet read, the next to read on top
+        let length = (b - a).abs();
+        let resolution = length * f64::EPSILON.sqrt() * f64::EPSILON.sqrt().sqrt();
+        let mut parts = vec![[start, stop]];
+        while let Some([x, y]) = parts.pop() {
+            if p.inside(self, [x, y]) {
+                continue;
+            }
+            if (y - x).abs() <= resolution {
+                return Reach::Stops(x);
+            }
+            let mid = 0.5 * (x + y);
+            parts.push([mid, y]);
+            parts.push([x, mid]);
+        }
+        if capped {
+            Reach::Stops(stop)
+        } else {
+            Reach::Whole(far)
+        }
+    }
+}
+
+/// One span of both rails as [`Room::spans_until`] reads it: its spine parameters, each rail's
+/// cubic Bézier controls over them, the cells holding the exact feet over the whole span
+/// (where known), and the certified uv deviation of the stored rails from the exact feet
+/// (`u1, v1, u2, v2`, [`RailSpan::deviation`]).
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    t: [f64; 2],
+    controls: [[Point2; 4]; 2],
+    cells: Option<[[Point2; 2]; 2]>,
+    deviation: [f64; 4],
+}
+
+/// How far a piece is admitted ([`Room::reach`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reach {
+    /// To its far end (the next piece is read).
+    Whole(f64),
+    /// To this parameter, and no farther.
+    Stops(f64),
+}
+
+impl Piece {
+    /// Whether both rails over the spine parameters `[x, y]` (either order), the hull of
+    /// their Bézier controls there padded by the deviation, lie inside `room`'s domains.
+    fn inside(&self, room: &Room, [x, y]: [f64; 2]) -> bool {
+        let [a, b] = self.t;
+        let s = |t: f64| if b > a { (t - a) / (b - a) } else { 0.0 };
+        let (s0, s1) = (s(x.min(y)), s(x.max(y)));
+        self.controls.iter().enumerate().all(|(j, k)| {
+            let part = sub_bezier(*k, s0, s1);
+            let du = self.deviation.get(2 * j).copied().unwrap_or(f64::INFINITY);
+            let dv = self
+                .deviation
+                .get(2 * j + 1)
+                .copied()
+                .unwrap_or(f64::INFINITY);
+            let lo = Point2::new(
+                part.iter().map(|q| q.x).fold(f64::INFINITY, f64::min) - du,
+                part.iter().map(|q| q.y).fold(f64::INFINITY, f64::min) - dv,
+            );
+            let hi = Point2::new(
+                part.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max) + du,
+                part.iter().map(|q| q.y).fold(f64::NEG_INFINITY, f64::max) + dv,
+            );
+            room.holds_box(j, [lo, hi])
+        })
+    }
+}
+
+/// The cubic Bézier `k` over `[s0, s1]` of its own `[0, 1]`, as a cubic Bézier.
+fn sub_bezier(k: [Point2; 4], s0: f64, s1: f64) -> [Point2; 4] {
+    // the part `[0, s1]`, then of it the part `[s0 / s1, 1]`
+    let left = split(k, s1).0;
+    if s1 > 0.0 {
+        split(left, s0 / s1).1
+    } else {
+        [k[0]; 4]
+    }
+}
+
+/// de Casteljau's split of `k` at `s`: the parts `[0, s]` and `[s, 1]`.
+fn split(k: [Point2; 4], s: f64) -> ([Point2; 4], [Point2; 4]) {
+    let lerp = |p: Point2, q: Point2| Point2::new(p.x + s * (q.x - p.x), p.y + s * (q.y - p.y));
+    let [p0, p1, p2, p3] = k;
+    let (a, b, c) = (lerp(p0, p1), lerp(p1, p2), lerp(p2, p3));
+    let (d, e) = (lerp(a, b), lerp(b, c));
+    let f = lerp(d, e);
+    ([p0, a, d, f], [f, e, c, p3])
 }
 
 fn dir(end: usize) -> f64 {
     if end == 0 { -1.0 } else { 1.0 }
-}
-
-fn bezier(k: [Point2; 4], s: f64) -> Point2 {
-    let r = 1.0 - s;
-    let w = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
-    let x = k.iter().zip(w).map(|(p, w)| w * p.x).sum();
-    let y = k.iter().zip(w).map(|(p, w)| w * p.y).sum();
-    Point2::new(x, y)
 }
 
 /// Each of `blend`'s supports' domains grown as the pin grows its base surfaces' before a
@@ -156,20 +278,35 @@ fn grown_one(
     [reach, along_reach]: [f64; 2],
 ) -> [[f64; 2]; 2] {
     let d = s.domain();
-    let face_box = body.face(f).and_then(scx_brep::Face::uv_box);
-    // the natural domain per axis: the surface's own where bounded, the face's box where the
-    // surface is unbounded (an analytic support's), none where periodic
+    let face = body.face(f);
+    // the box the support was made over, where the face is still on that surface (the pin's
+    // analytic surfaces carry the NURB made over it, `natural_uv_domain_with_nurb`: a box
+    // plane's whole side, probe 12-21), with the face's own box (a domain holds its face; a
+    // made box kept across a split need not, t2 1221zzRL)
+    let own = face.and_then(scx_brep::Face::uv_box);
+    let made = face
+        .filter(|x| x.surface() == s)
+        .and_then(|x| x.record().made_box());
+    let boxed = match (made, own) {
+        (Some(m), Some(b)) => Some(m.union(b)),
+        (m, b) => m.or(b),
+    };
+    let axis = |i: usize| boxed.map(|b| [b.min(), b.max()].map(|p| if i == 0 { p.x } else { p.y }));
+    // the natural domain per axis: the surface's own where bounded; else the box (a periodic
+    // axis too: a finite representative period, so the other axis's middle line is read)
     let natural = |p: ParamDomain, boxed: Option<[f64; 2]>| -> Option<[f64; 2]> {
         match p {
             ParamDomain::Bounded(x) => Some([x.min(), x.max()]),
-            ParamDomain::Periodic { .. } => None,
+            ParamDomain::Periodic { period, base, .. } => {
+                Some(boxed.unwrap_or([base, base + period]))
+            }
             ParamDomain::AtLeast { from, .. } => boxed.map(|[lo, hi]| [lo.max(from), hi]),
             ParamDomain::AtMost { to, .. } => boxed.map(|[lo, hi]| [lo, hi.min(to)]),
             ParamDomain::Unbounded => boxed,
         }
     };
-    let u = natural(d.u, face_box.map(|b| [b.min().x, b.max().x]));
-    let v = natural(d.v, face_box.map(|b| [b.min().y, b.max().y]));
+    let u = natural(d.u, axis(0));
+    let v = natural(d.v, axis(1));
     let mid = |a: Option<[f64; 2]>| a.map(|[lo, hi]| 0.5 * (lo + hi));
     // the domain's length in 3D through its middle, per axis
     let length = |p: Point2, q: Point2| (s.point(p) - s.point(q)).length();
@@ -196,8 +333,16 @@ fn grown_one(
             along_dirs = (ratio.0 > 0.1, ratio.1 > 0.1);
         }
     }
-    // a collapsed side is not grown through (the pin's `setup_offset_extension`)
-    let grow = |a: Option<[f64; 2]>, (across, along): (bool, bool), d3d: f64, sides: [bool; 2]| {
+    // the extension (the pin's `domain_extension`): half the size, at least the reaches
+    // converted to the parameter; a fifth of it on a periodic axis (`setup_offset_extension`'s
+    // `periodic_extension_factor`), whose run past one turn stops where it closes (the pin's
+    // `extension_stops_on_closure`: here the axis is held to one period about the box); a
+    // collapsed side not grown through
+    let grow = |p: ParamDomain,
+                a: Option<[f64; 2]>,
+                (across, along): (bool, bool),
+                d3d: f64,
+                sides: [bool; 2]| {
         let Some([lo, hi]) = a else {
             return [f64::NEG_INFINITY, f64::INFINITY];
         };
@@ -209,38 +354,32 @@ fn grown_one(
         if along && along_reach > 0.0 && d3d > EFF_ZERO_SQRT {
             by = by.max(along_reach * size / d3d);
         }
+        if let ParamDomain::Periodic { period, .. } = p {
+            by *= PERIODIC_EXTENSION;
+            let room = (0.5 * (period - size)).max(0.0);
+            by = by.min(room);
+        }
         let [c_lo, c_hi] = sides;
         [
             if c_lo { lo } else { lo - by },
             if c_hi { hi } else { hi + by },
         ]
     };
-    // a periodic direction is not grown: the trace keeps to one period about the face, as the
-    // pin's stops where it comes back onto itself (`extension_stops_on_closure`)
-    let turn = |p: ParamDomain, boxed: Option<[f64; 2]>, grown: [f64; 2]| match (p, boxed) {
-        (ParamDomain::Periodic { period, .. }, Some([lo, hi])) => {
-            let mid = 0.5 * (lo + hi);
-            [mid - 0.5 * period, mid + 0.5 * period]
-        }
-        _ => grown,
-    };
-    let [gu, gv] = [
+    [
         grow(
+            d.u,
             u,
             (across.0, along_dirs.0),
             du,
             [s.collapsed_side(UMin), s.collapsed_side(UMax)],
         ),
         grow(
+            d.v,
             v,
             (across.1, along_dirs.1),
             dv,
             [s.collapsed_side(VMin), s.collapsed_side(VMax)],
         ),
-    ];
-    [
-        turn(d.u, face_box.map(|b| [b.min().x, b.max().x]), gu),
-        turn(d.v, face_box.map(|b| [b.min().y, b.max().y]), gv),
     ]
 }
 
@@ -378,5 +517,75 @@ mod tests {
         };
         assert!(blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0, 0.0)]));
         assert!(!blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0 + 1e-12, 0.0)]));
+    }
+
+    /// t2 1221zzRL: a span whose ends both lie inside but whose rail leaves between them is
+    /// not admitted whole. Unit-square domains, caps [0, 1], one rail's U controls
+    /// [0.5, 1.5, 1.5, 0.5] (U = 0.5 + 3 t (1 - t), up to 1.25), every other coordinate 0.5:
+    /// the rail leaves at 3 t (1 - t) = 1/2, t = (3 -+ sqrt 3) / 6, so the room runs forward
+    /// from 0 to 0.2113248654 and backward from 1 to 0.7886751346. The same extent read over
+    /// the span split in two (de Casteljau, at 0.1 and at 0.9): the room is the rails', not
+    /// the spans'.
+    #[test]
+    fn a_rail_leaving_inside_a_span_stops_the_room_at_its_first_exit() {
+        let half = Point2::new(0.5, 0.5);
+        let bulge = [0.5, 1.5, 1.5, 0.5].map(|u| Point2::new(u, 0.5));
+        let whole = Piece {
+            t: [0.0, 1.0],
+            controls: [bulge, [half; 4]],
+            cells: None,
+            deviation: [0.0; 4],
+        };
+        let room = Room {
+            caps: [0.0, 1.0],
+            grown: [[[0.0, 1.0], [0.0, 1.0]]; 2],
+        };
+        let (exit_fwd, exit_back) = ((3.0 - 3.0_f64.sqrt()) / 6.0, (3.0 + 3.0_f64.sqrt()) / 6.0);
+        assert!((exit_fwd - 0.211_324_865_4).abs() < 1e-10);
+        let fwd = room.pieces_until(&[whole], 0.0, 1).unwrap();
+        let back = room.pieces_until(&[whole], 1.0, 0).unwrap();
+        assert!((fwd - exit_fwd).abs() < 1e-9, "{fwd}");
+        assert!((back - exit_back).abs() < 1e-9, "{back}");
+        // split in two: the parts' controls by de Casteljau, each over its own spine interval
+        let cut = |at: f64| {
+            let (l, r) = split(bulge, at);
+            let (hl, hr) = split([half; 4], at);
+            [
+                Piece {
+                    t: [0.0, at],
+                    controls: [l, hl],
+                    ..whole
+                },
+                Piece {
+                    t: [at, 1.0],
+                    controls: [r, hr],
+                    ..whole
+                },
+            ]
+        };
+        for at in [0.1, 0.5, 0.9] {
+            let parts = cut(at);
+            let f = room.pieces_until(&parts, 0.0, 1).unwrap();
+            let b = room.pieces_until(&parts, 1.0, 0).unwrap();
+            assert!(
+                (f - fwd).abs() < 1e-9,
+                "split at {at}: forward {f} vs {fwd}"
+            );
+            assert!(
+                (b - back).abs() < 1e-9,
+                "split at {at}: backward {b} vs {back}"
+            );
+        }
+        // a rail wholly inside is admitted whole, to the cap
+        let flat = Piece {
+            controls: [[half; 4]; 2],
+            ..whole
+        };
+        assert_eq!(room.pieces_until(&[flat], 0.0, 1), Some(1.0));
+        let short = Room {
+            caps: [0.0, 0.25],
+            ..room
+        };
+        assert_eq!(short.pieces_until(&[flat], 0.0, 1), Some(0.25));
     }
 }

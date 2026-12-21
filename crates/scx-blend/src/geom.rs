@@ -4889,14 +4889,21 @@ fn run_on(
                 _ => GeomError::Stopped,
             }
         })?;
-    Ok(on.and_then(|on| {
-        let (first, last) = (on.spans().first()?, on.spans().last()?);
-        let over = if end == 0 {
-            Extent1d::new(first.t()[0].min(wide.min()), wide.max())
-        } else {
-            Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+    // the net runs on over the marched leg as far as its spans keep both feet in their grown
+    // domains, proved over each span (t2 1221zzRL): the march's clipped predictor does not
+    // establish the corrected span's containment, and the same rule reads reused spans
+    // ([`spans_on`])
+    Ok(on.map(|on| {
+        let from = if end == 0 { wide.min() } else { wide.max() };
+        let to = on
+            .room()
+            .and_then(|room| room.spans_until(on.spans(), from, end));
+        let over = match to {
+            Some(to) if end == 0 => Extent1d::new(to.min(wide.min()), wide.max()),
+            Some(to) => Extent1d::new(wide.min(), to.max(wide.max())),
+            None => None,
         };
-        Some((on, over.unwrap_or(wide)))
+        (on, over.unwrap_or(wide))
     }))
 }
 
