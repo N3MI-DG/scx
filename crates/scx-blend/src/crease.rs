@@ -136,7 +136,7 @@
 //! edge together (a cusp, no wedge), a round's ball of the asked size is the trace's cusp seed
 //! ([`crate::trace`]'s `in_cusp`), and a chamfer's offsets are those whose feet are its
 //! distances along the faces from the edge (row `PF5657`, `crate::chamfer_section::knife_at`);
-//! either is placed off the plane on the wall's axis side and outside its circle ([`walled_fill`]);
+//! either is placed off the plane on the wall's axis side and outside its circle ([`walled`]);
 //! `W` is then the wall's section as above.
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
@@ -3609,7 +3609,7 @@ fn two_walls(w: [Wall; 2], into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3;
     Some(([foot(&wa)?, foot(&wb)?], c))
 }
 
-/// The radius of the round on a plane and the wall `w` ([`walled_fill`]) whose feet lie `width`
+/// The radius of the round on a plane and the wall `w` ([`walled`]) whose feet lie `width`
 /// apart (the pin's chord-width round, its feet on the supports themselves): the feet's
 /// distance grows with the radius, so the root is bisected between 0 and the first
 /// doubling past it, to adjacent floats. `None` where no ball that fits reaches it.
@@ -3892,13 +3892,16 @@ fn end_cut(
         return Err(RollWhy::Crowded { vertex: v });
     };
     // a face's seam ending at the vertex (one face on both sides) is no corner's edge: the
-    // face runs on smoothly across it (row PF6346: a sphere's seam through a box's corner)
+    // face runs on smoothly across it (row PF6346: a sphere's seam through a box's corner).
+    // A sheet's free edge has one side, so it is a corner's edge
     let mut es: Vec<EdgeId> = vx
         .edges()
         .filter(|e| {
             let mut faces = e.fins().map(|f| f.face);
-            let first = faces.next();
-            first.is_none() || faces.any(|f| Some(f) != first)
+            let [Some(one), Some(other)] = [faces.next(), faces.next()] else {
+                return true;
+            };
+            one != other || faces.any(|f| f != one)
         })
         .map(scx_brep::Edge::id)
         .collect();
