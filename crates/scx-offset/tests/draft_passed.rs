@@ -164,6 +164,38 @@ fn a_notch_passed_whole_under_a_tilted_top_comes_off_and_the_rest_drafts() {
     }
 }
 
+/// The public draft spends one balance (t2 1221zzOK): the notch's side drafted 3 degrees in
+/// under the tilted top, through [`scx_offset::draft_faces`] with a budget of `limit` units.
+/// With room it is made, 3 faces, charging 5 (the scan's proofs 3, the rest 2). With 4 it
+/// stops [`OffsetError::Exhausted`] at the first stage past the limit, never reported as a
+/// refusal nor carried on into another route: before, the redraft ran on a spent budget, its
+/// exhaustion wrapped in a defect, and the fallback refused `MissesWall` having charged 9.
+#[test]
+fn a_draft_stops_exhausted_at_its_budget() {
+    let body = notched_under_a_top(10.0 * DEG, false);
+    let (neutral, faces, doc) = (Plane::new(Frame::WORLD), side(&body), Document::default());
+    let run = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let made = scx_offset::draft_faces(
+            &body,
+            &faces,
+            &neutral,
+            UnitVec3::Z,
+            3.0 * DEG,
+            &mut own.cx(&doc),
+        )
+        .map(|d| d.body.faces().len());
+        (made, own.charged())
+    };
+    let (made, charged) = run(134_217_728);
+    assert!(matches!(made, Ok(3)) && charged == 5, "{made:?}, {charged}");
+    let (made, charged) = run(4);
+    assert!(
+        matches!(made, Err(OffsetError::Exhausted)) && charged <= 5,
+        "{made:?}, {charged}"
+    );
+}
+
 /// The face of `b` on the plane `x = 20`.
 fn plus_x(b: &Brep) -> FaceId {
     b.faces()

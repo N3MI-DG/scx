@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::{BodyqError, ConvexAlong, Convexity, convex_along, convex_at_param};
+use scx_bodyq::{BodyqError, ConvexAlong, RadialSector, convex_along, radial_sector};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_local::{beyond_surface, outward_normal};
@@ -93,13 +93,23 @@ pub(crate) enum CutIn {
     /// Every edge between the moved face and the feature proved convex or tangent along its
     /// length (within the pin's 2 degrees): cut in, owing nothing.
     Proved,
-    /// Cut in as the pin reads it, not proved: an edge's proof did not decide, and the pin's
-    /// own five-point sector read there found it convex, or could not be made (the pin takes
-    /// a failed read as passed). A result that takes the feature off owes
-    /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry).
-    PinRead,
+    /// Cut in as the pin reads it, not proved: an edge's proof did not decide and the pin's
+    /// radial-sector read there was made. `sampled`: a read found no sample concave (a
+    /// result taking the feature off owes [`Owed::SectorSampled`]); `failed`: a read failed
+    /// as the pin's fails (no radial partner, a normal or binormal with no value), which the
+    /// pin takes as passed (a result taking the feature off owes [`Owed::PinRetry`]).
+    ///
+    /// [`Owed::SectorSampled`]: scx_num::cert::Owed::SectorSampled
+    /// [`Owed::PinRetry`]: scx_num::cert::Owed::PinRetry
+    Read {
+        /// A sector read found every sample convex or tangent.
+        sampled: bool,
+        /// A sector read failed as the pin's fails.
+        failed: bool,
+    },
     /// An edge proved or read concave beyond 2 degrees (the feature stands out of the face),
-    /// or no edge between them: not cut in, the feature stays.
+    /// an edge neither proved nor read (what only scx cannot read: the feature stays), or no
+    /// edge between them: not cut in, the feature stays.
     Stands,
 }
 
@@ -108,9 +118,11 @@ pub(crate) enum CutIn {
 enum EdgeRead {
     /// Proved convex, or tangent, along all of it.
     Cut,
-    /// Not proved; the pin's sector read takes it as cut in.
-    PinRead,
-    /// Concave beyond the tangency somewhere.
+    /// Not proved; the pin's sector read found no sample concave.
+    Sampled,
+    /// Not proved; the pin's sector read failed as the pin's fails, which it takes as cut in.
+    Failed,
+    /// Concave beyond the tangency somewhere, or not read where the pin reads it.
     Stands,
 }
 
@@ -137,42 +149,47 @@ fn proof_read(proof: Result<ConvexAlong, BodyqError>) -> Result<Option<EdgeRead>
     }
 }
 
-/// The pin's sector read (`convex_on_moved`: `is_convex_radial_sector` at five interior
-/// points, within 2 degrees) over `samples`, each a point read of the edge's convexity: the
-/// first concave one keeps the feature; all convex or tangent, the pin's read takes it as
-/// cut in. A point read that cannot be made (undecided at its point, no material, refused)
-/// is the pin's failed read, which it takes as passed: [`EdgeRead::PinRead`] too.
+/// The pin's radial-sector read ([`radial_sector`], `convex_on_moved`: five interior points
+/// within 2 degrees, the moved face's use and its radial partner, at an edge of more than two
+/// faces too) as an edge's answer:
+/// - no sample concave: [`EdgeRead::Sampled`], cut in as the pin reads it;
+/// - a sample concave: [`EdgeRead::Stands`];
+/// - the pin's own failures, no radial partner or a normal or binormal with no value:
+///   [`EdgeRead::Failed`], which the pin takes as passed (`cut_into`'s doc);
+/// - what only scx cannot read, where the pin reads an answer: a face bounding material on
+///   both sides or neither (its use outside the material not told), a sample whose enclosure
+///   holds the limit, a normal the reading refuses: [`EdgeRead::Stands`], the feature kept,
+///   never taken off on a failure the pin does not have.
 ///
 /// # Errors
 ///
-/// A point read's [`BodyqError::Cancelled`], [`BodyqError::Exhausted`] or
+/// The read's [`BodyqError::Cancelled`], [`BodyqError::Exhausted`] or
 /// [`BodyqError::Defect`].
-fn sector_read(
-    samples: impl IntoIterator<Item = Result<Convexity, BodyqError>>,
-) -> Result<EdgeRead, BodyqError> {
-    for read in samples {
-        match read {
-            Ok(Convexity::Convex | Convexity::Tangent) => {}
-            Ok(Convexity::Concave) => return Ok(EdgeRead::Stands),
-            Ok(_) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => {
-                return Ok(EdgeRead::PinRead);
-            }
-            Err(e) => return Err(e),
-        }
+fn sector_read(read: Result<RadialSector, BodyqError>) -> Result<EdgeRead, BodyqError> {
+    match read {
+        Ok(RadialSector::Convex) => Ok(EdgeRead::Sampled),
+        Ok(RadialSector::NoPartner | RadialSector::NoValue { .. }) => Ok(EdgeRead::Failed),
+        Ok(_) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => Ok(EdgeRead::Stands),
+        Err(e) => Err(e),
     }
-    Ok(EdgeRead::PinRead)
 }
+
+/// The pin's sample count for the sector read (`convex_on_moved`).
+const SECTOR_SAMPLES: u32 = 5;
 
 /// Whether `feature` is cut into the material at the moved face `moved` (the pin's
 /// `cut_into` and `edges_cut_in`, #33990): each edge between `moved` and a face of
 /// `feature` read by its whole-length proof ([`proof_read`]), or where that does not decide
-/// by the pin's sector read ([`sector_read`]); at least one such edge.
+/// by the pin's sector read ([`sector_read`]); at least one such edge. Every edge is read: a
+/// concave one keeps the feature also where another's read failed before it (the pin, which
+/// stops at its first failure, takes that feature off: scx keeps material it has read
+/// concave).
 ///
 /// # Errors
 ///
 /// [`BodyqError::Cancelled`] for `stop`, [`BodyqError::Exhausted`] where `budget` runs out
-/// (part-way through a feature too), [`BodyqError::Defect`]: none of them takes a feature
-/// off.
+/// (part-way through a feature too, at each proof piece and each sector sample),
+/// [`BodyqError::Defect`]: none of them takes a feature off.
 fn cut_into(
     body: &Brep,
     moved: FaceId,
@@ -184,37 +201,37 @@ fn cut_into(
         return Ok(CutIn::Stands);
     };
     let tangent = crate::blends::PIN_TANGENCY_DEG.to_radians();
-    let (mut met, mut pin_read) = (false, false);
+    let (mut met, mut sampled, mut failed) = (false, false, false);
     for u in face.uses() {
         let e = u.edge();
         if !e.fins().any(|fin| feature.contains(&fin.face)) {
             continue;
         }
         let proved = proof_read(convex_along(body, e.id(), tangent, budget, stop))?;
-        let read = if let Some(read) = proved {
-            read
-        } else {
-            let (lo, len) = match e.shape() {
-                EdgeShape::Curve { interval, .. } => (interval.min(), interval.length()),
-                EdgeShape::Collapsed => (0.0, 0.0),
-            };
-            // the pin's evenly spaced interior samples, (i + 1) / (n + 1)
-            sector_read((1..=5_u32).map(|i| {
-                let t = lo + len * f64::from(i) / 6.0;
-                convex_at_param(body, e.id(), t, tangent)
-            }))?
+        let read = match proved {
+            Some(read) => read,
+            None => sector_read(radial_sector(
+                body,
+                e.id(),
+                moved,
+                SECTOR_SAMPLES,
+                tangent,
+                budget,
+                stop,
+            ))?,
         };
         match read {
             EdgeRead::Cut => {}
-            EdgeRead::PinRead => pin_read = true,
+            EdgeRead::Sampled => sampled = true,
+            EdgeRead::Failed => failed = true,
             EdgeRead::Stands => return Ok(CutIn::Stands),
         }
         met = true;
     }
-    Ok(match (met, pin_read) {
+    Ok(match (met, sampled || failed) {
         (false, _) => CutIn::Stands,
         (true, false) => CutIn::Proved,
-        (true, true) => CutIn::PinRead,
+        (true, true) => CutIn::Read { sampled, failed },
     })
 }
 
@@ -222,7 +239,7 @@ fn cut_into(
 /// docs), the faces of `excluded` (the blends that follow) never among them; in the order
 /// found, each feature's faces from the one beside the moved face outward (the pin's
 /// `passed_features`), each with how it read at the moved face ([`CutIn::Proved`] or
-/// [`CutIn::PinRead`]).
+/// [`CutIn::Read`]).
 ///
 /// # Errors
 ///
@@ -279,8 +296,8 @@ pub(crate) fn passed_features(
                 }
             }
             // perf: one convexity proof per edge between the moved face and a feature past
-            // its new surface, charged to `budget`, and where one does not decide five point
-            // reads (pin #33990).
+            // its new surface, charged to `budget`, and where one does not decide the pin's
+            // five-sample sector read, one unit a sample (pin #33990).
             match cut_into(body, *m, &feature, budget, stop)? {
                 CutIn::Stands => {}
                 read => found.push((feature, read)),
@@ -458,33 +475,71 @@ mod tests {
         );
     }
 
-    /// The pin's sector read: its success branch (every point convex or tangent), a concave
-    /// point, and its failure branch (a point read unavailable, as an edge of more than two
-    /// faces, taken as passed, owing the pin's retry); a stop goes up.
+    /// The pin's sector read as an edge's answer: no sample concave is cut in, sampled; a
+    /// concave sample keeps the feature; the pin's own failures (no radial partner, a value
+    /// missing at a sample) are cut in as the pin takes them; what only scx cannot read (no
+    /// material side told, a sample not resolved, a normal the reading refuses) keeps the
+    /// feature; a stop, a spent budget or a defect goes up.
     #[test]
-    fn the_sector_read_follows_the_pin_s_branches() {
-        use Convexity::{Concave, Convex, Tangent, Undecided};
-        let unavailable = || {
-            Err(BodyqError::Unsupported(BodyqUnsupported::NonManifold {
-                at: Entity::Edge(EdgeId::from_raw(0)),
-            }))
-        };
+    fn the_sector_read_maps_the_pin_s_branches() {
+        let ok = |r| sector_read(Ok(r));
+        assert_eq!(ok(RadialSector::Convex), Ok(EdgeRead::Sampled));
+        assert_eq!(ok(RadialSector::Concave { at: 0.5 }), Ok(EdgeRead::Stands));
+        assert_eq!(ok(RadialSector::NoPartner), Ok(EdgeRead::Failed));
+        assert_eq!(ok(RadialSector::NoValue { at: 0.5 }), Ok(EdgeRead::Failed));
+        let face = FaceId::from_raw(0);
+        assert_eq!(ok(RadialSector::NoMaterial { face }), Ok(EdgeRead::Stands));
         assert_eq!(
-            sector_read([Ok(Convex), Ok(Tangent), Ok(Convex)]),
-            Ok(EdgeRead::PinRead)
-        );
-        assert_eq!(
-            sector_read([Ok(Convex), Ok(Concave), Ok(Convex)]),
+            ok(RadialSector::Unresolved { at: 0.5 }),
             Ok(EdgeRead::Stands)
         );
+        let refused = BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(face),
+        });
+        assert_eq!(sector_read(Err(refused)), Ok(EdgeRead::Stands));
+        let more = BodyqError::Unsupported(BodyqUnsupported::NonManifold {
+            at: Entity::Edge(EdgeId::from_raw(0)),
+        });
+        assert_eq!(sector_read(Err(more)), Ok(EdgeRead::Stands));
+        for e in [BodyqError::Cancelled, BodyqError::Exhausted { limit: 0 }] {
+            assert_eq!(sector_read(Err(e)), Err(e));
+        }
+    }
+
+    /// A readable edge of four faces: the block `[0, 20] x [0, 20] x [0, 10]` joined along its
+    /// edge `x = y = 20` to the block `[20, 40] x [20, 40] x [0, 10]`. The proof refuses an
+    /// edge of more than two faces; the pin's radial read takes the side `x = 20`'s use and
+    /// its partner across the outside, the other block's wall `y = 20`, and finds the corner
+    /// between them concave (their normals out of the material lean into each other's face):
+    /// the other block stands. The fin next to it the other way, its own block's wall `y = 20`
+    /// (`x <= 20`, across the material), would read convex.
+    #[test]
+    fn an_edge_of_four_faces_reads_its_partner_across_the_outside() {
+        let d = Document::default();
+        let at = Frame::new(Point3::new(20.0, 20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let other = scx_make::block(&at, [20.0, 20.0, 10.0].map(mm), &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .body;
+        let body = boolean_of(&block(), &other, BooleanOp::Union);
+        let side = side(&body);
+        let pinch: Vec<_> = body
+            .edges()
+            .filter(|e| e.fins().len() == 4)
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(pinch.len(), 1, "{pinch:?}");
+        let wall = faces_in(&body, [20.0, 20.0, 0.0], [40.0, 20.0, 10.0]);
+        assert_eq!(wall.len(), 1, "{wall:?}");
+        let mut budget = Budget::unlimited();
+        let tangent = crate::blends::PIN_TANGENCY_DEG.to_radians();
+        assert!(matches!(
+            radial_sector(&body, pinch[0], side, 5, tangent, &mut budget, &Stop::new()),
+            Ok(RadialSector::Concave { .. })
+        ));
+        assert_eq!(budget.used(), 1);
         assert_eq!(
-            sector_read([Ok(Convex), unavailable(), Ok(Concave)]),
-            Ok(EdgeRead::PinRead)
-        );
-        assert_eq!(sector_read([Ok(Undecided)]), Ok(EdgeRead::PinRead));
-        assert_eq!(
-            sector_read([Ok(Convex), Err(BodyqError::Cancelled)]),
-            Err(BodyqError::Cancelled)
+            read(&body, &wall, &mut Budget::unlimited()),
+            Ok(CutIn::Stands)
         );
     }
 }
