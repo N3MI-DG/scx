@@ -1,0 +1,58 @@
+// Written for solidcorex. Apache-2.0.
+//! Lower bound against a whole analytic support, independent of trims.
+use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
+use scx_num::{interval::Ivl, vector3d::Point3};
+
+fn offset(p: Point3, origin: Point3) -> [Ivl; 3] {
+    let delta = |x, y| Ivl::from(x).sub_ulp(Ivl::from(y));
+    [
+        delta(p.x, origin.x),
+        delta(p.y, origin.y),
+        delta(p.z, origin.z),
+    ]
+}
+
+fn norm([x, y, z]: [Ivl; 3]) -> Ivl {
+    x.mul_ulp(x)
+        .add_ulp(y.mul_ulp(y))
+        .add_ulp(z.mul_ulp(z))
+        .sqrt_ulp()
+}
+
+// Signed distance to the supporting plane, even when the projected
+// point is too close to a trim to classify it.
+pub(super) fn plane(c: OutwardPlane, p: Point3) -> Ivl {
+    let [x, y, z] = offset(p, c.point);
+    let normal = c.outward.to_point().to_array().map(Ivl::from);
+    let [u, v, w] = normal;
+    x.mul_ulp(u)
+        .add_ulp(y.mul_ulp(v))
+        .add_ulp(z.mul_ulp(w))
+        .div_ulp(norm(normal))
+}
+
+// For any nonzero axis a, rho = |(p - origin) x a| / |a|.
+// Every point on the trimmed wall is at least |rho - radius| away.
+pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
+    let [x, y, z] = offset(p, c.axis_point);
+    let axis = c.axis.to_point().to_array().map(Ivl::from);
+    let [u, v, w] = axis;
+    let cross = [
+        y.mul_ulp(w).sub_ulp(z.mul_ulp(v)),
+        z.mul_ulp(u).sub_ulp(x.mul_ulp(w)),
+        x.mul_ulp(v).sub_ulp(y.mul_ulp(u)),
+    ];
+    let radial = norm(cross).div_ulp(norm(axis));
+    radial.sub_ulp(Ivl::from(c.radius.mm()))
+}
+
+// Account for the rim's recorded deviation and the coincidence zone.
+// Recompute an upper endpoint for distance to the *other* witness from
+// its coordinates, also retaining the kernel's distance if larger.
+pub(super) fn farther(gap: Ivl, p: Point3, hit: &Nearest, zone: f64, rim: f64) -> bool {
+    let witness = norm(offset(p, hit.point));
+    let limit = Ivl::from(witness.hi.max(hit.distance.mm()))
+        .add_ulp(Ivl::from(zone))
+        .add_ulp(Ivl::from(rim));
+    gap.is_finite() && witness.is_finite() && limit.is_finite() && gap.mig() > limit.hi
+}
