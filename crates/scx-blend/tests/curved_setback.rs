@@ -705,7 +705,7 @@ fn d_prism_least_on_its_nurbs_twins_is_the_quadrics() {
 /// alike, and the feet to `2e-3` of it more (the station along the edge, then Newton to
 /// `1e-13` of the corner's size). An asked setback is held to the same room: 30 along the
 /// arc is taken, 40 refused naming the same largest. The hole there refuses its springs on
-/// the nets (`SpringWhy::General`): not built yet, refused after the setbacks.
+/// the nets (`SpringWhy::General`): not built yet, refused up front.
 #[test]
 fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
     let tol = Document::default().resolution().approx().mm();

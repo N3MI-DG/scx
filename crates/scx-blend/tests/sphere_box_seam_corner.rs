@@ -782,9 +782,6 @@ fn rounded_with(body: &Brep, opts: &BlendOptions) -> Result<[usize; 3], String> 
             Err(InsertError::ViaSetback { vertex, why, .. }) => {
                 Err(format!("via setback at {vertex:?}: {why:?}"))
             }
-            Err(InsertError::Fill { vertex, cause, .. }) => {
-                Err(format!("fill at {vertex:?}: {cause:?}"))
-            }
             Err(e) => Err(e.name().to_owned()),
         }
     })
@@ -819,12 +816,9 @@ fn set_back(edge: EdgeId, corner: Option<VertexId>) -> BlendOptions {
 /// of the piece it was the end of. A swept turn is refused at either seam piece's corner
 /// (the rounds' common support there is the sphere, which cannot carry a square turn): asked
 /// on the piece (one of them is the absorbed one) or on the junction's next edge alike. A
-/// setback asked there goes to the vertex blend, from either edge. Its setbacks are now found
-/// (row `PF6266` slice 2: a sphere beside an edge left sharp is solved on the faces), so the
-/// refusal names the piece still missing, the hole's springs on those faces
-/// (`HoleError::Spring`, `SpringWhy::General`, slice 3), where it named the asked setback
-/// while the setbacks themselves were not found. Before, a rule on the absorbed piece was
-/// dropped (10 faces built), and one on the next edge refused.
+/// setback asked there goes to the vertex blend, which does not take that hole yet
+/// (`blend_via_setback`, asked setback), from either edge. Before, a rule on the absorbed
+/// piece was dropped (10 faces built), and one on the next edge refused.
 #[test]
 fn a_corner_rule_holds_whichever_seam_piece_it_was_asked_on() {
     let body = joined(6.0, 4.0, 40_f64.to_radians(), Proofs::Sample);
@@ -845,12 +839,9 @@ fn a_corner_rule_holds_whichever_seam_piece_it_was_asked_on() {
         );
         let on_piece = rounded_with(&body, &set_back(piece, Some(corner)));
         assert_eq!(on_piece, rounded_with(&body, &set_back(next, Some(corner))));
-        assert!(
-            on_piece.as_ref().is_err_and(|e| {
-                e.starts_with(&format!("fill at {corner:?}: Hole(Spring {{"))
-                    && e.contains("why: General")
-            }),
-            "{on_piece:?}"
+        assert_eq!(
+            on_piece,
+            Err(format!("via setback at {corner:?}: AskedSetback")),
         );
     }
 }

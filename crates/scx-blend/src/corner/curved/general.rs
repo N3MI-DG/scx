@@ -41,7 +41,8 @@
 //! (an oblique end, `CrossingMiss::Oblique`), which is refused, not built. A far corner on a
 //! face that is no quadric claims its own least along the edge, solved here too. The hole's
 //! springs on these faces are not built yet: its builders refuse them (`SpringWhy::General`)
-//! after the setbacks.
+//! up front, before any setback is solved, and the blend refuses such a corner as its route
+//! did (`ViaSetback`), as before these setbacks were found.
 //!
 //! **What is owed** ([`Owed::CrossingNewton`](scx_num::cert::Owed::CrossingNewton), a
 //! pending site: Prove takes the same solve). Newton finds a crossing, and a section, on the

@@ -1176,7 +1176,7 @@ fn three_unequal_rounds_at_a_corner_set_back_alike_in_any_order() {
 /// square to the edge), are the planes' closed form: rounds of 1 and 2.5 at the corner, the
 /// leasts and chosen setbacks to `2e-3` of the resolution (a station's Newton and bracket)
 /// and the feet to `4e-3` of it; the hole refuses its springs on the nets
-/// ([`SpringWhy::General`](scx_blend::SpringWhy::General)), after the setbacks.
+/// ([`SpringWhy::General`](scx_blend::SpringWhy::General)), up front.
 #[test]
 fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
     let tol = Document::default().resolution().approx().mm();

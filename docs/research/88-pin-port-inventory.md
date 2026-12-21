@@ -141554,5 +141554,8 @@ bytes again after the read did not show it: the loss was stable.
   size (largest radius, at least 1) plus `ROUNDING = 64 eps` of the vertex's distance from the origin (was `1e-13` and
   `1e-9` of the larger of the size and the vertex's coordinates: 1e-4 and 1 mm at 1e9). Tests:
   curved_setback.rs `a_slanted_flat_s_round_ends_oblique_and_is_refused` (`NoSection { Oblique }` on the ellipse);
-  sphere_box_seam_corner.rs `a_corner_rule_holds_whichever_seam_piece_it_was_asked_on` now expects the fill's
-  `HoleError::Spring { why: General }` (the setbacks there are found; the springs are the missing piece).
+  `setback_hole`/`hole` and `turn_hole` now refuse `Spring { why: General }` up front (after `curved_setbacks`,
+  before `setbacks`), and the blend maps that refusal to the route's `ViaSetback` (as BL14g's unsupported holes), so
+  corners main refused keep main's refusal and cost: `sphere_box_seam_corner::a_corner_rule_holds_whichever_seam_
+  piece_it_was_asked_on` (AskedSetback) and `arc_side_turn::a_short_arc_whose_band_vanishes_between_two_turns_is_
+  refused_at_the_route` (NotPlanar; slice 2 as handed over gave `Fill(Hole(Setback(TooLong)))` there) unchanged.
