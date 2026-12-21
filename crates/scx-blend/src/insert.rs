@@ -1666,6 +1666,8 @@ pub enum OverOpeningWhy {
     Make(scx_make::MakeError),
     /// A read of the filled part.
     Bodyq(scx_bodyq::BodyqError),
+    /// The read of an asked edge's character.
+    Plan(PlanError),
 }
 
 impl OverOpeningWhy {
@@ -1676,6 +1678,7 @@ impl OverOpeningWhy {
             Self::Boolean(cause) => cause.kind(),
             Self::Make(cause) => cause.kind(),
             Self::Bodyq(cause) => cause.kind(),
+            Self::Plan(cause) => cause.kind(),
         }
     }
 }
@@ -1686,6 +1689,7 @@ impl fmt::Display for OverOpeningWhy {
             Self::Boolean(cause) => write!(f, "a Boolean failed: {cause}"),
             Self::Make(cause) => write!(f, "a solid was not made: {cause}"),
             Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
+            Self::Plan(cause) => write!(f, "an asked edge was not read: {cause}"),
         }
     }
 }

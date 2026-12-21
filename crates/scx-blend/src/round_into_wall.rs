@@ -2351,7 +2351,7 @@ pub(crate) fn blend_into_walls(
     // the picked edges again, through their middles
     let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
     for &m in &mids {
-        let Some(through) = edges_through(&without, m, tolerance, cx)? else {
+        let Some(through) = edges_through(&without, m, tolerance, None, cx)? else {
             return Ok(None);
         };
         if through.is_empty() {

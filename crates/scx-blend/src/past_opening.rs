@@ -49,7 +49,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
-use scx_repair::heal_cusps_kept;
+use scx_repair::{findings_spent, heal_cusps_kept};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -260,6 +260,11 @@ impl Meter {
         let mut budget = cx.budget();
         budget.charge(spent)?;
         Ok(Self { budget, hard, wall })
+    }
+
+    /// The opening's wall where a defect is the route's answer (PF6211).
+    const fn hard_wall(&self) -> Option<FaceId> {
+        if self.hard { self.wall } else { None }
     }
 
     /// The work spent so far.
@@ -1069,7 +1074,17 @@ fn plan_over(
                     .note_charged(meter.budget.used().saturating_sub(before));
                 return Err(InsertError::Plan(cause));
             }
-            Ok(_) | Err(_) => {
+            // a defect is the route's answer (t2's review 1221zzQW); a refusal plans nothing
+            Err(cause) => {
+                cx.scratch
+                    .note_charged(meter.budget.used().saturating_sub(before));
+                return meter.failed(
+                    cause.kind(),
+                    || crate::insert::OverOpeningWhy::Plan(cause),
+                    cx,
+                );
+            }
+            Ok(_) => {
                 cx.scratch
                     .note_charged(meter.budget.used().saturating_sub(before));
                 return Ok(None);
@@ -1360,8 +1375,22 @@ pub(crate) fn edges_through(
     body: &Brep,
     p: Point3,
     tol: f64,
+    over: Option<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Step<Vec<EdgeId>> {
+    // on the round over the opening `over` (row PF6211) a read's defect is the route's
+    // answer, whatever other edge the reads find (t2's review 1221zzQW); elsewhere a failed
+    // read leaves its edge out
+    let defect = |e: scx_bodyq::BodyqError, cx: &mut Cx<'_>, used: u64| match over {
+        Some(wall) if e.kind() == scx_num::error::ErrorKind::Defect => {
+            cx.scratch.note_charged(used);
+            Some(InsertError::OverOpening {
+                wall,
+                cause: Box::new(crate::insert::OverOpeningWhy::Bodyq(e)),
+            })
+        }
+        _ => None,
+    };
     let mut budget = cx.budget();
     let mut out = Vec::new();
     let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
@@ -1372,12 +1401,21 @@ pub(crate) fn edges_through(
         }
         let mut on = true;
         for f in faces {
-            match face_contains(body, f, p, &mut budget, cx.stop) {
+            let read = face_contains(body, f, p, &mut budget, cx.stop);
+            // a defect put in this read on the round over an opening (the tests)
+            #[cfg(test)]
+            let read = if over.is_some() {
+                tests::injected(f, read, cx.stop)
+            } else {
+                read
+            };
+            match read {
                 Ok(true) => {}
                 Err(e) if stops(e.kind()) => {
                     cx.scratch.note_charged(budget.used());
                     return Err(stopped(e.kind(), cx));
                 }
+                Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
                 Ok(false) | Err(_) => {
                     on = false;
                     break;
@@ -1393,6 +1431,7 @@ pub(crate) fn edges_through(
                 cx.scratch.note_charged(budget.used());
                 return Err(stopped(e.kind(), cx));
             }
+            Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
             Ok(_) | Err(_) => {}
         }
     }
@@ -1440,17 +1479,40 @@ pub(crate) struct Heal {
 /// [`Owed::PinRetry`] at body level (RD107, row PF5686): the pin's own carry-on past a failed
 /// step.
 ///
+/// With `whole` (the round over an opening, row PF6211) the reading and the heal it selects
+/// run on one balance and are finished or the call is exhausted (t2's review 1221zzQW,
+/// docs/01's budget): a reading that spent its share of the budget, the body's or a check the
+/// heal asks (of a trial or of the edges it touched, [`scx_repair::CuspsHealed::spent`]), is
+/// [`InsertError::Exhausted`], never a heal passed over or another kept in its place. An edge
+/// left undecided by its geometry, and a failed heal, are as above either way.
+///
 /// # Errors
 ///
 /// A spent budget or a stop.
-pub(crate) fn cusps_healed(body: &Brep, cx: &mut Cx<'_>) -> Result<Heal, InsertError> {
+pub(crate) fn cusps_healed(body: &Brep, whole: bool, cx: &mut Cx<'_>) -> Result<Heal, InsertError> {
     let found = match scx_check::shapes(body, &[], cx) {
         Ok(f) => f,
         Err(e) => return Err(stopped(e.kind(), cx)),
     };
     let work = found.spent.work;
+    let exhausted = |cx: &Cx<'_>| Err(stopped(scx_num::error::ErrorKind::Exhausted, cx));
+    // the reading and the heal on one balance (PF6211)
+    let mut balance = cx.budget();
+    if whole && (findings_spent(&found) || balance.charge(work).is_err()) {
+        return exhausted(cx);
+    }
     let mark = cx.scratch.owed_mark();
-    match heal_cusps_kept(body, &found, cx) {
+    let healed = if whole {
+        cx.metered(&mut balance, |cx| heal_cusps_kept(body, &found, cx))
+    } else {
+        heal_cusps_kept(body, &found, cx)
+    };
+    match healed {
+        Ok(healed)
+            if whole && (healed.spent || work.saturating_add(healed.work) > balance.limit()) =>
+        {
+            exhausted(cx)
+        }
         // the heal's work counts whether it is kept or not (row PF5686)
         Ok(healed) => Ok(Heal {
             done: healed.kept.map(|k| k.done),
@@ -1759,8 +1821,13 @@ fn built(
     // the picked edges on the filled part, and their run-on within the columns
     let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
     let mut at: Vec<EdgeId> = Vec::new();
+    let over = m.hard_wall();
     for &(_, mid) in &mids {
-        let Some(through) = m.run(cx, |cx| edges_through(&filled, mid, tolerance, cx), |_| 0)??
+        let Some(through) = m.run(
+            cx,
+            |cx| edges_through(&filled, mid, tolerance, over, cx),
+            |_| 0,
+        )??
         else {
             return Ok(None);
         };
@@ -1837,7 +1904,7 @@ fn built(
     // sharply: the pin's curve-cusp heal, which only ever helps (#34868)
     let heal = m.run(
         cx,
-        |cx| cusps_healed(&out, cx),
+        |cx| cusps_healed(&out, !retry, cx),
         |r| r.as_ref().map_or(0, |h| h.work),
     )??;
     if let Some(healed) = heal.done {
@@ -2030,7 +2097,7 @@ mod tests {
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mark = cx.scratch.owed_mark();
-        let heal = cusps_healed(b, &mut cx).unwrap();
+        let heal = cusps_healed(b, false, &mut cx).unwrap();
         let notes = cx.scratch.take_owed(mark);
         (heal, notes)
     }
@@ -2313,11 +2380,25 @@ mod tests {
     /// The blend's whole work under `limit` units (Sample), or its error (t2's public call): the case lab's
     /// round 26 of the bitten disc's top rim (row PF6211).
     fn blend_under(body: &Brep, rims: &[EdgeId], limit: u64) -> Result<u64, InsertError> {
+        blend_injected(body, rims, limit, false)
+    }
+
+    /// [`blend_under`], with `inject` the first face read finding the picked edges again on
+    /// the filled part failing with a defect ([`INJECT`]).
+    fn blend_injected(
+        body: &Brep,
+        rims: &[EdgeId],
+        limit: u64,
+        inject: bool,
+    ) -> Result<u64, InsertError> {
         let doc = Document::default();
         let settings = Settings::new()
             .with_proofs(Proofs::Sample)
             .with_budget(limit);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if inject {
+            *INJECT.lock().unwrap() = key(&stop);
+        }
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ask = BlendAsk {
             edges: rims.to_vec(),
@@ -2330,6 +2411,10 @@ mod tests {
         if let Ok(work) = made {
             assert_eq!(work, scratch.charged(), "{limit}");
         }
+        if inject {
+            let armed = std::mem::take(&mut *INJECT.lock().unwrap());
+            assert_eq!(armed, 0, "the read was made");
+        }
         made
     }
 
@@ -2340,8 +2425,9 @@ mod tests {
     fn the_round_over_a_bite_fits_its_budget() {
         let (body, rims, _, _) = bitten_disc(false);
         let full = blend_under(&body, &rims, 100_000_000).unwrap();
-        assert_eq!(blend_under(&body, &rims, full).unwrap(), full);
-        for limit in [full - 1, full * 3 / 4, full / 2] {
+        // (a limit near the full work may build or run out: the cut's Sample refit takes a
+        // share of what is left, scx-ssi's `refit_keeping`)
+        for limit in [full + 1, full, full - 1, full * 3 / 4, full / 2] {
             match blend_under(&body, &rims, limit) {
                 Ok(work) => assert!(work <= limit, "{limit}: {work}"),
                 Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
@@ -2363,13 +2449,18 @@ mod tests {
             ));
             assert!(over.hard_error(&wrapped) && past.hard_error(&wrapped));
             assert!(over.hard_error(&InsertError::Full) && !past.hard_error(&InsertError::Full));
-            let defect = || crate::insert::OverOpeningWhy::Bodyq(scx_bodyq::BodyqError::Cancelled);
+            let real =
+                scx_bodyq::BodyqError::Defect(scx_bodyq::BodyqDefect::Surface { face: wall });
+            let defect = || crate::insert::OverOpeningWhy::Bodyq(real);
+            let e = over.failed::<()>(real.kind(), defect, cx).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Defect);
             assert!(matches!(
-                over.failed::<()>(ErrorKind::Defect, defect, cx),
-                Err(InsertError::OverOpening { wall: w, .. }) if w == wall
+                &e,
+                InsertError::OverOpening { wall: w, cause }
+                    if *w == wall && **cause == crate::insert::OverOpeningWhy::Bodyq(real)
             ));
             assert!(matches!(
-                past.failed::<()>(ErrorKind::Defect, defect, cx),
+                past.failed::<()>(real.kind(), defect, cx),
                 Ok(None)
             ));
             assert!(matches!(
@@ -2381,5 +2472,103 @@ mod tests {
                 Err(InsertError::Exhausted(_))
             ));
         });
+    }
+
+    /// The stop (by address) of the call whose next face read of `edges_through` on the round
+    /// over an opening fails with a defect (t2's review 1221zzQW, its fault injection): one
+    /// call's own, so the tests running beside it read as they are.
+    static INJECT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+    fn key(stop: &Stop) -> usize {
+        std::ptr::from_ref(stop) as usize
+    }
+
+    /// `read`, or a surface defect of `face` where one was asked for this call ([`INJECT`]).
+    pub(super) fn injected(
+        face: FaceId,
+        read: Result<bool, scx_bodyq::BodyqError>,
+        stop: &Stop,
+    ) -> Result<bool, scx_bodyq::BodyqError> {
+        let mut armed = INJECT.lock().unwrap();
+        if *armed != 0 && *armed == key(stop) {
+            *armed = 0;
+            return Err(scx_bodyq::BodyqError::Defect(
+                scx_bodyq::BodyqDefect::Surface { face },
+            ));
+        }
+        read
+    }
+
+    /// t2's review 1221zzQW: a defect in the first face read finding the picked edges again on
+    /// the filled disc is the round's answer through the public call, named by the bite's
+    /// wall and carrying the read's own defect, though another edge would be found.
+    #[test]
+    fn a_defect_finding_the_picked_edges_again_is_the_answer() {
+        let (body, rims, wall, _) = bitten_disc(false);
+        let e = blend_injected(&body, &rims, 99_999_999, true).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Defect);
+        assert!(
+            matches!(
+                &e,
+                InsertError::OverOpening { wall: w, cause }
+                    if *w == wall && matches!(
+                        **cause,
+                        crate::insert::OverOpeningWhy::Bodyq(scx_bodyq::BodyqError::Defect(
+                            scx_bodyq::BodyqDefect::Surface { .. }
+                        ))
+                    )
+            ),
+            "{e:?}"
+        );
+        // and with no defect, the round
+        assert!(blend_under(&body, &rims, 99_999_999).is_ok());
+    }
+
+    /// The sharp sheet's cusp heal under `limit` (Sample), `whole` as on the round over an
+    /// opening.
+    fn healed_under(b: &Brep, limit: u64, whole: bool) -> Result<Heal, InsertError> {
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        cusps_healed(b, whole, &mut cx)
+    }
+
+    /// t2's review 1221zzQW on the sharp sheet: on the round over an opening the cusp heal's
+    /// reading and the repair it selects finish, or the call is exhausted, at every limit; an
+    /// edge whose shape test spent its share (t2's limit 10) is exhaustion, never a heal
+    /// passed over. Elsewhere (the PF5686 policy) that heal is passed over as before.
+    #[test]
+    fn a_heal_cut_short_by_the_budget_is_exhaustion() {
+        let b = sharp_end_sheet();
+        assert!(healed_under(&b, 1_000_000, true).unwrap().done.is_some());
+        assert!(matches!(
+            healed_under(&b, 10, true),
+            Err(InsertError::Exhausted(_))
+        ));
+        assert!(healed_under(&b, 10, false).unwrap().done.is_none());
+        for limit in 0..=400 {
+            match healed_under(&b, limit, true) {
+                Ok(heal) => {
+                    assert!(heal.done.is_some(), "{limit}: passed over");
+                    assert!(heal.work <= limit, "{limit}: {}", heal.work);
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+        }
+        // a check the heal asks runs out at some limit, and the heal says so
+        let found = in_cx(|cx| scx_check::shapes(&b, &[], cx).unwrap());
+        let spent = (0..=400).any(|limit| {
+            let doc = Document::with_resolution(b.resolution());
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            matches!(heal_cusps_kept(&b, &found, &mut cx), Ok(h) if h.spent)
+        });
+        assert!(spent, "no limit spends a check of the heal");
     }
 }
