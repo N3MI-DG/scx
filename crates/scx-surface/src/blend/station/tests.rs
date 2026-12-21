@@ -1316,6 +1316,7 @@ fn a_held_chamfer_after_a_long_lead_keeps_its_wedge_side_past_its_chord_s_turn()
                 span: [-1.0, 1.0],
                 seed: Point2::new(0.0, 0.0),
                 past: None,
+                fin: Sense::Forward,
                 vertex: None,
                 before: None,
             };
