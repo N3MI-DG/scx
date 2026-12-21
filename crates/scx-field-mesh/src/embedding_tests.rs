@@ -86,22 +86,71 @@ fn shell_winding_and_contact_are_independent() -> Result<(), MeshError> {
     Ok(())
 }
 
-#[test]
-fn tiny_enclosed_cavity_remains_unresolved() -> Result<(), MeshError> {
-    struct Hollow(Sphere, Sphere);
-    impl Field for Hollow {
-        fn sample(&self, p: Vec3) -> Result<f64, Error> {
-            Ok(self.0.sample(p)?.max(-self.1.sample(p)?))
-        }
-        fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
-            let a = self.0.bounds(b)?;
-            let c = self.1.bounds(b)?;
-            Ok(Interval {
-                lo: a.lo.max(-c.hi),
-                hi: a.hi.max(-c.lo),
-            })
+struct Hollow<T>(T, Sphere);
+impl<T: Field> Field for Hollow<T> {
+    fn sample(&self, p: Vec3) -> Result<f64, Error> {
+        Ok(self.0.sample(p)?.max(-self.1.sample(p)?))
+    }
+    fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
+        let a = self.0.sample(p)?;
+        let b = -self.1.sample(p)?;
+        if a > b {
+            self.0.gradient(p)
+        } else if b > a {
+            Ok(self.1.gradient(p)?.map(|x| -x))
+        } else {
+            Err(Error::Unknown)
         }
     }
+    fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
+        let a = self.0.bounds(b)?;
+        let c = self.1.bounds(b)?;
+        Ok(Interval {
+            lo: a.lo.max(-c.hi),
+            hi: a.hi.max(-c.lo),
+        })
+    }
+}
+
+#[test]
+fn concave_ring_does_not_fold_into_a_neighbor() -> Result<(), MeshError> {
+    // The original split had closed vertex links but cut through another
+    // triangle. Check the supplied triangles independently of field accuracy.
+    let f = Hollow(
+        scx_field::BoxField {
+            center: [0.; 3],
+            half: [0.4, 0.4, 0.3],
+        },
+        Sphere {
+            center: [0.5, -0.4, -0.6],
+            radius: 0.8,
+        },
+    );
+    let m = mesh(
+        &f,
+        Aabb {
+            min: [-1.; 3],
+            max: [1.; 3],
+        },
+        Settings {
+            tolerance: 2.,
+            max_cells: 9,
+        },
+    )?;
+    assert!(m.is_closed_preview());
+    assert_eq!(m.self_contact(100)?, Contact::Clear);
+    assert_eq!(
+        m.shell_orientations(100)?,
+        [Shell {
+            first: 0,
+            outward: true
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn tiny_enclosed_cavity_remains_unresolved() -> Result<(), MeshError> {
     let f = Hollow(
         Sphere {
             center: [0.; 3],
