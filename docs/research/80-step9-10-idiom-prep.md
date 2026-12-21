@@ -18409,7 +18409,7 @@ The pin moves from SolidCraft 040be9a512 to 201c9b5c48, whose `solidcore/` is th
 
 **Rows.** PF6161 #35150 (a round rolls onto a sharp edge that is neither a line nor a circle: the pin sweeps a pipe along it, a sampled fit), PF6162 #30638 (IGES faces that write one shared edge with different parameters sew: scx-iges matches a shared edge by its middle parameter's point), PF6163 (SolidCraft mixed tests of app PRs). #35296 (an equal-area G2 round's volume read on its definition) is folded into PF4099.
 
-**Re-record and cases.** RERECORD
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin changes no recorded answer: the 45 `*_pin.txt` files take the new pin and driver header only, and `sync-pin-cases` leaves the cases as they were.
 
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 33 bodies changed (10 ported rows turn partial: #33990 passed_features, #35150 roll_rail_over, carried_rolled, edge_support, finish, onto_edge_roll, edge_pipe_support, #33787 corner, #33583 face_section, #35296 gn_row_terms_over; `edge_interval_maximum` keeps `ported`, its change a cancel poll and the kernel argument only; the rest take a note), 36 new rows `unmapped`, none newly stale.
 
