@@ -2413,6 +2413,7 @@ fn rim_apart(
 /// The projection of the reach lies in the rectangle enclosing its
 /// eight projected corners. Only accept a proof for the entire cell,
 /// including the accuracy of the rim and the distance allowance.
+/// Running out of work is an error, not a face that is met: this is the last clearance test.
 fn outside_trim(
     work: &mut Work<'_, '_>,
     f: FaceId,
@@ -2425,9 +2426,7 @@ fn outside_trim(
     };
     for _ in face.uses() {
         work.stop.check().map_err(|_| LocalError::Stopped)?;
-        if work.budget.charge(1).is_err() {
-            return Ok(false);
-        }
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
     }
     let grow =
         face.rim_accuracy().map_or(0., |a| a.length().mm()) + work.res.zone().mm() + work.tol;

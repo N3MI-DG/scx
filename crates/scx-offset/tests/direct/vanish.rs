@@ -452,10 +452,9 @@ fn the_reach_can_lie_in_the_concavity_of_another_planar_component() {
     }
 }
 
-fn check_sphere_end(center_x: f64) {
-    let d = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&d);
+/// The block with a ball cut out of its side, whole and with its top edge past the ball
+/// chamfered by 1 mm.
+fn sphere_end(center_x: f64, cx: &mut Cx<'_>) -> (Brep, Brep) {
     let b = scx_make::block(
         &frame(-11.5, -11.125, -9.75),
         [mm(23.), mm(22.25), mm(19.5)],
@@ -469,7 +468,6 @@ fn check_sphere_end(center_x: f64) {
     let stock = scx_boolean::boolean(&b, &ball, scx_boolean::BooleanOp::Subtract, cx)
         .unwrap()
         .body;
-    let volume = valid(&stock, cx);
     let edge = stock
         .edges()
         .find(|e| {
@@ -493,6 +491,43 @@ fn check_sphere_end(center_x: f64) {
     .body
     .compact()
     .0;
+    (stock, cut)
+}
+
+/// The deleted bevel's reach stands in the concavity of the ball's other planar neighbour, so
+/// the last clearance test is the scan of that trim. Whatever unit of work the limit falls
+/// on, the edit is exhausted: never refused as geometry, never a different body.
+#[test]
+fn a_limit_inside_the_concave_trim_scan_is_exhaustion() {
+    let d = Document::default();
+    let h = 0.3_f64;
+    let (stock, cut) = sphere_end(
+        11.5 - (49. - 1.75 * 1.75 - h * h).sqrt(),
+        &mut PlainCx::new().cx(&d),
+    );
+    let id = cut.faces().find(sloped).unwrap().id();
+    let run =
+        |pc: &mut PlainCx| direct::move_faces(&cut, &[id], Motion::Offset(mm(0.9)), &mut pc.cx(&d));
+    let mut full = PlainCx::new();
+    let out = run(&mut full).unwrap();
+    assert_eq!(out.body.faces().len(), stock.faces().len());
+    let total = full.charged();
+    for limit in 0..total {
+        let out = run(&mut PlainCx::with_budget(limit));
+        assert!(
+            matches!(out, Err(scx_offset::OffsetError::Exhausted)),
+            "limit {limit} of {total}: {:?}",
+            out.err()
+        );
+    }
+}
+
+fn check_sphere_end(center_x: f64) {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let (stock, cut) = sphere_end(center_x, cx);
+    let volume = valid(&stock, cx);
     let id = cut.faces().find(sloped).unwrap().id();
     // Just before contact a curved end can move much farther than
     // the straight end. A bevel may remain, or the edit can decline,

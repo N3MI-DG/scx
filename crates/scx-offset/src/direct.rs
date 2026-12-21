@@ -483,9 +483,6 @@ fn construct(
             |cx| {
                 scx_local::delete_faces(body, faces, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
-                    scx_local::LocalError::Defect(scx_local::LocalDefect::Curve(
-                        scx_curve::CurveError::Exhausted(_),
-                    )) => OffsetError::Exhausted,
                     other => OffsetError::Local(other),
                 })
             },
