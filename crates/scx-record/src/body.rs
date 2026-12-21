@@ -140,7 +140,14 @@ pub fn decode_written_by(
     limits: Limits,
     by: WrittenBy,
 ) -> Result<Brep, ReadError> {
-    take_body(Reader::new(bytes).written_by(by), bytes.len(), *doc, limits)
+    take_body(
+        Reader::new(bytes)
+            .into_model(doc.resolution())
+            .written_by(by),
+        bytes.len(),
+        *doc,
+        limits,
+    )
 }
 
 /// The body a text record holds, finished in `doc`.
@@ -168,7 +175,9 @@ pub fn read_text_written_by(
     by: WrittenBy,
 ) -> Result<Brep, ReadError> {
     take_body(
-        TextReader::new(text).written_by(by),
+        TextReader::new(text)
+            .into_model(doc.resolution())
+            .written_by(by),
         text.len(),
         *doc,
         limits,

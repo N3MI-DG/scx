@@ -144885,3 +144885,55 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   cavity, both ends on one face, so two branches lie in each end's box; an arc 0.354 from the pole, clear of the
   seam. An arc through the pole, or beside it across the net's seam, is only held to be right where it builds.
 - sampled: no new site. retries: none new (the march after a refused cut is as before).
+
+
+
+## PF6347 (record-leads-2) as built (12-21): a support's analytic stand-in in its record
+
+`Support::standing_for` (a NURBS or offset face the plan proved a quadric, `scx_blend::stand_in`,
+the pin's `BlendQuadric::from_surface`) carries the quadric `Blend::exact` classes on. The
+record wrote the support's surface, side, rail and leads but not that quadric, and read every
+support through `Support::new`: a standing support read back as its NURBS surface alone, a
+different definition (`PartialEq` differs), and `Blend::exact` gave no class where it had given
+one (found by PF6336's audit).
+
+- Format version 25: a standing support writes the side tag 6 or 7 (`front_standing`,
+  `back_standing`), or 8 or 9 when led (`front_leads_standing`, `back_leads_standing`), and
+  after its rail the analytic surface (a `Surface` record), the uv box it was proved over (four
+  numbers) and the accuracy it was proved within, then the leads' list where led. Supports that
+  stand for nothing keep tags 0, 1, 4 and 5 and their bytes; an older record's stand for nothing.
+- **The claim carries its proof's scope.** `scx_surface::StandIn` holds the analytic surface, the
+  uv box and the accuracy, and is made only with a proof: `StandIn::of` (the plan's recognition,
+  moved down from `scx_blend::stand_in`) or `StandIn::proved` (a given surface). `Support::standing_for`
+  takes one. A support unrolled across its seam keeps the claim over its copies
+  (`StandIn::unrolled`).
+- **Proved again on read**, never read as written (`ReadCause::StandIn`): the claimed surface must
+  be analytic; the box within the support's domain; a NURBS support within the accuracy of it over
+  the whole box, its normals on its side; an offset's NURBS base likewise of the surface the
+  distance back, an analytic base's closed form equal to it; a turned straight line's own closed
+  form equal to it. The accuracy is the smaller of the one recorded and the approximation tolerance
+  of the model read into (`Source::resolution`; `decode` gives its document's). Read as written, a
+  bore claimed to be a cylinder of radius 8, or the plane tangent to it, changed the exact class.
+- **Used within the scope** (`Blend::stand_ins_hold`): the station the class is read at, and on a face
+  the rail over the net's run, lie in the box; the writer refuses (`NoRecord`, `stand_in`) what
+  the reader would.
+- Revolution's scope: `recognize_revolution` bounds the whole generator turned the whole way
+  round, so the distance holds beyond the box; only the normals' side is proved over the box.
+- **Where the rail leaves the face's box.** A rail runs on past the face where the ball rolls past its end, and
+  the station the exact class was read at was the spine's own middle, for a line or a circle edge often off the
+  run. Bodies that saved before were then refused on write (five steps of the rig's fillet corpus, among them
+  `14755-round-between-cone-and-plane-chamfers`). Now the class of a blend with a standing support is read
+  inside its rails' run, and a net's supports are proved over the claim's box joined with the rail's when the
+  net is made (`Blend::stood_over`, `StandIn::over_too`). A claim not proved there stays off its scope and the
+  body is still refused on write: it is never written without the claim.
+- Not bounded, in the plan or the read: an offset support's own distance from the claimed
+  surface, which adds the offset distance times the angle between the base's normals and the
+  quadric's. The claim is of the base.
+- Tests: scx-record `a_support_standing_for_a_quadric_keeps_it_and_its_exact_class` (a plane's
+  rim on the NURBS image of a bore, a sphere and a cone, each standing for its quadric: the torus
+  class before and after, both encodings, to the bit; the same rims on plain NURBS no class),
+  `a_led_support_standing_for_a_quadric_keeps_both` (tags 8 and 9: analytic and both leads);
+  scx-blend `a_conic_round_beside_a_nurbs_cylinder_reads_back_standing_for_it` (the
+  quadric_stand_in part, its top arc edge rounded 1 with a conic section rho 0.5: a net face
+  whose support stands for the cylinder; `encode`/`decode`, same supports and exact class, same
+  bytes again, counts, volume within 1e-9 relative, Full clean).
