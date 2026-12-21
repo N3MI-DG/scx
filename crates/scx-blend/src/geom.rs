@@ -4882,12 +4882,13 @@ fn run_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
-    let on = crate::trace::past_end(ctx.body, run, end, ctx.tol, budget, stop).map_err(
-        |cause| match cause {
-            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-            _ => GeomError::Stopped,
-        },
-    )?;
+    let on =
+        crate::trace::past_end(ctx.body, run, end, ctx.tol, budget, stop).map_err(|cause| {
+            match cause {
+                crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+                _ => GeomError::Stopped,
+            }
+        })?;
     Ok(on.and_then(|on| {
         let (first, last) = (on.spans().first()?, on.spans().last()?);
         let over = if end == 0 {
