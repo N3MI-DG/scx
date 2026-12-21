@@ -1129,7 +1129,17 @@ const TOUCH_SINE: f64 = 0.034_899_496_702_500_97;
 /// alike, running on) and one seam of each of its two cylinder faces end, both seams are
 /// turned through the chain's end that the two pieces reach ([`chain_end`]).
 ///
-/// `None` where neither applies, a turn is refused, a join would change what is asked, or the
+/// **A sphere's seam** (row PF6154, beyond the pin: the pin keeps the seam and makes the
+/// extra face, docs/12 `pin-sphere-seam-adds-a-blend-face`). Otherwise, at an asked edge's
+/// end where only its next piece (asked alike, running on) and the seam of one of the two
+/// faces, a sphere, end, that seam is turned through the nearer far end of the two pieces
+/// that is the convex corner of a feature standing out of the sphere ([`sphere_seam_plan`]):
+/// a box standing on a sphere whose seam climbs to the box's foot has the seam end at a
+/// corner of the foot, so the round along the side the seam met is one face. A groove's
+/// tip, a vertex blend's corner or a corner where the chain leaves the sphere is no target,
+/// and the seam stays.
+///
+/// `None` where none applies, a turn is refused, a join would change what is asked, or the
 /// draft does not finish: the blend then runs on the body as given.
 pub(crate) fn off_mitre_tips(body: &Brep, asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Off> {
     let first = asks.first()?;
@@ -1140,7 +1150,9 @@ pub(crate) fn off_mitre_tips(body: &Brep, asks: &[BlendAsk], cx: &Cx<'_>) -> Opt
         return None;
     }
     let edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let plan = tip_turns(body, &edges).or_else(|| across_seams_plan(body, &edges))?;
+    let plan = tip_turns(body, &edges)
+        .or_else(|| across_seams_plan(body, &edges))
+        .or_else(|| sphere_seam_plan(body, &edges))?;
     let mut draft = body.edit();
     let mut joins: Vec<EdgeJoin> = Vec::new();
     for (face, keep) in &plan.turns {
@@ -1346,6 +1358,120 @@ fn across_seams_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
             return Some(TipPlan {
                 target,
                 turns: vec![(f, Vec::new()), (g, Vec::new())],
+                on_chain,
+                joins: Vec::new(),
+            });
+        }
+    }
+    None
+}
+
+/// A sphere's seam ending inside a chain (row PF6154, beyond the pin; module docs of
+/// [`off_mitre_tips`], "A sphere's seam"): the first asked edge `e` whose end `v` has, besides
+/// `e`, only its next piece N (asked, between the same two faces, open, running on from `e` at
+/// `v`) and one seam of one of the two faces, a sphere (both the seam's sides on it). The
+/// seam is the sphere's parameterisation, not a feature: left there it parts the chain at
+/// `v`, and the blend's faces with it (a section across the round at `v`, one face more than
+/// the same solid with its seam elsewhere). The plan turns the seam through the far end of
+/// `e` or of N, whichever lies the lesser turn about the sphere's axis from the seam (`e`'s on
+/// a tie), so the seam ends where the chain has a vertex of its own and the two pieces join.
+/// A far end is a target only where the chain, on the sphere both sides, turns about one edge
+/// it does not ask, and that edge is convex: the foot's corner of a feature standing out of
+/// the sphere, where the rounds mitre and the seam ends at the mitre (row PF5718). A vertex
+/// blend's corner (another asked edge), a concave one (a groove's tip, where its rims meet)
+/// or one where the chain leaves the sphere (a notch in a cut sphere's rim) is passed over
+/// for the other far end. `None` where there is none, neither far end is a target, or a far end is the
+/// seam's own (a closed chain of the two pieces alone).
+fn sphere_seam_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
+    let on_chain: Vec<VertexId> = edges
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(Edge::ends)
+        .collect();
+    for &e in edges {
+        let edge = body.edge(e)?;
+        let ends = edge.ends();
+        if ends[0] == ends[1] {
+            continue;
+        }
+        let on_e = faces_of(&edge);
+        let &[f, g] = on_e.as_slice() else { continue };
+        if f == g {
+            continue;
+        }
+        for v in ends {
+            let Some(vx) = body.vertex(v) else { continue };
+            let mut seam_of: Vec<FaceId> = Vec::new();
+            let mut next: Vec<EdgeId> = Vec::new();
+            for x in vx.edges().filter(|x| x.id() != e) {
+                let on = faces_of(&x);
+                match on.as_slice() {
+                    [p, q] if p == q && (*p == f || *p == g) => seam_of.push(*p),
+                    _ => next.push(x.id()),
+                }
+            }
+            let (&[n], &[sphere]) = (next.as_slice(), seam_of.as_slice()) else {
+                continue;
+            };
+            let Some(Surface::Sphere(s)) = body.face(sphere).map(|x| x.surface().clone()) else {
+                continue;
+            };
+            let Some(ne) = body.edge(n) else { continue };
+            if !edges.contains(&n) || ne.ends()[0] == ne.ends()[1] || faces_of(&ne) != on_e {
+                continue;
+            }
+            if !crate::chain::runs_on(body, e, n, v).unwrap_or(false) {
+                continue;
+            }
+            // the far end of each piece and its turn from the seam, in turns either way
+            let frame = *s.frame();
+            let turn = |w: VertexId| {
+                let p = body.vertex(w)?.point() - frame.origin();
+                let (x, y) = (p.dot(frame.x().as_vec()), p.dot(frame.y().as_vec()));
+                let t = (fmath::atan2(y, x) / core::f64::consts::TAU).rem_euclid(1.0);
+                Some(t.min(1.0 - t))
+            };
+            let far = |piece: &Edge| {
+                let [a, b] = piece.ends();
+                if a == v { b } else { a }
+            };
+            let (fe, fn_) = (far(&edge), far(&ne));
+            if fe == v || fn_ == v {
+                continue;
+            }
+            // a target is a corner where the chain, on the sphere both sides, turns about one
+            // edge it does not ask, convex (the foot of a feature standing out of the sphere:
+            // its rounds mitre there and the seam ends at the mitre, row PF5718); not a vertex
+            // blend's corner (another asked edge), a concave one (a groove's tip, its rims
+            // meeting in a point), nor one where the chain leaves the sphere (a notch in a rim)
+            let plain = |w: VertexId| {
+                let Some(x) = body.vertex(w) else {
+                    return false;
+                };
+                let (asked, other): (Vec<EdgeId>, Vec<EdgeId>) =
+                    x.edges().map(Edge::id).partition(|y| edges.contains(y));
+                let &[o] = other.as_slice() else {
+                    return false;
+                };
+                asked.len() == 2
+                    && asked
+                        .iter()
+                        .all(|&y| body.edge(y).is_some_and(|y| faces_of(&y).contains(&sphere)))
+                    && matches!(
+                        scx_bodyq::convex_mid(body, o, PARALLEL_ANGLE_RAD),
+                        Ok(scx_bodyq::Convexity::Convex)
+                    )
+            };
+            let (Some(a), Some(b)) = (turn(fe), turn(fn_)) else {
+                continue;
+            };
+            let order = if b < a { [fn_, fe] } else { [fe, fn_] };
+            let Some(&target) = order.iter().find(|&&w| plain(w)) else {
+                continue;
+            };
+            return Some(TipPlan {
+                target,
+                turns: vec![(sphere, Vec::new())],
                 on_chain,
                 joins: Vec::new(),
             });
