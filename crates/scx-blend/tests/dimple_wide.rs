@@ -49,22 +49,32 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 
 /// The case lab's wedge with a dimple of radius `big` breaking into the notch.
 fn body(big: f64) -> Brep {
-    let cube = block(&frame([0.0; 3], Vec3::Z, Vec3::X), [20.0; 3]);
+    body_in(big, |v| v, [Vec3::Z, Vec3::X])
+}
+
+/// [`body`] moved by the rotation `rot` (every frame's origin and axes), its sphere's own frame
+/// axes `pole` (z, x) before the rotation: the same sphere whatever its pole.
+fn body_in(big: f64, rot: fn(Vec3) -> Vec3, pole: [Vec3; 2]) -> Brep {
+    let at = |o: [f64; 3], z: Vec3, x: Vec3| {
+        let o = rot(Vec3::new(o[0], o[1], o[2]));
+        frame([o.x, o.y, o.z], rot(z), rot(x))
+    };
+    let cube = block(&at([0.0; 3], Vec3::Z, Vec3::X), [20.0; 3]);
     let h = 20.0 * 2.0_f64.sqrt();
     let n = 0.5_f64.sqrt();
     let half = block(
-        &frame([-20.0, h, h], Vec3::new(0.0, n, -n), Vec3::X),
+        &at([-20.0, h, h], Vec3::new(0.0, n, -n), Vec3::X),
         [60.0, 80.0, 60.0],
     );
     let ball = scx_make::sphere(
-        &frame([10.0, 5.0, 15.0], Vec3::Z, Vec3::X),
+        &at([10.0, 5.0, 15.0], pole[0], pole[1]),
         mm(big),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
     let notch = block(
-        &frame([5.0, 10.0, -1.0], Vec3::Z, Vec3::X),
+        &at([5.0, 10.0, -1.0], Vec3::Z, Vec3::X),
         [10.0, 11.0, 11.0],
     );
     let wedge = op(&cube, &half, BooleanOp::Intersect);
@@ -145,18 +155,41 @@ fn clean_volume(b: &Brep) -> f64 {
 /// the part's 2900 mm^3 the mass integration reaches.
 fn rounds_match_the_pin(r: f64, faces: usize, pin: f64) {
     let b = body(9.2);
-    let edges = break_edges(&b);
+    let mut first: Option<f64> = None;
+    rounds_of(&b, true, r, faces, pin, &mut first);
+    // the same sphere with its pole along x, and along a slant (row `PF6220`, t2: the trim
+    // follows the wall, not the frame it is stored in), and the whole part rigidly turned
+    // (x to y, y to z, z to x) with its sphere's pole: the same body each time
+    let n = 3.0_f64.sqrt().recip();
+    let slant = Vec3::new(n, n, n);
+    let m = 0.5_f64.sqrt();
+    let bodies = [
+        body_in(9.2, |v| v, [Vec3::X, Vec3::Y]),
+        body_in(9.2, |v| v, [slant, Vec3::new(0.0, m, -m)]),
+        body_in(9.2, |v| Vec3::new(v.z, v.x, v.y), [Vec3::Z, Vec3::X]),
+    ];
+    for b in &bodies {
+        rounds_of(b, false, r, faces, pin, &mut first);
+    }
+}
+
+/// [`rounds_match_the_pin`] on the part `b`, its volume the same as `first`'s: picked in the
+/// body's order, and where `every`, reversed and with each edge first.
+fn rounds_of(b: &Brep, every: bool, r: f64, faces: usize, pin: f64, first: &mut Option<f64>) {
+    let edges = break_edges(b);
     assert_eq!(edges.len(), 4);
     let reversed: Vec<EdgeId> = edges.iter().rev().copied().collect();
-    let mut orders = vec![edges.clone(), reversed];
-    for k in 1..edges.len() {
+    let mut orders = vec![edges.clone()];
+    if every {
+        orders.push(reversed);
+    }
+    for k in (1..edges.len()).filter(|_| every) {
         let mut turned = edges.clone();
         turned.rotate_left(k);
         orders.push(turned);
     }
-    let mut first: Option<f64> = None;
     for order in orders {
-        let out = blended(&b, order.clone(), r, Section::Circle)
+        let out = blended(b, order.clone(), r, Section::Circle)
             .unwrap_or_else(|e| panic!("r {r}, picks {order:?}: {e:?}"));
         assert_eq!(out.done.body.faces().count(), faces, "r {r}, picks {order:?}");
         let v = clean_volume(&out.done.body);
