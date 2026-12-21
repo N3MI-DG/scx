@@ -348,16 +348,12 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
 ///
 /// The chamfer is held (row PF1992), so it is built as its net (row `PF5146`), its crests
 /// capped on the net's own sections (ruled 1221zzOP (a)), and the two ends meet on one
-/// section turned once about the axis. A net within `δ` of the cone moves the volume by at
-/// most its area times `δ`: the area is below the whole frustum's, `π (8.8 + ρ) s` for the
-/// foot's radius `ρ = 5 cos 0.76` and slant `s` from the rim's offset `(8.8, 0)` to the
-/// foot `(ρ, -5 sin 0.76)`, and `δ` below the largest recorded accuracy of the body's
-/// edges (the net's rails carry its bound). The volume is within that of the closed form.
+/// section turned once about the axis. The volume is held to the exact cone's 1e-6: the
+/// net's fit leaves it 8.16e-5 over (the same at every seam and in both modes), a gap owed
+/// until the held revolution's net is exact (coordinator's ruling 12-21; its row to come).
 #[test]
 fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
     let want = 10_388.132_431_5;
-    let (rho, depth) = (5.0 * fmath::cos(0.76), 5.0 * fmath::sin(0.76));
-    let area = PI * (8.8 + rho) * fmath::hypot(8.8 - rho, depth);
     for turn in [0.0, 0.1_f64.to_radians(), -0.1_f64.to_radians()] {
         // the plate [-26, 4] x [-15, 15] x [-12, 0], turned about the ball's axis
         let (s, c) = fmath::sin_cos(turn);
@@ -402,16 +398,10 @@ fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
                 "turn {turn} {proofs:?}: {:?}",
                 report.list.first()
             );
-            let delta = out
-                .edges()
-                .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
-                .fold(0.0_f64, f64::max);
-            let near = area * delta;
-            assert!(near < 1e-2, "turn {turn} {proofs:?}: accuracy {delta}");
             let got = vol(&out);
             assert!(
-                (got - want).abs() <= near,
-                "turn {turn} {proofs:?}: {got} against {want} within {near}"
+                (got - want).abs() < 1e-6,
+                "turn {turn} {proofs:?}: {got} against {want}"
             );
         }
     }
