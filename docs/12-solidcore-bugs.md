@@ -5487,6 +5487,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pins 201c9b5c48 and 3be001b3ab, the same answers; Sample and Prove): builds valid bodies, rod 25102.076770, 25096.803669, 25096.556005, 25094.602359; torus 69056.385691, 69048.892387 (20 to 40 short of F's removal); the tilted torus 69049.519527 at s 1.5 and 69051.494504 at s 1.412966.
 - scx (main f08d0fc324): refuses (`blend_mitre`; `blend_corner_solve` on the tilted NURBS twins).
 - Row: PF6109 (wrap past s*), PF6270 (scx refuses from s 1.2). Seen: pins 201c9b5c48, 3be001b3ab.
+
 ### `pin-far-rounded-block-shell-refused`
 
 **solidcore refuses to hollow a 60 x 40 x 25 block with all twelve edges rounded 5, shelled 3 inward with no face open, far from the origin, where it builds the same part at the origin.**
@@ -5505,3 +5506,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #214, voki6): builds the closed form. Volume rel <= 1e-9, ruling ends <= 1e-7, Full clean. Refusals remain beyond the PR's reach: past the corner with the post axis outside the block (chamfer 0.5 or flipped post), and points just short of the outward tangency.
 - Row: none for the pin. Evidence: crates/scx-offset/tests/direct.rs `the_two_ends_of_a_ruling_extend_the_same_branch`, `a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post`.
 - Seen: pin 040be9a512.
+
+### `pin-regularity-squared-form-under-certifies`
+
+**solidcore's regularity certificate at distance 0 refuses regular surfaces whose normal turns through most of a half turn across one Bezier patch: it proves `N' . N'` and its square positive coefficient by coefficient, and those coefficients run negative (or under their rounding bound) between normals far apart, so it quarters until its patch budget runs out.**
+- Input (scx-nurbs-surface `fold::regular` test `a_turning_strip_is_proved_from_one_direction`): the strip `(c(u), v)`, `c` the parabola from the origin along `a = (1, e)` arriving along `b = (-2, e)` (controls `(0, 0)`, `a / 2`, `a / 2 + b / 2`), `u` and `v` in `[0, 1]`, at distance 0.
+- Truth (closed form): its normal `(e, 3u - 1, 0)` is never 0 (least length `e`, at `u = 1/3`): regular for every `e > 0`.
+- solidcore (pin 3be001b3ab, fixes on, `offset::construction::sheets::certify_regular(k, s, 0.0, None)`): `Regular` at `e = 1e-2`, `NotCertified` at `1e-3` and `1e-4` (0.29 s each, the budget spent); `NotCertified` on the cusp twin (`a = (1, 0)`, `b = (-1, 0)`, singular), correctly.
+- scx (PF6265): `Regular` at the surface's one patch (`N'_x = e > 0`), also turned and moved far from the origin; the cusp twin stays `NotCertified`. The skins of option H for the concave square loft at sag 4, 4.1 and 4.14 (PF6128) are the same kind.
+- Row: none (scx right). Seen: pin 3be001b3ab.
