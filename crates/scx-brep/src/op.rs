@@ -1071,6 +1071,16 @@ impl Trace for NoTrace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum WarningKind {
+    /// The chamfer of a closing groove's two rims ran on round the part and closed on
+    /// itself (row `PF6109`, ruling D95): where the two rims' bevels never meet past the
+    /// groove's tips, each runs on along its own rim's circle, on its side of the walls'
+    /// bisector, until its two ends join at the far side. The entity is the closing rail
+    /// edge on the part's face (the bevel's face where no such edge survives), `at` the
+    /// point where the rail closes.
+    ChamferRanRound {
+        /// Where the rail closes, x, y and z.
+        at: [Mm; 3],
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.

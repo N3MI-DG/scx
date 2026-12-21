@@ -157,7 +157,7 @@ pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
 pub use scx_brep::Contacts;
 pub use scx_surface::Bracket;
-pub use structure::{Class, Pinch};
+pub use structure::{Class, Pinch, pinched};
 
 /// A body that [`contract`] proved: manifold, closed and outward. Only `contract` builds it.
 #[derive(Debug, Clone)]
@@ -694,7 +694,7 @@ fn structure(
         }
     }
     if contacts == Contacts::Manifold
-        && let Some(p) = structure::pinched(body).first()
+        && let Some(p) = pinched(body).first()
     {
         return broken(Breach::VertexNotManifold {
             vertex: p.vertex,
