@@ -1203,9 +1203,9 @@ pub enum NotHonoured {
     RoundCollapses,
     /// The pick (a lone round asked to keep its face's far edge,
     /// `EdgeOverflow::KeepEdges`) is rolled past that edge instead: no ball through the edge
-    /// is taken by the outline there (none touches it, or the one that does would sweep a
-    /// torus reaching the round's axis, the pin's `fillet_outline` ring-torus test), so the
-    /// round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    /// is taken by the outline there (none touches it, or the arc of the one that does would
+    /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
+    /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
     EdgeRolledPast,
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join

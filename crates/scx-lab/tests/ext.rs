@@ -327,3 +327,73 @@ fn six_edge_vertex_concave_and_convex_rounds_balance() {
     );
     assert!(concave > 4000.0, "{concave}");
 }
+
+/// The volume of [`overflowed_disc`] less a through bite of radius `b` centred on the rim
+/// (`big_r` from the axis): the bite is vertical, so at each height it takes the lens where the
+/// disc's section circle (radius `rho(z)`) and the bite's circle meet. With `z = h - r + r sin t`
+/// the section's radius is `k + r cos t` and `dz = r cos t dt`, smooth up to the top, so
+/// composite Simpson in `t` converges fast; the lens is the two circular segments'
+/// closed form, zero above where the section circle stops reaching the bite.
+fn bitten_disc(big_r: f64, h: f64, r: f64, b: f64, keep: bool) -> f64 {
+    let pi = core::f64::consts::PI;
+    let c = if keep {
+        (r * r - (r - h) * (r - h)).sqrt()
+    } else {
+        r
+    };
+    let k = big_r - c;
+    let lens = |a: f64| {
+        let d = big_r;
+        let x = (d * d + a * a - b * b) / (2.0 * d);
+        let y = (d * d + b * b - a * a) / (2.0 * d);
+        let q = (-d + a + b) * (d + a - b) * (d - a + b) * (d + a + b);
+        a * a * fmath::acos((x / a).clamp(-1.0, 1.0))
+            + b * b * fmath::acos((y / b).clamp(-1.0, 1.0))
+            - 0.5 * q.max(0.0).sqrt()
+    };
+    // the arc covers the whole wall here (`r > h`): from the bottom to the top
+    let t0 = fmath::asin((r - h) / r);
+    let slice = |t: f64| {
+        let rho = k + r * fmath::cos(t);
+        (pi * rho * rho - lens(rho)) * r * fmath::cos(t)
+    };
+    // the bite's lens starts where the section circle reaches it (`rho = R - b`): split there,
+    // so each piece is smooth
+    let tk = fmath::acos(((c - b) / r).clamp(-1.0, 1.0)).clamp(t0, pi / 2.0);
+    simpson(slice, t0, tk, 4000) + simpson(slice, tk, pi / 2.0, 4000)
+}
+
+/// Row PF6105, `disc_rim_overflow` kept (`keep_edges`) where the ball's centre circle (radius
+/// `R - c`, `c = sqrt(r^2 - (r - h)^2)`) is nearer the axis than the ball's radius: a spindle
+/// torus, whose round is a band of its apple (the region taken, from `rho = R - c` out to the
+/// rim, never reaches the axis). At r 22 over the 20 wall the spindle ends at `R = r + c =
+/// 43.909`: R 42 (spindle, Brett's report 1777b642), 43.909 (at the boundary, a horn torus
+/// within the resolution), 44 (ring), and the existing point r 30 at R 50 (spindle), each with
+/// and without the bite, against the closed form and its lens integral.
+#[test]
+fn spindle_kept_rounds_have_their_closed_forms() {
+    const DISC: &str = include_str!("../cases/disc_rim_overflow.rhai");
+    let edge = 22.0 + 480f64.sqrt();
+    for (big_r, r) in [(42.0, 22.0), (edge, 22.0), (44.0, 22.0), (50.0, 30.0)] {
+        let at = |b: f64| {
+            [
+                ("R", Value::Num(big_r)),
+                ("r", Value::Num(r)),
+                ("b", Value::Num(b)),
+                ("overflow", text("keep_edges")),
+            ]
+        };
+        let (v, _) = built(DISC, &at(0.0));
+        let want = overflowed_disc(big_r, 20.0, r, true);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "R {big_r} r {r}: {v} {want}"
+        );
+        let (v, _) = built(DISC, &at(10.0));
+        let want = bitten_disc(big_r, 20.0, r, 10.0, true);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "R {big_r} r {r} bite: {v} {want}"
+        );
+    }
+}

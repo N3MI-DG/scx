@@ -20,12 +20,13 @@
 //! round). The ball then touches the rim and is tangent to the other face, if its foot there
 //! lies on that face (short of its own rim) and it cuts neither face; exactly one such ball, or
 //! the round rolls past. Along a straight edge the ball's contact line must stay on the kept
-//! face over the edge's length ([`contact_on_face`]); about an axis the ball must stay clear of
-//! the axis (a ring torus); and the surface tangent to the ball along the rim (the face turned
-//! about it, or the wall's cylinder leaned into a cone) must turn the face's normal by less
-//! than a right angle. Only a round asked alone (one edge, one constant circular round) whose
-//! ends are cut by planes (every other face at its edge's ends planar) is taken, as the pin
-//! takes only a lone round.
+//! face over the edge's length ([`contact_on_face`]); about an axis the region the round
+//! takes must stay clear of the axis (`on_edge::folds`: a ring torus, or a spindle torus
+//! whose arc keeps to the apple, row `PF6105`, where the pin rolls past); and the surface
+//! tangent to the ball along the rim (the face turned about it, or the wall's cylinder leaned
+//! into a cone) must turn the face's normal by less than a right angle. Only a round asked
+//! alone (one edge, one constant circular round) whose ends are cut by planes (every other
+//! face at its edge's ends planar) is taken, as the pin takes only a lone round.
 //!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
 //! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section
@@ -59,9 +60,9 @@
 //! **Rolled past** (row `PF5931`, beyond the pin for the user's bite, whose roll refuses it
 //! with status 1001 while it builds a bite square to the axes). An open arc rolled past its
 //! wall ([`EdgeOverflow::RollPast`], or kept where the outline takes no ball, [`touch`]: none
-//! decided, or one whose torus would cross the axis, row `PF5959`) is
-//! the closed rim's analytic roll ([`crate::overflow`]) continued until the arc's end face
-//! cuts it: the ball tangent to the kept face and to the face rolled off (a coaxial cylinder)
+//! decided, or one whose arc would reach the axis; a spindle whose arc stays clear is kept,
+//! row `PF6105`, superseding row `PF5959`'s ring-torus test) is the closed rim's analytic
+//! roll ([`crate::overflow`]) continued until the arc's end face cuts it: the ball tangent to the kept face and to the face rolled off (a coaxial cylinder)
 //! continued, its arc from its foot `F` on the kept face crossing the face across (a plane
 //! square to the axis) at `X`. The region `P F (arc) X Q`, `Q` the rim rolled past, is turned
 //! whole and taken from the body under the same conditions as a kept open arc's, the box
@@ -1039,10 +1040,13 @@ fn touch(
                 return Ok(None);
             }
         }
-        // a turned ball clear of the axis (its round a ring torus)
+        // the round's arc from `F` to `Q` turned about the axis clear of it, its ball's centre
+        // off it (row `PF6105`, the edge roll's fold test): a ring torus's ball never reaches
+        // the axis, a spindle torus's does only past the round's own arc, which is then a
+        // band of its apple (the pin asks for a ring torus here and rolls a spindle round past
+        // instead, docs/12 `pin-keep-edges-spindle-rolls-past`)
         Spine::Turned { .. } => {
-            let clear = c.x - r;
-            if clear.is_nan() || clear <= tol {
+            if !(c.x > tol) || crate::on_edge::folds(c, f, q, r, tol) {
                 return Ok(None);
             }
         }
@@ -1204,8 +1208,8 @@ fn rolled(
     let [r0, r1] = &rims;
     // under KeepEdges, a round the outline takes ([`touch`], the pin's `fillet_outline`
     // whole: its decided ball, clear of the axis, ...) is kept, not rolled past; every other
-    // rolls past, as the pin's does once its outline gives the round up (row `PF5959`: a
-    // decided ball whose torus would cross the axis rolls past)
+    // rolls past, as the pin's does once its outline gives the round up (row `PF5959`; a
+    // decided ball whose arc stays clear of the axis is taken, a spindle too, row `PF6105`)
     // perf: the outline's reading is taken a second time here (the keep route read it first)
     if law == EdgeOverflow::KeepEdges && touch(body, e, r, budget, stop)?.is_some() {
         return Ok(None);
