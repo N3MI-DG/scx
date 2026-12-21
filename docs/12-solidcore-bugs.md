@@ -322,6 +322,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 - [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
 - [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
+- [`tangent-chain-open-shell-edge-vanishes`](#tangent-chain-open-shell-edge-vanishes): a torus-and-ball part with a rounded and a chamfered valley, shelled open at its bottom cap, round and torus (the cap's tangent chain), is refused.
+- [`open-tube-shell-keeps-cap-wall-wrong`](#open-tube-shell-keeps-cap-wall-wrong): a torus-and-ball part shelled open at its bottom cap and its torus builds a valid body far too big for the one wall left.
 
 ## Wrong solids
 
@@ -5337,3 +5339,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6154): the seam is turned, before the blend, to end at the foot's nearer corner (a convex corner the chain turns about, its rounds mitred there; not a groove's tip or a vertex blend's corner), so the round is one face: 10 faces at the truth at every swept placement with `nurbs off`, the band included, under Prove and Sample. The exceptions, refused before and after, are 1e-4 degree from a corner on its 4-wide side (the seam's vertex 6e-6 from the corner, inside the resolution but a vertex of its own) and the `nurbs on` twin (the B-spline sphere's seam is not turned).
 - Row: PF6153 (the pin's answers marked in the case lab), PF6154 (scx, fixed). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_sphere_seam_off_a_box_corner_adds_no_round`, `a_sphere_seam_near_a_box_corner_adds_no_round`; coord sweeps note `sweeps/sphere-seam-face-1.md`; pictures `coord/pictures/PF6154/`.
 - Seen: pin 040be9a512.
+
+### `tangent-chain-open-shell-edge-vanishes`
+
+**solidcore refuses the shell of a torus-and-ball part opened at its bottom cap, the round of its lower valley and its torus (SolidCraft's Shell with Tangent Chain on, picked on the cap), `EdgeVanishes`; the shell of the top cap and the chamfer is the answer.**
+- Input (Brett's design `case_27_torus_shell`, variant `open_botcap`, re-made from plain values; scx-offset `tests/torus_shell.rs`): a torus about z (major 10, minor 9) united with the ball of radius 10 at its centre, the lower valley (rho 5.95, z -8.037257) rounded 2, the upper chamfered 1 (setbacks along each face, D59), shelled 2 inward open at the bottom cap, the round and the torus.
+- Truth (derived apart from both kernels): only the top cap and the chamfer keep walls; the cavity runs round the meridian on the opened faces up to where the chamfer's offset line, run on, meets the tube of minor 9 (rho 17.104433, z 5.525128), then on that line and the ball of radius 8. Green's theorem round the meridian with exact arcs: 1938.584512593, the body z 5.525128..10.
+- solidcore (pin 201c9b5c48, fixes on): refused, `OffsetRefused { why: EdgeVanishes }`.
+- scx (main 141e0ea663): 1938.584513, 5 faces, Full clean (the design run on SolidCraft g1116 gives the same 1938.584513).
+- Row: none (scx right). Seen: pin 201c9b5c48.
+
+### `open-tube-shell-keeps-cap-wall-wrong`
+
+**solidcore builds a valid but wrong body for a torus-and-ball part shelled open at its bottom cap and its torus: 2909.286502, where the one wall left holds 174.903183.**
+- Input (scx-offset `tests/torus_shell.rs`): the torus about z (major 10, minor 9) united with the ball of radius 10 at its centre, both valleys sharp, shelled 2 inward open at the bottom cap (the ball below the lower valley) and the torus.
+- Truth (derived apart from both kernels): only the top cap keeps a wall, the ball's band between radii 8 and 10 above the tube of minor 9 (which meets the ball of radius 8 at rho 4.15, z 6.839408). Green's theorem round the meridian with exact arcs: 174.903182641.
+- solidcore (pin 201c9b5c48, fixes on): 2909.286502, valid (Full check).
+- scx (main 141e0ea663): 174.903183, 3 faces, Full clean.
+- Row: none (scx right). Seen: pin 201c9b5c48.
