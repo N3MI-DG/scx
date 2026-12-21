@@ -338,10 +338,9 @@ point edges_junction_nurbs
   param top_fillet 0.5
   param w 10.0
   pin {"area":1511.8727480461744,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":4793.775608071391}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":3,"outcome":"blend_mitre","rank":0,"volume":null}
-  twin scx PF6004 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round as itself (PF6041), not because either body differs (raw faces 11 off, 11 on)
 
 point edges_vertical
   note The 10 mm square box's vertical edges rounded 3 (was sphere_box_corner vertical): the same body.

@@ -11,8 +11,10 @@
 //! | `sphere(frame, r)` | `make_sphere([0; 3], r)` then the frame |
 //! | `torus(frame, R, r)` | `make_torus([0; 3], R, r)` then the frame |
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
+//! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
 //! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | one `blend_ordered` of every selection's edges, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options but `edge_overflow` |
+//! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
@@ -419,6 +421,62 @@ fn bent(
     Ok(Ok(out))
 }
 
+/// The identity placement: a primitive built in world coordinates.
+const IDENTITY: Place = Place {
+    origin: [0.0; 3],
+    z: [0.0, 0.0, 1.0],
+    x: [1.0, 0.0, 0.0],
+};
+
+/// The record edges of `body` between two faces descended from one loft of `of`'s primitives,
+/// at a corner of its first section ([`scx_lab::loft::Loft::is_seam`], as on scx).
+fn loft_seams(
+    case: &Case,
+    body: &Body,
+    record: &Record,
+    order: &Order,
+    of: usize,
+) -> ops::Result<Vec<usize>> {
+    let carried = body.carried::<Origins>(order)?;
+    let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); record.edges.len()];
+    for (f, face) in record.faces.iter().enumerate() {
+        for l in &face.loops {
+            if let Loop::Edges { edges } = l {
+                for e in edges {
+                    if let Some(list) = faces_of.get_mut(e.edge as usize) {
+                        list.push(f);
+                    }
+                }
+            }
+        }
+    }
+    let point = |v: u32| record.vertices.get(v as usize).map(|v| v.point);
+    let mut out = BTreeSet::new();
+    for n in case.primitives(of) {
+        let Some(Node::Loft(l)) = case.nodes.get(n) else {
+            continue;
+        };
+        let set = case.picked(Pick::Shape(n));
+        let corners = l.corners();
+        for (e, faces) in faces_of.iter().enumerate() {
+            let Some(edge) = record.edges.get(e) else {
+                continue;
+            };
+            let [a, b] = edge.vertices;
+            let (Some(a), Some(b)) = (point(a), point(b)) else {
+                continue;
+            };
+            if !faces.is_empty()
+                && faces.iter().all(|&f| picked_face(&carried, f, &set))
+                && l.is_seam(&corners, [a, b])
+            {
+                out.insert(e);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
 /// The record edges of `body` bounding a plane face descended from `of` that lies in the plane
 /// through `point` square to `normal` ([`same_plane`]), or a NURBS face whose net lies in it
 /// ([`net_in_plane`]).
@@ -606,6 +664,8 @@ fn build(
             primitive(i, at, Names::Block(*size), || make_box([0.0; 3], *size))
         }
         Some(Node::Tapered(t)) => primitive(i, &t.at, Names::None, || crate::taper::make(t)),
+        // built in world coordinates: placed by the identity
+        Some(Node::Loft(l)) => primitive(i, &IDENTITY, Names::None, || crate::loft::make(l)),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
@@ -674,6 +734,7 @@ fn build(
                                 .map_err(|name| lab_refusal(i, name))?,
                         )
                     }
+                    Edges::LoftSeams { of } => loft_seams(case, &m, &record, &order, of),
                 }
                 .map_err(|e| pin_error(i, &e))?;
                 if edges.is_empty() {

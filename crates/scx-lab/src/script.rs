@@ -31,8 +31,13 @@
 //!   parameter midpoint only (an edge whose bend changes along it is taken by its midpoint's
 //!   side); tangent edges are neither, and an edge whose side is not proved refuses the blend
 //!   (`lab_bend_undecided`);
+//! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1] }])`,
+//!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
+//!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
+//!   ([`crate::loft`], PF6126);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
-//!   `in_plane`, `meeting`, `convex` or `concave`, or an array of them (one blend of all their edges), and an optional
+//!   `in_plane`, `meeting`, `convex`, `concave` or `loft_seams`, or an array of them (one blend
+//!   of all their edges), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given);
@@ -139,6 +144,49 @@ fn finite(x: f64, what: &str) -> Fallible<f64> {
     } else {
         fail(format!("{what}: not finite"))
     }
+}
+
+/// A loft's ends from its options map (`#{ leave: [a0, a1], strength: [s0, s1] }`, either key
+/// left out for its default: no angle, strength 1; `()` for an end's angle 0), any other key
+/// refused.
+fn loft_of(
+    at: [Place; 2],
+    profiles: [crate::taper::Profile; 2],
+    how: &Map,
+) -> Fallible<crate::loft::Loft> {
+    if let Some(k) = how
+        .keys()
+        .find(|k| !["leave", "strength"].contains(&k.as_str()))
+    {
+        return fail(format!("loft: unknown option {k}"));
+    }
+    let pair = |key: &str, default: f64| -> Fallible<[f64; 2]> {
+        let Some(d) = how.get(key) else {
+            return Ok([default; 2]);
+        };
+        let a = d
+            .read_lock::<Array>()
+            .ok_or_else(|| -> Box<EvalAltResult> {
+                format!("loft {key}: not [first, last]").into()
+            })?;
+        let one = |d: &Dynamic| {
+            if d.is_unit() {
+                Ok(default)
+            } else {
+                finite(num(d, key)?, key)
+            }
+        };
+        match a.as_slice() {
+            [x, y] => Ok([one(x)?, one(y)?]),
+            _ => fail(format!("loft {key}: not [first, last]")),
+        }
+    };
+    Ok(crate::loft::Loft {
+        at,
+        profiles,
+        leave: pair("leave", 0.0)?,
+        strength: pair("strength", 1.0)?,
+    })
 }
 
 fn vec3(a: &Array, what: &str) -> Fallible<[f64; 3]> {
@@ -535,6 +583,35 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
         },
     );
+    for with_ends in [false, true] {
+        let s = Rc::clone(state);
+        let make = move |a: Place,
+                         pa: crate::taper::Profile,
+                         b: Place,
+                         pb: crate::taper::Profile,
+                         how: &Map|
+              -> Fallible<Shape> {
+            let node = Node::Loft(loft_of([a, b], [pa, pb], how)?);
+            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+        };
+        if with_ends {
+            e.register_fn(
+                "loft",
+                move |a: Place,
+                      pa: crate::taper::Profile,
+                      b: Place,
+                      pb: crate::taper::Profile,
+                      how: Map| make(a, pa, b, pb, &how),
+            );
+        } else {
+            e.register_fn(
+                "loft",
+                move |a: Place, pa: crate::taper::Profile, b: Place, pb: crate::taper::Profile| {
+                    make(a, pa, b, pb, &Map::new())
+                },
+            );
+        }
+    }
     for (name, op) in [
         ("union", Op::Union),
         ("subtract", Op::Subtract),
@@ -608,6 +685,9 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             }))
         },
     );
+    e.register_fn("loft_seams", |of: Shape| {
+        Joint(Edges::LoftSeams { of: of.0 })
+    });
     e.register_fn(
         "meeting",
         |of: Shape, pa: Array, na: Array, pb: Array, nb: Array| -> Fallible<Joint> {
