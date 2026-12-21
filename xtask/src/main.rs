@@ -716,7 +716,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     errors
 }
 
-/// Four-byte record headers, including the raw RECORD_MAGIC declaration
+/// Four-byte record headers, including the raw `RECORD_MAGIC` declaration
 /// in layers below scx-record that cannot depend on its Magic type.
 fn magics_in(text: &str) -> Vec<String> {
     const FORMS: [&str; 3] = [
