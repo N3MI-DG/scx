@@ -288,8 +288,8 @@ point rim_round_2_4_nurbs
   scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":8,"outcome":"trace_ball_folds","rank":0,"volume":null}
 
 point past_break_out
-  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976: at y = 25 the chain ends at the round's lower end, so no foot exists and a refusal of the size is expected. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff), reported unsupported where a typed too-large refusal is due (PF6116).
-  row PF6116
+  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976 (Brett's ruling, row PF6216, superseding PF6116's refusal): near y = 25 the round runs out at the block's bottom-left edge before the foot is reached, so the chamfer is expected to build and leave an open edge there, running to the bottom-left edge and stopping, clipped by the bottom and left faces. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff).
+  row PF6216
   mode sample
   param R 10.0
   param d 10.5
@@ -297,10 +297,11 @@ point past_break_out
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point past_break_out_nurbs
-  note NURBS twin of past_break_out (chamfer 10.5, past the break-out; a refusal of the size is expected): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
+  note NURBS twin of past_break_out (chamfer 10.5, past the break-out; expected to build with an open edge, PF6216): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
   row PF6115
   mode sample
   param R 10.0
@@ -364,7 +365,7 @@ point chamfer_large_12_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point chamfer_9_8
-  note Chamfer 9.8 (Brett's report 4a7dfb07, "any larger d value fails"): every d up to 10 pi / 3 is expected to build (the foot still on the round); scx refuses blend_unrolled (the plan reads a second leave of the round link's rail at the round's bottom edge, a wrong root of the held foot); the pin refuses BlendFailed.
+  note Chamfer 9.8 (Brett's report 4a7dfb07, "any larger d value fails"): every d up to 10 pi / 3 is expected to build (the foot still on the round). scx builds it (PF6215: the round link's law is read at its middle, so a run restarted at the joint keeps the chords law); before, the link was held by setbacks there and the plan read a wrong root at the round's bottom edge and refused blend_unrolled. The pin refuses BlendFailed.
   row PF6215
   mode sample
   param R 10.0
@@ -373,8 +374,7 @@ point chamfer_9_8
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point chamfer_9_8_nurbs
   note NURBS twin of chamfer_9_8 (chamfer 9.8, expected to build): the pin refuses NoRoom; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
@@ -390,7 +390,7 @@ point chamfer_9_8_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point chamfer_9_9
-  note Chamfer 9.9 (report 4a7dfb07): expected to build, as at 9.8; scx refuses blend_unrolled (the same wrong leave, at (0, 39.7, 0)); the pin refuses NoRoom.
+  note Chamfer 9.9 (report 4a7dfb07): expected to build, as at 9.8; scx builds it (PF6215; before, the same wrong leave at (0, 39.7, 0) refused blend_unrolled). The pin refuses NoRoom.
   row PF6215
   mode sample
   param R 10.0
@@ -399,8 +399,7 @@ point chamfer_9_9
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point chamfer_9_9_nurbs
   note NURBS twin of chamfer_9_9 (chamfer 9.9, expected to build): the pin refuses NoRoom; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
