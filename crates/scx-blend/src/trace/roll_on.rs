@@ -1321,7 +1321,7 @@ pub(crate) fn chained(
 /// link's that ends at the join: that link's station plane there ([`joined_section`], row
 /// `PF5769`), the one Join section the piece and the link both reach, as [`piece`] reads it.
 /// The run's own station plane at its moved end (row PF1001) holds its crossing's ball on the
-/// run's supports, not on the piece's: hex_nut's corner piece rolled across both seams read the
+/// run's supports, not on the piece's: `hex_nut`'s corner piece rolled across both seams read the
 /// join's ball 1.3e-5 from the link's there once the r 1 rounds' ribs were C1 cubics.
 /// `None` where the march is not toward a join, no such link is found, or two such links name
 /// different sections (the piece then ends on the run's station plane, as before).
