@@ -26,8 +26,8 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
