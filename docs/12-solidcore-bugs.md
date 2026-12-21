@@ -5430,3 +5430,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 3be001b3ab, #35311): `BlendedToesOffChord`, no fit (the half-face rule; exact for a flat face, where a middle needs width > 2 o, conservative for an asymmetric curved one).
 - scx (repin-c23-2): the same, kept for parity. A general rule checks each contact's directed order, tangency, clearance and the retained span.
 - Row: PF6277 (tier X). Seen: pin 3be001b3ab.
+
+### `pin-pole-strip-two-caps-wrong`
+
+**solidcore builds an invalid body of the wrong volume for a ball less a strip two zones wide across its pole, in the frames where the pole lies in or by the strip.**
+- Input (scx-boolean `tests/pole_caps.rs`): a ball of radius 10 at the origin less the slab `|x| < 2e-5`, or the union of its two caps `x >= 2e-5` and `x <= -2e-5`; the ball about z (its pole in the strip) or about y.
+- Truth (closed form): two caps of height `h = 10 - 2e-5`, `2 pi h^2 (30 - h) / 3` = 4188.777638416.
+- solidcore (pin 201c9b5c48, fixes on): 4188.777615486 about z and 4188.777588940 about y (off by 2.3e-5 and 4.9e-5), invalid (`CheckLevel::All`), for both the cut and the union; at `|x| < 1e-3` and on an oblique axis it is right.
+- scx (PF6263): 4188.777638327 about z, 4188.777638424 about y, 4 faces, Full clean.
+- Row: none (scx right). Seen: pin 201c9b5c48.

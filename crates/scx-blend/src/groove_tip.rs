@@ -36,10 +36,10 @@
 //! Where the bevels have run round and their rails pass close either side of the bisector
 //! (just past `s*`), a strip of the two cones' material only about twice the rails' clearance
 //! wide is left between the ball's two pieces, and today's Boolean does not always cut it
-//! soundly (row `PF6219`): where the ball's parametric pole lies within the cut away strip it
-//! keeps the pole and runs both rails through it, a vertex whose faces fall in two pieces;
-//! where the pole lies by the strip, whether the ball's two pieces cross there is not
-//! decided. Until that is fixed, the cut is assembled only where its strip is sound: the
+//! soundly (row `PF6219`): where the ball's parametric pole lies within the cut away strip
+//! and the rails pass one zone from it, it keeps the pole and runs both rails through it, a
+//! vertex whose faces fall in two pieces (a pole by the strip, or a strip wider, is decided
+//! since PF6263). Until that is fixed, the cut is assembled only where its strip is sound: the
 //! result's vertices have connected links ([`scx_check::pinched`]) and no two of the strip's
 //! faces (the ball's pieces and the cones) are found to cross or left undecided
 //! ([`scx_check::faces_cross_pairs`], the room check's question asked of those faces only).
