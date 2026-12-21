@@ -141559,3 +141559,25 @@ bytes again after the read did not show it: the loss was stable.
   corners main refused keep main's refusal and cost: `sphere_box_seam_corner::a_corner_rule_holds_whichever_seam_
   piece_it_was_asked_on` (AskedSetback) and `arc_side_turn::a_short_arc_whose_band_vanishes_between_two_turns_is_
   refused_at_the_route` (NotPlanar; slice 2 as handed over gave `Fill(Hole(Setback(TooLong)))` there) unchanged.
+- setback-general-4 (12-22, t2 1221zzTK):
+  - Metered: `corner::setbacks` takes a budget and a stop, as `least_setback` does (source-breaking, no caller outside
+    scx-blend). The holes read `closed_setbacks`, which never solves on the faces.
+  - Coordinates: each face's surface and each round's edge is moved to the vertex before it is read, instead of
+    subtracting the vertex from a point evaluated in the body's place. No allowance grows with the distance from the
+    origin any more.
+  - Acceptance is apart from Newton's stopping target: each check is held to the body's resolution for that round's
+    own radius, what the arithmetic may be out by (`Side::strays`: reach, knot span, weights' ratio, sine between the
+    partials; an estimate) charged inside it, else `CrossingMiss::Unresolved`. A ball's two faces must be at its radius,
+    neither nearer nor farther.
+  - Station: `Round::station` needs Newton settled in the edge's interval and the target in the square plane; ends and
+    knots are read on the side walked from the vertex. The closed forms keep the pin's clamped `along` (a target past
+    the end reads the whole edge).
+  - Membership: contributing feet on the trimmed faces (`scx_bodyq::point_on_face`), a rail's meeting with a sharp edge
+    on that edge between its ends: `OffFace`, `OffEdge`.
+  - Path: contact normals the same or opposed, as near as they are known, refuse `NoPath` before obliquity is read.
+  - A crossing within `1e-3` of the resolution of the vertex along a round claims nothing of it (was: any positive
+    rounding).
+  - slow-downs: per corner solved here, a moved copy of each face's surface (a procedural surface's net is built
+    again), one more certified nearest point and a trim read per foot. Not measured; main refuses these corners.
+  - splits: `along` (closed forms, clamped) and `station` (solved on the faces, refused) answer differently past an
+    edge's end.
