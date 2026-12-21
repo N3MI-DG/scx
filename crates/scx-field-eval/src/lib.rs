@@ -9,7 +9,10 @@
 
 mod budgeted;
 mod query;
+mod regional;
+pub mod render;
 pub use query::{Answer, QueryError};
+pub use regional::Regional;
 #[cfg(test)]
 mod conformance;
 mod enclosure;
