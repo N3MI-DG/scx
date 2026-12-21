@@ -403,15 +403,17 @@ pub enum ClassifiedPoint {
     On {
         /// The face.
         face: FaceId,
-        /// Its unit normal there, out of its material (a sheet's: its surface's own).
-        normal: Vec3,
+        /// Its unit normal there, out of its material (a sheet's: its surface's own); `None`
+        /// where no face holding the point has one: a singular point of its surface (an apex,
+        /// a pole, a side collapsed to a point) or a face with material on both sides.
+        normal: Option<Vec3>,
     },
 }
 
 /// The face and normal at boundary point `p` on entity `hit`: the lowest face holding `p`
 /// ([`faces_at`]) with a normal there, else the lowest face of `hit` with one; only `selected`
-/// when given. A face solid on both sides is passed over; its refusal stands only when no
-/// face answers.
+/// when given. Where none has a normal (the point is singular on each, or each is solid on both
+/// sides), the first of those faces with no normal; `None` when no face holds the point.
 fn point_normal(
     body: &Brep,
     p: Point3,
@@ -419,27 +421,26 @@ fn point_normal(
     selected: Option<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(FaceId, Vec3)>, BodyqError> {
+) -> Result<Option<(FaceId, Option<Vec3>)>, BodyqError> {
     let mut on: Vec<FaceId> = faces_at(body, p, budget, stop)?
         .into_iter()
         .map(|(_, f)| f)
         .collect();
     on.sort_unstable();
-    let mut kept = None;
+    let mut first = None;
     for f in on.into_iter().chain(incident_faces(body, hit)) {
         if selected.is_some_and(|s| s != f) {
             continue;
         }
         match normal_on(body, f, p, budget, stop) {
-            Ok(Some((n, _))) => return Ok(Some((f, n))),
-            Ok(None) => {}
-            Err(e @ BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => {
-                kept.get_or_insert(e);
+            Ok(Some((n, _))) => return Ok(Some((f, Some(n)))),
+            Ok(None) | Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => {
+                first.get_or_insert(f);
             }
             Err(e) => return Err(e),
         }
     }
-    kept.map_or(Ok(None), Err)
+    Ok(first.map(|f| (f, None)))
 }
 
 /// Where each of `points` lies against `body`, in order, and for those on the boundary the
@@ -451,8 +452,8 @@ fn point_normal(
 ///
 /// Refused for a point that is not finite, a face the body does not have, a boundary point
 /// no face (or not the given one) holds ([`NoEntity`](BodyqRefusal::NoEntity) naming the
-/// given face, or the entity the point was put on), or one held only by faces solid on both sides
-/// ([`NoMaterialSide`](BodyqRefusal::NoMaterialSide)); those of [`classify_point`].
+/// given face, or the entity the point was put on); those of [`classify_point`]. A boundary
+/// point where its face has no normal is answered, its normal `None`.
 pub fn classify_with_normals(
     body: &Brep,
     points: &[Point3],
