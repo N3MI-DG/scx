@@ -11,8 +11,10 @@
 //! | `sphere(frame, r)` | `make_sphere([0; 3], r)` then the frame |
 //! | `torus(frame, R, r)` | `make_torus([0; 3], R, r)` then the frame |
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
+//! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
 //! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | one `blend_ordered` of every selection's edges, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options but `edge_overflow` |
+//! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
