@@ -184,9 +184,9 @@ fn side_moves(sides: &[PlaneSide], asks: &[(FaceId, Length)]) -> Option<Vec<f64>
 /// - where every piece's radius is shown not positive (a finite union of sets with no
 ///   positive ball has none): then the walls' crossing is read as the least overshoot of the
 ///   pieces (the last piece to close), as [`convex_reach`] reads one body;
-/// - where some piece keeps a positive remnant under half the zone, when an upper bound on
-///   the union's ball covering the elbows ([`elbow_bound`]) is under half the zone: gone
-///   (`short` zero).
+/// - where some piece keeps a remnant (a lower bound shown above minus half the zone, zzRP
+///   2, [`decide`]), when an upper bound on the union's ball covering the elbows
+///   ([`elbow_bound`]) is under half the zone: gone (`short` zero).
 ///
 /// Each piece is read as [`convex_reach`] reads a convex body, about `body`'s centre, its
 /// bounds kept through the decision. `None` where neither shows it (a remnant whose bound
@@ -220,6 +220,32 @@ pub(crate) fn union_reach(
             None => return Ok(None),
         }
     }
+    match decide(&optima, half) {
+        Decided::Read(reach) => Ok(reach),
+        Decided::Elbows => {
+            let (o, spread) = centre(body);
+            Ok(elbow_bound(o, spread, pieces, &d, half, budget)?
+                .then_some(Reach::Empty { short: 0.0 }))
+        }
+    }
+}
+
+/// What the pieces' optima decide of their union ([`union_reach`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Decided {
+    /// Decided by the pieces alone (`None`: not read).
+    Read(Option<Reach>),
+    /// A remnant to be bounded across the elbows ([`elbow_bound`]).
+    Elbows,
+}
+
+/// The decision of the pieces' optima `optima`, `half` half the zone ([`union_reach`]): a
+/// piece's solid witness; every piece's radius shown not positive (the band of each, the least
+/// overshoot); else a remnant to bound across the elbows, only where some piece's lower bound
+/// is shown above `-half` (zzRP 2: an upper bound not shown at or under zero is no positive
+/// remnant, and the elbows' upper bound cannot tell a meeting from a deep crossing); else not
+/// read.
+fn decide(optima: &[Optimum], half: f64) -> Decided {
     // a piece's solid witness
     if let Some(inner) = optima
         .iter()
@@ -227,7 +253,7 @@ pub(crate) fn union_reach(
         .map(|o| o.lo.down())
         .reduce(f64::max)
     {
-        return Ok(Some(Reach::Solid { inner }));
+        return Decided::Read(Some(Reach::Solid { inner }));
     }
     // every piece's radius shown not positive: no positive ball in the union
     if optima.iter().all(|o| {
@@ -235,16 +261,33 @@ pub(crate) fn union_reach(
             .is_some_and(|h| h.cmp_to(0.0) != Ordering::Greater)
     }) {
         let mut short: Option<f64> = None;
-        for o in &optima {
+        for o in optima {
             match band(o, half) {
                 Some(Reach::Empty { short: s }) => short = Some(short.map_or(s, |m| m.min(s))),
-                _ => return Ok(None),
+                _ => return Decided::Read(None),
             }
         }
-        return Ok(short.map(|short| Reach::Empty { short }));
+        return Decided::Read(short.map(|short| Reach::Empty { short }));
     }
     // a positive remnant: gone only under an upper bound covering the elbows
-    Ok(elbow_bound(body, pieces, &d, half, budget)?.then_some(Reach::Empty { short: 0.0 }))
+    if optima
+        .iter()
+        .any(|o| o.lo.cmp_to(-half) == Ordering::Greater)
+    {
+        Decided::Elbows
+    } else {
+        Decided::Read(None)
+    }
+}
+
+/// The centre of `body`'s vertices and their radius about it ([`local`]).
+fn centre(body: &Brep) -> (Vec3, f64) {
+    let pts: Vec<Vec3> = body.vertices().map(|v| v.point().to_vec()).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let k = pts.len().max(1) as f64;
+    let o = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, &p| a + p) * (1.0 / k);
+    let spread = pts.iter().map(|&p| (p - o).length()).fold(0.0, f64::max);
+    (o, spread)
 }
 
 /// A term of a row: `coef (n . x - h)` for the side `(n, q)` moved `d` away from its material
@@ -280,6 +323,49 @@ fn combined(o: Vec3, parts: &[Part], c: f64) -> Option<Plane> {
     Some(Plane::new(n, exact, c))
 }
 
+/// The programme of `rows` about `o` (`spread` the body's radius there): with `depth`, the
+/// depth of the region of centres (its rows each with the variable's share one, the radius's
+/// rows left out), else the radius's. A row whose normal cancels exactly is a constant: one it
+/// holds is left out (zzRP 1: with the depth's share it would read `depth <= 0` everywhere),
+/// one it fails makes the case empty ([`Made::Empty`]). [`Made::Inexact`] where a row is not
+/// exact.
+fn programme(o: Vec3, rows: &Choice, spread: f64, depth: bool) -> Made {
+    let mut planes: Vec<Plane> = Vec::with_capacity(rows.len());
+    for (parts, c) in rows {
+        if depth && *c != 0.0 {
+            continue;
+        }
+        let Some(plane) = combined(o, parts, *c) else {
+            return Made::Inexact;
+        };
+        if *c == 0.0 && plane.n == Vec3::new(0.0, 0.0, 0.0) {
+            if plane.exact.sign() < 0 {
+                return Made::Empty;
+            }
+            continue;
+        }
+        planes.push(if depth {
+            Plane::new(plane.n, plane.exact, 1.0)
+        } else {
+            plane
+        });
+    }
+    Made::Rows(Local {
+        rows: planes,
+        spread,
+    })
+}
+
+/// A programme made of a case's rows ([`programme`]).
+enum Made {
+    /// A row is not exact in doubles.
+    Inexact,
+    /// A constant row fails: the case holds no centre.
+    Empty,
+    /// The programme.
+    Rows(Local),
+}
+
 /// A choice of one bound's case: its rows, each `(parts, c)` for `sum parts + c r <= 0`.
 type Choice = Vec<(Vec<Part>, f64)>;
 
@@ -297,7 +383,11 @@ type Choice = Vec<(Vec<Part>, f64)>;
 ///   elbow of equal legs, `r = sqrt 2 (w - r)`), the same swapped where `b >= a`; where it
 ///   lies in no other piece.
 ///
-/// Whether a point lies in a piece is a set of linear rows in `x`, so each bound splits into
+/// A piece keeping `a` holds no point just past `a`, and one keeping `a` or `b` none just past
+/// both (along the sum of their normals), so only pieces dropping them are cases of a point
+/// lying in another piece (zzRP 1). Whether a point lies in a piece is a set of linear rows in
+/// `x`; a row whose normal cancels is a constant, left out where it holds and making the case
+/// empty where it fails ([`programme`]). So each bound splits into
 /// cases (the bound holds, or its point lies in one other piece, or for an edge `b <= 0`),
 /// which together cover every `x`: the largest ball over every combination of cases, each a
 /// linear programme in `(x, r)` bounded by a dual-feasible basis ([`upper`]), bounds the
@@ -308,17 +398,13 @@ type Choice = Vec<(Vec<Part>, f64)>;
 ///
 /// [`Exhausted`] when the budget runs out.
 fn elbow_bound(
-    body: &Brep,
+    o: Vec3,
+    spread: f64,
     pieces: &Pieces,
     d: &[f64],
     half: f64,
     budget: &mut Budget,
 ) -> Result<bool, Exhausted> {
-    let pts: Vec<Vec3> = body.vertices().map(|v| v.point().to_vec()).collect();
-    #[allow(clippy::cast_precision_loss)]
-    let k = pts.len().max(1) as f64;
-    let o = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, &p| a + p) * (1.0 / k);
-    let spread = pts.iter().map(|&p| (p - o).length()).fold(0.0, f64::max);
     let part = |i: usize, coef: f64| -> Option<Part> {
         let (n, q, _) = pieces.sides.get(i)?;
         Some((coef, *n, *q, *d.get(i)?))
@@ -381,7 +467,8 @@ fn elbow_bound(
         // a side's foot: the bound, or the foot in another piece
         let foot = |a: usize| -> Option<Vec<Choice>> {
             let mut cases = vec![vec![(vec![part(a, 1.0)?], 1.0)]];
-            for q in &others {
+            // a piece keeping `a` holds no point past it (zzRP 1)
+            for q in others.iter().filter(|q| !q.contains(&a)) {
                 cases.push(inside(q, &[a])?);
             }
             Some(cases)
@@ -405,7 +492,8 @@ fn elbow_bound(
                     (vec![part(b, 1.0)?, part(a, chord)?], 1.0),
                 ],
             ];
-            for q in &others {
+            // a piece keeping `a` or `b` holds no point past both (zzRP 1)
+            for q in others.iter().filter(|q| !q.contains(&a) && !q.contains(&b)) {
                 let mut case = inside(q, &[a, b])?;
                 case.push(pb.clone());
                 cases.push(case);
@@ -442,44 +530,24 @@ fn elbow_bound(
                 }
                 pick /= cases.len();
             }
-            let Some(planes) = rows
-                .iter()
-                .map(|(parts, c)| combined(o, parts, *c))
-                .collect::<Option<Vec<Plane>>>()
-            else {
-                return Ok(false);
+            // a case with a constant row it fails holds no centre
+            let (planes, region) = match (
+                programme(o, &rows, spread, false),
+                programme(o, &rows, spread, true),
+            ) {
+                (Made::Rows(p), Made::Rows(r)) => (p, r),
+                (Made::Inexact, _) | (_, Made::Inexact) => return Ok(false),
+                _ => continue,
             };
             // a combination whose region of centres has no interior is skipped: the
             // regions with one cover every centre but a set of no volume, and the radius is
             // continuous in the centre, so their bounds hold at those centres too
-            let Some(region) = rows
-                .iter()
-                .filter(|(_, c)| *c == 0.0)
-                .map(|(parts, _)| combined(o, parts, 1.0))
-                .collect::<Option<Vec<Plane>>>()
-            else {
-                return Ok(false);
-            };
-            budget.charge(region.len() as u64)?;
-            if upper(
-                &Local {
-                    rows: region,
-                    spread,
-                },
-                budget,
-            )?
-            .is_some_and(|depth| depth.cmp_to(0.0) != Ordering::Greater)
-            {
+            budget.charge(region.rows.len() as u64)?;
+            if upper(&region, budget)?.is_some_and(|depth| depth.cmp_to(0.0) != Ordering::Greater) {
                 continue;
             }
-            budget.charge(planes.len() as u64)?;
-            match upper(
-                &Local {
-                    rows: planes,
-                    spread,
-                },
-                budget,
-            )? {
+            budget.charge(planes.rows.len() as u64)?;
+            match upper(&planes, budget)? {
                 Some(hi) if hi.cmp_to(half) == Ordering::Less => {}
                 _ => return Ok(false),
             }
@@ -1167,5 +1235,101 @@ mod tests {
         let want = 1.0 / (1.0 + b);
         assert!((o.lo.down() - want).abs() < 1e-12, "{o:?}");
         assert!((hi.down() - want).abs() < 1e-12, "{o:?}");
+    }
+
+    fn ratio(x: f64) -> Ratio {
+        Ratio {
+            num: Expansion::of(x),
+            den: Expansion::of(1.0),
+        }
+    }
+
+    /// zzRP 2: an upper bound missing or not shown at or under zero is no positive remnant; with
+    /// every lower bound at or under minus half the zone the pieces may cross deeply, so the
+    /// decision is not read. One lower bound above it sends the remnant to the elbows.
+    #[test]
+    fn a_remnant_needs_a_lower_bound_above_the_crossing_band() {
+        let half = 0.5;
+        let crossed = [
+            Optimum {
+                lo: ratio(-0.5),
+                hi: None,
+            },
+            Optimum {
+                lo: ratio(-0.7),
+                hi: Some(ratio(0.1)),
+            },
+        ];
+        assert_eq!(decide(&crossed, half), Decided::Read(None));
+        let near = [
+            Optimum {
+                lo: ratio(-0.4),
+                hi: None,
+            },
+            Optimum {
+                lo: ratio(-0.7),
+                hi: Some(ratio(0.1)),
+            },
+        ];
+        assert_eq!(decide(&near, half), Decided::Elbows);
+    }
+
+    /// The sides of the box `[-0.75, 0.75] x [-1, 1]^2` (0 to 5: +x, -x, +y, -y, +z, -z) and
+    /// the cut `x = 0` both ways (6: `x <= 0`, 7: `x >= 0`).
+    fn split_box() -> Pieces {
+        let side = |n: Vec3, q: Vec3| (n, q, Vec::new());
+        Pieces {
+            sides: vec![
+                side(v(1.0, 0.0, 0.0), v(0.75, 0.0, 0.0)),
+                side(v(-1.0, 0.0, 0.0), v(-0.75, 0.0, 0.0)),
+                side(v(0.0, 1.0, 0.0), v(0.0, 1.0, 0.0)),
+                side(v(0.0, -1.0, 0.0), v(0.0, -1.0, 0.0)),
+                side(v(0.0, 0.0, 1.0), v(0.0, 0.0, 1.0)),
+                side(v(0.0, 0.0, -1.0), v(0.0, 0.0, -1.0)),
+                side(v(1.0, 0.0, 0.0), v(0.0, 0.0, 0.0)),
+                side(v(-1.0, 0.0, 0.0), v(0.0, 0.0, 0.0)),
+            ],
+            terms: vec![vec![1, 2, 3, 4, 5, 6], vec![0, 2, 3, 4, 5, 7]],
+            pairs: Vec::new(),
+        }
+    }
+
+    /// zzRP 1: the box split at `x = 0` into halves of inradius 0.375 holds a ball of 0.75. The
+    /// foot of a centre on the cut lies in the other half for every centre, a case to keep: the
+    /// test of the half's own cut against itself is the identity `0 <= 0`, which read with the
+    /// depth's share skipped every case (gone at half 0.5). Not under 0.5; under 0.8.
+    #[test]
+    fn a_split_box_holds_the_ball_across_its_cut() {
+        let pieces = split_box();
+        let d = [0.0; 8];
+        let mut budget = Budget::new(1 << 40);
+        let o = v(0.0, 0.0, 0.0);
+        assert!(!elbow_bound(o, 2.0, &pieces, &d, 0.5, &mut budget).unwrap());
+        assert!(elbow_bound(o, 2.0, &pieces, &d, 0.8, &mut budget).unwrap());
+    }
+
+    /// zzRP 1: a constant row that holds is left out of the depth of a region (the box
+    /// `[-0.75, 0.75] x [-1, 1]^2`, depth 0.75, with the identity `x - x <= 0`); one that
+    /// fails empties it.
+    #[test]
+    fn a_constant_row_leaves_the_depth_of_a_region() {
+        let pieces = split_box();
+        let part = |i: usize, k: f64| -> Part {
+            let (n, q, _) = pieces.sides[i].clone();
+            (k, n, q, 0.0)
+        };
+        let mut rows: Choice = (0..6).map(|i| (vec![part(i, 1.0)], 0.0)).collect();
+        rows.push((vec![part(6, 1.0), part(6, -1.0)], 0.0));
+        let o = v(0.0, 0.0, 0.0);
+        let Made::Rows(region) = super::programme(o, &rows, 2.0, true) else {
+            panic!("a region")
+        };
+        assert_eq!(region.rows.len(), 6);
+        let mut budget = Budget::new(1 << 30);
+        let depth = upper(&region, &mut budget).unwrap().unwrap();
+        assert_eq!(depth.cmp_to(0.75), Ordering::Equal);
+        // `0 <= -0.75`: the side x <= 0.75 against x <= 0
+        rows.push((vec![part(6, 1.0), part(0, -1.0)], 0.0));
+        assert!(matches!(super::programme(o, &rows, 2.0, true), Made::Empty));
     }
 }
