@@ -96,10 +96,11 @@ fn box_sphere_cap_rounded_arcs_match_the_pin() {
 /// distance to the neighbour's ball centres). Area 2290.511207580, volume (each piece's
 /// integrand times `p . n`: 10, 15, `1 + 9 cos t + q sin t`, over 3) 7895.887371890.
 ///
-/// The area holds the ribs where two rounds meet as built: each is marched to 5e-6 (Owed
-/// `RibTangentEnd`) and its pcurves' parabolas enclose 2.2e-8 more of each round than the
-/// symmetry plane does (scx 2290.5112081, read from the stored pcurves apart from `scx_mass`),
-/// so the area is held to 1e-6. The pin's 2290.5115543 is 3.5e-4 high
+/// The area holds the ribs where two rounds meet as built: each is marched at 5e-6 (Owed
+/// `RibTangentEnd`) into a cubic whose spans keep within 5e-8 of the cut, and its pcurves
+/// enclose about 1.8e-8 more of each round than the symmetry plane does (scx 2290.5112080;
+/// the 706-span polylines before them enclosed 2.2e-8 more, 2290.5112081, read from the stored
+/// pcurves apart from `scx_mass`), so the area is held to 1e-6. The pin's 2290.5115543 is 3.5e-4 high
 /// (docs/12 `pin-round-area-high-on-box-sphere-cap`).
 #[test]
 fn box_sphere_cap_rounded_arcs_have_the_closed_form_area_and_volume() {
