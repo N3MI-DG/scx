@@ -650,3 +650,31 @@ fn a_conic_slid_aslant_is_cut_along_its_slide_in_closed_form() {
         "{c:?}"
     );
 }
+
+/// A wall that leaves the plane's side at a tangent (PF5027): the parabola `y = x^2` over
+/// `[0, 1]` swept along `z`, against the plane `y = d` inside the tolerance of its flat end.
+/// The end lies under the plane and the wall crosses it once, at `x = sqrt(d)`, far past the
+/// tolerance: the line is there, not at the end. With the plane at the end (`d = 0`) it is the
+/// end's.
+#[test]
+fn a_wall_flat_at_its_end_is_crossed_where_it_meets_the_plane() {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    for d in [0.0, 1e-10, 4e-10] {
+        let p = plane(Point3::new(0.0, d, 0.0), Vec3::Y, Vec3::X);
+        let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
+        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+            panic!("{d}: {got:?}");
+        };
+        assert_eq!((curves.len(), points.len()), (1, 0), "{d}");
+        assert_eq!(curves[0].contact, Contact::Tangent, "{d}");
+        for q in ends(&curves[0]) {
+            assert!((q.x - d.sqrt()).abs() <= 1e-10, "{d}: {q:?}");
+        }
+    }
+}

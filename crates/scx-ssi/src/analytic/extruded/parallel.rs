@@ -15,7 +15,8 @@
 //! spans (a polynomial or rational span in a plane over an interval is in it everywhere), so
 //! the ranges are the whole spans inside an `Along` stretch whose control points are within
 //! `room` ([`lying`], the in-plane answer's bound); an `Along` stretch holding none is a
-//! touch, at its extreme height (the zeros of [`Property::Across`]). Past a range's end the
+//! touch, at its extreme height (the zeros of [`Property::Across`]), or, its ends on opposite
+//! sides of the plane, a crossing at the root between them ([`crossed`]). Past a range's end the
 //! stretch may run on while the generator stays within `room`: no farther than a departure
 //! at the tangent angle (2 degrees) would, `room / sin 2deg`, else the pair is the general
 //! method's (a tangential or slow departure, as the pin's). Each range is the coincident
@@ -45,6 +46,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -130,6 +132,15 @@ pub(super) fn parallel(
             Zero::Along(e) => {
                 let runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
                 if runs.is_empty() {
+                    // Its ends on opposite sides of the plane, the generator crosses it
+                    // inside the stretch, flat as it is there: the directrix is at the
+                    // crossing, where the edges of either face meet the other, not at the
+                    // extreme height beside it (PF5027: a spline wall leaving the plane's
+                    // side at a tangent, the plane 5e-10 inside it, crosses it 7e-5 on).
+                    if let Some(t) = crossed(&curve, &height, [e.min(), e.max()]) {
+                        sols.push(t);
+                        continue;
+                    }
                     // A touch: where the height is extreme (the tangent square to `n`).
                     let flat = curve
                         .property_zeros(e, Property::Across(normal), EFF_ZERO, &mut budget, &stop)
@@ -292,6 +303,31 @@ pub(super) fn parallel(
             points,
         }
     })
+}
+
+/// Where the generator crosses the plane between `a` and `b`, found by bisection: `None`
+/// unless its heights there have opposite signs, each past the rounding of the points.
+fn crossed(curve: &Curve, height: &impl Fn(f64) -> f64, [a, b]: [f64; 2]) -> Option<f64> {
+    let clear = |t: f64| {
+        let size = curve.point(t).to_vec().max_dimension();
+        Some(height(t)).filter(|h| h.abs() > rounding_of_copies(size).mm())
+    };
+    let above = clear(a)? > 0.0;
+    if (clear(b)? > 0.0) == above {
+        return None;
+    }
+    let (mut lo, mut hi) = (a, b);
+    loop {
+        let m = 0.5 * (lo + hi);
+        if m <= lo || m >= hi {
+            return Some(m);
+        }
+        if (height(m) > 0.0) == above {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
 }
 
 /// The points `sols` (in increasing order), each place once: of consecutive points within
