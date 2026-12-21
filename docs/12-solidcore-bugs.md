@@ -19,6 +19,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
+- [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
 - [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
 - [`cone-rod-touch-cut-drops-the-cone`](#cone-rod-touch-cut-drops-the-cone): a cone united with a rod lying on its ruling, cut square to the cone's axis, loses the cone's frustum and keeps only the rod's piece.
@@ -319,6 +321,24 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
 
 ## Wrong solids
+
+### `parallel-cylinders-zone-overlap-two-lumps`
+
+**Two cylinders on parallel axes overlapping by the resolution, united, give two lumps at the summed volume: the lens between them is counted twice and the union is not one solid.**
+- Input (CAD acid test acid-4 stage 4, `crates/scx-bench/benches/common/acid_cases.rs`): cylinders of radius 5 from z = -30, height 60, on the z axes through x = 26 and x = 35.99999 (y = 0), united. The overlap is 1e-5 as written (1.0000000003174137e-5 in floats).
+- Truth: one solid, `2 pi r^2 H - lens H`, the lens two circular segments (x = d / 2, q = sqrt((r - x)(r + x)), area 2 (r^2 atan2(q, x) - x q) = 9.4280890061e-8): 9424.777955112526.
+- solidcore (pin 201c9b5c48, every upstream fix on): 2 lumps, check valid, volume 9424.77796076938 (the two whole cylinders). At an overlap of 2e-5 or more it builds one solid.
+- scx (main c930ea01b9): two solids sharing one edge of four fins, the same summed volume (the lens read as a touch at the coincidence reach); being fixed on PF6232 (the lens at the zone is a crossing, the 12-12 point-touch ruling).
+- Row: PF6232 (scx). Seen: pin 201c9b5c48.
+
+### `groove-two-zones-deep-lost`
+
+**A groove twice the resolution deep cut across a block's face is lost: the subtraction returns the block whole.**
+- Input (CAD acid test acid-10 stage 4 on a plain block): the box [0, 50]^3 less the box [20, 30] x [-1, 2e-5] x [-1, 51].
+- Truth: 125000 - 10 x 50 x 2e-5 = 124999.99; the groove's floor y = 2e-5 is two zones from the face y = 0.
+- solidcore (pin 201c9b5c48, every upstream fix on): volume 125000.0, check valid; its point classification answers on the boundary up to past 2e-5 from the faces (inside only at 3e-5). This is the coincidence at the sum of the two zone tolerances that docs/09 §3 describes.
+- scx: the groove at the closed form (the volume falls by 0.009999999995); `classify_point` answers on within the zone (inclusive) and in or out past it (1.01e-5 off every face).
+- Row: none (scx is right). Seen: pin 201c9b5c48.
 
 ### `rod-sliver-over-top-dropped`
 
