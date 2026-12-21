@@ -13816,7 +13816,7 @@ impl Insert<'_> {
                 _ => None,
             })
             .collect();
-        // row PF4403: the Join sections other links' ends are cut by, the first link's rib
+        // row PF4403: the Join sections other links' ends are cut by, the owning link's rib
         let mut sections: Vec<(VertexId, &Rib, [Point3; 2])> = Vec::new();
         for got in all {
             for f in got {
@@ -13853,7 +13853,7 @@ impl Insert<'_> {
                             } else {
                                 rib
                             };
-                            // row PF4403: a Join across a sharp side edge shares the first
+                            // row PF4403: a Join across a sharp side edge shares the owning
                             // link's rib, the section both end on, on its two vertices
                             let section = sections.iter().find(|(v, ..)| v == vertex);
                             let id = match section {
@@ -16781,8 +16781,8 @@ impl Insert<'_> {
     }
 
     /// Row PF4403: where face `f`'s end `k` is a plain Join across a sharp side edge, its run,
-    /// the section's two vertices per rail of the run and whether the run is the first link
-    /// there, whose rib the section is ([`Insert::joined_foot`]).
+    /// the section's two vertices per rail of the run and whether the run owns the section
+    /// there, whose rib it is ([`Insert::joined_foot`]).
     fn joined_end(&self, f: &BlendFace, k: usize) -> Option<(&crate::Run, [Point3; 2], bool)> {
         let FaceEnd::Join { vertex, .. } = f.ends().get(k)? else {
             return None;

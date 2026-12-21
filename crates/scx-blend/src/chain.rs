@@ -56,12 +56,12 @@ pub struct Chain {
     /// them in one section, the pin's Join ([`Chain::turns_at`]).
     turned: Vec<VertexId>,
     /// The turned joints whose links' other faces meet at a sharp side edge, joined across
-    /// it all the same (row `PF1613`, [`crate::join_gap`]): the second link ends on the
-    /// first's section ([`Chain::across_at`]).
+    /// it all the same (row `PF1613`, [`crate::join_gap`]): one link ends on the
+    /// other's section ([`Chain::across_at`]).
     across: Vec<VertexId>,
     /// Those of [`Chain::across`] joined by the first-order bound
-    /// ([`crate::join_gap::Across::Behind`]): the second link runs on past the vertex to the
-    /// first's section ([`Chain::behind_at`]).
+    /// ([`crate::join_gap::Across::Behind`]): the link the side edge does not lean toward
+    /// runs on past the vertex to the other's section ([`Chain::behind_at`]).
     behind: Vec<VertexId>,
     /// Every joint whose links' other faces meet at a sharp side edge, joined across it,
     /// turned or not: at any other joint the plan read the side edge there smooth (row
