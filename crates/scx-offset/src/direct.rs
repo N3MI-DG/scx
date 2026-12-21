@@ -222,7 +222,7 @@ fn bare(
     // A search that declines is absent from the following route's
     // report but has already reduced the allowance for that route.
     let include = |mut done: Done<Moved>, prior| {
-        done.report.work = done.report.work.saturating_add(prior);
+        done.report = done.report.plus_work(prior);
         done
     };
     // Choose from the input surfaces. Never retry a refused construction.

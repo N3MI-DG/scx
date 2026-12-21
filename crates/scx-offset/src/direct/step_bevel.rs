@@ -486,7 +486,10 @@ pub(super) fn travel(
     crate::join::gate_in(&made.body, cx, &mut budget)?;
     // stage has already included any boolean work reported but
     // not charged to scratch. Include the final gate exactly once.
-    made.report.work = budget.used();
+    made.report = scx_brep::op::Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
 
