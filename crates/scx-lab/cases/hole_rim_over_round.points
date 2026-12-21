@@ -480,7 +480,7 @@ point hx_12_chamfer_8_1
   param second chamfer
   pin {"area":6781.267533640787,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  scx {"area":6763.776626206787,"edges":28,"faces":11,"outcome":"warned","rank":3,"vertices":18,"volume":21589.527641950244}
 
 point hx_12_chamfer_8_1_nurbs
   note NURBS twin of hx_12_chamfer_8_1: Brett's lab report 625b469b: hx 12, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -493,7 +493,7 @@ point hx_12_chamfer_8_1_nurbs
   param second chamfer
   pin {"area":6781.267382830712,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  scx {"area":6763.777873719233,"edges":29,"faces":11,"outcome":"warned","rank":3,"vertices":19,"volume":21589.527641951307}
 
 point hx_12_chamfer_4
   note hx 12, chamfer 4, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -506,7 +506,7 @@ point hx_12_chamfer_4
   param second chamfer
   pin {"area":6830.286373162045,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095956}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  scx {"area":6827.394427807817,"edges":28,"faces":11,"outcome":"warned","rank":3,"vertices":18,"volume":22827.407805009512}
 
 point hx_12_chamfer_4_nurbs
   note NURBS twin of hx_12_chamfer_4: hx 12, chamfer 4, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -519,7 +519,7 @@ point hx_12_chamfer_4_nurbs
   param second chamfer
   pin {"area":6830.286316099407,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095978}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  scx {"area":6827.394341852157,"edges":29,"faces":11,"outcome":"warned","rank":3,"vertices":19,"volume":22827.40780500956}
 
 point hx_12_chamfer_1
   note hx 12, chamfer 1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -531,8 +531,7 @@ point hx_12_chamfer_1
   param nurbs off
   param second chamfer
   pin {"area":6877.637876832457,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23127.329666181115}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  expect match
 
 point hx_12_chamfer_1_nurbs
   note NURBS twin of hx_12_chamfer_1: hx 12, chamfer 1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -544,8 +543,7 @@ point hx_12_chamfer_1_nurbs
   param nurbs on
   param second chamfer
   pin {"area":6877.6378182423905,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23127.32966618112}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  expect match
 
 point hx_11_chamfer_8_1
   note hx 11, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -558,7 +556,7 @@ point hx_11_chamfer_8_1
   param second chamfer
   pin {"area":6764.516073302406,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062137}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
+  scx {"area":6745.04906320942,"edges":28,"faces":11,"outcome":"warned","rank":3,"vertices":18,"volume":21619.4440208404}
 
 point hx_11_chamfer_8_1_nurbs
   note NURBS twin of hx_11_chamfer_8_1: hx 11, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -572,6 +570,8 @@ point hx_11_chamfer_8_1_nurbs
   pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  twin scx PF6115 verdict right=analytic
+  equivalence required the chamfer exists at its D59 truth 21619.443628 on either input: the NURBS images are the same faces, so a defect on them is no answer
 
 point hx_13_chamfer_8_1
   note hx 13, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -584,7 +584,7 @@ point hx_13_chamfer_8_1
   param second chamfer
   pin {"area":6794.726946395577,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21718.12850614413}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  scx {"area":6779.53735292182,"edges":28,"faces":11,"outcome":"warned","rank":3,"vertices":18,"volume":21565.863289700173}
 
 point hx_13_chamfer_8_1_nurbs
   note NURBS twin of hx_13_chamfer_8_1: hx 13, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -597,7 +597,7 @@ point hx_13_chamfer_8_1_nurbs
   param second chamfer
   pin {"area":6794.726846709569,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21718.12850614399}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  scx {"area":6779.537533815594,"edges":29,"faces":11,"outcome":"warned","rank":3,"vertices":19,"volume":21565.863289700283}
 
 point hx_14_chamfer_8_1
   note hx 14, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -610,7 +610,7 @@ point hx_14_chamfer_8_1
   param second chamfer
   pin {"area":6805.479956338162,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289833086}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
+  scx {"area":6792.868234284296,"edges":28,"faces":11,"outcome":"warned","rank":3,"vertices":18,"volume":21547.561341544195}
 
 point hx_14_chamfer_8_1_nurbs
   note NURBS twin of hx_14_chamfer_8_1: hx 14, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).
@@ -623,4 +623,4 @@ point hx_14_chamfer_8_1_nurbs
   param second chamfer
   pin {"area":6805.479853915794,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21711.269289832966}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_flatten","node":8,"outcome":"blend_flatten","rank":0,"volume":null}
+  scx {"area":6792.868174010703,"edges":29,"faces":11,"outcome":"warned","rank":3,"vertices":19,"volume":21547.56134154438}

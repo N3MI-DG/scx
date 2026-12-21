@@ -121,6 +121,10 @@ use crate::plan::Seam;
 use crate::rib_march::{Miss, Touch};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 
+/// Row `PF6113`: how many of the blend's tolerances apart a held chamfer's joint rib must end
+/// from its face's corners to split the face there; nearer, the events coincide.
+const COINCIDE: f64 = 10.0;
+
 /// The stations an analytic rail is checked at against the traced one.
 const CHECKS: usize = 9;
 
@@ -176,6 +180,18 @@ pub struct BlendFace {
     /// member is built on that one plane, and insert merges the faces across their Join ribs
     /// by this key (keyed by construction, as a shared net is by its `Arc`).
     pub(crate) plane_group: Option<(usize, usize)>,
+    /// Row `PF6113` (ruling D59, t2 1221zzNF): where a chamfer held from the edge
+    /// ([`scx_surface::blend::Size::Chords`]) runs on past its spine's joint along the next link's edge, its
+    /// section at each joint inside the face, in increasing spine parameter. The station plane
+    /// turns at another rate either side of a joint where the spine's curvature jumps, so the
+    /// face's normal turns across that section: insert splits the face there, the section one
+    /// edge both pieces share (`Insert::split_at_joints`). Each with the face's edge's vertex
+    /// the joint is at, where it is one of its ends (`None` for a joint further on).
+    pub(crate) joints: Vec<(Option<VertexId>, Rib)>,
+    /// With `joints`, each piece's own surface, in increasing spine parameter: the face's net
+    /// over the piece's run alone ([`BlendNet::edited`], its spans kept), so no piece's net
+    /// holds the joint's break inside it. Empty where `joints` is.
+    pub(crate) pieces: Vec<Surface>,
 }
 
 impl BlendFace {
@@ -5997,6 +6013,8 @@ impl Ctx<'_> {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints: Vec::new(),
+            pieces: Vec::new(),
         })
     }
 
@@ -6119,6 +6137,8 @@ impl Ctx<'_> {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints: Vec::new(),
+            pieces: Vec::new(),
         })
     }
 
@@ -9656,6 +9676,53 @@ impl Ctx<'_> {
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
+        // row PF6113 (ruling D59): a held chamfer's section at each spine joint the face runs
+        // on past, strictly inside its span (a joint at an end is that end's section already)
+        let mut joints = Vec::new();
+        let mut cuts = Vec::new();
+        if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
+            let ends = self.body.edge(e).and_then(|x| match x.shape() {
+                scx_brep::EdgeShape::Curve { interval, .. } => Some([
+                    (interval.min(), x.start().id()),
+                    (interval.max(), x.end().id()),
+                ]),
+                scx_brep::EdgeShape::Collapsed => None,
+            });
+            // the rails' ends: a joint whose rib ends within `COINCIDE` tolerances of one
+            // splits nothing (t2 1221zzNF: where the events coincide the face's end is its
+            // boundary already, and a piece between them would be a sliver)
+            let corners: Vec<Point3> = rails
+                .iter()
+                .flat_map(|r| [r.over.min(), r.over.max()].map(|t| r.curve.point(t)))
+                .collect();
+            let near = |q: Point3| {
+                corners
+                    .iter()
+                    .any(|&c| (q - c).length() <= COINCIDE * self.tol)
+            };
+            for t in self.blend.spine().joints() {
+                if t <= along.min() || t >= along.max() {
+                    continue;
+                }
+                let rib = section(t, budget)?;
+                let feet = [rib.over.min(), rib.over.max()].map(|v| rib.curve.point(v));
+                if feet.iter().any(|&q| near(q)) {
+                    continue;
+                }
+                cuts.push(t);
+                let vertex = ends
+                    .iter()
+                    .flatten()
+                    .find(|(at, _)| *at == t)
+                    .map(|&(_, v)| v);
+                joints.push((vertex, rib));
+            }
+        }
+        let pieces = if joints.is_empty() {
+            Vec::new()
+        } else {
+            self.joint_pieces(&surface, &cuts, budget)?
+        };
         // the cuts past the run's own span lie on the net run on there (row PF1008): it is
         // bounded there too, or the face is not, as a net not certified where a face keeps it
         let mut rails = rails;
@@ -9688,7 +9755,56 @@ impl Ctx<'_> {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints,
+            pieces,
         })
+    }
+
+    /// Row `PF6113`: the surfaces of the pieces a held chamfer's face is split into at its
+    /// spine's joints ([`BlendFace`]'s `joints`, `pieces`): the face's net cut at each joint
+    /// ([`BlendNet::edited`] over each piece's run, its spans kept with their proofs), placed
+    /// and flipped as the face's own. Refused ([`GeomError::Net`]) where the net is not led by
+    /// the spine or runs past the section's feet, a joint lies off its run, or a piece's net is
+    /// refused.
+    fn joint_pieces(
+        &self,
+        surface: &Surface,
+        joints: &[f64],
+        budget: &mut Budget,
+    ) -> Result<Vec<Surface>, GeomError> {
+        let e = self.edge();
+        let refused = |cause| GeomError::Net { edge: e, cause };
+        let Surface::Procedural(p) = surface else {
+            return Err(refused(NetError::Refused));
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return Err(refused(NetError::Refused));
+        };
+        let base = b.base();
+        if base.leader() != Leader::Spine || b.across().is_some() {
+            return Err(refused(NetError::Refused));
+        }
+        let wide = base.along();
+        let mut cuts = vec![wide.min()];
+        cuts.extend(joints.iter().filter(|&&t| t > wide.min() && t < wide.max()));
+        cuts.push(wide.max());
+        if cuts.len() != joints.len() + 2 {
+            return Err(refused(NetError::Refused));
+        }
+        let mut out = Vec::with_capacity(cuts.len() - 1);
+        for w in cuts.windows(2) {
+            let &[lo, hi] = w else {
+                return Err(refused(NetError::Refused));
+            };
+            let along = Extent1d::new(lo, hi).ok_or(GeomError::Empty { edge: e })?;
+            let net = base.edited(along, budget, self.stop).map_err(refused)?;
+            let placed = BlendSurface::placed(net, b.place(), b.flip())
+                .map_err(|_| GeomError::Orient { edge: e })?;
+            let piece = Procedural::new(Definition::Blend(placed))
+                .map_err(|cause| GeomError::Surface { edge: e, cause })?;
+            out.push(Surface::Procedural(Arc::new(piece)));
+        }
+        Ok(out)
     }
 }
 

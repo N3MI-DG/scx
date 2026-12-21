@@ -6487,6 +6487,8 @@ mod tee_tests {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints: Vec::new(),
+            pieces: Vec::new(),
         }
     }
 
@@ -7194,6 +7196,8 @@ mod generator_tests {
             side_meet: [None; 2],
             against: false,
             plane_group: None,
+            joints: Vec::new(),
+            pieces: Vec::new(),
         }
     }
 
