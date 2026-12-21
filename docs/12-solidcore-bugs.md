@@ -117,6 +117,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
+- [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
 
 **Wrong intersections, projections and sections**
 
@@ -5296,3 +5297,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, SolidCraft at the pin): refused, "it builds at a radius of 9.99 mm" (the bound less its fit margin, #24528, kept as for an open bound); 10 builds.
 - scx (PF6138): refused naming 10 (`fit::Bound::UsedUp`: the ball rolls between two planes about an exact line and the face is a strip of one loop, the blended edge, one exact parallel far line, the far edge the blended edge exactly translated, and two side edges joining their ends), which builds Full-clean at the closed form. A far edge drifting over 25,000,000 mm (two zones, or 2e-8) stays open (9.99). A far boundary of two edges (a ridge in the far wall, even 9e-6 off straight) stays open and is named 9.99.
 - Row: none for the pin (conservative, not wrong). Seen: pin 040be9a512.
+
+### `raster-ball-end-cut-refused-no-material`
+
+**solidcore refuses the cut of one swept ball-end move from a plate already machined by the moves before it (`ResultBoundsNoMaterial`), though nearly all of the plate is left.**
+- Input (brep-bench `cnc/ball-end-surface-raster`, Apache-2.0/MIT, re-made from plain values): the plate (0, 0, -20)..(100, 80, 0); a ball-end mill of radius 3 (half ball under a cylinder to 30 above its tip), upright, its tip run from (-5, 0, 5) straight through the points (x, 2j, f(x, 2j)), x = -5, 0, ..., 105, f(x, y) = -5 + 4 sin(pi x/50) sin(pi y/40), j = 0..40 in zigzag passes; each move the mill's swept volume (a slide), cut from the plate in turn.
+- Truth: the mill only slides upright, so what it leaves is a height field: the lowest point over each (x, y) of the capsules of radius 3 about the moves of the ball's centre (closed form per move: the end balls and the cylinder about the move). Summed on a 0.01 grid it gives 119999.943764 (0.05 grid 119999.936359), the bench's 119999.9438165 (cad-kernel and cadrs, mean). After each of the first 8 passes the pin's and scx's volumes agree to 1e-9 (158693.141653 after pass 0, 151675.806617 after pass 7).
+- solidcore (pin 201c9b5c48, every UpstreamFixes flag on; `swept_volume` of `make_sphere` united with `make_cylinder`, `boolean` Subtract): the cut of move 198 (pass 8, tip (60, 16, f) to (65, 16, f)) is refused, `ResultBoundsNoMaterial`. SolidCraft v0.67.1 on the bench builds the passes another way and is refused in its own union (`boolean::merge::p2::make_faceuse`).
+- scx (main 39025d5a16): builds all 944 moves, 119999.943811479, area 21722.691177886, 1506 faces; its STEP read back gives the same to 4e-15. The bench's own STEP measure reads scx's file 25.557 larger in volume and as much smaller in area (the bench's "wrong" for this case): most likely that measure's reading of the 38 small sphere faces whose pole lies inside them, written with the sphere's seam out to the pole and back, not in the solid.
+- Row: none (scx right). Seen: pin 201c9b5c48.
