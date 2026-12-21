@@ -34,6 +34,10 @@
 //! one and meets the same conditions); with every leave the default the loft never takes this
 //! path, so it is today's bit for bit. A conditioned skin whose normal is not proved to vanish
 //! nowhere ([`NurbsSurface::certify_regular`]) is refused ([`LoftRefusal::LeaveFolds`]).
+//!
+//! A corner's turned derivative is `1 / sin(θ/2)` long in the section's plane, `θ` the corner's
+//! angle, and the pin's skin follows it as far out as it goes. [`LeaveReach`] says whether the
+//! loft does ([`near`] draws it back).
 
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -45,6 +49,8 @@ use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
 use scx_surface::partials_flat;
+
+mod near;
 
 use super::build::LoftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
@@ -119,6 +125,20 @@ impl Leave {
     }
 }
 
+/// How far a loft with a [`Leave`] may stand from the free loft between its sections. The
+/// directions and speeds it leaves its ends with are the same either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LeaveReach {
+    /// As far as the leaving derivatives carry a cubic (the pin's loft): beside a corner that
+    /// closes to a cusp, without bound.
+    #[default]
+    AsTurned,
+    /// Within a third of the longest way a section point goes from the first section to the
+    /// last, times the larger strength (at least 1): the loft as turned where it is, and else
+    /// drawn back towards the free one, its ends and sections kept ([module](self)).
+    NearFree,
+}
+
 /// The leaves `ends` ask for, when any is not the default (a free end then leaves as the
 /// default); `None` when the skin is not conditioned. Each leave is checked.
 ///
@@ -162,19 +182,21 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 }
 
 /// The skin through `wires` at `v` that leaves the first and reaches the last as `leaves` say,
-/// measured against `today`, the skin through them at `v` with no end condition; proved
-/// regular.
+/// measured against `free`, the skin through them at `v` with no end condition, no farther
+/// from it than `reach` lets it; proved regular.
 ///
 /// # Errors
 ///
 /// [`LoftRefusal::LeaveOffPlane`], [`LoftRefusal::LeaveTurnedFlat`] for an angle the section
 /// cannot take, [`LoftRefusal::LeaveAlongSide`] for one that turns a corner along a side,
-/// [`LoftRefusal::LeaveFolds`] for a skin not proved regular; those of the skin.
+/// [`LoftRefusal::LeaveFolds`] for a skin not proved regular (or not proved near); those of
+/// the skin.
 pub(super) fn left(
     wires: &CompatibleCurves<3>,
     v: &[f64],
-    today: &NurbsSurface<3>,
+    free: &Skinned<3>,
     leaves: [Leave; 2],
+    reach: LeaveReach,
     stop: &Stop,
 ) -> Result<Skinned<3>, LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
@@ -187,7 +209,7 @@ pub(super) fn left(
     let [start, end] = [(End::Start, 0, leaves[0]), (End::End, last, leaves[1])].map(
         |(which, row, leave)| -> Result<Edge<3>, LoftError> {
             let section = wires.curve(row).ok_or_else(defect)?;
-            let field = across(today, which).ok_or_else(defect)?;
+            let field = across(&free.surface, which).ok_or_else(defect)?;
             if field.len() != section.knot_vector().point_count() {
                 return Err(defect());
             }
@@ -211,12 +233,16 @@ pub(super) fn left(
         },
     );
     let (start, end) = (start?, end?);
-    let made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
+    let [first, last] = leaves.map(|l| !l.is_default());
+    let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
+    let mut made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
+    if reach == LeaveReach::NearFree {
+        made = near::near_free(made, free, leaves).ok_or_else(|| folds.clone())?;
+    }
     if made.surface.certify_regular(stop)? == Regularity::Regular {
         return Ok(made);
     }
-    let [first, last] = leaves.map(|l| !l.is_default());
-    Err(LoftError::Refused(LoftRefusal::LeaveFolds { first, last }))
+    Err(folds)
 }
 
 /// A homogeneous derivative across a section at one control point: `(w P)'` and `w'` (0 on a
@@ -602,13 +628,13 @@ mod tests {
     const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
     /// The skin through `curves` at `v` with no end condition, of degree `count − 1` up to 3.
-    fn free(wires: &CompatibleCurves<3>, v: &[f64]) -> NurbsSurface<3> {
+    fn free(wires: &CompatibleCurves<3>, v: &[f64]) -> Skinned<3> {
         let degree = (wires.count() - 1).min(DEGREE);
         let open = Skin::Open {
             start: Edge::Point,
             end: Edge::Point,
         };
-        skin(wires, v, degree, &open).unwrap().surface
+        skin(wires, v, degree, &open).unwrap()
     }
 
     /// `S_v` at `(u, v)`, from the spans `side` picks.
@@ -676,9 +702,16 @@ mod tests {
             angle: -20f64.to_radians(),
             strength: 1.2,
         };
-        let s = left(&wires, &v, &today, [l; 2], &Stop::new())
-            .unwrap()
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            [l; 2],
+            LeaveReach::AsTurned,
+            &Stop::new(),
+        )
+        .unwrap()
+        .surface;
         let crease = |at: f64| {
             let n = |side| {
                 let j = s.jet::<1>([0.25, at], [side, Approach::Above]).unwrap();
@@ -716,16 +749,23 @@ mod tests {
                 .map(|&(z, _)| z / all[count - 1].0)
                 .collect();
             let today = free(&wires, &v);
-            let s = left(&wires, &v, &today, [Leave::default(); 2], &Stop::new())
-                .unwrap()
-                .surface;
+            let s = left(
+                &wires,
+                &v,
+                &today,
+                [Leave::default(); 2],
+                LeaveReach::AsTurned,
+                &Stop::new(),
+            )
+            .unwrap()
+            .surface;
             assert_eq!(s.degree(ParamAxis::V), 3);
             for i in 0..=10 {
                 for j in 0..=10 {
                     let uv = [f64::from(i) / 10.0, f64::from(j) / 10.0];
                     let side = [Approach::Above; 2];
                     let p = Vec3::from_array(s.point(uv, side).unwrap());
-                    let q = Vec3::from_array(today.point(uv, side).unwrap());
+                    let q = Vec3::from_array(today.surface.point(uv, side).unwrap());
                     assert!((p - q).length() < 1e-9, "{count} sections at {uv:?}");
                 }
             }
@@ -750,15 +790,22 @@ mod tests {
             },
             Leave::default(),
         ];
-        let s = left(&wires, &v, &today, leaves, &Stop::new())
-            .unwrap()
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            leaves,
+            LeaveReach::AsTurned,
+            &Stop::new(),
+        )
+        .unwrap()
+        .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         let above = [Approach::Above; 2];
         let (now, was) = (
             across(&s, 0.125, 0.0, above),
-            across(&today, 0.125, 0.0, above),
+            across(&today.surface, 0.125, 0.0, above),
         );
         assert!(
             (tilt(now, east) - tilt(was, east) - turn).abs() < 1e-9,
@@ -767,7 +814,7 @@ mod tests {
         let below = [Approach::Below, Approach::Above];
         let (l, r) = (across(&s, 0.25, 0.0, below), across(&s, 0.25, 0.0, above));
         assert!((l - r).length() < 1e-9 * l.length(), "{l:?} {r:?}");
-        let was = across(&today, 0.25, 0.0, below);
+        let was = across(&today.surface, 0.25, 0.0, below);
         for out in [east, north] {
             assert!(
                 (tilt(l, out) - tilt(was, out) - turn).abs() < 1e-9,
@@ -794,12 +841,19 @@ mod tests {
                 strength: 1.5,
             },
         ];
-        let s = left(&wires, &v, &today, leaves, &Stop::new())
-            .unwrap()
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            leaves,
+            LeaveReach::AsTurned,
+            &Stop::new(),
+        )
+        .unwrap()
+        .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);
-        let (now, was) = (into(&s), into(&today));
+        let (now, was) = (into(&s), into(&today.surface));
         let (down, east) = (-UP, Vec3::new(1.0, 0.0, 0.0));
         let tilt = |d: Vec3| fmath::atan2(d.dot(east), d.dot(down));
         assert!(

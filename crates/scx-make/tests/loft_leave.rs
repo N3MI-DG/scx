@@ -20,12 +20,12 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError,
-    LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, Spiral, Wire, WireAt, loft, loft_guided,
-    loft_rails, loft_sheet, loft_spirals, loft_to_point,
+    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LeaveReach, Loft, LoftEnd,
+    LoftError, LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, Spiral, Wire, WireAt, loft,
+    loft_guided, loft_rails, loft_sheet, loft_spirals, loft_to_point,
 };
 use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -733,4 +733,58 @@ fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
         found.undecided
     );
     assert!(vol(&b) > 0.0);
+}
+
+/// PF6128, [`LeaveReach::NearFree`]: the concave square lofted to a circle r 5 at z 20, 15° and
+/// 30°. As turned, its corner seams swing out to 30.6 at sag 4 and 83.6 at 4.1 (corners 2.8°
+/// and 0.8°); near the free loft they stay within the sections and the loft's reach, a third of
+/// the corner's way to the circle. The volumes are the closed forms' (the two cubic skins
+/// written from the arcs' and the circle's own control points and the corner's mitre, blended
+/// at `K = M / D - 4`), integrated apart from the kernel; at sag 2 the loft is near enough as
+/// turned and is that loft.
+#[test]
+fn a_near_cusp_loft_near_the_free_one_keeps_to_its_sections() {
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
+    let reach = (2.0 * (10.0 - 5.0 / 2f64.sqrt()).powi(2) + 400.0).sqrt() / 3.0;
+    for (sag, want) in [
+        (2.0, 5_278.116_014),
+        (3.5, 5_065.604_029),
+        (4.0, 4_563.381_883),
+        (4.1, 4_537.002_131),
+    ] {
+        let up = ([concave_square(0.0, sag), circle(20.0, 5.0)], ends);
+        let down = (
+            [circle(0.0, 5.0), concave_square(20.0, sag)],
+            [ends[1], ends[0]],
+        );
+        for (sections, [first, last]) in [up, down] {
+            let how = Loft::new()
+                .with_ends(LoftEnd::Leave(first), LoftEnd::Leave(last))
+                .with_leave_reach(LeaveReach::NearFree);
+            let doc = Document::default();
+            let b = loft(&sections, &how, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let found =
+                scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "sag {sag}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            assert_eq!(b.faces().count(), 6);
+            assert_near(vol(&b), want, &format!("sag {sag}"));
+            for e in b.edges() {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    panic!("an edge with no curve");
+                };
+                for i in 0..=200 {
+                    let t = interval.min() + interval.length() * f64::from(i) / 200.0;
+                    let p = curve.point(t);
+                    assert!(p.x.abs().max(p.y.abs()) <= 10.0 + reach, "sag {sag}: {p:?}");
+                }
+            }
+        }
+    }
 }

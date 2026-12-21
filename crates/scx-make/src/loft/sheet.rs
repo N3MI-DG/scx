@@ -51,7 +51,7 @@ use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, sp
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
-use super::leave::{Leave, leaves_of, left, plane_of};
+use super::leave::{Leave, LeaveReach, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
@@ -1219,7 +1219,7 @@ fn written(
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
-                made = left(&wires, &v, &made.surface, leaves, cx.stop)?;
+                made = left(&wires, &v, &made, leaves, LeaveReach::default(), cx.stop)?;
             }
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round) | None => {}

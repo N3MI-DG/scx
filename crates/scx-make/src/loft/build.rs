@@ -83,7 +83,7 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
-use super::leave::{self, Leave};
+use super::leave::{self, Leave, LeaveReach};
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
@@ -188,6 +188,8 @@ impl LoftEnd {
 pub struct Loft {
     /// How it leaves the first section and the last.
     pub ends: [LoftEnd; 2],
+    /// How far its leaves may carry it from the free loft ([`Loft::with_leave_reach`]).
+    pub reach: LeaveReach,
     /// The points its walls must join ([`Loft::with_connectors`]).
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
@@ -200,6 +202,7 @@ impl Loft {
     pub const fn new() -> Self {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
+            reach: LeaveReach::AsTurned,
             connectors: Vec::new(),
             corners: Vec::new(),
         }
@@ -212,6 +215,12 @@ impl Loft {
             ends: [start, end],
             ..self
         }
+    }
+
+    /// Standing as far from the free loft as `reach` lets its [`Leave`]s carry it.
+    #[must_use]
+    pub fn with_leave_reach(self, reach: LeaveReach) -> Self {
+        Self { reach, ..self }
     }
 
     /// With an edge through the points of each of `connectors`, one on every section in loft order:
@@ -487,7 +496,7 @@ fn loft_within(
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
             stop.check()?;
-            plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
+            plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain, leaves, how.reach, stop)?;
         }
         Ok(plan)
     };
