@@ -307,6 +307,11 @@ fn turn_within(
     if !(n_least * n_least >= floor && f_least * f_least >= floor && rounding * rounding >= floor) {
         return Ok(false);
     }
+    // t2 1221zzRH: nor one whose coefficients' sums (up to four terms before their halving)
+    // may overflow
+    if scale > f64::MAX / 8.0 {
+        return Ok(false);
+    }
     // the rounding of a coefficient and of its halvings, against the products' size, and the
     // enclosures' reach into the dot and the cross
     let reach = (n_most * rf + f_most * rn + rn * rf) * (1.0 + 8.0 * f64::EPSILON);
@@ -323,6 +328,11 @@ fn turn_within(
     let mut spans = vec![(dot, cross, 0_u32)];
     while let Some((d, c, depth)) = spans.pop() {
         budget.charge(1)?;
+        // a coefficient not finite decides nothing (t2 1221zzRH)
+        let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        if !(d.iter().all(|x| x.is_finite()) && c.iter().all(|&v| finite(v))) {
+            return Ok(false);
+        }
         // the span's ends are the fields' own values there
         for (dk, ck) in [(d[0], c[0]), (d[2], c[2])] {
             if !(dk > err) || length_up(ck) > allowed * dk + err {
@@ -12918,6 +12928,19 @@ mod tests {
             let half = ruling_normals(rows, [w, w]).unwrap();
             let cleared = turn_within(near, half, allowed, &mut budget).unwrap();
             assert_eq!(cleared, resolved, "s = {s:e}");
+        }
+        // t2 1221zzRH: near `[U, V]`, far `[0.9 U, V]` (`V = (-0.01 s, s, 0)`) agree at the
+        // ends but turn by 2.63e-4 midway, 52 times the tolerance: kept at every scale, at 8e153
+        // where only a halving's sums overflow, and at 1e154 where the first middle one does
+        for s in [1.0, 8e153, 1e154] {
+            let (u, v) = (Vec3::new(0.0, s, 0.0), Vec3::new(-0.01 * s, s, 0.0));
+            let near = ruling_normals(rows, [u, v]).unwrap();
+            let far = ruling_normals(rows, [u * 0.9, v]).unwrap();
+            let allowed = 5e-6 / near.len.max(far.len) * (1.0 - 4.0 * f64::EPSILON);
+            assert!(
+                !turn_within(near, far, allowed, &mut budget).unwrap(),
+                "s = {s:e}"
+            );
         }
     }
 }
