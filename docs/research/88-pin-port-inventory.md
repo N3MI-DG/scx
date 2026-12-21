@@ -141726,3 +141726,11 @@ or new external dependency; determinism by plain f64 and `fmath`.
   loft of the same sections beside it) and `walls_alone_that_cross_are_refused` (a flat bow tie, its halves unequal and
   equal, forced by a connector between tilted squares).
 - sampled: none. retries: none. slow-downs: none (a new entry; `loft` does the same work as before).
+
+
+## PF6352 / PF6320 / PF6209 as built (12-22, area-sphere-seam-corner-1): a sphere's seam at a box's rounded corner, either form
+
+- **The corner (PF6352).** `corner.rs` `concave_turn` reads a support's concave corner off its loop: arriving along one rounded edge, leaving along the other. A seam of the support ending at the corner stood between the two in the loop, so the corner was not read as concave and two nets took the stepped turn, refused. `past_seams` goes on across the seam's two uses to the next edge. `trace.rs` `seam_at_turn` also takes a seam leaving the vertex between the two rails' run-ons (`between_run_ons`), so the net is unrolled where a rail must cross it.
+- **The pin's #35498 (PF6320).** The pin sees the same cause ("the seam is one more edge there") and turns an analytic sphere's seam into the widest gap before the blend, keeping that pass if sound, else running the pass again as before. Not ported: a seam turned to the middle of a chain edge is what PF6154 turns back to a corner, and the second pass is a retry. The analytic sphere already gave the pin's test (`a_corner_on_the_sphere_s_seam_rounds_as_one_off_it`, ported); the two unit tests are of the second pass and have nothing to test here.
+- **The turn on the net (PF6209).** `seam_pieces.rs` `SeamTurn` and `scx_brep::seam::spline::through`: a B-spline closed in `u` by its net, smooth across the cut, has its seam moved in `u` to the chain's corner as the analytic sphere's is (PF6154). No recognition. The two pieces the seam parted join by `join_inner`, else the existing proved fitted join.
+- **Faces.** The twin gives 14 faces against the analytic 10: four rounds, and at each of the box's corners the pin's bevel-gap face (PF4342), 1.5e-4 mm2 on the box's side continued past its net's end. They are there at corners off the seam too.
