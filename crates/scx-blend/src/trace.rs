@@ -5319,19 +5319,26 @@ fn run<R: Reach>(
         // chain. perf: a link whose faces are straight in the section on its own edge holds
         // the same feet by its setbacks, and keeps their closed forms (the toilet's cone); a
         // link run on past its end along the next link's edge (PF1017) is held from that edge.
-        // The bend is read at the link's middle whatever station the run starts from: a run
-        // started at `first` (row PT15e) may start where a bending face is straight in the
-        // section (the toilet's round at the rim's joint with the top's arcs, its section
-        // there along the round's axis), and its law would then differ from the link's other
-        // runs' (row PF6215: a 9.8 rim chamfer's round link held by setbacks, its foot on the
-        // round thrown to the round's far edge). A middle with no reading keeps the start's
-        let middle = match &m.reading {
-            Ok(mid) => mid,
-            Err(_) => &reading,
-        };
+        // The bend is read at the link's own stations (its middle, quarters and ends,
+        // [`crate::chamfer_section::held_from_edge`]) whatever station the run starts from: a
+        // run started at `first` (row PT15e) may start where a bending face is straight in the
+        // section (the toilet's round at the rim's joint with the top's arcs, its section there
+        // along the round's axis), and its law would then differ from the link's other runs'
+        // (row PF6215: a 9.8 rim chamfer's round link held by setbacks, its foot on the round
+        // thrown to the round's far edge). One straight reading among bending ones never takes
+        // the setbacks (t2 1221zzSH)
         let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
             && (spined.iter().any(|s| *s)
-                || crate::chamfer_section::held_from_edge(body, e, middle, budget, stop)?);
+                || match &m.reading {
+                    Ok(middle) => {
+                        crate::chamfer_section::held_from_edge(body, e, middle, budget, stop)?
+                    }
+                    Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                        return Err(*cause);
+                    }
+                    // a link whose middle does not read is not proved straight: the edge law
+                    Err(_) => true,
+                });
         size = if from_edge {
             DefSize::Chords(held)
         } else {

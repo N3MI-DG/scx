@@ -996,13 +996,20 @@ fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceE
 /// Whether a chamfer held at every station on edge `e` is held from the edge (rows `PF4992`,
 /// `PF5145`, [`scx_surface::blend::Size::Chords`]) rather than by the pin's station-wise law
 /// ([`scx_surface::blend::Size::Setbacks`], #30528), chosen up front from the faces' bend in
-/// the plane square to the edge at its reading `r` (the link's middle) and at its quarters.
+/// the plane square to the edge at its reading `r` (the link's middle), its quarters and its
+/// two ends: the link is held from the edge where a face bends at any of them, by the setbacks
+/// only where all of them read straight. The stations are the link's own, so every run of the
+/// link takes the one law, wherever the run starts.
 ///
 /// A face may bend in the section away from the middle only: a rod cut by a leaning plane is
 /// straight in the section at its rim's top and bottom and bends most at its sides (row
 /// `PF6269`), so read at the middle alone the law would follow the seam, which places the
-/// middle (0.016 short of D59 at 45 degrees with the seam at the rim's lowest point). Faces
-/// both planes never bend, and are not read again.
+/// middle (0.016 short of D59 at 45 degrees with the seam at the rim's lowest point). A face
+/// may also read straight at one station of a bending link, as the toilet's round does at the
+/// rim's joint with the top's arcs (its section there along the round's axis, row `PF6215`),
+/// or at a bending link's middle when the face straightens there only: one straight reading
+/// never switches the link to the setbacks (t2 1221zzSH). Faces both planes never bend, and are
+/// not read again.
 ///
 /// The pin's law measures the setbacks in the tangent planes at its feet, back from where those
 /// planes meet. Where both faces are straight in the section that is the edge, and the two laws
@@ -1015,7 +1022,7 @@ fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceE
 ///
 /// # Errors
 ///
-/// As [`bends_at`] at the middle; the budget's or a stop at the quarters.
+/// As [`bends_at`] at the middle; the budget's or a stop at the other stations.
 pub(crate) fn held_from_edge(
     body: &Brep,
     e: EdgeId,
@@ -1039,9 +1046,9 @@ pub(crate) fn held_from_edge(
     if planes {
         return Ok(false);
     }
-    for t in [0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b] {
+    for t in [0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b, a, b] {
         match crate::chain::read(body, e, t, budget, stop) {
-            // a quarter whose faces do not read keeps the middle's answer
+            // a station whose faces do not read keeps the others' answer
             Ok(q) => {
                 if bends(&q).unwrap_or(false) {
                     return Ok(true);
@@ -1611,5 +1618,87 @@ mod tests {
         assert!(close(g.y, -g.x), "{g:?}");
         let p = Vec2::new(fa.x, ra);
         assert!(close(radius(p), 5.0 - rb), "{p:?} {rb}");
+    }
+
+    /// t2 1221zzSH, the converse of row `PF6215`: a rod of radius 10 along x cut by a plane
+    /// leaning 45 degrees, its rim one link whose seam is at the rim's lowest point, so the
+    /// link's middle is the rim's top, where the rod's section square to the rim runs along
+    /// its axis and reads straight; it bends everywhere round the rim's sides. The one straight
+    /// reading does not switch the link to the setbacks: held from the edge, from the middle
+    /// and from every other station of the link the decision reads (with the seam on the
+    /// rod's side, its middle is the other side, where it bends: the same answer).
+    #[test]
+    fn a_bending_link_whose_middle_reads_straight_is_held_from_the_edge() {
+        use scx_brep::Document;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+            Frame::new(
+                Point3::new(o[0], o[1], o[2]),
+                Vec3::new(z[0], z[1], z[2]),
+                Vec3::new(x[0], x[1], x[2]),
+            )
+            .unwrap()
+        };
+        let mm = Length::from_mm;
+        let (sn, cs) = fmath::sin_cos(PI / 4.0);
+        let (xa, za) = ([cs, 0.0, -sn], [sn, 0.0, cs]);
+        let o = [
+            -100.0 * xa[0] - 50.0 * za[0],
+            -20.0,
+            8.0 - 100.0 * xa[2] - 50.0 * za[2],
+        ];
+        for (seam, middle_straight) in [([0.0, 0.0, -1.0], true), ([0.0, 1.0, 0.0], false)] {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let rod = scx_make::cylinder(
+                &frame([-40.0, 0.0, 0.0], [1.0, 0.0, 0.0], seam),
+                mm(10.0),
+                mm(80.0),
+                &mut cx,
+            )
+            .unwrap()
+            .body;
+            let tool =
+                scx_make::block(&frame(o, za, xa), [mm(100.0), mm(40.0), mm(100.0)], &mut cx)
+                    .unwrap()
+                    .body;
+            let body = scx_boolean::boolean(&rod, &tool, scx_boolean::BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+            let rim: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    e.fins().any(|fi| {
+                        matches!(body.face(fi.face).unwrap().surface(), Surface::Plane(_))
+                    }) && match e.shape() {
+                        scx_brep::EdgeShape::Curve { curve, interval } => {
+                            curve.point(interval.min() + 0.5 * interval.length()).x < 20.0
+                        }
+                        scx_brep::EdgeShape::Collapsed => false,
+                    }
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let [e] = rim[..] else {
+                panic!("one rim edge: {rim:?}");
+            };
+            let (_, [a, b]) = crate::chain::curve_of(&body, e).unwrap();
+            let mut budget = Budget::unlimited();
+            let mid = crate::chain::read(&body, e, 0.5 * (a + b), &mut budget, &stop).unwrap();
+            let (_, k) = bends_at(&body, e, &mid).unwrap().unwrap();
+            assert_eq!(
+                k.iter().all(|x| x.abs() <= STRAIGHT),
+                middle_straight,
+                "seam {seam:?}: the middle's bend {k:?}"
+            );
+            assert!(
+                held_from_edge(&body, e, &mid, &mut budget, &stop).unwrap(),
+                "seam {seam:?}: a bending link held by its setbacks"
+            );
+        }
     }
 }
