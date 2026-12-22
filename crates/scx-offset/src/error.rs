@@ -331,6 +331,10 @@ pub enum NetWhy {
     /// its offset reads as no torus about the round's axis, or moved along the axis onto the
     /// cap it does not fit the cap.
     OffCap,
+    /// A torus face taken on its exact image over a whole turn round the axis (row `PF5101`): the
+    /// face's loops run past the turn by more than the zone (a seam that leans round the axis),
+    /// or the net does not close, so a part of the face has no place on it.
+    Turn,
 }
 
 /// Why a blend is not carried through an offset ([`OffsetUnsupported::Blend`]).
