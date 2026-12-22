@@ -147216,3 +147216,25 @@ is without the sampled knots' change, the fourth with it:
 - Open (PF7040): a taper is refused (`Seam`) at a closing corner next to an ellipse arc held as one, since only a circle's arc has rows to be
   cut there (`arc_rows`). The pin builds these, leaning in and out, with tangent and with round corners. An arc given as conics is cut.
   solidcore bugs: none.
+
+
+## PF5108 as built (12-22), first part: a chamfer that cuts may not fill a hollow (Brett, D107)
+
+A chamfer whose foot lies past the last point of a face seen from the other foot runs through that face for its last stretch. On a
+cut (a convex edge) that fills a piece of a hollow and is refused; on a fill (a concave edge) it shaves a sliver off the face it
+replaces and builds. Cut or fill is read from the body: whether its solid is on the side of the faces the blend's balls lie on
+(`chain::solid_on`). Between two sheets there is none, and the chamfer counts as a fill.
+
+- Exact sections (`chamfer_section.rs`, `in_the_way`): asked where the whole chain is measured on its faces' curves, and at a knife
+  edge. `SizeError::ChamferThroughFace` has a new field `fits`, in its text too: for an equal cut, the size whose line touches the
+  face at its foot, on every link of the chain (`largest`). It is halved to on the same test that refuses, so it clears and the next
+  `f64` does not; that nothing larger clears is proved where one of the two faces is straight in the section. A foot of it off its
+  face, a section that is not exact, another ask, or a knife edge: no size is named.
+- Held chamfers (`Blend::chord_crosses`) are as they were: a chord that meets its face short of the foot is refused on either kind of
+  edge. A fill's shave there waits for a check that its flat meets no face kept (the room check does not ask it).
+- Ball of radius 5: the pocket builds to 5.32689 and is refused past it, naming that size (before: built to 7.5). The ball on a plate
+  is unchanged.
+- tests: `sc_d3_ball_rims.rs` (both ignored tests, live) and a unit test in `chamfer_section.rs`.
+- sampled: none added. retries: none.
+- slow-downs: the exact route adds two feet and two dot products a link. A refused equal cut adds some sixty halvings of a few dozen
+  flops a link, and two points read on their faces.

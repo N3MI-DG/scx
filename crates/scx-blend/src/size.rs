@@ -1092,11 +1092,18 @@ pub enum SizeError {
     /// pin refuses these in its fillet solver), or they have none there and the chamfer of
     /// the straight section (docs/12 `chamfer-section-straight-fallback`) would land on that
     /// face all the same (the pin's `larger_than_face`, `NoRoom(RailLeavesFace)` at the face).
+    /// The first refuses a cut only: past the line the chamfer would fill a hollow, where a fill
+    /// shaves the face it replaces (Brett's ruling D107, row `PF5108`).
     ChamferThroughFace {
         /// The edge.
         edge: EdgeId,
         /// The face in the way.
         face: FaceId,
+        /// For an equal chamfer that cuts: a size whose line clears the faces beside every edge
+        /// of the chain, one a rounding wider not doing so; the largest that does where one of
+        /// the two faces is straight in the section. `None` where the chain's sections are not
+        /// all exact, a foot of that size is off its face, or the ask is another.
+        fits: Option<Length>,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that
     /// keeps the section the same along the edge: the true chamfer is not one pair of
@@ -1274,11 +1281,17 @@ impl fmt::Display for SizeError {
                 "a size law's chain of edges does not run on through the edge as one \
                  open tangent chain from its start"
             ),
-            Self::ChamferThroughFace { .. } => write!(
-                f,
-                "the chamfer's line would run through a face beside its edge: the chamfer is \
-                 larger than that face"
-            ),
+            Self::ChamferThroughFace { fits, .. } => {
+                write!(
+                    f,
+                    "the chamfer's line would run through a face beside its edge: the chamfer is \
+                     larger than that face"
+                )?;
+                match fits {
+                    Some(fits) => write!(f, "; a chamfer of {} mm clears it", fits.mm()),
+                    None => Ok(()),
+                }
+            }
             Self::AngleNotHeld { .. } => write!(
                 f,
                 "the distance-and-angle chamfer at the edge beside a curved face varies \
@@ -1328,7 +1341,7 @@ impl scx_brep::Located for SizeError {
             | Self::ConicNotStraight { edge }
             | Self::ConicFolds { edge } => edge.loci(),
             Self::NotAlong { edge, face }
-            | Self::ChamferThroughFace { edge, face }
+            | Self::ChamferThroughFace { edge, face, .. }
             | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),
             Self::LawNotOnEdge { edge, from } => [edge.loci(), from.loci()].concat(),
             Self::NotPositive { .. }
