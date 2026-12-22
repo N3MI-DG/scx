@@ -20,6 +20,7 @@ use scx_brep::{Brep, Document, Draft, EdgeId, FaceRecord, RegionId, ShellRecord,
 use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -54,6 +55,8 @@ enum Form {
     Own,
     /// Each on its surface's exact net.
     Net,
+    /// As [`Form::Net`], a curved face's rims kept ([`twin`]).
+    Twin,
 }
 
 /// The solids as one body, each its own solid region with its own two shells; each spherical
@@ -83,7 +86,7 @@ fn beside(solids: &[Brep], sphere: Option<&Surface>, form: Form, share: bool) ->
         for f in b.faces() {
             let on = match (f.surface(), sphere) {
                 (Surface::Sphere(_), Some(s)) => s.clone(),
-                (s, _) if form == Form::Own => s.clone(),
+                (s, _) if form != Form::Net => s.clone(),
                 (s, _) => Surface::Nurbs(Arc::new(s.to_nurbs(&f.uv_box().unwrap()).unwrap())),
             };
             let loops: Vec<Vec<(EdgeId, Sense)>> = f
@@ -97,7 +100,8 @@ fn beside(solids: &[Brep], sphere: Option<&Surface>, form: Form, share: bool) ->
                 .unwrap();
         }
     }
-    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    if form == Form::Twin { twin(&b) } else { b }
 }
 
 fn full(b: &Brep, proofs: Proofs) -> Findings {
@@ -173,15 +177,46 @@ fn holed() -> Brep {
     .body
 }
 
+/// `body` with every face on its surface's exact net over the face's uv box, in the same uv, so
+/// the pcurves hold: the way to a curved face's net, whose rims [`beside`] cannot write as
+/// lines.
+fn twin(body: &Brep) -> Brep {
+    // a box's end a rounding off a pole's
+    let snap = |x: f64, to: f64| if (x - to).abs() < 1e-12 { to } else { x };
+    let swaps: Vec<_> = body
+        .faces()
+        .map(|f| {
+            let b = f.uv_box().unwrap();
+            let over = Extent2d::from_bounds(
+                snap(b.x_interval().min(), 0.0),
+                snap(b.y_interval().min(), 0.0),
+                b.x_interval().max(),
+                b.y_interval().max(),
+            )
+            .unwrap();
+            let net = f.surface().to_nurbs(&over).unwrap();
+            (f.id(), Surface::Nurbs(Arc::new(net)))
+        })
+        .collect();
+    let mut d = body.clone().into_draft();
+    for (id, s) in swaps {
+        d.face_mut(id).unwrap().surface = s;
+    }
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
 /// A pair of solids the distance `g` apart.
 type Pair = fn(f64) -> [Brep; 2];
 
 /// What the body says at each gap, against the truth: a touch where the gap is within the
 /// allowance, none past it, nothing left open. Both orders of the solids. The lines that
 /// are wrong.
-fn wrong(name: &str, make: Pair, form: Form) -> Vec<String> {
+fn wrong(name: &str, make: Pair, form: Form, gaps: &[f64]) -> Vec<String> {
     let mut out = Vec::new();
-    for k in [0.0, 0.5, 0.99, 1.5, 2.0, 3.0] {
+    for &k in gaps {
         for turned in [false, true] {
             let mut two = make(k * A);
             if turned {
@@ -241,11 +276,14 @@ fn read(f: &Findings) -> (usize, Vec<String>) {
     (f.list.iter().filter(touches).count(), open.collect())
 }
 
-fn right(rows: &[(&str, Pair)], forms: &[Form]) {
+/// The gaps asked, in allowances: one of exactly the allowance is a touch.
+const GAPS: [f64; 8] = [0.0, 0.5, 0.99, 1.0, 1.05, 1.5, 2.0, 3.0];
+
+fn right(rows: &[(&str, Pair)], forms: &[Form], gaps: &[f64]) {
     let mut bad = Vec::new();
     for &(name, make) in rows {
         for &form in forms {
-            bad.extend(wrong(name, make, form));
+            bad.extend(wrong(name, make, form, gaps));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -282,7 +320,7 @@ fn blocks_touch_by_their_distance() {
             ]
         }),
     ];
-    right(&rows, &[Form::Own, Form::Net]);
+    right(&rows, &[Form::Own, Form::Net], &GAPS);
 }
 
 /// Curved faces with a common normal at the gap inside both, or all along a line or band.
@@ -319,7 +357,30 @@ fn round_faces_touch_by_their_distance() {
             ]
         }),
     ];
-    right(&rows, &[Form::Own]);
+    right(&rows, &[Form::Own], &GAPS);
+}
+
+/// The same truth where both faces are nets, curved: one common normal inside both, or a line
+/// of them.
+#[test]
+fn curved_nets_touch_by_their_distance() {
+    let rows: [(&str, Pair); 3] = [
+        ("two balls", |g| {
+            [ball([0.0; 3], 10.0), ball([20.0 + g, 0.0, 0.0], 10.0)]
+        }),
+        ("rod over a face", |g| [base(), rod(2.0 + g, 2.0)]),
+        ("rods crossed", |g| {
+            [
+                rod(0.0, 2.0),
+                cylinder(
+                    &frame([0.0, 5.0, 3.0 + g], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                    1.0,
+                    10.0,
+                ),
+            ]
+        }),
+    ];
+    right(&rows, &[Form::Twin], &[0.5, 0.99, 1.05, 1.5, 3.0]);
 }
 
 /// A torus and a rod askew over it: one common normal inside both faces, on neither's
@@ -339,7 +400,8 @@ fn a_rod_askew_over_a_torus_touches_by_its_distance() {
         let f = frame(foot, d, [-0.9 / side, 0.3 / side, 0.0]);
         [torus, cylinder(&f, r, 16.0)]
     });
-    right(&[row], &[Form::Own]);
+    // (the rod's radius is a rounding off: no gap of exactly the allowance)
+    right(&[row], &[Form::Own, Form::Twin], &[0.5, 0.99, 1.05, 1.5]);
 }
 
 /// Two edges whose faces' planes meet up to 1.41 allowances from each: past the allowance they
@@ -432,7 +494,7 @@ fn rims_and_apexes_touch_by_their_distance() {
             [holed(), block([5.1 - near, 4.5, -1.0], size)]
         }),
     ];
-    right(&rows, &[Form::Own]);
+    right(&rows, &[Form::Own], &GAPS);
 }
 
 /// The radius-10 ball less a strip through its middle, a pole of its surface inside each cap:

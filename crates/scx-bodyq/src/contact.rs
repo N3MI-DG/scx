@@ -27,8 +27,10 @@
 //! piece), which closes in second order as the parts shrink; for a cell of a sphere or
 //! cylinder, the other part's least reach along the normal less the radius; and for two
 //! round parts (a cylinder or sphere cell, a circle piece) the gap between their axes or
-//! centres less their radii. The bracket's lower end is the least lower bound still on
-//! the heap.
+//! centres less their radii; and the gap between the certified ranges along the line of the
+//! nearest pair of points found so far, asked when a pair is made and again when it comes up
+//! (the pin's `pair_lower` along the witness's `axis`). The bracket's lower end is the least
+//! lower bound still on the heap.
 //!
 //! **Upper bounds** are witnessed: from a cell's centre inside its face (or a piece's
 //! middle), the point is projected onto the other part and back, three times each way (on
@@ -61,6 +63,7 @@
 //! is [`ContactError::Short`] with the bracket and witness reached.
 
 use core::cmp::Ordering;
+use std::cell::OnceCell;
 use std::collections::BinaryHeap;
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UvSide};
@@ -272,7 +275,7 @@ pub fn contact(
     check_aim(aim)?;
     let tops_a = tops(a, None)?;
     let tops_b = tops(b, None)?;
-    let (rims_a, rims_b) = (rims(a, None), rims(b, None));
+    let (rims_a, rims_b) = (|| rims(a, None), || rims(b, None));
     let closest = search(
         Some(a),
         b,
@@ -313,7 +316,7 @@ pub fn faces_contact(
     check_aim(aim)?;
     let tops_a = tops(a, Some(faces_a))?;
     let tops_b = tops(b, Some(faces_b))?;
-    let (rims_a, rims_b) = (rims(a, Some(faces_a)), rims(b, Some(faces_b)));
+    let (rims_a, rims_b) = (|| rims(a, Some(faces_a)), || rims(b, Some(faces_b)));
     search(
         Some(a),
         b,
@@ -888,6 +891,12 @@ fn scale(b: &Extent3d) -> f64 {
         .max(b.max().to_vec().max_dimension())
 }
 
+/// The boxes' distance, rounded down and never past the largest or below the least number:
+/// the pin's `pair_lower` reads `boxes_apart` (#32523).
+fn box_gap(a: &Extent3d, b: &Extent3d) -> f64 {
+    boxes_apart(a, b) - ROUND * (scale(a) + scale(b))
+}
+
 /// A proved lower bound on the distance between a point of `a` and one of `b`.
 /// The most of the boxes' distance ([`boxes_apart`]), the parts' ranges along the line between
 /// the boxes' middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
@@ -895,14 +904,12 @@ fn scale(b: &Extent3d) -> f64 {
 fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
     let (ba, bb) = (a.bx(), b.bx());
     let round = ROUND * (scale(&ba) + scale(&bb));
-    // (the boxes' distance rounded down and never past the largest or below the least
-    // number: the pin's `pair_lower` reads `boxes_apart`, #32523)
-    let mut lo = boxes_apart(&ba, &bb) - round;
-    if let Some(n) = (bb.mid() - ba.mid()).normalized().map(UnitVec3::as_vec)
-        && let (Some(ra), Some(rb)) = (range(a, n), range(b, n))
+    let mut lo = box_gap(&ba, &bb);
+    if let Some(g) = (bb.mid() - ba.mid())
+        .normalized()
+        .and_then(|n| along_gap(a, b, n.as_vec()))
     {
-        let g = rb.lo - ra.hi - ROUND * (rb.lo.abs() + ra.hi.abs());
-        lo = lo.max(g / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND));
+        lo = lo.max(g);
     }
     for la in levels(a) {
         for lb in levels(b) {
@@ -928,6 +935,24 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
         lo = lo.max(g * (1.0 - ROUND) - round);
     }
     lo.max(0.0)
+}
+
+/// How far apart `a` and `b` are proved along `n`, whichever is further along it: the gap
+/// between their certified ranges. Negative where the ranges overlap.
+fn along_gap(a: &Part<'_>, b: &Part<'_>, n: Vec3) -> Option<f64> {
+    let (ra, rb) = (range(a, n)?, range(b, n)?);
+    let g = (rb.lo - ra.hi - ROUND * (rb.lo.abs() + ra.hi.abs()))
+        .max(ra.lo - rb.hi - ROUND * (ra.lo.abs() + rb.hi.abs()));
+    Some(g / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND))
+}
+
+/// The gap of `a` and `b` along the line through the nearest pair found so far (the pin's
+/// `axis` of `pair_lower`): between surfaces that nearly touch, the boxes' middles lie across
+/// that line until the cells are as small as the gap, where along it their ranges part in
+/// second order. `None` before a pair is found, or for one of no length.
+fn witness_gap(a: &Part<'_>, b: &Part<'_>, best: &Best) -> Option<f64> {
+    let [p, q] = best.witness?;
+    along_gap(a, b, (q.point - p.point).normalized()?.as_vec())
 }
 
 /// A certified range of `n . p` over the points `p` of a cell or piece; `None` for a node.
@@ -1155,8 +1180,10 @@ fn axis_reach(b: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
     (least.is_finite() && most.is_finite()).then_some((least, most))
 }
 
-/// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side).
-type PushFn<'a, 'f> = dyn FnMut(&mut BinaryHeap<Pair<'a>>, &mut [bool; 2], Part<'a>, Part<'a>) + 'f;
+/// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side); with a lower
+/// bound known for it (its parent's) and the nearest pair so far.
+type PushFn<'a, 'f> =
+    dyn FnMut(&mut BinaryHeap<Pair<'a>>, &mut [bool; 2], Part<'a>, Part<'a>, f64, &Best) + 'f;
 
 /// Whether no point of cell `c` inside its face can be nearest to a point in `other`: the
 /// derivative of `|S(u, v) - q|^2` along `u` or `v`, `2 (S - q) . S_u` (or `S_v`), keeps one
@@ -1586,18 +1613,40 @@ fn search<'a>(
     b: &'a Brep,
     tops_a: &[Part<'a>],
     tops_b: &[Part<'a>],
-    rims_a: &[Part<'a>],
-    rims_b: &[Part<'a>],
+    rims_a: &dyn Fn() -> Vec<Part<'a>>,
+    rims_b: &dyn Fn() -> Vec<Part<'a>>,
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, ContactError<Found>> {
+    // perf: a body's edges are boxed only once a pair is set aside on its side
+    let (kept_a, kept_b) = (OnceCell::new(), OnceCell::new());
+    let rims_a = || kept_a.get_or_init(rims_a).as_slice();
+    let rims_b = || kept_b.get_or_init(rims_b).as_slice();
+    // the lower bound past which a pair is never cut: no pair is, where the aim is a width
+    let enough = match aim {
+        Aim::Width(_) => f64::INFINITY,
+        Aim::Against(allowance) | Aim::Decide { allowance, .. } | Aim::Bound { allowance, .. } => {
+            allowance
+        }
+    };
     let mut heap: BinaryHeap<Pair<'a>> = BinaryHeap::new();
     let mut seq = 0_u64;
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
     let mut aside = [false, false];
-    let mut push =
-        |heap: &mut BinaryHeap<Pair<'a>>, aside: &mut [bool; 2], pa: Part<'a>, pb: Part<'a>| {
+    let mut push = |heap: &mut BinaryHeap<Pair<'a>>,
+                    aside: &mut [bool; 2],
+                    pa: Part<'a>,
+                    pb: Part<'a>,
+                    floor: f64,
+                    best: &Best| {
+        // perf: boxes no nearer than the best pair hold no nearer one, and boxes further apart
+        // than the aim asks settle the pair, before its cells' partials and other bounds are read
+        let mut lo = box_gap(&pa.bx(), &pb.bx()).max(floor);
+        if lo >= best.upper {
+            return;
+        }
+        if lo <= enough {
             for (i, (p, q)) in [(&pa, &pb), (&pb, &pa)].into_iter().enumerate() {
                 if let Part::Cell(c) = p
                     && no_inner_least(c, &q.bx())
@@ -1608,19 +1657,27 @@ fn search<'a>(
                     return;
                 }
             }
-            let lo = lower(&pa, &pb);
-            heap.push(Pair {
-                lower: lo,
-                keys: (pa.key(), pb.key()),
-                seq,
-                a: pa,
-                b: pb,
-            });
-            seq += 1;
-        };
+            lo = lo.max(lower(&pa, &pb));
+            if lo < best.upper {
+                lo = lo.max(witness_gap(&pa, &pb, best).unwrap_or(0.0));
+            }
+        }
+        heap.push(Pair {
+            lower: lo,
+            keys: (pa.key(), pb.key()),
+            seq,
+            a: pa,
+            b: pb,
+        });
+        seq += 1;
+    };
+    let mut best = Best {
+        upper: f64::INFINITY,
+        witness: None,
+    };
     for &pa in tops_a {
         for &pb in tops_b {
-            push(&mut heap, &mut aside, pa, pb);
+            push(&mut heap, &mut aside, pa, pb, 0.0, &best);
         }
     }
     // once a pair is set aside on a body's side, that body's edges stand for its faces'
@@ -1630,6 +1687,7 @@ fn search<'a>(
     let mut add_rims = |heap: &mut BinaryHeap<Pair<'a>>,
                         aside: &mut [bool; 2],
                         push: &mut PushFn<'a, '_>,
+                        best: &Best,
                         budget: &mut Budget|
      -> Result<(), BodyqError> {
         loop {
@@ -1646,18 +1704,18 @@ fn search<'a>(
                 rimmed[0]
             };
             let (mine, tops, theirs) = if first {
-                (rims_a, tops_b, rims_b)
+                (rims_a(), tops_b, if other_rimmed { rims_b() } else { &[] })
             } else {
-                (rims_b, tops_a, rims_a)
+                (rims_b(), tops_a, if other_rimmed { rims_a() } else { &[] })
             };
             for &e in mine {
                 budget.charge(1)?;
-                let others = tops.iter().chain(if other_rimmed { theirs } else { &[] });
+                let others = tops.iter().chain(theirs);
                 for &o in others {
                     if first {
-                        push(heap, aside, e, o);
+                        push(heap, aside, e, o, 0.0, best);
                     } else {
-                        push(heap, aside, o, e);
+                        push(heap, aside, o, e, 0.0, best);
                     }
                 }
             }
@@ -1665,10 +1723,6 @@ fn search<'a>(
     };
     let size = |tops: &[Part<'a>]| tops.iter().map(|p| scale(&p.bx())).fold(0.0, f64::max);
     let reach = size(tops_a) + size(tops_b);
-    let mut best = Best {
-        upper: f64::INFINITY,
-        witness: None,
-    };
     // the least lower bound of a pair that cannot be cut finer
     let mut stuck = f64::INFINITY;
     // each body's cells' sides, kept for the search
@@ -1684,7 +1738,7 @@ fn search<'a>(
             witness: best.witness,
         })
     };
-    if let Err(e) = add_rims(&mut heap, &mut aside, &mut push, budget) {
+    if let Err(e) = add_rims(&mut heap, &mut aside, &mut push, &best, budget) {
         let now = reached(&heap, &best, stuck).ok_or(ContactError::Query(BodyqError::Defect(
             BodyqDefect::NoBoundary,
         )))?;
@@ -1709,13 +1763,20 @@ fn search<'a>(
                 why: Short::Precision,
             });
         }
-        let Some(top) = heap.pop() else {
+        let Some(mut top) = heap.pop() else {
             return Err(ContactError::Short {
                 reached: now,
                 why: Short::Precision,
             });
         };
         if top.lower >= best.upper {
+            continue;
+        }
+        // a witness found since the pair was queued can part it uncut; it goes back at that
+        // bound, so the heap's first is still the least (the pin's requeue)
+        if let Some(g) = witness_gap(&top.a, &top.b, &best).filter(|&g| g > top.lower) {
+            top.lower = g;
+            heap.push(top);
             continue;
         }
         let step = (|| -> Result<(), BodyqError> {
@@ -1742,9 +1803,9 @@ fn search<'a>(
                 };
                 for k in kids {
                     if split_a {
-                        push(&mut heap, &mut aside, k, top.b);
+                        push(&mut heap, &mut aside, k, top.b, top.lower, &best);
                     } else {
-                        push(&mut heap, &mut aside, top.a, k);
+                        push(&mut heap, &mut aside, top.a, k, top.lower, &best);
                     }
                 }
                 return Ok(());
@@ -1752,7 +1813,7 @@ fn search<'a>(
             stuck = stuck.min(top.lower);
             Ok(())
         })();
-        let step = step.and_then(|()| add_rims(&mut heap, &mut aside, &mut push, budget));
+        let step = step.and_then(|()| add_rims(&mut heap, &mut aside, &mut push, &best, budget));
         if let Err(e) = step {
             let now = reached(&heap, &best, stuck.min(top.lower)).unwrap_or(now);
             return Err(cut(e, now));
