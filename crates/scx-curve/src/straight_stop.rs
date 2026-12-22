@@ -35,11 +35,13 @@ fn first_four(points: &[[f64; 3]], end: usize) -> Option<([usize; 4], [[f64; 3];
 /// rounds its products, and four points in line can then stand for a curve that does not stop.
 /// With the four weights 1 the first three derivatives of the weight are zero there and those of
 /// the curve are combinations of the third and the fourth point less the end's. So `C'` and
-/// `C'' x C'''` are zero there exactly, whatever the knots.
+/// `C'' x C'''` are zero there exactly, whatever the knots. A quadratic has no third derivative:
+/// its end's point twice and the third not at it, the three of weight 1, are such a stop.
 pub(crate) fn stops_straight(c: &NurbsCurve<3>, end: usize) -> bool {
-    let n = c.points().len();
-    // the third derivative at an end reads the first four points; a quadratic has none
-    if c.degree() < 3 || n < 4 {
+    let (n, degree) = (c.points().len(), c.degree());
+    // the derivatives at an end up to the third read this many points
+    let read = (degree + 1).min(4);
+    if degree < 2 || n < read {
         return false;
     }
     let as_stored = |k: usize| {
@@ -50,7 +52,14 @@ pub(crate) fn stops_straight(c: &NurbsCurve<3>, end: usize) -> bool {
             _ => false,
         }
     };
-    (0..4).all(as_stored) && in_line(c.points(), end)
+    if !(0..read).all(as_stored) {
+        return false;
+    }
+    if degree == 2 {
+        let at = |k: usize| c.points().get(if end == 0 { k } else { n - 1 - k });
+        return at(0) == at(1) && at(1) != at(2);
+    }
+    in_line(c.points(), end)
 }
 
 /// Whether of the first four of `points` inward from end `end` the first two are one point and
@@ -79,6 +88,10 @@ fn in_line(points: &[[f64; 3]], end: usize) -> bool {
 /// changed. An end whose image cannot be put on a line (its third point rounds to the end's)
 /// is left as the map rounded it.
 pub(crate) fn restore(source: &NurbsCurve<3>, image: &mut [[f64; 3]], a: &Affine) -> f64 {
+    // a quadratic's stop is two points that are one, and so are their images
+    if source.degree() < 3 {
+        return 0.0;
+    }
     let mut moved = 0.0_f64;
     for end in [0, 1] {
         if !stops_straight(source, end) || in_line(image, end) {
