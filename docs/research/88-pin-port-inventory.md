@@ -144339,20 +144339,29 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   before the work limit was kept and the convex reading narrowed; not run again): the 16 that built a
   body failing Full are clean at the truth and no other outcome changed. All 1,464 bodies built are within 2e-14 of
   the truth. 764 are refused, all of them on main too; the pin was not asked those.
-- Cost, on that same first form, not measured again: op only, instructions:u on one P-core, best of 3 (scx: dev profile, debug assertions off; pin: release, single
-  run, the first op of its process):
+- Cost, on the form of area-lab-offset-recess-8a: op only, instructions:u on one P-core, best of 3 (scx: dev profile, debug
+  assertions off; pin 4ea5c83307: release, best of 3, the first op of its process):
 
 | Case | main Sample | Sample | main Prove | Prove | pin |
 |---|---|---|---|---|---|
-| box, top +1 | 0.49M | 0.49M | 0.49M | 0.49M | 663M |
-| plain bevel -0.3 | 0.886M | 0.902M | 0.857M | 0.874M | 362M |
-| 16 holes, top +1 | 3.77M | 3.77M | 3.77M | 3.77M | 11,876M |
-| 16 holes, side +1 | 0.83M | 0.83M | 0.83M | 0.83M | 3,438M |
-| 16 holes, one bore -0.2 | 3.51M | 6.49M | 2.49M | 4.97M | 2,904M |
-| recess, short of it | 1.25M | 1.94M | 1.20M | 1.83M | 753M |
-| recess, breakthrough | 1.24M | 83.8M | 1.17M | 79.0M | 1,232M |
-| undercut slot, breakthrough | 1.18M | 79.3M | 1.12M | 74.8M | 565M |
+| box, top +1 | 0.48M | 0.48M | 0.48M | 0.48M | 648M |
+| plain bevel -0.3 | 0.884M | 0.912M | 0.854M | 0.882M | 351M |
+| 16 holes, top +1 | 3.73M | 3.73M | 3.73M | 3.73M | 10,882M |
+| 16 holes, side +1 | 0.82M | 0.82M | 0.82M | 0.82M | 3,380M |
+| 16 holes, one bore -0.2 | 3.52M | 6.50M | 2.50M | 4.99M | 2,873M |
+| 64 holes, one bore -0.2 | 11.6M | 23.4M | 7.57M | 17.2M | 11,025M |
+| recess, short of it | 1.25M | 1.94M | 1.20M | 1.85M | 707M |
+| recess, breakthrough | 1.24M | 83.5M | 1.17M | 78.5M | 1,183M |
+| undercut slot, breakthrough | 1.18M | 83.7M | 1.12M | 79.2M | 553M |
+| block with one cubic spline wall, top +1 | 5,308M | 6,067M | 5,481M | 6,316M | 1,561M |
 
+- The spline wall was not in the first form's table, and scx is over the pin there: 3.4x on main and 3.9x now under Sample, 4.0x
+  under Prove. On main nearly all of it is `slide::slide`'s seam angles (`scx_surface::gap::seam_angle`, 5.16G). The gate adds
+  0.76G (1.14x under Sample): four pairs beside the spline wall, all four settled by the crease proof (0.22G) after their
+  corners (0.43G) and bands (0.04G). 930 of the edit's 780,504 budget units are the gate's.
+- The crease proof's misses, now charged: no case in the table has one. Charging adds no instructions, since the cells were
+  read before too. It takes up to 4,096 units a pair from the caller's budget. A miss's own cost was not measured.
+- One bore: of the gate's 9.0M at 64 holes, asking the pairs is 6.7M and listing them (`pairs_since`) 2.8M, which grows with the body.
 - Main's two breakthrough figures buy only the local edit; for the recess that is the body that fails Full.
 - Tests: `scx-offset/tests/recess_breakthrough.rs` (closed forms, both proofs), `polygons` and `direct` unit tests
   (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work). Budget sweeps in both
@@ -144361,8 +144370,9 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   (`scx-make` `a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused`, with the pair's cap set below and above
   the caller's share), a first count that leaves less than
   the finer share and a local ceiling with budget left (`scx-check` `the_finer_counts_spend_no_more_than_the_first_left`).
-- sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
-  recess 1.55x, the breakthroughs 68x of main; all below the pin).
+- sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (under Sample, of main: one bore of
+  16 1.85x, of 64 2.0x, recess 1.55x, the breakthroughs 68x and 71x, all below the pin; the spline wall 1.14x, above it). Under Prove
+  one bore is 2.0x and 2.3x.
 
 ## PF6506 as built (12-22, area-bevel-close-4): a chamfer moved out to its ridge or past it closes
 
@@ -144379,4 +144389,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   -1.45, to 1e-3 short of the ridge, onto it and 0.2 past it, both modes, closed form),
   `a_chamfer_closes_beside_a_second_recess_that_does_not_reach_it`, and the unit test
   `a_recess_is_read_on_its_rim_only_where_it_opens_by_a_whole_circle` (whole, split and partial rims).
+- Cost, measured as PF6377's, moved 0.2 past the ridge: the recess as a ring in the chamfer 43.1M (Sample) and 41.9M (Prove), beside a
+  second recess 83.1M and 81.2M. Main refuses both, at 4.7M and 5.2M. The pin's cost of refusing was not measured. A chamfer no
+  recess touches (1.12M) and one that notches a recess (2.64M) cost what they do without this row.
 - sampled: none new. retries: none.
