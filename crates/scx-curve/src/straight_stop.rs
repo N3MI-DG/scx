@@ -153,8 +153,10 @@ fn put(image: &mut [[f64; 3]], at: [usize; 4], points: [[f64; 3]; 4]) {
 }
 
 /// The stop `from` mapped by `a` onto one line exactly: the end twice, then `m` and `n` times
-/// one step. Every coordinate is a whole multiple of one power of two `grid`, wide enough to
-/// hold each of the points, so the sums and the multiples are exact.
+/// one step. Each coordinate is a whole multiple of a power of two of its own, wide enough to
+/// hold it at each of the points, so the sums and the multiples are exact; the line needs only
+/// `m` and `n` to be the same for the three. So a coordinate far from 0 does not coarsen the
+/// others (row `PF6862`).
 ///
 /// `n / m` is the ratio of the source's two distances along its line, by the convergent of its
 /// continued fraction that moves the points least: a convergent is off by at most the fourth
@@ -173,38 +175,79 @@ fn on_line(from: [[f64; 3]; 4], rounded: [[f64; 3]; 4], a: &Affine) -> Option<[[
         }
     };
     let ratio = along(d) / along(c);
-    let third = a.apply_vec(c);
+    let third = a.apply_vec(c).to_array();
     let [end, ..] = rounded;
-    let end = Point3::from(end).to_vec();
-    let size = largest(end) + largest(third) * ratio.abs().max(1.0);
-    // Twice the spacing of the numbers of that size.
-    let grid = 2.0 * f64::EPSILON * power_of_two(size)?;
-    let (m, n) = steps(ratio, third.length(), grid)?;
-    let snap = |v: Vec3| v.map(|x| (x / grid).round() * grid);
-    let (end, step) = (snap(end), snap(third / m));
-    let [o, c, d] = [end, end + step * m, end + step * n].map(|v| v.to_point().to_array());
-    Some([o, o, c, d])
+    let axes: [(f64, f64); 3] = [0, 1, 2].map(|k| {
+        let [end, third]: [f64; 2] = [end, third].map(|v| v.get(k).copied().unwrap_or(f64::NAN));
+        (end, third)
+    });
+    if !axes.iter().all(|(e, t)| e.is_finite() && t.is_finite()) {
+        return None;
+    }
+    // Twice the spacing of the numbers of the coordinate's size; 0 where it is 0, or too small to
+    // have one.
+    let grids = axes.map(|(end, third)| {
+        let size = end.abs() + third.abs() * ratio.abs().max(1.0);
+        (
+            third,
+            2.0 * f64::EPSILON * power_of_two(size).unwrap_or(0.0),
+        )
+    });
+    let (m, n) = steps(ratio, &grids)?;
+    let snap = |x: f64, grid: f64| {
+        if grid > 0.0 {
+            (x / grid).round() * grid
+        } else {
+            0.0
+        }
+    };
+    let mut line = [[0.0; 3]; 4];
+    for (k, ((end, third), (_, grid))) in axes.into_iter().zip(grids).enumerate() {
+        let (end, step) = (snap(end, grid), snap(third / m, grid));
+        for (p, times) in line.iter_mut().zip([0.0, 0.0, m, n]) {
+            if let Some(slot) = p.get_mut(k) {
+                *slot = end + step * times;
+            }
+        }
+    }
+    Some(line)
 }
 
-/// Whole numbers `m >= 1` and `n` with `n / m` near `ratio`, of its convergents the one with the
-/// least `length |ratio - n / m| + grid max(m, |n|)`.
-fn steps(ratio: f64, length: f64, grid: f64) -> Option<(f64, f64)> {
+/// Whole numbers `m >= 1` and `n` with `n / m` near `ratio`, of its convergents the one that
+/// moves the points least. Each of `axes` is the third point's distance `t` from the end along
+/// one coordinate, and that coordinate's grid `g`: the fourth point is off there by at most
+/// `|t| |ratio - n / m|`, and either by at most `max(m, |n|)` times the step's rounding, which is
+/// at most half of `g` and at most the step `|t| / m` itself.
+fn steps(ratio: f64, axes: &[(f64, f64); 3]) -> Option<(f64, f64)> {
+    let length = |of: &dyn Fn(f64, f64) -> f64| {
+        let sum: f64 = axes
+            .iter()
+            .map(|&(t, g)| {
+                let v = of(t.abs(), g);
+                v * v
+            })
+            .sum();
+        sum.sqrt()
+    };
+    let reach = length(&|t, _| t);
     let (mut before, mut now) = ((0.0, 1.0), (1.0, ratio.floor()));
     let mut rest = ratio - ratio.floor();
     let mut best = None;
-    // The denominators at least double every two steps, and past the first whose own rounding
-    // costs more than the best found no later one is better.
+    // The denominators at least double every two steps, and past the first whose grids cost more
+    // than the best found no later one is better.
     loop {
         let (m, n) = now;
-        let carried = grid * n.abs().max(m);
-        let cost = length * (ratio - n / m).abs() + carried;
+        let times = n.abs().max(m);
+        let carried = length(&|t, g| (0.5 * g).min(t / m) * times);
+        let cost = reach * (ratio - n / m).abs() + carried;
         if !cost.is_finite() {
             return None;
         }
         if best.is_none_or(|(least, _)| cost < least) {
             best = Some((cost, now));
         }
-        if rest == 0.0 || best.is_some_and(|(least, _)| carried > least) {
+        let grown = length(&|t, g| if t > 0.0 { 0.5 * g * times } else { 0.0 });
+        if rest == 0.0 || best.is_some_and(|(least, _)| grown > least) {
             break;
         }
         let whole = (1.0 / rest).floor();
@@ -349,6 +392,27 @@ mod tests {
         let off = (at_half(image.clone()) - at_half(plain.to_vec())).length();
         assert!(off > 1.5e-14, "the case no longer moves it twice: {off:e}");
         assert!(moved >= off && moved < 2.0 * off, "{moved:e} for {off:e}");
+    }
+
+    /// Row `PF6862`: far out along z the ends stay with the map's own points in x and y, whose
+    /// numbers are fine there, and in z, where the line does not run. Turned out of the plane the
+    /// line runs along z too, and the points move by a few of z's steps.
+    #[test]
+    fn a_far_coordinate_does_not_move_the_others() {
+        let far = 68_719_476_736.0;
+        let points = stop(0.125, 2.0, 5.0);
+        let flat: Vec<_> = points.iter().map(|&[x, y, _]| [x, y, 2.0]).collect();
+        let shift = Affine::translation(Vec3::new(1.0 / 3.0, 2.0 / 3.0, far));
+        for (points, most) in [(flat, 1.0e-13), (points, 2.0e-4)] {
+            let mut image: Vec<_> = points
+                .iter()
+                .map(|&p| shift.apply(Point3::from(p)).to_array())
+                .collect();
+            assert!(!in_line(&image, 0), "the shift's rounding breaks the line");
+            let moved = restore(&cubic(&points, None), &mut image, &shift);
+            assert!(in_line(&image, 0));
+            assert!(moved > 0.0 && moved < most, "{moved:e}");
+        }
     }
 
     /// The same points on knots not clamped at an end do not stop there: the curve is not at

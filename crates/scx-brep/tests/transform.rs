@@ -1192,73 +1192,24 @@ fn side_gaps(m: &Brep, side: EdgeId) -> (f64, f64) {
     (edge, end(e.start(), 0.0).max(end(e.end(), 1.0)))
 }
 
-/// Row PF6632: far out along z the step a resting end is put back on is as coarse as z's
-/// numbers, and x and y move by it: past the resolution, from an exact start. An edge and its
-/// vertices with no record say "within the resolution", so they get one that covers the gap;
-/// the vertex and the edges that did not move keep none, and near the origin, where the gap
-/// fits, so do they all.
+/// Row PF6862: far out along z a resting end is put back on its line by steps as fine as x's and
+/// y's own numbers: an exact edge stays on its face and its vertices, as near the origin. There
+/// it and they get no record; far out the enclosed gap is as wide as z's numbers, and a record
+/// may say so.
 #[test]
-fn a_bare_edge_and_its_vertices_moved_past_the_resolution_get_a_record() {
+fn a_bare_edge_far_out_stays_within_the_resolution() {
     let (b, side) = upright_triangle(None);
-    let zone = doc().resolution().zone().mm();
-    for (z, past) in [(0.0, false), (FAR, true)] {
+    for z in [0.0, FAR] {
         let a = Affine::translation(Vec3::new(10.0 / 3.0, 5.0 / 3.0, z));
         let m = moved(&b, &a).0;
         let (edge_gap, end_gap) = side_gaps(&m, side);
-        assert_eq!(edge_gap > zone, past, "{edge_gap:e}");
-        assert_eq!(end_gap > zone, past, "{end_gap:e}");
-        let ends = b.edge(side).unwrap();
-        let ends = [ends.start().id(), ends.end().id()];
-        for e in m.edges() {
-            let reads = past && e.id() == side;
-            assert_eq!(e.accuracy().is_some(), reads, "{z:e} {:?}", e.accuracy());
-            if let Some(r) = e.accuracy() {
-                assert!(r.acc.length().mm() >= edge_gap, "{r:?} for {edge_gap:e}");
-            }
-        }
-        for v in m.vertices() {
-            let reads = past && ends.contains(&v.id());
-            assert_eq!(v.accuracy().is_some(), reads, "{z:e} {:?}", v.accuracy());
-            if let Some(r) = v.accuracy() {
-                assert!(r.acc.length().mm() >= end_gap, "{r:?} for {end_gap:e}");
-            }
+        assert!(edge_gap < 1.0e-13, "{z:e}: {edge_gap:e}");
+        assert!(end_gap < 1.0e-13, "{z:e}: {end_gap:e}");
+        if z == 0.0 {
+            assert!(m.edges().all(|e| e.accuracy().is_none()));
+            assert!(m.vertices().all(|v| v.accuracy().is_none()));
         }
     }
-}
-
-/// A recorded accuracy a scale takes under the resolution is dropped only where what the
-/// resting ends were moved by leaves it there: that is added first. The edges and the vertex
-/// that did not move drop theirs, as before.
-#[test]
-fn a_record_scaled_under_the_resolution_and_moved_past_it_is_kept() {
-    let had = 1.2e-5;
-    let before = Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(had)).unwrap(),
-        basis: Basis::Measured,
-    });
-    let (b, side) = upright_triangle(Some(&before));
-    let half = Affine::uniform_scaling(Point3::ORIGIN, 0.5).unwrap();
-    let shift = Affine::translation(Vec3::new(10.0 / 3.0, 5.0 / 3.0, FAR));
-    let m = moved(&b, &(shift * half)).0;
-    let (edge_gap, end_gap) = side_gaps(&m, side);
-    assert!(
-        edge_gap > 1.0e-5 && end_gap > 1.0e-5,
-        "{edge_gap:e} {end_gap:e}"
-    );
-    let covers = |r: Option<&Recorded>, gap: f64| {
-        let r = r.expect("a record dropped");
-        assert_eq!(r.basis, Basis::Measured);
-        // the map's own rounding of the points and the plane, which a measured record does not
-        // count, is under 1e-14 in x and y
-        let whole = 0.5 * had + gap - 1.0e-14;
-        assert!(r.acc.length().mm() >= whole, "{r:?} for {gap:e}");
-    };
-    let e = m.edge(side).unwrap();
-    covers(e.accuracy(), edge_gap);
-    covers(e.start().accuracy(), end_gap);
-    covers(e.end().accuracy(), end_gap);
-    assert_eq!(m.edges().filter(|e| e.accuracy().is_none()).count(), 2);
-    assert_eq!(m.vertices().filter(|v| v.accuracy().is_none()).count(), 1);
 }
 
 /// Asserts that the records of the resting edge `side`, of its use and of the vertices at its ends

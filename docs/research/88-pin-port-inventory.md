@@ -145999,3 +145999,12 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
+
+## PF6862 as built (2026-12-22): a mended end's coordinates are each rounded on their own grid
+
+- **Before** (PF6632): the four points of a mended end were put on one power-of-two grid, as coarse as the largest coordinate's
+  numbers. 2^36 mm out along z an exact edge in x and y moved by 1.4e-5 mm in them.
+- **Now** (`straight_stop::on_line`): each coordinate has a grid of its own. The points are the end and `m` and `n` times one
+  step, and the line needs only `m` and `n` to be the same for the three. The convergent `n / m` is chosen by what it moves the
+  points over the three grids. The same edge moves by about 1e-14 mm.
+- Beyond the pin, which mends no such end. sampled: none. retries: none. slow-downs: not measured.
