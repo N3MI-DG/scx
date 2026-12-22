@@ -9152,7 +9152,9 @@ fn a_bends_legs_are_mitred_past_its_axis() {
 /// and from the vertices there; and how many such uses there are.
 fn records_short(body: &Brep) -> (Vec<String>, usize) {
     let (mut out, mut read) = (Vec::new(), 0);
-    let uses = body.faces().flat_map(|f| f.loops().flat_map(|l| l.uses()));
+    let uses = body
+        .faces()
+        .flat_map(|f| f.loops().flat_map(scx_brep::Loop::uses));
     for u in uses.collect::<Vec<_>>() {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             continue;
@@ -9205,7 +9207,7 @@ fn records_short(body: &Brep) -> (Vec<String>, usize) {
 /// spindle torus's piece.
 #[test]
 fn a_mitred_bends_records_hold_a_tall_walls_own_apex() {
-    let e = f64::powi(2.0, -34);
+    let e = fmath::powi(2.0, -34);
     let tall = 100_001.0;
     let mut faults = Vec::new();
     let mut check = |what: &str, section: &Region, radius: f64, x: f64| match bend_between_legs_at(
@@ -9249,10 +9251,10 @@ fn a_mitred_bends_records_hold_a_tall_walls_own_apex() {
         check(&what, &region(&[polygon(&points)]), way * 2.0, x);
     }
     // an arc of radius 3 from 2e-6 past the axis, about a centre on it and 1 short of it
-    for (centre, y) in [(2.0_f64, 0.0), (1.0, 0.0), (2.0, tall), (1.0, tall)] {
+    for (centre, y) in [(2.0, 0.0), (1.0, 0.0), (2.0, tall), (1.0, tall)] {
         let from = Point2::new(
             2.0 + 2e-6,
-            y + f64::sqrt(9.0 - (2.0 + 2e-6 - centre).powi(2)),
+            y + f64::sqrt(9.0 - fmath::powi(2.0 + 2e-6 - centre, 2)),
         );
         let to = Point2::new(centre - 3.0, y);
         let foot = Point2::new(centre - 3.0, y - 5.0);
@@ -9311,10 +9313,8 @@ fn a_leg_running_into_the_other_legs_hole_past_a_quarter_turn_fills_it() {
             "{short}: {volume} vs {truth}, over the mitre by {}",
             volume - mitred
         );
-        assert_eq!(
-            violations(&m.body.edit(), Tolerance::default()),
-            Default::default()
-        );
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{short}: {bad:?}");
     }
     // a bar 0.1 thick short of the axis: the wedges stand out of its near side
     let m = bend_between_legs(&region(&[bar(0.1)]), radius, theta, [10.0, 10.0]).unwrap();
