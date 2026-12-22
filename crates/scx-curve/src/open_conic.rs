@@ -299,7 +299,7 @@ impl Hyperbola {
             (u, v, 0.0)
         } else {
             let ratio = -2.0 * u.dot(v) / (u.dot(u) + v.dot(v));
-            let tau = 0.5 * atanh(ratio);
+            let tau = 0.5 * fmath::atanh(ratio);
             let (sh, ch) = fmath::sinh_cosh(tau);
             (u * ch + v * sh, u * sh + v * ch, tau)
         };
@@ -492,50 +492,6 @@ fn side(y: Vec3, frame: &Frame) -> Sense {
     }
 }
 
-// ---------------------------------------------------------------- inverse hyperbolics
-
-/// `ln(1 + w)` for `w > -1`, to a few ulps near zero: `ln(1 + w) w / ((1 + w) - 1)`
-/// corrects the rounding of `1 + w` (Goldberg 1991, Theorem 4).
-fn ln1p(w: f64) -> f64 {
-    let u = 1.0 + w;
-    if u == 1.0 {
-        w
-    } else {
-        fmath::ln(u) * w / (u - 1.0)
-    }
-}
-
-/// `asinh x`, odd to the bit: `ln1p(|x| + x^2 / (1 + sqrt(1 + x^2)))`, and
-/// `ln |x| + ln 2` where `x^2` would overflow.
-pub(crate) fn asinh(x: f64) -> f64 {
-    let a = x.abs();
-    let r = if a > 1e150 {
-        fmath::ln(a) + core::f64::consts::LN_2
-    } else {
-        ln1p(a + a * a / (1.0 + (1.0 + a * a).sqrt()))
-    };
-    r.copysign(x)
-}
-
-/// `acosh y` for `y >= 1`: `ln1p((y - 1) + sqrt((y - 1)(y + 1)))`, and `ln y + ln 2` where
-/// that would overflow. NaN below one.
-pub(crate) fn acosh(y: f64) -> f64 {
-    if y.is_nan() || y < 1.0 {
-        return f64::NAN;
-    }
-    if y > 1e150 {
-        return fmath::ln(y) + core::f64::consts::LN_2;
-    }
-    let e = y - 1.0;
-    ln1p(e + (e * (y + 1.0)).sqrt())
-}
-
-/// `atanh r` for `|r| < 1`, odd to the bit: `ln1p(2 |r| / (1 - |r|)) / 2`.
-fn atanh(r: f64) -> f64 {
-    let a = r.abs();
-    (0.5 * ln1p(2.0 * a / (1.0 - a))).copysign(r)
-}
-
 // ---------------------------------------------------------------- validation
 
 fn focal_ok(f: Length) -> crate::Result<()> {
@@ -571,7 +527,7 @@ mod tests {
     use scx_num::interval::Ivl;
     use scx_num::vector2d::Vec2;
     use scx_testkit::analytic;
-    use scx_testkit::dd::{self, Dd};
+    use scx_testkit::dd::Dd;
     use scx_testkit::sample;
 
     fn frame(rng: &mut Rng, scale: f64) -> Frame {
@@ -944,62 +900,5 @@ mod tests {
             assert!(p.transformed(&flat).is_err());
             assert!(h.transformed(&flat).is_err());
         }
-    }
-
-    #[test]
-    fn inverse_hyperbolics_are_accurate_and_odd() {
-        let mut rng = Rng::new(65);
-        let mut xs = vec![
-            0.0,
-            -0.0,
-            1e-300,
-            1e-8,
-            0.5,
-            1.0,
-            3.0,
-            1e10,
-            1e200,
-            f64::MAX,
-        ];
-        xs.extend((0..2000).map(|_| fmath::exp(40.0 * rng.next_signed_unit())));
-        for x in xs {
-            // asinh x = ln(x + sqrt(x^2 + 1)) in double-double where that does not overflow.
-            let got = asinh(x);
-            assert_eq!(asinh(-x).to_bits(), (-got).to_bits(), "{x}");
-            if x < 1e150 {
-                let d = Dd::new(x);
-                let want = dd::ln_dd(d + (d * d + Dd::new(1.0)).sqrt());
-                let want = if x < 1e-3 {
-                    // Below, the truth's own `ln` loses digits: compare with the series,
-                    // whose next term is below 1e-26 of x.
-                    let d2 = d * d;
-                    d * (Dd::new(1.0)
-                        - d2 * (Dd::new(1.0) / Dd::new(6.0)
-                            - d2 * (Dd::new(3.0) / Dd::new(40.0)
-                                - d2 * (Dd::new(15.0) / Dd::new(336.0)))))
-                } else {
-                    want
-                };
-                assert!(near(got, want, got, 4.0), "{x} {got}");
-                let (sh, _) = dd::sinh_cosh(Dd::new(got));
-                assert!(near(x, sh, x, 8.0 * (1.0 + got)), "{x}");
-            }
-            let y = 1.0 + x;
-            if y.is_finite() && y < 1e150 {
-                let got = acosh(y);
-                let (_, ch) = dd::sinh_cosh(Dd::new(got));
-                // cosh is flat at zero: compare the cosh back, to the rounding of `got`.
-                assert!(near(y, ch, y + got * fmath::sinh(got), 8.0), "{y} {got}");
-            }
-            let r = x / (1.0 + x);
-            if r < 1.0 {
-                let got = atanh(r);
-                assert_eq!(atanh(-r).to_bits(), (-got).to_bits());
-                let (sh, ch) = dd::sinh_cosh(Dd::new(got));
-                assert!(near(r, sh / ch, r, 8.0 / (1.0 - r)), "{r} {got}");
-            }
-        }
-        assert!(acosh(0.5).is_nan() && acosh(f64::NAN).is_nan());
-        assert_eq!(acosh(1.0), 0.0);
     }
 }

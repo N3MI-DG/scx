@@ -52,7 +52,7 @@ use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
 use crate::curve::{Curve, Curve2};
 use crate::error::{CurveError, Unsupported};
 use crate::line::{Line, Line2};
-use crate::open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2, acosh, asinh};
+use crate::open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 
 /// The most steps the ellipse's polish takes. Bisection alone closes the quarter turn's
 /// bracket to below an ulp of the angle in under 60.
@@ -877,7 +877,7 @@ fn hyperbola_params(a: f64, b: f64, u: f64, v: f64) -> Params {
     let au = a * u;
     if w == 0.0 {
         if au > k {
-            let t = acosh(au / k);
+            let t = fmath::acosh(au / k);
             return Params::Two(-t, t);
         }
         return Params::One(0.0);
@@ -891,8 +891,8 @@ fn hyperbola_params(a: f64, b: f64, u: f64, v: f64) -> Params {
         let noise = k * sh.abs() + (au * th).abs() + bv;
         (val, der, noise)
     };
-    let hi = asinh((au.max(0.0) + bv) / k);
-    let seed = asinh(w / b);
+    let hi = fmath::asinh((au.max(0.0) + bv) / k);
+    let seed = fmath::asinh(w / b);
     let seed = if seed > 0.0 && seed < hi {
         seed
     } else {

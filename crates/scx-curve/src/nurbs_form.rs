@@ -93,14 +93,10 @@ impl FormMap {
             Self::Boost { a, b } => {
                 let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
                 let u = (s - a) / (b - a);
-                m + 2.0 * atanh(fmath::tanh(0.5 * h) * (2.0 * u - 1.0))
+                m + 2.0 * fmath::atanh(fmath::tanh(0.5 * h) * (2.0 * u - 1.0))
             }
         }
     }
-}
-
-fn atanh(x: f64) -> f64 {
-    0.5 * fmath::ln((1.0 + x) / (1.0 - x))
 }
 
 /// A curve's NURBS form over an extent ([`Curve::nurbs_form`]).
