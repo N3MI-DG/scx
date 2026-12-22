@@ -7016,9 +7016,9 @@ fn pairs<'o>(
             .coincident
             .into_iter()
             .filter(|o| match o {
-                // PF6253: the ends of a lens two walls cross in are shared faces of it.
+                // PF6253: the whole ends of two walls that cross share the end of their lens.
                 SharedRegion::Polygon(o) => {
-                    o.has_width(sa, reach) || planes && ix.crossings.share_a_corner(face_a, face_b)
+                    o.has_width(sa, reach) || ix.crossings.share_an_end(fa, fb)
                 }
                 SharedRegion::InBothFaces(_) => true,
             })

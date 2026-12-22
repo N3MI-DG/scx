@@ -1096,7 +1096,7 @@ pub(crate) fn interferences(
     stop: &Stop,
 ) -> Result<Found, BooleanError> {
     let mut touched = Touched::of(ops, pairs);
-    touched.2 = OwnCrossings::of(ops, pairs)?;
+    touched.2 = OwnCrossings::of(ops, pairs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::default();
     let mut run = |found: &mut Found| -> Result<(), BooleanError> {

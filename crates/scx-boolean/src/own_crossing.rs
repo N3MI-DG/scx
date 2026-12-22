@@ -11,7 +11,8 @@
 //! A seam, or a line that parts one cylinder into two faces, is no place of the shape: the wall
 //! is smooth across it. It meets another wall only where the two walls meet, and that is their
 //! section. The same goes for the walls' rims at one level: two circles cross where the walls
-//! do and run along each other nowhere, however near they stand between.
+//! do and run along each other nowhere, however near they stand between. The seam still bounds
+//! its own wall's face; what it does not do is meet the other wall.
 //!
 //! [`OwnCrossings`] holds the pairs of walls that cross in two lines, and the seams of each near the
 //! other and farther than the merge's reach from both lines. It is decided once, before any
@@ -30,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::tol::rounding_of_copies;
@@ -50,6 +52,8 @@ pub(crate) struct OwnCrossings {
     crossed: BTreeMap<(FaceId, FaceId), [Line; 2]>,
     edges: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
     vertices: BTreeMap<(Side, VertexId), Vec<FaceId>>,
+    /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
+    ends: BTreeSet<(FaceId, FaceId)>,
 }
 
 impl OwnCrossings {
@@ -57,17 +61,23 @@ impl OwnCrossings {
     ///
     /// # Errors
     ///
-    /// [`Operands::closed_form`]'s.
+    /// [`Operands::closed_form`]'s; the budget spent or a stop asked.
     // perf: one pass over the pairs; where some pair of cylinder walls is past a touch, one over
     // both operands' records; the distance of each seam from the other wall for a
     // pair of parallel cylinders; for walls with a seam within reach of the other, or a lens no
     // thicker than it, a pass over both operands' faces and one closed form per pair of the two
-    // walls' faces.
-    pub(crate) fn of(ops: Operands<'_>, pairs: &[(FaceId, FaceId)]) -> Result<Self, BooleanError> {
+    // walls' faces. Charged by the pair, the face scanned and the closed form.
+    pub(crate) fn of(
+        ops: Operands<'_>,
+        pairs: &[(FaceId, FaceId)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BooleanError> {
         let mut out = Self::default();
         let mut asked: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
         let mut widest: Option<f64> = None;
         for &(fa, fb) in pairs {
+            stop.check()?;
             let (Some(a), Some(b)) = (ops.a.face(fa), ops.b.face(fb)) else {
                 continue;
             };
@@ -77,21 +87,25 @@ impl OwnCrossings {
             if asked.contains(&(fa, fb)) {
                 continue;
             }
+            budget.charge(1)?;
             if thickness(ca, cb) <= 0.0 {
                 continue;
             }
             // The widest reach any entity of the operands is read at: most pairs are past it.
-            let widest = *widest.get_or_insert_with(|| {
+            let widest = if let Some(w) = widest {
+                w
+            } else {
+                budget.charge(scan(ops))?;
                 let [p, q] = [ops.a, ops.b].map(|b| worst(b, b.faces()));
-                ops.coincidence(p, q)
-            });
-            let Some(met) = Walls::of(ops, [ca, cb], [a, b], widest) else {
+                *widest.insert(ops.coincidence(p, q))
+            };
+            let Some(met) = Walls::of(ops, [ca, cb], [a, b], widest, budget)? else {
                 continue;
             };
             for f in &met.faces[0] {
                 asked.extend(met.faces[1].iter().map(|g| (f.id(), g.id())));
             }
-            let Some(lines) = met.lines(ops)? else {
+            let Some(lines) = met.lines(ops, budget, stop)? else {
                 continue;
             };
             let Some(seams) = met.seams(ops, &lines) else {
@@ -101,6 +115,11 @@ impl OwnCrossings {
                 for g in &met.faces[1] {
                     out.crossed.insert((f.id(), g.id()), lines);
                 }
+            }
+            let [ea, eb] = [(ops.a, &met.faces[0]), (ops.b, &met.faces[1])]
+                .map(|(body, wall)| whole_ends(body, wall));
+            for f in ea {
+                out.ends.extend(eb.iter().map(|&g| (f, g)));
             }
             for (side, e, ends) in seams {
                 let [fa, fb] = &met.faces;
@@ -141,37 +160,14 @@ impl OwnCrossings {
         Some(lines.iter().filter_map(|l| at_line(c, ivl, l)).collect())
     }
 
-    /// Whether the faces `f` of `a` and `g` of `b`, flat and in one plane, end two crossing
-    /// walls at one corner of the lens: a rim of each runs through one of the walls' two lines.
-    /// They then share the lens's end from that corner on, however narrow it is: the walls'
-    /// crossing says so, and a width measured again (against the rims' records, or a rounding
-    /// under the resolution) would leave the lens without its ends.
-    pub(crate) fn share_a_corner(&self, f: Face<'_>, g: Face<'_>) -> bool {
-        let rims = |face: Face<'_>| -> Vec<(FaceId, Circle, Extent1d)> {
-            face.uses()
-                .filter_map(|u| match u.edge().shape() {
-                    EdgeShape::Curve {
-                        curve: Curve::Circle(c),
-                        interval,
-                    } => Some((u.edge(), *c, *interval)),
-                    _ => None,
-                })
-                .flat_map(|(e, c, ivl)| e.fins().map(move |fin| (fin.face, c, ivl)))
-                .collect()
-        };
-        if self.crossed.is_empty() {
-            return false;
-        }
-        let theirs = rims(g);
-        rims(f).iter().any(|(wf, c, ivl)| {
-            theirs.iter().any(|(wg, d, own)| {
-                self.lines(Side::A, *wf, *wg).is_some_and(|lines| {
-                    lines
-                        .iter()
-                        .any(|l| at_line(c, *ivl, l).is_some() && at_line(d, *own, l).is_some())
-                })
-            })
-        })
+    /// Whether the faces `f` of `a` and `g` of `b` are whole ends of two crossing walls
+    /// ([`whole_ends`]). Where they lie in one plane they share the lens's end however narrow it is:
+    /// the walls' crossing says so, and a width measured again (against the rims' records, or a
+    /// rounding under the resolution) would leave the lens without its ends. A face trimmed by
+    /// anything else may run through a corner of the lens and share none of it, so its width is
+    /// measured.
+    pub(crate) fn share_an_end(&self, f: FaceId, g: FaceId) -> bool {
+        self.ends.contains(&(f, g))
     }
 
     /// Whether no seam is apart from any wall.
@@ -200,6 +196,40 @@ impl OwnCrossings {
     ) -> bool {
         meets(self.vertices.get(&(side, v)), faces)
     }
+}
+
+/// The faces of both operands, as work: one scan of them.
+fn scan(ops: Operands<'_>) -> u64 {
+    [ops.a, ops.b]
+        .iter()
+        .fold(0, |n, b| n.saturating_add(b.faces().len() as u64))
+}
+
+/// The flat faces of `body` that are the whole disk the wall `own` ends at: one loop, of nothing
+/// but the wall's rim (in one arc or several), run round its inside.
+fn whole_ends(body: &Brep, own: &[Face<'_>]) -> BTreeSet<FaceId> {
+    let on_wall = |e: Edge<'_>| {
+        e.fins().any(|fin| own.iter().any(|f| f.id() == fin.face))
+            && matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+    };
+    own.iter()
+        .flat_map(|f| f.uses())
+        .flat_map(|u| u.edge().fins())
+        .filter_map(|fin| body.face(fin.face))
+        .filter(|g| {
+            matches!(g.surface(), Surface::Plane(_))
+                && g.loops().len() == 1
+                && g.uses().all(|u| on_wall(u.edge()))
+                && g.record().is_bounded_region() == Some(true)
+        })
+        .map(|g| g.id())
+        .collect()
 }
 
 /// The parameter in `ivl` at which the circle `c`, about an axis parallel to the line `l`, runs
@@ -378,7 +408,8 @@ impl<'a> Walls<'a> {
         walls: [&'a Cylinder; 2],
         f: [Face<'a>; 2],
         widest: f64,
-    ) -> Option<Self> {
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, BooleanError> {
         let [ca, cb] = walls;
         let mut at = Point3::new(0.0, 0.0, 0.0);
         let ends = f.iter().zip([ops.a, ops.b]).flat_map(|(f, b)| {
@@ -394,7 +425,7 @@ impl<'a> Walls<'a> {
         }
         let slack = rounding(ca, cb, at);
         if lean(ca, cb, at) > slack {
-            return None;
+            return Ok(None);
         }
         let thin = thickness(ca, cb);
         let near = |f: &Face<'_>, across: &Cylinder| {
@@ -402,10 +433,13 @@ impl<'a> Walls<'a> {
                 .any(|u| seam_gap(u.edge(), across).is_some_and(|g| g <= widest + slack))
         };
         if thin > widest + slack && !near(&f[0], cb) && !near(&f[1], ca) {
-            return None;
+            return Ok(None);
         }
-        let (fa, h) = wall_faces(ops.a, ca, at)?;
-        let (fb, k) = wall_faces(ops.b, cb, at)?;
+        budget.charge(scan(ops))?;
+        let (Some((fa, h)), Some((fb, k))) = (wall_faces(ops.a, ca, at), wall_faces(ops.b, cb, at))
+        else {
+            return Ok(None);
+        };
         let (o, z) = (ca.frame().origin(), ca.frame().z().as_vec());
         let (oc, zc) = (cb.frame().origin(), cb.frame().z().as_vec());
         let k = k.map(|h| (oc + zc * h - o).dot(z));
@@ -414,13 +448,13 @@ impl<'a> Walls<'a> {
             worst(ops.a, fa.iter().copied()),
             worst(ops.b, fb.iter().copied()),
         );
-        (over[1] - over[0] > reach).then_some(Self {
+        Ok((over[1] - over[0] > reach).then_some(Self {
             cylinders: walls,
             faces: [fa, fb],
             over,
             reach,
             slack,
-        })
+        }))
     }
 
     /// The seams of either wall within reach of the other, each with its ends, every one
@@ -466,8 +500,13 @@ impl<'a> Walls<'a> {
     ///
     /// # Errors
     ///
-    /// [`Operands::closed_form`]'s.
-    fn lines(&self, ops: Operands<'_>) -> Result<Option<[Line; 2]>, BooleanError> {
+    /// [`Operands::closed_form`]'s; the budget spent or a stop asked.
+    fn lines(
+        &self,
+        ops: Operands<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Line; 2]>, BooleanError> {
         let (o, z) = (
             self.cylinders[0].frame().origin(),
             self.cylinders[0].frame().z().as_vec(),
@@ -476,6 +515,8 @@ impl<'a> Walls<'a> {
         let mut lines = Vec::with_capacity(2);
         for f in &self.faces[0] {
             for g in &self.faces[1] {
+                stop.check()?;
+                budget.charge(1)?;
                 let (Some(fe), Some(ge)) = (f.uv_box(), g.uv_box()) else {
                     return Ok(None);
                 };
