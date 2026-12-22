@@ -144064,3 +144064,62 @@ surface, judged by Pappus's volume, the seam's place and the turn back; the same
   `a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints`, `a_thin_ellipse_arc_ending_by_its_tip_is_not_split`, `two_thin_ellipses_side_by_side_are_both_split_at_their_joint`.
 - sampled: none. retries: none (which pieces stay one arc is decided by the test). slow-downs: at most three more endpoint tests, on an arc
   that is split only; not measured. solidcore bugs: none.
+
+## check-overlap-1 to -3 as built (12-22): PF6521, two edges a rounding out of line lie along each other
+
+**The report.** The case lab's cylinder_out_of_nowhere `f1_5_f2_30_nurbs` (a round's rail on the end cap's
+far edge, the edge still whole behind it: a spike 20 mm long) read `EdgesOverlap` under Prove and clean of
+findings under Sample; `none_f2_30_nurbs`, the same fault, read it under both.
+
+**Cause.** Not the check's mode: `loops::run` has no fork, and either body gives one answer under Prove and
+Sample. The two modes build two bodies. Sample's rail is one cubic whose poles are 1.4e-14 off the line at
+one end, Prove's a piecewise one with no lean. `Pair::overlap` proves the run on both (gap at most 7.5e-13,
+length 20, `same` 1e-5), and then `Pair::parts` (PF1693) drops a run from a shared vertex that the crossing
+rules read clear. On Sample's body the slope of the gap is enclosed in [1.33e-16, 1.93e-16], one sign, so the
+window is monotone and `Clear`, a tangent contact; on Prove's it holds zero, so the overlap stands.
+
+**Fix (scx-check `loops.rs`).** A run is read on past each end that only one of the two edges has (`Pair::past`,
+`Pair::onward`): along the face's own boundary, both edges as trimmed, from edge to edge.
+
+- *A turn* (`Strand::joins`, `Bound::lean`). An accuracy bounds an edge's place, not its tangent. So a turn is told over a
+  length: a chord of the true edge, `L` long, lies in the cone about the recorded direction that holds the piece's enclosed
+  derivative, widened by the sine `2 e / L`; the best `L` is found by halving. The boundary turns where the angle between
+  the two recorded directions is past the sum of the two sides' cones. Then the run ended with the edges within reach:
+  the overlap, however they lean and however large the face. Links that lie whole within reach of the place are passed to
+  tell a turn, never to tell that there is none.
+- *It goes on* only where the recorded directions are one to 1e-9 (`PARALLEL`). A kink the accuracies could make is
+  neither: undecided. A NURBS edge's own full knots are read as such places too.
+- *They part* where a window has the slope of the gap clear of zero and the gap past the reach, across the edges or along
+  the surface's normal. A contact where the crossing rules read the run clear and its gap changes by more than the rounding
+  of what the two curves record (`stored`: poles; origin and direction; centre, radii, axes); undecided otherwise.
+- *They stay together* over a window only where the enclosures of both gaps, and of what one piece has past the other's
+  range, are within the reach together.
+- *Both go on to one vertex*: the overlap where the run's gap is rounding only, else undecided (`Contact`).
+- An edge has ended where its enclosed rest is within a thousandth of the reach of its end: not by speed times parameter,
+  which passed over the whole of an edge that starts from rest.
+- None proved, or the pair's budget is out: undecided at the run's end.
+
+No face size, no mean rate and no fixed count of roundings enters.
+
+**What it cannot tell.** A run that lies along the side by more than a rounding (1e-9 over 20 mm), goes on without a
+turn and leaves is a contact, as it is where no vertex splits it. A boundary that goes on by an edge starting from rest is
+undecided: no window from there has a direction.
+
+**Tests.** scx-check `loops_cross`: the spike at face widths 40, 100 and 200; a plate's straight side, a round wall's
+ruling and an arc, each run back along over 0.5 to 50 mm by an edge 0 to 1e-8 out of line, straight or bent, either way;
+the control leaves by more than a reach. Two expectations of the first version changed from clean to an overlap: 5e-6
+out over 0.5 mm and then a sharp turn. A circle of radius 1000 that touches the side, split at 0.011 to 5 mm from the
+touch, once and six times: clean, as whole. A run on the side to a rounding that goes on and rounds away: undecided at
+its end. scx-repair `truths::a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth` finds 3 where it
+found 1: the healed box's two three-edged sides, 2e-4 wide at most with edges reaching 1e-3, whose long edges the check
+had already found along each other before the heal. The body was not clean before either.
+scx-blend `arm_foot_corner::a_corner_round_whose_rail_meets_the_top_next_to_w_has_no_crossing_loops`: up to about 1.5e-2 past
+the radius where the rail meets the top at W, the cap edge between them is tangent at one end to the edge it borders on each of
+two faces, turns square away at the other, and lies within reach all along (3.9e-6 at 1e-2 long): two overlaps where the
+check was clean. The body and its volume are the pin's, and still no crossing.
+
+The lab point `f1_5_f2_30_nurbs` is a known failure of row PF6447 (the body's own fault) where it read as a match.
+On the 722 lab points in both modes (941 bodies built) it is the one loop finding that changed; nothing became undecided.
+
+retries: none. slow-downs: none; a Full check of the two recorded bodies, main and then this: 1.408G and 1.406G instructions
+(Sample's body), 1.367G and 1.367G (Prove's) under Sample; 1.508G and 1.507G, 1.468G and 1.468G under Prove. sampled: none.
