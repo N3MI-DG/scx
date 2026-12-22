@@ -923,8 +923,11 @@ fn a_line_dipping_into_a_net_past_its_end_crosses_once() {
 #[test]
 fn a_line_crosses_a_wall_once_beside_the_end_it_is_flat_at() {
     use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
     // Bezier points of y = x^2 / 4 over [lo, 4], swept 6 along z
     let wall = |lo: f64| {
         let row = [
