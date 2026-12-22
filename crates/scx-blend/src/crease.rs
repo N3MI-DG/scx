@@ -2215,12 +2215,15 @@ fn take(
         at = done.body;
     }
     let (mut changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
-    // a round along several arcs of one circle is made along each (row PF6404)
+    // a face of a round along several arcs of one circle is made along those it runs beside
+    // (row PF6404)
+    let zone = cx.doc.resolution().zone();
     for r in rounds.iter().filter(|r| r.arcs.len() > 1) {
-        for (_, os) in &mut changes.faces.created {
-            if os.contains(Origin::Edge(r.edge)) {
-                let arcs = r.arcs.iter().map(|(_, e, _)| Origin::Edge(*e));
-                *os = Origins::new(os.iter().copied().chain(arcs).collect());
+        for (face, os) in &mut changes.faces.created {
+            if round_faces.contains(face) && os.contains(Origin::Edge(r.edge)) {
+                let kept = os.iter().copied().filter(|o| *o != Origin::Edge(r.edge));
+                let along = rings::arcs_beside(body, &at, r, *face, zone, budget)?;
+                *os = Origins::new(kept.chain(along.into_iter().map(Origin::Edge)).collect());
             }
         }
     }
@@ -2229,6 +2232,34 @@ fn take(
         && let Some(face) = opened(body, &at, &rounds, &changes, &made)
     {
         return Err(refuse(RollWhy::Blocked { face }));
+    }
+    // an arc of a circle whose round the others took away whole is named (row PF6404)
+    let on = |e: EdgeId, f: FaceId| body.edge(e).is_some_and(|x| x.fins().any(|g| g.face == f));
+    for (k, e) in rounds
+        .iter()
+        .enumerate()
+        .flat_map(|(k, r)| r.arcs.iter().map(move |(_, e, _)| (k, e)))
+    {
+        if !made.iter().any(|m| m.edge == *e) {
+            // the first asked arc of another round beside a face of `e` that is gone
+            let by = rounds
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != k)
+                .flat_map(|(_, r)| r.arcs.iter().map(|(_, o, _)| *o))
+                .find(|o| {
+                    body.edge(*e).is_some_and(|x| {
+                        x.fins()
+                            .any(|g| at.face(g.face).is_none() && on(*o, g.face))
+                    })
+                });
+            cx.scratch.note_warning(scx_brep::op::Warning {
+                entity: Entity::Edge(*e),
+                kind: scx_brep::op::WarningKind::PickNotHonoured {
+                    why: scx_brep::op::NotHonoured::TakenByRound { by },
+                },
+            });
+        }
     }
     // the chamfers beside bending walls read on the straight section (row PF4830), once the
     // trim is built; an edge the chain's trace already named is not named again (PF4823)
@@ -2251,6 +2282,7 @@ fn made_faces(
     let mut by_edge: BTreeMap<EdgeId, &Round> = BTreeMap::new();
     for r in rounds {
         by_edge.insert(r.edge, r);
+        by_edge.extend(r.arcs.iter().map(|(_, e, _)| (*e, r)));
     }
     let mut made = Vec::new();
     for (face, origins) in &changes.faces.created {
@@ -2263,10 +2295,13 @@ fn made_faces(
         }) else {
             continue;
         };
-        // the round's own edge, or each arc it runs along (row PF6404)
+        // the round's own edge, or each arc the face runs beside (row PF6404)
         let own = [(r.chain, r.edge, r.ask)];
         let arcs = if r.arcs.is_empty() { &own[..] } else { &r.arcs };
         for &(chain, edge, ask) in arcs {
+            if !origins.contains(Origin::Edge(edge)) {
+                continue;
+            }
             let blend = plan
                 .chains()
                 .get(chain)
