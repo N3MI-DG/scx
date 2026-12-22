@@ -569,12 +569,12 @@ fn rim_round(r4: f64, d: f64) -> Result<(Brep, f64), scx_blend::InsertError> {
 /// pin's 16 faces, taking off the pin's volume (its blend, measured
 /// on the pin's own model of the same part, `vol(before) - vol(after)`) within 1e-4: both
 /// trace the rails on the foot round, which the pin's test checks at 1e-4 of the closed form.
-/// Two edges and a vertex more than the pin's 16 faces, 37 edges and 23 vertices, both from
-/// how the parts are made, not the blend: [`arm_boss_foot_corner`]'s boss has its seam at
-/// (-54, -108), splitting the base circle there (the pin's model has it on the line x = -36,
-/// at vertices it has anyway), and the W-down link's face ends at its width's zero at
-/// (-36, -90, 10) on a collapsed rib (scx's end of a rib of no length; the pin closes the
-/// triangle at the vertex). At (9, 2.5) the W-down link's exit search comes within 2e-7 of that
+/// One edge more than the pin's 16 faces, 37 edges and 23 vertices: the W-down link's face ends
+/// at its width's zero at (-36, -90, 10) on a collapsed rib (scx's end of a rib of no length; the
+/// pin closes the triangle at the vertex). The boss's seam is on the line x = -36, at vertices
+/// the body has anyway, as in the pin's model: the foot round's end there is cut by the boss's
+/// two sectors with the seam in place, so it is not turned (row `PF6562`; it was, to
+/// (-54, -108), where it split the base circle). At (9, 2.5) the W-down link's exit search comes within 2e-7 of that
 /// zero width, where the station is not decided: the leg closes from its last knot, as a step
 /// refused toward a vanishing end does (blend-cases10, from the pin's closing at the tangent point).
 #[test]
@@ -599,7 +599,7 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
                 got.edges().count(),
                 got.vertices().count()
             ],
-            [16, 39, 24],
+            [16, 38, 23],
             "{case}"
         );
         assert!(
@@ -616,8 +616,8 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
 /// from its end section at V (a joined end: the pin traces each edge from its end sections,
 /// `c3_trace_start`), and the roll-on piece carries the rail on the foot round. Built, a solid,
 /// taking off the pin's volume (measured on the pin's own model, `vol(before) - vol(after)`)
-/// within 1e-4, with the pin's face count (15); two edges and a vertex more than the pin's 34 and
-/// 21, from the boss's seam and the collapsed rib at (-36, -90, 10), as in
+/// within 1e-4, with the pin's face count (15); one edge more than the pin's 34 and
+/// 21, the collapsed rib at (-36, -90, 10), as in
 /// [`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`]. (8, 2.5), just outside
 /// the circle, closes its W-down leg from the last knot as (9, 2.5) there.
 #[test]
@@ -640,7 +640,7 @@ fn a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway() {
                 got.edges().count(),
                 got.vertices().count()
             ],
-            [15, 36, 22],
+            [15, 35, 21],
             "{case}"
         );
         assert!(

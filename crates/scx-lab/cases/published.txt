@@ -25,3 +25,4 @@ twisted_star_sweeps
 angled_corner_block
 flat_disc_corner
 trim_touch
+boss_over_edge

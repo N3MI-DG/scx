@@ -627,3 +627,57 @@ fn a_line_at_another_pace_along_a_straight_row_is_the_affine_line() {
         }
     }
 }
+
+/// A net of degree `(2, 1)` whose map is affine over `[2, 5] x [-1, 3]`: its control points at
+/// their Greville parameters, `lift` the last one's height off the plane.
+fn skew_net(o: Point3, x: Vec3, y: Vec3, lift: f64) -> Surface {
+    let ku = KnotVector::new(2, vec![2.0, 2.0, 2.0, 3.0, 5.0, 5.0, 5.0]).unwrap();
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 3.0, 3.0]).unwrap();
+    let mut pts = Vec::new();
+    for u in [2.0, 2.5, 4.0, 5.0] {
+        for v in [-1.0, 3.0] {
+            pts.push((o + x * u + y * v).to_array());
+        }
+    }
+    let last = pts.last_mut().unwrap();
+    *last = (Point3::from_array(*last) + x.cross(y) * lift).to_array();
+    let net = Net::new(4, 2, pts).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+}
+
+/// Row PF6562: a rational arc drawn in `uv` and carried to a skew flat net by its affine map
+/// has that arc as its pcurve, near the origin and far off it; on the net with one corner
+/// lifted, or carried off the plane by more than the tolerance, it has no closed form.
+#[test]
+fn a_rational_arc_on_a_skew_flat_net_is_its_image_under_the_affine_map() {
+    let (x, y) = (Vec3::new(2.0, 0.5, 0.0), Vec3::new(-0.5, 1.0, 0.25));
+    // a quarter of the circle about (3, 0) of radius 1.5, in uv
+    let uv = [[4.5, 0.0], [4.5, 1.5], [3.0, 1.5]];
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for o in [Point3::ORIGIN, Point3::new(1000.0, -700.0, 300.0)] {
+        let arc = |off: f64| {
+            let n = x.cross(y) * off;
+            let pts = uv.map(|[u, v]| (o + x * u + y * v + n).to_array());
+            let w = Some(vec![1.0, FRAC_1_SQRT_2, 1.0]);
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(k.clone(), pts.to_vec(), w).unwrap(),
+            ))
+        };
+        let flat = skew_net(o, x, y, 0.0);
+        let pc = pcurve_of(&arc(0.0), &flat, over, res()).unwrap();
+        for i in 0..=16 {
+            let p = pc.point(f64::from(i) / 16.0);
+            let r = (p - Point2::new(3.0, 0.0)).length();
+            assert!((r - 1.5).abs() < 1e-11, "{o:?} {i}: {r}");
+            assert!(p.x >= 3.0 - 1e-11 && p.y >= -1e-11, "{o:?} {i}: {p:?}");
+        }
+        for (c, s) in [
+            (arc(0.0), skew_net(o, x, y, 0.1)),
+            (arc(1e-5), flat.clone()),
+        ] {
+            let r = pcurve_of(&c, &s, over, res());
+            assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
+        }
+    }
+}

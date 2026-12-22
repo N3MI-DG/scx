@@ -279,8 +279,9 @@ fn a_line_across_a_c0_knot_line_turns_its_corner_there() {
 /// solidcore #22226: a curve that slows down at a knot inside the domain. The polyline
 /// `(0, 0.5, 0)`, `(1, 0.5, 0)`, `(2, 0.5, 0)` with knots `0`, `0.2`, `1.2` runs at speed 5,
 /// then at speed 1: one straight line whose parameterisation is not `C1` at `t = 0.2`. On the
-/// plane `(u, v, 0)` over `[0, 3] x [0, 1]` as a bilinear NURBS patch its exact uv is `u = 5 t`,
-/// then `u = 0.8 + t`, with `v = 0.5`. The pin's span walk started the span after the knot with
+/// twisted bilinear patch `(u, v, u v)` over `[0, 3] x [0, 1]` (a flat one, whose map is affine,
+/// has the line's exact pcurve, row PF6562) its uv is `u = 5 t`, then `u = 0.8 + t`, with
+/// `v = 0.5`. The pin's span walk started the span after the knot with
 /// the tangent the span before arrived with (`u' = 5` against `1`), and its Hermite folded back
 /// inside itself. Here the fit is by least squares at the edge's own parameters and certified
 /// in 3-D, with no span tangents to carry: the uv is within the aim of the truth everywhere and
@@ -293,14 +294,14 @@ fn a_curve_slowing_down_at_a_knot_fits_without_folding_back() {
         [0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
         [3.0, 0.0, 0.0],
-        [3.0, 1.0, 0.0],
+        [3.0, 1.0, 3.0],
     ];
     let net = NurbsSurface::new(u, v, Net::new(2, 2, points).unwrap(), None).unwrap();
     let face = Surface::Nurbs(Arc::new(net));
     let knots = KnotVector::new(1, vec![0.0, 0.0, 0.2, 1.2, 1.2]).unwrap();
     let edge: Curve = NurbsCurve::new(
         knots,
-        vec![[0.0, 0.5, 0.0], [1.0, 0.5, 0.0], [2.0, 0.5, 0.0]],
+        vec![[0.0, 0.5, 0.0], [1.0, 0.5, 0.5], [2.0, 0.5, 1.0]],
         None,
     )
     .unwrap()
@@ -318,7 +319,7 @@ fn a_curve_slowing_down_at_a_knot_fits_without_folding_back() {
     )
     .unwrap();
     let PcurveFit::Fitted(fit) = &fit else {
-        panic!("a NURBS face has no exact pcurve: {fit:?}");
+        panic!("a twisted NURBS face has no exact pcurve: {fit:?}");
     };
     assert!(fit.bound <= 1e-6, "{}", fit.bound);
     let pc = fit.curve();
@@ -443,13 +444,23 @@ fn nurbs_square() -> Surface {
 
 /// Row `PT69` (the pin's `surface_drop_lib::boundary_moves`, which moves a dropped curve's uv
 /// poles back inside the domain): a curve along the patch's side `y = 0` at a pace that is not
-/// affine in the side's (`x = t + t^2`, so it has no exact pcurve) fits within the aim and its
+/// affine in the side's (`x = t + t^2`, so on a twisted patch it has no exact pcurve; on a flat one,
+/// whose map is affine, it has, row PF6562) fits within the aim and its
 /// uv stays on that side, inside the domain, at every parameter, with no clamping step: the
 /// samples are certified feet, which lie in the domain. A line along the side has its exact
 /// pcurve, `t -> (2 t, 0)`, since PF1794.
 #[test]
 fn a_line_along_a_side_of_a_nurbs_patch_keeps_its_uv_in_the_domain() {
-    let face = nurbs_square();
+    // the square with one corner lifted: `(u, v, u v / 4)`, its side `y = 0` unmoved
+    let k = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 2.0, 1.0],
+    ];
+    let net = NurbsSurface::new(k.clone(), k, Net::new(2, 2, points).unwrap(), None).unwrap();
+    let face = Surface::Nurbs(Arc::new(net));
     let over = span(0.0, 1.0);
     let aim = PcurveAim::within(1e-6);
     let fit = |edge: &Curve| {
