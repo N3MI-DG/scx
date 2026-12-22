@@ -36,8 +36,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Surface, curve_on_surface,
-    grown_by, intersect_curve_apart, intersect_curve_ranged, read_as,
+    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Surface, SurfaceError,
+    curve_on_surface, grown_by, intersect_curve_apart, intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -3363,6 +3363,26 @@ fn ef(
             }
         }
     }
+    // PF4990: a NURBS edge lying along a NURBS face read as a plane, cylinder or torus meets
+    // the reading where the face's own bend crosses it (a sheet's arch over a notch 0.5 wide,
+    // the notch's top read as a plane 3e-7 off it): the hit says nothing of the face, which the
+    // edge does not cross there, and the solve on the net has no root to prove. Where the edge
+    // is proved within the reach of the face from one end of its run over it to the other, that
+    // run is the answer, and the hits in it are part of it.
+    let hits = if is_read && matches!(curve, Curve::Nurbs(_)) {
+        let near = (reach - gap, reach);
+        lying_through(
+            hits,
+            (curve, interval),
+            (&surface, &over),
+            near,
+            budget,
+            stop,
+        )
+        .map_err(|x| BooleanError::of_surface(x, operand, f, NurbsSite::EdgeSurface))?
+    } else {
+        hits
+    };
     let hits: Vec<CurveSurfaceHit> = hits
         .into_iter()
         .flat_map(|h| match h {
@@ -3781,6 +3801,130 @@ fn inner_end(
         reach,
         false,
     )))
+}
+
+/// `hits` of the edge `curve` over `interval` with `surface` over `over`, a face's reading, the
+/// point hits replaced by one overlap where the edge lies along the whole face through them
+/// (PF4990).
+///
+/// From each hit the edge is followed both ways ([`run_end`]) to its own end or to where its
+/// foot leaves `over`, grown by `reach`. It lies along the face there where it comes to one of
+/// the two each way before it stands farther than `reach` from the surface, and every point
+/// between is within `within` (the reach less the reading's bound) of the surface
+/// ([`curve_on_surface`]: closed form, not the points stepped through). An edge that leaves the
+/// surface by more over the face, on either side of the hit, crosses or touches it at a place,
+/// and keeps its hit.
+// perf: per point hit of a NURBS edge on a read face, some tens of closed-form feet, and one
+// more curve-surface solve where the edge runs off the face both ways without leaving it.
+fn lying_through(
+    hits: Vec<CurveSurfaceHit>,
+    (curve, interval): (&Curve, &Extent1d),
+    (surface, over): (&Surface, &Extent2d),
+    (within, reach): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    let Some(res) = Resolution::new(Length::from_mm(within)) else {
+        return Ok(hits);
+    };
+    let over = &grown_by(surface, *over, reach);
+    let mut runs: Vec<Extent1d> = Vec::new();
+    for h in &hits {
+        let CurveSurfaceHit::Point { t, .. } = *h else {
+            continue;
+        };
+        if runs.iter().any(|r| r.contains_value(t, 0.0)) {
+            continue;
+        }
+        let on = (surface, over);
+        let Some(lo) = run_end(curve, t, interval.min(), on, reach, budget, stop)? else {
+            continue;
+        };
+        let Some(hi) = run_end(curve, t, interval.max(), on, reach, budget, stop)? else {
+            continue;
+        };
+        let Some(run) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) else {
+            continue;
+        };
+        match curve_on_surface(curve, &run, surface, over, res, budget, stop) {
+            Ok(OnSurface::Proved(t) | OnSurface::Isolated(t)) => runs.extend(t),
+            Err(x @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped)) => return Err(x),
+            // It leaves the surface, or is not decided: no proof that the edge lies there, and
+            // the hit stands.
+            Ok(OnSurface::Leaves(_)) | Err(_) => {}
+        }
+    }
+    if runs.is_empty() {
+        return Ok(hits);
+    }
+    let mut out: Vec<CurveSurfaceHit> = hits
+        .into_iter()
+        .filter(|h| match h {
+            CurveSurfaceHit::Point { t, .. } => !runs.iter().any(|r| r.contains_value(*t, 0.0)),
+            CurveSurfaceHit::Overlap { .. } => true,
+        })
+        .collect();
+    out.extend(runs.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
+    Ok(out)
+}
+
+/// Where the curve followed from `t` towards `end` runs off `over` on `surface`: the last
+/// parameter whose foot is on it, or `end` where it never does. `None` where the curve stands
+/// farther than `reach` from the surface first, or at `t`. By doubled steps, then halving to
+/// the last bit: the parameter is a place to ask the closed form up to, no proof itself.
+fn run_end(
+    curve: &Curve,
+    t: f64,
+    end: f64,
+    (surface, over): (&Surface, &Extent2d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    // Over the face and within the reach; else whether it is off the face's side.
+    let mut read = |x: f64| -> Result<(bool, bool), SurfaceError> {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let foot = surface
+            .invert(curve.point(x), None, None, budget, stop)?
+            .into_foot();
+        let over_face = over.contains_point(foot.at, 0.0);
+        Ok((over_face && foot.distance <= reach, !over_face))
+    };
+    if !read(t)?.0 {
+        return Ok(None);
+    }
+    let mut step = (end - t) * f64::EPSILON.sqrt();
+    let mut on = t;
+    let mut off = loop {
+        if on == end {
+            return Ok(Some(end));
+        }
+        let next = if (end - on).abs() <= step.abs() {
+            end
+        } else {
+            on + step
+        };
+        if next == on {
+            return Ok(Some(on));
+        }
+        if !read(next)?.0 {
+            break next;
+        }
+        on = next;
+        step *= 2.0;
+    };
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let m = 0.5 * (on + off);
+        if m == on || m == off {
+            break;
+        }
+        if read(m)?.0 {
+            on = m;
+        } else {
+            off = m;
+        }
+    }
+    Ok(read(off)?.1.then_some(on))
 }
 
 /// The part of the NURBS edge `curve` over `interval` along which it is a boundary edge of a

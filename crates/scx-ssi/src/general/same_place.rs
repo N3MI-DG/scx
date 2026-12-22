@@ -204,10 +204,11 @@ impl Grid {
             *row = control(at);
         }
         let mut net = [Point2::new(0.0, 0.0); NODES * NODES];
-        for l in 0..NODES {
-            let column = control(rows.map(|r| r[l]));
-            for (k, p) in column.into_iter().enumerate() {
-                net[k * NODES + l] = eb.clamp_point(p);
+        let [r0, r1, r2, r3] = rows;
+        for (l, (((a, b), c), d)) in r0.into_iter().zip(r1).zip(r2).zip(r3).enumerate() {
+            let column = control([a, b, c, d]);
+            for (to, p) in net.iter_mut().skip(l).step_by(NODES).zip(column) {
+                *to = eb.clamp_point(p);
             }
         }
         Some(Cell { uv, net })
@@ -310,28 +311,31 @@ impl Steady {
         };
         let [e1, e2] = self.l.map(err);
         let degree = 3.0;
-        let along = [
+        let [along_s, along_t] = [
             degree * self.size[0] / cell.uv.x_length(),
             degree * self.size[1] / cell.uv.y_length(),
         ];
         // The least and the largest size of a derivative's coefficients, outward.
-        let range = |c: &[f64; NODES * NODES], axis: usize, err: f64| -> [f64; 2] {
-            let step = if axis == 0 { NODES } else { 1 };
+        let range = |c: &[f64; NODES * NODES], axis: ParamAxis, err: f64| -> [f64; 2] {
+            let (step, along) = match axis {
+                ParamAxis::U => (NODES, along_s),
+                ParamAxis::V => (1, along_t),
+            };
             let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
             for (k, (x, y)) in c.iter().zip(c.iter().skip(step)).enumerate() {
-                if axis == 1 && k % NODES == NODES - 1 {
+                if axis == ParamAxis::V && k % NODES == NODES - 1 {
                     continue;
                 }
                 lo = lo.min(y - x);
                 hi = hi.max((y - x).abs());
             }
             [
-                (lo - err) * along[axis] * (1.0 - gamma(8)),
-                up((hi + err) * along[axis] * (1.0 + gamma(8))),
+                (lo - err) * along * (1.0 - gamma(8)),
+                up((hi + err) * along * (1.0 + gamma(8))),
             ]
         };
-        let ([a, _], [d, _]) = (range(&p1, 0, e1), range(&p2, 1, e2));
-        let cross = up(range(&p1, 1, e1)[1] + range(&p2, 0, e2)[1]);
+        let ([a, _], [d, _]) = (range(&p1, ParamAxis::U, e1), range(&p2, ParamAxis::V, e2));
+        let cross = up(range(&p1, ParamAxis::V, e1)[1] + range(&p2, ParamAxis::U, e2)[1]);
         a > 0.0 && d > 0.0 && 4.0 * a * d * (1.0 - gamma(8)) > up(cross * cross)
     }
 }
