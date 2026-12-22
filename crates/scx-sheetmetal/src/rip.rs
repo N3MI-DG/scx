@@ -595,20 +595,29 @@ pub(crate) fn cut_by_rips(
         // drawn for) goes, the edges beside it closed up on each other; every edge then starts
         // exactly where the one before it ends.
         let hair = RIP_TOL * 10.0;
-        let mut edges: Stretch = stretches
+        let edges: Stretch = stretches
             .into_iter()
             .flatten()
             .filter(|(s, _)| cross::reach(s) > hair)
             .collect();
         let count = edges.len();
-        for i in 0..count {
-            let Some(end) = edges.get(i).map(|e| e.0.end()) else {
-                continue;
-            };
-            if let Some(next) = edges.get_mut((i + 1).checked_rem(count).unwrap_or(0)) {
-                next.0 = with_ends(&next.0, Some(end), None);
-            }
-        }
+        let ends: Vec<Point2> = edges.iter().map(|e| e.0.end()).collect();
+        // Only starts move, so each edge starts where the one before it ended all along. The pieces
+        // of an edge that had to be split keep its source.
+        let mut edges: Stretch = ends
+            .iter()
+            .cycle()
+            .skip(count.saturating_sub(1))
+            .zip(edges)
+            .flat_map(|(&start, (s, from))| {
+                let moved = s.moved_to([start, s.end()]);
+                moved
+                    .segments()
+                    .iter()
+                    .map(|&s| (s, from))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         edges.retain(|(s, _)| crate::seg::check_segment(s).is_ok());
         if let Some(l) = new_loops.get_mut(li) {
             *l = edges.iter().map(|e| e.0).collect();
