@@ -1764,3 +1764,91 @@ fn a_cubic_whose_controls_cancel_is_enclosed() {
         assert!(x.hi - x.lo < 1e-5, "{x:?}");
     }
 }
+
+fn quadratic_creased_floor_from(d: f64, h: f64, twice: bool) -> Surface {
+    let mut rows = vec![
+        (-1.0, -0.5),
+        (-0.5, 0.0),
+        (0.5 * d, 0.0),
+        (0.5 * (1.0 + d), 0.0),
+        (1.0, -0.5 * (1.0 - d) * (1.0 - d)),
+    ];
+    let mut knots = vec![-1.0, -1.0, -1.0, 0.0, d, 1.0, 1.0, 1.0];
+    if twice {
+        // the point of the surface on the line
+        rows.insert(2, (0.0, 0.0));
+        knots.insert(3, 0.0);
+    }
+    let mut pts = Vec::new();
+    for &(x, c) in &rows {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, c * y]);
+        }
+    }
+    let u = KnotVector::new(2, knots.iter().map(|k| h + k).collect()).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(rows.len(), 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+fn over_two_creases_from(h: f64, twice: bool) -> Blend {
+    let spine =
+        Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let wall = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let floor = quadratic_creased_floor_from(0.25, h, twice);
+    blend([floor, wall], spine, 1.0)
+}
+
+fn sides_over_two_creases(
+    h: f64,
+    t: f64,
+    named: Option<f64>,
+) -> Result<super::StationSides, super::StationError> {
+    let contact = named.map(|k| super::Contact {
+        unknown: 0,
+        knot: h + k,
+        window: [-1.0, 1.0],
+    });
+    let seed = [Point2::new(h + t, 1.0), Point2::new(t, -1.0)];
+    over_two_creases_from(h, false).feet_sides_bounded(t, seed, [true, true], contact)
+}
+
+/// Look: the control's reading per distance, both sides, printed.
+#[test]
+fn look_sides_beside_a_crease_at_1e9() {
+    let h = 1e9_f64;
+    let ulp = h.next_up() - h;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+    let mut out = String::new();
+    for (sign, own) in [(1.0, 1.0), (-1.0, 0.5)] {
+        let read: String = (0..=64_u32)
+            .map(|n| {
+                let t = sign * f64::from(n) * ulp;
+                match sides_over_two_creases(h, t, None) {
+                    Ok(s) => {
+                        let [below, above] = s.sides.map(|x| x[0]);
+                        if near(below, own) && near(above, own) {
+                            'o'
+                        } else if near(below, 0.5) && near(above, 1.0) && s.moved[0] >= t.abs() {
+                            'h'
+                        } else {
+                            'X'
+                        }
+                    }
+                    Err(super::StationError::SideOffPiece { .. }) => 'r',
+                    Err(_) => 'E',
+                }
+            })
+            .collect();
+        out += &format!("LOOK {sign}: {read}\n");
+    }
+    for n in [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0] {
+        let r = sides_over_two_creases(h, n * ulp, None);
+        out += &format!("LOOK n {n}: {r:?}\n");
+    }
+    panic!("{out}");
+}
