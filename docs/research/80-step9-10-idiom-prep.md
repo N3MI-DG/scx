@@ -18460,3 +18460,25 @@ The pin moves from SolidCraft 784a872481 to 54472e42f5, whose `solidcore/` is th
 
 **Tests.** 205 `#[test]` functions under `solidcore/` (180 added, 22 changed, 3 removed) and 506 in SolidCraft outside it (353 app, 104 mixed, 49 kernel, by a word count; 323 of the app ones are still to be read, PF6433).
 
+## repin-c26 as built (pin 4ea5c83307, 12-22)
+
+The pin moves from SolidCraft 54472e42f5 to 4ea5c83307, whose `solidcore/` is the public mirror at 27eb1028fa (tree cb774f4621). 31 first-parent PRs touch `solidcore/` in the range (+21250/-874).
+
+**Rows.** P: PF6677 (#28582, #34945), PF6678 (#35278; #34267 if scx fails it), PF6679 (#31776), PF6680 (#35203, #35644), PF6681 (#35039, #36067), PF6682 (#32946), PF6683 (#33490), PF6684 (#34822), PF6688 (18 SolidCraft tests), PF6739 (#35499), PF6769 (#25777). L: PF6685 (#36071), PF6686 (#33523). C: PF6687 (#33332, #34811, #34426). Speed or pin internals only: #36226, #36227, #36198. No scx counterpart: #36262. Still to be run on scx as tests: #33721, #35632, #33442, #34763, #35260, #34267, #34748, and #36227's damaged corners. The dispositions come from reading the PRs, not from running scx on each.
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin. Four recorded answers changed:
+- `fillets_bt` 14073 #9, a 1 mm round along a 3 mm chamfer on a drafted, rounded block: refused before, built now (#35278), 69230.848899. scx refuses it (`setback NotPlanar`, PF6678).
+- `fillets` 31207 #2 and 31367 #2, closed chains of rounds that pinch at a point: both built before and now, each volume 3.7e-6 mm³ smaller (16866.973401 and 6025.603625). #35203 is the cause: the pin at its merge gives the new volumes and at the commit before it the old ones, to the last bit (it evens out the arcs of a round that shrinks to a point). scx has 16866.973415 and 6025.603638. No closed form says which is nearer.
+- `t_pbox` `pb_point_queries` (#33910), below.
+
+`sync-pin-cases` adds six cases, and an area to `fillets/190`, `fillets/every-hole-top-rim-r12` and `ladder/013-corner-setback` (#34175: the pin's replay now grades areas; scx's rig grades volumes only). The new cases on scx: `booleans/3514` is `unsupported nurbs` where the pin builds (PF6739); the four `surfaces/32924-from-net-*` have no scx operation (PF6682), and the pin builds three and refuses the degenerate one; `fillets/3750` at r 0.5 is refused by both. #35203 builds that plate at r 0.1 and puts the r 0.5 case on the pin's known-failing list.
+
+**The rig's pin word.** `pin=` on a rig line was `built` wherever the case file held no error, which is wrong for a known-failing case. It now reads the fillets and booleans records where they hold the call (`t_rig::pin_recorded`). On every earlier row the two agreed; only `fillets/3750` differs.
+
+**Pin defect.** #33910 measures a skew box's distance to its six faces, so docs/12 `distance-to-skew-box-assumes-square` is fixed in the pin for points of ordinary size. Of the test's 3131 inputs 1624 now agree to the bit and 972 within the tolerance. On 370 the point is not finite. On 11 more both are right and differ by rounding. On 154 the pin is still wrong; `pin_defects::pb_point_queries` now allows that only for points past 1e150, whose squared distance overflows (the pin answers `f64::MAX`), and fails on any other.
+
+**CI.** The lab viewer's build disk was not keyed on the pin. The pin's files carry a fixed time, so with a new pin cargo took the old `cad-geom` for fresh and the build failed. The key now holds `.github/scripts/pin.sh`, as `bench`'s does.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 113 bodies changed (33 ported rows turn partial; 4 ported, 18 partial, 45 replaced, 2 not-needed and 3 duplicate rows noted), 200 rows added unmapped, 5 gone.
+
+**Tests.** 142 `#[test]` functions under `solidcore/` (132 added, 9 changed, 1 removed) and 638 in SolidCraft outside it (486 added, 141 changed, 11 removed): 66 kernel geometry, 572 app only.
