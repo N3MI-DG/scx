@@ -1134,11 +1134,16 @@ pub(crate) fn interferences(
                 }
             }
         }
-        drop_runs_beside_an_edge(ops, found, budget, stop)?;
-        let unnamed = unnamed_crossings(ops, &touched, found, budget, stop)?;
-        found.contacts.extend(unnamed);
-        let on_lying = touches_on_lying(ops, found, budget, stop)?;
-        found.contacts.extend(on_lying);
+        // perf: where a run beside an edge is dropped, the two readings of the spans below are
+        // made again without it; elsewhere they are made once.
+        let hits = found.contacts.len();
+        read_spans(ops, &touched, found, budget, stop)?;
+        let doubles = runs_beside_an_edge(ops, found, budget, stop)?;
+        if !doubles.is_empty() {
+            found.contacts.truncate(hits);
+            drop_runs(ops, found, &doubles);
+            read_spans(ops, &touched, found, budget, stop)?;
+        }
         // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
         let held: BTreeSet<(Side, VertexId)> = found
             .contacts
@@ -1210,107 +1215,251 @@ pub(crate) fn interferences(
     Ok(found)
 }
 
-/// Drops each span that is a second copy of a neighbour edge's: two edges `e` and `g` of one
-/// face meet at a vertex `v` and run beside each other from it, `e` lying on the other side's
-/// face `f` past the place `p` where `g`, leaving it, is read off `f` (PF5098: the strip of
-/// wall a full-depth chamfer leaves between a pocket's rim `e` and the chamfer's rail `g`,
+/// Adds to `found` the contacts its spans show: [`unnamed_crossings`], then
+/// [`touches_on_lying`].
+fn read_spans(
+    ops: Operands<'_>,
+    touched: &Touched,
+    found: &mut Found,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let unnamed = unnamed_crossings(ops, touched, found, budget, stop)?;
+    found.contacts.extend(unnamed);
+    let on_lying = touches_on_lying(ops, found, budget, stop)?;
+    found.contacts.extend(on_lying);
+    Ok(())
+}
+
+/// A span that runs from a vertex of its edge to a place inside the edge ([`run_from_vertex`]).
+struct FromVertex {
+    /// The vertex.
+    vertex: VertexId,
+    /// The edge's point there.
+    at: Point3,
+    /// The contact [`inner_end`] made there, by its place in the contacts.
+    made: usize,
+}
+
+/// `g` as a run from a vertex of its edge to a place inside it, where [`inner_end`] made one
+/// contact at that place. `None` for any other span: one with both ends at vertices or neither,
+/// and one whose inner end is on the face's boundary, which is a place of its own.
+fn run_from_vertex(ops: Operands<'_>, found: &Found, g: &Span) -> Option<FromVertex> {
+    let ed = ops.of(g.side).edge(g.edge)?;
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return None;
+    };
+    // an end of the edge by its point, as [`inner_end`] reads it: a span's end is read a
+    // rounding off the interval's
+    let coincidence = ops.coincidence(recorded(ed.accuracy()), None);
+    let at_end = |x: f64, y: f64| curve.point(x).distance(curve.point(y)) <= coincidence;
+    let (vertex, inner) = match (
+        at_end(g.t.min(), interval.min()),
+        at_end(g.t.max(), interval.max()),
+    ) {
+        (true, false) => (ed.ends()[0], g.t.max()),
+        (false, true) => (ed.ends()[1], g.t.min()),
+        _ => return None,
+    };
+    let made = found.contacts.iter().position(|c| {
+        let [mine, theirs] = match g.side {
+            Side::A => c.members,
+            Side::B => [c.members[1], c.members[0]],
+        };
+        !c.tangent
+            && matches!(mine.on, On::Edge { edge, t } if edge == g.edge && t == inner)
+            && matches!(theirs.on, On::Face { face, .. } if face == g.face)
+    })?;
+    Some(FromVertex {
+        vertex,
+        at: curve.point(inner),
+        made,
+    })
+}
+
+/// Whether anything but the span `k` and the contact its end made is at that end: another
+/// contact with a member there, or another span's end, within the larger of the two distances
+/// they were read at (a distance that is not a number is within). The pin's
+/// `other_event_at_point` (`duplicate_edge_run.rs`).
+fn other_event_at(ops: Operands<'_>, found: &Found, k: usize, run: &FromVertex) -> bool {
+    let read = found.spans.get(k).map_or(f64::NAN, |g| g.read);
+    let apart = |q: Point3, reach: f64| run.at.distance(q) > read.max(reach);
+    let contact = found
+        .contacts
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != run.made && c.members.iter().any(|m| !apart(m.point, c.reach)));
+    contact
+        || found.spans.iter().enumerate().any(|(i, s)| {
+            i != k
+                && match ops.of(s.side).edge(s.edge).map(Edge::shape) {
+                    Some(EdgeShape::Curve { curve, .. }) => [s.t.min(), s.t.max()]
+                        .into_iter()
+                        .any(|t| !apart(curve.point(t), s.read)),
+                    _ => true,
+                }
+        })
+}
+
+/// Whether the span `e` makes the run `g` of its neighbour edge: `e`'s edge is another edge of
+/// `g`'s side that meets `g`'s at the run's vertex and shares a face with it, `e` is on the
+/// same face of the other side from that vertex on, and the piece of `e` from the vertex to
+/// its foot of the run's inner end is one line with the run to the distance the run was read
+/// at, by the certified gap both ways. The foot only names the piece; the gaps prove it.
+fn covers_run(
+    ops: Operands<'_>,
+    e: &Span,
+    g: &Span,
+    run: &FromVertex,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if e.side != g.side || e.face != g.face || e.edge == g.edge {
+        return Ok(false);
+    }
+    let body = ops.of(g.side);
+    let (Some(gd), Some(ed)) = (body.edge(g.edge), body.edge(e.edge)) else {
+        return Ok(false);
+    };
+    let (
+        EdgeShape::Curve { curve, .. },
+        EdgeShape::Curve {
+            curve: along,
+            interval,
+        },
+    ) = (gd.shape(), ed.shape())
+    else {
+        return Ok(false);
+    };
+    if !ed.ends().contains(&run.vertex) || !ed.fins().any(|a| gd.fins().any(|b| a.face == b.face)) {
+        return Ok(false);
+    }
+    let Some(foot) = edge_foot(ed, g.side, run.at, g.read, budget, stop)? else {
+        return Ok(false);
+    };
+    if !(e.t.min() < foot.t && foot.t < e.t.max()) {
+        return Ok(false);
+    }
+    let coincidence = ops.coincidence(recorded(ed.accuracy()), None);
+    let [first, last] = ed.ends();
+    let ends = [
+        (first, interval.min(), e.t.min()),
+        (last, interval.max(), e.t.max()),
+    ];
+    // an edge closed at the vertex may run from it either way
+    for (v, end, from) in ends {
+        if v != run.vertex || along.point(end).distance(along.point(from)) > coincidence {
+            continue;
+        }
+        let Some(piece) = Extent1d::spanning(from, foot.t) else {
+            continue;
+        };
+        if within_gap((curve, &g.t), (along, &piece), g.read, budget, stop)?
+            && within_gap((along, &piece), (curve, &g.t), g.read, budget, stop)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether every point of `a` is within `reach` of `b`, certified. A gap that is not proved so
+/// is not.
+fn within_gap(
+    a: (&Curve, &Extent1d),
+    b: (&Curve, &Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    stop.check()?;
+    match scx_surface::curve_curve_gap(a.0, a.1, b.0, b.1, Aim::near(reach), budget, stop) {
+        Ok(gap) => Ok(gap.upper() <= reach),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BooleanError::Cancelled),
+        Err(GapError::Undecided { reached, .. }) => Ok(reached.upper() <= reach),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The spans, by place, that are second copies of a neighbour edge's: two edges `e` and `g` of
+/// one face meet at a vertex `v` and run beside each other from it, `e` lying on the other
+/// side's face `f` past the place `p` where `g`, leaving it, is read off `f` (PF5098: the strip
+/// of wall a full-depth chamfer leaves between a pocket's rim `e` and the chamfer's rail `g`,
 /// which rises to the rim at `v`). Over the span of `g` from `v` to `p` the two are one line to
 /// the reach, and `e`'s span makes it on `f`. Kept, `g`'s made it again, and its end `p`, where
 /// `g` meets nothing, cut `e` there and ended the strip short of `v` between two edges lying
 /// along each other. So `g` meets `f` at `v` alone, and the strip runs up to it as its own body
 /// has it.
 ///
-/// Only where all of these hold: `g`'s span runs from `v` to an end inside `g`; `e` and `g`
-/// share a face; and `g` over its span is within the distance the span was read at of `e` over
-/// `e`'s, by the certified one-sided gap (`curve_curve_gap`). A span whose gap is not proved
-/// so stays.
+/// Only where all of these hold; any other span stays:
+/// - `g`'s span runs from `v` to an end inside `g` and clear of `f`'s boundary
+///   ([`run_from_vertex`]);
+/// - nothing else that stage 2 finds is at that end, whichever of its readings found it
+///   ([`other_event_at`]): a place where something meets `g` is no artefact of the reach;
+/// - a span of `e` covers the run from `v` through `p` ([`covers_run`]), and that span stays. Of
+///   two runs that each cover the other neither is dropped, whatever their order: nothing says
+///   which of the two is the line.
 ///
 /// The pin's `merge_runs_read_on_neighbour_edges` (`duplicate_edge_run.rs`, pin #29445 and
 /// #29753), which reads the same two edges on the section curve: a run along `e` read on `g`,
 /// or split at `g`, near `v` is one run along `e`. It samples the gap at 17 points.
-// perf: one curve gap per span ending at a vertex of its edge and inside it, for each span on
-// the same face of an edge at that vertex that shares a face with it.
-fn drop_runs_beside_an_edge(
+// perf: per span that ends at a vertex of its edge and inside it, a pass over the contacts and
+// the spans; for each span on the same face of an edge at that vertex that shares a face with
+// it, one foot and two curve gaps.
+pub(crate) fn runs_beside_an_edge(
     ops: Operands<'_>,
-    found: &mut Found,
+    found: &Found,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), BooleanError> {
-    let mut gone: Vec<(Side, EdgeId, FaceId, f64)> = Vec::new();
-    for g in &found.spans {
-        let Some(gd) = ops.of(g.side).edge(g.edge) else {
+) -> Result<Vec<usize>, BooleanError> {
+    // each run that could go, with the spans that cover it
+    let mut runs: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (k, g) in found.spans.iter().enumerate() {
+        let Some(run) = run_from_vertex(ops, found, g) else {
             continue;
         };
-        let EdgeShape::Curve { curve, interval } = gd.shape() else {
+        if other_event_at(ops, found, k, &run) {
             continue;
-        };
-        // an end of the edge by its point, as [`inner_end`] reads it: a span's end is read a
-        // rounding off the interval's
-        let coincidence = ops.coincidence(recorded(gd.accuracy()), None);
-        let at = [[g.t.min(), interval.min()], [g.t.max(), interval.max()]]
-            .map(|[x, y]| curve.point(x).distance(curve.point(y)) <= coincidence);
-        let (v, p) = match at {
-            [true, false] => (gd.ends()[0], g.t.max()),
-            [false, true] => (gd.ends()[1], g.t.min()),
-            _ => continue,
-        };
-        for e in found
-            .spans
-            .iter()
-            .filter(|e| e.side == g.side && e.face == g.face && e.edge != g.edge)
-        {
-            let Some(ed) = ops.of(e.side).edge(e.edge) else {
-                continue;
-            };
-            let EdgeShape::Curve { curve: along, .. } = ed.shape() else {
-                continue;
-            };
-            if !ed.ends().contains(&v) || !ed.fins().any(|a| gd.fins().any(|b| a.face == b.face)) {
-                continue;
-            }
-            stop.check()?;
-            let gap = scx_surface::curve_curve_gap(
-                curve,
-                &g.t,
-                along,
-                &e.t,
-                Aim::near(g.read),
-                budget,
-                stop,
-            );
-            let within = match gap {
-                Ok(gap) => gap.upper() <= g.read,
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                Err(GapError::Undecided { reached, .. }) => reached.upper() <= g.read,
-                Err(_) => false,
-            };
-            if within {
-                gone.push((g.side, g.edge, g.face, p));
-                break;
+        }
+        let mut by = Vec::new();
+        for (i, e) in found.spans.iter().enumerate() {
+            if covers_run(ops, e, g, &run, budget, stop)? {
+                by.push(i);
             }
         }
+        if !by.is_empty() {
+            runs.push((k, by));
+        }
     }
-    for (side, edge, face, end) in gone {
-        let ends = |t: Extent1d| t.min() == end || t.max() == end;
-        found
-            .spans
-            .retain(|s| !(s.side == side && s.edge == edge && s.face == face && ends(s.t)));
-        found.contacts.retain(|c| {
-            let [mine, theirs] = match side {
-                Side::A => c.members,
-                Side::B => [c.members[1], c.members[0]],
-            };
-            !matches!(
-                (mine.on, theirs.on),
-                (On::Edge { edge: x, t }, On::Face { face: f, .. })
-                    if x == edge && f == face && t == end
-            )
-        });
-    }
-    Ok(())
+    let may_go: BTreeSet<usize> = runs.iter().map(|&(k, _)| k).collect();
+    Ok(runs
+        .into_iter()
+        .filter(|(_, by)| by.iter().any(|i| !may_go.contains(i)))
+        .map(|(k, _)| k)
+        .collect())
+}
+
+/// Takes the spans at `doubles` ([`runs_beside_an_edge`]) out of `found`, each with the one
+/// contact its inner end made.
+fn drop_runs(ops: Operands<'_>, found: &mut Found, doubles: &[usize]) {
+    let made: BTreeSet<usize> = doubles
+        .iter()
+        .filter_map(|&k| run_from_vertex(ops, found, found.spans.get(k)?))
+        .map(|run| run.made)
+        .collect();
+    let mut i = 0_usize;
+    found.contacts.retain(|_| {
+        i += 1;
+        !made.contains(&(i - 1))
+    });
+    let mut k = 0_usize;
+    found.spans.retain(|_| {
+        k += 1;
+        !doubles.contains(&(k - 1))
+    });
 }
 
 /// A touch of an edge on a face within coincidence of another edge of the same side lying on

@@ -5387,10 +5387,15 @@ impl NetFeet {
 }
 
 /// `rail`, a pcurve on the procedural support `s`, with each control point past a side of the
-/// support's net moved onto that side, and a bound on how far any of its points moved in model
-/// space ([`move_lifted`]). `None` where there is nothing to move, or the rail runs past the
-/// side by more than `zone`: that is a rail continued off the net, kept as it is for the
-/// reader to refuse.
+/// support's net that an end of the rail over `over` is past moved onto that side, and a bound
+/// on how far any of its points moved in model space ([`move_lifted`]). `None` where no end is
+/// past a side, where `over` runs past the rail's own domain (its points there are no mean of
+/// the control points), or where the rail runs past the side by more than `zone`: that is a
+/// rail continued off the net, kept as it is for the reader to refuse.
+///
+/// An end is past a side where its enclosure is, which at a clamped end is the end control
+/// point itself. A rail that passes a side between its ends, or whose control points alone do,
+/// is left as traced.
 ///
 /// A rail that ends on its support's side is traced there, so its foot is the side's to the
 /// trace's rounding only (a wrapped wall's rim at `v = 0.2`, met at `0.2 + 6e-15`, PF5044).
@@ -5406,6 +5411,7 @@ impl NetFeet {
 // the support's partials where one is past a side.
 fn held_to_net(
     rail: &Curve2,
+    over: &Extent1d,
     s: &Surface,
     zone: f64,
     budget: &mut Budget,
@@ -5413,26 +5419,51 @@ fn held_to_net(
     let (Curve2::Nurbs(n), Surface::Procedural(p)) = (rail, s) else {
         return Ok(None);
     };
-    if n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+    let on = n.domain();
+    if !(on.min() <= over.min() && over.max() <= on.max())
+        || n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0))
+    {
         return Ok(None);
     }
+    let clamped = n.knot_vector().is_clamped();
+    let end = |t: f64, side: f64, q: Option<&[f64; 2]>| match q {
+        Some(&[u, v]) if clamped && t == side => Point2::new(Ivl::from(u), Ivl::from(v)),
+        _ => rail.point_over(Ivl::from(t)),
+    };
+    let ends = [
+        end(over.min(), on.min(), n.points().first()),
+        end(over.max(), on.max(), n.points().last()),
+    ];
+    let past = |e: Option<Extent1d>, [a, b]: [Ivl; 2]| {
+        let e = e?;
+        let low = a.hi < e.min() || b.hi < e.min();
+        let high = a.lo > e.max() || b.lo > e.max();
+        // the sides an end is past; the other is as far off as may be
+        (low || high).then_some([
+            if low { e.min() } else { f64::NEG_INFINITY },
+            if high { e.max() } else { f64::INFINITY },
+        ])
+    };
     let (have, dom) = (p.net().domain(), s.domain());
     let side = |e: Extent1d, d: ParamDomain| match d {
         ParamDomain::Periodic { period, .. } if e.length() >= period => None,
         _ => Some(e),
     };
     let sides = [
-        side(have.x_interval(), dom.u),
-        side(have.y_interval(), dom.v),
+        past(side(have.x_interval(), dom.u), ends.map(|p| p.x)),
+        past(side(have.y_interval(), dom.v), ends.map(|p| p.y)),
     ];
+    if sides == [None, None] {
+        return Ok(None);
+    }
     let mut points = n.points().to_vec();
     let mut by = [0.0_f64; 2];
     let mut hull = [None::<Ivl>; 2];
     for q in &mut points {
         for (((x, e), b), h) in q.iter_mut().zip(sides).zip(&mut by).zip(&mut hull) {
             *h = Some(h.map_or(Ivl::from(*x), |h| h.hull(Ivl::from(*x))));
-            if let Some(e) = e {
-                let on = x.clamp(e.min(), e.max());
+            if let Some([lo, hi]) = e {
+                let on = x.clamp(lo, hi);
                 // a point on the net moves by nothing, not by an interval's rounding of 0
                 if on != *x {
                     *b = b.max((Ivl::from(*x) - Ivl::from(on)).mag());
@@ -5860,7 +5891,7 @@ impl Ctx<'_> {
         };
         let rail = on_knots.as_ref().unwrap_or_else(|| s.rail());
         let zone = self.res.zone().mm();
-        let held = held_to_net(rail, s.surface(), zone, budget)?;
+        let held = held_to_net(rail, over, s.surface(), zone, budget)?;
         let (rail, moved) = held.as_ref().map_or((rail, 0.0), |(c, by)| (c, *by));
         let Some(traced) = traced else {
             return Ok((rail.clone(), false, None));
@@ -13053,20 +13084,22 @@ mod tests {
                     NurbsCurve::new(knots, points, None).unwrap(),
                 ))
             };
-            let hold = |past: f64| {
-                held_to_net(&rail(past), &wall, zone, &mut Budget::unlimited()).unwrap()
+            let whole = Extent1d::new(0.0, 1.0).unwrap();
+            let held = |rail: &Curve2, over: Extent1d| {
+                held_to_net(rail, &over, &wall, zone, &mut Budget::unlimited()).unwrap()
             };
+            let hold = |past: f64| held(&rail(past), whole);
             for past in [6e-15 * (1.0 + side), 1e-9, 0.5 * zone] {
-                let (held, moved) = hold(past).unwrap_or_else(|| panic!("{z} {v:?} {past}"));
+                let (on_net, moved) = hold(past).unwrap_or_else(|| panic!("{z} {v:?} {past}"));
                 let was = rail(past);
                 let mut far = 0.0_f64;
                 for k in 0..=64 {
                     let t = f64::from(k) / 64.0;
-                    let q = held.point(t);
+                    let q = on_net.point(t);
                     assert!(q.y <= side, "{z} {v:?} {past}: {q:?}");
                     far = far.max((wall.point(q) - wall.point(was.point(t))).length());
                 }
-                assert_eq!(held.point(1.0), Point2::new(0.8, side));
+                assert_eq!(on_net.point(1.0), Point2::new(0.8, side));
                 // the end moves by the whole overrun, the farthest of any point; the wall's
                 // `v` is a length, and the points read a rounding of their size off
                 let rounding = 1e-14 * (1.0 + z + side);
@@ -13076,6 +13109,25 @@ mod tests {
             }
             assert_eq!(hold(100.0 * zone), None, "{z} {v:?}");
             assert_eq!(hold(-1e-9), None, "{z} {v:?}");
+            // used past its own domain, where its points are no mean of its control points
+            let on = Extent1d::new(0.0, 1.0 + 1e-9).unwrap();
+            assert_eq!(held(&rail(1e-9), on), None, "{z} {v:?}");
+            // used short of the overrun: no end of the use is past the side
+            let short = Extent1d::new(0.0, 0.5).unwrap();
+            assert_eq!(held(&rail(1e-9), short), None, "{z} {v:?}");
+            // a control point past the side between two ends inside it: the rail, a quadratic,
+            // tops out half a unit short of the side, and is left as traced
+            let d = 1e-7;
+            let points = vec![
+                [0.2, side - 2.0 * d],
+                [0.5, side + d],
+                [0.8, side - 2.0 * d],
+            ];
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let arch = NurbsCurve::new(knots, points, None).unwrap();
+            let arch = Curve2::Nurbs(std::sync::Arc::new(arch));
+            assert!(arch.point(0.5).y < side);
+            assert_eq!(held(&arch, whole), None, "{z} {v:?}");
         }
     }
 
