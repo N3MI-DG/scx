@@ -90,11 +90,6 @@ impl Prof {
         }
     }
 
-    /// A lower bound on its distance from the circle about `c` of radius `r`.
-    fn circle_gap(self, c: Rz, r: f64) -> f64 {
-        self.gap(Self::Arc { c, r, arc: None })
-    }
-
     /// A lower bound on its distance from the profile `other`.
     fn gap(self, other: Self) -> f64 {
         match (self, other) {
@@ -135,7 +130,7 @@ fn point_gap(p: Rz, q: Rz) -> f64 {
 fn onto_circle(p: Rz, c: Rz, r: f64) -> Option<Rz> {
     let d = point_gap(p, c);
     let k = r / d;
-    (d > 0.0 && k.is_finite()).then(|| (c.0 + (p.0 - c.0) * k, c.1 + (p.1 - c.1) * k))
+    (d > 0.0 && k.is_finite()).then_some((c.0 + (p.0 - c.0) * k, c.1 + (p.1 - c.1) * k))
 }
 
 /// The rounding of a point put on a circle whose coordinates reach `mag`.
@@ -1132,8 +1127,9 @@ mod tests {
                 assert!(p.seg_gap(s) > true_seg - step, "{i} {span}");
                 let (o, r) = ((0.0, 2.0), 3.5);
                 let true_ball = near(&|q| (norm(q.0 - o.0, q.1 - o.1) - r).abs());
-                assert!(p.circle_gap(o, r) <= true_ball + 1e-12, "{i} {span}");
-                assert!(p.circle_gap(o, r) > true_ball - step, "{i} {span}");
+                let ball = p.gap(Prof::Arc { c: o, r, arc: None });
+                assert!(ball <= true_ball + 1e-12, "{i} {span}");
+                assert!(ball > true_ball - step, "{i} {span}");
                 // another arc, its own samples too
                 let q = arc(2.0, 3.0, 1.2).moved(1.0, 0.7);
                 let on_q = |t: f64| (c.0 + 1.2 * fmath::cos(t), c.1 + 0.7 + 1.2 * fmath::sin(t));
