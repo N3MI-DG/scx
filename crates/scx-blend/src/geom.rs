@@ -578,7 +578,8 @@ impl FaceRail {
     }
 
     /// A certified upper bound on the distance from the curve to the lift of the support's
-    /// pcurve at the same parameter: `0` for a closed form, the traced rail's bound plus the
+    /// pcurve at the same parameter: `0` for a closed form (one lifted again where the rail
+    /// was run on carries its certified gap over the new span, above 0), the traced rail's bound plus the
     /// net's for a traced one on a net, the certified gap of a projection (row `EC2c`),
     /// `None` where the net is not certified.
     #[must_use]

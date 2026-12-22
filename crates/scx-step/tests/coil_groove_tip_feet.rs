@@ -141,7 +141,6 @@ fn chamfered(b: &Brep, rim: &[EdgeId], d: f64, proofs: Proofs) -> (Brep, scx_che
 /// docs/12 `coil-groove-rim-chamfer-tapered-setback`). Sample's Full check is clean and a
 /// solid; Prove's is [`each_rims_chamfer_is_full_clean_under_prove`].
 #[test]
-#[ignore = "PF5802 (one rim alone: a loop of the face does not close) is not on this base"]
 fn each_rims_chamfer_ends_its_feet_on_their_vertices() {
     let b = body();
     for d in [0.2, 0.05, 0.1, 0.3] {
@@ -176,7 +175,6 @@ fn each_rims_chamfer_ends_its_feet_on_their_vertices() {
 /// 6e-6 to 1e-5 across and moving with the distance (at 0.2, rim 0, by (2.44, 6.99, -6.43)),
 /// is undecided at every distance tried (0.05 to 0.3), with or without that meeting.
 #[test]
-#[ignore = "PF5802 is not on this base; one cell of faces 1 and 2 is undecided under Prove (held stack)"]
 fn each_rims_chamfer_is_full_clean_under_prove() {
     let b = body();
     for (i, rim) in rims(&b).iter().enumerate() {
