@@ -145968,4 +145968,7 @@ goes on refusing there.
 - Also closed by it: PF6279, the R 9.2 dimple rounded 2 under Prove (`wide_round_2_prove`): the pin's 17 faces and
   volume, in every order of the picks.
 - perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
+- Open, not this row's: at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under Sample, truth
+  69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`, `Unresolved`, two
+  face pairs), so the test asserts 1.41 only.
 - sampled: none new. retries: none. Pin: `is_same_edge_face_crossing` proves a piece in the band the same way (#17595).

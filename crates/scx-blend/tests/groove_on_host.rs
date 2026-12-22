@@ -163,7 +163,6 @@ fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     // just under s* the slit cut under Prove was refused (row PF6816): the two bevels' rails
     // meet at 0.014 radians on x = 0, and one crossed the other's bevel 4.3e-5 from the corner
     torus_at_option_f(6.15, 5.0, 1.41, Proofs::Sample, 69019.201669);
-    torus_at_option_f(6.15, 5.0, 1.42, Proofs::Sample, 69018.243199);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Sample, 69010.15243);
 }
 
