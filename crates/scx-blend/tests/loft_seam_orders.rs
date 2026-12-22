@@ -21,8 +21,19 @@
 //! 5168.779839 to `1.27e-3` (scx 5168.781108 on every order, `2.5e-7` of it: the sampled rails
 //! fit their stations to the march's tolerance, not exactly). The test holds each order to
 //! the pin within twice that measured gap, and the orders to each other within the same.
+//!
+//! **The base rim after the seams** (row `PF6129`). The base's eight edges (the four arcs' long
+//! pieces and the four seam rounds' ends) rounded `r` after the seams. A ball rolling on the
+//! base keeps its centre in `z = r`, so what it takes off is an integral over the walls alone:
+//! along the centres' path, in the upright plane across it, between the wall and the ball,
+//! `(1 + kappa p) dp dz` at `p` out from the path. Worked by Gauss quadrature on the seamed
+//! body's walls (12 x 20 stations a span, the same to `1e-8` at 8 x 12) it is
+//! [`BASE_LOST`]; the pin's rounds take off the same to `8e-6`, `1.1e-4` and `1.5e-3`
+//! (5168.247446, 5166.621108 and 5159.908923 from its 5168.779839).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test
+
+use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -55,6 +66,14 @@ const PIN_DESIGN: f64 = 5_168.779_839;
 const FIT: f64 = 2.5e-3;
 /// The volume every order gives (module docs).
 const ORDERS: f64 = 5_168.781_108;
+/// The base rim's round and what it takes off the seamed loft (module docs), mm and mm^3.
+const BASE_LOST: [(f64, f64); 3] = [
+    (0.25, 0.532_400_668),
+    (0.5, 2.158_839_310),
+    (1.0, 8.872_455_438),
+];
+/// How far a sampled round may lie off the ball's own surface, mm.
+const ROUND_FIT: f64 = 1e-5;
 
 fn cx_run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -207,4 +226,49 @@ fn the_reversed_loop_from_side_2_rounds_the_seams_clean() {
 #[test]
 fn the_reversed_loop_from_side_3_rounds_the_seams_clean() {
     order_rounds_clean(3, true);
+}
+
+/// The edges of the base rim (all of each in `z = 0`).
+fn base_rim(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let (l, h) = (interval.min(), interval.max());
+                [l, 0.5 * (l + h), h]
+                    .iter()
+                    .all(|&t| curve.point(t).z.abs() < 1e-7)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Row PF6129: the seams rounded 2 and then the base rim `BASE_LOST[i]`: a face for each of
+/// its eight edges, Full clean, and off comes what the ball's own integral gives (module
+/// docs), within the rounds' fit over their faces (at most a half turn of `r` wide, on a rim
+/// shorter than the square's 80).
+fn base_rounds_clean(i: usize) {
+    let (r, lost) = BASE_LOST[i];
+    let body = seamed(&lofted(0, false));
+    let rim = base_rim(&body);
+    assert_eq!(rim.len(), 8);
+    let out = rounded(&body, rim, r);
+    clean(&out);
+    assert_eq!(out.faces().count(), 18);
+    let (took, within) = (vol(&body) - vol(&out), ROUND_FIT * PI * r * 80.0);
+    assert!((took - lost).abs() < within, "{took} of {lost}, {within}");
+}
+
+#[test]
+fn the_base_rim_after_the_seams_rounds_a_quarter() {
+    base_rounds_clean(0);
+}
+#[test]
+fn the_base_rim_after_the_seams_rounds_a_half() {
+    base_rounds_clean(1);
+}
+#[test]
+fn the_base_rim_after_the_seams_rounds_one() {
+    base_rounds_clean(2);
 }
