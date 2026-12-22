@@ -809,12 +809,13 @@ fn a_limited_swell_keeps_a_near_cusp_loft_near_its_sections() {
     }
 }
 
-/// PF6128: the limit does not make a loft that is refused. At sag 4.14 the corner's leave runs
-/// along a side; past `10 (√2 − 1)`, 4.142, the sides cross at the corner.
+/// PF6128: the limit does not make a loft that is refused. From sag 4.13 the corner's leave runs
+/// along a side. (Past `10 (√2 − 1)`, 4.142, the sides cross at the corner: no section, which the
+/// case lab's `arcs` refuses before any loft.)
 #[test]
 fn a_limited_swell_builds_no_loft_the_default_refuses() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)].map(LoftEnd::Leave);
-    for sag in [4.14, 4.143, 4.2] {
+    for sag in [4.13, 4.14, 4.142] {
         let sections = [concave_square(0.0, sag), circle(20.0, 5.0)];
         let how = Loft::new().with_ends(ends[0], ends[1]);
         let [asked, limited] = [how.clone(), how.with_limited_swell()].map(|how| {
@@ -822,6 +823,7 @@ fn a_limited_swell_builds_no_loft_the_default_refuses() {
             refusal(loft(&sections, &how, &mut PlainCx::new().cx(&doc)))
         });
         assert_eq!(asked, limited, "sag {sag}");
+        assert_eq!(asked, LoftRefusal::LeaveAlongSide { end: End::Start });
     }
 }
 
