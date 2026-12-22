@@ -144485,3 +144485,11 @@ sides are read as before (PF6160).
 
 Tests: `faces_cross_net_cut.rs`, the ridge through the floor and above it, the net cut along it and elsewhere, either way
 round. Sampled: none. Retries: none.
+
+## PF6774 slice 1 as built (12-22): an intersection's memo of its pieces has a bound
+
+- An intersection's memo of its pieces (`scx-ssi`, `patch.rs`) kept every piece it was asked for, 16 GB on a plane tangent to a
+  net all along a curve. It is emptied at 32,768 pieces; an emptied piece is made again. This bounds the memo only: the three
+  twins of the row still run without an end.
+- tests: `a_memo_of_pieces_never_holds_more_than_its_bound`.
+- sampled: none. retries: none. slow-downs: a memo past its bound makes pieces again; not measured.
