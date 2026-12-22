@@ -1082,12 +1082,12 @@ fn a_rail_past_the_end_of_a_sharp_edge_is_refused() {
 /// here), so no blend is built there, and the queries are given the plan made at the origin,
 /// the moved body keeping its edges' and faces' ids. The crossing with the known least of
 /// [`a_crossing_in_a_hole_of_its_face_is_refused`] and its section feet, at the origin and
-/// moved `1e9` along each axis, where the body's coordinates are held to about `1.2e-7`: the
+/// moved `1e9` (1,000 km) along each axis, where the body's coordinates are held to about `1.2e-7`: the
 /// solve works from the corner, so the answers move by the coordinates' own rounding alone
 /// (six of it: each foot reads two faces and an edge). The rounds' feet are the balls' in
 /// closed form: the chord's ball at its setback `3` (`1.5 r`) is at `(2, √84 - 3, 8)`.
 #[test]
-fn the_setback_queries_a_million_kilometres_off_are_those_at_the_origin() {
+fn the_setback_queries_a_thousand_kilometres_off_are_those_at_the_origin() {
     let tol = Document::default().resolution().approx().mm();
     let y = 60.0_f64.sqrt();
     let want = 10.0 * (fmath::atan2(y, 2.0) - fmath::atan2(SQRT84, 4.0));

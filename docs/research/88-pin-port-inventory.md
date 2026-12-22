@@ -141617,7 +141617,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   - Tests: `general/tests.rs` (station past an end, at a knot; a small ball and a nearer sheet; unresolved contacts;
     contact normals); curved_setback.rs `a_crossing_in_a_hole_of_its_face_is_refused`,
     `a_rail_past_the_end_of_a_sharp_edge_is_refused` (its leasts in closed form),
-    `a_far_contact_in_a_hole_where_the_least_is_taken_is_refused`, `the_setback_queries_a_million_kilometres_off_are_those_at_the_origin`
+    `a_far_contact_in_a_hole_where_the_least_is_taken_is_refused`, `the_setback_queries_a_thousand_kilometres_off_are_those_at_the_origin`
     (the queries only, on the plan made at the origin: `plan` itself refuses the body at 1e9, `Stalled`, asserted).
   - Pin (784a872481), the slanted disc of `a_slanted_flat_s_round_ends_oblique_and_is_refused`: ellipse and arc rounded
     1, chord sharp, builds mitred (volume 1992.560768); with a setback of 1.5 or 3 at the corner it refuses
