@@ -144485,3 +144485,68 @@ sides are read as before (PF6160).
 
 Tests: `faces_cross_net_cut.rs`, the ridge through the floor and above it, the net cut along it and elsewhere, either way
 round. Sampled: none. Retries: none.
+
+
+
+
+## PF4990 as built (2026-12-22)
+
+SolidCraft [43]: a notch cut into a spline sheet after the sheet is folded. The fold leaves the
+sheet's wall and the notch's piece of it as two NURBS fits of one wall, up to 8.8e-9 apart, whose
+normals part by about 2e-8. The shared region's shape test (the pin's `check_shape_match`) allows
+the tolerance over the patches' diagonal, 1.4e-8 at scx's resolution, so no region was found and the
+cut was refused as a wall thinner than the resolution. The pin passes because its tolerance there
+grows with the body's size.
+
+An scx design with no pin counterpart. Where both patches are NURBS as given, `region.rs::shared_at`
+asks `same_place::one_place` instead of the shape test: a certified bound of the distance from one
+patch to the other over a piece beside the stretch. Other pairs keep the shape test. One decision,
+chosen from the input kinds before any conversion, the same in either order and in Prove and Sample.
+
+- The piece is cut into a grid; each cell carries a bicubic map `M` through the feet of its 4 x 4
+  even points on the other patch, held inside that patch's extent and its knots. The bound is of the whole
+  paired distance `|A - B o M|`, in rational Bernstein form with the rounding carried outward, so
+  it covers both patches both ways up to their sides and knots. (The first version bounded the part
+  along `A`'s normal, which says nothing of a side bowed past the other patch in one plane; review
+  zzVZ.)
+- `M` is one-to-one over the piece by one check of the whole of it: the symmetric part of its
+  derivative, taken against its mean, is positive definite in every cell.
+- The normals' cones must keep one sense over every cell; a cone too wide, or a bound over the
+  limit, halves the grid (to 16 cells a side; every foot, every cell and each span of the other patch it meets charged to the caller's budget and
+  polling its stop). A grid point whose foot is over the limit ends it at once.
+- The proof is of a seed beside the stretch. Away from it a flat piece with a point that stands off
+  the other patch's inside is searched for a crossing, whatever its other points read.
+- Undecided reads as not one place, never as coincident. What is still sampled (the lattice walk,
+  the flat pieces' five sites, the rims' ranges) stays under `Owed::CoincidentPatches`.
+- An edge along a read face (`contact.rs::lying_through`, ruled 12-22). A NURBS edge that lies along a NURBS face
+  read as a plane, cylinder or torus meets the reading where the face's own bend crosses it, and the solve on the
+  net has no root there. From such a hit the edge is followed both ways to its own end or off the face's side; where
+  all of that run is proved within the reach less the reading's bound (`curve_on_surface`, closed form), the run is
+  one overlap and its hits are part of it. The pin reaches the same answer from samples: the first root classes
+  `Coincident` (`classify_curve_surface_xsect_point_with`, printed at the bends of five seams, both sides of each),
+  and `global_curve_intersect_combine_solutions` replaces the roots by the edge's drop onto the surface.
+  Its whole-edge check (`simple_coincidence_checker`) does not find the run and clears none of the seams.
+- A run ends only at a parameter that was read (review 1222eM): a step lost to rounding goes to the next
+  parameter there is, and the place the edge leaves the face is found to rounding or the hit is kept. A foot is
+  asked for by all its lifts, so a cylinder's or torus's chart cut ends no run.
+- What the pin's drop takes and `lying_through` does not (by reading, no case made): a run that leaves the surface
+  part-way across the face; a run between the reach less the reading's bound and the reach; a line, circle or
+  ellipse edge on such a face. Each keeps its point hit, and the cut goes on to build or to refuse by name.
+
+## PF6628 as built (2026-12-22)
+
+A sheet whose spline wall has a seam over a notch with a refitted top was refused (`NonManifold`, `ThinnerThanResolution`) or gave no
+answer in 60 s. One cause: `general/mod.rs` ran the survey of a NURBS pair before the reading of its sides that finds a shared region.
+Over a region the two walls share, the survey either halves the pair's critical points without end or gives up only after seconds, and it may
+answer the pair as crossing or apart. The pin asks its `CoincidenceCheck` before any search.
+
+For two patches that are NURBS as given, `rim_curves::rim_stretch`, which already decides from the sides before the survey, now asks for the region first where
+`region::may_share` finds a point of a side of one patch inside the other, within the tolerance, with normals and bends that agree (seven points a
+side; the pin's limits). A pair with a region is answered there. A pair without one goes on as before, its sides not read twice.
+The decision and the building are two steps, each taken once. With a region found, the answer beside it is built once; if that is undecided the pair is refused
+(`Unresolved`) at a point of the region, not built again and not searched. With the region decided absent, that decision is kept: the ordinary rim answer and the
+reading after the survey do not ask for it again. `rim_curves::trace`, which finds a region after a survey that refused, refuses in the same way.
+Sampled as before, `Owed::CoincidentPatches`. A region on which none of those points falls still goes to the survey first.
+Still refused by name: notch width 2 with the seam at 1.6, width 20 at 12 and 16 (`ThinnerThanResolution`, the walls' own pair).
+Over 44 seams (widths 0.5, 2 and 20, Prove and Sample) the other 41 build, volume within 1.8e-13. The cut at width 0.5, seam 0.25: 408 M instructions, the pin 269 M.
+A pair with a closed form keeps the survey first: asked first, two spheres of a chamfered dimple (r 2) that the survey answers came back `Unresolved`; not traced.
