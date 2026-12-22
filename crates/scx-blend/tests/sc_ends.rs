@@ -905,7 +905,7 @@ fn only_the_boss_s_wall_against_its_round_unresolved_is_the_known_pair() {
 /// boss made with its seam clear of the round, which nothing turns, has it at the same place.
 #[test]
 fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
-    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_brep::op::Proofs;
     let (big, r) = (10.5, 2.0);
     let b = block([-20.0, 0.0, 0.0], [20.0, 30.0, 5.0]);
     let axis = frame(
@@ -932,8 +932,8 @@ fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
             let settings = Settings::new()
                 .with_geometry_promotion_disabled(stored)
                 .with_proofs(proofs);
-            let doc = scx_brep::Document::default();
-            let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+            let doc = Document::default();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let ask = crate::sc::b3::round_ask(edges_at(b, &[p3(0.0, big, 5.0)]), r);
             let foot = ask.edges[0];
@@ -944,16 +944,14 @@ fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
                     };
                     let out = m.done.body;
                     let wall = wall_along(b, foot, &out, round, big, 5.0 + r);
-                    let found =
-                        with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+                    let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
                     let known = |u: &Undecided| wall_against_round(u, wall, round);
                     let decided = if name != "analytic" && proofs == Proofs::Prove {
                         found.undecided.len() <= 1 && found.undecided.iter().all(known)
                     } else {
                         found.is_clean()
                     };
-                    if !(decided && found.list.is_empty() && found.class == scx_check::Class::Solid)
-                    {
+                    if !(decided && found.list.is_empty() && found.class == Class::Solid) {
                         off.push(format!("{what}: {found:?}"));
                     }
                     let v = vol(&out);
