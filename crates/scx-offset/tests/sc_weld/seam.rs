@@ -62,7 +62,7 @@ const CORNER: [Piece; 2] = [
 /// The unit from `a` to `b`.
 fn unit(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     let d = [b[0] - a[0], b[1] - a[1]];
-    d.map(|v| v / d[0].hypot(d[1]))
+    d.map(|v| v / fmath::hypot(d[0], d[1]))
 }
 
 /// The point `s` along `u` from `a`.
@@ -155,7 +155,6 @@ fn seam_marks_are_the_region_about_their_path() {
     let line = [Line([0.0, 0.0], [20.0, 0.0])];
     let short = [Line([0.0, 0.0], [s, 0.0])];
     let corner = |r: f64| 2.0 * smooth(r, 10.0) - r * r - 0.75 * PI * r * r;
-    type Area<'a> = &'a dyn Fn(f64) -> f64;
     let cases: [(&str, &Frame, &[Piece], Area<'_>); 5] = [
         ("line", &world, &line, &|r| smooth(r, 20.0)),
         ("left", &world, &LEFT, &|r| smooth(r, bend)),
@@ -215,6 +214,12 @@ fn seam_marks_are_the_region_about_their_path() {
         near(&case, vol(&zone), (area(R[k]) - area(R[k - 1])) * H, 1e-9);
     }
 }
+
+/// The area within `r` of a path.
+type Area<'a> = &'a dyn Fn(f64) -> f64;
+
+/// A path's end: the place, the way out there, and the angle turned about it.
+type End = ([f64; 2], [f64; 2], f64);
 
 /// The lens across a path, half width `R[1]`, reaching `down` and `up` from the faying face:
 /// its two arcs' radii and centres' heights.
@@ -286,7 +291,7 @@ impl Lens {
                 Line(a, b) => {
                     let t = unit(a, b);
                     let f = frame([a[0], a[1], 0.0], [t[0], t[1], 0.0], [-t[1], t[0], 0.0]);
-                    let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                    let length = fmath::hypot(b[0] - a[0], b[1] - a[1]);
                     with_cx(|cx| {
                         let region =
                             Region::new(self.section(0.0), Vec::new(), cx.doc.resolution())
@@ -331,7 +336,7 @@ fn a_nugget_is_its_lens_swept_along_the_path() {
     let start = ([0.0, 0.0], [0.0, 1.0], PI);
     let quarter = 1.25 - 1.0 / PI;
     let line = [Line([0.0, 0.0], [20.0, 0.0])];
-    let cases: [(&str, &[Piece], Vec<([f64; 2], [f64; 2], f64)>, f64); 4] = [
+    let cases: [(&str, &[Piece], Vec<End>, f64); 4] = [
         (
             "line",
             &line,

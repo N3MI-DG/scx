@@ -183,7 +183,7 @@ fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
 
     let ([_, z0], [dx, dz]) = bump.at(bump.crossings(4.0, [0.0, 1.0])[0]);
     let slope = dz / dx;
-    let c = 1.0 / slope.hypot(1.0);
+    let c = 1.0 / fmath::hypot(slope, 1.0);
     let n = [-slope * c, 0.0, c];
     let p = [4.0, 3.0, z0];
     // the height along the line, off the plane square to it at `p`, of the curve `s` out of the
@@ -191,7 +191,7 @@ fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
     let height = |s: f64, a: f64| {
         let at = |t: f64| {
             let ([x, z], [dx, dz]) = bump.at(t);
-            let l = dx.hypot(dz);
+            let l = fmath::hypot(dx, dz);
             let (x, z) = (x - s * dz / l - 4.0, z + s * dx / l - z0);
             [x * c + z * slope * c, z * c - x * slope * c]
         };
@@ -351,7 +351,7 @@ fn a_face_curling_over_is_crossed_three_times_beside_the_spot() {
     assert_eq!(one.faces().len(), 1);
     let stretch = |a: f64| {
         let [dx, dz] = curl.at(curl.crossings(a, [0.0, 0.45])[0]).1;
-        (dz / dx).hypot(1.0)
+        fmath::hypot(dz / dx, 1.0)
     };
     let want = over_disc(0.98 * nearest, stretch);
     near("footprint", area(&one), want, 1e-6);

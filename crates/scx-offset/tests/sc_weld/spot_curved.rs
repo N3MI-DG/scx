@@ -75,6 +75,10 @@ struct Domes {
     u: [f64; 3],
 }
 
+/// An outer face: its sheet, the face alone, the point on it, the way out of it, its radius and
+/// which way it curves (1 convex, seen from outside, -1 concave).
+type Outer<'a> = (&'a Brep, Brep, [f64; 3], [f64; 3], f64, f64);
+
 impl Domes {
     fn new(low: f64, polar: f64) -> Self {
         Self {
@@ -91,7 +95,7 @@ impl Domes {
 
     /// The two outer faces: the sheet, its face alone, the point on it, the way out of it, its
     /// radius and which way it curves (1 convex, seen from outside, -1 concave).
-    fn outers(&self) -> [(&Brep, Brep, [f64; 3], [f64; 3], f64, f64); 2] {
+    fn outers(&self) -> [Outer<'_>; 2] {
         [(&self.upper, 52.5, 1.0), (&self.lower, 50.0, -1.0)].map(|(sheet, r, s)| {
             let p = self.at(r);
             let out = self.u.map(|v| s * v);
