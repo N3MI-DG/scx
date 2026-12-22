@@ -143869,3 +143869,40 @@ Retries: none.
 - Open: a rib of NURBS planes is refused at every size. `corner::mixed_ring` asks for a plane as the common face, the
   pin's does not. With that taken out the first pass builds, and the second is refused off the top; no trace of
   its chain across the smooth seam was established.
+## PF6623 as built (2026-12-22, area-sheet-tee-1 and -2): sheets that meet along one edge are one body
+
+- **Case.** SolidCraft's T of three sheets (100 x 40 either side of `y = 0` at `z = 2`, 100 x 22 standing on `y = 0`) was
+  stitched to 3 shells and 12 edges: each rim had two possible partners, so all three were `Left::Ambiguous`. Three edges
+  then lay on each other and the full check named them.
+- **Now** (`scx_stitch` `edges.rs`, `Build::crowds`): three or more pieces, every pair within coincidence (proved; under
+  `Proofs::Sample` a curved pair by the pin's sampled test, `Owed::JoinMatch`), every face a sheet's in one
+  region, and the faces' radial order proved, are one edge of all the faces. 1 shell, 10 edges, 8
+  vertices; `3k + 1` edges and `2k + 2` vertices for `k` sheets. This is what stitching the pair first and the third
+  after it already gave (PF2215's radial join).
+- **Decided before anything is joined.** `Draft::radial_order_across` reads the order from the separate edges, each at the
+  foot of one point; `radial_order` is its case of one edge. Sheets lying on each other tie, a chain whose ends are apart is
+  no group, and a solid's edge is not taken: these stay `Left::Ambiguous`. So does a curve that stands still where the
+  order is read (an empty span, valid: scx-check excuses it too), now `FinOrderError::Still` and no longer `Malformed`; the
+  stitch's radial join onto a two-face edge gives `EdgePending::Radial` for it, not a defect. A draft that lacks a curve or
+  a pcurve at any of the edges is a defect (`order_proved`).
+- **Read again after.** `order_fins` orders the joined edge from the kept curve, the projected pcurves and the accuracy
+  they raise. Should that tie where the first reading did not, the stitch is refused (`EdgePending::Radial`): the first
+  order is not kept and no part of the group is tried. No such case is known.
+- **Gap.** The gap reported is the widest from the kept curve, each read as a pair's is (`joined_gap`, which now holds the
+  whole rule: lines, two pieces of one curve and bounds within `GAP_WIDTH` owe nothing). One `Owed::JoinedGap` goes on the
+  edge however many were sampled, since a second would be placed on another edge; the decisions of all the pairs go there.
+- **The pin** joins the last two sheets given and leaves the third's edge on theirs (docs/12
+  `three-sheets-on-one-edge-joins-two`). Not ported: the answer depends on the order, and two edges in one place fail
+  scx's full check (`EdgesWithinCoincidence`).
+- **Facing.** The faces joined in pairs are turned one way before the groups are joined. Faces that meet only at an edge of
+  three or more keep the way each faces: no parity is read there.
+- **Callers.** `Want::Solid` still refuses such an edge as `SolidFault::Open`, which `offset_sheets` reads;
+  `Want::Closed` leaves the sheets open, as before. A STEP file's edge of three sheets still gets copies (PF3094).
+- **Tests.** `scx-stitch` `tee.rs`: the T, turned and tilted, three at angles, a cross, each in every order and on planes,
+  NURBS and both; two steps against one; a short upright sheet; the cases left open; edges run against each other in all
+  eight ways; three circles 2e-6 and 5e-6 apart under Prove, Defer and Sample. `edges.rs`: what admits a group.
+- sampled: no new site (`Owed::JoinMatch` and `Owed::JoinedGap`, both prove+sample). retries: none. slow-downs: a foot and a
+  normal for each sheet of a group, and for a curved one the gap search a pair has (SD393 under Prove); nothing where no
+  edge has two partners. `N` lines of three flat sheets each, stitched in one call (instructions, the call alone; main joins
+  none of them): 1 line, main 0.37M, here 0.43M; 400 lines, 220M and 241M; 1,600 lines, 939M and 1,032M. It grows with the
+  lines: a group lists its own pairs, and is not looked for among all pairs (1,554M at 1,600 lines so).
