@@ -1032,6 +1032,29 @@ pub(crate) fn end_surface_crossing(
     }
 }
 
+/// Where rail `k` of `run` crosses end face `f`'s surface, continued past the face, nearest
+/// `vertex` over the span of its trace (row `PF6777`; the pin's `rail_crossing_nearest`); `None`
+/// where it does not.
+pub(crate) fn end_surface_nearest(
+    run: &Run,
+    k: usize,
+    body: &Brep,
+    f: FaceId,
+    (vertex, span): (Point3, [f64; 2]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(None);
+    };
+    let fs = continued(body, f, budget, stop)?;
+    match nearest_on_surface(s, &fs, span, vertex, budget, stop) {
+        Ok(t) => Ok(Some(t)),
+        Err(Missed::NoCrossing) => Ok(None),
+        Err(m) => Err(m),
+    }
+}
+
 /// The end of a rail `s` (on face `support`) that runs past the vertex `v` along its edge on
 /// the end face `f` (`curve`, its vertex end at `near`), crossed at `t` of the scan `span`.
 /// Where the support's own seam ends at `v` (a closed face whose seam runs on from the

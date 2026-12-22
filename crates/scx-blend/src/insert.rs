@@ -14802,7 +14802,7 @@ impl Insert<'_> {
                     // where faces stand between the end faces, every edge but the side edges
                     // the rails end on keeps the vertex (row PF6777)
                     let kept = match c.held {
-                        Some(h) => !h.sides.contains(&x),
+                        Some(h) => !h.sides.contains(&Some(x)),
                         None => self
                             .draft
                             .edge(x)

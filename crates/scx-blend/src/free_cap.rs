@@ -228,7 +228,7 @@ pub(crate) fn side_line_plane(
 /// It asks nothing of the support's other edge at `v`, which may be a curve or run away from the
 /// round ([`corner::into_face`] reads that edge's line). `None` for a support that is no plane,
 /// or which `e` bounds twice.
-fn into_support(body: &Brep, s: FaceId, e: EdgeId, v: VertexId) -> Option<Vec3> {
+pub(crate) fn into_support(body: &Brep, s: FaceId, e: EdgeId, v: VertexId) -> Option<Vec3> {
     let f = body.face(s)?;
     let Surface::Plane(p) = f.surface() else {
         return None;
@@ -260,9 +260,12 @@ pub(crate) enum EndHold {
 /// other edges; `cliffs` whether the plan reads both side edges as cliffs between two end faces
 /// sharing an edge ([`crate::Corner::same_side`]).
 ///
-/// With faces between, the cliffs are read here: each side edge bends against `e` and is on the
-/// round's side of it. The round is then cut by the holding surface alone, continued, from one
-/// rail's end to the other's, whichever pieces the end's outline is split into.
+/// With faces between, the sides are read here ([`crowded_sides`]), and the round is cut by one
+/// surface alone, continued, from one rail's end to the other's, whichever pieces the end's
+/// outline is split into:
+/// - both side edges cliffs: the end face whose surface holds the other side edge;
+/// - one a cliff, the other support running on past `v`: the cliff's end face, the other rail
+///   run on to it.
 ///
 /// `None` for any other end, or where the end face is a plane (the free cap's own, [`walls`]).
 ///
@@ -294,35 +297,64 @@ pub(crate) fn end_hold(
             None
         });
     }
-    let Some((ends, sides)) = crowded_cliffs(body, (v, e), others, supports, mine) else {
-        return Ok(None);
-    };
-    let Some(face) = holding_end_face(body, others, supports, budget, stop)? else {
-        return Ok(None);
-    };
-    let [near, far] = if face == ends[0] {
-        [(supports[0], ends[0]), (supports[1], ends[1])]
-    } else {
-        [(supports[1], ends[1]), (supports[0], ends[0])]
-    };
-    Ok(Some(EndHold::Crowded(Held {
-        face: near.1,
+    let Some(Crowd {
+        ends,
         sides,
-        on: far.0,
-        meets: far.1,
+        cliffs,
+    }) = crowded_sides(body, (v, e), others, supports, mine)
+    else {
+        return Ok(None);
+    };
+    let first = match cliffs {
+        [true, true] => match holding_end_face(body, others, supports, budget, stop)? {
+            Some(face) => face == ends[0],
+            None => return Ok(None),
+        },
+        [one, other] if one != other => one,
+        _ => return Ok(None),
+    };
+    let mut order = [
+        (supports[0], ends[0], sides[0], cliffs[0]),
+        (supports[1], ends[1], sides[1], cliffs[1]),
+    ];
+    if !first {
+        order.reverse();
+    }
+    let [(_, face, side, _), (on, far, far_side, far_cliff)] = order;
+    let curved = body
+        .face(face)
+        .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)));
+    Ok(curved.then_some(EndHold::Crowded(Held {
+        face,
+        sides: [Some(side), far_cliff.then_some(far_side)],
+        on,
+        meets: if far_cliff { far } else { on },
     })))
 }
 
-/// The two end faces and the side edges, in the order of `supports`, of an end of a round
-/// between planes with faces between its end faces, one of them curved, where both side edges are
-/// cliffs on the round's side.
-fn crowded_cliffs(
+/// The sides of a round's end with faces between its two end faces, in the order of the
+/// supports.
+struct Crowd {
+    /// The end face across each support's side edge.
+    ends: [FaceId; 2],
+    /// Each support's own other edge at the vertex.
+    sides: [EdgeId; 2],
+    /// Whether each is a cliff on the round's side of the edge (it bends against the round's
+    /// edge); else its support runs on past the vertex.
+    cliffs: [bool; 2],
+}
+
+/// [`Crowd`] at an end of a round between planes, one of its end faces curved. `None` for any
+/// other end, or where a side is neither: a support runs on where its side edge bends as the
+/// round's edge does on the far side of it, or is a flat seam to another piece of its own plane
+/// clear of the round.
+fn crowded_sides(
     body: &Brep,
     (v, e): (VertexId, EdgeId),
     others: &[EdgeId],
     supports: [FaceId; 2],
     mine: Bend,
-) -> Option<([FaceId; 2], [EdgeId; 2])> {
+) -> Option<Crowd> {
     if others.len() < 4 || !corner::plane_round(body, e) {
         return None;
     }
@@ -344,55 +376,112 @@ fn crowded_cliffs(
         })
     };
     let sides = [side(supports[0])?, side(supports[1])?];
-    // whether the side edge between support `s` and end face `f` is a cliff on the round's side
+    // whether the side edge between support `s` and end face `f` is a cliff
     let cliff = |s: FaceId, f: FaceId, side: EdgeId| -> Option<bool> {
         let tau = leaving(body, side, v)?;
+        // into the plane support from its side edge: toward the round's edge, or away from it
+        // where the support's angle between the two is past a half turn
+        let into = up - tau * up.dot(tau);
+        let round = tau.dot(into_support(body, s, e, v)?);
+        let into = if round < 0.0 { -into } else { into };
         let n = if curved(f) {
             tangent_outward(body, f, v, Some(side))?
         } else {
             outward(body, f)?
         };
-        let across = (up - tau * up.dot(tau)).dot(n);
-        Some(
-            tau.dot(into_support(body, s, e, v)?) > ALONG
-                && match mine {
-                    Bend::Convex => across > corner::PIN_TANGENCY_SIN,
-                    Bend::Concave => across < -corner::PIN_TANGENCY_SIN,
-                },
-        )
+        let across = into.dot(n);
+        if across.abs() <= corner::PIN_TANGENCY_SIN {
+            // a flat seam: the support runs on over it, clear of the round's side
+            return (outward(body, s)?.dot(n) > 0.0 && round <= ALONG).then_some(false);
+        }
+        let cliff = match mine {
+            Bend::Convex => across > 0.0,
+            Bend::Concave => across < 0.0,
+        };
+        // a support that runs on has its side edge on the other side of the round's edge
+        (if cliff {
+            round.abs() > ALONG
+        } else {
+            round < -ALONG
+        })
+        .then_some(cliff)
     };
-    (cliff(supports[0], ends[0], sides[0])? && cliff(supports[1], ends[1], sides[1])?)
-        .then_some((ends, sides))
+    let cliffs = [
+        cliff(supports[0], ends[0], sides[0])?,
+        cliff(supports[1], ends[1], sides[1])?,
+    ];
+    Some(Crowd {
+        ends,
+        sides,
+        cliffs,
+    })
 }
 
 /// How a round ends on one curved end face with faces standing between the two end faces
 /// ([`EndHold::Crowded`]). The vertex stays, the edges between the end faces ending at it, and a
-/// new edge runs from it to the end of the rail on the other support, along the piece of that
-/// support's side edge that `face`'s surface holds.
+/// new edge runs from it to the end of the rail on the other support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Held {
     /// The end face whose surface closes the round.
     pub(crate) face: FaceId,
-    /// The side edges, each re-ended at its rail's end.
-    pub(crate) sides: [EdgeId; 2],
+    /// The side edges a rail ends on, each re-ended there.
+    pub(crate) sides: [Option<EdgeId>; 2],
     /// The other support, whose rail the new edge runs to.
     pub(crate) on: FaceId,
-    /// The other end face, which the new edge divides from `face`.
+    /// The face the new edge divides from `face`: the other end face, along the piece of the
+    /// other side edge that `face`'s surface holds; or `on` itself, where that support runs on
+    /// past the vertex.
     pub(crate) meets: FaceId,
 }
 
 impl Held {
     /// Whether the rails leave onto the faces the end was read by, `onto` in the order of
-    /// `supports`: the other support's onto [`Held::meets`], across the side edge the surface
-    /// holds, and the first's onto [`Held::face`]. A rail that ran on past a short side edge onto
-    /// the face beyond it does not: the held edge says nothing of that face.
+    /// `supports`: the first support's onto [`Held::face`], and the other's onto [`Held::meets`],
+    /// across the side edge the surface holds. A rail that ran on past a short side edge onto the
+    /// face beyond it does not: the held edge says nothing of that face. A support that runs on
+    /// past the vertex is not left at the end, so its rail's leave, further on, is not asked.
     pub(crate) fn takes(&self, supports: [FaceId; 2], onto: [FaceId; 2]) -> bool {
         supports.contains(&self.on)
-            && supports
-                .iter()
-                .zip(onto)
-                .all(|(&s, f)| f == if s == self.on { self.meets } else { self.face })
+            && supports.iter().zip(onto).all(|(&s, f)| {
+                if s == self.on {
+                    self.meets == self.on || f == self.meets
+                } else {
+                    f == self.face
+                }
+            })
     }
+}
+
+/// The rail of `run` at its end `end`, the vertex `v`, on the support that runs on past the
+/// vertex, where one curved end face closes the round ([`EndHold::Crowded`] with
+/// [`Held::meets`] that support): the rail ends where it crosses the end face's surface, not at
+/// its leave further on (row `PF6777`). The hold, and the rail's index.
+///
+/// Read by the plan, which passes over that one leave, and by the construction, which clips the
+/// rail: `None` where a rail has no leave there or leaves onto a face the end was not read by.
+pub(crate) fn running_rail(
+    plan: &Plan,
+    run: &crate::trace::Run,
+    leaves: &[crate::leave::Leave],
+    (v, end): (VertexId, usize),
+) -> Option<(Held, usize)> {
+    let Some(EndHold::Crowded(h)) = plan.corner(v).and_then(crate::Corner::hold) else {
+        return None;
+    };
+    if h.meets != h.on {
+        return None;
+    }
+    let onto = |rail: usize| {
+        leaves
+            .iter()
+            .find(|l| l.rail() == rail && l.end() == end)
+            .map(crate::leave::Leave::onto)
+    };
+    let supports = corner::split_faces(plan, run, end);
+    if !h.takes(supports, [onto(0)?, onto(1)?]) {
+        return None;
+    }
+    Some((h, supports.iter().position(|&f| f == h.on)?))
 }
 
 /// The free cap of a plain end, at a vertex of three edges, whose section crosses a step's
