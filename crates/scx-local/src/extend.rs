@@ -3055,6 +3055,14 @@ impl Grow<'_, '_> {
                 self.work.budget,
                 self.work.stop,
             )
+            .map(|across| {
+                self.owed.extend(across.sampled.map(|owed| Owing {
+                    owed,
+                    at: Some(Entity::Face(face)),
+                    basis: Basis::Sampled { owed },
+                }));
+                across.by
+            })
         } else {
             scx_surface::extend_by_distance_at(
                 &pieces.surface,

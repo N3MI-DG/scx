@@ -49,7 +49,7 @@ mod offset_across;
 mod sides;
 mod uniform;
 
-pub use offset_across::extend_offset_across;
+pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
 pub use uniform::distance_is_uniform;
 
@@ -977,6 +977,18 @@ pub fn extend_offset_by_distance(
     let base_dom = flipped(dom, flip);
     let base_side = offset_side(side, flip);
     let base = extend_by_distance(o.base(), base_dom, base_side, distance, how)?;
+    offset_of_grown(o, base, budget, stop)
+}
+
+/// Offset `o` over its base as `base` grew it ([`extend_offset_by_distance`], whose bounds it
+/// carries).
+fn offset_of_grown(
+    o: &Offset,
+    base: ByDistance,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ByDistance> {
+    let flip = o.flip();
     let (surface, to) = offset_over(o, base.extended.surface.clone(), base.to, budget, stop)?;
     Ok(ByDistance {
         extended: Extended {

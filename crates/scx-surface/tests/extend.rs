@@ -948,6 +948,8 @@ fn an_offset_is_extended_by_the_distance_across_itself() {
                 &Stop::new(),
             )
             .unwrap();
+            assert_eq!(e.sampled, None, "{d} {side:?}");
+            let e = e.by;
             let to = e.to.x_interval();
             // the parabola is even: read from its vertex, or from x = 1
             let (from, end) = match side {
@@ -956,7 +958,8 @@ fn an_offset_is_extended_by_the_distance_across_itself() {
                 _ => (1.0, to.max()),
             };
             let ran = parabola_arc(end) - parabola_arc(from) + d * (turned(end) - turned(from));
-            assert!((ran - 0.75).abs() < 1e-7, "{d} {side:?}: {ran}");
+            // proved: the closed form's miss is within the bound, but for its own rounding
+            assert!((ran - 0.75).abs() < e.bound + 1e-14, "{d} {side:?}: {ran}");
             assert!(e.bound < 1e-7, "{d} {side:?}: {}", e.bound);
         }
     }

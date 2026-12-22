@@ -195,4 +195,5 @@ owed_kinds! {
     HelixFit = 70, "helix_fit", "solidcore::primitive::api_curves::create_helix", pending;
     SectorSampled = 73, "sector_sampled", "solidcore::topology::edgeuse::p2::is_convex_radial_sector", pending;
     CrossingNewton = 75, "crossing_newton", "none", pending;
+    OffsetLength = 76, "offset_length", "none", pending;
 }
