@@ -437,6 +437,70 @@ fn circle_on_arc_is_certified_by_its_gap_and_angles() {
     assert!(circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-5));
 }
 
+/// PF6779: the ellipse a plane leaning 30 degrees cuts a unit cylinder in, where it runs up to the
+/// cylinder's rim at z = 0. The plane is 4e-6 short of touching the rim, so the ellipse is 6.9e-6
+/// over it at the rim's nearest point and meets it 0.0028 away. That piece is within 1.2e-5 of the rim and
+/// not within 6e-6; a piece as long again, a quarter turn from there, or a rim that ends before it, is not.
+#[test]
+fn ellipse_on_arc_bounds_a_short_piece_by_its_ends_and_sagittas() {
+    use scx_curve::circle_gap::ellipse_on_arc;
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let rim = Circle::new(
+        Frame::new(pt([0.0; 3]), up, x).unwrap(),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    // the plane z = sqrt(3) (x - 1 + 4e-6), along (1, 0, sqrt(3)) and y
+    let (off, lean) = (4e-6, 3.0_f64.sqrt());
+    let frame = Frame::new(
+        pt([0.0, 0.0, lean * (off - 1.0)]),
+        Vec3::new(-lean, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, lean),
+    )
+    .unwrap();
+    let cut = Ellipse::new(
+        frame,
+        Length::from_mm(2.0),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let meet = fmath::acos(1.0 - off);
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let whole = q(0.0, TAU);
+    assert!((cut.point(meet) - pt([1.0 - off, fmath::sin(meet), 0.0])).length() < 1e-9);
+    assert!(ellipse_on_arc(&cut, q(0.0, meet), &rim, whole, 1.2e-5));
+    assert!(!ellipse_on_arc(&cut, q(0.0, meet), &rim, whole, 6e-6));
+    assert!(!ellipse_on_arc(
+        &cut,
+        q(0.0, 2.0 * meet),
+        &rim,
+        whole,
+        1.2e-5
+    ));
+    assert!(!ellipse_on_arc(&cut, q(0.0, PI / 2.0), &rim, whole, 1.2e-5));
+    assert!(ellipse_on_arc(
+        &cut,
+        q(0.0, meet),
+        &rim,
+        q(-0.1, 0.1),
+        1.2e-5
+    ));
+    assert!(!ellipse_on_arc(
+        &cut,
+        q(0.0, meet),
+        &rim,
+        q(0.001, 1.0),
+        1.2e-5
+    ));
+}
+
 /// `PF1179`: a bore's rim exactly the tolerance inside a clipped sphere's rim, one plane, one
 /// centre away from the origin, is on the rim's whole arc at the coincidence reach (the
 /// tolerance plus the rounding of copies at the operands' size): `circle_on_arc`'s certified

@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
-use scx_curve::circle_gap::circle_on_arc;
+use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
@@ -12680,7 +12680,7 @@ fn on_edge(
 /// the arc is within its sagitta of its chord (`PT18b`: a cap circle grazing a box side a
 /// hair inside its tangent, where the window opens past the corner the merge holds). A circle
 /// also holds on a circular boundary edge whose arc it stays within coincidence of over the
-/// whole gap ([`circle_on_arc`], `PF2233`). On a closed curve the point beyond may be a period
+/// whole gap ([`circle_on_arc`], `PF2233`), and so does an ellipse ([`ellipse_on_arc`], PF6779). On a closed curve the point beyond may be a period
 /// on or back. A piece open at both ends has each end carried so, to two different points.
 /// `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
@@ -12778,6 +12778,22 @@ fn bridged(
     })
 }
 
+/// Whether a circle or an ellipse over `t` is within `reach` of `rim` over `interval`; `false` for any
+/// other curve.
+fn conic_on_arc(
+    curve: &Curve,
+    t: Extent1d,
+    rim: &scx_curve::Circle,
+    interval: Extent1d,
+    reach: f64,
+) -> bool {
+    match curve {
+        Curve::Circle(c) => circle_on_arc(c, t, rim, interval, reach),
+        Curve::Ellipse(e) => ellipse_on_arc(e, t, rim, interval, reach),
+        _ => false,
+    }
+}
+
 /// Whether the gap of `curve` from its open end `open` to the cut at `at` (the merged point
 /// `i`) lies on a boundary edge of `of`, as [`bridged`] reads it.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
@@ -12822,7 +12838,9 @@ fn gap_on_edge(
     // flat face's rim by up to the coincidence, the two touching at the point the merge
     // holds, `PF2233`): [`circle_on_arc`], a certified bound over the gap's whole arc, at
     // the edge's coincidence as below.
-    if let (Curve::Circle(c), Some(gap)) = (curve, gap) {
+    // An ellipse too, by [`ellipse_on_arc`] (PF6779: a pocket's leaning side cuts a hole's wall in
+    // one, and at the hole's rim runs 4e-6 inside the point the two are merged at).
+    if let (Curve::Circle(_) | Curve::Ellipse(_), Some(gap)) = (curve, gap) {
         let size = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
         let arc = first.iter().any(|&e| {
             (second.contains(&e) || holds(e))
@@ -12844,7 +12862,7 @@ fn gap_on_edge(
                         far,
                     )
                     .mm();
-                    circle_on_arc(c, gap, rim, *interval, reach)
+                    conic_on_arc(curve, gap, rim, *interval, reach)
                 })
         });
         if arc {

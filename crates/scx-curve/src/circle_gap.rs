@@ -5,7 +5,7 @@
 //! the checker (a coplanar circle scored against a face bounded by a circle, PF1179), so a tie
 //! at the coincidence reach is decided once, kernel-wide.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -14,7 +14,7 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Circle, Curve, Hyperbola};
+use crate::{Circle, Curve, Ellipse, Hyperbola};
 
 /// The signed distance of a circle or an ellipse from the plane through `o` with unit
 /// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
@@ -294,6 +294,52 @@ pub fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, re
     let lo = interval.min() - slack;
     let first = start + turned.min(0.0);
     lo + (first - lo).rem_euclid(TAU) + turned.abs() <= interval.max() + slack
+}
+
+/// Whether every point of the ellipse `a` over `t`, a short piece, is within `reach` of the circle `b`
+/// over `interval`. The piece is within its sagitta of its chord (the larger semi-axis times
+/// `1 - cos(sweep / 2)`); a point of the chord is no further from the chord between its ends' feet on `b`
+/// than the further end is from its foot; and that chord is within `b`'s own sagitta of `b`. Their
+/// sum is the bound. `false` for a piece that sweeps more than a quarter turn of either.
+#[must_use]
+pub fn ellipse_on_arc(
+    a: &Ellipse,
+    t: Extent1d,
+    b: &Circle,
+    interval: Extent1d,
+    reach: f64,
+) -> bool {
+    let sweep = t.max() - t.min();
+    let (rb, on) = (b.radius().mm(), b.frame());
+    if sweep > FRAC_PI_2 || rb <= reach {
+        return false;
+    }
+    // each end's angle on `b`, and its distance from its foot there
+    let foot = |s: f64| {
+        let d = a.point(s) - on.origin();
+        let [x, y, z] = [on.x(), on.y(), on.z()].map(|axis| d.dot(axis.as_vec()));
+        (
+            fmath::atan2(y * b.sense().sign(), x),
+            fmath::hypot(fmath::hypot(x, y) - rb, z),
+        )
+    };
+    let ((first, p), (last, q)) = (foot(t.min()), foot(t.max()));
+    let turned = (last - first + PI).rem_euclid(TAU) - PI;
+    if turned.abs() > FRAC_PI_2 {
+        return false;
+    }
+    let sagitta = |r: f64, sweep: f64| {
+        let s = fmath::sin(sweep / 4.0);
+        2.0 * r * s * s
+    };
+    let gap =
+        p.max(q) + sagitta(a.semi_x().mm().max(a.semi_y().mm()), sweep) + sagitta(rb, turned.abs());
+    if gap > reach {
+        return false;
+    }
+    let least = first + turned.min(0.0);
+    let lo = interval.min();
+    interval.max() - lo >= TAU || lo + (least - lo).rem_euclid(TAU) + turned.abs() <= interval.max()
 }
 
 /// Whether the angle of `a`'s point about `b`'s axis never turns back over `t`: its rate's
