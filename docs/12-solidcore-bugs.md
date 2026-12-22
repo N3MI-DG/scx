@@ -5794,3 +5794,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): yes; on the normal the gap is 0, which is more than -1.
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+
+### `trim-cuts-at-a-touch`
+
+**solidcore trims and splits a sheet along a line where the tool only touches it: the user gets half the sheet, or two halves with a new edge, from a tool that never passes through it.**
+- Input: the strip of the r 5 cylinder over +-0.5 rad, 10 long (area 50), against its tangent plane, `trim_sheet` with a point on one side and `split_sheet`; the plane against the strip; two cylinders tangent along a ruling, outside and inside; the strip's NURBS image; the strip dipping `d` past the plane. At sizes 0.1, 1 and 100.
+- Truth: a tool that does not pass through a sheet separates nothing. A dip past it and back no deeper than the coincidence of the two (the resolution, 1e-5 by default) is not told from a touch.
+- solidcore (pin 54472e42f5): 25 of 50 kept, `[25, 25]` on splitting, in every one of these; the same for `d` = 2e-6. From `d` = 1.1e-5 it cuts at both lines, as it should, but at size 0.1 and `d` = 1.1e-5 one of its three pieces has area 0.
+- scx (PF6582): refused by name, `TrimRefusal::OnlyTouches`, in `trim`, `trim_by` and `split_sheet`, the target untouched; a dip deeper than the coincidence cuts at both lines; a touch beside a crossing leaves the crossing alone. Split Face (`split_faces`) is an imprint and still draws the line. `crates/scx-boolean/tests/trim.rs` from `a_touch_or_a_dip_within_the_coincidence_does_not_cut` on.
+- Row: none (scx differs on purpose). Seen: pin 54472e42f5.

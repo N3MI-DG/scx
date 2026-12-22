@@ -832,3 +832,360 @@ fn an_l_standing_on_a_floor_parts_its_inside_corner() {
         TrimRefusal::DoesNotCut
     ));
 }
+
+/// The cylinder sheet of radius `r` about z over y >= 0, from z = 0 to `len`, made in `doc`.
+fn bow(r: f64, len: f64, doc: Document) -> Brep {
+    let mut s = SheetDraft::new();
+    s.doc = doc;
+    let low = s.arc(r, 0.0, 0.0, PI);
+    let (left, l) = s.line([-r, 0.0, 0.0], [-r, 0.0, len]);
+    let high = s.arc(r, len, 0.0, PI);
+    let (right, rs) = s.line([r, 0.0, len], [r, 0.0, 0.0]);
+    let cyl = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    s.face(
+        Surface::Cylinder(cyl),
+        vec![
+            (low, Sense::Forward),
+            (left, l),
+            (high, Sense::Reversed),
+            (right, rs),
+        ],
+    );
+    s.finish()
+}
+
+/// The wall y = `y` over x in +-`half`, z in 0..`len`, made in `doc`; parted into two faces
+/// along x = `parted` where given.
+fn wall(y: f64, half: f64, len: f64, parted: Option<f64>, doc: Document) -> Brep {
+    let mut s = SheetDraft::new();
+    s.doc = doc;
+    let xs: Vec<f64> = core::iter::once(-half)
+        .chain(parted)
+        .chain([half])
+        .collect();
+    for w in xs.windows(2) {
+        s.polygon(
+            &[
+                [w[0], y, 0.0],
+                [w[1], y, 0.0],
+                [w[1], y, len],
+                [w[0], y, len],
+            ],
+            [0.0, -1.0, 0.0],
+        );
+    }
+    s.finish()
+}
+
+/// One face on the exact NURBS image of the surface of the face of `b`, over its uv box.
+fn as_nurbs(b: &Brep) -> Brep {
+    let f = b.faces().next().unwrap();
+    let over = f.uv_box().unwrap();
+    let n = match f.surface() {
+        Surface::Cylinder(c) => c.to_nurbs(&over).unwrap(),
+        Surface::Plane(p) => p.to_nurbs(&over).unwrap(),
+        _ => panic!("not a test surface"),
+    };
+    on_net(&n)
+}
+
+fn on_net(n: &scx_nurbs_surface::NurbsSurface<3>) -> Brep {
+    let on = Surface::Nurbs(std::sync::Arc::new(n.clone()));
+    let loops = scx_brep::iso_face::box_loops(&n.domain()).unwrap();
+    scx_brep::iso_face::iso_sheet(
+        &on,
+        n,
+        loops,
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
+}
+
+fn run_in<T>(doc: Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The split's piece areas, smallest first, or its trim refusal; the trim's kept area by the
+/// pick checked against them, or refused alike.
+fn parted(name: &str, target: &Brep, tool: &Brep, pick: [f64; 3], doc: Document) -> Vec<f64> {
+    let whole = area(target);
+    let cut = run_in(doc, |cx| split_sheet(target, tool, cx));
+    let kept = run_in(doc, |cx| trim(target, tool, &[pt(pick)], cx));
+    let cut = match cut {
+        Ok(c) => c,
+        Err(BooleanError::Refused(BooleanRefusal::Trim(TrimRefusal::OnlyTouches))) => {
+            assert_eq!(refusal(kept), TrimRefusal::OnlyTouches, "{name}: trim");
+            return Vec::new();
+        }
+        Err(e) => panic!("{name}: {e:?}"),
+    };
+    let mut got: Vec<f64> = cut.iter().map(|d| area(&d.body)).collect();
+    got.sort_by(f64::total_cmp);
+    assert!(got[0] > 0.0, "{name}: {got:?}");
+    let sum: f64 = got.iter().sum();
+    assert!(
+        (sum - whole).abs() <= 1e-8 * whole,
+        "{name}: {sum} of {whole}"
+    );
+    let kept = area(&kept.unwrap().body);
+    assert!(
+        got.iter().any(|a| (a - kept).abs() <= 1e-8 * whole),
+        "{name}: kept {kept} of {got:?}"
+    );
+    got
+}
+
+fn near(name: &str, got: &[f64], want: &[f64]) {
+    assert_eq!(got.len(), want.len(), "{name}: {got:?}, want {want:?}");
+    for (g, w) in got.iter().zip(want) {
+        // The root of the dip's own rounding, on a cut that crosses at a small angle.
+        let tol = 1e-6 * want.iter().sum::<f64>();
+        assert!((g - w).abs() <= tol, "{name}: {got:?}, want {want:?}");
+    }
+}
+
+/// PF6582: a tool that rests on the target along a line, or dips past it and back by no more
+/// than the coincidence, does not cut it, whichever is the target and at any size; a deeper
+/// dip cuts at both its lines. A cylinder sheet of radius `r` over y >= 0 against the wall
+/// y = r - d: past the wall by `d` over the angle +-acos(1 - d / r). The pin cuts at the
+/// touch and at a 2e-6 dip (docs/12 `trim-cuts-at-a-touch`).
+#[test]
+fn a_touch_or_a_dip_within_the_coincidence_does_not_cut() {
+    let doc = Document::default();
+    for s in [0.1, 1.0, 100.0] {
+        let (r, len, half) = (10.0 * s, 8.0 * s, 12.0 * s);
+        let tube = bow(r, len, doc);
+        for (d, cuts) in [
+            (0.0, false),
+            (2e-6, false),
+            (9e-6, false),
+            (1e-5, false),
+            (1.1e-5, true),
+            (3e-5, true),
+            (1e-4, true),
+        ] {
+            let flat = wall(r - d, half, len, None, doc);
+            let a = scx_num::fmath::acos(1.0 - d / r);
+            let name = format!("size {s}, dip {d:e}");
+            let on_tube = [r * cos(0.3), r * sin(0.3), 0.5 * len];
+            let got = parted(&format!("{name}, tube"), &tube, &flat, on_tube, doc);
+            let side = (0.5 * PI - a) * r * len;
+            let want = [2.0 * a * r * len, side, side];
+            near(&name, &got, if cuts { &want } else { &[] });
+            let got = parted(
+                &format!("{name}, wall"),
+                &flat,
+                &tube,
+                [0.8 * r, r - d, 0.5 * len],
+                doc,
+            );
+            let side = (half - r * sin(a)) * len;
+            let want = [2.0 * r * sin(a) * len, side, side];
+            near(&name, &got, if cuts { &want } else { &[] });
+        }
+    }
+}
+
+/// The dip is read against the document's resolution, not a length of its own: at 1e-4 a dip
+/// of 3e-5 is a touch, at 1e-6 one of 2e-6 cuts.
+#[test]
+fn a_dip_is_read_at_the_documents_resolution() {
+    for (res, d, n) in [(1e-4, 3e-5, 0), (1e-4, 1.2e-4, 3), (1e-6, 2e-6, 3)] {
+        let doc = Document::with_resolution(
+            scx_num::units::Resolution::new(Length::from_mm(res)).unwrap(),
+        );
+        let tube = bow(10.0, 8.0, doc);
+        let flat = wall(10.0 - d, 12.0, 8.0, None, doc);
+        let name = format!("resolution {res:e}, dip {d:e}");
+        assert_eq!(
+            parted(&name, &tube, &flat, [9.0, 19.0_f64.sqrt(), 4.0], doc).len(),
+            n,
+            "{name}"
+        );
+        assert_eq!(
+            parted(&name, &flat, &tube, [8.0, 10.0 - d, 4.0], doc).len(),
+            n,
+            "{name}"
+        );
+    }
+}
+
+/// Neither a tool parted into two faces nor its NURBS image answers another way: the wall
+/// parted along the touch line, beside it inside the dip, and well off it.
+#[test]
+fn a_tool_in_two_faces_or_as_nurbs_touches_the_same() {
+    let doc = Document::default();
+    let tube = bow(10.0, 8.0, doc);
+    let pick = [9.0, 19.0_f64.sqrt(), 4.0];
+    for (d, n) in [(0.0, 0), (2e-6, 0), (3e-5, 3)] {
+        for at in [0.0, 0.003, 5.0] {
+            let flat = wall(10.0 - d, 12.0, 8.0, Some(at), doc);
+            let name = format!("dip {d:e}, parted at {at}");
+            assert_eq!(parted(&name, &tube, &flat, pick, doc).len(), n, "{name}");
+        }
+        let flat = wall(10.0 - d, 12.0, 8.0, None, doc);
+        let name = format!("dip {d:e}, NURBS tube");
+        let got = parted(&name, &as_nurbs(&tube), &flat, pick, doc);
+        assert_eq!(got.len(), n, "{name}");
+    }
+    let (nt, nw) = (as_nurbs(&tube), as_nurbs(&wall(10.0, 12.0, 8.0, None, doc)));
+    for (name, target, tool, pick) in [
+        ("tube by NURBS wall", &tube, &nw, pick),
+        ("NURBS wall by tube", &nw, &tube, [8.0, 10.0, 4.0]),
+        (
+            "wall by NURBS tube",
+            &wall(10.0, 12.0, 8.0, None, doc),
+            &nt,
+            [8.0, 10.0, 4.0],
+        ),
+    ] {
+        assert!(parted(name, target, tool, pick, doc).is_empty(), "{name}");
+    }
+}
+
+/// A NURBS tool that dips past the wall deeper than the coincidence cuts it at both lines, as
+/// the cylinder it is the image of does; one within it is never a cut, though how deep it goes
+/// may be left unproved and said so.
+#[test]
+fn a_nurbs_tools_dip_cuts_past_the_coincidence_only() {
+    let doc = Document::default();
+    let tool = as_nurbs(&bow(10.0, 8.0, doc));
+    for d in [1.1e-5, 1.5e-5, 3e-5, 1e-4] {
+        let flat = wall(10.0 - d, 12.0, 8.0, None, doc);
+        let name = format!("dip {d:e}");
+        let got = parted(&name, &flat, &tool, [8.0, 10.0 - d, 4.0], doc);
+        assert_eq!(got.len(), 3, "{name}: {got:?}");
+    }
+    for d in [2e-6, 9e-6] {
+        let flat = wall(10.0 - d, 12.0, 8.0, None, doc);
+        let got = run_in(doc, |cx| split_sheet(&flat, &tool, cx));
+        assert!(
+            matches!(
+                got,
+                Err(
+                    BooleanError::Refused(BooleanRefusal::Trim(TrimRefusal::OnlyTouches))
+                        | BooleanError::Unsupported(
+                            scx_boolean::BooleanUnsupported::TouchDepth { .. }
+                        )
+                )
+            ),
+            "dip {d:e}: {got:?}"
+        );
+    }
+}
+
+/// A sheet folded along the z axis at y = 10: legs to `a` and `b` (x, y).
+fn folded(a: [f64; 2], b: [f64; 2]) -> Brep {
+    let mut s = SheetDraft::new();
+    for (p, q) in [(a, [0.0, 10.0]), ([0.0, 10.0], b)] {
+        s.polygon(
+            &[
+                [p[0], p[1], 0.0],
+                [q[0], q[1], 0.0],
+                [q[0], q[1], 8.0],
+                [p[0], p[1], 8.0],
+            ],
+            [q[1] - p[1], p[0] - q[0], 0.0],
+        );
+    }
+    s.finish()
+}
+
+/// A tool's fold resting on the target, both its faces on one side, is a touch; with its
+/// faces on opposite sides the tool passes through at the fold and cuts there.
+#[test]
+fn a_fold_rests_on_one_side_or_passes_through() {
+    let doc = Document::default();
+    let flat = wall(10.0, 6.0, 8.0, None, doc);
+    let pick = [3.0, 10.0, 4.0];
+    let rests = folded([-5.0, 13.0], [5.0, 13.0]);
+    assert!(parted("rests", &flat, &rests, pick, doc).is_empty());
+    let through = folded([-5.0, 13.0], [5.0, 4.0]);
+    near(
+        "through",
+        &parted("through", &flat, &through, pick, doc),
+        &[48.0, 48.0],
+    );
+}
+
+/// The sheet y = k x^2 (x - a) over x in lo..hi, z in 0..`len`, exactly: a cubic net.
+fn cubic(k: f64, a: f64, [lo, hi]: [f64; 2], len: f64) -> Brep {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    // The polar form of k (x^3 - a x^2).
+    let pole = |u: f64, v: f64, w: f64| {
+        let y = k * (u * v * w - a * (u * v + v * w + w * u) / 3.0);
+        [(u + v + w) / 3.0, y]
+    };
+    let row = [
+        pole(lo, lo, lo),
+        pole(lo, lo, hi),
+        pole(lo, hi, hi),
+        pole(hi, hi, hi),
+    ];
+    let points = row
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], len]])
+        .collect();
+    on_net(
+        &NurbsSurface::new(
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// Each contact is read by itself. y = k x^2 (x - a) touches y = 0 at x = 0 and crosses it at
+/// x = a, going 4 k a^3 / 27 below between: only the crossing cuts, and a pick on the touch
+/// keeps the piece it is in. Where a = 0 the sheet crosses at its inflection, the normals
+/// parallel there, and is cut in two.
+#[test]
+fn a_touch_beside_a_crossing_leaves_the_crossing() {
+    let doc = Document::default();
+    let flat = wall(0.0, 4.0, 10.0, None, doc);
+    for (name, k, a) in [
+        ("touch at 0, crossing at 1", 0.1, 1.0),
+        ("crossing at 0.06, 3.2e-5 deep between", 1.0, 0.06),
+        ("inflection", 0.1, 0.0),
+    ] {
+        let sheet = cubic(k, a, [-2.0, 2.0], 10.0);
+        let got = parted(name, &sheet, &flat, [2.0, k * 4.0 * (2.0 - a), 5.0], doc);
+        assert_eq!(got.len(), 2, "{name}: {got:?}");
+        // The other way the crossing parts the wall [-4, 4] x 10 at x = a.
+        near(
+            name,
+            &parted(name, &flat, &sheet, [3.0, 0.0, 5.0], doc),
+            &[10.0 * (4.0 - a), 10.0 * (4.0 + a)],
+        );
+        if a > 0.0 {
+            let on_touch = run(|cx| trim(&sheet, &flat, &[pt([0.0, 0.0, 5.0])], cx)).unwrap();
+            assert_eq!(on_touch.body.faces().len(), 1, "{name}");
+        }
+    }
+}
+
+/// Split Face is an imprint: it still draws the line where the tool only touches.
+#[test]
+fn split_faces_still_imprints_a_touch() {
+    let doc = Document::default();
+    let tube = bow(10.0, 8.0, doc);
+    let flat = wall(10.0, 12.0, 8.0, None, doc);
+    let face = tube.faces().next().unwrap().id();
+    let tool = scx_boolean::Tool::Sheet {
+        sheet: &flat,
+        facing: flat.faces().next().unwrap().id(),
+    };
+    let done = run(|cx| scx_boolean::split_faces(&tube, &[face], &[tool], cx)).unwrap();
+    assert_eq!(done.body.faces().len(), 2);
+}

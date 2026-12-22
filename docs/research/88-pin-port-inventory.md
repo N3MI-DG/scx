@@ -142548,3 +142548,28 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+
+## PF6582 as built (2026-12-22)
+
+A tool that only touches a sheet does not cut it, in `trim`, `trim_by` and `split_sheet` (beyond
+the pin, docs/12 `trim-cuts-at-a-touch`).
+
+- `trim::cut_regions` takes the sections once (`split_faces::cuts_of`), imprints them and asks
+  `grazing::crossing` which are cuts. Where all go: `TrimRefusal::OnlyTouches`, the target
+  untouched. Where some go, the rest are imprinted afresh (`split_faces::imprinted`), so no edge,
+  face split or lineage of a touch is left. A cut that parted nothing stays `DoesNotCut`.
+  `split_faces` itself is unchanged: an imprint.
+- `grazing`: each cut's two sides are read at points of the pieces beside it past the coincidence
+  (`coincident` of the resolution and the two faces' accuracies, and the coordinates' rounding).
+  One side: a touch. A piece with no such point is a dip once every point of it is proved within
+  the coincidence: its uv box halved, each part's distance from a plane, cylinder, cone, sphere or
+  torus enclosed to second order (`heights`). The cuts around it go. A traced tangent line is
+  dropped only with the same proof over the pieces beside it, or over the tool's face against the
+  target's surface; a closed form's by its own depth rule.
+- A tool's open edge lying in the target stays a cut (PF5167). A fold is read on both its faces.
+- Not proved: a dip of a NURBS or procedural tool that no read point shows to be past the
+  coincidence is `BooleanUnsupported::TouchDepth`, not a guess.
+- A cut along one of the target's own joins makes no new edge and is no cut, as before.
+- `// perf:` a few feet a cut on every trim and split; a second stage 5 where a touch goes and a
+  crossing stays.
