@@ -17,7 +17,7 @@
 //! **A flat net** (row `PF6926`). The flat face may itself be a net, a plane's NURBS twin: the
 //! proof reads only a direction `n` and an enclosure `R` of the face's heights along it, and
 //! any pair of surfaces has those. With no plane in the pair, the first net whose control
-//! points all lie within the allowance of the plane through its corners is the flat face. A
+//! points' heights over the plane through its corners span less than the allowance is the flat face. A
 //! round's end on such a face got no side band (its pcurve runs across the round's net) and
 //! was asked whole: the intersector swept the crease to the resolution, up to 16.8 million
 //! units a pair where the same pair on a plane takes some hundreds.
@@ -73,6 +73,7 @@
 //! The work is charged to the pair's budget whether the pair is decided or not, so the search
 //! that follows has what is left, and a charge that fails here is lost to the pair's grant.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
@@ -124,59 +125,118 @@ fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
     }
 }
 
-/// The flat face of `faces`, the other, a net, and the direction `n` the heights are read
-/// along: a plane's normal as stored; with no plane, the first net that is flat
-/// ([`net_level`]) and its normal.
-fn plane_and_wall([a, b]: [Face<'_>; 2], allowed: f64) -> Option<(Face<'_>, Face<'_>, Vec3)> {
-    match (a.surface(), b.surface()) {
-        (Surface::Plane(p), s) => net_of(s).map(|_| (a, b, p.frame().z().as_vec())),
-        (s, Surface::Plane(p)) => net_of(s).map(|_| (b, a, p.frame().z().as_vec())),
-        (sa, sb) => {
-            let (na, nb) = (net_of(sa)?, net_of(sb)?);
-            net_level(na, allowed)
-                .map(|n| (a, b, n))
-                .or_else(|| net_level(nb, allowed).map(|n| (b, a, n)))
+/// What the crease proofs keep of a NURBS face for its other pairs in one check.
+#[derive(Debug)]
+pub(in crate::cross) struct Kept<'a> {
+    /// Its whole knot spans, as the wall's cells read them.
+    along: AlongKept<'a>,
+    /// Its heights along its own normal, once asked ([`Heights::of`]).
+    heights: OnceCell<Option<Heights>>,
+}
+
+impl<'a> Kept<'a> {
+    fn new(surface: &'a Surface) -> Self {
+        Self {
+            along: AlongKept::new(surface),
+            heights: OnceCell::new(),
         }
     }
 }
 
-/// The normal of the plane through `net`'s corners where every control point's height over it
-/// is within `allowed` of the first's. Sizing only, a choice of whether the proof is tried: it
-/// reads a net's points up to the first too far off, so a curved net costs a few products. The
-/// proof reads the heights again, as intervals ([`net_heights`]).
-fn net_level(net: &NurbsSurface<3>, allowed: f64) -> Option<Vec3> {
-    let n = net_normal(net)?;
-    let base = Point3::from(*net.points().get(0, 0)?);
-    net.points()
-        .points()
-        .iter()
-        .all(|&p| n.dot(Point3::from(p) - base).abs() <= allowed)
-        .then_some(n)
+/// A net's heights over the plane through its corners.
+#[derive(Clone, Copy, Debug)]
+struct Heights {
+    /// That plane's normal ([`net_normal`]): any direction serves the proof.
+    normal: Vec3,
+    /// The hull of `normal . P` over every control point `P`.
+    range: Ivl,
 }
 
-/// An enclosure of `n . S` over `over` for the net `net` of `surface` ("Heights"): the hull of
-/// its control points' heights, which holds every point over its domain (positive weights),
-/// and, where a pcurve's enclosure runs out of the domain, as far again as the height changes
-/// over that step. Read from the points and not as [`Surface::along`], whose partials are
+impl Heights {
+    /// `None` where the corners give no normal or a weight is not positive (the hull then
+    /// does not hold the net).
+    fn of(net: &NurbsSurface<3>) -> Option<Self> {
+        let normal = net_normal(net)?;
+        if net
+            .weights()
+            .is_some_and(|w| w.points().iter().any(|&w| w.is_nan() || w <= 0.0))
+        {
+            return None;
+        }
+        let [x, y, z] = [normal.x, normal.y, normal.z].map(Ivl::from);
+        let range = net
+            .points()
+            .points()
+            .iter()
+            .map(|p| x * Ivl::from(p[0]) + y * Ivl::from(p[1]) + z * Ivl::from(p[2]))
+            .reduce(Ivl::hull)?;
+        Some(Self { normal, range })
+    }
+}
+
+/// The flat face of a pair, the other, a net, and the direction `n` the heights are read along.
+struct Sides<'a> {
+    flat: Face<'a>,
+    wall: Face<'a>,
+    n: Vec3,
+    /// The flat face's heights where it is a net.
+    heights: Option<Heights>,
+}
+
+/// The [`Sides`] of `faces`: a plane and its normal as stored; with no plane, the first net
+/// whose heights span less than the allowance, and its own normal. That span is in the bound of
+/// "Beside the edge", so a net any less flat could not be proved clear.
+///
+/// perf: PF6926: every control point of a net is read here, not charged: once a face in one
+/// check, whatever the number of its pairs (`kept`).
+fn plane_and_wall<'a>(
+    [a, b]: [Face<'a>; 2],
+    allowed: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+) -> Option<Sides<'a>> {
+    let on_plane = |flat, wall: Face<'a>, n| {
+        net_of(wall.surface()).map(|_| Sides {
+            flat,
+            wall,
+            n,
+            heights: None,
+        })
+    };
+    match (a.surface(), b.surface()) {
+        (Surface::Plane(p), _) => on_plane(a, b, p.frame().z().as_vec()),
+        (_, Surface::Plane(p)) => on_plane(b, a, p.frame().z().as_vec()),
+        (sa, sb) => {
+            let (na, nb) = (net_of(sa)?, net_of(sb)?);
+            let mut on_net = |flat: Face<'a>, net, wall| {
+                let h = (*kept
+                    .entry(flat.id())
+                    .or_insert_with(|| Kept::new(flat.surface()))
+                    .heights
+                    .get_or_init(|| Heights::of(net)))?;
+                (h.range.hi - h.range.lo < allowed).then_some(Sides {
+                    flat,
+                    wall,
+                    n: h.normal,
+                    heights: Some(h),
+                })
+            };
+            on_net(a, na, b).or_else(|| on_net(b, nb, a))
+        }
+    }
+}
+
+/// An enclosure of `n . S` over `over` for the net `net` of `surface`, `h` its [`Heights`]: the
+/// hull of its control points' heights, which holds every point over its domain (positive
+/// weights), and, where a pcurve's enclosure runs out of the domain, as far again as the height
+/// changes over that step. Read from the points and not as [`Surface::along`], whose partials are
 /// enclosed coordinate by coordinate, so that a flat net whose partials turn within its plane
 /// (a trapezium) has a range as wide as the turn.
-fn net_heights(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d) -> Option<Ivl> {
-    if net
-        .weights()
-        .is_some_and(|w| w.points().iter().any(|&w| w.is_nan() || w <= 0.0))
-    {
-        return None;
-    }
-    let r = net
-        .points()
-        .points()
-        .iter()
-        .map(|p| {
-            Ivl::from(n.x) * Ivl::from(p[0])
-                + Ivl::from(n.y) * Ivl::from(p[1])
-                + Ivl::from(n.z) * Ivl::from(p[2])
-        })
-        .reduce(Ivl::hull)?;
+fn net_heights(
+    surface: &Surface,
+    net: &NurbsSurface<3>,
+    h: Heights,
+    over: Extent2d,
+) -> Option<Ivl> {
     let domain = net.domain();
     let past = |lo: f64, hi: f64, d0: f64, d1: f64| {
         let step = (Ivl::from(d0) - Ivl::from(lo))
@@ -188,10 +248,10 @@ fn net_heights(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d
     let u = past(over.x_min(), over.x_max(), domain.x_min(), domain.x_max());
     let v = past(over.y_min(), over.y_max(), domain.y_min(), domain.y_max());
     if u.hi <= 0.0 && v.hi <= 0.0 {
-        return Some(r);
+        return Some(h.range);
     }
-    let along = surface.along(n, over)?;
-    Some(r + u * along.du + v * along.dv)
+    let along = surface.along(h.normal, over)?;
+    Some(h.range + u * along.du + v * along.dv)
 }
 
 /// Whether `faces` are a plane (or a flat net) and a NURBS face one of whose shared edges' pcurves on the
@@ -201,12 +261,17 @@ fn net_heights(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d
 /// only, a choice of when the proof is tried first: such a pair would get a tube or be asked
 /// whole, so the proof is tried before the strips and bands; any other is tried at its first
 /// ask. The proof itself reads none of this.
-pub(in crate::cross) fn across_the_box(
-    faces: [Face<'_>; 2],
+pub(in crate::cross) fn across_the_box<'a>(
+    faces: [Face<'a>; 2],
     shared: &[EdgeId],
     allowed: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
 ) -> bool {
-    let Some((_, face, _)) = plane_and_wall(faces, allowed) else {
+    // Before a net's points are read: most pairs share nothing.
+    if shared.is_empty() {
+        return false;
+    }
+    let Some(Sides { wall: face, .. }) = plane_and_wall(faces, allowed, kept) else {
         return false;
     };
     let Some(bx) = face.uv_box() else {
@@ -241,20 +306,26 @@ pub(in crate::cross) fn across_the_box(
 /// Whether the plane or flat net and the NURBS face of `faces` (either order), which share the
 /// edges `shared`, are proved to hold no crossing past `allowed` (module doc); false for any
 /// other pair of kinds and wherever a cell is left undecided. `zone` is the
-/// resolution's; `kept` keeps each NURBS face's whole knot spans for its other pairs
-/// ([`AlongKept`]); `budget` is charged the work whether the pair is decided or not.
+/// resolution's; `kept` keeps what is read of each NURBS face for its other pairs
+/// ([`Kept`]); `budget` is charged the work whether the pair is decided or not.
 pub(in crate::cross) fn plane_crease_clean<'a>(
     faces: [Face<'a>; 2],
     shared: &[EdgeId],
     allowed: f64,
     zone: f64,
-    kept: &mut BTreeMap<FaceId, AlongKept<'a>>,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
     budget: &mut Budget,
 ) -> bool {
     if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
         return false;
     }
-    let Some((plane_face, face, n)) = plane_and_wall(faces, allowed) else {
+    let Some(Sides {
+        flat: plane_face,
+        wall: face,
+        n,
+        heights,
+    }) = plane_and_wall(faces, allowed, kept)
+    else {
         return false;
     };
     let surface = face.surface();
@@ -284,9 +355,9 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
         over = over.union(qb);
     }
     let flat = plane_face.surface();
-    let heights = match net_of(flat) {
-        Some(net) => net_heights(flat, net, n, over),
-        None => flat.along(n, over).map(|x| x.range),
+    let heights = match (heights, net_of(flat)) {
+        (Some(h), Some(net)) => net_heights(flat, net, h, over),
+        _ => flat.along(n, over).map(|x| x.range),
     };
     let Some(r) = heights else {
         return false;
@@ -314,10 +385,8 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
         let net = Surface::Nurbs(n.clone());
         decide(&net, &mut AlongKept::new(&net))
     } else {
-        let along = kept
-            .entry(face.id())
-            .or_insert_with(|| AlongKept::new(surface));
-        decide(surface, along)
+        let kept = kept.entry(face.id()).or_insert_with(|| Kept::new(surface));
+        decide(surface, &mut kept.along)
     }
 }
 

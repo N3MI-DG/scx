@@ -616,8 +616,8 @@ use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
-    Aim, AlongKept, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError,
-    curve_curve_gap, point_curve_gap, recognize_kinds,
+    Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
+    point_curve_gap, recognize_kinds,
 };
 
 use crate::error::CheckError;
@@ -812,8 +812,8 @@ pub(crate) fn run_pairs_capped(
     // Each NURBS face's plane or cylinder where it is proved on one ([`read_as`]), read at its
     // first pair that asks and kept for the rest.
     let mut flats = BTreeMap::new();
-    // Each NURBS face's whole knot spans as the crease proof's cells read them
-    // ([`AlongKept`]), kept for its other pairs.
+    // Each NURBS face's whole knot spans and its heights as the crease proof reads them
+    // ([`band::crease::Kept`]), kept for its other pairs.
     let mut spans = BTreeMap::new();
     // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
     let mut kept_speeds = band::KeptSpeeds::default();
@@ -885,7 +885,7 @@ fn crease_clean<'b>(
     faces: [Face<'b>; 2],
     shared: &[EdgeId],
     zone: f64,
-    spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
+    spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
     budget: &mut Budget,
     asked: &mut crate::gaps::PairAsked,
 ) -> bool {
@@ -1759,7 +1759,7 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
 /// "Procedural faces as their nets"), for the pairs after this one; `spans` keeps each NURBS
-/// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
+/// face's whole knot spans and heights as the crease proof reads them ([`band::crease::Kept`]) and `kept_speeds`
 /// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
 /// (row PF3162); `cells` each face's cells over a box as the general intersector reads them
 /// ([`general::KeptCells`], row PF3428), on each face's surface as asked, kept in `asked`
@@ -1773,7 +1773,7 @@ fn pair<'n, 'b: 'n>(
     touch: bool,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
-    spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
+    spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
     asked: &'n AskedNets<'b>,
     cells: &mut general::KeptCells<'n>,
@@ -1983,11 +1983,11 @@ fn pair<'n, 'b: 'n>(
     // that runs across the box or reaches an ask, in place of the crease's trace where it
     // decides. PF6926: a net x net pair, one of them flat, is tried where the edge runs across
     // the box and not at the first ask: along a side its bands decide it for less (a block's
-    // twin took twice its work with both). Reading the flat net costs a product a control
-    // point, up to the first off the plane.
+    // twin took twice its work with both). Reading a net's heights costs a product a control
+    // point, once a face.
     let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
     let mut creased = !plane(a) && !plane(b);
-    if band::crease::across_the_box([a, b], &shared, allowed) {
+    if band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
         if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
             return Ok(());

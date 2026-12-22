@@ -146601,6 +146601,8 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   arch 422 for 130, and won nothing on any case measured.
 - Work: the proofs of one check have half of its budget between them, and a pair's at most half of the pair's. A proof that does not decide
   leaves the pair to the search with the rest; none is made after a search.
+- A net's normal and height range are read once a face, whatever the number of its pairs, and never for a pair that shares no edge. That
+  reading, one pass over the control points, is not charged.
 - Two curved faces have no such proof. The costly pairs of the thickened lofts (PF6873) are of that kind, each edge along a side: unchanged.
 - The proof now answers the pair PF6943 was found on, so the clear wall of `faces_cross_flat_net.rs` no longer reaches that row's fix.
 - pin: none, its check asks no pair. sampled: none. retries: none.
