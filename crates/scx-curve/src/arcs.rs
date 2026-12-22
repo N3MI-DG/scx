@@ -718,13 +718,22 @@ impl Arcs {
     /// [`Arcs::bezier`] for ends that may carry also the rounding of points whose
     /// coordinates are as large as `scale` ([`Arcs::fits_near`]).
     pub fn bezier_near(self, lo: f64, hi: f64, scale: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
+        self.bezier_past(lo, hi, self.near_slack(scale))
+    }
+
+    /// [`Arcs::bezier`] for ends that may pass a break by up to `past`, a length of the
+    /// parameter (at most [`NEAR_ARC_PART`] of one arc; the rounding `bezier` allows at least):
+    /// such an end opens no span of its own, the arc before it runs on to it by its own
+    /// formula, still on the circle. The point it gives at `t` past the break is within
+    /// `0.53 (d / span) d` along the circle of `cos_sin(t)`'s, `d` the length past it.
+    pub fn bezier_past(self, lo: f64, hi: f64, past: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
         // The single arc has no break: its one span reaches past any end.
         let edge = |k: i64| match self.sweep {
             Sweep::Mobius if k <= 0 => f64::NEG_INFINITY,
             Sweep::Mobius => f64::INFINITY,
             Sweep::Turn | Sweep::Half => self.start_of(k),
         };
-        let slack = self.slack(lo, hi).max(self.near_slack(scale));
+        let slack = self.slack(lo, hi).max(past.min(NEAR_ARC_PART * self.span));
         let mut first = self.piece(lo, Approach::Above).k;
         let mut last = self.piece(hi, Approach::Below).k.max(first);
         if last > first && hi - edge(last) <= slack {
@@ -1398,6 +1407,36 @@ mod tests {
             Err("the period is not finite".to_owned())
         );
     }
+    /// Row PF5101: ends a tolerance past a break open no span of their own where that much is
+    /// allowed, and the points there stay on the circle, where `cos_sin` has them to the square
+    /// of the overrun; ends further past, or past the cap, open one.
+    #[test]
+    fn ends_a_tolerance_past_a_break_open_no_span() {
+        let a = Arcs::turn(1.0);
+        for (over, past, spans) in [
+            (3.9e-11, 1e-6, 1),
+            (9e-7, 1e-6, 1),
+            (2e-6, 1e-6, 3),
+            (3.9e-11, 0.0, 3),
+            (1e-3, 1.0, 3),
+        ] {
+            let (lo, hi) = (0.25 - over, 0.5 + over);
+            let (mut knots, ctrl) = a.bezier_past(lo, hi, past);
+            assert_eq!(ctrl.len(), 2 * spans + 1, "{over} {past}");
+            knots.dedup();
+            assert_eq!(knots.len(), spans + 1, "{over} {past}");
+            assert_eq!((knots[0], knots[spans]), (lo, hi), "{over} {past}");
+            for (t, at) in [(lo, ctrl[0]), (hi, ctrl[2 * spans])] {
+                let (c, s) = a.cos_sin(t, a.piece(t, Approach::Above));
+                assert!((fmath::hypot(at.0, at.1) - 1.0).abs() < 1e-15);
+                let off = fmath::hypot(at.0 - c, at.1 - s);
+                // `0.53 (d / span) d` in the parameter, `2 pi` of it in radians
+                let most = core::f64::consts::TAU * 0.53 * 4.0 * over * over;
+                assert!(off <= 1.01 * most + 1e-15, "{over} {past}: {off:e}");
+            }
+        }
+    }
+
     /// A turn whose ends are rounded a few ulps past its breaks (a face's uv box, 2e-14 past
     /// `4 pi` on a cylinder of radius 2) gives four spans, as the exact turn does, with no
     /// sliver span at either end; the end points are the circle's within rounding.

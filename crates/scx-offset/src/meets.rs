@@ -576,17 +576,27 @@ pub(crate) fn meet_surface(
     // PF5782).
     let torus_net;
     let mut turn = None;
-    let ruled_torus = matches!(face.surface(), Surface::Torus(_))
-        && along.mm() != 0.0
-        && !ruled
-        && !tube_closed(face)
-        && extension_margins(face, distances, zone).is_some_and(|m| m.parted[2] || m.parted[3]);
-    let s = if ruled_torus {
+    let parted_torus = match face.surface() {
+        Surface::Torus(t)
+            if along.mm() != 0.0
+                && !ruled
+                && !tube_closed(face)
+                && extension_margins(face, distances, zone)
+                    .is_some_and(|m| m.parted[2] || m.parted[3]) =>
+        {
+            Some(t)
+        }
+        _ => None,
+    };
+    let ruled_torus = parted_torus.is_some();
+    let s = if let Some(torus) = parted_torus {
         let t = turn_of(face).ok_or(OffsetSurfaceError::NoBox)?;
         if !t.holds(face, zone) {
             return Ok(Meet::No(NetWhy::Turn));
         }
-        let net = face.surface().to_nurbs(&t.image).map_err(surface_error)?;
+        let net = torus
+            .to_nurbs_within(&t.image, zone)
+            .map_err(surface_error)?;
         // a whole turn keeps its period, so the face's seam lies on the net's: proved on the
         // net's own end rows ([`NurbsSurface::with_period`]), since the face's box spans a turn
         // only to its rounding (1 + 2e-15 on row PF5101's rim round), not the domain's exact
@@ -954,8 +964,8 @@ struct Turn {
     cut: bool,
 }
 
-/// Where a parted torus face's image is made. Its box is the uv box, but round the axis (`u`)
-/// the uv enclosure: the uv box is the hull of the pcurves' enclosures, which may pass the
+/// Where a parted torus face's image is made. Its box is the uv enclosure, not the uv box: the
+/// uv box is the hull of the pcurves' enclosures, which may pass the
 /// region (1.0042 turns for a face of one turn with its seam at 0.0989 of a turn, #32441), and a
 /// torus has no image over more than a turn. The enclosure still holds the whole face: the
 /// region lies within its loops, `uv_extent` is the hull of their pcurves with each side short
@@ -963,9 +973,10 @@ struct Turn {
 /// that tolerance on every side and cuts it only by the uv box, which holds the region too.
 /// Where the region is not proved, the extent is the uv box itself.
 fn turn_of(face: Face<'_>) -> Option<Turn> {
-    let (loose, tight) = (face.uv_box()?, face.uv_enclosure()?);
-    let fb = Extent2d::from_bounds(tight.x_min(), loose.y_min(), tight.x_max(), loose.y_max())?;
-    Some(round_the_axis(fb, face.uv_extent()?.x_min()))
+    Some(round_the_axis(
+        face.uv_enclosure()?,
+        face.uv_extent()?.x_min(),
+    ))
 }
 
 /// A parted torus face's box `fb` round its axis (`u`) as the pin's shell takes it: a face
@@ -1406,6 +1417,8 @@ mod tests {
         for seam in [0.0, 0.098_937_707_704_096_4, 0.3, 0.77] {
             let (body, round) = rim_round(seam);
             let face = body.face(round).unwrap();
+            // the offset meridian's fit
+            let aim = body.resolution().approx().mm();
             let (along, meet) = moved_rim(&body, round, 0.5).unwrap();
             let Meet::Exact(Surface::Nurbs(n)) = meet else {
                 panic!("seam {seam}: not the turned meridian");
@@ -1425,7 +1438,7 @@ mod tests {
                 let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2]);
                 let moved = face.surface().point(uv) + Vec3::from(normal.unwrap()) * along.mm();
                 let off = (net.point(uv) - moved).length();
-                assert!(off < 1e-9, "seam {seam}: {off:e} at {uv:?}");
+                assert!(off < aim, "seam {seam}: {off:e} at {uv:?}");
             }
         }
     }
@@ -1449,7 +1462,7 @@ mod tests {
                         Extent2d::from_bounds(from, own.y_min(), from + 1.0 / 3.0, own.y_max())
                             .unwrap();
                     let image = Surface::Nurbs(Arc::new(torus.to_nurbs(&strip).unwrap()));
-                    let made = crate::surface::revolved(
+                    let made = revolved(
                         &image,
                         Length::from_mm(along),
                         (1e-6, Proofs::Prove),
@@ -1458,6 +1471,84 @@ mod tests {
                     );
                     assert_eq!(made.is_err(), folds, "seam {seam} wall {wall} from {from}");
                 }
+            }
+        }
+    }
+
+    /// Row PF5101: a face's box that ends a pcurve's error past a quarter arc, along the tube or
+    /// round the axis, has no sliver span there: continued straight past its tube's end it runs
+    /// down the cylinder the torus touches there, and its offset builds, on the offset torus and
+    /// the offset cylinder.
+    #[test]
+    fn a_box_that_ends_a_hair_past_a_quarter_continues_from_the_tubes_end() {
+        use scx_num::vector3d::Vec3;
+        let (body, round) = rim_round(0.0);
+        let face = body.face(round).unwrap();
+        let Surface::Torus(t) = face.surface() else {
+            panic!("not a torus");
+        };
+        let zone = body.resolution().zone().mm();
+        // the tube's end at the hole's side: the torus's inner circle, radius 5
+        let end = 0.5;
+        let at = t.point(Point2::new(0.2, end)) - Point3::new(0.0, 0.0, 17.0);
+        assert!((at.length() - 5.0).abs() < 1e-9, "{at:?}");
+        for (past_u, past_v) in [(0.0, 3.9e-11), (3.9e-11, 0.0), (1e-9, 1e-9)] {
+            let what = format!("past {past_u} {past_v}");
+            let fb = Extent2d::from_bounds(0.1, 0.3, 0.25 + past_u, end + past_v).unwrap();
+            let net = t.to_nurbs_within(&fb, zone).unwrap();
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let k = net.knots(axis);
+                assert!(
+                    k.windows(2).all(|w| w[0] == w[1] || w[1] - w[0] > 0.01),
+                    "{what}: {k:?}"
+                );
+            }
+            let margins = SideMargins {
+                v_max: 1.0,
+                ..SideMargins::default()
+            };
+            let (grown, to, _) = scx_surface::extend_ruled_past(
+                &Surface::Nurbs(Arc::new(net)),
+                fb,
+                margins,
+                [false, false, false, true],
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let d = 0.5;
+            let offset = revolved(
+                &grown,
+                Length::from_mm(d),
+                (1e-6, Proofs::Prove),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .unwrap()
+            .0
+            .surface;
+            let sign = t.sense().sign();
+            for i in 0..=20 {
+                let k = f64::from(i) / 20.0;
+                let u = 0.1 + 0.15 * k;
+                let v = end + (to.y_max() - end) * k;
+                let p = grown.point(Point2::new(u, v));
+                assert!(
+                    (scx_num::fmath::hypot(p.x, p.y) - 5.0).abs() < 1e-8,
+                    "{what}: {p:?} at {v}"
+                );
+                assert!(p.z <= 17.0 + 1e-8, "{what}: {p:?}");
+                let q = offset.point(Point2::new(u, v));
+                // the tube's outward normal there points to the axis
+                let r = 5.0 - sign * d;
+                assert!(
+                    (scx_num::fmath::hypot(q.x, q.y) - r).abs() < 1e-6,
+                    "{what}: {q:?} at {v}"
+                );
+                let uv = Point2::new(u, 0.3 + 0.2 * k);
+                let n = t.normal(uv);
+                let off = offset.point(uv) - (t.point(uv) + Vec3::from(n) * d);
+                assert!(off.length() < 1e-6, "{what}: {off:?} at {uv:?}");
             }
         }
     }

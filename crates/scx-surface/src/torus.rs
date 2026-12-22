@@ -217,7 +217,36 @@ impl Torus {
     /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (either direction longer than a turn past the rounding of its ends).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
-        let [ru, rv] = Self::REACHES;
+        self.image(over, Self::REACHES)
+    }
+
+    /// [`Torus::to_nurbs`] for a box whose ends carry a tolerance `within` in space (a face's
+    /// box, off its pcurves): an end no further than that past a quarter arc's end opens no
+    /// span of its own, the arc before it running on to it, still on the torus. A span that
+    /// short has its end rows apart by little more than their rounding, so neither its
+    /// curvature nor what continues past it can be read off them (row PF5101: a tube that
+    /// ends 6e-10 past its quarter read as folded).
+    ///
+    /// # Errors
+    ///
+    /// As [`Torus::to_nurbs`].
+    pub fn to_nurbs_within(
+        &self,
+        over: &Extent2d,
+        within: f64,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
+        let turn = |r: f64| Reach::ArcsPast(TURN, within / (core::f64::consts::TAU * r));
+        self.image(
+            over,
+            [turn(self.major.abs() + self.minor), turn(self.minor)],
+        )
+    }
+
+    fn image(
+        &self,
+        over: &Extent2d,
+        [ru, rv]: [Reach; 2],
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
         let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
         let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
         let axes = self.axes();

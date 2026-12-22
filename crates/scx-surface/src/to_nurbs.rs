@@ -39,6 +39,9 @@ pub(crate) enum Reach {
     /// The arcs of a parameter that is a length, along points whose coordinates are as large
     /// as the second value: the ends may also run past by the rounding of those coordinates.
     ArcsNear(Arcs, f64),
+    /// The arcs, whose ends may pass a break by the second value (in the parameter) without a
+    /// span of their own ([`Arcs::bezier_past`]).
+    ArcsPast(Arcs, f64),
 }
 
 /// One direction of the image: its degree, knots and control values `(c, s, w)`. A length
@@ -66,7 +69,7 @@ pub(crate) fn admit(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<(), 
         Reach::Any => true,
         Reach::AtLeast(a) => lo >= a,
         Reach::AtMost(a) => hi <= a,
-        Reach::Arcs(arcs) => arcs.fits_near(lo, hi, 0.0),
+        Reach::Arcs(arcs) | Reach::ArcsPast(arcs, _) => arcs.fits_near(lo, hi, 0.0),
         Reach::ArcsNear(arcs, scale) => arcs.fits_near(lo, hi, scale),
     };
     if inside {
@@ -96,6 +99,14 @@ impl Dir {
             }
             Reach::ArcsNear(arcs, near) => {
                 let (knots, ctrl) = arcs.bezier_near(lo, hi, near);
+                Ok(Self {
+                    degree: 2,
+                    knots,
+                    ctrl,
+                })
+            }
+            Reach::ArcsPast(arcs, past) => {
+                let (knots, ctrl) = arcs.bezier_past(lo, hi, past);
                 Ok(Self {
                     degree: 2,
                     knots,
