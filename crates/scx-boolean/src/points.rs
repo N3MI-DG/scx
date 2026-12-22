@@ -486,7 +486,7 @@ fn piece_near_edge(
 
 /// A crossing of an edge with a face that is the touch an end vertex of the edge already
 /// makes on that face ([`face_touch_of_vertex`]): the contact left out, and what it read.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct VertexTouch {
     /// The side of the edge and its vertex.
     pub(crate) side: Side,
@@ -494,8 +494,11 @@ pub(crate) struct VertexTouch {
     pub(crate) edge: EdgeId,
     /// The vertex the crossing is read as.
     pub(crate) vertex: VertexId,
-    /// The other side's face.
-    pub(crate) face: FaceId,
+    /// The other side's faces the reading was proved against, in id order: the face crossed,
+    /// or every face of the edge crossed (PF6816). One crossing and one sliver however many
+    /// they are; the section of any of them with a face of [`VertexTouch::edge`] may end at
+    /// the vertex.
+    pub(crate) faces: Vec<FaceId>,
     /// The crossing's point, as found.
     pub(crate) at: Point3,
     /// Whether the piece of the edge from the crossing to the vertex may stand off the face
@@ -632,26 +635,30 @@ pub(crate) fn face_touch_of_vertex(
             {
                 continue;
             }
-            let mut found: Option<VertexTouch> = None;
+            // read as one touch of every face, whose sliver is recorded where any of them
+            // may lose one
+            let mut removes = false;
             for &f in &faces {
                 let at = PieceTo { side, g, tg, v, tv };
-                let Some(touch) =
-                    piece_touches_face(ops, touched, contacts, c, at, f, budget, stop)?
+                let Some(cut) = piece_touches_face(ops, touched, contacts, c, at, f, budget, stop)?
                 else {
                     continue 'ends;
                 };
-                if found.is_none_or(|t| touch.removes && !t.removes) {
-                    found = Some(touch);
-                }
+                removes |= cut;
             }
             if let Some((e, _)) = rim
                 && !piece_near_edge(ops, other, e, (g, gc), (tg, tv), c.reach, budget, stop)?
             {
                 continue;
             }
-            if found.is_some() {
-                return Ok(found);
-            }
+            return Ok(Some(VertexTouch {
+                side,
+                edge: g,
+                vertex: v,
+                faces,
+                at: member(c, side).point,
+                removes,
+            }));
         }
     }
     Ok(None)
@@ -705,7 +712,8 @@ struct PieceTo {
 }
 
 /// [`face_touch_of_vertex`]'s reading of one end `v` of the crossing's edge against one face
-/// `f` of the other side.
+/// `f` of the other side: whether the piece may stand off the face past what the operands
+/// cannot tell apart ([`VertexTouch::removes`]); `None` where it is no touch of the face.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn piece_touches_face(
     ops: Operands<'_>,
@@ -716,7 +724,7 @@ fn piece_touches_face(
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<VertexTouch>, BooleanError> {
+) -> Result<Option<bool>, BooleanError> {
     let other = side.other();
     let (Some(ge), Some(face), Some(parts)) = (
         ops.of(side).edge(g),
@@ -781,14 +789,7 @@ fn piece_touches_face(
         let own = own_accuracies(ops, side, ge, Some(v), face, at, length);
         let exact =
             own >= c.reach || piece_near(gc, (tg, tv), own, &near, budget).map_err(piece_error)?;
-        return Ok(Some(VertexTouch {
-            side,
-            edge: g,
-            vertex: v,
-            face: f,
-            at,
-            removes: !exact,
-        }));
+        return Ok(Some(!exact));
     }
     Ok(None)
 }
@@ -888,7 +889,8 @@ pub(crate) fn absorbed_by_vertex(
     }
     Ok(touches
         .iter()
-        .map(|&(i, t)| {
+        .map(|(i, t)| {
+            let i = *i;
             let gi = of.get(i).copied();
             contacts.iter().enumerate().any(|(j, k)| {
                 j != i && of.get(j).copied() == gi && as_vertex(ops, t.side, k) == Some(t.vertex)
@@ -2240,5 +2242,231 @@ mod corner_tests {
         };
         assert_eq!(joined(&recorded(false)), 0);
         assert_eq!(joined(&recorded(true)), 1);
+    }
+}
+
+/// Row `PF6816`: which crossings of an edge with a rim edge are the touch the edge's own end
+/// makes on the rim, against one that is a place of its own.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod rim_touch_tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use scx_brep::{Brep, Document, EdgeShape, FaceId};
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_planar::{Region, Segment};
+    use scx_testkit::bodies::made::{Span, extrude, wire};
+
+    use super::{
+        PieceTo, absorbed_by_vertex, face_touch_of_vertex, piece_near_edge, piece_touches_face,
+        within_edge_crossing,
+    };
+    use crate::contact::{Contact, Member, On, Touched};
+    use crate::geom::{Operands, Side};
+
+    /// Where `g` crosses the rim again, in mm along x from its start on the rim.
+    const L: f64 = 5e-4;
+
+    /// The contacts' reach: past the piece's offset from the rim ([`curve`]) of 1.3125e-6.
+    const REACH: f64 = 2e-6;
+
+    /// `y <= -|z|` over `-1 <= x <= 1`: its rim on the x axis, both ends far from the origin,
+    /// between faces of normals `(0, 1, 1) / sqrt 2` and `(0, 1, -1) / sqrt 2`.
+    fn wedge(doc: &Document) -> (Brep, [FaceId; 2]) {
+        let p = Point2::new;
+        let corners = [p(0.0, 0.0), p(-1.0, 1.0), p(-1.0, -1.0)];
+        let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
+        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::new(-1.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
+        let made = extrude(&region, &frame, span, doc).unwrap();
+        (made.body, [made.faces.walls[0][0], made.faces.walls[0][2]])
+    }
+
+    /// `(x, k x (x - L) / L, 0)` for `0 <= x <= 4 L`, its parameter x: on the rim at 0 and at
+    /// `L`, there at the angle `atan k`, and at most `k L / 4` off it between.
+    fn curve(k: f64) -> (Curve, Extent1d) {
+        let end = 4.0 * L;
+        let points = vec![
+            [0.0; 3],
+            [0.5 * end, -0.5 * k * end, 0.0],
+            [end, k * end * (end - L) / L, 0.0],
+        ];
+        let knots = KnotVector::new(2, [[0.0; 3], [end; 3]].concat()).unwrap();
+        let net = NurbsCurve::new(knots, points, None).unwrap();
+        (
+            Curve::Nurbs(Arc::new(net)),
+            Extent1d::new(0.0, end).unwrap(),
+        )
+    }
+
+    /// What the reading makes of the crossing at `L`.
+    #[derive(Debug, PartialEq)]
+    struct Read {
+        /// Whether the edges' own angle there leaves the piece within the crossing's
+        /// uncertainty.
+        angle: bool,
+        /// Whether every other condition holds: the piece against each face, and in reach of
+        /// the rim.
+        rest: bool,
+        /// Whether the crossing is read as the touch of `g`'s start.
+        touch: bool,
+    }
+
+    fn read(k: f64, wire_first: bool) -> Read {
+        let doc = Document::default();
+        let (rim_body, faces) = wedge(&doc);
+        let (gc, gi) = curve(k);
+        let wire_body = wire(&gc, gi, &doc).unwrap();
+        let (ops, side) = if wire_first {
+            let (a, b) = (&wire_body, &rim_body);
+            (Operands { a, b }, Side::A)
+        } else {
+            let (a, b) = (&rim_body, &wire_body);
+            (Operands { a, b }, Side::B)
+        };
+        assert!((ops.a.resolution().approx().mm() - 5e-6).abs() < 1e-18);
+        let other = side.other();
+        let g = wire_body.edges().next().unwrap();
+        let v = g.start().id();
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let rim = rim_body
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().y().abs() < 1e-12 && v.point().z().abs() < 1e-12)
+            })
+            .unwrap();
+        let EdgeShape::Curve {
+            curve: ec,
+            interval: ei,
+        } = rim.shape()
+        else {
+            panic!("a rim with no curve");
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let at = Point3::new(L, 0.0, 0.0);
+        let mut on_rim = |p: Point3| Member {
+            on: On::Edge {
+                edge: rim.id(),
+                t: ec
+                    .invert_within(p, Some(ei), &mut budget, &stop)
+                    .unwrap()
+                    .foot()
+                    .at,
+            },
+            point: p,
+        };
+        let contact = |mine: Member, theirs: Member| Contact {
+            members: if wire_first {
+                [mine, theirs]
+            } else {
+                [theirs, mine]
+            },
+            reach: REACH,
+            tangent: false,
+            sampled: [None, None],
+            banded: false,
+            off_end: None,
+            placed_by: None,
+        };
+        let start = Member {
+            on: On::Vertex(v),
+            point: origin,
+        };
+        let crossing = Member {
+            on: On::Edge { edge: g.id(), t: L },
+            point: at,
+        };
+        let contacts = [
+            contact(start, on_rim(origin)),
+            contact(crossing, on_rim(at)),
+        ];
+        let On::Edge { t: te, .. } = contacts[1].members[usize::from(wire_first)].on else {
+            panic!("the crossing's rim member");
+        };
+        let touched = Touched::of_side(ops, other, &faces);
+        let held = BTreeSet::from([(side, v)]);
+        let c = &contacts[1];
+        let piece = PieceTo {
+            side,
+            g: g.id(),
+            tg: L,
+            v,
+            tv: 0.0,
+        };
+        let on_faces = faces.iter().all(|&f| {
+            piece_touches_face(ops, &touched, &contacts, c, piece, f, &mut budget, &stop)
+                .unwrap()
+                .is_some()
+        });
+        let near = piece_near_edge(
+            ops,
+            other,
+            rim.id(),
+            (g.id(), &gc),
+            (L, 0.0),
+            REACH,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let touch =
+            face_touch_of_vertex(ops, &touched, &contacts, &held, c, &mut budget, &stop).unwrap();
+        if let Some(t) = &touch {
+            let mut both = faces.to_vec();
+            both.sort_unstable();
+            assert_eq!((t.side, t.edge, t.vertex), (side, g.id(), v));
+            assert_eq!(t.faces, both, "the touch of both the rim's faces");
+            // the merge does not make the two places one by itself
+            let own = absorbed_by_vertex(
+                ops,
+                &touched,
+                &contacts,
+                &[(1, t.clone())],
+                &mut budget,
+                &stop,
+            );
+            assert_eq!(own.unwrap(), [false]);
+        }
+        Read {
+            angle: within_edge_crossing(ops, (&gc, L, 0.0), (other, rim.id(), te), REACH),
+            rest: on_faces && near,
+            touch: touch.is_some(),
+        }
+    }
+
+    /// Two crossings of one edge with a rim, `5e-4` apart and `1.3e-6` off the rim between.
+    /// At `k` 0.0105 the piece times the sine of the edges' angle is `5.25e-6`, past the
+    /// approximation tolerance of `5e-6`: the second crossing is a place of its own, and is
+    /// kept. Only that angle says so. Each face sees `1 / sqrt 2` of the sine, `3.7e-6`, so
+    /// both faces and the rim's reach read the crossing as the vertex's touch. At `k` 0.0095
+    /// the product is `4.75e-6`, within what a crossing at that angle can be off, and it is
+    /// the touch.
+    #[test]
+    fn a_second_crossing_past_the_rims_own_angle_bound_is_kept() {
+        for wire_first in [true, false] {
+            let kept = Read {
+                angle: false,
+                rest: true,
+                touch: false,
+            };
+            assert_eq!(read(0.0105, wire_first), kept, "wire first {wire_first}");
+            let touch = Read {
+                angle: true,
+                rest: true,
+                touch: true,
+            };
+            assert_eq!(read(0.0095, wire_first), touch, "wire first {wire_first}");
+        }
     }
 }

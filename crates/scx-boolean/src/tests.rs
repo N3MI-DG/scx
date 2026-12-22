@@ -37,6 +37,7 @@ mod nonmanifold;
 mod own_crossing;
 mod own_edge;
 mod sampled_span;
+mod seam_on_rim;
 mod seams;
 mod shortened_held;
 mod stage6;

@@ -9199,7 +9199,7 @@ fn corner_of(
     touches.iter().find_map(|vt| {
         let mine = of.iter().find(|o| o.side == vt.side)?;
         let other = of.iter().find(|o| o.side != vt.side)?;
-        if other.face.id() != vt.face || vt.at.distance(p) > reach {
+        if !vt.faces.contains(&other.face.id()) || vt.at.distance(p) > reach {
             return None;
         }
         // The edge is a seam of the section's face (both its uses in the face's loops): past
