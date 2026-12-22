@@ -142287,3 +142287,35 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   quadratic 0.18 G and 0.32 G against 2.63 G and 9.44 G. Main before the change, in the same order: 9.59 G and 4.48 G;
   0.81 G and 0.85 G; 0.72 G and 0.73 G.
 - sampled: the rail's knots, under the tags they had. retries: none.
+
+## PF6129 as built (12-22, area-concave-loft-11, -12): the base rim rounded after the seams
+
+- Case: PF6126's loft, its four seams rounded 2, then its base rim (four arcs, four seam rounds' ends) rounded 0.25, 0.5
+  and 1. The chain crosses the edges between a wall and a seam round, which lean.
+- Refused before, for three reasons, each fixed:
+  - A round's exact net has a knot line where its section's two arcs meet, and the march took it for a crease. A
+    blend's own net is now marked (`Support::of_blend_net`): its section line is smooth by construction. Its lines
+    along the run are still asked, as a round's rail can cross a fold of its wall.
+  - A Join across a leaning side edge always took the first link's section. Where the rail that crosses the side edge
+    short of the joint is the second link's, the section is the second's and the first link runs on to it
+    (`trace::second_crosses`), as the pin's `make_join_topology` has one vertex there, whichever link's run it is in.
+  - The link whose rail crosses was marched on past the joint and met its support's extended domain. Its end is set back
+    to the crossing, inside the march (at r 0.5, 0.142 in [-0.993, 4.100]), but it kept the mark of a march that stopped
+    short. `end_join_rail_at` clears it; with the mark kept, r 0.5 and 1 are refused `HandedShort`.
+- Result: 18 faces, Full clean. What each takes off, against the rolling ball's own integral over the seamed walls:
+  | r | integral | scx | pin 784a872481 |
+  |---|---|---|---|
+  | 0.5 | 2.158731 | 2.158726 | 2.158731 |
+  | 1 | 8.870916 | 8.870904 | 8.870916 |
+  The integral reads the wall below the contact on the face beyond the side edge where the section passes it. Read on
+  the first wall run on, it is 1.5e-3 too large at r 1.
+- Changed answer: `creased_island` folded 4e-5 is refused `Rib`, not `JoinUncrossed`. The link round the arc runs on 0.0125
+  past its end to the shared section, where its wall has curved back, and its floor rail ends 6.2e-5 off the other
+  link's. The pin builds this one (it adds 1.080315, the tangent island's volume) and refuses 6e-5.
+- Not built: the same loft with its arcs split at their middles, rounded on the base after the seams; the seams after the
+  base or top rim; the top rim after the seams (the pin refuses that one).
+- Tests: `loft_seam_orders.rs` (`the_base_rim_after_the_seams_rounds_a_quarter`, `_a_half`, `_one`),
+  `join_across_leaning_side_edge.rs` (`rounds_share_the_section_whichever_link_the_side_edge_leans_over`),
+  `a_blend_net_folded_along_its_run_is_still_joined_at_the_fold`.
+- sampled: the rails, under the tags they had. retries: none. slow-downs: a second trace of the first link at a joint
+  whose crossing is the second link's (`// perf:` in trace.rs); not measured.
