@@ -495,6 +495,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 5574.282840083, within 5e-9 of the truth; every point of its round meshed at 0.01 lies on the true surface within the face's recorded accuracy.
 - Evidence: `crates/scx-difftest/tests/diff/t_past_end.rs`, `the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume`; research 88, "PF1816 as built".
 - Seen: pin 303f928276.
+- Also the corner seams of a loft (row PF6184, the case lab's `concave_square_loft`, `split` off, `side` 2): the square of corners (+-10, +-10) with sides bowed in 2, lofted to the circle of radius 5 at z 20, leaving at 15 and 30 degrees, its four seams rounded 2.
+  - Truth: each seam loses 27.333723788, so the body is 5168.781118873: the area between a wall's section and the ball path's, integrated over the height from the wall's control net alone (Gauss in z, Chebyshev along each section; the same to 1e-9 at three orders and from either end of the wall). The unrounded loft is 5278.116014025 in both kernels.
+  - solidcore (pin 040be9a512, and the same on 54472e42f5): 27.334044 a seam (+3.2e-4), body 5168.779839, `check` valid. Its round face lies up to 3.7e-5 inside the ball's path (z 6 to 8); that distance integrated over the face is 3.21e-4, the whole gap.
+  - scx: 27.333726571 a seam (+2.8e-6), body 5168.781107740; its face is within 2.4e-6 of the path. Evidence: scx-lab `tests/loft.rs` `loft_seams_round_the_four_corner_seams_only`.
 
 ### `rim-rounds-corner-joined-low`
 

@@ -144282,3 +144282,20 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Pin: none to compare; its check asks no pair of faces.
 - Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
 - sampled: none. retries: none. slow-downs: none found.
+## PF6203, PF6184 as built (12-22): a NURBS sphere cut close to its axis is meshed; the loft seams' rounds against an integral
+
+- PF6203: the round's input at the case lab's `corner_nurbs` and `small_square_corner_nurbs` (a box united with a ball,
+  a box corner on the ball's seam, as NURBS) lost its sphere from the display mesh (`Unsupported(FaceKind)`).
+  `scx_tess::grid::face_box` read each pcurve's enclosure over the whole edge. A circle charted on a sphere is enclosed
+  through its box in space; for a side of a box turned to the ball's frame, 2 from the polar axis, that box holds the
+  axis, the angle is unbounded, and the face had no `uv` box. A side along the frame's axes has a box clear of the axis.
+- `pcurve_box`: the enclosure where it is bounded, else the certified extent (`Curve2::extent_over`) grown by its
+  tolerance, chosen by the enclosure alone. A face that had a box has the same one, so its mesh is unchanged. A curve
+  through the pole itself still has no box, and its face is named in `PlanStats::unmeshed`, which the viewer shows.
+- PF6184: no change to scx. The integral, both kernels' answers and the distance of each round from the ball's path are
+  in docs/12 `round-fit-inside-rolling-ball`.
+- tests: `an_arc_past_a_sphere_s_pole_has_a_bounded_box` (scx-tess),
+  `a_nurbs_sphere_with_a_box_corner_on_its_seam_is_drawn` (scx-lab-view),
+  `loft_seams_round_the_four_corner_seams_only` now holds the truth, not the pin's volume (scx-lab).
+- sampled: none new. retries: none. slow-downs: the extent's search, only on a pcurve whose enclosure is unbounded
+  (its face was not meshed before).
