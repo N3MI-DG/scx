@@ -144312,6 +144312,16 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - The face a section starts on is the first lead that holds, as the station reads it. It must be one lead over the
   whole stretch (`trace::one_lead`); a switch is refused.
 - Neither proof looks at the chord: row PF6641 does (`Blend::chord_crosses`), on this row's runs as on any.
+- The march asks PF6641's chord as it goes (`Tracer::chords_clear`), at each knot while both rails are proved on their
+  faces; `chord_clear` reads the knots left. A roll-on piece is read whole by its caller, which knows the face rolled off.
+  On a top that hangs over the valley a chamfer of 16 crossed its chord and was then followed to a limit point of its
+  sections (the foot's rate 233 mm to a unit of the spine at t 2.5855, the face's section there 93 degrees to the chord,
+  by hand): 16,600 spans down to a step of nothing. It is refused at the first crossed knot instead.
+- Past the edge's end a sampled march proves the wedge of the span it keeps (`Tracer::held`), as `Foot::follow` reads the
+  feet as far round as the span's deviation. Asked of a span still to be halved, 0.014 off for a chamfer of 0.01
+  (`loft_bottom_loop_bevel`), it refused, and the refusal was read as the rail running out short of its mitre.
+- A trace that goes on from a run's end reads the wedge behind it from that run's spans (`Tracer::held_before`), and
+  refuses unless they end at its first knot with the same feet (`Tracer::ends_at`).
 - The 3e-6 to 4e-6 mm3 left against the truths is the fit's. At a document resolution of 1e-5, 1e-6 and 1e-7 the
   10.5 chamfer stands 3.1e-6, 3e-7 and 2e-9 off, the 12 one 4.4e-6, 4.6e-7 and 2.1e-7 (the integrator's own last
   change there is 3e-8), and the built net 1.2e-6 and 1.2e-7 mm at most off the exact chords. The volume's asked

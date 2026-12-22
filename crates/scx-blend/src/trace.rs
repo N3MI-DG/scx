@@ -5489,9 +5489,8 @@ fn run<R: Reach>(
             && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e));
         if from_edge {
             // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
-            // new work, in place of `Tracer::in_wedge` on every span. On a hole's rim through a
-            // round (row PF6216, op only, instructions) a chamfer of 8 costs 0.6 % more Sample
-            // and 5 % Prove; on a round of 8 a chamfer of 9 costs 10 % more Sample, 4 % Prove
+            // new work, in place of `Tracer::in_wedge` on every span; its cost is in docs/research
+            // 88, `PF6216 as built`
             crate::wedge::keeps_side(body, e, budget, stop)?;
         }
         size = if from_edge {
