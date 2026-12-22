@@ -522,9 +522,6 @@ fn fitted_bound(pieces: f64, fit: f64) -> f64 {
     pieces * RIM * turn * spine * (RS + RIM) / RS * fit
 }
 
-/// The solver's approximation tolerance for the rim's edges of `b`: `SetFilletParameters` fits
-/// a round to 4 times how accurately its edge is known (`TOL_FACTOR`), which is at most the
-
 /// The Joins where the rim's straight meets a corner's arc, at `z_wall` and `z_top` (the
 /// ball's contacts on the wall and on the outer round): each a vertex on the wall's upright
 /// seam and one on the outer round, the one ball both rounds share there

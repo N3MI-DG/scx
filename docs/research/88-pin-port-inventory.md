@@ -141789,3 +141789,20 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF4949 as built (2026-12-22): rim and pocket round family
+
+The pin tests of #28689, #31095, #31628, #31102 and #30923 run on scx.
+
+- **#31628** (drafted pocket: floor round r, then one upright edge R > r, also row PF5106).
+  `corner::saddle::candidate` took only an odd edge square to the pair's shared plane, so a
+  leaning upright was set back and filled (4.627 mm3 added, the rolling ball adds 4.1268). It
+  now takes one that leans where the three bend one way and R > r, as the pin's
+  `mixed_saddle_plan`; the round reaches `R cot(alpha / 2) / sin` along each pair edge
+  (`leaning_setbacks`, `alpha` the walls' angle square to the odd edge). The second pass rolls r
+  round the ellipse arc the first leaves on the floor, by the route any edge takes. A leaning
+  odd edge with R <= r, or of the other bend, keeps the setback, as the pin's.
+- **#28689** (rim of a pocket whose walls stand on the outer rounds' tangent lines) built before
+  this row. The arc's run starts on the outer round (`trace::neighbour`) and rolls onto the cap
+  (`trace::roll_on`). `pocket_rim_on_outer_rounds.rs` holds it to the ball's opening.
+- **#31102**, **#31095** built before this row (`sc_d3_rounds.rs`, `pin_move_pm1_8c.rs`).
