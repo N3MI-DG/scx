@@ -143440,7 +143440,10 @@ to a polynomial net under a certified bound; what the pin does beyond that is no
 - `NurbsSurface::distance_within(other, want)`: where either surface is rational, a common Bezier patch whose bound is above
   `want` is quartered, at most 4 times deep and 4096 times a call (the pin's `piece_bound` and its two constants). A piece's
   bound is the longest point `N_ij / W_ij` of its hull (`hull_bound`), no larger than the longest numerator over the least
-  denominator taken before. Every piece's bound is proved; the caps only stop the refinement. `distance` asks for no
+  denominator taken before. Every piece's bound is proved; the caps only stop the refinement. The numerators are read from the
+  stored homogeneous points `H`, which the evaluator uses, moved into the frame as `H - w o` with error-free transforms and
+  their error counted; rebuilt as `w (P - o)` they left out the rounding of `H` at the surface's place (a flat patch weighted
+  1.3 at `y = 3 2^26` is `1.146e-8` off its own points, and was bounded by about `1e-15`). `distance` asks for no
   refinement. `edit_faces` asks for the caller's tolerance; past it the refusal is `NetRefusal::PastTolerance` with the bound.
 - A rational side whose points are one point is that point in the refit, whatever its weights (`exact_pole`).
 - A rational boundary row whose weights are all exactly 1 is held, as a polynomial one is (`held_row`); any other is not, and
@@ -143449,7 +143452,8 @@ to a polynomial net under a certified bound; what the pin does beyond that is no
 - The exact form of a cone has its apex row one point to rounding (not bit for bit), so the refit's is too.
 - Tests: the pin's for the bound (`scx-nurbs-surface` `deviation/tests.rs`), the refit, pole and held row
   (`rebuild_tests.rs`); in `scx-local` `tests/face_rebuild.rs` a sphere, cylinder, cone and torus against their closed
-  forms (points, volume, Full check), the whole turn of the pin's issue, a tolerance only the refined bound meets, and a held
+  forms (points, volume, Full check), two sewn panels with unit weights against the same without (PF6709), the whole turn of
+  the pin's issue, a tolerance only the refined bound meets, and a held
   row of weights 1.
 - sampled: none. retries: none. slow-downs: a rational refit whose whole-patch bound is above the tolerance now costs the
   quarterings, where it was refused before.

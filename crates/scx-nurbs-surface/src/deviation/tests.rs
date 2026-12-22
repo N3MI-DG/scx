@@ -363,6 +363,148 @@ fn the_rational_bound_follows_the_size_not_the_place() {
     assert!((far - near).abs() <= 1e-6 * near, "{far} {near}");
 }
 
+/// `2^26`.
+const TWO_26: f64 = 67_108_864.0;
+
+/// The unit bilinear patch `(u, y, v)` moved by `by`, its corners by rows of u.
+fn flat(y: f64, by: [f64; 3]) -> Net<[f64; 3]> {
+    let at = |u: f64, v: f64| [u + by[0], y + by[1], v + by[2]];
+    let corners = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+    Net::new(2, 2, corners).unwrap()
+}
+
+/// The bilinear surface on `net`, on its points or, weighted, on both.
+fn bilinear(net: Net<[f64; 3]>, weights: Option<[f64; 4]>) -> S {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let w = weights.map(|w| Net::new(2, 2, w.to_vec()).unwrap());
+    NurbsSurface::new(k.clone(), k, net, w).unwrap()
+}
+
+/// The largest coordinate gap at a corner between the surface `r` is, `H / w` on its stored
+/// homogeneous points, and the polynomial patch on `net`: `(H - w P) / w`, the difference of
+/// two nearby numbers exact.
+fn corner_gap(r: &S, net: &Net<[f64; 3]>) -> f64 {
+    let (h, w) = (r.weighted_points().unwrap(), r.weights().unwrap());
+    let mut most = 0.0_f64;
+    for ((h, &w), p) in h.points().iter().zip(w.points()).zip(net.points()) {
+        for (&h, &p) in h.iter().zip(p) {
+            let (product, rest) = two_prod(w, p);
+            most = most.max((((h - product) - rest) / w).abs());
+        }
+    }
+    most
+}
+
+/// The stored homogeneous points are the surface. At `y = 3 2^26` the stored `1.3 y` is above
+/// the product by exactly `2^-26`, so the patch weighted 1.3 lies `2^-26 / 1.3 = 1.14624e-8`
+/// off its own points everywhere: a bound under that is false, and `want = 1e-9` is not met.
+#[test]
+fn the_rounding_of_the_stored_homogeneous_points_is_in_the_bound() {
+    let net = flat(3.0 * TWO_26, [0.0; 3]);
+    let r = bilinear(net.clone(), Some([1.3; 4]));
+    let p = bilinear(net.clone(), None);
+    let gap = 1.0 / TWO_26 / 1.3;
+    assert_eq!(corner_gap(&r, &net), gap);
+    for want in [0.0, 1e-9, f64::INFINITY] {
+        for d in [r.distance_within(&p, want), p.distance_within(&r, want)] {
+            let d = d.unwrap();
+            assert!(d >= gap && d <= 1.001 * gap, "{want}: {d} {gap}");
+        }
+    }
+}
+
+/// The same from homogeneous points: `1.3 y` one step up is `3 2^-26` above the product, and the
+/// point read back from it, `y + 2^-25`, is `3 2^-26 / 1.3 - 2^-25 = 4.58497e-9` short of it.
+#[test]
+fn a_surface_from_homogeneous_points_is_bounded_from_them() {
+    let y = 3.0 * TWO_26;
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let weighted = flat(y, [0.0; 3]).map(|&[x, _, z]| [1.3 * x, (1.3 * y).next_up(), 1.3 * z]);
+    let weights = Net::new(2, 2, vec![1.3; 4]).unwrap();
+    let r = NurbsSurface::from_homogeneous(k(), k(), weighted, weights).unwrap();
+    let net = r.points().clone();
+    assert_eq!(net, flat(y + 2.0 / TWO_26, [0.0; 3]));
+    let gap = corner_gap(&r, &net);
+    assert!((gap - 4.584_972_675e-9).abs() < 1e-17, "{gap}");
+    let p = bilinear(net, None);
+    for want in [0.0, 1e-9, f64::INFINITY] {
+        let d = r.distance_within(&p, want).unwrap();
+        assert!(d >= gap && d <= 1.001 * gap, "{want}: {d} {gap}");
+    }
+}
+
+/// One patch at the origin and moved far off, its weights equal and not: at the origin the
+/// weighted patch is within 1e-9 of its points' (equal weights), moved it is not, and the bound
+/// says so. Between two weighted patches the gap of both nets is counted.
+#[test]
+fn a_moved_rational_patch_is_not_within_a_tolerance_its_place_rounds_past() {
+    let want = 1e-9;
+    let near = flat(0.0, [0.0; 3]);
+    let d = bilinear(near.clone(), Some([1.3; 4]))
+        .distance_within(&bilinear(near, None), want)
+        .unwrap();
+    assert!(d <= want, "{d}");
+    let y = 3.0 * TWO_26;
+    let far = flat(0.0, [y, y, -y]);
+    let plain = bilinear(far.clone(), None);
+    let even = bilinear(far.clone(), Some([1.3; 4]));
+    let d = even.distance_within(&plain, want).unwrap();
+    let gap = corner_gap(&even, &far);
+    assert!(gap > 1e-8 && d >= gap && d <= 4.0 * gap, "{d} {gap}");
+    // one surface but for rounding: its weights as they are and times 1.1
+    let w = [1.3, 0.7, 1.1, 1.9];
+    let (a, b) = (
+        bilinear(far.clone(), Some(w)),
+        bilinear(far, Some(w.map(|x| 1.1 * x))),
+    );
+    // the largest gap of the two stored nets, at a corner, by exact rational arithmetic; points
+    // evaluated here round by more than it
+    let gap = 3.162_168_571e-8;
+    for want in [want, f64::INFINITY] {
+        let d = a.distance_within(&b, want).unwrap();
+        assert!(d >= gap && d <= 1.001 * gap, "{want}: {d} {gap}");
+    }
+}
+
+/// The moved numerators' error is carried into every quarter: `n` within `e_n` of a zero
+/// numerator is a gap of up to `e_n / w`, however deep the piece is cut.
+#[test]
+fn a_piece_s_own_error_is_kept_by_its_quarters() {
+    let piece = Piece {
+        degrees: (2, 2),
+        n: vec![[0.0; 3]; 9],
+        w: vec![[1.0]; 9],
+        e_n: 1e-8,
+        e_w: 0.0,
+    };
+    let mut splits = RATIONAL_SPLITS;
+    let d = piece_bound(&piece, 1e-9, 0, &mut splits).unwrap().unwrap();
+    assert!(d >= 1e-8, "{d}");
+    assert!(splits < RATIONAL_SPLITS, "it was quartered");
+}
+
+/// A weight times the frame's origin past the floating range has no moved net: refused, though
+/// the surface's own numbers are finite.
+#[test]
+fn a_frame_past_the_floating_range_is_refused() {
+    let mut net = flat(0.0, [0.0; 3]);
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    net = net.map(|&[x, y, z]| [if x == 0.0 { 10.0 } else { 0.0 }, y, z]);
+    let w = Net::new(2, 2, vec![1.0, 1.0, 1e308, 1e308]).unwrap();
+    let r = NurbsSurface::new(k.clone(), k, net.clone(), Some(w)).unwrap();
+    let e = r.distance_within(&bilinear(net, None), 1e-9).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            NurbsSurfaceError::Deviation {
+                cause: DeviationError::BoundOverflows,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
 /// The pin's `weights_past_the_floating_range_are_refused_not_read` (#34756): a bilinear patch
 /// weighted 1e308 at u = 0 and 9e307 at u = 1 is `x = 0.009 u / (1 - 0.1 u)`, at most 2.6334e-4
 /// from `0.01 u`: a bound given is at least that, or the bound overflows.

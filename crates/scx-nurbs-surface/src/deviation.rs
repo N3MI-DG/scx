@@ -29,8 +29,12 @@
 //!
 //! **Rational surfaces** (the pin refuses them) are bounded on each common patch through
 //! the cross form `S_a - S_b = (P_a w_b - P_b w_a) / (w_a w_b)`, with `P` the homogeneous
-//! numerators (moved into the frame, `w (P - o)`) and `w` the weights, all polynomial on the
-//! patch. The numerator and the denominator are products of Bézier patches, whose
+//! numerators and `w` the weights, all polynomial on the patch. The numerators are moved into
+//! the frame as `H - w o` from the stored homogeneous points `H`, which are what the surface
+//! evaluates: `H` and the product of the stored point and weight differ by the rounding of the
+//! surface's place, a real gap (weights 1.3 at `y = 3 2^26` move a flat patch by `1.1e-8`). The
+//! difference is taken with error-free transforms, so its own error is of the moved net's size,
+//! and is counted in `e_P`. The numerator and the denominator are products of Bézier patches, whose
 //! coefficients are the products' (Farouki and Rajan 1988, *Algorithms for polynomials in
 //! Bernstein form*): `c_i = sum_k C(q, k) C(q, i - k) / C(2q, i) a_k b_(i-k)` each way. The numerator is
 //! `sum B N_ij` and the denominator `sum B W_ij` with every `W_ij` positive, so the quotient is a
@@ -64,7 +68,8 @@
 //! | `InvalidInput` for surfaces on different domains | [`NurbsSurfaceError::Deviation`] over `Domains`, the direction named |
 //! | `QueryFailure::BoundOverflows` | [`NurbsSurfaceError::Deviation`] over `BoundOverflows` |
 
-use scx_num::certified::gamma;
+use scx_num::certified::{UNIT, gamma};
+use scx_num::eft::{two_prod, two_sum};
 use scx_nurbs::deviation::{DeviationError, norm_up};
 use scx_nurbs::{Approach, KnotVector, bezier};
 
@@ -198,32 +203,45 @@ fn product_weights(q: usize) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// A rational surface's (or a polynomial one's) homogeneous net moved into the frame of
-/// `origin`, `w (P - origin)`, and its weights.
-fn moved_homogeneous<const D: usize>(
-    s: &NurbsSurface<D>,
-    origin: [f64; D],
-) -> (Net<[f64; D]>, Net<[f64; 1]>) {
-    match s.weights() {
-        Some(w) => {
-            let mut k = 0;
-            let ws = w.points();
-            let moved = s.points().map(|p| {
-                let wk = ws.get(k).copied().unwrap_or(1.0);
-                k += 1;
-                let mut out = [0.0; D];
-                for ((o, x), c) in out.iter_mut().zip(p).zip(origin) {
-                    *o = wk * (x - c);
-                }
-                out
-            });
-            (moved, w.map(|&x| [x]))
+/// A surface's homogeneous net moved into the frame of an origin.
+struct Moved<const D: usize> {
+    /// `H - w origin`, the numerators moved: `H` the stored homogeneous points of a rational
+    /// surface, the points of a polynomial one.
+    n: Net<[f64; D]>,
+    /// The weights, 1 for a polynomial surface: the stored numbers, exact.
+    w: Net<[f64; 1]>,
+    /// What each coordinate of `n` may be off by, at most.
+    e_n: f64,
+}
+
+/// The homogeneous net of `s` moved into the frame of `origin`, read from the stored homogeneous
+/// points: they are the surface, and the points times the weights are only within rounding
+/// of them. That rounding is of the size of the surface's place, not of the moved net's, so it
+/// is no part of the counts below (module docs). `None` past the floating range.
+fn moved_homogeneous<const D: usize>(s: &NurbsSurface<D>, origin: [f64; D]) -> Option<Moved<D>> {
+    // the largest sum of the sizes of what the two roundings of a coordinate left
+    let mut rounded = 0.0_f64;
+    let mut finite = true;
+    let mut from = |h: &[f64; D], w: f64| {
+        let mut out = [0.0; D];
+        for ((o, &x), c) in out.iter_mut().zip(h).zip(origin) {
+            // x - w c = (x - p) - e = (d + t) - e, each pair exact
+            let (p, e) = two_prod(w, c);
+            let (d, t) = two_sum(x, -p);
+            let low = t - e;
+            *o = d + low;
+            finite &= o.is_finite() && low.is_finite();
+            rounded = rounded.max(low.abs() + o.abs());
         }
-        None => (
-            s.points().map(|p| sub(*p, origin)),
-            s.points().map(|_| [1.0]),
-        ),
-    }
+        out
+    };
+    let (n, w) = match (s.weighted_points(), s.weights()) {
+        (Some(h), Some(w)) => (h.zip_map(w, |h, &w| from(h, w)), w.map(|&x| [x])),
+        _ => (s.points().map(|p| from(p, 1.0)), s.points().map(|_| [1.0])),
+    };
+    // the least normal number covers a product whose own rounding is below the range
+    let e_n = UNIT * rounded * (1.0 + gamma(4)) + f64::MIN_POSITIVE;
+    (finite && e_n.is_finite()).then_some(Moved { n, w, e_n })
 }
 
 /// The largest coordinate size of nets.
@@ -254,16 +272,18 @@ fn cross_gap<const D: usize>(
         .points()
         .first()
         .ok_or(defect("a surface has a control point"))?;
-    let (pa, wa) = moved_homogeneous(a, origin);
-    let (pb, wb) = moved_homogeneous(b, origin);
-    let (size_p, size_w) = (largest(&[&pa, &pb]), largest(&[&wa, &wb]));
+    let moved = |s: &NurbsSurface<D>| moved_homogeneous(s, origin).ok_or_else(overflow);
+    let (ma, mb) = (moved(a)?, moved(b)?);
+    let (pa, wa, pb, wb) = (&ma.n, &ma.w, &mb.n, &mb.w);
+    let (size_p, size_w) = (largest(&[pa, pb]), largest(&[wa, wb]));
     let degrees = (qu, qv);
-    let (sa, sb) = (Side::of(a, &pa), Side::of(b, &pb));
-    let (ta, tb) = (Side::of(a, &wa), Side::of(b, &wb));
-    // a coordinate of the moved homogeneous nets rounds twice more than the frame counts
-    let e_p = sa.error(degrees, size_p).max(sb.error(degrees, size_p))
-        + gamma(3) * size_p
-        + f64::MIN_POSITIVE;
+    let (sa, sb) = (Side::of(a, pa), Side::of(b, pb));
+    let (ta, tb) = (Side::of(a, wa), Side::of(b, wb));
+    // the moved nets' own errors pass through the patches' convex combinations no larger
+    let e_p = (sa.error(degrees, size_p).max(sb.error(degrees, size_p))
+        + ma.e_n.max(mb.e_n)
+        + f64::MIN_POSITIVE)
+        * (1.0 + gamma(4));
     let e_w = ta.error(degrees, size_w).max(tb.error(degrees, size_w)) + f64::MIN_POSITIVE;
     let (cu, cv) = (product_weights(qu), product_weights(qv));
     let terms = (qu + 1) * (qv + 1);
