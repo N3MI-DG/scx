@@ -1128,6 +1128,64 @@ fn a_ridge_across_the_part_that_ends_the_edge_keeps_the_edge_past_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row `PF4948`: the ridge square across the part and a wall standing 1.5 in from the edge, the
+/// edges either side of the ridge chamfered together under the wall. It is not built, and names
+/// the size whose rail stops short of the wall, which is built and takes both prisms.
+#[test]
+fn a_chamfer_not_cut_under_a_wall_names_the_size_short_of_it() {
+    let b = union(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &block([20.0, 0.0, 10.0], [6.0, 30.0, 4.0]),
+    );
+    let b = union(&b, &block([5.0, 1.5, 10.0], [10.0, 8.5, 4.0]));
+    let picks = [16.0, 35.0].map(|x| edge_at(&b, [x, 0.0, 10.0]));
+    for d in [2.0, 3.0] {
+        let fits = match chamfer_cut_under(&b, &picks, d) {
+            Err(InsertError::TooLarge { fits, .. }) => fits,
+            got => panic!("{d}: {:?}", got.err()),
+        };
+        assert!((fits - 1.49).abs() < 1e-6, "{d}: {fits}");
+        let done = chamfer_cut_under(&b, &picks, fits).unwrap();
+        sound("short of the wall", &done);
+        let takes = vol(&b) - vol(&done);
+        assert!((takes - 34.0 * fits * fits / 2.0).abs() < 1e-7, "{takes}");
+    }
+}
+
+/// Row `PF4948`: a chamfer cut under a wall 1.5 in from its edge, beside another edge that cannot
+/// take the size: the rim of a rod of radius 1.8, or an edge with a closed bore just inside it.
+/// Asked in either order the refusal is at that other edge, and never names the wall's 1.49.
+#[test]
+fn a_chamfer_cut_under_a_wall_takes_no_blame_for_another_edge() {
+    let base = union(
+        &block([0.0; 3], [100.0, 30.0, 10.0]),
+        &block([5.0, 1.5, 10.0], [10.0, 8.5, 4.0]),
+    );
+    let rod = |o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, h: f64| {
+        let f = frame(o, z, x);
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
+    };
+    let (ex, ey, ez) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let standing = union(&base, &rod([60.0, 15.0, 10.0], ez, ex, 1.8, 5.0));
+    let bored = cut(&base, &rod([40.0, 28.8, 8.8], ex, ey, 0.8, 20.0));
+    let d = 3.0;
+    for (b, at) in [
+        (&standing, [61.8, 15.0, 15.0]),
+        (&bored, [30.0, 30.0, 10.0]),
+    ] {
+        let (under, other) = (edge_at(b, [30.0, 0.0, 10.0]), edge_at(b, at));
+        let alone = chamfer_cut_under(b, &[under], d).unwrap();
+        assert!((vol(b) - vol(&alone) - 50.0 * d * d).abs() < 1e-7);
+        for picks in [[under, other], [other, under]] {
+            let why = chamfer_cut_under(b, &picks, d).map(drop).unwrap_err();
+            assert!(!matches!(why, InsertError::TooLarge { .. }), "{why:?}");
+            let at = format!("{:?}", scx_brep::Located::loci(&why));
+            assert!(at.contains(&format!("{other:?}")), "{why:?}: {at}");
+            assert!(!at.contains(&format!("{under:?}")), "{why:?}: {at}");
+        }
+    }
+}
+
 /// Row `PF6714`: a wall 3 long and 10 deep, square or its near side leaning, stands on the edge of a
 /// block, the edge picked on both sides of it. Each blend ends on it, in either setting and pick
 /// order: neither is run on under it, nor given back by the other's.
