@@ -516,8 +516,11 @@ fn meet_in_sharp_lines(got: &Blended, b: &Brep, at: f64, cos: f64) {
                 (along(m, p) - along(n, p)).abs() <= 1e-6,
                 "{m:?} {n:?} {p:?}"
             );
-            let turned = tube_normal(out, f, p).dot(tube_normal(out, g, p));
-            assert!(turned < 0.99, "{m:?} {n:?} {p:?}: {turned}");
+            // at its two ends, on the ball both rounds are tangent to, the line closes
+            if matches!(k, 1..=15) {
+                let turned = tube_normal(out, f, p).dot(tube_normal(out, g, p));
+                assert!(turned < 0.99, "{m:?} {n:?} {p:?}: {turned}");
+            }
         }
         if ends[0].min(ends[1]) > 1e-9 || ends[0].max(ends[1]) < -1e-9 {
             continue;
