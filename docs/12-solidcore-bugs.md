@@ -214,6 +214,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`end-tangent-at-interior-knot`](#end-tangent-at-interior-knot): an edge that is one span of a polyline curve reads its neighbour span's tangent at one end, so a round on it is taken to run on tangentially at a sharp corner and is refused as `ContinuesInto`.
 - [`loop-flatten-negative-zero`](#loop-flatten-negative-zero): nearly flat measured loops that share a corner come apart, or a loop is left open, where one of them writes a coordinate as -0.
 - [`circles-cross-near-centres`](#circles-cross-near-centres): two circles of nearly one radius with near centres are said to cross up to half the centres' distance off.
+- [`offset-quadric-ignores-its-bases-lean`](#offset-quadric-ignores-its-bases-lean): an offset face whose base lies within the tolerance of a plane is taken for the plane's offset, though the base leans at its end and the offset lies 8e-4 from it, 160 times the tolerance.
 
 **Solver, boxes and queries**
 
@@ -2281,6 +2282,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (784a872481, `cad-geom` `loop_corner.rs::circles_cross`): x = 0, and x = l = 0.00006103515625 with the circles the other way round (the function compiled alone and run, 12-22). `(l - r)(l + r)` rounds to `-r^2`, and adding `r^2` leaves nothing. That form is right for a small circle beside a far larger one, which it was written for.
 - scx (PF5074): that form where the centres are at least the smaller radius apart, `l^2 + (rs - rl)(rs + rl)` where they are nearer: x = l/2 exactly, both ways round.
 - Evidence: scx-planar `loop_corner::circles_of_one_radius_cross_halfway_between_near_centres`, `loop_offset::a_nearly_round_lens_keeps_its_corners_halfway_between_its_centres`.
+
+### `offset-quadric-ignores-its-bases-lean`
+
+**An offset face whose base lies within the tolerance of a plane is taken for the plane's offset, though the base leans from the plane near its end and the offset lies 160 times the tolerance from it.**
+- Input (scx-surface `stand_in::tests::an_offset_leaning_from_its_quadric_stands_for_nothing`): a degree 2 x 1 sheet, `z = 0` over `[0, 10] x [0, 5]`, whose last 0.002 of `x` rises 4e-6 along a parabola; offset by 100 along +z. Asked at `uv = (5, 2.5)`, tolerance 5e-6.
+- Truth (closed form): the sheet's normal at `x = 10` leans by `atan 0.004`, so the offset's point there is at `z = 4e-6 + 100 cos(atan 0.004)` = 99.999204, 7.96e-4 from the plane `z = 100`.
+- solidcore (`BlendQuadric::from_surface`, `fillet_exact/class.rs`; every fix on): the plane `z = 100`, at tolerance 5e-6 and 1e-5 alike, while its own `evaluate_point` of the offset at `(10, 2.5)` gives `z` = 99.999204. The base's quadric is moved by the offset distance; the distance times the angle between the two normals is not looked at. Offset by 0.1 the same sheet is 3.2e-6 off, within the tolerance, and the answer is right. A solid built on the wrong plane was not looked for.
+- scx: bounds that term over the face's box when it plans and again when it reads a record (PF6442), and takes no plane for the offset by 100; it takes it for the offset by 0.1.
+- Row: PF6442. Evidence: the test named above.
+- Seen: pin 784a872481.
 
 ## Solver, boxes and queries
 

@@ -10,6 +10,8 @@
 //! empty), so a count larger than the input left is [`Truncated`](ReadCause::Truncated)
 //! before anything is allocated.
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::{SlotKind, Tag};
 
@@ -18,6 +20,10 @@ use crate::tag::{SlotKind, Tag};
 /// `match` on [`Source::header`]'s answer at the record boundary, never threaded through
 /// field reads; the one field whose old bytes mean different things by version, a led
 /// support's (row PF6768), asks the source ([`Source::version`]).
+///
+/// The reader takes every version from 1 to this one, so a number is taken only by a layout
+/// that lands on main, in the order they land and with none skipped: a skipped one would be
+/// read as the layout before it.
 ///
 /// - 1: the first format.
 /// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
@@ -100,7 +106,20 @@ use crate::tag::{SlotKind, Tag};
 ///   caller states who wrote it and that proves the lead the only one ([`WrittenBy`]); so are the
 ///   two tags in a record of any other version, or of none stated. A support with no lead
 ///   reads as before.
-pub const FORMAT_VERSION: u16 = 24;
+/// - 25: records the analytic surface a support stands for (row PF6347: a NURBS or procedural
+///   support the plan proved a quadric, `Support::standing_for`, an input of the blend's exact
+///   class) and the scope it was proved over (a uv box and an accuracy), after the rail, behind
+///   the side tags 6 to 9 (`front_standing`, `back_standing`, `front_leads_standing`,
+///   `back_leads_standing`; a led one's list follows it). The claim is proved again on read
+///   (`ReadCause::StandIn`). Earlier versions wrote none, so their layout is the same, and a
+///   support of theirs reads standing for nothing.
+/// - 26: adds whether a body's closed shells' sides hold (`Brep::sides_hold`, row PF6359):
+///   after the notes list, a `bool`. A body that claims they hold is finished with the
+///   orientation check, so the claim is proved on read; one that does not is finished
+///   without it, as [`Draft::finish_unoriented`](scx_brep::Draft::finish_unoriented) made it,
+///   and reads back claiming nothing. The third version whose body layout differs: an
+///   earlier body has no flag and is read as before, with the orientation check.
+pub const FORMAT_VERSION: u16 = 26;
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support
@@ -302,6 +321,10 @@ pub trait Source {
     fn writer(&self) -> WrittenBy;
     /// Keep the version [`Source::header`] read, for [`Source::version`].
     fn set_version(&mut self, version: u16);
+    /// The resolution of the model the record is read into: a claim the record makes of how
+    /// near two shapes lie is proved again within its tolerances, not the writer's.
+    /// [`Resolution::DEFAULT`] where the reader was given none.
+    fn resolution(&self) -> Resolution;
     /// Read `magic`, refusing anything else ([`ReadCause::BadMagic`]).
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError>;
     /// Read a byte.

@@ -14,10 +14,10 @@
 )]
 
 use scx_brep::op::{Removal, Removed};
-use scx_brep::{Brep, EdgeId, FinishCause, GeometryCause, StructureCause, VertexId};
+use scx_brep::{Brep, Draft, EdgeId, FinishCause, GeometryCause, StructureCause, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::hash::Rng;
-use scx_record::{Limits, ReadCause, ReadError, decode, encode, write_text};
+use scx_record::{Limits, ReadCause, ReadError, WrittenBy, decode, encode, write_text};
 use scx_testkit::bodies::Kind;
 
 mod common;
@@ -46,10 +46,10 @@ fn deleted_slots_and_recorded_accuracy_round_trip() {
         assert!(b.vertex_slots() > b.vertices().len() + 4);
         round_trip(&b, &format!("gapped {seed}"));
         // A gap in the middle of the vertex table and two at its end, as words, then the
-        // empty removed list and the empty list of notes.
+        // empty removed list, the empty list of notes and the sides, which hold.
         let text = write_text(&b).unwrap();
         let lone = text.find("\ngap 2\nlive 1000 -0 2.5 ").expect(&text);
-        assert!(text[lone..].ends_with("\ngap 3\n0\n0\n"), "{text}");
+        assert!(text[lone..].ends_with("\ngap 3\n0\n0\ntrue\n"), "{text}");
     }
 }
 
@@ -246,9 +246,10 @@ fn a_body_finish_refuses_keeps_its_cause() {
         })
     );
 
-    // A vertex moved off its edges' ends: a geometry cause. The last two lines are the empty
-    // removed list and the empty list of notes; the one before them the last vertex.
-    let last = text.lines().count() - 3;
+    // A vertex moved off its edges' ends: a geometry cause. The last three lines are the
+    // empty removed list, the empty list of notes and the sides' flag; the one before them
+    // the last vertex.
+    let last = text.lines().count() - 4;
     let moved = with_word(&text, last, 1, "0.25");
     assert!(matches!(
         invalid(dec_text(&moved)),
@@ -421,7 +422,7 @@ fn removed_features_round_trip_in_order() {
         assert!(
             text.ends_with(
                 "\n5\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
-                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n0\n"
+                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n0\ntrue\n"
             ),
             "{text}"
         );
@@ -451,7 +452,7 @@ fn a_record_before_the_removed_list_reads_with_none() {
     let b = body(Kind::Holed, 1, 1);
     assert!(b.removed().is_empty());
     let bytes = encode(&b).unwrap();
-    assert!(bytes.ends_with(&0u32.to_le_bytes()));
+    assert!(bytes.ends_with(&[0, 0, 0, 0, 1]));
     for v in [1, 14] {
         let back = dec(&common::as_version(&bytes, v)).unwrap();
         assert!(back.removed().is_empty());
@@ -499,8 +500,9 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // The last record: tag, area, bound (1 + 8 + 8 bytes), before the empty list of notes.
-    let tag = bytes.len() - 4 - 17;
+    // The last record: tag, area, bound (1 + 8 + 8 bytes), before the empty list of notes
+    // and the sides' flag.
+    let tag = bytes.len() - 1 - 4 - 17;
     let mut x = bytes.clone();
     x[tag] = 4;
     assert_eq!(
@@ -513,7 +515,7 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
     let mut x = bytes.clone();
     x[tag + 1..tag + 9].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_eq!(dec(&x).unwrap_err().cause, ReadCause::NonFinite);
-    let list = bytes.len() - 4 - 5 * 17 - 4;
+    let list = bytes.len() - 1 - 4 - 5 * 17 - 4;
     assert_eq!(bytes[list..list + 4], 5u32.to_le_bytes());
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
@@ -559,7 +561,7 @@ fn notes_round_trip_in_order() {
         let text = write_text(&b).unwrap();
         assert!(
             text.ends_with(&format!(
-                "opened 0.5 -0\n3\nsampled {}\ndecided {}\ndecided {}\n",
+                "opened 0.5 -0\n3\nsampled {}\ndecided {}\ndecided {}\ntrue\n",
                 Owed::PinRetry.record_word(),
                 Owed::MarchCert.record_word(),
                 Owed::WallsOrder.record_word()
@@ -608,8 +610,8 @@ fn a_repeated_or_unknown_note_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // three notes of two tag bytes each after the list's count
-    let list = bytes.len() - 3 * 2 - 4;
+    // three notes of two tag bytes each after the list's count, then the sides' flag
+    let list = bytes.len() - 1 - 3 * 2 - 4;
     assert_eq!(bytes[list..list + 4], 3u32.to_le_bytes());
     let mut x = bytes.clone();
     x[list + 4] = 2;
@@ -622,5 +624,137 @@ fn a_repeated_or_unknown_note_is_refused() {
     );
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
+    }
+}
+
+// ---- sides (PF6359) ------------------------------------------------------------------------
+
+/// `b`'s draft with every face's sides swapped: the same geometry, set inside out.
+fn inside_out(b: &Brep) -> Draft {
+    let mut d = b.edit();
+    let ids: Vec<_> = d.faces().map(|f| f.id()).collect();
+    for id in ids {
+        d.face_mut(id).unwrap().sides.swap(0, 1);
+    }
+    d
+}
+
+fn is_orientation(c: &FinishCause) -> bool {
+    matches!(c, FinishCause::Orientation(_))
+}
+
+/// Whether a body's closed shells' sides hold (`Brep::sides_hold`) round-trips in both
+/// encodings, as the record's last word (`true` or `false`): a body `finish` checked holds
+/// them and reads back holding them; the same body finished unoriented, and its inside-out
+/// twin (every face's sides swapped, which `finish` refuses), read back to the bit and make
+/// no claim. Read as written, the twin's next edit is checked whole and refused as inside
+/// out, as before it was written.
+#[test]
+fn whether_the_sides_hold_round_trips() {
+    for kind in [Kind::Block, Kind::Cylinder, Kind::Holed] {
+        let what = kind.name();
+        let held = body(kind, 1, 1);
+        assert!(held.sides_hold(), "{what}");
+        let (loose, _) = held.edit().finish_unoriented(&doc()).unwrap();
+        assert!(!loose.sides_hold(), "{what}");
+        let refused = inside_out(&held).finish(&doc()).unwrap_err();
+        assert!(is_orientation(&refused.cause), "{what}: {}", refused.cause);
+        let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+        for (b, hold) in [(&held, true), (&loose, false), (&twin, false)] {
+            round_trip(b, what);
+            let bytes = encode(b).unwrap();
+            assert_eq!(bytes.last(), Some(&u8::from(hold)), "{what}");
+            assert_eq!(dec(&bytes).unwrap().sides_hold(), hold, "{what}");
+            let text = write_text(b).unwrap();
+            assert!(text.ends_with(&format!("\n{hold}\n")), "{what}: {text}");
+            assert_eq!(dec_text(&text).unwrap().sides_hold(), hold, "{what} text");
+        }
+        let back = dec(&encode(&twin).unwrap()).unwrap();
+        let again = back.edit().finish(&doc()).unwrap_err();
+        assert!(is_orientation(&again.cause), "{what}: {}", again.cause);
+    }
+}
+
+/// A record that claims the sides hold is proved on read, never trusted: the inside-out
+/// twin with its flag set to `true` is refused as inside out (`invalid`, at the record's
+/// end), in both encodings, and so is its record as version 25 wrote it (no flag: read with
+/// the check, as it always was). A flag that is neither `true` nor `false` is refused, and
+/// the flag is not optional.
+#[test]
+fn a_claim_that_the_sides_hold_is_proved_on_read() {
+    let held = body(Kind::Block, 1, 1);
+    let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+    let bytes = encode(&twin).unwrap();
+    assert_eq!(bytes.last(), Some(&0));
+    let mut claims = bytes.clone();
+    *claims.last_mut().unwrap() = 1;
+    let e = dec(&claims).unwrap_err();
+    assert_eq!(e.at, claims.len(), "{e:?}");
+    assert!(is_orientation(&invalid(Err(e))));
+    let text = write_text(&twin).unwrap();
+    let claims_text = format!("{}true\n", text.strip_suffix("false\n").unwrap());
+    assert!(is_orientation(&invalid(dec_text(&claims_text))));
+    let mut old = bytes[..bytes.len() - 1].to_vec();
+    old[4..6].copy_from_slice(&25u16.to_le_bytes());
+    assert!(is_orientation(&invalid(dec(&old))));
+    let old_text = common::as_version_text(&claims_text, 25);
+    assert!(is_orientation(&invalid(dec_text(&old_text))));
+    // The held body as version 25 wrote it reads, checked, holding its sides.
+    let back = dec(&common::as_version(&encode(&held).unwrap(), 25)).unwrap();
+    assert!(back.sides_hold());
+    let mut bad = bytes.clone();
+    *bad.last_mut().unwrap() = 2;
+    assert_eq!(
+        dec(&bad).unwrap_err().cause,
+        ReadCause::BadTag {
+            record: "bool",
+            found: 2
+        }
+    );
+    let e = dec_text(&format!("{}maybe\n", text.strip_suffix("false\n").unwrap())).unwrap_err();
+    assert!(
+        matches!(e.cause, ReadCause::BadToken { expected: "bool" }),
+        "{e:?}"
+    );
+    assert_eq!(
+        dec(&bytes[..bytes.len() - 1]).unwrap_err().cause,
+        ReadCause::Truncated
+    );
+}
+
+/// Rows `PF6359`, `PF6768`: who wrote a record decides nothing of a body's sides. A body whose
+/// sides hold and one that claims nothing read the same with the writer stated and not; the
+/// inside-out twin that claims them is refused either way, in both encodings, and so is its
+/// record as version 25 wrote it.
+#[test]
+fn the_writer_decides_nothing_of_a_bodys_sides() {
+    let read = |bytes: &[u8], text: &str| {
+        [WrittenBy::Unstated, WrittenBy::ScxMain].map(|by| {
+            [
+                scx_record::decode_written_by(bytes, &doc(), Limits::default(), by),
+                scx_record::read_text_written_by(text, &doc(), Limits::default(), by),
+            ]
+        })
+    };
+    let held = body(Kind::Block, 1, 1);
+    let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+    for (b, hold) in [(&held, true), (&twin, false)] {
+        let (bytes, text) = (encode(b).unwrap(), write_text(b).unwrap());
+        for back in read(&bytes, &text).into_iter().flatten() {
+            let back = back.unwrap();
+            assert_eq!(back.sides_hold(), hold);
+            assert_eq!(encode(&back).unwrap(), bytes);
+        }
+    }
+    let mut claims = encode(&twin).unwrap();
+    *claims.last_mut().unwrap() = 1;
+    let text = write_text(&twin).unwrap();
+    let claims_text = format!("{}true\n", text.strip_suffix("false\n").unwrap());
+    let old = common::as_version(&claims, 25);
+    let old_text = common::as_version_text(&claims_text, 25);
+    for (bytes, text) in [(claims, claims_text), (old, old_text)] {
+        for back in read(&bytes, &text).into_iter().flatten() {
+            assert!(is_orientation(&invalid(back)));
+        }
     }
 }

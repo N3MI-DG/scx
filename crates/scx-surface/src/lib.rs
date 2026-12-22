@@ -160,6 +160,7 @@ pub mod spine_skin;
 mod spline_circle;
 mod spline_seam;
 mod stall;
+mod stand_in;
 mod surface;
 pub mod sweep_along;
 mod swept_quadric;
@@ -272,6 +273,7 @@ pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};
 pub use stall::Stall;
+pub use stand_in::{StandIn, StandInError};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets, principal_mean_and_gap};
 pub use swept_quadric::{
     Crossing, RevolvedHalf, Swept, SweptCurve, SweptError, axis_offset, conic_centre, extruded,

@@ -50,7 +50,6 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
@@ -64,7 +63,7 @@ use scx_surface::blend::{Section, Side};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{StandIn, Surface};
 
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::retried::Retried;
@@ -2472,7 +2471,7 @@ pub struct Plan {
     folded: Vec<crate::tangent_roll::RolledOver>,
     /// The analytic surfaces the NURBS and offset faces beside the asked edges stand for
     /// ([`crate::stand_in`]), read once.
-    analytic: BTreeMap<FaceId, Arc<Surface>>,
+    analytic: BTreeMap<FaceId, StandIn>,
     /// The proof owed where a read the plan made took a refusal as the pin takes it, as
     /// "none" ([`crate::retried`]): a recognition ([`crate::stand_in`], RD14) or a roll-over's
     /// far edge ([`crate::tangent_roll::decide`], RD15), a contact ([`crate::trace::contact`],
@@ -2533,7 +2532,13 @@ impl Plan {
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {
-        self.analytic.get(&face).map_or(own, |s| s)
+        self.analytic.get(&face).map_or(own, StandIn::surface)
+    }
+
+    /// What `face` stands for with the scope that was proved over, where [`Self::surface_of`]
+    /// gives another surface than its own.
+    pub(crate) fn stand_in_of(&self, face: FaceId) -> Option<&StandIn> {
+        self.analytic.get(&face)
     }
 
     /// Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face
@@ -4168,7 +4173,7 @@ fn bridges_in(
     ask_of: &BTreeMap<EdgeId, usize>,
     asks: &[BlendAsk],
     links: &BTreeMap<VertexId, [EdgeId; 2]>,
-    stands: &BTreeMap<FaceId, Arc<Surface>>,
+    stands: &BTreeMap<FaceId, StandIn>,
     tolerance: Length,
 ) -> Vec<crate::tight::Bridge> {
     let mut out = Vec::new();

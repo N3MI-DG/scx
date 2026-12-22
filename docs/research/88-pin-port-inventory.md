@@ -145570,3 +145570,176 @@ t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 
 - Rounds: the pair was refused under Sample at 0.5, 1, 1.5 and 2 on 8d6311f7eb; main before this branch builds them. Held to an integral here; no round code changed.
 - The pin's extra faces (6 to 8 against 5) are the same round body: its volume is 3505.833814 with the seam at +x and at +y, with 8 and 6 faces.
 - sampled: no new site (`net_side_turn`'s). retries: none. pin-shape: none. splits: none.
+
+
+
+## PF6347 (record-leads-2) as built (12-21): a support's analytic stand-in in its record
+
+`Support::standing_for` (a NURBS or offset face the plan proved a quadric, `scx_blend::stand_in`,
+the pin's `BlendQuadric::from_surface`) carries the quadric `Blend::exact` classes on. The
+record wrote the support's surface, side, rail and leads but not that quadric, and read every
+support through `Support::new`: a standing support read back as its NURBS surface alone, a
+different definition (`PartialEq` differs), and `Blend::exact` gave no class where it had given
+one (found by PF6336's audit).
+
+- Format version 25: a standing support writes the side tag 6 or 7 (`front_standing`,
+  `back_standing`), or 8 or 9 when led (`front_leads_standing`, `back_leads_standing`), and
+  after its rail the analytic surface (a `Surface` record), the uv box it was proved over (four
+  numbers) and the accuracy it was proved within, then the leads' list where led. Supports that
+  stand for nothing keep tags 0, 1, 4 and 5 and their bytes; an older record's stand for nothing.
+- **The claim carries its proof's scope.** `scx_surface::StandIn` holds the analytic surface, the
+  uv box and the accuracy, and is made only with a proof: `StandIn::of` (the plan's recognition,
+  moved down from `scx_blend::stand_in`) or `StandIn::proved` (a given surface). `Support::standing_for`
+  takes one. A support unrolled across its seam keeps the claim over its copies
+  (`StandIn::unrolled`).
+- **Proved again on read**, never read as written (`ReadCause::StandIn`): the claimed surface must
+  be analytic; the box within the support's domain unless that is a NURBS surface; a NURBS support within the accuracy of it over
+  the whole box, its normals on its side; an offset's NURBS base likewise of the surface the
+  distance back, an analytic base's closed form equal to it; a turned straight line's own closed
+  form equal to it. The accuracy is the smaller of the one recorded and the approximation tolerance
+  of the model read into (`Source::resolution`; `decode` gives its document's). Read as written, a
+  bore claimed to be a cylinder of radius 8, or the plane tangent to it, changed the exact class.
+- **Used within the scope** (`Blend::stand_ins_hold`): the station the class is read at, and on a face
+  the rail over the net's run, lie in the box; the writer refuses (`NoRecord`, `stand_in`) what
+  the reader would.
+- Revolution's scope: `recognize_revolution` bounds the whole generator turned the whole way
+  round, so the distance holds beyond the box; only the normals' side is proved over the box.
+- **Where the rail leaves the face's box.** A rail runs on past the face where the ball rolls past its end, and
+  the station the exact class was read at was the spine's own middle, for a line or a circle edge often off the
+  run. Bodies that saved before were then refused on write (five steps of the rig's fillet corpus, among them
+  `14755-round-between-cone-and-plane-chamfers`). Now the class of a blend with a standing support is read
+  inside its rails' run, and a net's supports are proved over the claim's box joined with the rail's when the
+  net is made (`Blend::stood_over`, `StandIn::over_too`). In three of the five (the arc round's torus piece
+  beside the round run past its end) the rail leaves the support's own NURBS domain, up to 2.25 of a piece one
+  long, where the surface is its end piece continued: the claim is proved of that continuation
+  (`NurbsSurface::extended_bounded`, its rounding taken off the accuracy), so a NURBS support's box may pass its
+  domain, in the plan's claim and in the record. A quadric's exact net goes on round the quadric. A claim not proved there stays off its scope and the
+  body is still refused on write: it is never written without the claim.
+- **A rail a rounding past the end.** Two NURBS twins (`pt-1c20faec92382d7e`, `pt-3fe3baa15d05cda6`) end their
+  rail 5e-12 and 8e-12 past the support's domain, more than the rail's extent is read to (2.5e-12). Read off a net
+  continued with a joint at the old end, whose last span is that long, the normals were only rounding, the side was not
+  proved and the bodies were refused (`a_claim_is_proved_a_rounding_past_the_end`).
+- **The side is the support's own** (12-22, after review). The distance is proved on a net cut, continued and
+  levelled, with a bound on what that moves a point, so it holds of the support. A side proved on that net holds of that
+  net alone: where the support's tangent is nearly nothing, a net a rounding away may turn the other way. So the
+  side is proved of the support itself (`recognize::on_side`): its own pieces' partials enclosed over the box in
+  outward intervals, past its domain its end pieces' polynomials, never a net built from it; the signed product
+  has to clear zero over every piece, else the stand-in is refused, in the plan and on read. A strip of a plane whose
+  tangent runs out at its end, 1e-12 past it or 1e-3 past it lies on the plane wherever it is read, and its claim stops
+  at the turn (`a_claim_stops_where_the_end_piece_turns_back`).
+- **Nothing in the box is left unread** (12-22, second review). A claim with any piece owed is refused
+  (`Owed::SingularPiece`, `Owed::UnreadSpan`), so a plan claims its box short of a cone's apex, by `2^-6` of it
+  (`recognize::clear_of_poles`); a box to the apex is refused. A row of control points is a pole only where it is one point
+  as numbers (`NurbsSurface::one_point_exactly`, its homogeneous points proportional): `boundary_collapsed` at reach 0
+  allows a rounding, and the bilinear patch `(u (v - 2^-52), v, 1)` lies on its plane with its normal turned over on a
+  strip that wide. Beside a row collapsed by rounding alone the partial left on it is enclosed and kept, over the
+  distance from it; on it nothing is claimed (`Recognized::rounded_pole`), and a plan stops short of it by `4^-8`.
+- **The row the surface is drawn from** (12-22, third review). With one more knot before a clamped start,
+  `[-1, 0, 0, 1, 1]`, the first knots that fill a row's inner ones belong to a row no point is drawn from.
+  `one_point_exactly` took that row; it now takes the row of the domain's own nonempty span that ends there, and
+  answers no where the spans on the two sides read two rows
+  (`one_point_exactly_reads_the_row_the_surface_is_drawn_from`, `a_row_no_point_is_drawn_from_makes_no_pole`).
+- **Used on another turn** (12-22, third review). `Blend::stand_ins_hold` and `StandIn::over_too` moved a rail to the
+  scope's turn by a rounded multiple of the period, so on the fan of period 0.1 the rail `u = 1`, which is
+  a rounding before the cut and on the part that runs back, was taken as `u = 0`. Both now move the box by an enclosed
+  multiple, its ends rounded outward (`StandIn::holds`): in doubt it is not in the scope, and a claim grown to such a
+  box is proved over what lies on both sides of the cut. A curved rail's extent is grown by more than it can miss
+  (`a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there`, through the use, the writer and both readers).
+- **Beside PF6768's writer** (12-22). `WrittenBy` decides the one-lead support of version 23 alone. A standing tag in a
+  record that names a version before 25 is refused at the tag, as the readers of those versions refused it
+  (`the_writer_decides_nothing_of_a_record_written_now`).
+  Many spheres written as NURBS have such rows, their weighted points being rounded products.
+- `recognize`'s other callers take a surface with such a row as they did: `rounded_pole` says so, and owes no tag yet.
+- **A closed net's cut.** The copy a box starts on is read from an enclosed quotient, its low end: `1` is not ten times
+  the number `0.1`, and rounded it was, which left the piece before the cut out of the proof
+  (`a_box_from_the_cut_holds_the_side_before_it`).
+- **The distance's rounding** counts the continuation, each cut of the net to the box and the levelled weights
+  (`recognize::cut_to`), rounded outward; what is left of the accuracy is rounded down, and the plan finds its surface
+  within the same remainder a reader has. A box across a closed net's cut is proved on the net's own copy, in two
+  boxes, not on the two ends joined.
+- **Measured** before those last two changes over the three fillet corpora: of 2080 bodies built on their own faces 28
+  hold a standing support (36 faces) and all write and read back; of 1376 built on NURBS twins 455 do (874 faces),
+  all but the two whose rail ends a rounding past the support. The proof is 0.8 % of the time to read the 28 (median 1.3 ms, most 12.8 ms; unoptimised
+  checks on) and 0.6 % for the twins (median 0.2 ms, most 405 ms of a 666 ms read, `pt-63e1ba784c0bce65`).
+- An offset support's own distance from the claimed surface also depends on the angle between the
+  base's normals and the quadric's: bounded since `PF6442` (below).
+- Tests: scx-record `a_support_standing_for_a_quadric_keeps_it_and_its_exact_class` (a plane's
+  rim on the NURBS image of a bore, a sphere and a cone, each standing for its quadric: the torus
+  class before and after, both encodings, to the bit; the same rims on plain NURBS no class),
+  `a_led_support_standing_for_a_quadric_keeps_both` (tags 8 and 9: analytic and both leads);
+  scx-blend `a_conic_round_beside_a_nurbs_cylinder_reads_back_standing_for_it` (the
+  quadric_stand_in part, its top arc edge rounded 1 with a conic section rho 0.5: a net face
+  whose support stands for the cylinder; `encode`/`decode`, same supports and exact class, same
+  bytes again, counts, volume within 1e-9 relative, Full clean); scx-surface
+  `a_quarter_cylinders_claim_is_proved_past_its_end`, `a_claim_is_widened_only_where_it_is_proved`,
+  `a_claim_is_proved_a_rounding_past_the_end`, `a_claim_stops_where_the_end_piece_turns_back`,
+  `a_closed_nets_claim_is_proved_across_its_cut`, `a_row_within_its_rounding_is_not_a_pole`,
+  `a_cones_claim_stops_short_of_its_apex` and `a_box_from_the_cut_holds_the_side_before_it`;
+  scx-nurbs-surface `one_point_exactly_allows_no_rounding`.
+
+## PF6359 (oriented-decode-1) as built (12-21): whether a body's sides hold, in its record
+
+`Brep::sides_hold` (the body's `oriented` field) says whether its closed shells' sides were
+checked by `Draft::finish` or carried from such bodies; `Draft::finish_unoriented` (scx-step
+assemble, the Boolean's pinch, local replace, offset thicken, stitch orient) leaves it false, and
+the next edit of such a body is checked whole. The record did not write it, and every read
+finished through `Draft::finish`: a body finished unoriented came back claiming its sides hold,
+and one inside out (which `finish_unoriented` allows) was refused on read with
+`Invalid(Orientation)` (found by PF6347's audit).
+
+- Format version 26: after the notes' list, a `bool`, the body's `sides_hold`. A record that
+  says `true` is finished with the orientation check, so the claim is proved on read, never
+  trusted (an inside-out body whose flag says `true` is refused as before, `Invalid` with the
+  orientation cause); one that says `false` is finished by `finish_unoriented`, every other
+  check kept, and reads back making no claim, its next edit checked whole as before it was
+  written. A record before version 26 has no flag and is read with the check, as it always was.
+- Tests: scx-record `whether_the_sides_hold_round_trips` (a block, a cylinder and a holed block:
+  held, the same body finished unoriented, and its inside-out twin, every face's sides swapped;
+  both encodings to the bit, the flag as the record's last word; the twin read back is refused
+  as inside out by its next `finish`), `a_claim_that_the_sides_hold_is_proved_on_read` (the twin
+  with its flag set to `true`, and as version 25 wrote it, refused as inside out in both
+  encodings; the held body as version 25 reads holding its sides; a bad flag and a missing one
+  refused). The record tests' helpers (`as_version`, `current`) and offsets take the flag in;
+  the corruption suite's re-finish keeps an unoriented body unoriented.
+- A caller that needs the sides (12-22, after review): `scx_mass::mass` is the first a replayed record meets. It
+  takes no claim on trust: a shell whose estimate contradicts its region is asked for its certified sign, and an
+  inside-out one is refused by name (`MassRefusal::NotOutward`), never measured with the wrong sign. scx-rig
+  `a_reversed_record_is_refused_by_the_mass_and_measured_once_turned` holds it through both encodings and the
+  loader's replay of the record's files: the reversed cube is read, its faces, box and area looked at, its mass and
+  its checked finish refused; turned and finished with the check, it measures 8.
+
+## PF6442 (record-leads-4) as built (12-22): an offset's stand-in is proved with the angle its base leans by
+
+An offset face stands for the offset of the quadric its NURBS base is recognised as (the pin's
+`BlendQuadric::from_surface_at_depth`). The base was proved within the approximation tolerance; the
+offset was taken to be as near. It moves along the base's normal, not the quadric's, and a base within
+`a` of a plane can lean from it by any angle over a short enough stretch.
+
+- **The case** (`stand_in::tests::an_offset_leaning_from_its_quadric_stands_for_nothing`): a plane sheet
+  whose last 0.002 rises 4e-6 on a parabola. The sheet is within 4e-6 of the plane, its offset by 100
+  the way the end opens lies `100 (1 - cos 0.004)` = 8e-4 from the plane's offset at the end, 160 times
+  the tolerance; it was given the plane.
+- **Where it cannot happen**: away from the box's sides by `2 sqrt(a |d|)`, an offset that does not
+  fold bends less than `1 / |d|`, so the base's slope is at most `2 sqrt(a / |d|)` and the excess at
+  most `2 a`. Near a side, or on the side the bend opens, nothing bounds it.
+- **The proof** (`certificate::offset_excess`): the angle `theta` between the normals is bounded piece by
+  piece from the certificate's own implicit form and its derivatives, and the excess by `|d| theta^2 / 2 +
+  (d theta)^2 / rho`, `rho` the offset quadric's least focal distance. Base deviation plus excess must
+  be within the accuracy, in the plan (`StandIn::of`) and on read (`StandIn::proved`). The excess is of
+  second order, so a quadric written as NURBS keeps its stand-in to rounding.
+- **At a pole** (a side drawn to one point) the tangent along the side and the area both vanish. Each is
+  zero on the side, so it is divided by the distance from the side exactly (one degree less), and the
+  distance cancels. The tangents' lengths by the area are bounded coefficient by coefficient, not as a largest
+  over a least, so what both share over a piece cancels too: the pole test's disc is settled in some tens
+  of pieces, where the separate bounds ran out at 4096. A NURBS dome that reaches its pole is proved to keep its offset's sphere
+  (`an_offset_of_a_quadric_written_as_nurbs_stands_for_its_offset`), and a disc leaning at its centre does
+  not (`an_offset_leaning_at_a_pole_is_not_proved`). A cone's apex has no normal and stays unproved.
+- **Only at an exact pole** (`NurbsSurface::one_point_exactly`): the forms are zero on the side only where the
+  side is one point as numbers. Over the patch `(u (v + e), v, 1 + e u)`, `e = 2^-52`, taking its short row for a pole
+  hid a lean that puts the offset by 100 out by 5.95e-5 (`an_offset_leaning_at_a_row_within_its_rounding_is_not_proved`).
+  A box that reaches such a row is not proved; the plan's stops short of it. At most 4096 pieces are read.
+- **The angle is the base's own**, not that of the net it is read off: each homogeneous coordinate of the net cut
+  to the box carries its bound from the exact cut's into the tangents, their product and the form's slopes, and
+  the sides drawn to a point are read off the base's own rows.
+- The pin does not bound the lean (run at 784a872481, every fix on): it takes the case's offset by 100 for the
+  plane's, 7.96e-4 off at a tolerance of 5e-6 (`bug:offset-quadric-ignores-its-bases-lean`).
