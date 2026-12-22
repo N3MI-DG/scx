@@ -685,23 +685,49 @@ impl Run {
         }
     }
 
-    /// The plane of the run's section at the spine parameter `t`: through both rails' points
-    /// there, square to the edge's direction `frame.z()` but for the chord between them.
-    fn section_at(&self, t: f64, frame: Frame) -> Option<Frame> {
-        let mut p = [Point3::ORIGIN; 2];
-        for (j, slot) in p.iter_mut().enumerate() {
-            let s = self.blend.supports().get(j)?;
-            *slot = s.surface().point(s.rail().point(t));
-        }
-        let chord = p[1] - p[0];
-        let len = chord.length();
-        if len <= 0.0 {
-            return None;
-        }
-        let c = chord * (1.0 / len);
+    /// The plane that holds the run's section at the spine parameter `t`, its normal on
+    /// `frame.z()`'s side. A ball's section lies in the plane through its two feet and the
+    /// centre of the section's own circle ([`Blend::section_circle`]: the ball's centre, or
+    /// for a rolling ball of varying radius the centre of the circle it touches its envelope
+    /// along), read at the station proved at `t`. A chord lies in every plane through its
+    /// ends: the one squarest to `frame.z()` is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::Station`] where the station at `t` or its circle is not proved, and
+    /// [`TraceError::JoinUncrossed`] where its feet stand off the rails by more than the
+    /// tolerance the run was traced to, or the points give no plane.
+    fn section_at(&self, t: f64, frame: Frame, vertex: VertexId) -> Result<Frame, TraceError> {
+        let uncrossed = TraceError::JoinUncrossed {
+            edge: self.edge,
+            vertex,
+        };
+        let unproved = |cause| TraceError::Station {
+            edge: self.edge,
+            cause,
+        };
+        let [s0, s1] = self.blend.supports();
+        let (uv0, uv1) = (s0.rail().point(t), s1.rail().point(t));
+        let (p0, p1) = (s0.surface().point(uv0), s1.surface().point(uv1));
         let z0 = Vec3::from(frame.z());
-        let z = z0 - c * z0.dot(c);
-        Frame::new(p[0], z, c)
+        if self.blend.section() == Section::Chord {
+            let chord = p1 - p0;
+            let len = chord.length();
+            if len.is_nan() || len <= 0.0 {
+                return Err(uncrossed);
+            }
+            let c = chord * (1.0 / len);
+            return Frame::new(p0, z0 - c * z0.dot(c), c).ok_or(uncrossed);
+        }
+        let station = self.blend.station_from(t, [uv0, uv1]).map_err(unproved)?;
+        let [f0, f1] = station.feet();
+        if !(f0.distance(p0) <= self.tol && f1.distance(p1) <= self.tol) {
+            return Err(uncrossed);
+        }
+        let (centre, _) = self.blend.section_circle(&station).map_err(unproved)?;
+        let n = (f0 - centre).cross(f1 - centre);
+        let n = if n.dot(z0) < 0.0 { -n } else { n };
+        Frame::new(f0, n, f1 - f0).ok_or(uncrossed)
     }
 
     /// Ends the rail of end `end` that runs on to the Join at the spine parameter `t`, where
@@ -2107,10 +2133,10 @@ fn trace_links(
         }
         let frame = match runs.get(own).and_then(|a| a.side_crossing(oe, frame)) {
             Some(t) => {
-                let at = runs
-                    .get(own)
-                    .and_then(|a| a.section_at(t, frame))
-                    .unwrap_or(frame);
+                let at = match runs.get(own) {
+                    Some(a) => a.section_at(t, frame, v)?,
+                    None => frame,
+                };
                 if let Some(a) = runs.get_mut(own) {
                     a.end_join_rail_at(oe, t);
                 }
