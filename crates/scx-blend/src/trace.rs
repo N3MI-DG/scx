@@ -1464,11 +1464,20 @@ fn ran_on_out(
 ) -> Result<(Run, [Option<f64>; 2]), TraceError> {
     let mut on = [None; 2];
     for _ in 0..most_on {
-        let want = crate::runout::run_on(ask.body, &r, ask.joins, tv, on, budget, ask.stop)
-            .map_err(|m| match m {
-                crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
-                _ => TraceError::Stopped,
-            })?;
+        let want = crate::runout::run_on(
+            ask.body,
+            &r,
+            ask.joins,
+            tv,
+            on,
+            |e| ask.rims.is_asked(e),
+            budget,
+            ask.stop,
+        )
+        .map_err(|m| match m {
+            crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
+            _ => TraceError::Stopped,
+        })?;
         if want == [None; 2] {
             break;
         }

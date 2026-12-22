@@ -449,9 +449,11 @@ fn below_that_size_each_arc_keeps_its_own_round() {
     own_rounds(&[(0.05, 7_737.671_211_397), (0.1, 7_737.618_733_082)]);
 }
 
-/// The same just below that size, down to 0.2 of each edge left. The pin builds these.
+/// The same just below that size, down to 0.2 of each edge left (row PF6523): the arc and the
+/// cube edge it meets are 7.3 degrees off one line, and the arc's rail is run on to its crossing
+/// with that edge all the same, the edge between two rounds and not one a round runs on along.
+/// The pin builds these.
 #[test]
-#[ignore = "PF6404: the corner's mitre is refused (CornerError::Apart) from round 0.15 to 0.195"]
 fn just_below_that_size_each_arc_keeps_its_own_round() {
     own_rounds(&[
         (0.15, 7_737.530_902_105),

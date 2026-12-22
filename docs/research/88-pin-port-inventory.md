@@ -142607,3 +142607,17 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
 `Unresolved` at the node where their rails meet on the ball): R 14.142136, 14.142136123730951, 14.142137 and
 14.14214, where 14.1421361 and 14.1421363 build. This is `PF6453`'s crossing, on every base tried back to
 574c1a95f2, and no loss: the blend refused all of them before (`blend_corner_solve`).
+
+## PF6523 as built (12-22): a rail run on to a sharp edge near its arc's tangent, between two rounds
+
+- Case: the ball of radius 14.2 and the cube of half side 10 in common, the 24 rim arcs rounded 0.15 to 0.194 (chamfered
+  0.08), just under the size that uses up each cube edge. The pin builds them; scx refused with `CornerError::Apart`
+  (gap 0.044 to 0.059).
+- Cause 1: `runout::run_on` left the rail on the plane short of the cube edge, taking the edge, 7.3 degrees off the arc's
+  tangent, for the arc running on smoothly. The pin does ask within 10 degrees (`continuing_edges`), but only where one
+  blended edge ends at the vertex (`fillet_corner/p3.rs`, `end_at_smooth_vertex`). With two it is a corner of both and the
+  rounds' surfaces are met (`calc_nx2_vert_fillet_x_fillet`). `run_on` now asks where no other asked edge comes in.
+- Cause 2: `turn::crossing`'s tangent step from the side point, where the two rails on the ball lie almost side by side,
+  passes far beyond the crossing and was dropped (gap 0.24 at 0.19). It is halved until it brings the feet nearer.
+- sampled: none new. retries: none. slow-downs: up to 15 more pairs of feet where two rails do not cross at all.
+- Test: scx-blend `arcs_used_up::just_below_that_size_each_arc_keeps_its_own_round`.
