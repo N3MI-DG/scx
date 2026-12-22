@@ -9273,6 +9273,70 @@ fn a_mitred_bends_records_hold_a_tall_walls_own_apex() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Row `PF5371`: over a turn of more than a quarter each leg's strip past the axis runs on into the
+/// other leg short of the axis, by up to `-e cos T`. A hole there is filled by it, and a bar thinner
+/// than that has it stand out of its near side: the swept solid holds two such wedges more than
+/// the legs met on their mitre, `e^2 tan(T - pi / 2) / 2` each by unit height where the strip crosses
+/// the whole hole. The pin's volume is the same (its `sweep` of the hole 5e-6 short of the axis,
+/// 0.2288 over the mitre's). A hole farther short is clear of the strip.
+#[test]
+fn a_leg_running_into_the_other_legs_hole_past_a_quarter_turn_fills_it() {
+    let (radius, theta, e) = (2.0, 2.0, 0.5);
+    let bar = |near: f64| {
+        polygon(&[
+            [radius - near, -3.0],
+            [radius + e, -3.0],
+            [radius + e, 3.0],
+            [radius - near, 3.0],
+        ])
+    };
+    for short in [1.0, 0.3, 1e-3] {
+        let hole = polygon(&[
+            [radius - 3.0, -1.0],
+            [radius - 3.0, 1.0],
+            [radius - short, 1.0],
+            [radius - short, -1.0],
+        ]);
+        let m = bend_between_legs(&region(&[bar(6.0), hole]), radius, theta, [10.0, 10.0]).unwrap();
+        let area = 6.0 * (6.0 + e) - 2.0 * (3.0 - short);
+        let near = 108.0 - (9.0 - short * short);
+        let mitred = mitred_volume(area, near, 3.0 * e * e, theta, 20.0);
+        // the strip of one leg, `x` past the axis at depth `d` along it, is `x cos T + d sin T`
+        // past it for the other: in the hole from `short` short of the axis on
+        let wedge = strip_in_hole(e, theta, short);
+        let truth = mitred + 2.0 * 2.0 * wedge;
+        let volume = measure_to(&m.body, 1e-13).unwrap().volume;
+        assert!(
+            (volume - truth).abs() <= 1e-9,
+            "{short}: {volume} vs {truth}, over the mitre by {}",
+            volume - mitred
+        );
+        assert_eq!(
+            violations(&m.body.edit(), Tolerance::default()),
+            Default::default()
+        );
+    }
+    // a bar 0.1 thick short of the axis: the wedges stand out of its near side
+    let m = bend_between_legs(&region(&[bar(0.1)]), radius, theta, [10.0, 10.0]).unwrap();
+    let mitred = mitred_volume(6.0 * (0.1 + e), 6.0 * 0.005, 3.0 * e * e, theta, 20.0);
+    let truth = mitred + 6.0 * 2.0 * strip_in_hole(e, theta, 0.1);
+    let volume = measure_to(&m.body, 1e-13).unwrap().volume;
+    assert!((volume - truth).abs() <= 1e-9, "thin: {volume} vs {truth}");
+}
+
+/// The area of the strip `0 <= x <= e`, `d >= 0` of one leg that lies farther than `short` short of
+/// the axis for the other, over a turn `theta` past a quarter: the triangle under the line
+/// `x cos theta + d sin theta = -short`.
+fn strip_in_hole(e: f64, theta: f64, short: f64) -> f64 {
+    let (s, c) = fmath::sin_cos(theta);
+    // the line meets d = 0 at x0; past it the strip is in the hole up to d(x) = (-short - x c) / s
+    let x0 = -short / c;
+    if x0 >= e {
+        return 0.0;
+    }
+    0.5 * (e - x0) * (-short - e * c) / s
+}
+
 /// Row `PF5371`, the same rule on other sections and legs: a round bar, a hole short of the axis,
 /// legs of different lengths and legs hardly longer than the mitre.
 #[test]

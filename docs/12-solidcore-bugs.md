@@ -6598,3 +6598,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, Sample): 1601254.641119 at d = 50, 12 faces, 88.13 mm3 under the one wanted; `ContinuesInto` at 49.5 and `BlendFailed` at 50.5.
 - With the faces given as exact NURBS (the case's twins, pin 6fc7c8262c) solidcore refuses the touch too, `CornerUnsupported` at rounds 1, 5 and 20; scx refuses there by its old route (PF7026).
 - scx (PF6586): builds the wanted body at the touch at round 0.5 and every whole round 1 to 20, in both modes, to 1.7e-3 mm3 or better; round 0.25 there it refuses (`blend_crease`: the two rounds' section ends off the crossing of their rails; the pin and scx before it built the rolled body, 1602065.932; PF7109). Beside it, d 45 to 60 at rounds 0.5 to 20 (108 sizes), it builds all in Sample but d 49.9 at 7 and 15 and d 52 at 7, and in Prove also not d 49 at 5 (PF6453); solidcore builds 43 of the 108. Row: PF6586 (scx rolled the ball too, fixed). Evidence: crates/scx-blend/tests/touching_flat.rs, case lab `cone_flat_rim`. Seen: pin 784a872481, the sizes on pin 4ea5c83307, the lab's points on 6fc7c8262c.
+### `mitred-bend-flat-sides-near-the-resolution`
+
+**Not a bug: where a square bar passes a bend's axis by about the resolution, solidcore and scx count its flat sides differently.**
+- Input: the 6 x 6 square reaching `e` past the axis of a bend between two legs of 10 (row PF5371).
+- Truth: the same solid either way; each of the two sides square to the axis is one plane over the leg, the bend and the leg.
+- solidcore (run): 13 faces at `e` 1.3e-10, 9 at 1e-5 (each flat side one face).
+- scx: 13 up to and at the resolution, 1e-5, as on a bend the bar only touches; 9 past it. The change is made at the resolution, not below it.
+- Evidence: scx-make `tests/sweep.rs` `a_bends_legs_are_mitred_past_its_axis`; research 88, "PF5371 as built".
+- Row: none.

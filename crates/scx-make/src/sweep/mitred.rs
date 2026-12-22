@@ -11,6 +11,11 @@
 //! profile past it is swept along the two legs alone, met on the plane through the axis that
 //! halves the turn, and the part short of it as before.
 //!
+//! Over a turn of more than a quarter each leg's strip past the axis also runs on into the other
+//! leg short of the axis, by up to `-r cos T` (at the bend's own end). There the profile must be
+//! solid at that height too, or the strip fills a hole of the other leg or stands out of its near
+//! side, which the mitre leaves out: the stretch must then reach that far short of the axis.
+//!
 //! The walls module writes the boundary at once (`walls::past_axis`): nothing thinner than the
 //! resolution is made on the way and nothing is united, so the reach `e` itself sets no limit
 //! but its own rounding.
@@ -136,7 +141,8 @@ pub(super) fn one_stretch(outer: &[Segment], d: (f64, f64), at: f64, pad: f64) -
 /// How long the legs' mitre is past each bend's axis, `e tan(turn / 2)`, for the bends whose
 /// legs are mitred there (module docs), `None` for any other. Such a bend turns by under a half
 /// turn between two lines joined to it smoothly; the profile reaches past its axis by more than
-/// rounding, there as [`one_stretch`] at every height with no hole reaching the axis; and each
+/// rounding, there as [`one_stretch`] at every height with no hole reaching the axis (from as far short of it
+/// as the legs' strips run over a turn of more than a quarter, module docs); and each
 /// leg is longer than its mitres, those at both its ends, by over the resolution. A leg as long
 /// as its mitres, or longer by no more than that, is not taken: the wall left on it past the
 /// axis would be a face no wider than the resolution. A free curve that crosses the axis is not
@@ -175,12 +181,15 @@ pub(super) fn mitres(
             }
             // a vertex nearer the axis than this turns through no more than the resolution
             let close = zone / t;
+            // how far short of the axis the other leg's strip past it runs (module docs)
+            let inside = past * (-fmath::cos(t)).max(0.0);
+            let solid_from = b.radius - inside;
             let short = profile
                 .holes()
                 .iter()
-                .all(|h| walls::reach(h.segments(), b.toward, zone) < b.radius - close);
+                .all(|h| walls::reach(h.segments(), b.toward, zone) < solid_from - close.max(pad));
             let held = outer.iter().all(|s| holds(s, b, (close, pad), t, zone));
-            (short && held && one_stretch(outer, b.toward, b.radius, pad))
+            (short && held && one_stretch(outer, b.toward, solid_from, pad))
                 .then(|| past * fmath::tan(0.5 * t))
         })
         .collect();
