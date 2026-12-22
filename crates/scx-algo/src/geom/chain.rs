@@ -340,6 +340,9 @@ struct Best {
 }
 
 /// Every way pieces fit into one path through the first.
+// perf: the pin takes the first piece that fits. Six pieces much shorter than the reach between two
+// long ones take up to 7.6 ms here and 0.5 us there; six nearly as long as the reach 4.3 us and
+// 0.5 us, and with none short a joint costs about three times the pin's (0.3 us and 0.1 us for two).
 struct Fit<'a> {
     pieces: &'a [Piece],
     reach: f64,

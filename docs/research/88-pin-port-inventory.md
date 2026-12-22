@@ -142183,4 +142183,6 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
 - Ledger: the 24 `cad_geom::{chain, run}::*` keys.
 - tests: scx-algo `chains.rs`, scx-weld `joint_run.rs`: every pin test of the two modules, and closed forms for
   `Chain`, `part`, `cut` and `beside`, which the pin does not test.
-- sampled: none. retries: none. slow-downs: none (the branch check compares every pair of a path's joints, a handful).
+- sampled: none. retries: none. slow-downs, `Chain::of` against the pin's `chain` (release, same input, op alone):
+  two joints 0.27 us against 0.10, eight 1.36 against 0.45, forty 19 against 6.3; six short joints between two long ones 4.3 us
+  against 0.48 where each is 0.9 of the reach, 36 at 0.3, 315 at 0.15, and at most 7.6 ms where all are much shorter than it.
