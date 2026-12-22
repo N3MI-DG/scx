@@ -569,7 +569,8 @@ fn intersect_in(
     if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
         return Ok((hits, false));
     }
-    let along = rim::along_straight_side(c, ce, n, &clip, tol);
+    let sides = rim::along_straight_side(c, ce, n, &clip, tol);
+    let along: Vec<Extent1d> = sides.iter().map(|a| a.t).collect();
     if along.is_empty() {
         return searched(c, ce, s, n, clip, tol, fine, ranged, budget, stop);
     }
@@ -577,9 +578,20 @@ fn intersect_in(
     // as before, in up to one more piece than it was.
     let mut hits: Vec<CurveSurfaceHit> = Vec::new();
     let mut from = ce.min();
+    // the line before the one bound and after the other is proved off the patch, or in the one
+    // contact with the stretch
+    let first = sides
+        .iter()
+        .filter_map(|a| a.clear[0])
+        .fold(ce.min(), f64::max);
+    let last = sides
+        .iter()
+        .filter_map(|a| a.clear[1])
+        .fold(ce.max(), f64::min);
     for piece in along.iter().map(|t| Some(*t)).chain([None]) {
         let to = piece.map_or_else(|| ce.max(), |t| t.min());
-        if let Some(rest) = Extent1d::new(from, to).filter(|r| r.length() > 0.0) {
+        let (lo, hi) = (from.max(first), to.min(last));
+        if let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) {
             hits.extend(searched(c, &rest, s, n, clip, tol, fine, ranged, budget, stop)?.0);
         }
         if let Some(t) = piece {

@@ -145570,3 +145570,21 @@ t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 
 - Rounds: the pair was refused under Sample at 0.5, 1, 1.5 and 2 on 8d6311f7eb; main before this branch builds them. Held to an integral here; no round code changed.
 - The pin's extra faces (6 to 8 against 5) are the same round body: its volume is 3505.833814 with the seam at +x and at +y, with 8 and 6 faces.
 - sampled: no new site (`net_side_turn`'s). retries: none. pin-shape: none. splits: none.
+
+
+## PF6357 as built (2026-12-22), the Boolean's part: a line that leaves a patch at its corner
+
+- **Case.** A line runs along a straight side of a NURBS patch and on past the side's corner, tangent to the patch there: the crease's
+  line against the pipe of a ball rolled over it. The search past the corner could not decide at creases of 45 degrees and more.
+- `scx_surface` `nurbs_hits/rim.rs`, shared by every line against a NURBS patch. Two proofs, by intervals, in place of a search there:
+  - `clear_past`: where every control point lies within a tolerance of the back of the plane through the corner that the line crosses
+    there (at a sine `rho` of at least 1/32), the line is off the patch from `2 tol / rho` on. It says nothing of the line nearer the corner.
+  - `joined`: the contact past the corner is one with the stretch's own. The distance from line to patch is at least `rho t - sigma` (no control
+    point stands more than `sigma` ahead of the corner's plane) and at most `rho t + sigma'` (the side itself, but for its bend). Between the
+    two bounds' passes through the tolerance the distance rises wherever `c^2 + rho^2 > 1`, `c = 1 - (sigma + sigma') / tol`, so it
+    passes the tolerance once. Asked for: the side runs on far enough in the clip and in its first knot span, and every bound rounded outward.
+- Where either is not proved, the part up to the bound is searched as before, and an undecided search stays undecided.
+- Tests: `a_contact_past_a_corner_is_one_up_to_the_limit_of_its_proof` (sigma 0.105 of a tolerance passes, 0.106 does not; the limit is
+  `1 - 2 / sqrt(5)`; a side too short, and one that turns), `a_side_that_leaves_the_line_and_comes_back_is_not_one_contact` (review 1222iN's
+  net), and `tests/nurbs_hits.rs` for whole lines both ways along.
+- sampled: none. retries: none. perf: two passes over the net's control points at each end of such a stretch.
