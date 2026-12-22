@@ -171,6 +171,7 @@ mod sampled;
 mod tests;
 
 use core::f64::consts::{PI, TAU};
+use core::ops::Range;
 use std::sync::Arc;
 
 use crate::bend::Reach;
@@ -1020,7 +1021,8 @@ fn swept(
                 joined(region, run, &kept, cx, budget)?
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
                 let cut = creases.first().map_or(&[][..], Vec::as_slice);
-                lofted(region, run, &kept, cut, cx, budget)?
+                let folding = walk.folding(run, &folds);
+                lofted(region, run, &kept, cut, &folding, cx, budget)?
             } else {
                 stitched(
                     region,
@@ -1061,12 +1063,14 @@ fn swept(
 }
 
 /// An open path with no corner: each loop's tube the loft through the sections, cut at the
-/// sections `creases` ([`creases`]), the holes' subtracted from the outer one's.
+/// sections `creases` ([`creases`]), the holes' subtracted from the outer one's. The walls may
+/// meet themselves and the ends only between the sections of `folds` ([`Walk::folding`]).
 fn lofted(
     region: &Region,
     run: &[Placed],
     kept: &[Option<Vec<bool>>],
     creases: &[usize],
+    folds: &[Range<usize>],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
@@ -1088,8 +1092,9 @@ fn lofted(
             .collect::<Result<Vec<_>, PathSweepCause>>()?;
         Ok(cx
             .metered(budget, |cx| {
-                // The sweep judges its folds itself, and a marked one keeps them (PF3287).
-                let how = Loft::new().with_corners(creases.to_vec()).with_folds();
+                let how = Loft::new()
+                    .with_corners(creases.to_vec())
+                    .with_folds(folds.to_vec());
                 loft(&sections, &how, cx)
             })?
             .body)
@@ -2217,6 +2222,47 @@ impl<'a> Walk<'a> {
     /// Whether a closed path closes on a corner.
     fn closes_on_corner(&self) -> bool {
         self.closed && self.corners.last() == Some(&(self.segs.len() - 1))
+    }
+
+    /// For each section of `run`, the later ones the walls may meet it at because of a bend in
+    /// `folds` (PF3287): none where no fold is marked. Two sections that reach `r` from the path
+    /// meet only at stations within `2 r` of each other, and the bend between them is why only
+    /// where the path runs there without leaving that ball: so the sections from the marked
+    /// piece's start on, up to the first station farther than `2 r`. A path that goes round and
+    /// comes back beside its start is no fold, marked elsewhere or not.
+    fn folding(&self, run: &[Placed], folds: &[Fold]) -> Vec<Range<usize>> {
+        if folds.is_empty() {
+            return Vec::new();
+        }
+        // each marked piece's stretch of the path, by arc length, and its profile's reach
+        let marked: Vec<([f64; 2], f64)> = folds
+            .iter()
+            .map(|f| {
+                let from: f64 = self.lengths.iter().take(f.piece).sum();
+                let on = self.lengths.get(f.piece).copied().unwrap_or(0.0);
+                ([from / self.total, (from + on) / self.total], f.reach)
+            })
+            .collect();
+        run.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                marked
+                    .iter()
+                    .filter(|([_, to], _)| s.u < *to)
+                    .map(|([from, _], reach)| {
+                        let after = run.get(i + 1..).unwrap_or_default();
+                        let near = after
+                            .iter()
+                            .take_while(|o| o.origin.distance(s.origin) <= 2.0 * reach)
+                            .count();
+                        let before = after.iter().take_while(|o| o.u <= *from).count();
+                        i + 1 + before..i + 1 + near.max(before)
+                    })
+                    .filter(|r| !r.is_empty())
+                    .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+                    .unwrap_or(0..0)
+            })
+            .collect()
     }
 
     /// The point and unit tangent a fraction `f` of the way along by arc length.

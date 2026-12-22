@@ -38,6 +38,11 @@ impl Meets {
             spans: spans.into_iter().zip(ends).collect(),
         }
     }
+
+    /// How many spans it has.
+    pub(super) const fn spans(&self) -> usize {
+        self.spans.len()
+    }
 }
 
 /// `span`'s heights over the plane through `o` of unit normal `n`, times its weights: the

@@ -16,9 +16,14 @@
 //! (`bug:loft-folds-back-on-its-cap`).
 //!
 //! Not decided here: a skin that meets a cap between two sections (`super::slab` looks for it
-//! between parallel planes). A sweep that keeps its folds asks for them
-//! ([`Loft::with_folds`](super::Loft::with_folds)).
+//! between parallel planes), and a skin that leaves a point two sections share between the
+//! places it is read at ([`collapsed`]). A sweep that marks its folds names the sections whose
+//! walls fold there ([`Loft::with_folds`](super::Loft::with_folds)); every other pair is read.
 
+use core::ops::Range;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 
@@ -30,24 +35,50 @@ use super::touches::{Meets, meets};
 
 /// Refuses the solid loft `plan` where its sections show its wall back on a cap
 /// ([`LoftRefusal::BackOnCap`]) or on itself ([`LoftRefusal::SectionsMeet`]); the
-/// [module](self) has the rules.
-// perf: each section's curve split in Bezier spans once, and its control points' heights over
-// the first plane and each later section's plane read: a product of sections squared and spans.
-// Roots are sought only on a span that reaches the plane (PF3287).
-pub(super) fn lies_back(plan: &Plan, zone: f64) -> Result<(), LoftError> {
+/// [module](self) has the rules. `folds` lists for each section the later ones it is not read
+/// against ([`Loft::folds`](super::Loft::folds)). Each pair of sections charges one unit, and
+/// one more for each span read.
+// perf: each section's curve split in Bezier spans once, and each two sections' boxes compared:
+// sections squared. Where the boxes meet, the one's control points' heights over the other's
+// plane are read, and roots sought on a span that reaches it (PF3287).
+pub(super) fn lies_back(
+    plan: &Plan,
+    folds: &[Range<usize>],
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
     let lost = || LoftError::Defect(LoftDefect::Matching);
     let count = plan.placed.len();
     let wires = (0..count)
         .map(|k| plan.curves.curve(k).ok_or_else(lost))
         .collect::<Result<Vec<_>, _>>()?;
     let rows = wires.iter().map(Meets::new).collect::<Vec<_>>();
+    // Each section in its control points' hull, so in their box: two whose boxes are more than
+    // the zone apart share no point, and none of the one is inside the other.
+    let boxes: Vec<Option<Extent3d>> = wires
+        .iter()
+        .map(|c| Extent3d::hull(c.points().iter().map(|&p| Point3::from_array(p))))
+        .collect();
+    let near = |k: usize, l: usize| match (boxes.get(k), boxes.get(l)) {
+        (Some(Some(a)), Some(Some(b))) => {
+            a.expanded(zone).is_none_or(|a| a.intersect(*b).is_some())
+        }
+        _ => true,
+    };
+    let folded = |k: usize, l: usize| folds.get(k.min(l)).is_some_and(|r| r.contains(&k.max(l)));
     let sections: Vec<(&Placed, &NurbsCurve<3>)> = plan.placed.iter().zip(&wires).collect();
     for (k, row) in rows.iter().enumerate() {
+        stop.check().map_err(LoftError::Stopped)?;
+        budget.charge(count as u64).map_err(LoftError::Exhausted)?;
         for (l, &(on, other)) in sections.iter().enumerate() {
             let end = l == 0 || l + 1 == count;
-            if l == k || !(end || l > k) {
+            if l == k || !(end || l > k) || folded(k, l) || !near(k, l) {
                 continue;
             }
+            budget
+                .charge(row.spans() as u64)
+                .map_err(LoftError::Exhausted)?;
             for t in meets(row, (on.origin, on.n), zone) {
                 let (Some(p), Some(q)) = (wires.get(k).and_then(|c| at(c, t)), at(other, t)) else {
                     continue;
@@ -76,7 +107,9 @@ fn at(c: &NurbsCurve<3>, t: f64) -> Option<Point3> {
 }
 
 /// Whether the skin stays on `p`, a point sections `k` and `l` share at `t`, from the one of
-/// them to the other: read at the sections between them and midway from each to the next.
+/// them to the other: read at the sections between them and midway from each to the next. A
+/// skin that leaves the point and is back at each of those is taken to stay, and is not
+/// refused.
 fn collapsed(plan: &Plan, t: f64, [k, l]: [usize; 2], p: Point3, zone: f64) -> bool {
     let near = |v: f64| {
         plan.plain

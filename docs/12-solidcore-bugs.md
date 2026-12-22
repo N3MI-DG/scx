@@ -1410,7 +1410,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Input: (a) a 20 x 10 rectangle on XY lofted to the same rectangle on XY turned 45 degrees about the line y = g, for g from 2e-5 to 5; (b) three 20 x 10 rectangles, the first two on planes 0 and 45 degrees about a side they share, the third at 60 or 90 degrees about a line parallel to that side and 1 to 20 below it.
 - Truth: no solid. (a) The ruled wall between the two sides on the line's side lies in the bottom cap's plane, over the cap. (b) The skin passes through the shared side twice and through the third section's side once, so it leaves the shared side and comes back to it: the wall lies on itself. At g = 0 and at g < 0 the loft of two is a solid (the wedge, 707.10678118655 at g = 0).
 - solidcore: builds both; the bodies' volumes are the same as scx built before, and its check (SMLib's) reports them invalid.
-- scx: refused by name before any body is made, `LoftRefusal::BackOnCap` for (a) and `LoftRefusal::SectionsMeet` for (b) (`sc_b13::loft`, row `PF3287`). A sweep asked for with its folds keeps them (`Loft::with_folds`). It built both too until then, and its Full check failed them (`FacesCross`, `EdgesOverlap`; `CurveShape`).
+- scx: refused by name before any body is made, `LoftRefusal::BackOnCap` for (a) and `LoftRefusal::SectionsMeet` for (b) (`sc_b13::loft`, row `PF3287`). A sweep asked for with its folds keeps them at the bends it marks (`Loft::with_folds`). It built both too until then, and its Full check failed them (`FacesCross`, `EdgesOverlap`; `CurveShape`).
 - Seen: current pin.
 
 ### `pins-beside-block-union-turned-frame-wrong`
