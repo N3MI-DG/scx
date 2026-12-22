@@ -35,9 +35,10 @@
 //!   offset keeps its base's uv). An offset of a quadric by `d` is exactly a quadric, so the
 //!   claim is the base's: a NURBS base is proved within the accuracy of the analytic surface
 //!   `d` back from the claimed one, as above; an analytic base's closed-form offset is the
-//!   claimed surface itself. The accuracy is the base's. How far the offset's own points lie
-//!   from the claimed surface also depends on `|d|` times the angle between the base's normals
-//!   and the quadric's, which neither way bounds, nor does the pin.
+//!   claimed surface itself. How far the offset's own points lie from the claimed surface also
+//!   depends on the angle between the base's normals and the quadric's, which a base within the
+//!   accuracy does not bound; it is proved with it, and the two together are within the
+//!   accuracy ([`crate::certificate`]'s `offset_excess`, row `PF6442`). The pin bounds neither.
 //! - **Revolution** of a straight generator ([`recognize_revolution`], row `PF1766`): the cone or
 //!   cylinder is a closed form of the definition, so the claimed one has to be it, to the bit.
 //!   Its bound is of the whole generator turned the whole way round, whatever the box, so it
@@ -55,6 +56,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_nurbs_surface::ParamAxis;
@@ -62,7 +64,8 @@ use scx_nurbs_surface::ParamAxis;
 use crate::error::SurfaceError;
 use crate::procedural::{Definition, Offset};
 use crate::recognize::{
-    clear_of_poles, left_over, on_quadric, on_side, recognize, recognize_revolution,
+    clear_of_poles, left_over, offset_on_quadric, on_quadric, on_side, recognize,
+    recognize_revolution,
 };
 use crate::surface::Surface;
 
@@ -168,44 +171,66 @@ impl StandIn {
     ) -> Result<Option<Self>, SurfaceError> {
         // found within what the proof of the claim has left of the accuracy, and its side proved
         // of the surface itself, so the claim is the one a reader proves again
-        let mut recognised = |s: &Surface| -> Result<Option<(Surface, Extent2d)>, SurfaceError> {
-            let least = |a: Accuracy, b: Accuracy| if a.length() < b.length() { a } else { b };
-            let short = clear_of_poles(s, over, true);
-            let Some(left) = left_over(s, over, within)
-                .zip(left_over(s, &short, within))
-                .map(|(a, b)| least(a, b))
-            else {
-                return Ok(None);
+        let mut recognised =
+            |s: &Surface| -> Result<Option<(Surface, Extent2d, Length)>, SurfaceError> {
+                let least = |a: Accuracy, b: Accuracy| if a.length() < b.length() { a } else { b };
+                let short = clear_of_poles(s, over, true);
+                let Some(left) = left_over(s, over, within)
+                    .zip(left_over(s, &short, within))
+                    .map(|(a, b)| least(a, b))
+                else {
+                    return Ok(None);
+                };
+                let found = recognize(s, over, left, budget, stop)?
+                    .filter(|r| r.deviation <= left.length() && is_analytic(&r.surface));
+                let Some(r) = found else { return Ok(None) };
+                let on = if matches!(r.surface, Surface::Cone(_)) {
+                    short
+                } else {
+                    clear_of_poles(s, over, false)
+                };
+                // the distance is proved over `over` already; a shorter box is cut anew, as its reader does
+                let proof = if on == *over {
+                    on_side(s, &r.surface, over, budget, stop)
+                } else {
+                    on_quadric(s, &r.surface, &on, within, budget, stop).map(|_| ())
+                };
+                match proof {
+                    Ok(()) => {
+                        // the deviation of the surface: the net's, and what was held back for it
+                        let held = Ivl::from(within.length().mm()) - Ivl::from(left.length().mm());
+                        let bound = (Ivl::from(r.deviation.mm()) + held).hi;
+                        Ok(Some((r.surface, on, Length::from_mm(bound))))
+                    }
+                    Err(StandInError::Surface(e)) => Err(*e),
+                    Err(_) => Ok(None),
+                }
             };
-            let found = recognize(s, over, left, budget, stop)?
-                .filter(|r| r.deviation <= left.length() && is_analytic(&r.surface));
-            let Some(r) = found else { return Ok(None) };
-            let on = if matches!(r.surface, Surface::Cone(_)) {
-                short
-            } else {
-                clear_of_poles(s, over, false)
-            };
-            // the distance is proved over `over` already; a shorter box is cut anew, as its reader does
-            let proof = if on == *over {
-                on_side(s, &r.surface, over, budget, stop)
-            } else {
-                on_quadric(s, &r.surface, &on, within, budget, stop)
-            };
-            match proof {
-                Ok(()) => Ok(Some((r.surface, on))),
-                Err(StandInError::Surface(e)) => Err(*e),
-                Err(_) => Ok(None),
-            }
-        };
         let found = match support {
-            Surface::Nurbs(_) => recognised(support)?,
+            Surface::Nurbs(_) => recognised(support)?.map(|(s, on, _)| (s, on)),
             Surface::Procedural(p) => match p.definition() {
                 Definition::Revolution(_) => {
                     let on = clear_of_poles(support, over, true);
                     revolved(support, &on, within, within).map(|s| (s, on))
                 }
                 Definition::Offset(o) if keeps_uv(o) => match o.base() {
-                    b @ Surface::Nurbs(_) => recognised(b)?,
+                    b @ Surface::Nurbs(_) => match recognised(b)? {
+                        Some((s, on, deviation))
+                            if offset_on_quadric(
+                                b,
+                                &s,
+                                &on,
+                                o.distance(),
+                                deviation,
+                                within,
+                                budget,
+                                stop,
+                            )? =>
+                        {
+                            Some((s, on))
+                        }
+                        _ => None,
+                    },
                     Surface::Procedural(_) => None,
                     analytic => Some((analytic.clone(), *over)),
                 }
@@ -254,7 +279,9 @@ impl StandIn {
             return Err(StandInError::OutsideDomain);
         }
         match support {
-            Surface::Nurbs(_) => on_quadric(support, &claimed, &over, accuracy, budget, stop)?,
+            Surface::Nurbs(_) => {
+                on_quadric(support, &claimed, &over, accuracy, budget, stop)?;
+            }
             Surface::Procedural(p) => match p.definition() {
                 Definition::Revolution(_) => {
                     // found as the plan found it, at the claim's accuracy
@@ -265,8 +292,20 @@ impl StandIn {
                 Definition::Offset(o) if keeps_uv(o) => match o.base() {
                     b @ Surface::Nurbs(_) => {
                         let back = Length::from_mm(-o.distance().mm());
-                        let under = offset(&claimed, back).ok_or(off)?;
-                        on_quadric(b, &under, &over, accuracy, budget, stop)?;
+                        let under = offset(&claimed, back).ok_or_else(|| off.clone())?;
+                        let bound = on_quadric(b, &under, &over, accuracy, budget, stop)?;
+                        if !offset_on_quadric(
+                            b,
+                            &under,
+                            &over,
+                            o.distance(),
+                            bound,
+                            accuracy,
+                            budget,
+                            stop,
+                        )? {
+                            return Err(off);
+                        }
                     }
                     Surface::Procedural(_) => return Err(StandInError::NoStandIn),
                     analytic => {
@@ -441,11 +480,192 @@ fn offset(s: &Surface, d: Length) -> Option<Surface> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::float_cmp)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
     use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use crate::procedural::Procedural;
+    use crate::{Cone, Cylinder, Sphere, Torus};
+
+    fn acc() -> Accuracy {
+        Accuracy::new(Length::from_mm(5e-6)).unwrap()
+    }
+
+    /// The offset of `base` by `d` over `over`, as its definition.
+    fn moved(base: Surface, d: f64, over: Extent2d) -> Surface {
+        let def = Offset::new(
+            base,
+            Length::from_mm(d),
+            over,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(def).unwrap()))
+    }
+
+    fn of(s: &Surface, over: &Extent2d) -> Option<StandIn> {
+        StandIn::of(s, over, acc(), &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// How far `p` is from the analytic `s`.
+    fn distance(s: &Surface, p: Point3) -> f64 {
+        let foot = match s {
+            Surface::Plane(k) => k.closest(p),
+            Surface::Cylinder(k) => k.closest(p),
+            Surface::Cone(k) => k.closest(p),
+            Surface::Sphere(k) => k.closest(p),
+            Surface::Torus(k) => k.closest(p),
+            _ => panic!("not analytic: {s:?}"),
+        };
+        match foot {
+            crate::invert::Closest::One(f) => (f.point - p).length(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The plane `z = 0` over `[0, 10] x [0, 5]` whose last 0.002 of `x` rises 4e-6 along a
+    /// parabola: within 4e-6 of the plane everywhere, leaning from it by 4e-3 at the end.
+    fn flared() -> (Surface, Extent2d) {
+        let (w, h) = (0.002, 4e-6);
+        let a = 10.0 - w;
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, a, 10.0, 10.0, 10.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 5.0, 5.0]).unwrap();
+        // the Greville points of `x = u`; the parabola's one free height is the end's
+        let pts = [(0.0, 0.0), (a / 2.0, 0.0), (a + w / 2.0, 0.0), (10.0, h)]
+            .iter()
+            .flat_map(|&(x, z)| [[x, 0.0, z], [x, 5.0, z]])
+            .collect();
+        let n = NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), None).unwrap();
+        (
+            Surface::Nurbs(Arc::new(n)),
+            Extent2d::from_bounds(0.0, 0.0, 10.0, 5.0).unwrap(),
+        )
+    }
+
+    /// Row `PF6442`: a base within the accuracy of a plane whose end leans from it. The base
+    /// stands for the plane; its offset by 100 (the way the end opens) lies `100 (1 - cos
+    /// 0.004)` = 8e-4 from the plane's offset there, 160 times the accuracy, and stands for
+    /// nothing; before, it stood for the plane's offset. The claim given is refused too. An
+    /// offset by 0.1 lies 8e-7 from it, and stands.
+    #[test]
+    fn an_offset_leaning_from_its_quadric_stands_for_nothing() {
+        let (base, over) = flared();
+        let plane = of(&base, &over).unwrap();
+        assert!(matches!(plane.surface(), Surface::Plane(_)));
+        let up = base
+            .normal(Point2::new(1.0, 1.0), [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        let sign = if up.as_vec().z > 0.0 { -1.0 } else { 1.0 };
+        let far = moved(base.clone(), 100.0 * sign, over);
+        // the truth: the offset's own point at the end, and at the middle
+        let (end, mid) = (
+            far.point(Point2::new(10.0, 2.5)).z,
+            far.point(Point2::new(5.0, 2.5)).z,
+        );
+        assert!((mid + 100.0).abs() < 1e-9, "{mid}");
+        let lean = scx_num::fmath::atan(0.004);
+        let truth = 100.0 * (1.0 - scx_num::fmath::cos(lean));
+        assert!((end - mid - truth).abs() < 1e-5, "{end} {mid} {truth}");
+        assert!(truth > 100.0 * 5e-6);
+        assert_eq!(of(&far, &over), None);
+        let claimed = offset(plane.surface(), Length::from_mm(100.0 * sign)).unwrap();
+        let again = StandIn::proved(
+            &far,
+            claimed,
+            over,
+            acc(),
+            acc(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(again, Err(StandInError::NotWithin { .. })),
+            "{again:?}"
+        );
+        assert!(of(&moved(base, 0.1 * sign, over), &over).is_some());
+    }
+
+    /// Row `PF6442`: the offsets, either way, of a cylinder, a cone, a sphere (a band of
+    /// it, and to its poles) and a torus written as NURBS still stand for their quadrics' offsets, and are proved again as given.
+    #[test]
+    fn an_offset_of_a_quadric_written_as_nurbs_stands_for_its_offset() {
+        let mm = Length::from_mm;
+        let f = Frame::WORLD;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            // a cylinder's `u` is its arc, the others' a turn; a sphere's `v` runs from pole (0)
+            // to pole (1)
+            let sphere = Surface::Sphere(Sphere::new(f, mm(4.0), sense).unwrap());
+            let kinds = [
+                (
+                    Surface::Cylinder(Cylinder::new(f, mm(4.0), sense).unwrap()),
+                    [0.0, 0.0, 6.0, 3.0],
+                ),
+                (
+                    Surface::Cone(Cone::new(f, mm(4.0), 0.4, sense).unwrap()),
+                    [0.0, 0.0, 0.9, 3.0],
+                ),
+                (sphere.clone(), [0.0, 0.1, 0.9, 0.9]),
+                (sphere.clone(), [0.0, 0.5, 0.9, 1.0]),
+                (sphere.clone(), [0.0, 0.0, 0.9, 0.5]),
+                (sphere, [0.0, 0.0, 0.9, 1.0]),
+                (
+                    Surface::Torus(Torus::new(f, mm(9.0), mm(3.0), sense).unwrap()),
+                    [0.0, 0.0, 0.9, 0.6],
+                ),
+            ];
+            for (k, [a, b, c, d]) in kinds {
+                let whole = Extent2d::from_bounds(a, b, c, d).unwrap();
+                let base = Surface::Nurbs(Arc::new(k.to_nurbs(&whole).unwrap()));
+                let dom = base.domain();
+                let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
+                    panic!("{dom:?}")
+                };
+                let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap();
+                for by in [1.0, -1.0] {
+                    let what = format!("{k:?} by {by}");
+                    // making an offset surface to a pole takes most of a minute, so there the
+                    // angle's proof alone is read
+                    if matches!(k, Surface::Sphere(_)) && (b == 0.0 || d == 1.0) {
+                        let holds = offset_on_quadric(
+                            &base,
+                            &k,
+                            &over,
+                            mm(by),
+                            mm(1e-9),
+                            acc(),
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        );
+                        assert_eq!(holds, Ok(true), "{what}");
+                        continue;
+                    }
+                    let off = moved(base.clone(), by, over);
+                    let found = of(&off, &over).expect(&what);
+                    let truth = offset(&k, mm(by)).unwrap();
+                    let p: Point3 = off.point(over.mid());
+                    assert!(distance(found.surface(), p) < 1e-6, "{what}");
+                    assert!(distance(&truth, p) < 1e-6, "{what}");
+                    let again = StandIn::proved(
+                        &off,
+                        found.surface().clone(),
+                        over,
+                        acc(),
+                        acc(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    assert_eq!(again.as_ref(), Ok(&found), "{what}");
+                }
+            }
+        }
+    }
 
     /// The plane `z = 0` over `[0, 10] x [0, 5]` whose last 1 of `x` rises to `h` along a
     /// parabola.
@@ -467,12 +687,7 @@ mod tests {
     #[test]
     fn a_quarter_cylinders_claim_is_proved_past_its_end() {
         let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
-        let k = crate::Cylinder::new(
-            scx_num::frame::Frame::WORLD,
-            Length::from_mm(4.0),
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap();
+        let k = Cylinder::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap();
         let q = 2.0 * std::f64::consts::PI;
         let own = Extent2d::from_bounds(0.0, 0.0, q, 3.0).unwrap();
         let s = Surface::Nurbs(Arc::new(k.to_nurbs(&own).unwrap()));
@@ -484,10 +699,7 @@ mod tests {
         assert_eq!(on.over().max().x, 2.25 * q);
         assert_eq!(on.surface(), claim.surface());
         for i in 0..=20 {
-            let p = s.point(scx_num::vector2d::Point2::new(
-                2.25 * q * f64::from(i) / 20.0,
-                1.0,
-            ));
+            let p = s.point(Point2::new(2.25 * q * f64::from(i) / 20.0, 1.0));
             assert!(
                 (scx_num::fmath::hypot(p.x, p.y) - 4.0).abs() < 1e-9,
                 "{p:?}"
@@ -507,7 +719,7 @@ mod tests {
         // an offset of it is read inside its own domain alone
         let one = Length::from_mm(1.0);
         let def = Offset::new(s, one, own, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        let off = Surface::Procedural(Arc::new(crate::Procedural::new(def).unwrap()));
+        let off = Surface::Procedural(Arc::new(Procedural::new(def).unwrap()));
         let claim = StandIn::of(&off, &own, acc, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .unwrap();
@@ -529,12 +741,7 @@ mod tests {
     #[test]
     fn a_claim_is_proved_a_rounding_past_the_end() {
         let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
-        let k = crate::Cylinder::new(
-            scx_num::frame::Frame::WORLD,
-            Length::from_mm(4.0),
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap();
+        let k = Cylinder::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap();
         let q = 2.0 * std::f64::consts::PI;
         let own = Extent2d::from_bounds(0.0, 0.0, q, 3.0).unwrap();
         let s = Surface::Nurbs(Arc::new(k.to_nurbs(&own).unwrap()));
@@ -819,12 +1026,7 @@ mod tests {
     #[test]
     fn a_closed_nets_claim_is_proved_across_its_cut() {
         let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
-        let k = crate::Cylinder::new(
-            scx_num::frame::Frame::WORLD,
-            Length::from_mm(4.0),
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap();
+        let k = Cylinder::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap();
         let turn = 8.0 * std::f64::consts::PI;
         let own = Extent2d::from_bounds(0.0, 0.0, turn, 3.0).unwrap();
         let n = k.to_nurbs(&own).unwrap().with_period(ParamAxis::U).unwrap();
@@ -858,5 +1060,177 @@ mod tests {
             let (turned, _) = claim.surface().reversed(ParamAxis::V);
             assert_eq!(on(turned), Err(StandInError::Side), "{a} {b}");
         }
+    }
+
+    /// A quarter of the disc of radius 10 in the plane `z = 0`, its centre a pole row, whose
+    /// first 0.002 of radius rises to `h` at the centre along a parabola: it leans from the
+    /// plane by `h / 0.001` there. The radius runs along `v`, or along `u` with `turned`, from
+    /// the centre, or toward it with `inward`.
+    fn dimpled(h: f64, turned: bool, inward: bool) -> (Surface, Extent2d) {
+        let w = 0.002;
+        let (inner, outer) = if inward {
+            (10.0 - w, [10.0, (10.0 + w) / 2.0, w / 2.0, 0.0])
+        } else {
+            (w, [0.0, w / 2.0, (10.0 + w) / 2.0, 10.0])
+        };
+        let radii = KnotVector::new(2, vec![0.0, 0.0, 0.0, inner, 10.0, 10.0, 10.0]).unwrap();
+        let turn = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let arc = [
+            ([1.0, 0.0], 1.0),
+            ([1.0, 1.0], std::f64::consts::FRAC_1_SQRT_2),
+            ([0.0, 1.0], 1.0),
+        ];
+        let at = |([x, y], c): ([f64; 2], f64), r: f64| {
+            ([r * x, r * y, if r == 0.0 { h } else { 0.0 }], c)
+        };
+        let all: Vec<([f64; 3], f64)> = if turned {
+            outer.iter().flat_map(|&r| arc.map(|a| at(a, r))).collect()
+        } else {
+            arc.iter().flat_map(|&a| outer.map(|r| at(a, r))).collect()
+        };
+        let (points, weights) = all.into_iter().unzip();
+        let (nu, nv) = if turned { (4, 3) } else { (3, 4) };
+        let (u, v) = if turned { (radii, turn) } else { (turn, radii) };
+        let (du, dv) = if turned { (10.0, 1.0) } else { (1.0, 10.0) };
+        let n = NurbsSurface::new(
+            u,
+            v,
+            Net::new(nu, nv, points).unwrap(),
+            Some(Net::new(nu, nv, weights).unwrap()),
+        )
+        .unwrap();
+        (
+            Surface::Nurbs(Arc::new(n)),
+            Extent2d::from_bounds(0.0, 0.0, du, dv).unwrap(),
+        )
+    }
+
+    /// Row `PF6442`: at a pole the angle is bounded too. A flat disc's offset by 100 is proved
+    /// the plane's offset, its centre a pole row on any of the four sides. With its centre
+    /// raised 2^-18 (3.8e-6, so that its weighted row is one point as numbers) over the last 0.002 it
+    /// leans by 0.004 there, its offset by 100 is 7e-4 off, and is not proved; an offset by 0.1 adds
+    /// 7e-7 to the 3.8e-6 and is.
+    #[test]
+    fn an_offset_leaning_at_a_pole_is_not_proved() {
+        let plane = Surface::Plane(crate::Plane::new(Frame::WORLD));
+        let lift = 1.0 / 262_144.0;
+        let holds = |h: f64, turned: bool, inward: bool, d: f64| {
+            let (base, over) = dimpled(h, turned, inward);
+            offset_on_quadric(
+                &base,
+                &plane,
+                &over,
+                Length::from_mm(d),
+                Length::from_mm(h),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        for turned in [false, true] {
+            for inward in [false, true] {
+                let what = format!("turned {turned} inward {inward}");
+                assert!(holds(0.0, turned, inward, 100.0), "{what}");
+                assert!(!holds(lift, turned, inward, 100.0), "{what}");
+                assert!(holds(lift, turned, inward, 0.1), "{what}");
+            }
+        }
+    }
+
+    /// Row `PF6442`: a row as short as its rounding is not a pole. The patch `(u (v + e), v, 1 + e u)`,
+    /// `e = 2^-52`, is within `e` of the plane `z = 1` and its normal `(-e, e u, v + e)` points up
+    /// everywhere, but near the row `v = 0` it leans: at `v = 2^-42` the offset by 100 is 5.9e-5
+    /// short of `z = 101`, twelve times the accuracy. Over the whole square nothing is proved, by
+    /// the bound or by the claim; short of the row the offset stands for its plane.
+    #[test]
+    fn an_offset_leaning_at_a_row_within_its_rounding_is_not_proved() {
+        let e = f64::EPSILON;
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [e, 0.0, 1.0 + e],
+            [1.0 + e, 1.0, 1.0 + e],
+        ];
+        let n = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+        let base = Surface::Nurbs(Arc::new(n));
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        // the truth, from the normal in closed form
+        let v = 1.0 / 4_398_046_511_104.0;
+        let z = (v + e) / ((v + e) * (v + e) + e * e * 1.25).sqrt();
+        let short = 100.0 * (1.0 - z);
+        assert!((short - 5.95e-5).abs() < 1e-7, "{short}");
+
+        let plane = Surface::Plane(crate::Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 1.0),
+                Frame::WORLD.z().as_vec(),
+                Frame::WORLD.x().as_vec(),
+            )
+            .unwrap(),
+        ));
+        let holds = |over: &Extent2d| {
+            offset_on_quadric(
+                &base,
+                &plane,
+                over,
+                Length::from_mm(100.0),
+                Length::from_mm(1e-15),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(!holds(&whole));
+        let clear = clear_of_poles(&base, &whole, false);
+        assert!(clear.min().y > 0.0 && holds(&clear));
+
+        let off = moved(base.clone(), 100.0, whole);
+        let claim = of(&off, &whole).unwrap();
+        assert_eq!(claim.over(), clear);
+        let again = |over| {
+            StandIn::proved(
+                &off,
+                claim.surface().clone(),
+                over,
+                acc(),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        assert!(again(whole).is_err());
+        assert_eq!(again(clear).as_ref(), Ok(&claim));
+    }
+
+    /// Row `PF6442`: a sphere's pole row whose weighted points were rounded is no exact pole: an
+    /// offset is proved short of it, not over it.
+    #[test]
+    fn an_offset_of_a_sphere_with_rounded_poles_is_proved_short_of_them() {
+        let k = Surface::Sphere(
+            Sphere::new(Frame::WORLD, Length::from_mm(4.1), Sense::Forward).unwrap(),
+        );
+        let part = Extent2d::from_bounds(0.0, 0.0, 0.9, 1.0).unwrap();
+        let n = k.to_nurbs(&part).unwrap();
+        let whole = n.domain();
+        assert!(!n.one_point_exactly(ParamAxis::U, whole.max().y));
+        let base = Surface::Nurbs(Arc::new(n));
+        let holds = |over: &Extent2d| {
+            offset_on_quadric(
+                &base,
+                &k,
+                over,
+                Length::from_mm(1.0),
+                Length::from_mm(1e-9),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(!holds(&whole));
+        assert!(holds(&clear_of_poles(&base, &whole, false)));
     }
 }

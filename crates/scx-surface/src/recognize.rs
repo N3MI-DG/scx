@@ -87,11 +87,11 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 
 use crate::balance::{Balance, scaled};
 
-use crate::certificate::{Analytic, Local, Placed, Proof, on_analytic, prove};
+use crate::certificate::{Analytic, Local, Placed, Proof, offset_excess, on_analytic, prove};
 use crate::common::Axes;
 use crate::cone::Cone;
 use crate::cylinder::Cylinder;
@@ -1532,6 +1532,15 @@ pub(crate) fn clear_of_poles(surface: &Surface, over: &Extent2d, apex: bool) -> 
     agree::clear_of_poles(surface, over, apex)
 }
 
+/// A net cut from a surface's ([`cut_to`]).
+struct Cut {
+    net: Arc<NurbsSurface<3>>,
+    /// A bound of how far each homogeneous coordinate of the net is from the exact cut's.
+    error: f64,
+    /// A bound of how far each point of the net is from the surface's own.
+    moved: f64,
+}
+
 /// `n` cut to `over`, its end pieces continued past the bounded ends `over` passes, with a bound
 /// of how far a point of the net built lies from the same point of the exact surface.
 ///
@@ -1543,10 +1552,7 @@ pub(crate) fn clear_of_poles(surface: &Surface, over: &Extent2d, apex: bool) -> 
 /// net's, so within `e` too, and for `p = X / w` the point built and `p0 = X0 / w0` the exact one
 /// `p0 - p = ((X0 - X) - p (w0 - w)) / w0`, no longer than `e sqrt 3 (1 + c) / (w - e)` for `c` the
 /// largest coordinate of `p`. Rounded outward.
-fn cut_to(
-    n: &Arc<NurbsSurface<3>>,
-    over: &Extent2d,
-) -> Result<(Arc<NurbsSurface<3>>, f64), StandInError> {
+fn cut_to(n: &Arc<NurbsSurface<3>>, over: &Extent2d) -> Result<Cut, StandInError> {
     let d = n.domain();
     let to = d.union(*over);
     let (whole, mut e) = if to == d {
@@ -1600,7 +1606,11 @@ fn cut_to(
         / (Ivl::from(least) - Ivl::from(e)))
     .hi;
     if moved.is_finite() {
-        Ok((cut, moved))
+        Ok(Cut {
+            net: cut,
+            error: e,
+            moved,
+        })
     } else {
         Err(StandInError::OutsideDomain)
     }
@@ -1630,7 +1640,7 @@ pub(crate) fn left_over(
     };
     let mut most = 0.0_f64;
     for w in on_own_copy(own, over) {
-        most = most.max(cut_to(own, &w).ok()?.1);
+        most = most.max(cut_to(own, &w).ok()?.moved);
     }
     less(accuracy, most)
 }
@@ -1674,7 +1684,7 @@ pub(crate) fn on_side(
 /// reads, its weights levelled, whose rounding is taken off the accuracy: [`cut_to`]) and the normals
 /// on `exact`'s own side over the whole box ([`on_side`]). Past its domain the surface is its
 /// end pieces continued. What [`recognize`] proves of a candidate it found, of one it is given
-/// ([`crate::StandIn::proved`]).
+/// ([`crate::StandIn::proved`]). The bound proved of the surface, the net's rounding counted.
 ///
 /// # Errors
 ///
@@ -1687,7 +1697,7 @@ pub(crate) fn on_quadric(
     accuracy: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), StandInError> {
+) -> Result<Length, StandInError> {
     let kind = Analytic::of(exact).ok_or(StandInError::NotAnalytic)?;
     let Surface::Nurbs(own) = surface else {
         return Err(StandInError::NoStandIn);
@@ -1695,18 +1705,114 @@ pub(crate) fn on_quadric(
     let off = StandInError::NotWithin {
         accuracy: accuracy.length(),
     };
+    let mut most = Length::ZERO;
     for w in on_own_copy(own, over) {
-        let (n, moved) = cut_to(own, &w)?;
-        let left = less(accuracy, moved).ok_or_else(|| off.clone())?;
-        let n = level(&n).unwrap_or(n);
-        if !matches!(
-            on_analytic(&n, &kind, left, budget, stop)?,
-            Proof::Proved { .. }
-        ) {
+        let cut = cut_to(own, &w)?;
+        let left = less(accuracy, cut.moved).ok_or_else(|| off.clone())?;
+        let n = level(&cut.net).unwrap_or(cut.net);
+        let Proof::Proved { bound } = on_analytic(&n, &kind, left, budget, stop)? else {
             return Err(off);
+        };
+        most = most.max(Length::from_mm(up(bound.mm() + cut.moved)));
+    }
+    on_side(surface, exact, over, budget, stop)?;
+    Ok(most)
+}
+
+/// Whether the offset by `d` of the NURBS `base` over `over` is proved within `accuracy` of the
+/// offset by `d` of the analytic `exact`, `base` being proved within `deviation` of it with its
+/// normals on its side: the deviation and what the angle between the two normals adds
+/// ([`offset_excess`], row `PF6442`). The angle is the base's own: it is read off a net cut to the
+/// box, each of whose coordinates carries its bound from the exact cut's ([`cut_to`]) through the
+/// tangents and their product. A box that reaches a side drawn to a point by rounding alone is not
+/// proved: the base may lean there by any angle.
+///
+/// # Errors
+///
+/// [`recognize`]'s.
+#[allow(clippy::too_many_arguments)] // the claim's two surfaces, its scope and its two bounds
+pub(crate) fn offset_on_quadric(
+    base: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    d: Length,
+    deviation: Length,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let forward = match exact {
+        Surface::Plane(_) => true,
+        Surface::Cylinder(k) => k.sense() == Sense::Forward,
+        Surface::Cone(k) => k.sense() == Sense::Forward,
+        Surface::Sphere(k) => k.sense() == Sense::Forward,
+        Surface::Torus(k) => k.sense() == Sense::Forward,
+        _ => return Ok(false),
+    };
+    let (Some(kind), Surface::Nurbs(own)) = (Analytic::of(exact), base) else {
+        return Ok(false);
+    };
+    let (d, deviation) = (d.mm(), deviation.mm());
+    let room = (Ivl::from(accuracy.length().mm()) - Ivl::from(deviation)).lo;
+    let outward = (d > 0.0) == forward;
+    let ends = own.domain();
+    // the sides of the base drawn to a point, read off its own rows
+    let sides = [
+        (Boundary::UMin, ends.min().x),
+        (Boundary::UMax, ends.max().x),
+        (Boundary::VMin, ends.min().y),
+        (Boundary::VMax, ends.max().y),
+    ];
+    let point = sides.map(|(side, _)| own.boundary_collapsed(side, 0.0).unwrap_or(false));
+    let exact = sides.map(|(side, at)| own.one_point_exactly(side.along(), at));
+    for w in on_own_copy(own, over) {
+        let cut = match cut_to(own, &w) {
+            Ok(cut) => cut,
+            Err(StandInError::Surface(e)) => return Err(*e),
+            Err(_) => return Ok(false),
+        };
+        // a levelled weight is its own times a power of two, and its row's error with it
+        let (n, error) = match level(&cut.net) {
+            Some(l) => {
+                let most = l.weights().zip(cut.net.weights()).map_or(1.0, |(l, w)| {
+                    l.points()
+                        .iter()
+                        .zip(w.points())
+                        .fold(1.0_f64, |m, (l, w)| m.max(l / w))
+                });
+                (l, up(cut.error * most))
+            }
+            None => (cut.net, cut.error),
+        };
+        #[allow(clippy::float_cmp)] // a box that reaches the side ends at the knot itself
+        let reached = [
+            w.min().x == ends.min().x,
+            w.max().x == ends.max().x,
+            w.min().y == ends.min().y,
+            w.max().y == ends.max().y,
+        ];
+        let mut poles = [false; 4];
+        for (((pole, reached), point), exact) in poles.iter_mut().zip(reached).zip(point).zip(exact)
+        {
+            if reached && point && !exact {
+                return Ok(false);
+            }
+            *pole = reached && exact;
+        }
+        let excess = offset_excess(
+            (&n, error, poles),
+            &kind.placed(),
+            deviation,
+            (d, outward),
+            room,
+            budget,
+            stop,
+        )?;
+        if excess.is_none() {
+            return Ok(false);
         }
     }
-    on_side(surface, exact, over, budget, stop)
+    Ok(true)
 }
 
 /// `built`'s surface (with what the proof left unread), reversed where the given surface's
