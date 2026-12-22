@@ -197,4 +197,6 @@ pub use transform::{
     chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,
     transformed_point,
 };
-pub use winding::{orientation as loop_orientation, winding as loop_winding};
+pub use winding::{
+    orientation as loop_orientation, signed_area as loop_signed_area, winding as loop_winding,
+};

@@ -6331,3 +6331,24 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (4ea5c83307): rounds build at 0.5, 1 and 1.2, `BlendFailed` at 1.5, 1.8, 2, 3 and 3.5; chamfers build to 3.7, `BlendFailed` at 3.9, 4, 6 and 8.
 - scx: builds rounds to 3.63 and chamfers to 8.63, Full clean, at those volumes in both modes; past the limits it refuses (`blend_mitre`, `blend_corner`) without naming the size. With every face a NURBS the chamfers build the same; the rounds from 2 up do not (`blend_finish`, `blend_mitre`, `blend_corner_solve`), where the pin refuses too.
 - Evidence: `crates/scx-blend/tests/slanted_cone_cut.rs`, the case lab's `slanted_cut`. Row: PF6829.
+
+### `pin-overhang-stops-at-reach`
+
+**SolidCraft's joint plate loses the weld line along a short member's side past 1.5 times that member's own reach and width, though the plate goes on.**
+- Input (`cad_geom::plate_layout::overhang_pieces`, clearance 0.5): a chord along x, 100 wide, reach 100, and a branch at 20 degrees, 100 wide, reach 1500, starting at the joint; the plate is `plate_outline`'s triangle (100, -50), (1409.54, 513.03), (-100, -50).
+- Truth (closed form): the chord's upper side edge, y = 50, lies under the plate and off the branch from x = (50 cos 20 + 50) / sin 20 = 283.564 to the plate's edge at x = 332.588, 49.024 long. The function's text: "each strip's side edges inside the boundary, outside the other strips".
+- SolidCraft (54472e42f5, `cad-geom` as at the pin 784a872481, run): 16.436, from x = 283.564 to 300. The side edge is only laid out to 1.5 (100 + 100) = 300.
+- What a user sees: the underside weld along the chord is listed short.
+- scx (PF5076): `scx_frames::joint_plate::Plate::overhangs` takes each side edge as far as the plate reaches: 49.024.
+- Evidence: scx-frames `tests/joint_plate.rs` `a_side_edge_runs_as_far_as_the_plate`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
+
+### `pin-hole-beside-an-arc-refused`
+
+**SolidCraft's hole test finds places inside a plate's arc edge off the plate, up to 8e-4 deep on a disc of radius 260: it reads the arc as chords.**
+- Input (`cad_geom::plate_layout::hole_point_valid`): a disc of radius 260 as one arc, edge distance 0, no other member; places from 1e-6 to 1e-3 inside the rim.
+- Truth: every one is on the disc.
+- SolidCraft (54472e42f5, as at the pin 784a872481, run): of 36,000 directions at depths 1e-6, 1e-5, 1e-4, 3e-4, 5e-4, 8e-4 and 1e-3, 177,600 of the 252,000 places are refused, the deepest at 8e-4: those between the arc and its chords. `Loop2Geom::contains` asks a polyline 1e-3 off the arc. An edge distance over 1e-3 hides it.
+- scx (PF5076): `scx_frames::joint_plate::Plate::hole_fits` counts the arc's own winding: right at every place asked, 1e-6 either side of the rim.
+- Evidence: scx-frames `tests/joint_plate.rs` `a_centre_just_inside_an_arc_is_on_the_plate`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
