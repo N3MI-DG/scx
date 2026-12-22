@@ -2312,12 +2312,22 @@ enum FitIn {
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
 /// search").
+///
+/// **A ball folding round rounds of its own ask** (row `PF7081`) is the one case with more than
+/// one build. A ball that folds along an edge names the largest that does not, with everything
+/// else as asked. Where that ask also holds the rounds the ball rolls round, those shrink with
+/// it, and it folds again at the size named, naming a smaller one (every edge of a torus cut by
+/// a box: 1.5 names 1.325 beside uprights of 1.5, and 1.26 beside uprights of 1.325). Each such
+/// size is built in turn, at most [`REFOLDS`], and the first that builds is the one named. No
+/// size between two of them fits where the limit falls with the rounds rolled past: it is
+/// above the limit at the greater one.
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
 // on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a
 // fit (PF3343), measured in its 88 section; a strip below the resolution and a grazing cap
 // reaching here as itself (PF3394: the bridged block's round 1e-5 under its bound 46.8M ->
-// 85.6M instructions, the pin 376.9M), measured in its 88 section.
+// 85.6M instructions, the pin 376.9M), measured in its 88 section. A ball folding round rounds
+// of its own ask (PF7081): up to `REFOLDS` blends that stop at the folding, then the one built.
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2325,14 +2335,57 @@ fn fit_named_if_built(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
-    let Some(each) = at_named_fit(asks, &refused) else {
+    let Some(mut each) = at_named_fit(asks, &refused) else {
         return refused;
     };
-    match blend_given(body, &each, opts, cx) {
-        Ok(_) => refused,
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
-        Err(_) => unnamed(refused),
+    let mut named = refused.clone();
+    for _ in 0..REFOLDS {
+        let again = match blend_given(body, &each, opts, cx) {
+            Ok(_) => return named,
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return e,
+            Err(e) => e,
+        };
+        let Some(next) = refolded(&mut named, &again)
+            .then(|| at_named_fit(&each, &again))
+            .flatten()
+        else {
+            break;
+        };
+        each = next;
     }
+    unnamed(refused)
+}
+
+/// The most sizes [`fit_named_if_built`] builds for one refusal. Each step leaves about a third
+/// of the way to the size that fits (row `PF7081`), and a fit is named a little under its own
+/// limit, which ends it.
+const REFOLDS: usize = 8;
+
+/// Whether `again`, the refusal at the size `named` names, is the same ask's ball folding once
+/// more, naming a size that fits: `named` then names that size.
+fn refolded(named: &mut InsertError, again: &InsertError) -> bool {
+    let (
+        InsertError::Plan(PlanError::Trace {
+            ask,
+            cause: crate::TraceError::BallFolds { fits, .. },
+        }),
+        InsertError::Plan(PlanError::Trace {
+            ask: next_ask,
+            cause:
+                crate::TraceError::BallFolds {
+                    fits: next @ Some(_),
+                    ..
+                },
+        }),
+    ) = (named, again)
+    else {
+        return false;
+    };
+    let same = ask == next_ask;
+    if same {
+        *fits = *next;
+    }
+    same
 }
 
 /// `asks` at the size `refused` names; `None` where it names none under the size asked.

@@ -23,6 +23,11 @@ fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// The torus (major 20, minor 5, about z) less the 32 x 32 box about its axis.
 fn body() -> Brep {
+    body_of(16.0)
+}
+
+/// The torus less the box `|x|, |y| < half`.
+fn body_of(half: f64) -> Brep {
     let torus = with_cx(|cx| {
         scx_make::torus(
             &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
@@ -33,7 +38,8 @@ fn body() -> Brep {
         .unwrap()
         .body
     });
-    cut(&torus, &block([-16.0, -16.0, -10.0], [32.0, 32.0, 20.0]))
+    let side = 2.0 * half;
+    cut(&torus, &block([-half, -half, -10.0], [side, side, 20.0]))
 }
 
 /// A point on each of the four cut curves meeting at the box's upright edge at `(-16, 16)`
@@ -93,14 +99,21 @@ fn a_torus_box_corner_rounded_one_has_no_crease() {
 
 /// A point on each of the sixteen cut curves, and one on each of the four upright edges.
 fn every_pick() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
-    let (a, z) = (13.508_954_444_559_343, 4.910_748_522_530_022);
+    picks_of(16.0)
+}
+
+/// [`every_pick`] of [`body_of`] `half`.
+fn picks_of(half: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let a = 13.508_954_444_559_343_f64;
+    let out = (half * half + a * a).sqrt() - 20.0;
+    let z = (25.0 - out * out).sqrt();
     let (mut curves, mut uprights) = (Vec::new(), Vec::new());
     for s in [-1.0, 1.0] {
         for t in [-1.0, 1.0] {
-            uprights.push([16.0 * s, 16.0 * t, 0.0]);
+            uprights.push([half * s, half * t, 0.0]);
             for sz in [-1.0, 1.0] {
-                curves.push([16.0 * s, a * t, z * sz]);
-                curves.push([a * t, 16.0 * s, z * sz]);
+                curves.push([half * s, a * t, z * sz]);
+                curves.push([a * t, half * s, z * sz]);
             }
         }
     }
@@ -234,7 +247,7 @@ fn a_ball_with_no_room_at_the_corner_is_refused_with_one_that_builds() {
         assert_eq!(named, usize::from(!curves_first), "{at}");
         assert!((radius - 1.5).abs() < 1e-12, "{at}: {radius}");
         let fits = fits.unwrap_or_else(|| panic!("{at}: no size named"));
-        let truth = largest_that_rolls(k);
+        let truth = largest_that_rolls(16.0, k);
         assert!(
             fits <= truth && truth - fits < 2e-2,
             "{at}: {fits} against {truth}"
@@ -248,14 +261,14 @@ fn a_ball_with_no_room_at_the_corner_is_refused_with_one_that_builds() {
 
 /// The largest ball that rolls round the corner past an upright of `k` without its round
 /// folding, in closed form on the corner's diagonal. There the centre is `rho = D + q` from
-/// the torus's axis (`D = sqrt(2) (16 - k)`, `q = k + r`), `h = rho - 20` out and
+/// the torus's axis (`D = sqrt(2) (half - k)`, `q = k + r`), `h = rho - 20` out and
 /// `z = sqrt((5 - r)^2 - h^2)` up, its path level, and its curvature vector is `1 / q` toward
 /// the upright's axis and `h D / (q rho z)` up: a direction inside the round's own arc, which
 /// runs from the upright's foot up to the torus's. The rolling ball's envelope is a surface
 /// only where `r` times that curvature is under 1.
-fn largest_that_rolls(k: f64) -> f64 {
+fn largest_that_rolls(half: f64, k: f64) -> f64 {
     let bends = |r: f64| {
-        let (d, q) = (2f64.sqrt() * (16.0 - k), k + r);
+        let (d, q) = (2f64.sqrt() * (half - k), k + r);
         let h = d + q - 20.0;
         let z = ((5.0 - r) * (5.0 - r) - h * h).sqrt();
         let (across, up) = (1.0 / q, h * d / (q * (d + q) * z));
@@ -268,6 +281,57 @@ fn largest_that_rolls(k: f64) -> f64 {
         if bends(r) < 1.0 { lo = r } else { hi = r }
     }
     lo
+}
+
+/// Every edge of the corner in one ask of 1.5 (row `PF7081`, a user's design: a wall of
+/// `25 - 16.5 sqrt(2)`, 1.665, on the corner's diagonal). No ball of 1.5 stands there: its centre needs
+/// `r (3 - sqrt(2)) <= 25 - sqrt(2) half`, 1.050 at 16.5. Before that row the rounds of the
+/// top ran through those of the bottom, a body with crossing loops. It is refused `BallFolds`,
+/// and the size named is the ask's own, the uprights taken down with the curves: within 2 % under
+/// the largest that rolls beside uprights of its own size, and it builds, Full clean.
+#[test]
+fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
+    for (half, proofs) in [
+        (16.0, Proofs::Sample),
+        (16.5, Proofs::Sample),
+        (16.5, Proofs::Prove),
+    ] {
+        let at = format!("{half} {proofs:?}");
+        let b = body_of(half);
+        let (curves, uprights) = picks_of(half);
+        let mut edges = edges_at(&b, &curves);
+        edges.extend(edges_at(&b, &uprights));
+        let blend = |r: f64| {
+            let ask = scx_blend::BlendAsk {
+                edges: edges.clone(),
+                size: scx_blend::Size::Radius(mm(r)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            with_proofs(proofs, |cx| {
+                scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx)
+            })
+        };
+        let (radius, fits) = match blend(1.5).unwrap_err() {
+            scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
+                cause: scx_blend::TraceError::BallFolds { radius, fits, .. },
+                ..
+            }) => (radius, fits),
+            other => panic!("{at}: {other:?}"),
+        };
+        assert!((radius - 1.5).abs() < 1e-12, "{at}: {radius}");
+        let fits = fits.unwrap_or_else(|| panic!("{at}: no size named"));
+        // the largest `r` with `r = largest_that_rolls(half, r)`, from above: the limit grows
+        // with the uprights
+        let truth = (0..60).fold(1.5, |r, _| largest_that_rolls(half, r));
+        assert!(
+            fits <= truth && fits > 0.98 * truth,
+            "{at}: {fits} against {truth}"
+        );
+        let built = blend(fits).unwrap_or_else(|e| panic!("{at}: {fits}: {e:?}"));
+        let report = with_cx(|cx| scx_check::check(&built.done.body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{at}: {fits}: {report:?}");
+        assert_eq!(report.class, Class::Solid, "{at}");
+    }
 }
 
 /// Round a small upright the ball's centre turns tighter than the ball
@@ -304,7 +368,7 @@ fn a_ball_too_large_to_turn_round_the_upright_is_refused_with_the_one_that_fits(
         panic!("{refused:?}");
     };
     assert!((radius - 1.0).abs() < 1e-12, "{radius}");
-    let truth = largest_that_rolls(0.5);
+    let truth = largest_that_rolls(16.0, 0.5);
     assert!((fits - truth).abs() < 2e-3, "{fits} against {truth}");
 }
 

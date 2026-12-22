@@ -34,6 +34,17 @@ point corner_half
   pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435822}
   expect match
 
+point half_16_5_r_1_5
+  note Brett's report of 12-22: the wall is 1.665 thick on the corner's diagonal, so no ball of 1.5 stands there: refused, with the largest size that fits every edge. Before row PF7081 the top's rounds ran through the bottom's (8 LoopsCross). The pin refuses it.
+  row PF7081
+  mode sample
+  param edges corner
+  param half 16.5
+  param nurbs off
+  param r 1.5
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect match
+
 point unblended
   note The torus less the box, no round: the same body on both.
   mode sample
