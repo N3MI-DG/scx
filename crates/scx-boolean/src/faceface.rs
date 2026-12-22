@@ -6620,7 +6620,7 @@ fn pairs<'o>(
             },
         ];
         let uv = |o: &Of<'_>| {
-            o.face.uv_box().ok_or_else(|| {
+            o.face.uv_box_loose().ok_or_else(|| {
                 BooleanError::Defect(BooleanDefect::NoUvBox {
                     operand: o.side.operand(),
                     face: o.face.id(),

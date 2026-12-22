@@ -3037,7 +3037,7 @@ fn ef(
     }
     let operand = fside.operand();
     let uv_box = fc
-        .uv_box_loose()
+        .uv_box()
         .ok_or(BooleanError::Defect(BooleanDefect::NoUvBox {
             operand,
             face: f,
