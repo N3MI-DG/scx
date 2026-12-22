@@ -7,31 +7,31 @@ point unblended
   param R 10.0
   param blend none
   param c 4.0
-  param drawn 0.0
+  param drawn 1.0
   param h 10.0
   param nurbs off
   param r 1.0
   param s 3.0
-  pin {"area":1049.5495080624808,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":2348.9192284588516}
+  pin {"area":1049.549508062481,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":2348.9192284588516}
   expect match
 
 point set_back
-  note The rim, the flat's top edge and both uprights rounded 1, the two corners set back 3. The fill's edge on the cylinder is measured from its ends' middle, the pin's from the cylinder's origin: 0.0018 mm3 apart.
+  note The rim, the flat's top edge and both uprights rounded 1, the two corners set back 3. The fill's edge on the cylinder is measured from its ends' middle, the pin's from the cylinder's origin: 0.0020 mm3 apart.
   row PF6565
   mode sample
   param R 10.0
   param blend round
   param c 4.0
-  param drawn 0.0
+  param drawn 1.0
   param h 10.0
   param nurbs off
   param r 1.0
   param s 3.0
-  pin {"area":1019.2988367373139,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.0029905820797}
+  pin {"area":1019.2986031947624,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.002768519818}
   expect match
 
 point drawn_100_below
-  note The same solid, its cylinder drawn from 100 below and cut off: scx's body is set_back's, the pin's 0.163 mm3 larger (docs/12 cylinder-spring-follows-its-origin).
+  note The same solid, its cylinder drawn from 100 below and cut off: scx's body is set_back's, the pin's 0.161 mm3 larger (docs/12 cylinder-spring-follows-its-origin).
   row PF6565
   mode sample
   param R 10.0
@@ -52,7 +52,7 @@ point acute
   param R 10.0
   param blend round
   param c -4.0
-  param drawn 0.0
+  param drawn 1.0
   param h 10.0
   param nurbs off
   param r 1.0
@@ -67,10 +67,10 @@ point round_2_set_back_4
   param R 10.0
   param blend round
   param c 4.0
-  param drawn 0.0
+  param drawn 1.0
   param h 10.0
   param nurbs off
   param r 2.0
   param s 4.0
-  pin {"area":988.1360718042611,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2292.259962773066}
+  pin {"area":988.1356423314187,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2292.2593539048366}
   expect match
