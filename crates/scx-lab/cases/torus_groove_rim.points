@@ -185,7 +185,7 @@ point junction_round_1_1_keep_edges
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point after_rim_round_0_5
-  note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. Which face split is right is open.
+  note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. Which face split is right is open (PF6363); tests/groove_sphere.rs holds scx's four band patches.
   row PF6363
   mode sample
   param blend round
@@ -267,7 +267,7 @@ point with_rim_round_0_669
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point after_rim_chamfer_0_1
-  note The lower rim chamfered 1, then the lower junction rounded 0.1. The volumes are 0.4156 apart, all of it the rim chamfer's (half of rims_chamfer's gap, PF1992); the point's allowance does not see it.
+  note The lower rim chamfered 1, then the lower junction rounded 0.1. The volumes are 0.4156 apart, all of it the rim chamfer's (half of rims_chamfer's gap, PF1992), and neither is the D59 truth. The point's allowance does not see the gap; tests/groove_sphere.rs holds scx's volume within 0.001 until PF1992.
   row PF1992
   mode sample
   param blend chamfer
@@ -284,7 +284,8 @@ point after_rim_chamfer_0_1
   param s 1.0
   param seam 0.0
   pin {"area":2113.31077856212,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834905}
-  expect match
+  expect known
+  scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
 point after_rim_chamfer_0_25
   note The lower rim chamfered 1, then the lower junction rounded 0.25.

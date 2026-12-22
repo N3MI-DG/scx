@@ -6,12 +6,11 @@
 // faces), then a ring groove cut round its waist by a torus (major 12, minor 5, on the z axis). Each
 // rim of the groove is a chain of arcs on the cube's flat faces and on the cylinder, with a corner
 // wherever the cube face meets the cylinder: there the rim chamfer's corner is between a plane, a
-// cylinder and the torus. scx (gate 1093) refuses the chamfer of a whole rim (blend_corner_solve: "the face of
-// the edge is not a net"), the same message as the design; the pin builds it (rc 11, d 1: one rim
-// 5598.365149 mm3, 28 faces; both rims 5570.447046, 37 faces). Rounds build on both and agree to
-// 1e-8 (r 1: 5620.306795). A single arc on a cube face builds on both but they differ: d 1 scx (gate 1093)
-// 5621.646616, pin 5622.228417 (chamfer law; to rule).
-// Expected: the pin as reference for the chamfer (no closed form derived).
+// cylinder and the torus. The reference for the chamfer is D59: d along each face from the edge, held
+// at every station, the arcs mitred (rc 11, d 1, derived in PF5934: both rims 5566.97985 mm3, the flat
+// faces' arcs alone 5589.15429). Neither kernel reaches it: each takes one station per arc (PF1992),
+// scx 5569.615788 and 5589.190156, the pin 5570.447046 and 5590.353776 (docs/12
+// equal-chamfer-distance-held-at-one-station). Rounds build on both and agree to 1e-8 (r 1: 5620.306795).
 //
 // The sphere (PF6361, Brett's case 13, 12-21): rs > 0 joins a sphere of radius rs on the axis (the
 // design: rs 10, its seam on the +x meridian; `seam` turns it). At rs 10 it fills the groove's floor
@@ -54,7 +53,8 @@ let rj       = param("rj", 1.0, #{ min: 0.05, max: 2.0, unit: "mm" });
 let order    = choice("order", "after", ["after", "with"]);
 let overflow = choice("overflow", "default", ["default", "keep_edges", "roll_past"]);
 
-// the selections in `js`, each kept to the side of z = 0 that `dir` points to
+// the selections in `js`, each kept to the side of z = 0 that `dir` points to (on_side reads an edge at
+// nine points; every rim and junction edge here lies wholly above or wholly below z = 0)
 fn sided(js, dir) {
     let out = [];
     for j in js { out.push(on_side(j, [0.0, 0.0, 0.0], dir)); }

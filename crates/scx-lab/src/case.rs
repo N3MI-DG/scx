@@ -362,14 +362,16 @@ pub enum Edges {
         /// The shape whose lofts' seams are matched.
         of: usize,
     },
-    /// `on_side(sel, point, normal)` (PF6361): the edges `sel` picks that lie wholly on the side
-    /// of the plane through `point` that `normal` points to ([`on_side`]): one rim of a groove,
-    /// say, or one of a ring's two junction circles. Both kernels' bodies are read by the one
+    /// `on_side(sel, point, normal)` (PF6361): the edges `sel` picks whose nine readings (both
+    /// ends and [`SIDE_SAMPLES`] parameters between) all lie on the side of the plane through
+    /// `point` that `normal` points to ([`on_side`]): one rim of a groove, say, or one of a
+    /// ring's two junction circles. Both kernels' bodies are read by the one
     /// scx reading (the pin's opened into scx), so both pick alike.
     ///
-    /// The contract is [`on_side`]'s: an edge is read at its ends and at [`SIDE_SAMPLES`]
-    /// parameters between, so a case whose edges cross the plane must keep them clear of it
-    /// there or split them; an edge touching the plane is on neither side.
+    /// The contract is the readings', not the whole edge's: every one of the nine must pass,
+    /// and an edge that crosses the plane and returns between two of them is still picked. So
+    /// a case must keep the edges it picks from separated by the plane, each wholly on one
+    /// side and clear of it. An edge with a reading on the plane is on neither side.
     Side {
         /// The selection filtered.
         of: Box<Edges>,
@@ -381,14 +383,16 @@ pub enum Edges {
 }
 
 /// The parameters inside an edge's interval at which [`on_side`] reads it, besides its two
-/// ends: the interval's eighths. Enough for the arcs and circles a lab case cuts (an arc
-/// crosses a plane at most twice, so a crossing missed lies within an eighth of an end).
+/// ends: the interval's eighths. They prove nothing between them: even a circle can dip
+/// through the plane and back between any two consecutive readings, anywhere along the edge.
 pub const SIDE_SAMPLES: usize = 7;
 
-/// Whether `edge` of `body` lies wholly on the side of the plane through `point` that `normal`
+/// Whether `edge` of `body` reads on the side of the plane through `point` that `normal`
 /// points to ([`Edges::Side`]): its ends and its curve at [`SIDE_SAMPLES`] parameters between
-/// (a collapsed edge at its point), each strictly beyond the plane by more than [`IN_PLANE`]
-/// of the larger of 1 mm and the point's distance from the origin. `None` for an edge `body`
+/// (a collapsed edge at its point), all nine strictly beyond the plane by more than
+/// [`IN_PLANE`] of the larger of 1 mm and the point's distance from the origin. A sampled
+/// reading, not a proof for the whole edge: the case must keep its edges separated by the
+/// plane. `None` for an edge `body`
 /// lacks or a zero normal. Shared by the lab's scx and pin builds, so both pick alike.
 #[must_use]
 pub fn on_side(

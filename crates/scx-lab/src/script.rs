@@ -31,9 +31,11 @@
 //!   parameter midpoint only (an edge whose bend changes along it is taken by its midpoint's
 //!   side); tangent edges are neither, and an edge whose side is not proved refuses the blend
 //!   (`lab_bend_undecided`);
-//! - `on_side(edges, point, normal)`: the edges a selection picks that lie wholly on the side
-//!   of the plane through `point` that `normal` points to (PF6361: one rim of a groove, one of
-//!   two junction circles), read at each edge's ends and seven parameters between;
+//! - `on_side(edges, point, normal)`: the edges a selection picks that read on the side of the
+//!   plane through `point` that `normal` points to (PF6361: one rim of a groove, one of two
+//!   junction circles). Each edge is read at its ends and seven parameters between, and all
+//!   nine readings must pass; a crossing between two readings is not seen, so the case must
+//!   keep its edges separated by the plane;
 //! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1] }])`,
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
