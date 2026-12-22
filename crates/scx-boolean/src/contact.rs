@@ -36,9 +36,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Sphere, Surface,
-    SurfaceError, curve_on_surface, grown_by, intersect_curve_apart, intersect_curve_ranged,
-    read_as,
+    Aim, Contact as HitContact, CurveSurfaceHit, GapError, KNOT_RANGE_SLACK, OnSurface, Short,
+    Sphere, Surface, SurfaceError, curve_on_surface, grown_by, intersect_curve_apart,
+    intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -1134,6 +1134,7 @@ pub(crate) fn interferences(
                 }
             }
         }
+        drop_runs_beside_an_edge(ops, found, budget, stop)?;
         let unnamed = unnamed_crossings(ops, &touched, found, budget, stop)?;
         found.contacts.extend(unnamed);
         let on_lying = touches_on_lying(ops, found, budget, stop)?;
@@ -1207,6 +1208,109 @@ pub(crate) fn interferences(
     found.touched = touched;
     found.readings = readings;
     Ok(found)
+}
+
+/// Drops each span that is a second copy of a neighbour edge's: two edges `e` and `g` of one
+/// face meet at a vertex `v` and run beside each other from it, `e` lying on the other side's
+/// face `f` past the place `p` where `g`, leaving it, is read off `f` (PF5098: the strip of
+/// wall a full-depth chamfer leaves between a pocket's rim `e` and the chamfer's rail `g`,
+/// which rises to the rim at `v`). Over the span of `g` from `v` to `p` the two are one line to
+/// the reach, and `e`'s span makes it on `f`. Kept, `g`'s made it again, and its end `p`, where
+/// `g` meets nothing, cut `e` there and ended the strip short of `v` between two edges lying
+/// along each other. So `g` meets `f` at `v` alone, and the strip runs up to it as its own body
+/// has it.
+///
+/// Only where all of these hold: `g`'s span runs from `v` to an end inside `g`; `e` and `g`
+/// share a face; and `g` over its span is within the distance the span was read at of `e` over
+/// `e`'s, by the certified one-sided gap (`curve_curve_gap`). A span whose gap is not proved
+/// so stays.
+///
+/// The pin's `merge_runs_read_on_neighbour_edges` (`duplicate_edge_run.rs`, pin #29445 and
+/// #29753), which reads the same two edges on the section curve: a run along `e` read on `g`,
+/// or split at `g`, near `v` is one run along `e`. It samples the gap at 17 points.
+// perf: one curve gap per span ending at a vertex of its edge and inside it, for each span on
+// the same face of an edge at that vertex that shares a face with it.
+fn drop_runs_beside_an_edge(
+    ops: Operands<'_>,
+    found: &mut Found,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut gone: Vec<(Side, EdgeId, FaceId, f64)> = Vec::new();
+    for g in &found.spans {
+        let Some(gd) = ops.of(g.side).edge(g.edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = gd.shape() else {
+            continue;
+        };
+        // an end of the edge by its point, as [`inner_end`] reads it: a span's end is read a
+        // rounding off the interval's
+        let coincidence = ops.coincidence(recorded(gd.accuracy()), None);
+        let at = [[g.t.min(), interval.min()], [g.t.max(), interval.max()]]
+            .map(|[x, y]| curve.point(x).distance(curve.point(y)) <= coincidence);
+        let (v, p) = match at {
+            [true, false] => (gd.ends()[0], g.t.max()),
+            [false, true] => (gd.ends()[1], g.t.min()),
+            _ => continue,
+        };
+        for e in found
+            .spans
+            .iter()
+            .filter(|e| e.side == g.side && e.face == g.face && e.edge != g.edge)
+        {
+            let Some(ed) = ops.of(e.side).edge(e.edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve: along, .. } = ed.shape() else {
+                continue;
+            };
+            if !ed.ends().contains(&v) || !ed.fins().any(|a| gd.fins().any(|b| a.face == b.face)) {
+                continue;
+            }
+            stop.check()?;
+            let gap = scx_surface::curve_curve_gap(
+                curve,
+                &g.t,
+                along,
+                &e.t,
+                Aim::near(g.read),
+                budget,
+                stop,
+            );
+            let within = match gap {
+                Ok(gap) => gap.upper() <= g.read,
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Err(GapError::Undecided { reached, .. }) => reached.upper() <= g.read,
+                Err(_) => false,
+            };
+            if within {
+                gone.push((g.side, g.edge, g.face, p));
+                break;
+            }
+        }
+    }
+    for (side, edge, face, end) in gone {
+        let ends = |t: Extent1d| t.min() == end || t.max() == end;
+        found
+            .spans
+            .retain(|s| !(s.side == side && s.edge == edge && s.face == face && ends(s.t)));
+        found.contacts.retain(|c| {
+            let [mine, theirs] = match side {
+                Side::A => c.members,
+                Side::B => [c.members[1], c.members[0]],
+            };
+            !matches!(
+                (mine.on, theirs.on),
+                (On::Edge { edge: x, t }, On::Face { face: f, .. })
+                    if x == edge && f == face && t == end
+            )
+        });
+    }
+    Ok(())
 }
 
 /// A touch of an edge on a face within coincidence of another edge of the same side lying on
