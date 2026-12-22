@@ -6,11 +6,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_blend::InsertError;
-use scx_brep::Brep;
+use scx_brep::{Brep, EdgeId};
 
 use crate::sc::{
     block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, polygon, refused, sound, vol,
 };
+
+type Blend = fn(&Brep, &[EdgeId], f64) -> Result<Brep, InsertError>;
 
 /// The wall's thickness, the depth its filled corners start at, and the window's ceiling in
 /// [`wall_with_window`].
@@ -43,7 +45,8 @@ fn wall_with_window(m: f64, cut_at: f64) -> Brep {
 /// so it is refused, naming the thickness less the fit margin; before, it was run on past the
 /// window's sides and capped square where they end (159.12 taken at 3.2, where the wedge
 /// between the sides' planes holds 155.16). With filled corners it was run on alike (158.304 at
-/// 3.2) and is refused too; the pin's 2.99 there is row `PF4948`. At the thickness, with whole
+/// 3.2); cut under them it is refused too (the pin's 2.99 there is row `PF4948`), and stopped
+/// on them it builds (`window_blend_ends.rs`). At the thickness, with whole
 /// corners, it still builds: the wedge `x + (z - 45) < d` between `|y| < 15 + m x` is
 /// `15 d^2 + m d^3 / 3`.
 #[test]
@@ -53,7 +56,13 @@ fn a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides() {
         let b = wall_with_window(m, cut_at);
         let e = [edge_at(&b, [0.0, 0.0, CEILING])];
         for d in [3.2, 5.0] {
-            for blend in [chamfer, chamfer_cut_under] {
+            // with filled corners the default stops on them and builds (row PF6617)
+            let blends: &[Blend] = if cut_at < WALL {
+                &[chamfer_cut_under]
+            } else {
+                &[chamfer, chamfer_cut_under]
+            };
+            for blend in blends {
                 match refused(blend(&b, &e, d)) {
                     InsertError::TooLarge { fits, .. } => assert!(
                         cut_at < WALL || (fits - (WALL - 0.01)).abs() < 1e-6,

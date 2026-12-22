@@ -10833,7 +10833,12 @@ fn off_into_material(
     let tol = cx.doc.resolution().approx().mm();
     let mut owed = None;
     for o in plan.overflows() {
-        let Overflow::Off { chain, edge, face } = *o else {
+        let Overflow::Off {
+            chain,
+            edge,
+            face: off,
+        } = *o
+        else {
             continue;
         };
         let Some(planned) = plan.chains().get(chain) else {
@@ -10852,38 +10857,61 @@ fn off_into_material(
         let Some(size) = wall_judged(ask, wall_foot) else {
             continue;
         };
-        let read = WallBand::of(body, edge, face, ask, size, budget, cx)?;
-        // a band passed by unread for a station not solved: what passes owes its retry
-        owed = owed.or(read.retried);
-        let Some(band) = read.value else {
-            continue;
-        };
-        let Some(f) = body.face(face) else {
-            continue;
-        };
-        for u in f.loops().flat_map(scx_brep::Loop::uses) {
-            let g = u.edge();
-            // a sheet's boundary edge (one face) stands no wall
-            if g.id() == edge
-                || g.uses().len() != 2
-                || g.ends().iter().any(|v| band.ends().contains(v))
-            {
-                continue;
-            }
-            let EdgeShape::Curve { curve, interval } = g.shape() else {
+        // the trace names the first face its start is off; a blend past both of its faces (a
+        // chamfer past the wall's top over a window, row PF6617) is judged on each
+        let faces = body
+            .edge(edge)
+            .into_iter()
+            .flat_map(|e| e.fins().map(|fin| fin.face))
+            .filter(|&g| g != off);
+        for face in core::iter::once(off).chain(faces) {
+            let read = WallBand::of(body, edge, face, ask, size, budget, cx)?;
+            // a band passed by unread for a station not solved: what passes owes its retry
+            owed = owed.or(read.retried);
+            let Some(band) = read.value else {
                 continue;
             };
-            if !band.holds(curve, *interval, [g.start().point(), g.end().point()], tol) {
+            // the other face only where the contact is off it too, as the trace reads `face`
+            if face != off && !band.off(body, face, budget, cx)? {
                 continue;
             }
-            let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
-                .map_err(InsertError::Plan)?;
-            if character == crate::plan::Character::Sharp(Bend::Concave) {
-                return Err(InsertError::IntoMaterial {
-                    edge,
-                    across: g.id(),
-                    face,
-                });
+            let Some(f) = body.face(face) else {
+                continue;
+            };
+            for u in f.loops().flat_map(scx_brep::Loop::uses) {
+                let g = u.edge();
+                // a sheet's boundary edge (one face) stands no wall
+                if g.id() == edge
+                    || g.uses().len() != 2
+                    || g.ends().iter().any(|v| band.ends().contains(v))
+                {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = g.shape() else {
+                    continue;
+                };
+                // or joined, inside the band's depth, to the wall that ends the asked edge: the
+                // blend runs on to that wall's plane, past the edge's own span where the wall
+                // leans away (a widening window's filled corner, row PF6617)
+                if !band.holds(curve, *interval, [g.start().point(), g.end().point()], tol) {
+                    let Some(end) = band.end_joined(body, face, g, tol) else {
+                        continue;
+                    };
+                    let wall = crate::plan::character(body, end, size, budget, cx.stop)
+                        .map_err(InsertError::Plan)?;
+                    if wall != crate::plan::Character::Sharp(Bend::Concave) {
+                        continue;
+                    }
+                }
+                let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
+                    .map_err(InsertError::Plan)?;
+                if character == crate::plan::Character::Sharp(Bend::Concave) {
+                    return Err(InsertError::IntoMaterial {
+                        edge,
+                        across: g.id(),
+                        face,
+                    });
+                }
             }
         }
     }
@@ -11088,6 +11116,78 @@ impl WallBand {
     const fn ends(&self) -> &[VertexId; 2] {
         match self {
             Self::Strip { ends, .. } | Self::Ring { ends, .. } => ends,
+        }
+    }
+
+    /// The edge of `face` through an end of the asked edge (the foot of the wall that ends it)
+    /// that edge `g` is joined to inside the band's depth; `None` where there is none, or for a
+    /// rim or a law's band.
+    fn end_joined(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        g: scx_brep::Edge<'_>,
+        tol: f64,
+    ) -> Option<EdgeId> {
+        let Self::Strip {
+            start,
+            into,
+            back,
+            law: None,
+            ends,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        g.ends().into_iter().find_map(|v| {
+            let vx = body.vertex(v)?;
+            let depth = (vx.point() - start).dot(into);
+            if !(depth > tol && depth < back - tol) {
+                return None;
+            }
+            vx.edges()
+                .find(|e| {
+                    e.id() != g.id()
+                        && e.ends().iter().any(|x| ends.contains(x))
+                        && e.fins().any(|f| f.face == face)
+                })
+                .map(scx_brep::Edge::id)
+        })
+    }
+
+    /// Whether the contact at the asked edge's middle is off the face `face`; `false` for a
+    /// rim, whose faces the ring does not tell apart.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn off(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Self::Strip {
+            start,
+            along,
+            into,
+            length,
+            back,
+            ..
+        } = *self
+        else {
+            return Ok(false);
+        };
+        let at = start + along * (0.5 * length) + into * back;
+        match scx_bodyq::face_contains(body, face, at, budget, cx.stop) {
+            Ok(on) => Ok(!on),
+            Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
+            Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                Err(InsertError::Exhausted(Exhausted { limit }))
+            }
+            Err(_) => Ok(false),
         }
     }
 

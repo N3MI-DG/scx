@@ -490,5 +490,6 @@ mod wall_carried_down;
 mod wall_foot;
 mod wall_foot_setting;
 mod wall_rail_on_rim;
+mod window_blend_ends;
 mod x;
 mod zero_speed_spine;
