@@ -147114,15 +147114,19 @@ upright round at a constant height, so its round never had the radius asked (1.2
   (`Leaver::unresolved`). That reach is a local estimate and only proposes where to look: the signs at the window's ends, the root
   and the crossings' order are still checked.
 - **Sampled knots.** A sampled net's knot takes its series only to the coefficients it stores (`net::sampled_order`).
-- **No round there.** The ball's centre needs `2 r <= 25 - 16 sqrt 2 + k (sqrt 2 - 1)`; its round folds before that, where `r`
-  times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
-  at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`.
+- **The ball folds.** The ball's centre needs `2 r <= 25 - 16 sqrt 2 + k (sqrt 2 - 1)`; its round folds before that, where `r`
+  times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls without folding: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
+  at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`: scx does not build it there.
+- **A gap, open** (row PF7081). Between the folding and the size at which no ball stands at the corner, `r <= (25 - sqrt 2 half) / (3 - sqrt 2)`
+  with every edge at one size, a sound body exists: the rounds trimmed against each other in a crease. The pin builds it where `r`
+  times the curvature is little over 1 (volume within 2e-4 of the opening by the ball at six settings, 16.5 / 0.75: 6993.9837). At 1.7 to
+  3.2 times its volume is 0.0015 to 0.9 over. scx built a body of another volume at all nine (0.03 to 8.0 over); it refuses them now.
 - **The size named.** A refusal of one ask's ball names that ask's size; it is built once beside the other asks as asked
   (`insert::at_named_fit`), where every ask was taken down together, or none was tried when their sizes differed.
 - **Every edge in one ask** (row PF7081). The uprights shrink with the curves, so the ball folds again at the size named, and names a
   smaller one. Two such answers give the rate the limit falls at; the next size tried is a thousandth under where the two meet
   (`insert::meeting`), at most 8 builds, and the first that builds is named. That it is the largest is read, not proved. By hand the
-  largest one size is 1.231 at half 16, 0.978 at 16.25, 0.724 at 16.5, 0.468 at 16.75 and 0.211 at 17. Above 17.204 there is none: the cut edge
+  largest one size is 1.231 at half 16, 0.978 at 16.25, 0.724 at 16.5, 0.468 at 16.75 and 0.211 at 17. Above 17.204 no size rolls without folding: the cut edge
   itself, with a round as small as wished, bends so that `r` times the curvature stays over 1. The refusal names no size there.
 - **Before** (row PF7081, half 16.5, 1.5): the top's rounds ran through the bottom's, a body with 8 `LoopsCross`. The pin refuses it.
 - **Lab.** `corner_1` and `corner_half` match the pin. `groove_tip_in_sphere` / `chamfer_runs_round_nurbs` is refused

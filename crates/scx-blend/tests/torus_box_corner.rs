@@ -335,9 +335,10 @@ fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
 }
 
 /// Above a half of `(20 + 5 sqrt(3) / 2) / sqrt(2)`, 17.204, no one size rolls round the
-/// corner, however small (row `PF7081`): with uprights of the ball's own size `r` times the
+/// corner without folding, however small (row `PF7081`): with uprights of the ball's own size `r` times the
 /// curvature of its centre's path tends to `sqrt(1 / 4 + (h / 2 z)^2)` as `r` falls to 0, `h` and
-/// `z` the sharp corner's place on the tube ([`largest_that_rolls`]). Refused, and no size named.
+/// `z` the sharp corner's place on the tube ([`largest_that_rolls`]). Refused, and no size named:
+/// scx builds no round there, which does not say that none exists.
 #[test]
 fn a_corner_no_one_size_rolls_round_names_none() {
     let b = body_of(17.5);
