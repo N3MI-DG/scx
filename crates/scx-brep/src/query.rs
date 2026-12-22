@@ -138,6 +138,12 @@ impl<S: Stage> Face<'_, S> {
         Boundary::of(self.rec).uv_box()
     }
 
+    /// The box before the hull.
+    #[must_use]
+    pub fn uv_box_loose(self) -> Option<Extent2d> {
+        Boundary::of(self.rec).loose()
+    }
+
     /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
     #[must_use]
     pub fn uv_extent(self) -> Option<Extent2d> {

@@ -3122,6 +3122,26 @@ fn ef(
         })
     };
     let (mut hits, ranged) = read(&over, budget)?;
+    if reading.is_none()
+        && let Some(l) = fc.uv_box_loose()
+        && l != over
+        && let Ok((was, _)) = read(&l, budget)
+    {
+        let show = |h: &[CurveSurfaceHit]| {
+            h.iter()
+                .map(|h| match h {
+                    CurveSurfaceHit::Overlap { t } => format!("O[{},{}]", t.min(), t.max()),
+                    CurveSurfaceHit::Point { t, contact, .. } => format!("P{t} {contact:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let (now, was) = (show(&hits), show(&was));
+        if now != was {
+            eprintln!(
+                "EFDIFF {side:?} {e:?} {f:?} gap {gap} reach {reach} ext {interval:?} now {now:?} was {was:?} box {over:?} loose {l:?}"
+            );
+        }
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow
@@ -3226,6 +3246,12 @@ fn ef(
                 h
             })
             .collect();
+    }
+    if reading.is_none() && fc.uv_box_loose().is_some_and(|l| l != over) && pieces > 1 {
+        eprintln!(
+            "EFBRIDGE {side:?} {e:?} {f:?} pieces {pieces} bridges {}",
+            bridges.len()
+        );
     }
     // PF6281: an edge at one height off a plane wall, within the reach of it, that stands
     // between it and a second wall of the same side on its far side, the two more than the

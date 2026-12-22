@@ -122,6 +122,7 @@ type P = Point2<Ivl>;
 #[derive(Debug, Clone)]
 pub(crate) struct Boundary {
     uv_box: Option<Extent2d>,
+    loose: Option<Extent2d>,
     tree: Option<Tree>,
     /// Every piece is enclosed and the area's sign showed: the tree answers queries.
     decided: bool,
@@ -360,6 +361,7 @@ impl Boundary {
         let Some(mut tree) = Tree::build(rec, seed) else {
             return Self {
                 uv_box: None,
+                loose: None,
                 tree: None,
                 decided: false,
             };
@@ -392,19 +394,24 @@ impl Boundary {
             })
             .reduce(Extent2d::union);
         if other != tree.hull {
-            eprintln!("BOX sign {sign:?} tree {:?} other {other:?}", tree.hull);
+            eprintln!("BOX sign {sign:?} tight {:?} loose {other:?}", tree.hull);
         }
         let (uv_box, decided) = match sign {
             Some(Ordering::Greater) => {
                 tree.w_in = 1;
-                (other, true)
+                (tree.hull, true)
             }
             Some(_) => (window, true),
-            None => (other.zip(window).map(|(h, w)| h.union(w)), false),
+            None => (tree.hull.zip(window).map(|(h, w)| h.union(w)), false),
         };
         let uv_box = uv_box.map(|b| within_domain(&rec.surface, b));
+        let loose = match sign {
+            Some(Ordering::Greater) => other.map(|b| within_domain(&rec.surface, b)),
+            _ => uv_box,
+        };
         Self {
             uv_box,
+            loose,
             tree: Some(tree),
             decided,
         }
@@ -433,6 +440,10 @@ impl Boundary {
     /// `None` when that is unbounded.
     pub(crate) const fn uv_box(&self) -> Option<Extent2d> {
         self.uv_box
+    }
+
+    pub(crate) const fn loose(&self) -> Option<Extent2d> {
+        self.loose
     }
 
     /// Whether the loops' signed area showed its sign, so the region is proved.
