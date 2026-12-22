@@ -34,6 +34,7 @@ mod bspline_ball;
 mod bspline_ball_contact;
 mod cap_at_cliff;
 mod cap_on_end_face;
+mod capped_foot_twin;
 mod capped_tube_crease;
 mod carried;
 mod carry_on;

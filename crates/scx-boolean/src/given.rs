@@ -35,6 +35,14 @@
 //!   the edge (a NURBS net whose rim row alone lies on the plane, every other row strictly on
 //!   one side). Checked and used the same way, with the crossing's proof.
 //!
+//! - [`Fact::SameEdge`] (row `PF6388`): an edge of either operand is one edge, both on one
+//!   carrier over one interval. It is judged at once, by what is stored: the carriers equal and
+//!   the intervals equal, to the bit. Ends near each other do not make two trims one: a curve
+//!   that passes one place twice has two intervals whose ends are within coincidence, one with
+//!   a lobe the other has not. It decides what the operands' geometry leaves open: whose a touch of that edge beside its end is, where the other body's face has the end on
+//!   its rim and stands off it by its own accuracy (`Given::is_end_of`). It is the one fact
+//!   that may change the answer; what follows is of the others.
+//!
 //! **The same result.** A fact only ever replaces [`scx_surface::intersect_curve`] by
 //! [`scx_surface::curve_on_surface`] for one edge and face. That gives the same answer to
 //! the bit: proved, every event the roots could give is near, so the answer is the
@@ -49,14 +57,15 @@
 //! no coincident overlap. Proved facts are true by the bound, so they are never the false
 //! ones; every other fact is judged by the same test that answers without it. A fact on an
 //! edge or face its operand does not have, on an edge with no curve, or on a third
-//! operand, is false too. The check of a stated edge fact whose edge and face stage 2 never
-//! pairs (their boxes apart, or the face in no pair) runs the same test on its own.
+//! operand, is false too, and so is a `SameEdge` whose stored curves or intervals differ. The
+//! check of a stated edge fact whose edge and face stage 2 never pairs (their boxes apart, or
+//! the face in no pair) runs the same test on its own.
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Operand};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Operand, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Length, Resolution};
@@ -64,6 +73,7 @@ use scx_surface::{OnSurface, SurfaceError, curve_on_surface, read_as};
 
 use crate::boolean::{BooleanOp, Interference, NoItems, run};
 use crate::cells::Rule;
+use crate::contact::{Contact, On};
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
@@ -127,6 +137,15 @@ pub enum Fact {
         /// The other operand's face.
         face: FaceId,
     },
+    /// Edge `a` of operand 0 and edge `b` of operand 1 are one: one carrier over one interval,
+    /// both equal as stored, not near. What a caller states that built one operand along an edge
+    /// of the other (row `PF6388`: a blend's fill on the seam of the face it stands on).
+    SameEdge {
+        /// Operand 0's edge.
+        a: EdgeId,
+        /// Operand 1's edge.
+        b: EdgeId,
+    },
 }
 
 impl fmt::Display for Fact {
@@ -160,6 +179,7 @@ impl fmt::Display for Fact {
                 f,
                 "{operand}'s {edge} on the other operand's {face}, its {own} crossing it there"
             ),
+            Self::SameEdge { a, b } => write!(f, "operand 0's {a} one with operand 1's {b}"),
         }
     }
 }
@@ -185,7 +205,9 @@ impl Fact {
             Self::CrossesAlong { own: o, face, .. } => {
                 (o, face, crate::tangent_along::Contact::Crossing)
             }
-            Self::FaceOnFace { .. } | Self::EdgeOnFace { .. } => return false,
+            Self::FaceOnFace { .. } | Self::EdgeOnFace { .. } | Self::SameEdge { .. } => {
+                return false;
+            }
         };
         let (Some(net), Some(plane)) = (own.face(own_face), other.face(face)) else {
             return false;
@@ -236,8 +258,14 @@ impl FromIterator<Fact> for Incidences {
     }
 }
 
-/// The Boolean `op` of `a` and `b` as [`boolean`](crate::boolean), with `facts` stated:
-/// the same body and changes when every fact is true, in less work where they hold.
+/// The Boolean `op` of `a` and `b` as [`boolean`](crate::boolean), with `facts` stated.
+///
+/// True facts about faces ([`Fact::FaceOnFace`], [`Fact::EdgeOnFace`], [`Fact::TangentAlong`],
+/// [`Fact::CrossesAlong`]) leave the body and changes as they are without them, in less work.
+/// A true [`Fact::SameEdge`] saves no work and can change the answer: a touch of the edge on a
+/// face of the other operand, beside the end the two share, is read as that end's and not as a
+/// place of its own. The Boolean can then build where [`boolean`](crate::boolean) refuses, or
+/// build a body without the vertex the touch would make.
 ///
 /// See the [module](self) for how each fact is checked and used.
 ///
@@ -245,9 +273,11 @@ impl FromIterator<Fact> for Incidences {
 ///
 /// [`BooleanRefusal::FalseFact`] for the first fact (in their order) found false: an edge
 /// the roots find leaving the face's surface, a face pair stage 4 does not find coincident
-/// over an area, or a fact naming an entity its operand does not have. Otherwise as
-/// [`boolean`](crate::boolean); a stated edge fact stage 2 does not test is checked on its
-/// own, so a NURBS edge or face in one is [`BooleanUnsupported::Nurbs`].
+/// over an area, two edges stated one whose stored curves or intervals differ, or a fact
+/// naming an entity its operand does not have. Otherwise as [`boolean`](crate::boolean). A
+/// stated edge-on-face fact stage 2 does not test is checked on its own by the same test, which
+/// reads NURBS edges and faces; one it cannot decide is [`BooleanUnsupported::Nurbs`], and a
+/// stated contact stage 4 does not prove [`BooleanUnsupported::TangentFact`].
 pub fn boolean_given(
     a: &Brep,
     b: &Brep,
@@ -278,6 +308,8 @@ pub(crate) struct Given {
     /// The face pairs a stated tangent contact covers, `a`'s face then `b`'s, the side of the
     /// edge, with their facts.
     tangent: Vec<TangentPair>,
+    /// The edges stated one, `a`'s then `b`'s, each pair found so.
+    same: Vec<[EdgeId; 2]>,
 }
 
 /// A face pair a stated [`Fact::TangentAlong`] covers: `a`'s face, `b`'s face, the side whose
@@ -290,13 +322,15 @@ impl Given {
         edges: BTreeMap::new(),
         faces: Vec::new(),
         tangent: Vec::new(),
+        same: Vec::new(),
     };
 
     /// `facts` read against `ops`.
     ///
     /// # Errors
     ///
-    /// [`BooleanRefusal::FalseFact`] for a fact naming an entity its operand does not have.
+    /// [`BooleanRefusal::FalseFact`] for a fact naming an entity its operand does not have, and
+    /// for a [`Fact::SameEdge`] whose edges are not one.
     pub(crate) fn of(ops: Operands<'_>, facts: &Incidences) -> Result<Self, BooleanError> {
         let mut given = Self::NONE;
         // Implied first, so a stated fact on the same test replaces its entry.
@@ -316,6 +350,12 @@ impl Given {
             }
         }
         for &fact in facts.facts() {
+            if let Fact::SameEdge { a, b } = fact {
+                if !one_edge(ops, a, b) {
+                    return Err(false_fact(fact));
+                }
+                given.same.push([a, b]);
+            }
             if let Fact::EdgeOnFace {
                 operand,
                 edge,
@@ -359,6 +399,63 @@ impl Given {
             }
         }
         Ok(given)
+    }
+
+    /// Whether any two edges are stated one ([`Fact::SameEdge`]).
+    pub(crate) const fn states_edges(&self) -> bool {
+        !self.same.is_empty()
+    }
+
+    /// Whether a touch of `side`'s edge `g` on the other side's face `f` can only be `g`'s end
+    /// `v` (row `PF6388`): `g` is stated one with an edge `e` of `f`'s own body that does not
+    /// bound `f`, whose end `u` at `v` is a vertex of `f`'s boundary held with `v` in
+    /// `contacts`, and whose other end is not on `f`'s boundary.
+    ///
+    /// A body's face and an edge that does not bound it meet at the vertices they share and
+    /// nowhere else, so `e`, and `g`, which is `e`, meets `f` at `u` alone. Where `f` stands
+    /// off its rim by its accuracy, its surface can touch `e` again beside `u`; that is the
+    /// same meeting. With both ends on `f`'s boundary nothing says which end's it is, and the
+    /// touch is kept; so is one past a stretch of `g` that leaves `f` (the caller proves the
+    /// whole piece back to `v` near).
+    pub(crate) fn is_end_of(
+        &self,
+        ops: Operands<'_>,
+        contacts: &[Contact],
+        (side, g, v): (Side, EdgeId, VertexId),
+        f: FaceId,
+    ) -> bool {
+        let other = side.other();
+        let (Some(edge), Some(face)) = (ops.of(side).edge(g), ops.of(other).face(f)) else {
+            return false;
+        };
+        let [first, last] = edge.ends();
+        if first == last {
+            return false;
+        }
+        let rim: BTreeSet<VertexId> = face.uses().flat_map(|u| u.edge().ends()).collect();
+        self.same.iter().any(|&[a, b]| {
+            let (mine, own) = match side {
+                Side::A => (a, b),
+                Side::B => (b, a),
+            };
+            let Some(e) = ops.of(other).edge(own).filter(|_| mine == g) else {
+                return false;
+            };
+            // one interval on one carrier: the ends answer in order
+            let [p, q] = e.ends();
+            let (u, far) = if v == first { (p, q) } else { (q, p) };
+            !e.fins().any(|fin| fin.face == f)
+                && rim.contains(&u)
+                && !rim.contains(&far)
+                && contacts.iter().any(|k| {
+                    let [ka, kb] = k.members;
+                    let (km, ko) = match side {
+                        Side::A => (ka, kb),
+                        Side::B => (kb, ka),
+                    };
+                    matches!((km.on, ko.on), (On::Vertex(x), On::Vertex(y)) if x == v && y == u)
+                })
+        })
     }
 
     /// The face pairs the stated tangent contacts cover, for stage 4.
@@ -413,6 +510,22 @@ impl Given {
         }
         Ok(())
     }
+}
+
+/// Whether operand 0's edge `a` and operand 1's edge `b` are one ([`Fact::SameEdge`]): the
+/// stored curves equal and the stored intervals equal. No allowance: [`Given::is_end_of`] carries
+/// what is known of the one edge over to the other, over all of it.
+fn one_edge(ops: Operands<'_>, a: EdgeId, b: EdgeId) -> bool {
+    let (Some(ea), Some(eb)) = (ops.a.edge(a), ops.b.edge(b)) else {
+        return false;
+    };
+    matches!(
+        (ea.shape(), eb.shape()),
+        (
+            EdgeShape::Curve { curve: ca, interval: ia },
+            EdgeShape::Curve { curve: cb, interval: ib },
+        ) if ia == ib && ca == cb
+    )
 }
 
 /// The refusal of `fact`.
@@ -490,6 +603,7 @@ impl scx_brep::Located for Fact {
             | Self::CrossesAlong {
                 edge, own, face, ..
             } => [edge.loci(), own.loci(), face.loci()].concat(),
+            Self::SameEdge { a, b } => [a.loci(), b.loci()].concat(),
         }
     }
 }
