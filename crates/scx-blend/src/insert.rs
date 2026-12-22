@@ -2109,6 +2109,14 @@ fn scaled_to_unit_weight(
 /// where its fit on its own faces names a size ([`faces_fit`]), else as it is. Only the
 /// blend's last answer: a pass that recovers from such a rail (another route, a later
 /// pass) keeps doing so.
+///
+/// So is an overflow whose concave round the crease trim does not take
+/// ([`RollWhy::Concave`], row PF6362: the round where a ball in a groove meets the groove's
+/// wall, its contact past the groove's rim): the pin refuses it by its class
+/// (`ConcaveOverflow`) and names the largest size whose rails stay on their faces
+/// (`note_fit_on_its_faces` in `create_fillet_brep`).
+// perf: such a refusal costs the fit's search and, in [`fit_named_if_built`], one blend at
+// the fit, as the pin's does
 fn cap_refused_as_too_large(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2118,7 +2126,7 @@ fn cap_refused_as_too_large(
     if !matches!(
         refused,
         InsertError::Unrolled {
-            why: RollWhy::Cap { .. },
+            why: RollWhy::Cap { .. } | RollWhy::Concave,
             ..
         }
     ) {
