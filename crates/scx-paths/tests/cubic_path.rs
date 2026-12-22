@@ -161,3 +161,45 @@ fn a_square_bar_along_a_planar_cubic_keeps_its_sides_upright() {
     near(a, 4000.0, "area");
     clean(&b);
 }
+
+/// SolidCraft's `along_a_sketch_spline_the_weld_follows_its_proved_arcs` (#35311, PF6460): a fillet
+/// of legs 6 to the left of an S-shaped cubic. A section whose centroid stands `m` left of a plane
+/// path sweeps `A (L - m turn)`; this cubic leaves as it arrives, at 45 degrees, so the turn is
+/// nothing and the volume is `18 L` however far off the path the section stands.
+#[test]
+fn a_section_beside_an_s_shaped_cubic_is_its_area_times_the_length() {
+    let ctrl = [
+        [0.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [20.0, -10.0, 0.0],
+        [30.0, 0.0, 0.0],
+    ];
+    // the frame's x is up and its y to the right of the path
+    let corners = [(0.0, 0.0), (0.0, -6.0), (6.0, 0.0)].map(|(x, y)| Point2::new(x, y));
+    let sides = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let b = along_cubic(&region, ctrl);
+    clean(&b);
+    // c' = 30 (1, 1 - 6 t + 6 t^2), its length by Simpson's rule
+    let speed = |t: f64| 30.0 * (1.0 + (1.0 - 6.0 * t + 6.0 * t * t).powi(2)).sqrt();
+    let n = 2000;
+    let length = (0..=n)
+        .map(|i| {
+            let weight = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            weight * speed(f64::from(i) / f64::from(n))
+        })
+        .sum::<f64>()
+        / (3.0 * f64::from(n));
+    // walls within the resolution, 1e-5, all round the section's 6 (2 + sqrt 2) outline
+    let (got, want) = (measures(&b).0, 18.0 * length);
+    let slack = 1e-5 * 6.0 * (2.0 + 2f64.sqrt()) * length;
+    assert!((got - want).abs() <= slack, "got {got}, want {want}");
+}
