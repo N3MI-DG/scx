@@ -143488,23 +143488,39 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   corner of the lens may share no area (a cap split by the chord through that corner).
 - **A parted rim.** Where an edge of a wall's rim ends inside the lens, the whole edge can stand within the reach of the
   other wall. It was read as a run along it (`Overlap`) and left undecided; it meets that wall on the lines alone too.
+- **A rim lies on no wall its own wall crosses.** Where a cap stands between the other rod's ends and that rod's seam is in
+  the lens, the seam runs through the cap, and the cap cuts the other wall there on the lens's arc, in two pieces. Stage 4
+  also laid the cap's own rim between the two lines on that wall (`stretch`, `crossing_runs`: it is within the reach all
+  along), a second curve for the one end, and the trace of the wall failed. A first landing of this slice lost four unions
+  this way that main had right (overlap 1e-5, both orders of two placings) and was taken out again. Both now ask the one
+  decision first.
+- **A wall parted in the lens.** The face on one side of the parting holds one line and not the middle of the dip, so the
+  intersector reads nothing where the other wall's rim meets it, and the line had no end there. The rim takes its points from
+  the decision whatever was read, a crossing already read kept. Without this, 28 unions of rods with parted walls that main
+  had right were lost (`LooseSection`).
+- **Many faces.** A pair of walls is held once as two sets of faces, not as every pair of their faces, and a face across a
+  rim in many arcs is tested once.
 - **Scope.** Plain parallel cylinders only, one decision per pair of walls. Read as before: a touch, a band, a coincident or leaning pair, a wall that ends at anything but a flat face (PF6645),
   a line a trim cuts short, and a pair with a seam within the reach of one of its lines (slice 2).
 - **Pin.** 784a872481 reads the overlap of 1e-5 as a touch, and most of the turns up to 1.2e-5 fail in it:
   `bug:parallel-cylinders-zone-overlap-two-lumps`. No pin function was ported.
 - **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: seams in the lens and just past its lines, unequal and staggered
   rods, caps framed at a corner of their box, a chamfered rod; each against the closed form, both orders, with the
-  contract check. Also the common part's faces and edges, and a cap split at a corner of the lens.
-- **Probed** beside main: 2,136 operations (rods flush, staggered, unequal and along a skew axis; a pin in a plate's hole,
-  through and flush; tubes; split caps; caps in both frames), each against its closed form and the contract check. Right:
-  1,402 on main, 1,724 now, none that main had right lost. Most of the rest are overlaps under the zone, chamfered rods and a
-  seam within reach of a line.
+  contract check. Also the common part's faces and edges, a cap split at a corner of the lens, the four unions above with
+  their faces and edges, and walls parted into sixteen strips. `src/tests/own_crossing.rs`: stage 4 gives each end of the lens once
+  and no stretch of the rim beside it; the decision's work, budget and stop on two walls in many faces.
+- **Probed** beside main eb7cc0cceb: 9,210 operations (rods flush, staggered both ways, unequal and along a skew axis, plain or
+  with a chamfer, flare or round on top; walls parted into 2 to 17 faces; a pin in a plate's hole; tubes; split caps; caps in
+  both frames), each against its closed form and the contract check. Right: 6,912 on main, 7,726 now, none that main had right
+  lost. Most of the rest are overlaps under the zone, chamfered rods and a seam within reach of a line.
+- **Open.** The common part of rods whose walls are parted at a seam in the lens: 170 of the probe's operations, most with
+  a seam of both in the lens, are refused (`ThinnerThanResolution`, two pieces of the walls nowhere the resolution apart),
+  some in one order alone. Main has none of them right.
 - sampled: none. retries: none. slow-downs: a plate with 64 holes against 64 pins, instructions of the operation alone:
-  where each hole's seam lies on a pin's wall +1.8% united (357.6M for 351.4M; the pin 3,714M) and +1.2% cut
-  (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
+  where each hole's seam lies on a pin's wall +1.5% united (357.8M for 352.6M; the pin 3,714M) and +1.4% cut
+  (452.5M for 446.0M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
   `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
   near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
-
 
 ## PF6537 as built (12-22): an `ARC` of a whole turn in the 2-D DXF reader
 
