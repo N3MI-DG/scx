@@ -23,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 /// A rod standing at `(x, 0)` from `z` up by `h`, its seam `turn` radians round from `+x`.
@@ -33,6 +34,9 @@ struct Rod {
     z: f64,
     h: f64,
     turn: f64,
+    /// Whether each cap's plane has its frame at a corner of the cap's box, x along +-y, as a
+    /// flat cap laid over a rod's end gives it, not at the rod's axis.
+    boxed: bool,
 }
 
 impl Rod {
@@ -43,14 +47,48 @@ impl Rod {
             Vec3::new(fmath::cos(self.turn), fmath::sin(self.turn), 0.0),
         )
         .unwrap();
-        made::cylinder(
+        let rod = made::cylinder(
             &frame,
             Length::from_mm(self.r),
             Length::from_mm(self.h),
             &doc,
         )
-        .unwrap()
-        .body
+        .unwrap();
+        if !self.boxed {
+            return rod.body;
+        }
+        // The corner of a square a tenth past the rim, its half side carried by sqrt 2; the
+        // plane leans by a rounding, which a cap fitted through its corners has.
+        let s = self.r * 1.1 * core::f64::consts::SQRT_2;
+        let lean = 4.567_541_697_989_161e-16;
+        let mut draft = rod.body.into_draft();
+        for (id, z, up) in [
+            (rod.faces.top, self.z + self.h, 1.0),
+            (rod.faces.bottom, self.z, -1.0),
+        ] {
+            let plane = Frame::new(
+                Point3::new(self.x + s, -s, z),
+                Vec3::new(lean, -lean, up),
+                if up > 0.0 {
+                    Vec3::new(0.0, 1.0, lean)
+                } else {
+                    Vec3::new(-1.0, 0.0, -lean)
+                },
+            )
+            .unwrap();
+            let plane = Surface::Plane(Plane::new(plane));
+            let rim: Vec<_> = draft
+                .face(id)
+                .unwrap()
+                .uses()
+                .map(|u| (u.edge().unwrap().id(), u.sense()))
+                .collect();
+            let loops = draft.exact_loops(&plane, &[rim], &doc).unwrap();
+            let cap = draft.face_mut(id).unwrap();
+            cap.surface = plane;
+            cap.loops = loops;
+        }
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
     }
 
     fn volume(self) -> f64 {
@@ -174,6 +212,7 @@ fn rods(depth: f64, r: [f64; 2], turns: [f64; 2], z: [f64; 2], h: [f64; 2]) -> (
         z: z[i],
         h: h[i],
         turn,
+        boxed: false,
     };
     (
         rod(0, 26.0, turns[0]),
@@ -243,6 +282,31 @@ fn a_seam_in_the_lens_of_unequal_and_staggered_rods_changes_nothing() {
                     rods(depth, [5.0; 2], turns, [-30.0, -10.0], [60.0, 20.0]),
                     rods(depth, [5.0; 2], turns, [-30.0, 0.0], [60.0; 2]),
                 ]
+            }),
+    );
+}
+
+/// The same rods with their caps' planes framed at a corner of the cap's box: where a plane's
+/// frame stands is the chart's choice as a seam's place is, and the flush caps share the lens's
+/// ends whichever way it lies. (The pin's `two_cylinders_overlapping_by_up_to_the_tolerance_
+/// unite_as_touching`, its rods both with their seams at +x, is one of these.)
+#[test]
+fn a_cap_s_frame_changes_nothing() {
+    sweep(
+        [1e-5, 1.2e-5]
+            .into_iter()
+            .flat_map(|depth| {
+                [
+                    [0.0, 0.0],
+                    [0.0, core::f64::consts::PI],
+                    [0.0, 1.0],
+                    [1.0, 1.0],
+                ]
+                .map(|turns| rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2]))
+            })
+            .flat_map(|(p, q)| {
+                [[true, true], [true, false], [false, true]]
+                    .map(|[a, b]| (Rod { boxed: a, ..p }, Rod { boxed: b, ..q }))
             }),
     );
 }

@@ -21,8 +21,8 @@
 //!
 //! Only a pair whose answer is two lines over the whole height both walls share is decided:
 //! axes parallel to rounding, each wall's faces whole rectangles of its chart, and the section
-//! builder's own closed form giving two transversal lines and nothing else. A touch, a band
-//! (PF670), a lens thinner than the walls' own records, a coincident or leaning pair, a wall that
+//! builder's own closed form giving two transversal lines and nothing else. A touch, a
+//! band (PF670), a coincident or leaning pair, a wall that
 //! ends at a chamfer or a round, a line a trim cuts short, or a pair with a seam
 //! within the reach of one of its lines, is read as before.
 
@@ -138,23 +138,40 @@ impl OwnCrossings {
         (c, ivl): (&Circle, Extent1d),
     ) -> Option<Vec<f64>> {
         let lines = self.lines(side, f, g)?;
-        let frame = c.frame();
-        let (o, z) = (frame.origin(), frame.z().as_vec());
-        let mut out = Vec::with_capacity(2);
-        for l in lines {
-            let d = l.direction();
-            let p = l.origin() + d * ((o - l.origin()).dot(z) / d.dot(z));
-            let w = p - o;
-            let t = fmath::atan2(
-                w.dot(frame.y().as_vec()) * c.sense().sign(),
-                w.dot(frame.x().as_vec()),
-            );
-            let t = ivl.min() + (t - ivl.min()).rem_euclid(core::f64::consts::TAU);
-            if t <= ivl.max() {
-                out.push(t);
-            }
+        Some(lines.iter().filter_map(|l| at_line(c, ivl, l)).collect())
+    }
+
+    /// Whether the faces `f` of `a` and `g` of `b`, flat and in one plane, end two crossing
+    /// walls at one corner of the lens: a rim of each runs through one of the walls' two lines.
+    /// They then share the lens's end from that corner on, however narrow it is: the walls'
+    /// crossing says so, and a width measured again (against the rims' records, or a rounding
+    /// under the resolution) would leave the lens without its ends.
+    pub(crate) fn share_a_corner(&self, f: Face<'_>, g: Face<'_>) -> bool {
+        let rims = |face: Face<'_>| -> Vec<(FaceId, Circle, Extent1d)> {
+            face.uses()
+                .filter_map(|u| match u.edge().shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        interval,
+                    } => Some((u.edge(), *c, *interval)),
+                    _ => None,
+                })
+                .flat_map(|(e, c, ivl)| e.fins().map(move |fin| (fin.face, c, ivl)))
+                .collect()
+        };
+        if self.crossed.is_empty() {
+            return false;
         }
-        Some(out)
+        let theirs = rims(g);
+        rims(f).iter().any(|(wf, c, ivl)| {
+            theirs.iter().any(|(wg, d, own)| {
+                self.lines(Side::A, *wf, *wg).is_some_and(|lines| {
+                    lines
+                        .iter()
+                        .any(|l| at_line(c, *ivl, l).is_some() && at_line(d, *own, l).is_some())
+                })
+            })
+        })
     }
 
     /// Whether no seam is apart from any wall.
@@ -183,6 +200,20 @@ impl OwnCrossings {
     ) -> bool {
         meets(self.vertices.get(&(side, v)), faces)
     }
+}
+
+/// The parameter in `ivl` at which the circle `c`, about an axis parallel to the line `l`, runs
+/// through `l`, which lies on its cylinder; `None` where that is outside `ivl`.
+fn at_line(c: &Circle, ivl: Extent1d, l: &Line) -> Option<f64> {
+    let frame = c.frame();
+    let (o, z, d) = (frame.origin(), frame.z().as_vec(), l.direction());
+    let w = l.origin() + d * ((o - l.origin()).dot(z) / d.dot(z)) - o;
+    let t = fmath::atan2(
+        w.dot(frame.y().as_vec()) * c.sense().sign(),
+        w.dot(frame.x().as_vec()),
+    );
+    let t = ivl.min() + (t - ivl.min()).rem_euclid(core::f64::consts::TAU);
+    (t <= ivl.max()).then_some(t)
 }
 
 fn meets(walls: Option<&Vec<FaceId>>, faces: impl IntoIterator<Item = FaceId>) -> bool {
@@ -383,10 +414,7 @@ impl<'a> Walls<'a> {
             worst(ops.a, fa.iter().copied()),
             worst(ops.b, fb.iter().copied()),
         );
-        // Edges recorded wider than the resolution, and no closer than the lens is thick, do not
-        // say on which side of it they lie.
-        let told = reach <= ops.coincidence(None, None) || thin + slack >= reach;
-        (over[1] - over[0] > reach && told).then_some(Self {
+        (over[1] - over[0] > reach).then_some(Self {
             cylinders: walls,
             faces: [fa, fb],
             over,
