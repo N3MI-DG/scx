@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0. Ported from SolidCraft's
 // `crates/kernel-solidcore/src/distance.rs` (`body_distance_from_mesh`, `settle`,
-// `DistanceShape::features`, `project`, `on_face`).
+// `DistanceShape::features`, `project`, `on_face`; the cores' search is in `facing`).
 //! The sampled arm of `DecisionSite::SeededNearest` (row PF4730, `Owed::SeededNearest`): the
 //! nearest points of two bodies' faces found as SolidCraft's distance finds them with the pin,
 //! from the caller's seeds (the nearest triangles of the display meshes) by alternating
@@ -11,7 +11,12 @@
 //! seed's point ([`features`]). Each pair of features not tried before is settled: from the
 //! second side's seed point, the points are moved in turn to the nearest point of one feature
 //! from the other ([`settle`]), up to [`MAX_ROUNDS`] rounds or until a round moves them less
-//! than `1e-12` of the scale. A face's nearest point is its surface's: a closed form on an
+//! than `1e-12` of the scale. Where the two run nearly side by side a small gap apart (a rod on
+//! a plate, a shaft in its bore) those rounds hardly turn towards the nearest pair, so the pairs
+//! of points at which the two features face each other are taken too, from their axes and
+//! centres ([`facing`]; the pin's #33138, row PF6542). Which of those searches runs is read
+//! from the two features' kinds, never from how the rounds ended: both kinds of pair stand
+//! beside each other and the nearest on both faces wins. A face's nearest point is its surface's: a closed form on an
 //! analytic surface ([`face_foot`]), Newton from the last round's uv on a NURBS or procedural
 //! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
 //! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
@@ -35,6 +40,8 @@ use scx_surface::{Bracket, Short, Surface};
 use super::{BoundaryGap, ContactError, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
 use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::face_foot;
+
+mod facing;
 
 /// Most face pairs near the nearest seeds whose points are settled (the pin adapter's
 /// `MAX_FACE_PAIRS`).
@@ -158,6 +165,7 @@ fn search(
     let reach = |chord: f64, size: f64| 2.0 * chord + 1e-9 * size.max(1.0);
     let (reach_a, reach_b) = (reach(seeds.chord[0], size_a), reach(seeds.chord[1], size_b));
     let mut tried = std::collections::BTreeSet::new();
+    let mut shapes = [const { Vec::new() }; 2];
     for (_, s) in pairs {
         let (Some(face_a), Some(face_b)) = (a.face(s.a.0), b.face(s.b.0)) else {
             continue;
@@ -174,30 +182,61 @@ fn search(
                 let Some((p, q)) = settle(licence, ka, kb, s.b.1, scale, budget, stop)? else {
                     continue;
                 };
-                if !(p.on && q.on) {
-                    continue;
-                }
-                let d = up(licence, p.point, q.point);
-                if best.is_none_or(|(e, _)| d < e) {
-                    let w = Witness {
-                        a: Foot {
-                            entity: p.entity,
-                            point: p.point,
-                        },
-                        b: Foot {
-                            entity: q.entity,
-                            point: q.point,
-                        },
-                    };
-                    *best = Some((d, w));
-                    if p.point.distance(q.point) <= contact {
-                        return Ok(());
+                let sa = shape(licence, a, ka, &mut shapes[0], budget, stop)?;
+                let sb = shape(licence, b, kb, &mut shapes[1], budget, stop)?;
+                let more = facing::facing(
+                    licence,
+                    (ka, sa),
+                    (kb, sb),
+                    (p, q),
+                    body_scale,
+                    budget,
+                    stop,
+                )?;
+                for (p, q) in core::iter::once((p, q)).chain(more) {
+                    if !(p.on && q.on) {
+                        continue;
+                    }
+                    let d = up(licence, p.point, q.point);
+                    if best.is_none_or(|(e, _)| d < e) {
+                        let foot = |n: Near| Foot {
+                            entity: n.entity,
+                            point: n.point,
+                        };
+                        *best = Some((
+                            d,
+                            Witness {
+                                a: foot(p),
+                                b: foot(q),
+                            },
+                        ));
+                        if p.point.distance(q.point) <= contact {
+                            return Ok(());
+                        }
                     }
                 }
             }
         }
     }
     Ok(())
+}
+
+/// The shape of feature `f` of `body` ([`facing::shape_of`]), read once a search.
+fn shape(
+    licence: &Licence<'_>,
+    body: &Brep,
+    f: Feature<'_>,
+    known: &mut Vec<(Entity, facing::Shape)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<facing::Shape, BodyqError> {
+    let id = entity(licence, f);
+    if let Some((_, s)) = known.iter().find(|(e, _)| *e == id) {
+        return Ok(*s);
+    }
+    let s = facing::shape_of(licence, f, body.resolution().zone_accuracy(), budget, stop)?;
+    known.push((id, s));
+    Ok(s)
 }
 
 /// The distance between two points rounded up, as the certified search's witnesses are.
