@@ -42,7 +42,6 @@ use scx_num::vector2d::{Point2, Vec2};
 
 use crate::{Curve2, Segment, SegmentKind, Sense};
 use scx_nurbs::NurbsCurve;
-use scx_profile::Bezier;
 
 /// The angle of `v` from the x axis, in `(-π, π]`.
 fn angle(v: Vec2) -> f64 {
@@ -233,39 +232,6 @@ fn held_conic_arc([a, apex, b]: [Point2; 3], w: f64) -> Option<Segment> {
     Some(Segment::arc(centre, a, b, sense))
 }
 
-/// `piece` with its ends at `[start, end]`; a circle, which has none, as it is.
-fn with_ends(piece: Segment, [start, end]: [Point2; 2]) -> Segment {
-    match piece {
-        Segment::Line { .. } => Segment::line(start, end),
-        Segment::Arc { centre, sense, .. } => Segment::arc(centre, start, end, sense),
-        Segment::Ellipse {
-            centre,
-            major,
-            ratio,
-            sense,
-            ..
-        } => Segment::ellipse(centre, major, ratio, [start, end], sense),
-        Segment::Cubic { c1, c2, .. } => Segment::cubic(start, c1, c2, end),
-        Segment::Conic { apex, weight, .. } => Segment::Conic {
-            start,
-            apex,
-            end,
-            weight,
-        },
-        Segment::Bezier(b) => {
-            let mut controls = b.controls().to_vec();
-            if let Some(first) = controls.first_mut() {
-                *first = start;
-            }
-            if let Some(last) = controls.last_mut() {
-                *last = end;
-            }
-            Bezier::new(&controls).map_or(piece, Segment::Bezier)
-        }
-        Segment::Circle { .. } => piece,
-    }
-}
-
 /// `pieces` with each end that lies within `gap` of an end met before (in order: each piece's
 /// start, then its end) moved onto that end; a whole circle has no ends and is kept.
 ///
@@ -283,7 +249,7 @@ pub fn meet_at_shared_ends(pieces: Vec<Segment>, gap: f64) -> Vec<Segment> {
             }
             let start = snap(piece.start());
             let end = snap(piece.end());
-            with_ends(piece, [start, end])
+            piece.with_ends([start, end])
         })
         .collect()
 }

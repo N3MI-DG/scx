@@ -6,9 +6,11 @@
 #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
-use scx_planar::{Region, RegionOp, Segment, SegmentKind, boolean, join};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_planar::tidy::meet_at_shared_ends;
+use scx_planar::{MIN_CONIC_WEIGHT, Region, RegionOp, Segment, SegmentKind, boolean, join};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -517,6 +519,98 @@ fn a_thin_conic_joined_and_cut_ends_at_its_joints() {
         for piece in [side, l, r] {
             for miss in end_misses(&piece) {
                 assert!(miss <= 1e-12, "{miss} at {off}: {piece:?}");
+            }
+        }
+    }
+}
+
+/// An ellipse arc whose ends a joint moves 2.5e-7 across the curve ends at the joint, and no point of
+/// it moves further than that. A thin one would end up to 2.5e-5 along the curve from it, read back
+/// as an ellipse, and is held as the conic it is. A rounder one, and one a last bit is all that
+/// moves, stays an ellipse.
+#[test]
+fn an_ellipse_arc_ends_at_the_joint_it_is_moved_to() {
+    let moved = 2.5e-7;
+    for (ratio, kept) in [(0.5, true), (0.1, false), (0.02, false), (0.005, false)] {
+        for (from, to) in [(-0.8, 0.8), (0.8, 2.3), (-2.0, 0.8), (0.8, -0.8)] {
+            let on = |phi: f64, off: f64| {
+                let (sin, cos) = scx_num::fmath::sin_cos(phi);
+                let normal = Vec2::new(ratio * cos, sin).normalized().unwrap();
+                p(10.0 * cos, 10.0 * ratio * sin) + *normal * off
+            };
+            let at = format!("{ratio} {from} to {to}");
+            let sense = if to > from {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let major = Vec2::new(10.0, 0.0);
+            let ends = [on(from, 0.0), on(to, 0.0)];
+            let arc = Segment::ellipse(p(0.0, 0.0), major, ratio, ends, sense);
+            let [a, b] = [on(from, moved), on(to, -moved)];
+            let far = p(0.0, 50.0);
+            let lines = [Segment::line(far, a), Segment::line(b, far)];
+            // The edges come first, so the arc is put at their ends; a join puts both between.
+            let met = meet_at_shared_ends(vec![lines[0], lines[1], arc], 1e-6)[2];
+            assert_eq!([met.start(), met.end()], [a, b], "{at}");
+            let joined = join(&[arc, lines[1], lines[0]], res()).unwrap();
+            let between = joined.chains[0].segments[0];
+            for s in [met, between] {
+                let want = if kept {
+                    SegmentKind::Ellipse
+                } else {
+                    SegmentKind::Conic
+                };
+                assert_eq!(s.kind(), want, "{at}");
+                for miss in end_misses(&s) {
+                    // An ellipse kept ends within twice the move.
+                    let most = if kept { 2.0 * moved } else { 1e-12 };
+                    assert!(miss <= most, "{miss}: {at}");
+                }
+                for k in 0..=64 {
+                    let q = s.point_at(f64::from(k) / 64.0);
+                    let near = arc.point_at(arc.closest_param(q).unwrap());
+                    assert!(near.distance(q) <= moved * (1.0 + 1e-6), "{at}: {k}");
+                }
+            }
+            // The last bit of a coordinate leaves the kind.
+            let bit = p(ends[1].x.next_up(), ends[1].y);
+            let line = Segment::line(bit, far);
+            let s = meet_at_shared_ends(vec![line, arc], 1e-6)[1];
+            assert_eq!((s.kind(), s.end()), (SegmentKind::Ellipse, bit), "{at}");
+        }
+    }
+}
+
+/// Just below a half turn the rational form's middle weight, the cosine of half the sweep, passes
+/// [`MIN_CONIC_WEIGHT`]. Above it the arc is the conic that ends at the joint. Not above it no single
+/// conic holds the arc: it is still the ellipse that misses the joint, as at a half turn and more,
+/// until such an arc is split (PF6690, open).
+#[test]
+fn an_arc_short_of_a_half_turn_ends_at_its_joint_down_to_the_least_weight() {
+    let (ratio, moved) = (0.02, 2.5e-7);
+    let on = |phi: f64| {
+        let (sin, cos) = scx_num::fmath::sin_cos(phi);
+        p(10.0 * cos, 10.0 * ratio * sin)
+    };
+    let (sin, cos) = scx_num::fmath::sin_cos(0.8);
+    let to = on(0.8) + *Vec2::new(ratio * cos, sin).normalized().unwrap() * moved;
+    for (short, held) in [(1e-6, true), (3e-9, true), (1e-9, false), (0.0, false)] {
+        let from = on(0.8 - core::f64::consts::PI + short);
+        let major = Vec2::new(10.0, 0.0);
+        let arc = Segment::ellipse(p(0.0, 0.0), major, ratio, [from, on(0.8)], Sense::Forward);
+        assert_eq!(0.5 * short > MIN_CONIC_WEIGHT, held);
+        for (arc, end) in [(arc, 1), (arc.reversed(), 0)] {
+            let line = Segment::line(to, p(0.0, 50.0));
+            let s = meet_at_shared_ends(vec![line, arc], 1e-6)[1];
+            assert_eq!([s.start(), s.end()][end], to, "{short}");
+            let miss = end_misses(&s)[end];
+            if held {
+                assert_eq!(s.kind(), SegmentKind::Conic, "{short}");
+                assert!(miss <= 1e-12, "{miss}: {short}");
+            } else {
+                assert_eq!(s.kind(), SegmentKind::Ellipse, "{short}");
+                assert!((miss - 6.24984e-6).abs() < 1e-10, "{miss}: {short}");
             }
         }
     }

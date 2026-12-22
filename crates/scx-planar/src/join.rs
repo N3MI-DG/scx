@@ -141,57 +141,6 @@ fn end_ref(id: usize) -> EndRef {
     }
 }
 
-/// `s` with its start moved to `p`.
-fn with_start(s: Segment, p: Point2) -> Segment {
-    match s {
-        Segment::Line { end, .. } => Segment::line(p, end),
-        Segment::Arc {
-            centre, end, sense, ..
-        } => Segment::arc(centre, p, end, sense),
-        Segment::Ellipse {
-            centre,
-            major,
-            ratio,
-            end,
-            sense,
-            ..
-        } => Segment::ellipse(centre, major, ratio, [p, end], sense),
-        Segment::Cubic { c1, c2, end, .. } => Segment::cubic(p, c1, c2, end),
-        Segment::Conic {
-            apex, end, weight, ..
-        } => Segment::Conic {
-            start: p,
-            apex,
-            end,
-            weight,
-        },
-        Segment::Bezier(b) => Segment::Bezier(b.reversed().with_end(p).reversed()),
-        other => other,
-    }
-}
-
-fn with_end(s: Segment, p: Point2) -> Segment {
-    match s {
-        Segment::Line { start, .. } => Segment::line(start, p),
-        Segment::Arc {
-            centre,
-            start,
-            sense,
-            ..
-        } => Segment::arc(centre, start, p, sense),
-        Segment::Ellipse {
-            centre,
-            major,
-            ratio,
-            start,
-            sense,
-            ..
-        } => Segment::ellipse(centre, major, ratio, [start, p], sense),
-        Segment::Cubic { .. } | Segment::Conic { .. } | Segment::Bezier(_) => s.with_end(p),
-        other => other,
-    }
-}
-
 fn midpoint(a: Point2, b: Point2) -> Point2 {
     Point2::new(a.x + (b.x - a.x) * 0.5, a.y + (b.y - a.y) * 0.5)
 }
@@ -352,19 +301,15 @@ pub fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError> {
                 break;
             };
             let reversed = id % 2 == 1;
-            let mut s = if reversed {
+            let s = if reversed {
                 original.reversed()
             } else {
                 original
             };
-            if let Some((_, p)) = mate_of(id) {
-                s = with_start(s, p);
-            }
             let out_end = id ^ 1;
-            if let Some((_, p)) = mate_of(out_end) {
-                s = with_end(s, p);
-            }
-            segments.push(s);
+            let start = mate_of(id).map_or_else(|| s.start(), |(_, p)| p);
+            let end = mate_of(out_end).map_or_else(|| s.end(), |(_, p)| p);
+            segments.push(s.with_ends([start, end]));
             members.push(Member { piece, reversed });
             match mate_of(out_end) {
                 None => break,

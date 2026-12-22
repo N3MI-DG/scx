@@ -143794,3 +143794,25 @@ Retries: none.
 - sampled: none new (the whole-rim chamfers' owed records carry through). retries: none (the arm is chosen
   from the host's kind; a whole-rim chamfer's refusal is returned as is). slow-downs: above (row PF6341).
   splits: none new (one law, two constructions by host kind). forgone: none.
+## PF6690 as built (12-22): an ellipse arc's end moved to a joint
+
+- A joint moves a segment's end onto its neighbour's. An ellipse arc then read its angle back from the moved end, and a thin one ended along
+  the curve from the joint: an end 2.5e-7 across the curve at 45 degrees read back 1.26e-6 off at axes of 10 to 1, 6.25e-6 at 50 to 1 and
+  2.5e-5 at 200 to 1.
+- `Segment::with_ends` asks PF6560's endpoint test (`ellipse_of`) again at the new ends, with the move told from the arc's own points. Where it
+  passes the arc stays an ellipse; else it is the rational form of the arc it was with its end control points moved, as the pin moves its
+  `Seg2::Conic`, and no point of it moves further than its ends. At 2 to 1 it stays an ellipse; at 10 to 1 and thinner a move of 2.5e-7
+  makes it a conic, and one of a last bit does not.
+- It is the one function for it: `join`, `meet_at_shared_ends`, `Segment::with_end` (region joints, pinches, drawn loops) and the sheet metal
+  rip each had their own copy.
+- Scope: arcs with a single rational form, its middle weight (the cosine of half the sweep) above `MIN_CONIC_WEIGHT`, 1e-9. Open: every arc that
+  fails the test and has no such form, so of a half turn or more and within 2e-9 of one below it, is moved as before and can miss its
+  joint. It is to be split. 10 by 0.2, 1e-9 short of a half turn and moved 2.5e-7: 6.25e-6 off the joint.
+- The test's limit is told from the arc's own point, so at an end that lay off its ellipse it takes in that distance.
+- Cutting (`Segment::part`)
+  puts its ends on the curve as computed, so what it reads back is off by rounding times half the axes' ratio; it is not changed.
+- tests: `an_ellipse_arc_ends_at_the_joint_it_is_moved_to`, `an_arc_short_of_a_half_turn_ends_at_its_joint_down_to_the_least_weight`;
+  `a_thin_ellipse_arc_ending_at_a_moved_joint_extrudes_closed` (scx-make: the region's area and the solid's volume by closed form, and its
+  contract).
+- sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
+  moves, not measured. solidcore bugs: none.
