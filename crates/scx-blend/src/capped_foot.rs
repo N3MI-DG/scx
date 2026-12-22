@@ -1237,10 +1237,13 @@ fn round_box(f: &BlendFace) -> Option<Extent2d> {
             held = held.union(uv_box(&cut.on_blend, cut.over())?);
         }
     }
-    match f.surface() {
-        Surface::Nurbs(n) => held.intersect(n.domain()),
-        _ => Some(held),
-    }
+    // the enclosures stand off the net's own ends by their rounding: the face does not
+    let net = match f.surface() {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    };
+    net.map_or(Some(held), |n| held.intersect(n.domain()))
 }
 
 /// `sides` in order round the ring from vertex `from` back to it.
