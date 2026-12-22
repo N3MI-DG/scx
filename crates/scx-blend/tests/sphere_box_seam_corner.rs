@@ -1125,26 +1125,22 @@ fn a_corner_on_the_sphere_s_seam_rounds_as_one_off_it() {
     }
 }
 
-/// Rows `PF6346`, `PF5763`: a box standing only 0.5 above the sphere's top, its foot rounded
-/// so wide that each round of the box's long sides would rise past the box's top edge where
-/// the sphere rises highest under it (the round's rail on the side meets the top's plane once
-/// the round is past about 0.62 on a 2 mm wide box). The pin's crease trim
-
 /// The `w` by `d` box standing 0.5 above the sphere's top, its foot rounded `fillet`: built
-/// Full clean ([`rounded_to`]) at the capped closed form in fewer than the pin's 14 faces, the
-/// box's top still there.
-fn capped_by_the_top(w: f64, d: f64, fillet: f64, proofs: Proofs) {
+/// Full clean ([`rounded_to`]) at the capped closed form with `counts` faces, edges and vertices,
+/// the box's top still there.
+fn capped_by_the_top(w: f64, d: f64, fillet: f64, counts: [usize; 3], proofs: Proofs) {
     let top = R + 0.5;
     let truth = capped_truth(w / 2.0, d / 2.0, top, fillet);
-    let (out, [faces, ..]) = rounded_to(w, d, 0.0, top, fillet, proofs, false);
+    let (out, got) = rounded_to(w, d, 0.0, top, fillet, proofs, false);
     let v = vol(&out);
     assert!(
         (v - truth).abs() <= 1e-6,
         "{w} x {d}, {fillet}, {proofs:?}: {v} vs {truth}"
     );
-    // the box's top and the sphere, a round per side (the long sides' parted by the
-    // seam where it crosses one), and what is left of the sides
-    assert!(faces < 14, "{w} x {d}, {fillet}, {proofs:?}: {faces} faces");
+    // the box's top and the sphere, a round per side (the long sides' parted by the seam where
+    // it crosses one), and what is left of the sides; one edge where two pieces of one circle
+    // meet, in either mode (row `PF6511`)
+    assert_eq!(got, counts, "{w} x {d}, {fillet}, {proofs:?}");
     let top_face = out.faces().any(|f| {
         matches!(f.surface(), Surface::Plane(p)
             if (p.frame().origin().z - top).abs() <= 1e-9
@@ -1164,7 +1160,7 @@ fn capped_by_the_top(w: f64, d: f64, fillet: f64, proofs: Proofs) {
 #[test]
 fn a_foot_round_over_a_low_box_s_top_is_capped_by_the_top() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        capped_by_the_top(2.0, 8.0, 1.0, proofs);
+        capped_by_the_top(2.0, 8.0, 1.0, [12, 33, 22], proofs);
     }
 }
 
@@ -1174,7 +1170,7 @@ fn a_foot_round_over_a_low_box_s_top_is_capped_by_the_top() {
 #[test]
 fn a_foot_round_over_a_low_square_box_s_corners_is_capped_by_the_top() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        capped_by_the_top(2.0, 2.0, 1.5, proofs);
+        capped_by_the_top(2.0, 2.0, 1.5, [6, 22, 17], proofs);
     }
 }
 

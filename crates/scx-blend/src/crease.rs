@@ -7840,7 +7840,7 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
                 RimWall::Clear => {}
                 RimWall::Unread => unread = true,
                 // the insert's to close, with the End it is part of
-                RimWall::Crossed if end_runs_on(body, plan, *f, r, e) => unread = true,
+                RimWall::Crossed if end_runs_on(body, plan, *f, r, e, t.axis) => unread = true,
                 RimWall::Crossed => return Fill::Crossed(*f),
                 RimWall::Wall(w) => {
                     walled = Some(*f);
@@ -7862,13 +7862,15 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
     }
 }
 
-/// Whether the rim `e` of the arc's face `f` is one its End runs on into: the rim of `f` at a
-/// vertex where the arc's chain ends ([`CornerKind::End`]) meets `e` at its other end, and the
-/// two run on into each other there without turning. The end's face and the wall across `e` are
-/// then one smooth wall, and the insert closes the round on it, as at a ledge's cliff (row
-/// PF901: the bore's circle runs on into the flat wall over it). A rim that turns off the end's
-/// (row PF6346, t2 1221zzVW), or stands anywhere else, is none of the end's.
-fn end_runs_on(body: &Brep, plan: &Plan, f: FaceId, r: &Round, e: EdgeId) -> bool {
+/// Whether the rim `e` of the arc's face `f` is one its End runs on into: the rim `n` of `f` at a
+/// vertex where the arc's chain ends ([`CornerKind::End`]) meets `e` at its other end, the two
+/// run on into each other there without turning, and so do the walls standing on them
+/// ([`walls_run_on`]). The end's face and the wall across `e` are then one smooth wall, and the
+/// insert closes the round on it, as at a ledge's cliff (row PF901: the bore runs on into the
+/// flat wall over it). The rims alone do not say so: a wall leaning off the bore's side has the
+/// same rim as an upright one (t2 1222bA). A rim that turns off the end's (row PF6346, t2
+/// 1221zzVW), or stands anywhere else, is none of the end's.
+fn end_runs_on(body: &Brep, plan: &Plan, f: FaceId, r: &Round, e: EdgeId, axis: Vec3) -> bool {
     let (Some(face), Some(rim)) = (body.face(f), body.edge(e)) else {
         return false;
     };
@@ -7896,8 +7898,42 @@ fn end_runs_on(body: &Brep, plan: &Plan, f: FaceId, r: &Round, e: EdgeId) -> boo
                     }
                     _ => false,
                 }
+                && walls_run_on(body, f, [n, e], w, axis)
         })
     })
+}
+
+/// Whether the walls across the rims `n` and `e` of `f`, which meet at `w`, run on smoothly into
+/// each other along a generator they share: each is ruled along `axis` (a plane or a cylinder,
+/// [`Continued`]), an edge from `w` along `axis` parts the two, and their outward normals at `w`
+/// agree. A wall so ruled has one normal all along that edge, so they agree on the whole of it.
+/// `false` where any of it is not read, a cone or a leaning plane included.
+fn walls_run_on(body: &Brep, f: FaceId, [n, e]: [EdgeId; 2], w: VertexId, axis: Vec3) -> bool {
+    let across = |x: EdgeId| {
+        let mut faces = body.edge(x)?.fins().map(|x| x.face).filter(|&g| g != f);
+        let (g, None) = (faces.next()?, faces.next()) else {
+            return None;
+        };
+        let wall = Continued::of(body, g, axis)?;
+        (wall.ruled() && wall.square(axis)).then_some((g, wall))
+    };
+    let (Some((g, one)), Some((h, other)), Some(at)) = (
+        across(n),
+        across(e),
+        body.vertex(w).map(scx_brep::Vertex::point),
+    ) else {
+        return false;
+    };
+    let shared = body.edges().any(|x| {
+        x.ends().contains(&w)
+            && x.fins().any(|u| u.face == g)
+            && x.fins().any(|u| u.face == h)
+            && x.fins().all(|u| u.face == g || u.face == h)
+            && crate::runout::leaving(body, x.id(), w)
+                .is_some_and(|d| d.cross(axis).length() <= crate::fill_past_rim::SQUARE)
+    });
+    let (p, q) = (one.outward_at(at), other.outward_at(at));
+    g != h && shared && p.dot(q) > 0.0 && p.cross(q).length() <= crate::fill_past_rim::SQUARE
 }
 
 /// Whether the edge `e` ends at either end of `r`'s edge.
@@ -9077,6 +9113,98 @@ mod tests {
         let plan =
             crate::plan::plan(body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
         (r, plan)
+    }
+
+    /// Row PF6346 (t2 1222bA): the rims of the top `z = 0` do not say how the walls under them
+    /// stand. The block's bore, of radius 12 about `x = -12`, is tangent at the origin to the
+    /// wall over it, whose rim is `x = 0` whether the wall is upright or leans to `x = k z`: the
+    /// rims leave the origin alike for every `k`, and the walls part by `atan |k|`. The round's
+    /// chain ends at the bore's other end. Only the upright wall is the bore run on.
+    #[test]
+    fn an_end_runs_on_into_an_upright_wall_only() {
+        use scx_planar::{Region, Segment, Sense};
+        let p = Point2::new;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let region = Region::new(
+            vec![
+                Segment::line(p(-12.0, -20.0), p(6.0, -20.0)),
+                Segment::line(p(6.0, -20.0), p(6.0, 12.0)),
+                Segment::line(p(6.0, 12.0), p(0.0, 12.0)),
+                Segment::line(p(0.0, 12.0), p(0.0, 0.0)),
+                Segment::arc(p(-12.0, 0.0), p(0.0, 0.0), p(-12.0, -12.0), Sense::Reversed),
+                Segment::line(p(-12.0, -12.0), p(-12.0, -20.0)),
+            ],
+            Vec::new(),
+            doc.resolution(),
+        )
+        .unwrap();
+        let upright = extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(-10.0), mm(0.0)),
+            &mut scx_brep::op::PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        // what lies behind x = k z over y >= 0, taken off
+        let leaning = |k: f64| {
+            let normal = Vec3::new(1.0, 0.0, -k) / (1.0 + k * k).sqrt();
+            let up = normal.cross(Vec3::Y);
+            let at = Point3::ORIGIN - normal * 5.0 - up * 20.0;
+            let frame = Frame::new(at, up, normal).unwrap();
+            let size = [5.0, 20.0, 40.0].map(mm);
+            let tool = scx_testkit::bodies::made::block(&frame, size, &doc).unwrap();
+            minus(&upright, &tool.body).0
+        };
+        let bodies = [
+            (0.0, upright.clone()),
+            (-0.01, leaning(-0.01)),
+            (-0.5, leaning(-0.5)),
+        ];
+        for (k, body) in bodies {
+            let (r, plan) = round_through(&body, Point3::new(-12.0, -16.0, 0.0), [Vec3::ZERO; 2]);
+            let top = flat_at(&body, 2, 0.0);
+            let rim = |q: Point3| {
+                body.edges()
+                    .find(|e| match e.shape() {
+                        EdgeShape::Curve { curve, interval } => {
+                            (curve.point(interval.mid()) - q).length() < 1e-6
+                        }
+                        EdgeShape::Collapsed => false,
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let h = 12.0 * 0.5_f64.sqrt();
+            let bore = rim(Point3::new(h - 12.0, -h, 0.0));
+            let wall = rim(Point3::new(0.0, 6.0, 0.0));
+            let w = body
+                .vertices()
+                .find(|v| (v.point() - Point3::ORIGIN).length() < 1e-9)
+                .unwrap()
+                .id();
+            // the rims run on into each other, whichever way the wall stands
+            let [a, b] = [bore, wall].map(|e| crate::runout::leaving(&body, e, w).unwrap());
+            assert!(
+                a.dot(b) < 0.0 && a.cross(b).length() < 1e-12,
+                "{k}: {a:?} {b:?}"
+            );
+            // and the wall leans by k
+            let leans = body
+                .edge(wall)
+                .unwrap()
+                .fins()
+                .find(|u| u.face != top)
+                .and_then(|u| crate::runout::outward(&body, u.face))
+                .unwrap();
+            assert!((leans.z / leans.x + k).abs() < 1e-12, "{k}: {leans:?}");
+            assert_eq!(
+                end_runs_on(&body, &plan, top, &r, wall, Vec3::Z),
+                k == 0.0,
+                "{k}"
+            );
+        }
     }
 
     /// Row PF5598: two real steps, the earlier one splitting a face of `body` that the later
