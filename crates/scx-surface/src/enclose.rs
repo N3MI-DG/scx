@@ -1803,7 +1803,11 @@ fn patch(n: &NurbsSurface<3>, span: [usize; 2], uv: [Ivl; 2], depth: u32) -> Opt
 /// The box of the control points acting on `uv` (spans `span(lo) - p ..= span(hi)` each
 /// way), which holds the surface there when every weight among them is positive (the
 /// convex-hull property); `None` when `uv` leaves the domain (the continuation past it is
-/// not in the hull) or a weight is not positive. Exact: a min and max of stored values.
+/// not in the hull), a weight is not positive or a point is not bounded. A polynomial net's
+/// points are its stored values: an exact min and max. A rational net's surface is made of
+/// its stored homogeneous points and weights, whose quotients [`NurbsSurface::points`] holds
+/// rounded, so each is enclosed: a box of the rounded ones can miss the surface's own corner
+/// by a rounding.
 fn control_hull(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
     let d = n.domain();
     let inside = d.min().x <= uv.min().x
@@ -1832,21 +1836,39 @@ fn control_hull(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
     };
     let (i0, i1) = range(ParamAxis::U, uv.min().x, uv.max().x)?;
     let (j0, j1) = range(ParamAxis::V, uv.min().y, uv.max().y)?;
-    let pts = n.points();
-    let w = n.weights();
-    let mut corners = Vec::with_capacity((i1 - i0 + 1) * (j1 - j0 + 1));
-    for i in i0..=i1 {
-        for j in j0..=j1 {
-            if let Some(w) = w
-                && w.get(i, j)?.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
-            {
-                return None;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut hold = |p: [Ivl; 3]| {
+        for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip(p) {
+            (*lo, *hi) = (lo.min(x.lo), hi.max(x.hi));
+        }
+    };
+    match n.weights().zip(n.weighted_points()) {
+        Some((weights, weighted)) => {
+            for i in i0..=i1 {
+                for j in j0..=j1 {
+                    let w = *weights.get(i, j)?;
+                    if w.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                        return None;
+                    }
+                    let p = weighted
+                        .get(i, j)?
+                        .map(|a| Ivl::from(a).div_ulp(Ivl::from(w)));
+                    if !p.iter().all(|x| x.is_finite()) {
+                        return None;
+                    }
+                    hold(p);
+                }
             }
-            let p = pts.get(i, j)?;
-            corners.push(Point3::new(p[0], p[1], p[2]));
+        }
+        None => {
+            for i in i0..=i1 {
+                for j in j0..=j1 {
+                    hold(n.points().get(i, j)?.map(Ivl::from));
+                }
+            }
         }
     }
-    Extent3d::hull(corners)
+    Extent3d::from_bounds(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
 }
 
 #[cfg(test)]
@@ -2599,17 +2621,11 @@ mod tests {
         );
     }
 
-    /// A rational Bezier patch whose weights differ by over a hundred (the side of a loft
-    /// leaving a near-cusp corner, PF6345: arcs across, weights 0.71 to 87 along) is boxed:
-    /// the interval form cannot prove its weight function positive over the patch, but the
-    /// control points acting on it bound it (the convex-hull property).
-    /// The box is finite, holds dense samples and lies in the control points' box.
-    #[test]
-    fn a_patch_with_weights_far_apart_is_boxed_by_its_net() {
-        use scx_nurbs_surface::Net;
+    /// The knots, control points and weights of a near-cusp loft side: rows along u (the arc:
+    /// ends, then its apex), each along v (the leave's cubic).
+    fn far_apart_net() -> ([KnotVector; 2], Vec<[f64; 3]>, Vec<f64>) {
         let knots =
             |p: usize, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap_or_else(|e| panic!("{e}"));
-        // rows along u (the arc: ends, then its apex), each along v (the leave's cubic)
         let pts = vec![
             [-10.0, -10.0, 0.0],
             [-13.6776, -13.6776, 0.0739],
@@ -2627,9 +2643,25 @@ mod tests {
         let w = vec![
             1.0, 87.1616, 87.1616, 1.0, 0.7098, 61.8643, 61.6334, 0.71, 1.0, 87.1616, 87.1616, 1.0,
         ];
-        let n = NurbsSurface::new(
+        let kv = [
             knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
             knots(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+        ];
+        (kv, pts, w)
+    }
+
+    /// A rational Bezier patch whose weights differ by over a hundred (the side of a loft
+    /// leaving a near-cusp corner, PF6345: arcs across, weights 0.71 to 87 along) is boxed:
+    /// the interval form cannot prove its weight function positive over the patch, but the
+    /// control points acting on it bound it (the convex-hull property).
+    /// The box is finite, holds dense samples and lies in the control points' box.
+    #[test]
+    fn a_patch_with_weights_far_apart_is_boxed_by_its_net() {
+        use scx_nurbs_surface::Net;
+        let ([ku, kv], pts, w) = far_apart_net();
+        let n = NurbsSurface::new(
+            ku,
+            kv,
             Net::new(3, 4, pts.clone()).unwrap_or_else(|e| panic!("{e}")),
             Some(Net::new(3, 4, w).unwrap_or_else(|e| panic!("{e}"))),
         )
@@ -2658,6 +2690,45 @@ mod tests {
                 "{b:?} over {e:?}"
             );
             assert!(b.is_contained_by(&net, 1e-12), "{b:?} past {net:?}");
+        }
+    }
+
+    /// A box taken from a rational net holds the surface's own corner, the quotient of its
+    /// stored homogeneous point and weight, exactly: that quotient may round to a control
+    /// point inside it. The corner is the net's greatest x, and each constructor is given one
+    /// whose rounded quotient falls short. No slack: `a / w <= hi` as `a <= hi w`, both exact.
+    #[test]
+    fn a_rational_nets_box_holds_its_corner_exactly() {
+        use scx_num::eft::two_prod;
+        use scx_nurbs_surface::Net;
+        fn net<T: Clone>(x: Vec<T>) -> Net<T> {
+            Net::new(3, 4, x).unwrap_or_else(|e| panic!("{e}"))
+        }
+        let ([ku, kv], mut pts, mut w) = far_apart_net();
+        (pts[0][0], w[0]) = (15.1, 0.71);
+        let mut weighted: Vec<[f64; 3]> =
+            pts.iter().zip(&w).map(|(p, w)| p.map(|x| x * w)).collect();
+        weighted[0][0] = 10.721000000000002;
+        let made = NurbsSurface::new(ku.clone(), kv.clone(), net(pts), Some(net(w.clone())))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let homogeneous = NurbsSurface::from_homogeneous(ku, kv, net(weighted), net(w))
+            .unwrap_or_else(|e| panic!("{e}"));
+        for n in [made, homogeneous] {
+            let whole = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
+            assert!(patch(&n, [2, 3], whole, BISECT).is_none(), "the net alone");
+            let corner = |x: Option<f64>| x.unwrap_or_else(|| panic!("a corner"));
+            let a = corner(n.weighted_points().and_then(|p| p.get(0, 0)).map(|p| p[0]));
+            let w = corner(n.weights().and_then(|w| w.get(0, 0)).copied());
+            let inside = |hi: f64| {
+                let (p, e) = two_prod(hi, w);
+                a - p <= e
+            };
+            let rounded = corner(n.points().get(0, 0).map(|p| p[0]));
+            assert!(!inside(rounded), "the control point holds the corner");
+            for e in [uv(0.0, 0.0, 1.0, 1.0), uv(0.0, 0.0, 0.0, 0.0)] {
+                let b = nurbs(&n, e).unwrap_or_else(|| panic!("no box over {e:?}"));
+                assert!(inside(b.max().x), "{b:?} misses {a} / {w}");
+            }
         }
     }
 
