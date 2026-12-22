@@ -143229,8 +143229,8 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
 - The same route takes a concave chamfer whose rail rises past the rim (row `PF4255`; `PF4241` had it refused
   `TooLarge` 0.19): the slot of `rail_touches_rim.rs`, chamfered deeper than its wall's 0.2, is capped by the block's
   top, 14/36/24 as the pin builds at 0.201 and from 0.205 (it refuses some sizes between).
-- The NURBS twin (row `PF6388`) still refuses `blend_via_setback`: the crease trim reads planes, cylinders, cones,
-  spheres and tori, and the twin runs with geometry promotion off, so it needs the general setback route capped.
+- The NURBS twin takes its own route (row `PF6388`, below): the crease trim reads planes, cylinders, cones, spheres
+  and tori, and the twin runs with geometry promotion off.
 - Tests: scx-blend `sphere_box_seam_corner.rs` `a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`,
   `a_foot_round_over_a_low_square_box_s_corners_is_capped_by_the_top` (truth `capped_truth`, derived in the test),
   `rail_touches_rim.rs` `a_chamfer_whose_rail_crosses_the_rim_is_capped_by_the_top`,
@@ -146216,3 +146216,41 @@ resolution (PF3173) and then returns no body, which is still `Touch`. A refusal 
   slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run.
   Instructions, base 219b67d46c to 77f71347c7 (before that box was carried to the end of the part), chamfer 2: beside a square end wall 83M to 64M stopped, 48M to 30M cut under; beside a leaning end wall that stops short of the part's
   end, 166M to 194M stopped (round 2: 185M to 215M), 100M to 175M cut under, where both shas took too much (see the test above), so that work is new; with no end wall, unchanged.
+
+
+## PF6388 as built (12-22): a foot round on nets, taller than its boss, is capped by the top
+
+The NURBS twin of a low box on a ball, its foot rounded past the box's top, was refused `blend_via_setback`. It now builds
+as the analytic body does (PF6346), in Sample and Prove.
+
+- Route (`capped_foot.rs`, entered up front from the body and the plan): every wall is continued past its rims
+  (`plan_walls`), the rounds and their mitres are laid on the continued walls, the fill is written as a solid of its own,
+  cut by the top's own surface continued over it and united with the body. Once the boss is read nothing else is tried: a fill that is not built
+  is `InsertError::CappedFoot` with its cause, and a hole or a post standing in the fill is `Occupied`.
+- Truth `capped_truth` (mitred tori capped by the plane, quadrature to 1e-10). In Sample: 2 x 2 r 1.5 4193.729479855
+  (4193.729481708), 2 x 3 r 1.5 4195.374018459 (4195.374021922), 2 x 8 r 1 4204.226829092 (4204.226831933), the fitted
+  nets' error. Full clean. The pin builds 2 x 8 (4204.2268319327) and refuses 2 x 2 `TooLarge` (docs/12
+  `sphere-box-capped-foot-round-refused`).
+- A rail split at the ball's seam is split on the domain's end (`unroll::at_cut`): the crossing found in space is a
+  rounding off it, and the fill's ball piece ran 6e-10 past a whole turn, which the net met with itself does not take.
+- `net_side_turn` reads the side face continued also where the small rail meets the large round off the side net's own
+  domain (2 x 3 and 2 x 8: both rails pass over the upright's end). A meeting inside the domain is read as before.
+- Nothing is recognised (PF6194): the top is cut with as it is stored, a plane or its net run on past its face
+  (`scx_surface::extend`), and no upright is asked whether it is a line. The fill's edges beside an upright run from its
+  foot towards its top, and each is laid on both walls continued within the resolution or the foot is refused. A top that
+  bends past its rim caps the round with the bend; a wall that bends over its top edge is refused.
+- The seam. A fitted round leaves the ball by its fitting error at its rail (1.45e-7), so the ball's seam touches it again
+  sqrt(2 h / k) = 5e-4 inside. The fill is built on the ball's own seam, so the blend states it: the body's seam is split
+  where the fill ends on it (`split_edge`), and the piece and the fill's seam are one edge, `Fact::SameEdge` of
+  `boolean_given`, judged in closed form (equal carriers, the interval's ends within coincidence; else `FalseFact`). A
+  body's face and an edge that does not bound it meet at shared vertices alone, so the touch is the rail's end's, unless
+  both of the edge's ends are on the face or the edge leaves the face between. Every other Boolean reads a touch as before.
+- Cost, op alone, G instructions, release, Sample / Prove, on 181a1b5e2e (this route, cut by a plane and with the wider touch
+  rule), main before and the pin 4ea5c83307 beside it: 2 x 8 r 1 49.6 / 106.9 (main refused at 0.99 / 1.39, pin 3.41 / 16.5);
+  2 x 2 r 1.5 30.5 / 133.7 (1.38 / 1.37, pin refuses); 2 x 3 r 1.5 35.3 / 132.5 (1.29 / 1.29, pin refuses); 2 x 8 r 0.3, not
+  capped, 2.33 / 13.4 as before (pin 2.57 / 17.0). The cause: in the union the ball's net against the four rounds takes two
+  thirds of the time (Sample), pairs that meet along the rails the fill already holds; under Prove the mitres are 40 % of
+  2 x 2. Row PF6957. A foot refused for a hole or a post in the fill costs 6.4 / 23.7 against main's 1.1 / 1.6 (the first
+  draft's figures): the second trace, the rounds and the mitres come before the fill is known to be occupied.
+- Tests: `capped_foot_twin.rs` (nine), scx-boolean `src/tests/touch_beside_corner.rs` (four: the corner's touch, both ends
+  on the face, a real return, false facts; both orders) and `tests/touch_beside_corner.rs`.
