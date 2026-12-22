@@ -141886,3 +141886,28 @@ or new external dependency; determinism by plain f64 and `fmath`.
   absolute error of an ulp of 1); these do not. Elsewhere the last bits move.
 - tests: `open_conic`'s `inverse_hyperbolics_are_accurate_and_odd` goes with the copies it tested; scx-num
   `fmath.rs` and `fmath_worst.rs` hold the functions to correct rounding.
+## PF5114 as built (2026-12-22)
+
+- Case: a tube's flat slot (floor `x` from 5 to the outer cylinder of radius 6, 1 wide at its middle), the concave edge
+  at the slot wall's foot chamfered `C`. From `C` = 1 the chamfer replaces the floor; scx refused `blend_consumed`.
+- Pin: `rails_fit.rs` `concave_blend_rims_of_face` (#24779, #31660): the rail nowhere on its face and every other edge of
+  the face a convex rim, each rim's wall, continued, trims the fill. scx had the reader (`rims::rims_of_face`, PF4500)
+  and used it only to judge the rail; the crease trim read walls that hold the edge's direction, which the slot's
+  cylinder does not.
+- Here: `crease::floor_wall` takes a floor whose rims all have one wall, a cylinder about an axis square to the floor,
+  where the rail reaches the arc's far point (to within the resolution) or passes it. The floor's width and the foot's
+  cover of it are each read from their own vector, so where the part stands changes nothing. The edge is a chord of the arc, so
+  the section is run on past both ends and kept inside the cylinder. `insert::once` asks it (`crease::floor_gone`)
+  before anything is built, so `C` = 1, whose rail only touches the rim, takes the route of every larger `C`.
+- Truth: `2 F(sqrt 11)` added, `F` in the test. Built at `C` = 0.5, 0.9999 (7 faces, unchanged route), 0.99999, 1, 1.2 and
+  1.5 (6 faces), Full clean, within 1e-9 of the closed form, as pin 784a872481. At 0.99999 the outer wall's edge is split
+  at three points where the pin splits it at two (15 edges and 11 vertices; the pin 14 and 10).
+- Test: scx-blend `sc_d4_blend.rs`
+  `a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall`, no longer ignored, with the pin's 0.99999.
+- Controls: the axis at x 0 and 2048; `C` 1e-9 short of 0.99999 keeps the floor (7 faces). Two such slots in one operation.
+  The foot with the slot wall's upright edge at the floor's end (0.5 and 1.2) as the two one after the other.
+- An edge that is no line, or beside no floor one cylinder closes, is passed over before its section is read; a section
+  that does not read leaves the later routes to answer. Limits and stops are passed on.
+- Left: the foot at `C` = 1 asked with a second edge at the slot (refused); a floor bounded by a cone, or by several walls one of them curved (refused as before).
+- retries: none. sampled: none. slow-downs: one concave straight chamfer asks its section and rims once more
+  (`// perf:` at the site).

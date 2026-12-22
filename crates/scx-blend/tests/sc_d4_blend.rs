@@ -1059,78 +1059,165 @@ fn a_two_distance_fillet_of_a_cone_rim_revolves_the_conic() {
 
 // ---- a concave chamfer as wide as its floor (#24779) --------------------------------------
 
-/// A tube (radii 3 and 6, z from -10 to 0, its seam away from the slot) with a slot x in
-/// [5, 7], z in [-4, 0] cut across it: the slot's floor z = -4 is the circle's segment past
-/// x = 5, 1 wide at y = 0, closing at |y| = sqrt(11) (the pin's `slotted_revolved_tube`).
-fn slotted_revolved_tube() -> Brep {
+/// A tube (radii 3 and 6, z from -10 to 0, its seam away from the slot, its axis at x = `at`)
+/// with a slot x in [5, 7] from the axis, z in [-4, 0] cut across it: the slot's floor z = -4 is
+/// the circle's segment past x = 5, 1 wide at y = 0, closing at |y| = sqrt(11) (the pin's
+/// `slotted_revolved_tube`, at 0).
+fn slotted_revolved_tube(at: f64) -> Brep {
     // the profile in the YZ plane at y > 0, turned about z: the seam at x = 0, y > 0
-    let tube = ring_turned(&[[3.0, 0.0], [6.0, 0.0], [6.0, -10.0], [3.0, -10.0]]);
-    cut(&tube, &block([5.0, -8.0, -4.0], [2.0, 16.0, 5.0]))
+    let f = frame([at, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let tube = revolve_in(
+        &f,
+        crate::sc::polygon(&[[3.0, 0.0], [6.0, 0.0], [6.0, -10.0], [3.0, -10.0]]),
+    );
+    cut(&tube, &block([at + 5.0, -8.0, -4.0], [2.0, 16.0, 5.0]))
 }
 
-/// The pin's `a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall`: the
-/// slot's inner wall x = 5 meets its floor in a concave edge, chamfered C at 45 degrees along
-/// the floor. The section at y adds C w - w^2 / 2 with w = sqrt(36 - y^2) - 5 the floor's width
-/// cut at C; integrated in closed form (the pin's F), the body is `270 pi - 4 (36 acos(5/6) -
-/// 5 sqrt 11)` plus that. From C = 1 (the floor's width) the chamfer replaces the floor (6
-/// faces), below it the floor stays (7 faces); the equal chamfer 1.2 is the same face.
-#[test]
-#[ignore = "PF5114: a concave chamfer as wide as its floor is refused Consumed"]
-fn a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall() {
+/// The volume of [`slotted_revolved_tube`], and what its foot's chamfer `c` adds: the section
+/// at y adds C w - w^2 / 2 with w = sqrt(36 - y^2) - 5 the floor's width cut at C, integrated
+/// in closed form (the pin's F).
+fn slotted_tube_volumes(c: f64) -> [f64; 2] {
     let a = 11.0_f64.sqrt();
     let base = 270.0 * PI - 4.0 * (36.0 * fmath::acos(5.0 / 6.0) - 5.0 * a);
-    let f = |y: f64, c: f64| {
+    let f = |y: f64| {
         let s = (36.0 - y * y).sqrt();
         (c + 5.0) * (y * s + 36.0 * fmath::asin(y / 6.0)) / 2.0 - (5.0 * c + 30.5) * y
             + y * y * y / 6.0
     };
-    let want = |c: f64| {
-        if c >= 1.0 {
-            base + 2.0 * f(a, c)
-        } else {
-            let yc = (36.0 - (5.0 + c) * (5.0 + c)).sqrt();
-            base + 2.0 * (c * c * yc / 2.0 + f(a, c) - f(yc, c))
-        }
+    let added = if c >= 1.0 {
+        2.0 * f(a)
+    } else {
+        let yc = (36.0 - (5.0 + c) * (5.0 + c)).sqrt();
+        2.0 * (c * c * yc / 2.0 + f(a) - f(yc))
     };
-    let at = [5.0, 0.0, -4.0];
-    for (c, faces) in [(0.5, 7), (0.9999, 7), (1.0, 6), (1.2, 6), (1.5, 6)] {
-        let b = slotted_revolved_tube();
-        assert!((vol(&b) - base).abs() < 1e-9, "{} vs {base}", vol(&b));
-        let e = edge_at(&b, at);
-        let floor = b
-            .edge(e)
-            .unwrap()
-            .fins()
-            .map(|x| x.face)
-            .find(|&x| {
-                matches!(b.face(x).unwrap().surface(), Surface::Plane(p)
-                    if p.frame().z().z.abs() > 0.5)
-            })
-            .unwrap();
-        let size = Size::Chamfer(Chamfer::DistanceAngle {
+    [base, added]
+}
+
+/// A chamfer `c` at 45 degrees along the slot floor z = -4 of the foot at `at`.
+fn foot_chamfer(b: &Brep, at: [f64; 3], c: f64) -> BlendAsk {
+    let e = edge_at(b, at);
+    let floor = b
+        .edge(e)
+        .unwrap()
+        .fins()
+        .map(|x| x.face)
+        .find(|&x| {
+            matches!(b.face(x).unwrap().surface(), Surface::Plane(p)
+                if p.frame().z().z.abs() > 0.5)
+        })
+        .unwrap();
+    BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::DistanceAngle {
             distance: mm(c),
             angle: PI / 4.0,
             along: floor,
-        });
-        let done = crate::sc::blended(&b, &[e], size, Section::Chord)
-            .unwrap_or_else(|x| panic!("C {c}: {x:?}"));
-        assert!(
-            (vol(&done) - want(c)).abs() < 1e-9,
-            "C {c}: {} vs {}",
-            vol(&done),
-            want(c)
-        );
-        sound(&format!("C {c}"), &done);
-        assert_eq!(done.faces().len(), faces, "C {c}: faces");
+        }),
+        section: Section::Chord,
     }
-    let b = slotted_revolved_tube();
-    let done = chamfer(&b, &[edge_at(&b, at)], 1.2).unwrap();
+}
+
+/// The pin's `a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall`: the
+/// slot's inner wall x = 5 meets its floor in a concave edge, chamfered C at 45 degrees along
+/// the floor ([`slotted_tube_volumes`]). The floor is 1 wide. A chamfer that leaves more of it
+/// than the resolution (1e-5) keeps the floor (7 faces); one that leaves no more, or passes it,
+/// replaces the floor (6 faces). The equal chamfer 1.2 is the same face. Where the part stands
+/// changes nothing (row PF5114): the axis at x = 0 and at 2048, at the boundary and 1e-9 outside
+/// it.
+#[test]
+fn a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall() {
+    for x in [0.0, 2048.0] {
+        // the volume's own rounding: coordinates to `x`, over an area under 700
+        let tol = 1e-9 + f64::EPSILON * x * 700.0;
+        for (c, faces) in [
+            (0.5, 7),
+            (0.9999, 7),
+            (0.99999 - 1e-9, 7),
+            (0.99999, 6),
+            (1.0, 6),
+            (1.2, 6),
+            (1.5, 6),
+        ] {
+            let b = slotted_revolved_tube(x);
+            let [base, added] = slotted_tube_volumes(c);
+            assert!((vol(&b) - base).abs() < tol, "{} vs {base}", vol(&b));
+            let ask = foot_chamfer(&b, [x + 5.0, 0.0, -4.0], c);
+            let done = with_cx(|cx| scx_blend::blend(&b, &[ask], cx).map(|d| d.done.body))
+                .unwrap_or_else(|e| panic!("x {x} C {c}: {e:?}"));
+            assert!(
+                (vol(&done) - base - added).abs() < tol,
+                "x {x} C {c}: {} vs {}",
+                vol(&done),
+                base + added
+            );
+            sound(&format!("x {x} C {c}"), &done);
+            assert_eq!(done.faces().len(), faces, "x {x} C {c}: faces");
+        }
+    }
+    let b = slotted_revolved_tube(0.0);
+    let done = chamfer(&b, &[edge_at(&b, [5.0, 0.0, -4.0])], 1.2).unwrap();
+    let [base, added] = slotted_tube_volumes(1.2);
     assert!(
-        (vol(&done) - want(1.2)).abs() < 1e-9,
+        (vol(&done) - base - added).abs() < 1e-9,
         "equal 1.2: {}",
         vol(&done)
     );
     sound("equal 1.2", &done);
+}
+
+/// Row PF5114: the feet of two such slots, on opposite sides of the tube, chamfered in one
+/// operation: each replaces its floor, the same as alone (as many faces as before).
+#[test]
+fn two_slot_floors_are_chamfered_away_in_one_operation() {
+    let b = cut(
+        &slotted_revolved_tube(0.0),
+        &block([-7.0, -8.0, -4.0], [2.0, 16.0, 5.0]),
+    );
+    let [_, added] = slotted_tube_volumes(1.0);
+    let asks = [5.0, -5.0].map(|x| foot_chamfer(&b, [x, 0.0, -4.0], 1.0));
+    let done = with_cx(|cx| scx_blend::blend(&b, &asks, cx).map(|d| d.done.body)).unwrap();
+    assert!(
+        (vol(&done) - vol(&b) - 2.0 * added).abs() < 1e-9,
+        "{} vs {}",
+        vol(&done),
+        vol(&b) + 2.0 * added
+    );
+    sound("two slots", &done);
+    assert_eq!(done.faces().len(), b.faces().len());
+}
+
+/// Row PF5114: the slot's foot chamfered with a second edge at its floor's end, the slot wall's
+/// upright edge on the outer wall: the second edge's end keeps its own cut, so the two asked in
+/// one operation take and add what they do one after the other. (At C = 1 the two together are
+/// refused; the foot alone builds.)
+#[test]
+fn a_slot_foot_and_the_upright_edge_at_its_floor_s_end_are_chamfered_together() {
+    let (b, a) = (slotted_revolved_tube(0.0), 11.0_f64.sqrt());
+    let upright = |b: &Brep, z: f64| BlendAsk {
+        edges: vec![edge_at(b, [5.0, a, z])],
+        size: Size::Chamfer(Chamfer::Equal(mm(0.2))),
+        section: Section::Chord,
+    };
+    for (c, faces) in [(0.5, 8), (1.2, 7)] {
+        let foot = foot_chamfer(&b, [5.0, 0.0, -4.0], c);
+        let made = |b: &Brep, asks: &[BlendAsk]| {
+            with_cx(|cx| scx_blend::blend(b, asks, cx).map(|d| d.done.body))
+                .unwrap_or_else(|e| panic!("C {c}: {e:?}"))
+        };
+        let both = made(&b, &[foot.clone(), upright(&b, -2.0)]);
+        sound(&format!("both, C {c}"), &both);
+        assert_eq!(both.faces().len(), faces, "C {c}: faces");
+        // the foot's fill stands c up the wall at the upright edge's end
+        let first = made(&b, &[foot]);
+        let then = made(&first, &[upright(&first, 0.5 * (c - 4.0))]);
+        sound(&format!("in turn, C {c}"), &then);
+        assert!(
+            (vol(&both) - vol(&then)).abs() < 1e-9,
+            "C {c}: {} vs {}",
+            vol(&both),
+            vol(&then)
+        );
+    }
 }
 
 // ---- pocket floor rounds of corners just over their radius (#29989) -----------------------

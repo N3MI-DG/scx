@@ -1244,6 +1244,9 @@ fn cut_rounds(
             .all(|planned| planned.bend() == Bend::Concave);
     let bend = if fill { Bend::Concave } else { Bend::Convex };
     let mut walls_of: Vec<Vec<FillWall>> = Vec::new();
+    let zone = cx.doc.resolution().zone().mm();
+    // the edges of the rounds a floor's one wall trims at both ends too ([`floor_wall`])
+    let mut floors: Vec<EdgeId> = Vec::new();
     for (chain, planned) in plan.chains().iter().enumerate() {
         if planned.bend() != bend {
             return Err(refuse(RollWhy::Concave));
@@ -1299,6 +1302,11 @@ fn cut_rounds(
                     Some(w) => w,
                     None => return Err(refuse(RollWhy::Concave)),
                 }
+            } else if fill && let Some(w) = floor_wall(body, &r, zone, budget, cx.stop)? {
+                // row PF5114: a chamfer over the whole of a floor bounded by a cylinder's arc
+                // is kept inside that cylinder, its ends run on past the arc's
+                floors.push(r.edge);
+                vec![w]
             } else if fill {
                 // row PF4458: a concave line round whose rail runs off a plane across a convex
                 // rim is kept behind the face past that rim, continued up ([`line_fill_walls`])
@@ -1381,6 +1389,12 @@ fn cut_rounds(
         for (k, v) in r.ends.into_iter().enumerate() {
             if whole {
                 break;
+            }
+            if floors.contains(&r.edge) {
+                if let (Some(slot), Some(at)) = (cuts.get_mut(k), body.vertex(v)) {
+                    *slot = Some(past_floor(r, v, at.point()));
+                }
+                continue;
             }
             // the tangent planes at a crowded end vertex's curved faces ([`short_face`])
             let tangents = curved_tangents(body, r, v, budget, cx.stop)?;
@@ -7634,6 +7648,177 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
         }
     }
     (!walls.is_empty()).then_some(walls)
+}
+
+/// Row `PF5114`: the one wall about the flat face `f` beside `edge`, where every other edge of
+/// the face leads to it: a cylinder about an axis square to the face, its material inside.
+/// Topology and the surfaces' frames only, left at the first edge that leads elsewhere.
+fn closed_floor(body: &Brep, f: FaceId, edge: EdgeId) -> Option<FillWall> {
+    let face = body.face(f)?;
+    if !matches!(face.surface(), Surface::Plane(_)) {
+        return None;
+    }
+    let mut only = None;
+    for u in face.uses() {
+        let e = u.record().edge;
+        if e == edge {
+            continue;
+        }
+        for g in body.edge(e)?.fins().map(|x| x.face) {
+            if g != f && *only.get_or_insert(g) != g {
+                return None;
+            }
+        }
+    }
+    let g = only?;
+    let wall = Continued::of(body, g, crate::runout::outward(body, f)?)?;
+    (wall.ruled() && matches!(wall, Continued::Cone { inside: true, .. }))
+        .then_some(FillWall { wall, face: g })
+}
+
+/// Row `PF5114`: the one wall about a floor a concave straight chamfer replaces whole (the pin's
+/// `concave_blend_rims_of_face`, #24779, #31660: the chamfer's rail nowhere on its face, every
+/// other edge of the face a convex rim, each rim's wall continued trims the fill): a slot's
+/// flat floor between its wall's straight foot and an arc of the body's outer cylinder, whose
+/// axis is square to it ([`closed_floor`]). The foot is a chord of the arc, so both the
+/// chamfer's ends are on the cylinder, and the fill is its section run on past them, kept
+/// inside the cylinder: neither end has a face of its own to be cut on. The rims are read by
+/// [`crate::rims::rims_of_face`]. The rail reaches the arc's far point or passes it, to within
+/// `zone`: a floor no wider than the resolution is not left. `None` for a round, or where the
+/// floor has any other wall or the rail stays on it.
+fn floor_wall(
+    body: &Brep,
+    r: &Round,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FillWall>, InsertError> {
+    if r.turned.is_some() || r.taper.is_some() || r.circle.is_some() {
+        return Ok(None);
+    }
+    for (f, foot) in r.faces.into_iter().zip(r.feet) {
+        let Some(floor) = closed_floor(body, f, r.edge) else {
+            continue;
+        };
+        let Continued::Cone {
+            origin,
+            axis,
+            radius,
+            ..
+        } = floor.wall
+        else {
+            continue;
+        };
+        // from the axis to a line along the edge
+        let Some(across) = unit(r.dir.cross(axis)) else {
+            continue;
+        };
+        // The floor's width at the arc's far point, and what the chamfer's foot covers of it.
+        // Each is read from its own vector, never from a point of the rail, so where the body
+        // stands does not change the answer.
+        let from_axis = r.start - origin;
+        let covers = foot.dot(across);
+        let width = radius - covers.signum() * from_axis.dot(across);
+        // What rounding alone can put on `width - |covers|`: 8 units of roundoff on each
+        // vector (its difference 1, the dot product 3, the unit `across` 4), more than the
+        // radius's own. It adds no width: a floor left exactly `zone` wide counts as covered,
+        // and this decides that tie the same way however the body is turned.
+        let rounding = 4.0 * f64::EPSILON * (radius + from_axis.length() + foot.length());
+        if !(width > 0.0 && width - covers.abs() <= zone + rounding) {
+            continue;
+        }
+        let ask = (Section::Chord, Bend::Concave, foot.length());
+        if crate::rims::rims_of_face(body, f, r.edge, ask, budget, stop)?.is_some() {
+            return Ok(Some(floor));
+        }
+    }
+    Ok(None)
+}
+
+/// The end at `v` (at `at`) of a chamfer [`floor_wall`] trims: a plane square to the edge, the
+/// section's size past `v`, clear of the wall that ends the fill there.
+fn past_floor(r: &Round, v: VertexId, at: Point3) -> Cut {
+    let (d, feet, _) = at_end(r, v);
+    let size = feet.iter().map(|f| f.length()).fold(0.0, f64::max);
+    section_cut(r, v, at - d * size)
+}
+
+/// The chamfers of a plan whose every chain is one straight concave edge and replaces a whole
+/// floor ([`floor_wall`]), as the overflow the crease trim takes them by: read before the
+/// corners and the overflows are routed, so a rail that only touches the floor's far point,
+/// which leaves nothing and overflows nothing, takes the same route as one past it. `None` for
+/// any other plan, one whose section does not read included: the routes after this one read
+/// the edge themselves and answer for it.
+///
+/// # Errors
+///
+/// [`InsertError`] only where the budget runs out or the call is stopped.
+pub(crate) fn floor_gone(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let mut flats = Flats::default();
+    let mut first = None;
+    for (chain, planned) in plan.chains().iter().enumerate() {
+        let ([link], Some(ask)) = (planned.chain().links(), asks.get(planned.ask())) else {
+            return Ok(None);
+        };
+        if planned.bend() != Bend::Concave || ask.section != Section::Chord {
+            return Ok(None);
+        }
+        budget.charge(1)?;
+        // an edge that is no line, or beside no floor one cylinder closes: nothing to read
+        let Some(e) = body.edge(link.edge()) else {
+            return Ok(None);
+        };
+        let straight = matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_) | Curve::Nurbs(_),
+                ..
+            }
+        );
+        if !straight
+            || !e
+                .fins()
+                .any(|x| closed_floor(body, x.face, link.edge()).is_some())
+        {
+            return Ok(None);
+        }
+        let off = planned.trace().is_none();
+        let r = match section(
+            body,
+            chain,
+            planned.ask(),
+            ask,
+            link.edge(),
+            off,
+            &mut flats,
+            budget,
+            cx,
+        ) {
+            Ok(Ok(r)) => r,
+            Err(x @ InsertError::Plan(PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                return Err(x);
+            }
+            Ok(Err(_)) | Err(InsertError::Plan(_)) => return Ok(None),
+            Err(x) => return Err(x),
+        };
+        let Some(w) = floor_wall(body, &r, zone, budget, cx.stop)? else {
+            return Ok(None);
+        };
+        first.get_or_insert(Overflow::End {
+            chain,
+            vertex: r.ends[0],
+            face: w.face,
+            met: None,
+        });
+    }
+    Ok(first)
 }
 
 /// Whether edge `rim` runs the whole length of round `r`'s straight edge: its ends, read
