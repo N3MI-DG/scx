@@ -142325,3 +142325,89 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
   `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.
+
+## PF6272 as built (12-22, area-nurbs-twins-b-1, b-3, b-4, b-5, area-lab-ledge-class-1): the ledge cap's tangent class read from the stored surface
+
+- Cases: case-lab `cylinder_out_of_nowhere` NURBS twins `f2_10_nurbs`, `f2_12_nurbs`, `f2_20_nurbs` (geometry
+  promotion disabled, row PF6194): scx refused `geom_rib_trace` / `geom_run_out` / `geom_passes_over_end_face` where
+  the analytic nose builds the PF6133 ledge; the pin `BlendFailed` on each twin.
+- Cause: `free_cap::tangent_class` matched only a `Surface::Cylinder` end face (its axis and radial direction), and
+  the wall's sharpness and open side read only planes and cylinders, so the exact NURBS nose never took the ledge.
+- Fix (no recognition, Brett 12-21 "twins prove generality"; admission test rebuilt after t2 1221zzSF): the class is
+  read from the end face `F` as stored, of any kind, once per plan (`free_cap::ledges` -> `Plan.ledges`, read at the
+  end of `plan_body` under the plan's budget and stop; `on_tangent_plane` / `ledge_plane` read `Plan::ledge`).
+  `enum Ledge { On(junction), Not, Open(end face) }`.
+  - Topology: the side edge `L` a line of `F` in the cap's plane `P` (through the vertex, square to the edge), on a
+    support `F` meets sharply there, `F`'s trace on the other support leaving on the wall's open side. The wall's
+    outward reads are `tangent_outward_by` (budgeted; Exhausted/Stopped propagate, an inversion not found is Open).
+  - Reach: `rho`, the farthest foot of the plan's cap (`corner::cap`) from the vertex; where the plan
+    has no cap there, the whole face (its box). A plane's exact NURBS image is then `Not`, as the analytic plane is
+    (the controls' twins `ledge_9_99_nurbs`, `f1_5_f2_30_nurbs`, `front_used_t15_h20_nurbs`, `none_f2_30_nurbs`; an
+    earlier form read no cap as Open and refused all four); one of the class is refused, no cap to build.
+  - The plane `P` (with PF6378): `F`'s own tangent plane at the vertex holding `L`'s line, square to the edge to `FLUSH`
+    (past that the end is no ledge, as before: PF6136). `Ledge::On(junction, n)` carries its normal, which the free cap,
+    the crease trim and the kept far edge end on.
+  - Tangent along `L` (`tangent_along`): pieces of `L`'s pcurve on `F` (`Curve2::enclose_over`), the normals' cone
+    over each piece (`Surface::normal_cone_over`); a piece holds where `rho sin(theta + half) <= tol`, fails where
+    `rho sin(theta - half) > tol`, else is halved (at most 24 times) and left Open. Pieces past the reach are not read.
+  - Past `P` (`past_plane`): cells of `F`'s uv box in the reach, placed by `cell_sides`; the signed distance from `P`
+    enclosed by `Surface::range_along`: an inside cell wholly back through `P` by more than tol fails; a point proved
+    past `P` by more than tol is needed to hold; all within tol of `P` fails (an exact plane's NURBS image: `P` itself).
+    The 24 halvings of a cell are counted from the reach's size: a cell whose image is larger than the reach's ball is
+    halved uncounted. Counted from the face's own box (the form before b-5), a face large beside the reach ran out
+    before its cells beside the tangent edge were decided: a cell `w` across the edge is enclosed to about `3 w^2 / 8 R`
+    back through `P`, 1.06e-5 for the whole turn of a radius 12 boss (`w` = 75.4 / 4096) against a resolution of 1e-5.
+    fillets/556-fillet-edge-ending-on-curved-boss#3 and sc-calls blend_with-d335cc312d4f / befe236023be were refused
+    `geom_end_plane` by it; the same shape with the seam where the maker puts it was decided, by where its cells fall.
+  - Witnesses (t2 1221zzWU): a box that meets the reach's ball need not enclose a point in it, so a cell or piece wholly
+    on one side decides (a tilt, a point back through `P`, a point past it) only where its whole image, or the image
+    of one parameter pair of it, is proved inside the ball (`Reach::shows`); otherwise it is halved, and Open at the
+    limit. t2's patch `(0.8u + v, 0.8u - v, k v^2)`, `k` 4.35e-5, reach 0.675, was `Holds` with no point past `P` by the
+    resolution in the ball; it is `Fails` (`P` itself to the resolution), and `Holds` within 0.7. The ball, the plane's
+    level and the subtraction are outward intervals.
+  - Which side of a cell is halved: where its distance from `P` straddles a level of the resolution and varies by more
+    than that, the side it varies more along; else the side longer against the box's own. Beside a tangent edge only the
+    side across it matters.
+  - Work: one unit of the plan's budget and one poll of the stop per cell, and at most `PIECES` (2^16) cells a read, past
+    which it is Open (a reach of nothing, or cells the region never decides, under an unlimited budget). Exhausted and
+    Stopped propagate apart from it.
+  - A read neither proved nor ruled out is `Ledge::Open`: refused by the end face (`on_tangent_plane` Err(end)), never
+    taken as either law. How long `L` runs on past the reach does not change the class (the zzSF long/thin control).
+  - perf shortcut: an exact `Surface::Plane` end face is `Not` without the reads (`// perf:`; the same class).
+  One behaviour: the analytic cylinder goes through the same reads; no analytic branch is kept.
+- Results (lab, both proofs): `f2_10_nurbs` 135278.759595, `f2_12_nurbs` 135089.909979, `f2_20_nurbs` 133991.148575,
+  equal to the analytic points to 1e-10. Also the ledge by the same read: `design_nurbs`, `f2_3_nurbs`, `f2_9_5_nurbs`,
+  `arc_f2_3_nurbs`, `arc_f2_9_nurbs`, `union_f2_9_nurbs`, `top_used_t10_h30_nurbs`; the analytic `arc_f2_9` and
+  `union_f2_9` still refuse (PF6137), so those twins keep `twin scx PF6137 verdict right=nurbs`. `f2_3_nurbs`,
+  `arc_f2_3_nurbs` and `union_f2_9_nurbs` now `expect truth` (the ledge, 140000 - 200 k r1^2 - 20 k r2^2, k = 1 - pi/4)
+  with absolute allowances 0.002 (r2 3: the ledge and the pin's continued cylinder differ 0.085) and 0.006 (r2 9:
+  differ 6.4), bug `pin-round-end-follows-nose-cylinder`: a different end shape from the pin, no longer a relative match.
+  scx's volumes there are within 6e-10 of it. All 58 points of the file hold (`scx-lab points check`).
+- Tests: `scx-blend/tests/nose_ledge.rs::the_nurbs_controls_end_on_the_lip_s_top_plane` (the four controls' shapes as
+  NURBS twins, Full clean at the closed form) and `the_nurbs_nose_ends_on_the_same_ledge` (the full nose's NURBS twin, promotion
+  disabled, rounded 3/10/12/20: Full clean, the ledge's closed form within 1e-9); `free_cap` unit tests
+  `a_tangent_plane_turning_along_the_side_edge_is_no_ledge` (t2's graph (u, v, v^2 + u(1-u)v)),
+  `a_face_coming_back_through_the_plane_within_the_reach_is_no_ledge` (v^2(1-2v): reach 1 fails, 0.4 holds),
+  `a_flat_nurbs_face_read_whole_is_no_ledge`, `a_long_or_thin_face_is_read_over_the_reach` (lengths 1 / 1000, strips 0.01 holds / 0.001 fails).
+  ledge-class-1: `free_cap` `a_box_near_the_vertex_is_no_witness_of_a_point_in_the_reach` (t2's patch and its other sign,
+  at the origin and at (1000, -700, 300)), `a_tilt_past_the_reach_is_no_failure`, `a_read_that_decides_nothing_ends_open`.
+  b-5: `free_cap` `a_whole_turn_of_a_large_cylinder_is_read_to_the_reach` (radii 12, 60, 2000, three seams) and
+  `scx-blend/tests/sc_ends.rs::a_blend_ends_on_a_boss_of_any_seam_and_radius` (the 556 shape with its recorded seam, and radius
+  60: round and chamfer 0.5, Full clean, the section times 8 within 1e-6).
+- sampled: none (every read is an enclosure). retries: none (Open refuses; no fallback to the other law).
+- slow-downs: new work once per plan at each plain end of the topology above whose end face is not an exact plane.
+  Measured on the NURBS nose (release, instructions:u, the class read 200 extra times per plan): r2 3, 270 pieces and
+  cells, 5.6M a read; r2 12, 824, 16.2M. Each is under 0.3% of the lab's whole run of the point (6.98G and 11.67G, both
+  modes, input build and checks included). Not measured: the share of the blend alone, and the analytic nose.
+  Cells read by one `past_plane` (one unit of budget each), before the witness rule | after, `near` = the box's border is
+  the face's boundary; a face read whole gives the same or a neighbouring count:
+  - boss r 12, reach 0.5, seam at 0 / 0.25 / 0.651 of a turn: 99 / 37 / 2249 | 89 / 77 / 115; r 60: 93 / 53 / 4635 |
+    107 / 93 / 139; r 2000: 3227 / 2575 / 23207 | 2055 / 1181 / 2721;
+  - `z = v^2`, 1 by 1: 1537 | 73; 1000 by 1: 103 | 97; 1000 by 0.01: 89 | 87;
+  - a sphere of radius 10 read at its pole over a uv box wound over many turns (a cover far larger than the face, the
+    loosest read tried), reach 1: 173 | 393, 0.02: 173 | 3311 (more), 0.01: 158421 and Open | 6697 and Fails, 0: 158421
+    and Open | 211 and Fails (nothing in the reach stands off `P` by the resolution, which is proved);
+  - t2's patch, reach 0.675: 25 and a false Holds | 293 and Fails; at 0.678, where its height at the ball is within
+    2e-9 of the resolution: 25, Holds | 2037, Open.
+  A finite budget of 10 is Exhausted and a set stop is Stopped on both reads (unit test).
+- pin-shape: none (scx's own PF6133 class). splits: none.

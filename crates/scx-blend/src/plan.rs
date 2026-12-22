@@ -2445,9 +2445,20 @@ pub struct Plan {
     /// RD11). A chain's trace carries its own ([`crate::trace::Trace::retried`], RD16). The
     /// blend that builds from the plan notes it on its operation.
     retried: Option<scx_num::cert::Owed>,
+    /// Row `PF6272`: each plain end's ledge class where it is not [`crate::free_cap::Ledge::Not`]
+    /// ([`crate::free_cap::ledges`]), read once under the plan's budget and stop.
+    ledges: Vec<(VertexId, EdgeId, crate::free_cap::Ledge)>,
 }
 
 impl Plan {
+    /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
+    pub(crate) fn ledge(&self, v: VertexId, e: EdgeId) -> crate::free_cap::Ledge {
+        self.ledges
+            .iter()
+            .find(|&&(w, x, _)| w == v && x == e)
+            .map_or(crate::free_cap::Ledge::Not, |&(_, _, l)| l)
+    }
+
     /// The proof owed for a refusal the plan's reads, or its chains' traces, took as the pin
     /// takes it (the field's docs); `None` where none was.
     pub(crate) fn retried(&self) -> Option<scx_num::cert::Owed> {
@@ -4009,7 +4020,7 @@ fn plan_body(
             rolled_over.extend(rolled_onto_neighbours(body, c));
         }
     }
-    Ok(Plan {
+    let mut plan = Plan {
         chains,
         corners,
         overflows,
@@ -4020,7 +4031,14 @@ fn plan_body(
         folded,
         analytic,
         retried,
-    })
+        ledges: Vec::new(),
+    };
+    // the ledge classes read once, from the plan's own caps (row PF6272)
+    plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
+        scx_surface::SurfaceError::Exhausted(x) => PlanError::Exhausted(x),
+        _ => PlanError::Stopped,
+    })?;
+    Ok(plan)
 }
 
 /// Row `PF2489`: each run of a plan across seams that lies wholly on a smooth neighbour of
