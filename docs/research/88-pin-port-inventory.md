@@ -145933,3 +145933,20 @@ goes on refusing there.
   | half lens, 3 | refused, 127 / 259 | 465 / 859 | 2,978 |
 
   The half lens about 0 built right before and now costs 16% more in Sample and 3% more in Prove.
+
+## PF4810 as built (12-22): a circle's piece along a line is read where it bulges off it
+
+- **Symptom.** A boss (r 5) on a block's top, its foot circle past the block's side by `1.0001e-5` to `1.001e-5` and its seam vertex
+  0.0005 to 0.001 rad beside the overhang's top: 8 faces, the full check's `EdgeOffFace` (gap the overhang, allowed `1e-5`).
+  With the seam anywhere else the sliver is a face of its own (9), as ruled (PF2788).
+- **Cause.** The seam vertex cuts the arc and the block's edge beside the top. `faceface::judge` reads a piece at its eighths, none
+  of them past the coincidence, and the proof allows the gap the seam vertex is held at besides.
+- **Fix.** `bulge_candidate`: for a circle's piece along a line, or a line's along a circle, one point more is placed by the
+  ordinary rule: the circle's point whose radius is square to the line, or the foot of its centre on the line. For the coplanar boss
+  that is the top of the overhang. It is a candidate, not an extremum: for a skew line or a trimmed edge the farthest point may be
+  elsewhere, and the run proof is unchanged. Outside or inside the face there, the piece is no longer along the edge.
+- The pin drops this sliver as a lens (8 faces, valid, its edge's tolerance raised): the disagreement PF2788 ruled on.
+- Tests: `boss_over_edge`, `an_overhang_past_the_resolution_keeps_its_sliver_with_the_seam_beside_its_top`. At `1.001e-5`
+  the full check is clean. At `1.0001e-5` it has no finding, and may leave only the sliver's own two edges undecided
+  (`EdgesWithinCoincidence`, at the allowance).
+- sampled: none new. retries: none. slow-downs: one closed-form point and its place per face, for circle and line pieces only.
