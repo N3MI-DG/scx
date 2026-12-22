@@ -147002,3 +147002,23 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
 - Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
   first; a setback asked at an Auto turn on nets is not honoured.
+
+## PF6831 as built (2026-12-22): a tie by a lens says whether it is proved
+
+- Fault: `scx_brep::radial_tie::lens_tied` orders two faces at an edge of three or more fins by their bends where the lens between them is
+  thinner than the reach. For a torus, a NURBS or a procedural surface the bend's change over the lens is an estimate, and so was the bend's
+  move between the sample and the edge for every surface. It answered yes or no, so Prove rested on estimates that nothing recorded.
+- The move on a quadric is a bound now, derived at `radial_tie`: `(4 + 3 T) k^2 rho` where `k rho (1 + T)^2 <= 1/16`. The allowance is
+  unchanged, so no order changes.
+- `lens_tied` returns `Lens::Proved` or `Lens::Estimated`, and an estimated one owes `LensBends` (81, pending). Recorded:
+  - `Draft::order_fins` and the finish's radial check, at body level (`Brep::noted`), so no edge's record changes a later route;
+  - `Draft::radial_order` returns it, and the Boolean's `sole_links`, which joins shells by the order, notes it on the draft;
+  - scx-check lists the edge in `Findings::unchecked` under every mode; the contract, which gives no warnings, takes such an order only from a
+    body that notes it (`EdgeUndecided` otherwise);
+  - the Boolean's fold of two sections (`walls_in_order`) is the sampled decision `WallsOrder` already, whose proof owed names the lens tie.
+- Not covered: directions within their spread are ordered by their bends with the same allowance (`bend_spread`, the contract's `slack`),
+  an estimate on a torus, NURBS or procedural surface that no reader records.
+- Tests: scx-brep `a_cones_bend_moves_by_less_than_its_allowance_where_it_is_still`, `an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof`;
+  scx-stitch `a_sheet_ordered_by_an_estimated_lens_owes_its_proof`.
+- sampled: `LensBends` (pending). retries: none. slow-downs: scx-check reads each untied pair's lens once more on an edge of three or more fins.
+- Pin route: none, the pin has no such rule.

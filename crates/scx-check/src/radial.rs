@@ -93,7 +93,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, one_period};
 
-use scx_num::cert::{Basis, BoundSite, Proofs};
+use scx_brep::radial_tie::Lens;
+use scx_num::cert::{Basis, BoundSite, Owed, Proofs};
 
 use crate::Scope;
 use crate::TIED;
@@ -309,24 +310,31 @@ impl<'a> Edgewise<'a> {
     /// between their two crossings (a lens under the reach, [`scx_brep::radial_tie`],
     /// PF3410): the build's and the finish's rule. Its sign is the bends' order (the one
     /// bending further counter-clockwise lies past), its size the directions'. `None` for
-    /// any other pair. Such a pair's order is the bends', not certified along the edge.
+    /// any other pair. Such a pair's order is the bends', not certified along the edge, and the
+    /// caller records what the lens owes.
     // perf: one closed form per untied pair with more than two fins.
-    pub(crate) fn lens_theta(&self, p: &Pair) -> Option<f64> {
+    pub(crate) fn lens_theta(&self, p: &Pair) -> Option<(f64, Lens)> {
         if p.tied() || self.pairs.len() < 2 {
             return None;
         }
         let (la, lb) = (self.legs.get(p.a)?, self.legs.get(p.b)?);
         let by_bend = (lb.leave.bend - la.leave.bend).signum();
-        if by_bend == p.theta.signum()
-            || !scx_brep::radial_tie::lens_tied(
-                p.theta.abs() + p.spread,
-                [la.leave, lb.leave],
-                self.reach,
-            )
-        {
+        if by_bend == p.theta.signum() {
             return None;
         }
-        Some(by_bend * p.theta.abs())
+        let lens = scx_brep::radial_tie::lens_tied(
+            p.theta.abs() + p.spread,
+            [la.leave, lb.leave],
+            self.reach,
+        )?;
+        Some((by_bend * p.theta.abs(), lens))
+    }
+
+    /// The proof owed by the pairs [`Edgewise::lens_theta`] orders, where one rests on an estimate.
+    pub(crate) fn lens_owed(&self) -> Option<Owed> {
+        self.pairs
+            .iter()
+            .find_map(|p| self.lens_theta(p).and_then(|(_, lens)| lens.owed()))
     }
 
     /// Each consecutive pair's angle at `s`, read as the middle's are ([`Edgewise::new`]):
@@ -1472,7 +1480,7 @@ fn one(
     } else {
         w.pairs()
             .iter()
-            .map(|p| w.lens_theta(p).unwrap_or(p.theta))
+            .map(|p| w.lens_theta(p).map_or(p.theta, |(theta, _)| theta))
             .collect()
     };
     if !turns_once(&thetas) {
@@ -1484,6 +1492,8 @@ fn one(
         });
         return;
     }
+    // an order read by an estimated lens owes its proof under every mode (row PF6831)
+    out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
     // A tied pair's order, read past the band, holds along the whole line edge: its faces'
     // sections are the same at every point of it. The others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())

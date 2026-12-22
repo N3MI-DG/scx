@@ -26,6 +26,7 @@
 use std::f64::consts::TAU;
 
 use scx_curve::Curve;
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -77,47 +78,56 @@ struct Leaving {
 /// What one sample shows of the fins' order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
-    /// One turn: the order is right.
-    Right,
+    /// One turn: the order is right, by an estimate that owes a proof or by none.
+    Right(Option<Owed>),
     /// Proved more than one turn.
     Wrong,
     /// Neither proved.
     Undecided,
 }
 
-/// The rule on the selected edges with more than two fins, in id order.
+/// The rule on the selected edges with more than two fins, in id order: on success, the proof
+/// owed where an order was found right by an estimate ([`crate::radial_tie::Lens`]).
 pub(super) fn check(
     t: &Tables,
     res: Resolution,
     edges: Sel<'_, EdgeId>,
-) -> Result<(), GeometryCause> {
+) -> Result<Option<Owed>, GeometryCause> {
+    let mut owed = None;
     each(&t.adjacency, edges, |id, adj| {
-        if adj.fins.len() <= 2 {
-            return Ok(());
+        if adj.fins.len() > 2 {
+            let found = edge_order(t, res, id, &adj.fins)?;
+            owed = owed.or(found);
         }
-        edge_order(t, res, id, &adj.fins)
-    })
+        Ok(())
+    })?;
+    Ok(owed)
 }
 
-fn edge_order(t: &Tables, res: Resolution, id: EdgeId, fins: &[Fin]) -> Result<(), GeometryCause> {
+fn edge_order(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    fins: &[Fin],
+) -> Result<Option<Owed>, GeometryCause> {
     let Some(edge) = t.edges.get(id) else {
-        return Ok(());
+        return Ok(None);
     };
     // A collapsed edge has no direction to turn about.
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
-        return Ok(());
+        return Ok(None);
     };
     let re = reach(edge.accuracy.as_ref(), res);
     let (lo, hi) = (interval.min(), interval.max());
     for f in SAMPLES {
         let s = lo + (hi - lo) * f;
         match sample(t, res, id, curve, s, re, fins) {
-            Order::Right => return Ok(()),
+            Order::Right(owed) => return Ok(owed),
             Order::Wrong => return Err(GeometryCause::RadialOrder { edge: id, at: s }),
             Order::Undecided => {}
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The fins' order at parameter `s` of the edge.
@@ -206,6 +216,7 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
     // Bounds on the sum of the counter-clockwise gaps.
     let (mut lower, mut upper) = (0.0, 0.0);
     let mut undecided = false;
+    let mut owed = None;
     for (i, a) in leaving.iter().enumerate() {
         let (Some(a), Some(b)) = (a, leaving.get((i + 1) % n).copied().flatten()) else {
             undecided = true;
@@ -218,17 +229,24 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
         // their two crossings, their bends ordering them against their directions, are
         // ordered by bend (a lens under the reach, [`crate::radial_tie`], PF3410): the
         // build's rule, and scx-check's, among three or more fins.
-        let lens = n > 2
-            && (b.bend - a.bend).signum() != theta.signum()
-            && crate::radial_tie::lens_tied(
-                theta.abs() + spread,
-                [a, &b].map(|v| crate::radial_tie::Leave {
-                    bend: v.bend,
-                    kmax: v.kmax,
-                    quadric: v.quadric,
-                }),
-                a.rho.max(b.rho),
-            );
+        let tied = (n > 2 && (b.bend - a.bend).signum() != theta.signum())
+            .then(|| {
+                crate::radial_tie::lens_tied(
+                    theta.abs() + spread,
+                    [a, &b].map(|v| crate::radial_tie::Leave {
+                        bend: v.bend,
+                        kmax: v.kmax,
+                        quadric: v.quadric,
+                    }),
+                    a.rho.max(b.rho),
+                )
+            })
+            .flatten();
+        let lens = tied.is_some();
+        // within the spread the bends order them whatever the lens
+        if theta.abs() > spread {
+            owed = owed.or_else(|| tied.and_then(crate::radial_tie::Lens::owed));
+        }
         if theta.abs() > spread && !lens {
             let gap = if theta > 0.0 { theta } else { theta + TAU };
             lower += (gap - spread).max(0.0);
@@ -264,7 +282,7 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
     if lower > TAU + slack {
         Order::Wrong
     } else if !undecided && upper < 2.0 * TAU - slack {
-        Order::Right
+        Order::Right(owed)
     } else {
         Order::Undecided
     }
@@ -301,7 +319,7 @@ mod tests {
     fn directions_in_turning_order_are_right() {
         // About +x, counter-clockwise: +y, +z, -y, -z.
         let ring = [flat(Y, 0.0), flat(Z, 0.0), flat(-Y, 0.0), flat(-Z, 0.0)];
-        assert_eq!(order(X, &ring), Order::Right);
+        assert_eq!(order(X, &ring), Order::Right(None));
         let swapped = [flat(Y, 0.0), flat(-Y, 0.0), flat(Z, 0.0), flat(-Z, 0.0)];
         assert_eq!(order(X, &swapped), Order::Wrong);
         // Reversing the whole ring turns it the other way: three turns' worth of gaps.
@@ -351,9 +369,40 @@ mod tests {
         assert!((roll.bend - 1.0).abs() < 1e-9 && up.bend == 0.0);
         // The plane, then the cylinder just above it, then the plane's other half.
         let right = [Some(up), Some(roll), Some(down)];
-        assert_eq!(order(X, &right), Order::Right);
+        assert_eq!(order(X, &right), Order::Right(None));
         let wrong = [Some(roll), Some(up), Some(down)];
         assert_eq!(order(X, &wrong), Order::Wrong);
+    }
+
+    /// Row PF6831: a cylinder that leaves a plane's edge a thousandth of a radian below it and bends
+    /// back over it, the lens between them 5e-7 thick, is past the plane by its bend. By a proof on
+    /// the cylinder; the same wall of no known form is as right, and owes one.
+    #[test]
+    fn an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof() {
+        let (plane, cyl) = plane_and_cylinder();
+        let rho = 1e-6;
+        let up = leaves(&plane, Point2::new(0.0, 0.0), Sense::Forward, X, rho).unwrap();
+        let down = leaves(&plane, Point2::new(0.0, 0.0), Sense::Reversed, X, rho).unwrap();
+        let foot = (0..4)
+            .map(|k| Point2::new(f64::from(k) * std::f64::consts::FRAC_PI_2, 0.0))
+            .find(|&uv| (cyl.point(uv) - Point3::new(0.0, 0.0, 0.0)).length() < 1e-12)
+            .unwrap();
+        let mut roll = leaves(&cyl, foot, Sense::Reversed, X, rho).unwrap();
+        let (sin, cos) = fmath::sin_cos(1e-3);
+        roll.d = Y * cos - Z * sin;
+        for (quadric, owed) in [(Some(0.0), None), (None, Some(Owed::LensBends))] {
+            roll.quadric = quadric;
+            let right = [Some(up), Some(roll), Some(down)];
+            assert_eq!(order(X, &right), Order::Right(owed));
+            let wrong = [Some(roll), Some(up), Some(down)];
+            assert_eq!(order(X, &wrong), Order::Wrong);
+        }
+        // Ahead of the plane by its direction too, it needs no lens and owes nothing.
+        roll.d = Y * cos + Z * sin;
+        assert_eq!(
+            order(X, &[Some(up), Some(roll), Some(down)]),
+            Order::Right(None)
+        );
     }
 
     #[test]

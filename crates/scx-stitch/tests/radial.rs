@@ -16,7 +16,8 @@ use std::sync::Arc;
 use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
-use scx_check::Scope;
+use scx_check::{Finding, Scope};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -115,6 +116,32 @@ fn a_blend_sheet_on_two_block_edges_joins_both_with_three_fins() {
         let doc = Document::default();
         let found = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
         assert!(found.is_clean(), "{:?} {:?}", found.list, found.undecided);
+    }
+}
+
+/// Row PF6831: a NURBS sheet leaves block A's edge down its front face, a thousandth of a radian
+/// into the block, and bends out of it (by 1/6 a millimetre): the lens between the two is
+/// 3e-6 thick, so the sheet lies outside by its bend. How that bend changes is an estimate, and
+/// the body and its check say so. Leaving outward it owes nothing.
+#[test]
+fn a_sheet_ordered_by_an_estimated_lens_owes_its_proof() {
+    let a = block(0.0, 0.0);
+    for (turn, owes) in [(1e-3, true), (-1e-3, false)] {
+        let s = strip(&[(10.0, 10.0), (10.0 - 3.0 * turn, 7.0), (13.0, 4.0)]);
+        let got = run(&[&a, &s]).unwrap();
+        let body = &got.done.body;
+        assert_eq!(radial_edges(body).len(), 1, "{turn}");
+        let noted = (body.noted().iter()).any(|n| n.owes() == Some(Owed::LensBends));
+        assert_eq!(noted, owes, "{turn}: {:?}", body.noted());
+        let doc = Document::default();
+        let found = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        let listed = (found.unchecked.iter()).any(|&(_, o)| o == Owed::LensBends);
+        assert_eq!(listed, owes, "{turn}: {:?}", found.unchecked);
+        assert!(
+            !(found.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. })),
+            "{turn}: {:?}",
+            found.list
+        );
     }
 }
 

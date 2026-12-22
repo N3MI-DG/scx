@@ -1063,6 +1063,13 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-offset/src/join.rs (owe_open)`
 - Cases: none
 
+### `LensBends`
+
+- Proof owed: a bound on the second derivative of each face's section over the lens, and on its bend within the reach of the sample, from an enclosure of the surface's second partials there.
+- Pin method: none (no pin twin)
+- Sites: 1: `scx-brep/src/radial_tie.rs (owed)`
+- Cases: none
+
 ## Deferred proofs and sample sites (research 99, 105)
 
 Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.

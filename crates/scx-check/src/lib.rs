@@ -134,7 +134,7 @@ use scx_brep::{
 };
 use scx_mass::{MassError, MassRefusal, Sign, SignedVolume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -684,7 +684,7 @@ fn structure(
             if !radial(e, zone) {
                 return broken(Breach::EdgeNotRadial { edge: e.id() });
             }
-            along(e, zone, budget)?;
+            along(e, zone, body.noted(), budget)?;
         } else {
             return broken(Breach::NonManifoldEdge { edge: e.id(), fins });
         }
@@ -707,8 +707,14 @@ fn structure(
 
 /// The order of a radial edge (already in order at its middle) along the whole interval:
 /// each pair not tied at the middle (within its spread) certified clear of zero (see the
-/// crate doc).
-fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractError> {
+/// crate doc). A pair ordered by an estimated lens is taken only where the body `noted` that it
+/// rests on one ([`Owed::LensBends`], row PF6831): the contract has no warning to give it in.
+fn along(
+    edge: Edge<'_>,
+    zone: f64,
+    noted: &[Basis],
+    budget: &mut Budget,
+) -> Result<(), ContractError> {
     let id = edge.id();
     let Some(w) = radial::Edgewise::new(edge, zone) else {
         return Err(ContractError::EdgeUndecided {
@@ -716,6 +722,14 @@ fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractE
             why: Why::Enclosure,
         });
     };
+    if let Some(owed) = w.lens_owed()
+        && !noted.iter().any(|n| n.owes() == Some(owed))
+    {
+        return Err(ContractError::EdgeUndecided {
+            edge: id,
+            why: Why::Tangent,
+        });
+    }
     let ask: Vec<usize> = w
         .pairs()
         .iter()
@@ -979,7 +993,8 @@ fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
                     quadric: v.quadric,
                 }),
                 a.rho.max(b.rho),
-            );
+            )
+            .is_some();
         if theta.abs() > spread && !lens {
             turn += if theta > 0.0 { theta } else { theta + TAU };
         } else if b.bend - a.bend <= a.slack + b.slack {
