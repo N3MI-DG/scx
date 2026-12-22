@@ -366,6 +366,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`open-tube-shell-keeps-cap-wall-wrong`](#open-tube-shell-keeps-cap-wall-wrong): a torus-and-ball part shelled open at its bottom cap and its torus builds a valid body far too big for the one wall left.
 - [`round-into-boss-ends-not-mirror-alike`](#round-into-boss-ends-not-mirror-alike): a round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
+- [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
 
 ## Wrong solids
 
@@ -6526,3 +6527,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, through SolidCraft's `shell`, every fix on): both refused ("do not close into a solid"; "reaches half the width between two opposite faces"). With the end 0.5 further on it builds 15554 and 15812, the same rule's volumes. On SolidCraft's rounded plate (#32553, #32555) it builds the landing.
 - scx (PF5723): builds all four at those volumes, Full clean: `crates/scx-offset/tests/repin_c6_offset.rs` `a_cut_whose_end_lands_on_the_wall_behind_it_shells`.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `area-misses-fold-beside-a-rim`
+
+**The area of a flat spline face whose sheet runs a little past its own rim and back leaves the folded strip out, and no error says so.**
+- Input (`Body::area` and `Body::mass_properties` at 1e-8): a unit cube whose top is the square's net with its inside pushed over one rim, `x = t + a(s) t (1 - t)` across the rim, `a` the ramp 0, A, A, 0 along it (knots 0.1 and 0.9).
+- Truth (closed form): the strip past the rim counts twice. The body's area is 6.000014321 at A = 1.006, 6.000157120 at A = 1.02 (across `u`).
+- solidcore (6fc7c8262c, run on the bodies as STEP): 6.0 for A = 1.0005 to 1.02 across `u` and to 1.0085 across `v`, up to 1.6e-4 short; at A = 1.02 across `v` 2.6e-7 short. From A = 1.06 on it is right to 2e-8. Both rims of each direction alike. The volume is right.
+- Why: the normal turns over past the last node of the rule, where neither the rule nor the one it is judged by reads it.
+- scx (PF6861): the range is cut where the normal turns over; every area is within its stated error.
+- Evidence: scx-mass `tests/turned.rs`; research 88, "PF6861 as built".
+- Row: PF6861 (scx had the same fault). Seen: pin 6fc7c8262c.
