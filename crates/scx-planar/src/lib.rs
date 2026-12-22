@@ -106,6 +106,7 @@ mod segment_point;
 pub mod sketch_geom;
 mod sketch_projection;
 mod slab_fill;
+mod sources;
 pub mod spline;
 mod stack;
 pub mod tidy;
@@ -173,6 +174,7 @@ pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
 pub use region::{Loop, Place, Polycurve, Region, touching_pairs};
+pub use sources::{GivenPiece, SourceMap};
 pub use scx_num::frame::Sense;
 pub use scx_profile::{
     Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError,
