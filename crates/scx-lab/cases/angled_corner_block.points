@@ -4,9 +4,9 @@ pin 784a872481
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole none
@@ -22,9 +22,9 @@ point design
 point design_nurbs
   note NURBS twin of design: The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole none
@@ -76,7 +76,7 @@ point no_blends_nurbs
 point corner_only
   note The corner rounded 15, the cuts' shared edge left sharp. Integrated as the design: 71460.4.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
   param cut none
   param cut_angle 24.094842552110705
@@ -94,7 +94,7 @@ point corner_only
 point corner_only_nurbs
   note NURBS twin of corner_only: The corner rounded 15, the cuts' shared edge left sharp. Integrated as the design: 71460.4.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
   param cut none
   param cut_angle 24.094842552110705
@@ -112,7 +112,7 @@ point corner_only_nurbs
 point cut_chamfer
   note The cuts' shared edge chamfered 15.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
   param cut chamfer
   param cut_angle 24.094842552110705
@@ -130,7 +130,7 @@ point cut_chamfer
 point cut_chamfer_nurbs
   note NURBS twin of cut_chamfer: The cuts' shared edge chamfered 15.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
   param cut chamfer
   param cut_angle 24.094842552110705
@@ -150,7 +150,7 @@ point corner_chamfer
   mode sample
   param corner chamfer
   param corner_size 10.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole none
@@ -168,7 +168,7 @@ point corner_chamfer_nurbs
   mode sample
   param corner chamfer
   param corner_size 10.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole none
@@ -184,9 +184,9 @@ point corner_chamfer_nurbs
 point hole_inside_chamfer
   note The hole 20 in from both sides, wholly in the top face, its rim chamfered 1.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole chamfer
@@ -202,9 +202,9 @@ point hole_inside_chamfer
 point hole_inside_chamfer_nurbs
   note NURBS twin of hole_inside_chamfer: The hole 20 in from both sides, wholly in the top face, its rim chamfered 1.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole chamfer
@@ -217,15 +217,15 @@ point hole_inside_chamfer_nurbs
   pin {"area":11579.638515157758,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64063.23736319399}
   expect match
 
-point hole_inside_fillet
+point hole_inside_round
   note The hole 20 in from both sides, wholly in the top face, its rim rounded 1.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
-  param hole fillet
+  param hole round
   param hole_d 18.0
   param hole_pos 20.0
   param hole_size 1.0
@@ -235,15 +235,15 @@ point hole_inside_fillet
   pin {"area":11587.636394382693,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":19,"volume":64080.12226111244}
   expect match
 
-point hole_inside_fillet_nurbs
-  note NURBS twin of hole_inside_fillet: The hole 20 in from both sides, wholly in the top face, its rim rounded 1.
+point hole_inside_round_nurbs
+  note NURBS twin of hole_inside_round: The hole 20 in from both sides, wholly in the top face, its rim rounded 1.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
-  param hole fillet
+  param hole round
   param hole_d 18.0
   param hole_pos 20.0
   param hole_size 1.0
@@ -256,9 +256,9 @@ point hole_inside_fillet_nurbs
 point cut_45
   note The cuts leaning 45 degrees.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 45.0
   param cut_size 15.0
   param hole none
@@ -274,9 +274,9 @@ point cut_45
 point cut_45_nurbs
   note NURBS twin of cut_45: The cuts leaning 45 degrees.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 45.0
   param cut_size 15.0
   param hole none
@@ -289,12 +289,12 @@ point cut_45_nurbs
   pin {"area":10505.995177627663,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":72263.01353889516}
   expect match
 
-point side_fillet
+point side_round
   note The two vertical edges where the hole breaks out through the corner's round, rounded 2.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole none
@@ -302,17 +302,17 @@ point side_fillet
   param hole_pos 0.0
   param hole_size 1.0
   param nurbs off
-  param side fillet
+  param side round
   param side_size 2.0
   pin {"area":10401.679701513696,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522696}
   expect match
 
-point side_fillet_nurbs
-  note NURBS twin of side_fillet: The two vertical edges where the hole breaks out through the corner's round, rounded 2.
+point side_round_nurbs
+  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2.
   mode sample
-  param corner fillet
+  param corner round
   param corner_size 15.0
-  param cut fillet
+  param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
   param hole none
@@ -320,7 +320,7 @@ point side_fillet_nurbs
   param hole_pos 0.0
   param hole_size 1.0
   param nurbs on
-  param side fillet
+  param side round
   param side_size 2.0
   pin {"area":10401.679597482926,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522692}
   expect match

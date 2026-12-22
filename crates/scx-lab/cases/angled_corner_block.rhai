@@ -21,19 +21,19 @@
 describe("angled_corner_block", "Angled corner block: a block's corner blended, cut back by two leaning planes whose shared edge is blended, with a hole through the corner");
 
 // in the order the steps run
-let corner      = choice("corner", "fillet", ["none", "fillet", "chamfer"]);
+let corner      = choice("corner", "round", ["none", "round", "chamfer"]);
 let corner_size = param("corner_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" });
 let cut_angle   = param("cut_angle", 24.094842552110705, #{ min: 5.0, max: 45.0, unit: "deg" });
-let cut         = choice("cut", "fillet", ["none", "fillet", "chamfer"]);
+let cut         = choice("cut", "round", ["none", "round", "chamfer"]);
 let cut_size    = param("cut_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" });
 let hole_d      = param("hole_d", 18.0, #{ min: 2.0, max: 30.0, unit: "mm" });
 let hole_pos    = param("hole_pos", 0.0, #{ min: 0.0, max: 25.0, unit: "mm" });  // in from both sides
-let side        = choice("side", "none", ["none", "fillet", "chamfer"]);
+let side        = choice("side", "none", ["none", "round", "chamfer"]);
 let side_size   = param("side_size", 2.0, #{ min: 0.1, max: 5.0, unit: "mm" });
-let hole        = choice("hole", "none", ["none", "fillet", "chamfer"]);
+let hole        = choice("hole", "none", ["none", "round", "chamfer"]);
 let hole_size   = param("hole_size", 1.0, #{ min: 0.1, max: 5.0, unit: "mm" });
 
-let blend = |how, body, edges, size| if how == "fillet" { round(body, edges, size) } else { chamfer(body, edges, size) };
+let blend = |how, body, edges, size| if how == "round" { round(body, edges, size) } else { chamfer(body, edges, size) };
 
 let up = [0.0, 0.0, 1.0];
 let height = 30.0;
@@ -72,17 +72,17 @@ expect(body, #{ check: "clean" });
 show(body);
 
 // corner_size 10: a corner chamfered 15 is cut back past the default hole, which then has no rim
-sweep("features", #{ corner_size: [10.0], corner: ["none", "fillet", "chamfer"], cut: ["none", "fillet", "chamfer"], hole: ["none", "fillet", "chamfer"], cut_size: [5.0, 15.0] });
-sweep("hole", #{ hole_d: [6.0, 18.0], hole_pos: [0.0, 5.0, 10.0, 20.0], hole: ["none", "fillet", "chamfer"] });
-sweep("side", #{ side: ["fillet", "chamfer"], side_size: [0.5, 1.0, 2.0], hole: ["none", "fillet", "chamfer"], corner_size: [10.0, 15.0] });
-sweep("angle", #{ cut_angle: [10.0, 24.094842552110705, 35.0, 45.0], cut: ["none", "fillet", "chamfer"], cut_size: [5.0, 15.0] });
+sweep("features", #{ corner_size: [10.0], corner: ["none", "round", "chamfer"], cut: ["none", "round", "chamfer"], hole: ["none", "round", "chamfer"], cut_size: [5.0, 15.0] });
+sweep("hole", #{ hole_d: [6.0, 18.0], hole_pos: [0.0, 5.0, 10.0, 20.0], hole: ["none", "round", "chamfer"] });
+sweep("side", #{ side: ["round", "chamfer"], side_size: [0.5, 1.0, 2.0], hole: ["none", "round", "chamfer"], corner_size: [10.0, 15.0] });
+sweep("angle", #{ cut_angle: [10.0, 24.094842552110705, 35.0, 45.0], cut: ["none", "round", "chamfer"], cut_size: [5.0, 15.0] });
 
 // The points proposed for pinning: each is pinned only once a person approves its body in
 // the viewer (`scx-lab record`).
 gate(#{});
 gate(#{ corner: "none", cut: "none" });
-gate(#{ hole: "fillet" });
-gate(#{ side: "fillet" });
-gate(#{ side: "fillet", hole: "fillet" });
+gate(#{ hole: "round" });
+gate(#{ side: "round" });
+gate(#{ side: "round", hole: "round" });
 gate(#{ side: "chamfer" });
 gate(#{ hole_pos: 20.0, hole: "chamfer" });
