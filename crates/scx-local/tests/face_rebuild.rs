@@ -1222,6 +1222,72 @@ fn a_whole_turn_is_rebuilt_or_refused_with_its_bound() {
     clean(&made.done.body);
 }
 
+/// PF6709: a surface stored with weights that are all 1 (a sheet from an application that
+/// always stores them) is its polynomial net: a panel of two sewn ones, rebuilt alone with its
+/// seam refined, holds the seam exactly, as the panels without weights do, on the same net.
+#[test]
+fn a_panel_of_unit_weights_holds_its_seam_as_one_without() {
+    let sections = [
+        [
+            cubic(0.0, [0.0; 4]),
+            cubic(0.5, [0.2, 0.0, 0.0, 0.2]),
+            seam_cubic(),
+        ],
+        [
+            seam_cubic(),
+            cubic(1.5, [0.0, 0.3, 0.3, 0.0]),
+            cubic(2.0, [0.0; 4]),
+        ],
+    ];
+    let limits = EditLimits {
+        tolerance: 1e-9,
+        keep: None,
+    };
+    let held = |weighted: bool| {
+        let [a, b] = sections.clone().map(|rows| {
+            let points = rows.into_iter().flatten().collect();
+            let weights = weighted.then(|| Net::new(3, 4, vec![1.0; 12]).unwrap());
+            let net = Net::new(3, 4, points).unwrap();
+            sheet(NurbsSurface::new(bezier(2), bezier(3), net, weights).unwrap())
+        });
+        let body = joined(&[&a, &b]);
+        let first = |&f: &FaceId| nurbs_of(&body, f).points().get(0, 0).unwrap()[1] == 0.0;
+        let (mine, other): (Vec<_>, Vec<_>) = faces(&body).into_iter().partition(first);
+        assert_eq!(nurbs_of(&body, mine[0]).is_rational(), weighted);
+        let [seam] = shared(&body)[..] else {
+            panic!("one shared edge")
+        };
+        let refining = FaceRebuild {
+            face: mine[0],
+            degree: [2, 3],
+            spans: [2, 2],
+        };
+        let done = with_cx(|cx| edit_faces(&body, &[refining], &limits, cx)).unwrap();
+        let edge = done.report.edges.iter().find(|e| e.edge == seam).unwrap();
+        assert_eq!((edge.kind, edge.moved_at_most), (EdgeKind::Held, 0.0));
+        let after = &done.done.body;
+        assert_eq!(
+            after.edge(seam).unwrap().shape(),
+            body.edge(seam).unwrap().shape()
+        );
+        assert_eq!(nurbs_of(after, other[0]), nurbs_of(&body, other[0]));
+        clean(after);
+        nurbs_of(after, mine[0])
+    };
+    // the refit's samples are a quotient on the weighted net, so its inner points round apart
+    let (with, without) = (held(true), held(false));
+    assert_eq!(
+        row_of(with.points(), Boundary::UMax),
+        row_of(without.points(), Boundary::UMax)
+    );
+    for (p, q) in with.points().points().iter().zip(without.points().points()) {
+        assert!(
+            p.iter().zip(q).all(|(x, y)| (x - y).abs() < 1e-12),
+            "{p:?} {q:?}"
+        );
+    }
+}
+
 /// A neighbour keeps its edge where the rational face's row along it is a polynomial curve on
 /// the same numbers: a quarter turn's straight side (weights 1 along it) sewn to a plane-like
 /// panel, the turn alone rebuilt. The edge is held: its curve and the panel's surface are the
