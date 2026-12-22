@@ -6263,3 +6263,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, fixes on, offset_faces): `NoEffect` at `t` = 1/√2, `OffsetRefused { why: EdgeVanishes }` at 1/√2 + 0.2, for the plain block and each ball alike. It builds 1/√2 - 1e-3 at the truth. After 1.2 inward the radius 3 ball at (6, 9.5) and the radius 5 ball are refused at any of the three (`PastSide`).
 - scx (row PF6506): builds all of them, Full clean, at the truth, the chamfer face gone. Before PR #211 and PF6506, only a chamfer that met the recess closed; the others refused `GapDoesNotClose`.
 - Row: PF6506. Evidence: crates/scx-offset/tests/recess_breakthrough.rs `a_chamfer_moved_out_past_its_ridge_closes`. Seen: pin 784a872481.
+
+### `trim-cuts-at-a-touch`
+
+**solidcore trims and splits a sheet along a line where the tool only touches it: the user gets half the sheet, or two halves with a new edge, from a tool that never passes through it.**
+- Input: the strip of the r 5 cylinder over +-0.5 rad, 10 long (area 50), against its tangent plane, `trim_sheet` with a point on one side and `split_sheet`; the plane against the strip; two cylinders tangent along a ruling, outside and inside; the strip's NURBS image; the strip dipping `d` past the plane. At sizes 0.1, 1 and 100.
+- Truth: a tool that does not pass through a sheet separates nothing. A dip past it and back no deeper than the coincidence of the two (the resolution, 1e-5 by default) is not told from a touch.
+- solidcore (pin 54472e42f5): 25 of 50 kept, `[25, 25]` on splitting, in every one of these; the same for `d` = 2e-6. From `d` = 1.1e-5 it cuts at both lines, as it should, but at size 0.1 and `d` = 1.1e-5 one of its three pieces has area 0.
+- scx (PF6582): refused by name, `TrimRefusal::OnlyTouches`, in `trim`, `trim_by` and `split_sheet`, the target untouched; a dip deeper than the coincidence cuts at both lines; a touch beside a crossing leaves the crossing alone. Split Face (`split_faces`) is an imprint and still draws the line. `crates/scx-boolean/tests/trim.rs` from `a_touch_or_a_dip_within_the_coincidence_does_not_cut` on.
+- Row: none (scx differs on purpose). Seen: pin 54472e42f5.

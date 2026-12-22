@@ -143514,6 +143514,7 @@ intersectors and both orders, finds two curves, 0.390588 long at 0.05 and 0.7893
 - Lab: `all_in` and `mixed` (all six edges) pass this end and refuse at the six-edge vertex now (`blend_setback_fill`, row PF6121).
 - Tests: `wing_cap.rs`, the closed form in both proof modes, on planes and on their NURBS twin.
 - sampled: none. retries: none. slow-downs: none known; the change adds two edge reads at a crowded end.
+
 ## PF6253 as built, slice 1 (2026-12-22): a cylinder's seam between the two lines its wall crosses another in
 
 Two parallel cylinders sunk a hair into each other cross in two lines, and between them each wall stands within the
@@ -144836,3 +144837,36 @@ Slow-downs: none.
   `a_blend_ends_on_a_boss_of_any_seam_and_radius` (now on the NURBS twins, round and chamfer, with geometry promotion on and
   disabled; the radius 12 twin's top plane against its boss is the one pair left undecided by the full check, before the blend as after it).
 - sampled: none. retries: none. slow-downs: a face that reaches the cells reads its pcurves near the triangle once; not measured.
+
+
+
+
+## PF6582 as built (2026-12-22)
+
+A tool that only touches a sheet does not cut it, in `trim`, `trim_by` and `split_sheet` (beyond
+the pin, docs/12 `trim-cuts-at-a-touch`).
+
+- `trim::cut_regions` takes the sections once (`split_faces::cuts_of`), imprints them and asks
+  `grazing::crossing` which of the tool's faces pass through at each. Where none does anywhere:
+  `TrimRefusal::OnlyTouches`, the target untouched. Where some lines go, the rest are imprinted
+  afresh (`split_faces::imprinted`), so no edge or face split of a touch is left; a crossing a touch
+  ended on is one line again (`rejoin`), and a line one face crosses at and another touches along
+  names the first alone. A cut that parted nothing stays `DoesNotCut`. `split_faces` itself is
+  unchanged: an imprint.
+- `grazing` judges each cut against its own tool face, never the tool's nearest: two walls of one
+  tool 3.5 coincidences apart are two cuts. The tool goes on past that face only over its joins, the
+  faces turned to agree. The target is walked away from the cut on both sides until it stands past
+  the coincidence (`coincident` of the resolution and the two faces' accuracies, and the
+  coordinates' rounding) from that patch. Opposite sides: a cut. One side: a touch or a dip, once it
+  is proved that nothing beside it is past the coincidence on the other side; a point seen deeper
+  makes it a cut. A walk that ends at the target's rim within the coincidence did not come back, so
+  there the side of the end strip decides, and a shallow crossing beside the rim cuts.
+- The proof halves uv boxes and encloses each one's distance from a plane, cylinder, cone, sphere or
+  torus to second order (`heights`), widened by what the rounded directions are from orthonormal;
+  none about an axis or centre, or on a cone's far half.
+- `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows: a NURBS or
+  procedural tool on a NURBS or procedural target.
+- A tool's open edge lying in the target stays a cut (PF5167). A fold is read on both its faces.
+- A cut along one of the target's own joins makes no new edge and is no cut, as before.
+- `// perf:` a few feet a cut on every trim and split; a second stage 5 where a touch goes and a
+  crossing stays.
