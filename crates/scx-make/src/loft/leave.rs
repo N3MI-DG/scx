@@ -237,7 +237,7 @@ pub(super) fn left(
     let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
     let mut made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
     if reach == LeaveReach::NearFree {
-        made = near::near_free(made, free, leaves).ok_or_else(|| folds.clone())?;
+        made = near::near_free(made, free, leaves).ok_or(folds)?;
     }
     if made.surface.certify_regular(stop)? == Regularity::Regular {
         return Ok(made);

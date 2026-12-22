@@ -740,17 +740,18 @@ fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
 /// and 0.8°); near the free loft they stay within the sections and the loft's reach, a third of
 /// the corner's way to the circle. The volumes are the closed forms' (the two cubic skins
 /// written from the arcs' and the circle's own control points and the corner's mitre, blended
-/// at `K = M / D - 4`), integrated apart from the kernel; at sag 2 the loft is near enough as
+/// at the `K` of `near`'s inequality on eight pieces), integrated apart from the kernel; at sag 2 the loft is near enough as
 /// turned and is that loft.
 #[test]
 fn a_near_cusp_loft_near_the_free_one_keeps_to_its_sections() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
-    let reach = (2.0 * (10.0 - 5.0 / 2f64.sqrt()).powi(2) + 400.0).sqrt() / 3.0;
+    let across = 10.0 - 5.0 / 2f64.sqrt();
+    let reach = (2.0 * across * across + 400.0).sqrt() / 3.0;
     for (sag, want) in [
         (2.0, 5_278.116_014),
-        (3.5, 5_065.604_029),
-        (4.0, 4_563.381_883),
-        (4.1, 4_537.002_131),
+        (3.5, 6_203.693_541),
+        (4.0, 5_279.921_829),
+        (4.1, 4_949.532_607),
     ] {
         let up = ([concave_square(0.0, sag), circle(20.0, 5.0)], ends);
         let down = (
@@ -786,5 +787,35 @@ fn a_near_cusp_loft_near_the_free_one_keeps_to_its_sections() {
                 }
             }
         }
+    }
+}
+
+/// PF6128, [`LeaveReach::NearFree`]: a 10 x 10 square lofted to an equal one 10 up, turned
+/// steeply at the first, is the loft as turned at every angle. Its side at `t` is
+/// `10 + 20 h sin α` for `h = t (1 − t)²`, its height `10 (t + h (cos α − 1))`; as `h` is 0 at
+/// both ends the volume is `10 ∫ (10 + 20 h sin α)² dt = 1000 + 1000 s / 3 + 4000 s² / 105`,
+/// `s = sin α`, more for more turn.
+#[test]
+fn a_steep_square_near_the_free_loft_is_the_turned_one() {
+    let mut last = 0.0;
+    for degrees in [45.0, 60.0, 65.0, 75.0, 85.0] {
+        let s = fmath::sin(f64::to_radians(degrees));
+        let want = 1000.0 + 1000.0 * s / 3.0 + 4000.0 * s * s / 105.0;
+        for reach in [LeaveReach::AsTurned, LeaveReach::NearFree] {
+            let how = Loft::new()
+                .with_ends(
+                    LoftEnd::Leave(leave(degrees, 1.0)),
+                    LoftEnd::Leave(leave(0.0, 1.0)),
+                )
+                .with_leave_reach(reach);
+            let sections = [rect(0.0, 5.0, 5.0, 0.0), rect(10.0, 5.0, 5.0, 0.0)];
+            let doc = Document::default();
+            let b = loft(&sections, &how, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            assert_near(vol(&b), want, &format!("{degrees} {reach:?}"));
+        }
+        assert!(want > last);
+        last = want;
     }
 }

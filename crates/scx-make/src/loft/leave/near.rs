@@ -29,23 +29,28 @@
 //! skin; it is formed once, from the two nets, and nothing is built to choose it.
 //!
 //! **The proof.** `E − F = A / (w_F (w_P + K g w_F))` for `A = X_P w_F − X_F w_P` (`X` the
-//! numerators), which vanishes at both ends of the loft. As `4 g <= 1`, it is enough that
+//! numerators), so it is enough that
 //!
-//! `|A / g| <= D (4 w_F w_P + K w_F²)`.
+//! `|A| <= D (w_F w_P + K g w_F²)`.
 //!
-//! On each cell of the two nets' spans both sides are taken in tensor Bernstein form (`A`
-//! divided by its own factors `t` and `1 − t` at the loft's ends, what is left of `g`
-//! multiplied onto the right side) and compared coefficient by coefficient, a vector
-//! coefficient by its length: the basis is nonnegative, so the inequality holds all over the
-//! closed cell once it holds for each. Each coefficient carries its rounding, and `K` is the
-//! most any asks, 0 where none does; then `E` is `P`, bit for bit. (The two skins' rows on an
-//! end section differ by their interpolation's rounding, inside their `through`; that is left
-//! out of `A`.)
+//! On each cell of the two nets' spans both sides are taken in tensor Bernstein form at one
+//! degree, `t` is halved [`HALVINGS`] times, and on each piece the sides are compared
+//! coefficient by coefficient, a vector coefficient by its length: the basis is nonnegative,
+//! so the inequality holds all over the closed piece once it holds for each. Each coefficient
+//! asks a least `K` (one of the right side's that `K` does not move can pay for nothing), and
+//! `K` is the most any asks, 0 where none does; then `E` is `P`, bit for bit. The pieces keep
+//! where along the loft `A` is long: a steep leave at a square corner, `t (1 − t)²` of its
+//! length out, is near enough as it is.
+//!
+//! **Rounding.** Every coefficient carries its own, the two skins' rows on a section included
+//! (nothing is divided out of `A`). `K` is formed for `D` less [`SPARE`] of it, and the blend as
+//! computed is compared with the exact one, coefficient by coefficient: what it is off by at
+//! any point must be within that spare, and is added to the skin's bound of its sections.
 //!
 //! So the points lie within `D` of the free loft at every corner angle, however long the
 //! turned derivative is.
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
+use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3, product_rounding};
 use scx_num::certified::gamma;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -56,9 +61,18 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::Leave;
 
+/// How often `t` is halved on each cell of the nets before the two sides are compared. Each
+/// halving brings `K` nearer the least there is, from above; a near-cusp corner's is within a
+/// tenth of it at three.
+const HALVINGS: usize = 3;
+
+/// The part of `D` left to the blend's own rounding: half of a double's digits, where the
+/// blend is off by a few last ones.
+const SPARE: f64 = 1.0 / 67_108_864.0;
+
 /// `turned` drawn back to the free skin `free` ([module](self)); `turned` itself where it is
 /// near enough already. `None` where the bound cannot be formed (a coefficient not finite, a
-/// weight not positive).
+/// weight not positive, a blend off by more than its spare).
 pub(super) fn near_free(
     turned: Skinned<3>,
     free: &Skinned<3>,
@@ -69,9 +83,11 @@ pub(super) fn near_free(
     if k == 0.0 {
         return Some(turned);
     }
-    Some(Skinned {
-        surface: blended(&turned.surface, &free.surface, k)?,
-        through: turned.through.max(free.through),
+    let surface = blended(&turned.surface, &free.surface, k)?;
+    let off = rounding(&surface, &turned.surface, &free.surface, k)?;
+    (off <= SPARE * far).then(|| Skinned {
+        surface,
+        through: (turned.through.max(free.through) + off) * (1.0 + gamma(2)),
     })
 }
 
@@ -90,6 +106,71 @@ pub(super) fn allowance(free: &NurbsSurface<3>, leaves: [Leave; 2]) -> Option<f6
 
 /// `K` ([module](self)) for the turned skin `p` and the free one `f` within `far` of it.
 pub(super) fn blend(p: &NurbsSurface<3>, f: &NurbsSurface<3>, far: f64) -> Option<f64> {
+    let far = far * (1.0 - SPARE);
+    let mut most = 0.0_f64;
+    for cell in cells(p, f)? {
+        let sides = Sides::of(&cell.form(p)?, &cell.form(f)?, &cell.g()?)?;
+        most = sides.most(far, HALVINGS, most)?;
+    }
+    most.is_finite().then_some(most)
+}
+
+/// The most a point of `made` is off `p + k g f`'s, `made` the blend as computed. With `X, w`
+/// the exact blend's coordinates at a point and `X', w'` the computed ones, the points differ by
+/// `((X' − X) − E (w' − w)) / w'`, and `E = X / w` is no farther from the origin than the
+/// farthest control point of the two skins it is a mean of.
+fn rounding(
+    made: &NurbsSurface<3>,
+    p: &NurbsSurface<3>,
+    f: &NurbsSurface<3>,
+    k: f64,
+) -> Option<f64> {
+    let mut size = 0.0_f64;
+    for s in [p, f] {
+        let net = s.points();
+        for i in 0..net.nrows() {
+            for j in 0..net.ncols() {
+                size = size.max(Vec3::from_array(*net.get(i, j)?).length());
+            }
+        }
+    }
+    let most = |c: &Bounded| c.f.max_abs_coefficient() + c.err;
+    let mut off = 0.0_f64;
+    for cell in cells(p, f)? {
+        let (e, p, f) = (cell.form(made)?, cell.form(p)?, cell.form(f)?);
+        let g = cell.g()?.scale(k);
+        let gap = |e: &Bounded, p: &Bounded, f: &Bounded| -> Option<f64> {
+            let exact = p.add(&f.mul(&g).ok()?).ok()?;
+            Some(most(&e.sub(&exact).ok()?))
+        };
+        let x = Vec3::new(
+            gap(&e.x.x, &p.x.x, &f.x.x)?,
+            gap(&e.x.y, &p.x.y, &f.x.y)?,
+            gap(&e.x.z, &p.x.z, &f.x.z)?,
+        );
+        let least = e.w.f.min_coefficient() - e.w.err;
+        if least.is_nan() || least <= 0.0 {
+            return None;
+        }
+        let here = (x.length() + size * gap(&e.w, &p.w, &f.w)?) / least * (1.0 + gamma(16));
+        if here.is_nan() {
+            return None;
+        }
+        off = off.max(here);
+    }
+    Some(off)
+}
+
+/// A box of the two skins' parameters inside one span of each along `u` and `v`.
+struct Cell {
+    lo: Point2,
+    hi: Point2,
+    /// `t` at the box's two ends along the loft.
+    t: [f64; 2],
+}
+
+/// The cells of the union of the two skins' knots.
+fn cells(p: &NurbsSurface<3>, f: &NurbsSurface<3>) -> Option<Vec<Cell>> {
     if p.knot_vector(ParamAxis::U) != f.knot_vector(ParamAxis::U) {
         return None;
     }
@@ -98,22 +179,40 @@ pub(super) fn blend(p: &NurbsSurface<3>, f: &NurbsSurface<3>, far: f64) -> Optio
     let mut cuts: Vec<f64> = pt.iter().chain(ft).copied().collect();
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
-    let u = p.knots(ParamAxis::U);
-    let mut most = 0.0_f64;
+    let mut cells = Vec::new();
     for ends in cuts.windows(2) {
         let &[a, b] = ends else { return None };
-        let (sp, sf) = (span_at(pt, a)?, span_at(ft, a)?);
-        let across = [a, b].map(|v| (v - v0) / (v1 - v0));
-        for (su, pair) in u.windows(2).enumerate() {
+        for pair in p.knots(ParamAxis::U).windows(2) {
             let &[ua, ub] = pair else { return None };
             if ua < ub {
-                let (lo, hi) = (Point2::new(ua, a), Point2::new(ub, b));
-                let (p, f) = (patch_on(p, su, sp, lo, hi)?, patch_on(f, su, sf, lo, hi)?);
-                most = most.max(cell(&Form::of(&p)?, &Form::of(&f)?, across, far)?);
+                cells.push(Cell {
+                    lo: Point2::new(ua, a),
+                    hi: Point2::new(ub, b),
+                    t: [a, b].map(|v| (v - v0) / (v1 - v0)),
+                });
             }
         }
     }
-    most.is_finite().then_some(most)
+    Some(cells)
+}
+
+impl Cell {
+    /// `s` over the cell.
+    fn form(&self, s: &NurbsSurface<3>) -> Option<Form> {
+        let su = span_at(s.knots(ParamAxis::U), self.lo.x)?;
+        let sv = span_at(s.knots(ParamAxis::V), self.lo.y)?;
+        Form::of(&patch_on(s, su, sv, self.lo, self.hi)?)
+    }
+
+    /// `g = t (1 − t)` over the cell.
+    fn g(&self) -> Option<Bounded> {
+        let [a, b] = self.t;
+        let line = |x: f64, y: f64| Bernstein2::new(1, 0, vec![x, y]).ok();
+        let f = line(a, b)?.mul(&line(1.0 - a, 1.0 - b)?).ok()?;
+        // Each coefficient is a few operations on numbers in [0, 1].
+        let err = gamma(8) * f.max_abs_coefficient();
+        Some(Bounded { f, err })
+    }
 }
 
 /// The span of `t` that starts at or before `a` and ends past it.
@@ -122,7 +221,8 @@ fn span_at(t: &[f64], a: f64) -> Option<usize> {
         .position(|w| matches!(*w, [x, y] if x <= a && a < y))
 }
 
-/// The numerators and the weight of a Bézier patch, with error bounds.
+/// The numerators and the weight of a Bézier patch, with error bounds; the loft's parameter
+/// first.
 struct Form {
     x: Bounded3,
     w: Bounded,
@@ -135,7 +235,9 @@ impl Form {
             let c = p.net.iter().map(|(h, _)| h.get(k).copied());
             let err = p.net.iter().map(|(_, e)| e.get(k).copied());
             Some(Bounded {
-                f: Bernstein2::new(du, dv, c.collect::<Option<_>>()?).ok()?,
+                f: Bernstein2::new(du, dv, c.collect::<Option<_>>()?)
+                    .ok()?
+                    .transpose_uv(),
                 err: err
                     .collect::<Option<Vec<_>>>()?
                     .into_iter()
@@ -149,101 +251,87 @@ impl Form {
     }
 }
 
-/// The least `K` for which every coefficient of the inequality holds over one cell, `t` from
-/// `a` to `b` on it.
-fn cell(p: &Form, f: &Form, [a, b]: [f64; 2], far: f64) -> Option<f64> {
-    let mut gap =
-        p.x.mul_each(&f.w)
-            .ok()?
-            .sub(&f.x.mul_each(&p.w).ok()?)
-            .ok()?;
-    // What is left of `g` once `A` is divided by `s` at the loft's start and by `1 − s` at its
-    // end, `s` the cell's own parameter: `t = (b − a) s` on the first cell and
-    // `1 − t = (b − a) (1 − s)` on the last.
-    let line = |x: f64, y: f64| Bernstein2::new(0, 1, vec![x, y]).ok();
-    let mut left = Bernstein2::constant(1.0);
-    if a == 0.0 {
-        gap = gap.map(|c| divided(&c.flip_v())).each()?.flip_v();
-        left = left.scale(b);
-    } else {
-        left = left.mul(&line(a, b)?).ok()?;
+/// The inequality over one piece, its forms of one degree: `A`'s coordinates, `w_F w_P` and
+/// `g w_F²`.
+struct Sides([Bounded; 5]);
+
+impl Sides {
+    fn of(p: &Form, f: &Form, g: &Bounded) -> Option<Self> {
+        let across = |p_x: &Bounded, f_x: &Bounded| -> Option<Bounded> {
+            p_x.mul(&f.w).ok()?.sub(&f_x.mul(&p.w).ok()?).ok()
+        };
+        let all = [
+            across(&p.x.x, &f.x.x)?,
+            across(&p.x.y, &f.x.y)?,
+            across(&p.x.z, &f.x.z)?,
+            f.w.mul(&p.w).ok()?,
+            f.w.mul(&f.w).ok()?.mul(g).ok()?,
+        ];
+        let (dt, du) = all.iter().fold((0, 0), |(t, u), c| {
+            let (a, b) = c.f.degrees();
+            (t.max(a), u.max(b))
+        });
+        let raised = |c: &Bounded| -> Option<Bounded> {
+            // An elevated coefficient is a mean of the form's: the same error, and its rounding.
+            Some(Bounded {
+                f: c.f.elevate(dt, du).ok()?,
+                err: c.err + gamma(product_rounding(dt, du)) * c.f.max_abs_coefficient(),
+            })
+        };
+        let [x, y, z, own, drawn] = &all;
+        Some(Self([
+            raised(x)?,
+            raised(y)?,
+            raised(z)?,
+            raised(own)?,
+            raised(drawn)?,
+        ]))
     }
-    if b == 1.0 {
-        gap = gap.map(divided).each()?;
-        left = left.scale(1.0 - a);
-    } else {
-        left = left.mul(&line(1.0 - a, 1.0 - b)?).ok()?;
-    }
-    // Each coefficient of `left` is a few operations on numbers in [0, 1].
-    let left = Bounded {
-        err: gamma(8) * left.max_abs_coefficient(),
-        f: left,
-    };
-    let own = f.w.mul(&p.w).ok()?.mul(&left).ok()?;
-    let drawn = f.w.mul(&f.w).ok()?.mul(&left).ok()?;
-    let (gu, gv) = gap.x.f.degrees();
-    let (ou, ov) = own.f.degrees();
-    let (ru, rv) = drawn.f.degrees();
-    let (du, dv) = (gu.max(ou).max(ru), gv.max(ov).max(rv));
-    let raised = |c: &Bounded| -> Option<(Vec<f64>, f64)> {
-        let to = c.f.elevate(du, dv).ok()?;
-        // An elevated coefficient is a mean of the form's: the same error, and the rounding
-        // of the sum of at most `du dv` products.
-        let err = c.err + gamma(4 * (du + 1) * (dv + 1)) * c.f.max_abs_coefficient();
-        Some((to.coefficients().to_vec(), err))
-    };
-    let (x, y, z) = (raised(&gap.x)?, raised(&gap.y)?, raised(&gap.z)?);
-    let (own, drawn) = (raised(&own)?, raised(&drawn)?);
-    let mut most = 0.0_f64;
-    for i in 0..(du + 1) * (dv + 1) {
-        let at = |c: &(Vec<f64>, f64)| c.0.get(i).copied();
-        let gap = Vec3::new(
-            at(&x)?.abs() + x.1,
-            at(&y)?.abs() + y.1,
-            at(&z)?.abs() + z.1,
-        )
-        .length();
-        let (own, drawn) = (at(&own)? - own.1, at(&drawn)? - drawn.1);
-        // The quotient's own few roundings.
-        let past = gap * (1.0 + gamma(8)) / far - 4.0 * own;
-        if past.is_nan() {
-            return None;
-        }
-        if past > 0.0 {
-            if drawn.is_nan() || drawn <= 0.0 {
+
+    /// The least `K` every coefficient takes; `None` where one takes none.
+    fn least(&self, far: f64) -> Option<f64> {
+        let Self([x, y, z, own, drawn]) = self;
+        let mut most = 0.0_f64;
+        for (i, own_at) in own.f.coefficients().iter().enumerate() {
+            let at = |c: &Bounded| c.f.coefficients().get(i).copied();
+            let gap = Vec3::new(
+                at(x)?.abs() + x.err,
+                at(y)?.abs() + y.err,
+                at(z)?.abs() + z.err,
+            )
+            .length();
+            // The quotient's own few roundings.
+            let past = gap * (1.0 + gamma(8)) / far - (own_at - own.err);
+            if past.is_nan() {
                 return None;
             }
-            most = most.max(past / drawn * (1.0 + gamma(4)));
+            if past > 0.0 {
+                let drawn = at(drawn)? - drawn.err;
+                if drawn.is_nan() || drawn <= 0.0 {
+                    return None;
+                }
+                most = most.max(past / drawn * (1.0 + gamma(4)));
+            }
         }
+        Some(most)
     }
-    Some(most)
-}
 
-/// `c / (1 − v)` for a form that vanishes at `v = 1`, its last coefficients (its rounding
-/// there) left out; the quotient's bound is the form's times the most a coefficient grows by.
-fn divided(c: &Bounded) -> Option<Bounded> {
-    let (du, dv) = c.f.degrees();
-    let mut coefficients = c.f.coefficients().to_vec();
-    for last in coefficients.iter_mut().skip(dv).step_by(dv + 1) {
-        *last = 0.0;
-    }
-    let f = Bernstein2::new(du, dv, coefficients).ok()?.div_v1()?;
-    #[allow(clippy::cast_precision_loss)] // a degree
-    let grown = dv as f64;
-    Some(Bounded {
-        err: c.err * grown * (1.0 + gamma(4)) + gamma(4) * f.max_abs_coefficient(),
-        f,
-    })
-}
-
-/// The three coordinates, when each is there.
-trait Each {
-    fn each(self) -> Option<Bounded3>;
-}
-
-impl Each for Poly3<Option<Bounded>> {
-    fn each(self) -> Option<Bounded3> {
-        Some(Poly3::new(self.x?, self.y?, self.z?))
+    /// The larger of `so_far` and the most the pieces of `halvings` halvings take.
+    // perf: a piece's coefficients are means of its whole's, so a whole that takes no more
+    // than `so_far` is not halved; its pieces take no more either.
+    fn most(&self, far: f64, halvings: usize, so_far: f64) -> Option<f64> {
+        let whole = self.least(far);
+        if let Some(k) = whole
+            && (k <= so_far || halvings == 0)
+        {
+            return Some(k.max(so_far));
+        }
+        let left = halvings.checked_sub(1)?;
+        let Self([x, y, z, own, drawn]) = self;
+        let [[x0, x1], [y0, y1], [z0, z1], [o0, o1], [d0, d1]] =
+            [x, y, z, own, drawn].map(Bounded::halves_u);
+        let first = Self([x0, y0, z0, o0, d0]).most(far, left, so_far)?;
+        Self([x1, y1, z1, o1, d1]).most(far, left, first)
     }
 }
 
@@ -385,7 +473,10 @@ mod tests {
     fn a_near_cusp_loft_stays_near_the_free_one() {
         let ends = [ask(15.0, 1.0), ask(30.0, 1.0)];
         // the corner's way to the circle: 10 - 5 / √2 in x and in y, 20 up
-        let way = |r: f64| (2.0 * (10.0 - r * FRAC_1_SQRT_2).powi(2) + 400.0).sqrt();
+        let way = |r: f64| {
+            let across = 10.0 - r * FRAC_1_SQRT_2;
+            (2.0 * across * across + 400.0).sqrt()
+        };
         for sag in [3.5, 4.0, 4.1] {
             let mut lofts = vec![
                 (
@@ -417,7 +508,12 @@ mod tests {
                 let near = near_free(turned.clone(), &free, leaves).unwrap();
                 let now = apart(&near.surface, &free.surface);
                 assert!(now <= far, "{what}: {now} past {far}");
-                assert!(now < asked, "{what}: {now} no nearer than {asked}");
+                // (at sag 3.5 the skin through three sections is near enough as turned)
+                if asked > far {
+                    assert!(now < asked, "{what}: {now} no nearer than {asked}");
+                } else {
+                    assert_eq!(near.surface, turned.surface, "{what}");
+                }
                 for end in [End::Start, End::End] {
                     let v = if end == End::Start { 0.0 } else { 1.0 };
                     let side = if end == End::Start {
@@ -446,11 +542,9 @@ mod tests {
         }
     }
 
-    /// `K` against the corner's own: along the corner's seam both skins are polynomial and
-    /// `P − F` is `g` times the leaving derivatives' difference there, `M` long at the start
-    /// and shorter at the end, so `|E − F| <= D` asks `K = M / D − 4`. `M` is the mitre's
-    /// `r / sin(θ/2)` out along the corner's middle line from the free way in, `r` what each
-    /// side's wall leans out.
+    /// `K` against the least there is: along a corner's seam both skins' weights are 1, so
+    /// `|E − F| <= D` there asks `K = max (|P − F| / D − 1) / g`, taken on the points. `K` is no
+    /// less and within a tenth of it.
     #[test]
     fn the_blend_is_the_corners() {
         let ends = [ask(15.0, 1.0), ask(30.0, 1.0)];
@@ -458,16 +552,58 @@ mod tests {
             let [free, turned] = both(&[concave(0.0, sag), circle(20.0, 5.0)], &[0.0, 1.0], ends);
             let far = allowance(&free.surface, ends).unwrap();
             let k = blend(&turned.surface, &free.surface, far).unwrap();
-            let half = core::f64::consts::FRAC_PI_4 - 2.0 * fmath::atan2(sag, 10.0);
-            let sharp = fmath::sin_cos(half).0;
-            let (sin, cos) = fmath::sin_cos(ends[0].angle);
-            let inward = (10.0 - 5.0 * FRAC_1_SQRT_2) * core::f64::consts::SQRT_2;
-            let r = -inward * sharp * cos + 20.0 * sin;
-            let up = 20.0 * cos + inward * sharp * sin;
-            let m = (r / sharp + inward).hypot(up - 20.0);
-            let want = m / far - 4.0;
-            assert!((k - want).abs() < 1e-9 * want, "sag {sag}: {k} for {want}");
+            let mut want = 0.0_f64;
+            for i in 1..4096 {
+                let t = f64::from(i) / 4096.0;
+                let d = (at(&turned.surface, 0.25, t) - at(&free.surface, 0.25, t)).length();
+                want = want.max((d / far - 1.0) / (t * (1.0 - t)));
+            }
+            assert!(want > 0.0, "sag {sag}");
+            assert!(k >= want && k <= 1.1 * want, "sag {sag}: {k} for {want}");
         }
+    }
+
+    /// A square to an equal one 10 up, turned steeply at the first alone: a corner's way from
+    /// the free loft is `10 t (1 − t)² (± sin α, ± sin α, cos α − 1)`, at most
+    /// `(4 / 27) 10 √3 = 2.566`, inside `D = 10 / 3` at every angle, so the loft is the turned one.
+    #[test]
+    fn a_steep_square_is_the_turned_one() {
+        let square = |z: f64| quarters(z, 5.0, 5.0, FRAC_1_SQRT_2);
+        for degrees in [45.0, 60.0, 65.0, 70.0, 75.0, 80.0, 85.0] {
+            let leaves = [ask(degrees, 1.0), ask(0.0, 1.0)];
+            let [free, turned] = both(&[square(0.0), square(10.0)], &[0.0, 1.0], leaves);
+            let (sin, cos) = fmath::sin_cos(leaves[0].angle);
+            for i in 0..=32 {
+                let t = f64::from(i) / 32.0;
+                let h = 10.0 * t * (1.0 - t) * (1.0 - t);
+                let d = at(&turned.surface, 0.5, t) - at(&free.surface, 0.5, t);
+                let want = Vec3::new(h * sin, h * sin, h * (cos - 1.0));
+                assert!(
+                    (d - want).length() < 1e-12,
+                    "{degrees} at {t}: {d:?} {want:?}"
+                );
+            }
+            let near = near_free(turned.clone(), &free, leaves).unwrap();
+            assert_eq!(near.surface, turned.surface, "{degrees}");
+        }
+    }
+
+    /// The blend as computed is the exact one within a bound far below its spare, and off by
+    /// more once a control point is moved.
+    #[test]
+    fn the_blend_carries_its_rounding() {
+        let ends = [ask(15.0, 1.0), ask(30.0, 1.0)];
+        let sections = [concave(0.0, 4.0), circle(10.0, 8.0), circle(20.0, 5.0)];
+        let [free, turned] = both(&sections, &[0.0, 0.5, 1.0], ends);
+        let (p, f) = (&turned.surface, &free.surface);
+        let far = allowance(f, ends).unwrap();
+        let k = blend(p, f, far).unwrap();
+        let made = blended(p, f, k).unwrap();
+        let off = rounding(&made, p, f, k).unwrap();
+        assert!(off > 0.0 && off < 1e-3 * SPARE * far, "{off}");
+        let other = blended(p, f, k * (1.0 + 1e-6)).unwrap();
+        let off = rounding(&other, p, f, k).unwrap();
+        assert!(off > SPARE * far, "{off}");
     }
 
     /// A loft that is near enough as turned is the turned one, bit for bit: a square's
