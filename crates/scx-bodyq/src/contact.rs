@@ -357,8 +357,9 @@ pub struct Seeds<'s> {
 /// [`Proofs::Sample`], SolidCraft's own route (`kernel-solidcore::distance::
 /// body_distance_from_mesh`, the pin's app adapter): from each of the 128 nearest seeded face
 /// pairs, the face and its edges near the seed on each side, each pair of those settled by
-/// alternating projections; the nearest settled pair whose face points lie on their faces is
-/// the witness. Its bracket is `[0, d]` with `d` the witness's distance rounded up: a true
+/// alternating projections and, where the two may lie side by side, faced from their axes and
+/// centres (row PF6542); the nearest such pair whose face points lie on their faces is the
+/// witness. Its bracket is `[0, d]` with `d` the witness's distance rounded up: a true
 /// upper bound, nothing proved below it; the decision's mark says the minimum was sampled. No
 /// pair settling gives `[0, inf]` and no witness (the caller keeps its own sampled answer, as
 /// the pin's adapter keeps the meshes').
