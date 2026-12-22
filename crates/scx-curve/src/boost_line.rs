@@ -192,7 +192,7 @@ impl Boosts {
         if tau.abs().partial_cmp(&1.0) != Some(core::cmp::Ordering::Less) {
             return None;
         }
-        Some(m + fmath::ln((1.0 + tau) / (1.0 - tau)))
+        Some(m + 2.0 * fmath::atanh(tau))
     }
 
     /// The spline's parameter at `t` and its first `D` derivatives in `t`, in the scalar

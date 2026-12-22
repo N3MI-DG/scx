@@ -8,6 +8,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_make::{Turn, revolve};
 use scx_num::fmath;
+use scx_offset::{OffsetError, OffsetFacesError, OffsetSurfaceError};
 use scx_planar::{Region, Segment};
 
 use super::{
@@ -311,7 +312,17 @@ fn marks_in_a_pipe_reach_short_of_its_axis_or_are_refused() {
         };
         crate::sc_b12::thick(&patch, how)
     };
-    assert!(slab(1.2, 2.4).is_err(), "the offset folds");
+    // 2.4 in from R 2: the wall's offset folds through its axis, and would have R -0.4
+    match slab(1.2, 2.4) {
+        Err(OffsetError::Faces(OffsetFacesError::Face {
+            cause: OffsetSurfaceError::Collapses { radius, at, .. },
+            ..
+        })) => {
+            assert!((radius + 0.4).abs() < 1e-9, "a radius of {radius}");
+            assert!((at.abs() - 2.0).abs() < 1e-9, "folds from {at}");
+        }
+        other => panic!("{other:?}"),
+    }
     let radii = [0.165, 0.3, 0.315];
     let slab = slab(1.515, 1.2).unwrap();
     let mut inner = 0.0;

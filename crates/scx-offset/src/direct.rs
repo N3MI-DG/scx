@@ -24,6 +24,8 @@
 //! in stock with a common interior section (up to two supports at
 //! each height). A partially exposed
 //! floor keeps its depth when the wall moves across the step.
+//! A planar patch whose stationary sides meet in one ridge or
+//! apex is healed when the parallel motion reaches that event.
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -49,6 +51,7 @@ mod return_bevel;
 mod shoulder;
 mod slide;
 mod step_bevel;
+mod vanish;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -454,6 +457,46 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    let mut budget = cx.budget();
+    // A declined search also spends part of this call's allowance.
+    let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    let scan = budget.used();
+    let mut made = cx.metered(&mut budget, |cx| {
+        construct(body, faces, request, closes, cx)
+    })?;
+    made.report = made.report.plus_work(scan);
+    Ok(made)
+}
+
+fn construct(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    closes: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    if closes {
+        let mut budget = cx.budget();
+        let mut made = stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::delete_faces(body, faces, cx).map_err(|error| match error {
+                    scx_local::LocalError::Stopped => OffsetError::Stopped,
+                    other => OffsetError::Local(other),
+                })
+            },
+            |d| Some(&d.report),
+        )?;
+        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+        // The local report counts intersections. The shared meter also
+        // covers planning, fitting and the final crossing check.
+        made.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..made.report
+        };
+        return Ok(made.kind());
+    }
     let mut remaining = cx.budget();
     // A search that declines is absent from the following route's
     // report but has already reduced the allowance for that route.
@@ -665,8 +708,13 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    let recess = scan.charged();
+    assert!(recess > strip);
+    // Before both, the search for a vanishing patch declines it.
+    let mut unmetered = scx_num::budget::Budget::unlimited();
+    assert!(!vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered).unwrap());
     let prior = scan.charged();
-    assert!(prior > strip);
+    assert!(prior > recess);
     let mut edit = PlainCx::new();
     let start = edit.charged();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();

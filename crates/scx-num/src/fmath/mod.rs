@@ -52,6 +52,9 @@
 //! neighbour of the correct one, and `powf` misrounded exact halfway points
 //! (`powf(1781, 5)`).
 //!
+//! `exp_m1`, `ln_1p`, `log`, `asinh`, `acosh` and `atanh` came later (PF5073), built and tested
+//! the same way; they are not in these tables.
+//!
 //! `tests/fmath_worst.rs` keeps that, pinning each function's misround count at 0, and
 //! `tests/fmath.rs` holds random inputs and a table of hard
 //! cases against references computed in double-double in the test itself, each within
@@ -123,6 +126,13 @@ pub fn exp(x: f64) -> f64 {
     exp::exp(x)
 }
 
+/// `e^x - 1`, accurate for small `x` too.
+#[inline]
+#[must_use]
+pub fn exp_m1(x: f64) -> f64 {
+    hyper::exp_m1(x)
+}
+
 /// `2^x`.
 #[inline]
 #[must_use]
@@ -135,6 +145,21 @@ pub fn exp2(x: f64) -> f64 {
 #[must_use]
 pub fn ln(x: f64) -> f64 {
     log::ln(x)
+}
+
+/// `ln(1 + x)`, accurate for small `x` too.
+#[inline]
+#[must_use]
+pub fn ln_1p(x: f64) -> f64 {
+    log::ln_1p(x)
+}
+
+/// The logarithm of `x` to `base`, rounded once: a whole power of the base gives the whole
+/// number (`log(1000, 10)` is 3, where `ln(1000) / ln(10)` in doubles is below it).
+#[inline]
+#[must_use]
+pub fn log(x: f64, base: f64) -> f64 {
+    log::log(x, base)
 }
 
 /// The base-2 logarithm.
@@ -255,6 +280,27 @@ pub fn sinh_cosh(x: f64) -> (f64, f64) {
 #[must_use]
 pub fn tanh(x: f64) -> f64 {
     hyper::tanh(x)
+}
+
+/// The inverse hyperbolic sine.
+#[inline]
+#[must_use]
+pub fn asinh(x: f64) -> f64 {
+    hyper::asinh(x)
+}
+
+/// The inverse hyperbolic cosine (NaN below 1).
+#[inline]
+#[must_use]
+pub fn acosh(x: f64) -> f64 {
+    hyper::acosh(x)
+}
+
+/// The inverse hyperbolic tangent (NaN outside `[-1, 1]`).
+#[inline]
+#[must_use]
+pub fn atanh(x: f64) -> f64 {
+    hyper::atanh(x)
 }
 
 /// `sqrt(x^2 + y^2)`, without overflow or underflow on the way.

@@ -602,6 +602,139 @@ fn a_sphere_s_meridian_turns_by_the_length_across_its_middle() {
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
+/// Rulings and meridians turned past half a turn, and a meridian just under and just over
+/// one: the plane through the axis and the turned curve cuts the sides in two places each,
+/// and past half a turn the one on the axis's far side is passed on the way. Each area is the turned angle's sector, the length across measured at the edge's
+/// middle: a sphere's `θ·R²·(sin v1 - sin v0)`, a cone's `(θ/2)(r0 + r1)·slant`, a cylinder's
+/// `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
+#[test]
+fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
+    let grown = |b: &Brep, at: [f64; 3], d: f64, want: f64, to: [f64; 3]| {
+        let out = natural(b, edge_through(b, at), d);
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
+        assert_eq!(counts(&out), counts(b));
+        assert_eq!(class(&out), Class::Sheet);
+        edge_through(&out, to);
+    };
+    let round = |rho: f64, turn: f64, z: f64| [rho * fmath::cos(turn), -rho * fmath::sin(turn), z];
+    let r = 4.0;
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let b = patch(&sphere, [0.0, PI / 2.0], [0.0, PI / 3.0]);
+    let (rho, z) = (r * fmath::cos(0.4), r * fmath::sin(0.4));
+    // half a turn is 10.8828 across; the area is 21.7656 + 4 d
+    for (d, past) in [(10.8, false), (11.0, true), (12.0, true), (16.0, true)] {
+        let turn = d / (r * fmath::cos(PI / 6.0));
+        assert_eq!(turn > PI, past);
+        let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
+        grown(&b, [rho, 0.0, z], d, want, round(rho, turn, z));
+    }
+    let a = PI / 6.0;
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
+    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
+    let turn = 60.0 / rad(5.0);
+    let want = (PI / 2.0 + turn) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
+    let (at, to) = ([rad(4.0), 0.0, 4.0], round(rad(4.0), turn, 4.0));
+    grown(&b, at, 60.0, want, to);
+    let b = quarter_cylinder();
+    let want = 10.0 * (PI / 2.0 + 4.0) * 20.0;
+    grown(&b, [10.0, 0.0, 9.0], 40.0, want, round(10.0, 4.0, 9.0));
+    let torus = Surface::Torus(Torus::new(plain(), mm(10.0), mm(2.0), Sense::Forward).unwrap());
+    let w = PI / 4.0;
+    let b = patch(&torus, [0.0, PI / 2.0], [0.0, w]);
+    let turn = 45.0 / (10.0 + 2.0 * fmath::cos(w / 2.0));
+    let want = (PI / 2.0 + turn) * 2.0 * (10.0 * w + 2.0 * fmath::sin(w));
+    let (rho, z) = (10.0 + 2.0 * fmath::cos(0.3), 2.0 * fmath::sin(0.3));
+    grown(&b, [rho, 0.0, z], 45.0, want, round(rho, turn, z));
+}
+
+/// The cylinder of radius 10 between angles 0 and π/2 and heights 0 and 20.
+fn quarter_cylinder() -> Brep {
+    let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(10.0), Sense::Forward).unwrap());
+    let u = PI / 2.0 * 10.0;
+    let rect = polygon(&[[0.0, 0.0], [u, 0.0], [u, 20.0], [0.0, 20.0]]);
+    let region = Region::new(rect, vec![], doc().resolution()).unwrap();
+    face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// A ruling or meridian and the parallel beside it, both picked, the first turned past a
+/// quarter turn and past half of one: the corner is on the turned curve, though the far side
+/// of the axis is nearer to where it was. The areas are the closed forms of
+/// [`a_side_turned_past_half_a_turn_ends_on_the_turned_curve`] with the parallel moved too.
+#[test]
+fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
+    let grown = |b: &Brep, picks: [[f64; 3]; 2], d: f64, want: f64| {
+        let picks = picks.map(|p| edge_through(b, p));
+        let out = run(b, &picks, d, Continuation::Natural)
+            .unwrap_or_else(|err| panic!("{d}: {err}"))
+            .body;
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
+        assert_eq!(counts(&out), counts(b));
+        assert_eq!(class(&out), Class::Sheet);
+    };
+    let b = quarter_cylinder();
+    let h = 10.0 * fmath::cos(PI / 4.0);
+    for d in [25.0, 40.0] {
+        let want = 10.0 * (PI / 2.0 + d / 10.0) * (20.0 + d);
+        grown(&b, [[10.0, 0.0, 9.0], [h, h, 20.0]], d, want);
+    }
+    let picks = [[10.0, 0.0, 9.0], [h, h, 20.0]].map(|p| edge_through(&b, p));
+    let err = run(&b, &picks, 48.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
+    let a = PI / 6.0;
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
+    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
+    let h = rad(10.0) * fmath::cos(PI / 4.0);
+    for d in [30.0, 45.0] {
+        let v1 = 10.0 + d * fmath::cos(a);
+        let turned = PI / 2.0 + d / rad(5.0);
+        let want = turned / 2.0 * (rad(0.0) + rad(v1)) * v1 / fmath::cos(a);
+        grown(&b, [[rad(4.0), 0.0, 4.0], [h, h, 10.0]], d, want);
+    }
+    let r = 4.0;
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let b = patch(&sphere, [0.0, PI / 2.0], [1.2, 1.4]);
+    let h = r * fmath::cos(1.2) * fmath::cos(PI / 4.0);
+    let meridian = [r * fmath::cos(1.25), 0.0, r * fmath::sin(1.25)];
+    for d in [2.5, 4.0] {
+        let turned = PI / 2.0 + d / (r * fmath::cos(1.3));
+        let want = turned * r * r * (fmath::sin(1.4) - fmath::sin(1.2 - d / r));
+        grown(&b, [meridian, [h, h, r * fmath::sin(1.2)]], d, want);
+    }
+}
+
+/// A steep meridian and a flat cone's ruling turned nearly half a turn point back against
+/// where they ran, and still run from the same end: the areas are the closed forms above.
+#[test]
+fn a_flat_ruling_turned_across_the_axis_keeps_its_way() {
+    let r = 4.0;
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let (v0, v1) = (PI / 3.0, 5.0 * PI / 12.0);
+    let b = patch(&sphere, [0.0, PI / 2.0], [v0, v1]);
+    let meridian = edge_through(&b, [r * fmath::cos(1.1), 0.0, r * fmath::sin(1.1)]);
+    let out = natural(&b, meridian, 4.5);
+    let turned = PI / 2.0 + 4.5 / (r * fmath::cos(0.5 * (v0 + v1)));
+    let want = turned * r * r * (fmath::sin(v1) - fmath::sin(v0));
+    let got = total_area(&out);
+    assert!(rel(got, want) < 1e-12, "{got} {want}");
+    assert_eq!(class(&out), Class::Sheet);
+    let a = 7.0 * PI / 18.0;
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 2.0]);
+    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
+    let out = natural(&b, edge_through(&b, [rad(0.8), 0.0, 0.8]), 38.0);
+    let turned = PI / 2.0 + 38.0 / rad(1.0);
+    let want = turned / 2.0 * (rad(0.0) + rad(2.0)) * 2.0 / fmath::cos(a);
+    let got = total_area(&out);
+    assert!(rel(got, want) < 1e-12, "{got} {want}");
+    assert_eq!(class(&out), Class::Sheet);
+}
+
 /// A quarter of the torus of radii 10 and 2, its tube angles 0 to π/4. The parallel at π/4
 /// moved 1 round the tube goes to `π/4 + 0.5` (a cylinder for its wall), the one at 0 moved
 /// 0.6 to `-0.3` (a plane, which meets the torus twice more): the area is

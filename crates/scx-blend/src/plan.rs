@@ -600,6 +600,19 @@ impl Planned {
         Some((run, None))
     }
 
+    /// The piece of the run of `e` rolled on to its end at `v` ([`Self::run_ending`]), with its
+    /// leaves; `None` where the run itself reaches that end.
+    pub(crate) fn piece_ending(&self, e: EdgeId, v: VertexId) -> Option<(&Run, &[Leave])> {
+        self.seams
+            .iter()
+            .filter(|s| s.next.is_none() && s.at.vertex == v && s.at.to == Toward::End)
+            .find_map(|s| {
+                let i = s.traced?;
+                let run = self.rolled.get(i).filter(|r| r.edge() == e)?;
+                Some((run, self.rolled_leaves(i)))
+            })
+    }
+
     /// The pieces of chained roll-ons (row `BL16u`), traced with the plan.
     pub(crate) fn rolled(&self) -> &[Run] {
         &self.rolled
@@ -725,6 +738,7 @@ fn roll_on(
         to,
         swing,
         beyond: None,
+        cut: None,
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -1206,6 +1220,7 @@ fn onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
+            cut: end_cut(body, run, vertex, rims),
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -1240,6 +1255,7 @@ fn read_onto_ends(
     ls: &[Leave],
     (tol, scale): (f64, f64),
     bend_of: &BTreeMap<EdgeId, Bend>,
+    rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Leave, Run)>, PlanError> {
@@ -1272,6 +1288,7 @@ fn read_onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
+            cut: end_cut(body, run, vertex, rims),
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -1417,6 +1434,78 @@ fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(Poi
         planes.push((plane.frame().origin(), out));
     }
     Some(planes)
+}
+
+/// Row `PF4949` (the pin's #29742): the one end face that cuts the round of `run` at its end
+/// `v` ([`crate::runout::runs_out_onto`]: the vertex's two other edges, each between a face
+/// of the run and that face). A piece rolled on toward such an end runs on past the vertex as
+/// far as the run did, until its rolled-on rail leaves the face beyond across the end face:
+/// where that face leans to the edge, the ball at the edge's end touches it short of the end
+/// face. The piece is judged once its leaves are read ([`cut_short`]). `None` at an End at a
+/// smooth vertex, whose cap ends both rails on its own plane, and at a closed edge's vertex.
+fn end_cut(body: &Brep, run: &Run, v: VertexId, rims: &crate::closed::Rims<'_>) -> Option<FaceId> {
+    // a closed edge has no end of its own at `v`
+    if rims.rolls_to_end(run.edge(), v) || crate::runout::end_at(body, run.edge(), v).is_none() {
+        return None;
+    }
+    crate::runout::runs_out_onto(body, v, run.edge(), &run.faces())
+}
+
+/// Row `PF4949`: whether `piece`, rolled on over seam `s` toward an end that end face `f` cuts
+/// ([`end_cut`]) and ended where its rolled-on rail left its face, with leaves `read`, is the
+/// whole piece to that end. The march counts it whole on that exit alone, wherever it is and
+/// whether the ball then ran on or stalled; here the exit is read: it must be onto `f` (or
+/// through `f`'s own corner, [`end_face_corner`]), and the kept rail must meet `f` on the
+/// traced interval ([`crate::runout::cut_on_trace`]).
+///
+/// A piece whose kept rail left its face there too is whole by that: it is a free end's (row
+/// `PF953`), which the march ends only once both rails are off, and is not judged here.
+///
+/// # Errors
+///
+/// [`TraceError::RollOn`] where it is not: at the seam the rail left across where that is
+/// another smooth one (the ball would roll on once more), else at `s`'s own, whose piece leaves
+/// a face or stops short of the end; the budget's and the stop's.
+#[allow(clippy::too_many_arguments)]
+fn cut_short(
+    body: &Brep,
+    piece: &Run,
+    read: &[Leave],
+    s: &Seam,
+    f: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TraceError> {
+    let (v, end) = (s.at.vertex, s.at.end);
+    let kept = 1 - s.at.rail;
+    let kept_end = piece.ends().get(kept).and_then(|e| e.get(end)).copied();
+    if matches!(kept_end, Some(TraceEnd::Boundary { .. })) {
+        return Ok(());
+    }
+    let refused = |boundary, face| TraceError::RollOn {
+        edge: piece.edge(),
+        boundary,
+        face,
+    };
+    let Some(l) = read
+        .iter()
+        .find(|l| l.rail() == s.at.rail && l.end() == end)
+    else {
+        return Ok(());
+    };
+    if end_face_corner(body, piece, l, v).unwrap_or_else(|| l.onto()) != f {
+        return Err(if l.smooth() {
+            refused(l.edge(), l.onto())
+        } else {
+            refused(s.boundary, s.at.onto)
+        });
+    }
+    if crate::runout::cut_on_trace(body, piece, kept, (f, v, end), tol, budget, stop)? {
+        Ok(())
+    } else {
+        Err(refused(s.boundary, s.at.onto))
+    }
 }
 
 /// Row `PF4360` (the pin's #31876, `support_plan`'s walk past a transfer): where the piece
@@ -2150,6 +2239,7 @@ fn back_on(
             to: Toward::Join,
             swing: 0.0,
             beyond: None,
+            cut: None,
         };
         if roll_on_next(body, t.runs(), k, at).is_some() {
             return Ok(Backed::Not);
@@ -2246,6 +2336,7 @@ fn onto_links(
                 to: Toward::Join,
                 swing: 0.0,
                 beyond: None,
+                cut: None,
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -2317,6 +2408,7 @@ fn joins_read(
                     to: Toward::Join,
                     swing: 0.0,
                     beyond: None,
+                    cut: None,
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
@@ -3405,7 +3497,9 @@ fn plan_body(
                         // (18823's slope link, on the round at its middle)
                         (None, None) => {
                             let at = (tolerance.mm(), a.size.scale().mm());
-                            read_onto_ends(body, ask, &t, k, &ls, at, &bend_of, budget, stop)?
+                            read_onto_ends(
+                                body, ask, &t, k, &ls, at, &bend_of, &rims, budget, stop,
+                            )?
                         }
                         _ => Vec::new(),
                     };
@@ -3826,6 +3920,16 @@ fn plan_body(
                 .map_err(|cause| PlanError::trace(ask, cause))?;
             if let Some(cause) = got.unsettled {
                 return Err(PlanError::trace(ask, cause));
+            }
+            let at_end = seams
+                .iter()
+                .find(|s| s.next.is_none() && s.traced == Some(i));
+            if let Some(s) = at_end
+                && let Some(run) = traced.as_ref().and_then(|t| t.runs().get(s.run))
+                && let Some(f) = end_cut(body, run, s.at.vertex, &rims)
+            {
+                cut_short(body, piece, &got.read, s, f, tolerance.mm(), budget, stop)
+                    .map_err(|cause| PlanError::trace(ask, cause))?;
             }
             rolled_leaves.push(got.read);
         }

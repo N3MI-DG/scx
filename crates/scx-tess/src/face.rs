@@ -2206,7 +2206,9 @@ fn grid_face(
 ) -> Result<(), TessError> {
     let id = face.id();
     let surface = face.surface();
-    let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
+    let chord = gather(mesh, lines, face, s, grid.zone, &|a, b| {
+        grid.pole_steps(a, b)
+    })?;
     grid.lattice(surface, s, budget)
         .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor

@@ -852,7 +852,14 @@ pub(crate) fn setbacks(
                 });
             }
             Some(d) => d.mm(),
-            None => default_within(e, default, room, r, least)?,
+            None => default_within(
+                e,
+                default,
+                room,
+                r,
+                least,
+                opts.asked(e, far).filter(|_| far != v),
+            )?,
         };
         let section = net.section(k, chosen, budget, stop)?;
         let [f0, f1] = round.faces;

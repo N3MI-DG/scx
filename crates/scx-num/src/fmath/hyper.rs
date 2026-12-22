@@ -1,11 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! `sinh`, `cosh`, both at once, and `tanh`, from the double-double exponential; near zero,
-//! from their series.
+//! `sinh`, `cosh`, both at once, `tanh` and `e^x - 1`, from the double-double exponential;
+//! near zero, from their series. `asinh`, `acosh` and `atanh`, from the double-double
+//! `ln(1 + t)`.
 
 use super::accurate;
 use super::dd::{self, round_ball_or, round_or, round_scaled_or};
 use super::exp::{EXP_ERR, exp_core};
-use crate::eft::{fast_two_sum, two_prod};
+use super::log::{LN_1P_ERR, ln_1p_dd, ln_twice_dd};
+use crate::eft::{fast_two_sum, two_prod, two_sum};
 
 /// Below this, `sinh x` and `tanh x` round to `x` and `cosh x` to 1.
 const TINY: f64 = 7.450580596923828e-9; // 2^-27
@@ -52,13 +54,17 @@ fn sinh_series(x: f64) -> (f64, f64) {
 /// of the series to `x^12/12!` in doubles.
 fn cosh_series(x: f64) -> (f64, f64) {
     let (th, tl) = two_prod(x, x);
-    let rest = th
-        * th
-        * (1.0 / 24.0
-            + th * (1.0 / 720.0
-                + th * (1.0 / 40_320.0 + th * (1.0 / 3_628_800.0 + th * (1.0 / 479_001_600.0)))));
+    let rest = th * th * cosh_tail(th);
     let (s, e) = fast_two_sum(1.0, 0.5 * th);
     fast_two_sum(s, e + 0.5 * tl + rest)
+}
+
+/// `(cosh x - 1 - t/2) / t^2` for `t = x^2 < 1/64`: the series to `x^12/12!`.
+#[inline]
+fn cosh_tail(t: f64) -> f64 {
+    1.0 / 24.0
+        + t * (1.0 / 720.0
+            + t * (1.0 / 40_320.0 + t * (1.0 / 3_628_800.0 + t * (1.0 / 479_001_600.0))))
 }
 
 /// `e^a` as a double-double, for `0 <= a <= 64`.
@@ -190,6 +196,120 @@ pub(super) fn tanh(x: f64) -> f64 {
         round_ball_or(h, l, err, || accurate::tanh(a))
     };
     r.copysign(x)
+}
+
+/// `e^x - 1`.
+pub(super) fn exp_m1(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    let a = x.abs();
+    // Below 2^-54, x + x^2/2 rounds to x.
+    if a < 5.551115123125783e-17 {
+        return x;
+    }
+    if x < -38.0 {
+        // e^-38 < 2^-54, half the step from -1 towards zero.
+        return -1.0;
+    }
+    if x > 710.0 {
+        return f64::INFINITY;
+    }
+    if a < SERIES {
+        // sinh x + (cosh x - 1), the second from x^2/2 in double-double and the rest of
+        // its series in doubles, within 2^-51 of itself (below 2^-55.5 x^4).
+        let (th, tl) = two_prod(x, x);
+        let rest = th * th * cosh_tail(th);
+        let (h, l) = dd::add(sinh_series(x), (0.5 * th, 0.5 * tl + rest));
+        let err = SERIES_ERR * h.abs() + 5.551115123125783e-17 * th * th;
+        return round_ball_or(h, l, err, || accurate::exp_m1(x));
+    }
+    if x > 64.0 {
+        // The 1 is below 2^-92 of e^x, inside the radius's margin.
+        let ((h, l), m) = exp_core(x, 0.0);
+        return round_scaled_or(h, l, EXP_ERR, m, || accurate::exp_m1(x));
+    }
+    let e = exp_dd(x);
+    let (h, l) = dd::add(e, (-1.0, 0.0));
+    // e^x within 2^-68 (relative), the sum within 2^-103 of the larger term.
+    let err = EXP_ERR * e.0 + DD_ERR * (1.0 + e.0);
+    round_ball_or(h, l, err, || accurate::exp_m1(x))
+}
+
+/// From here on, `asinh a` and `acosh a` are `ln(2a) + 1/(4 a^2)` and `ln(2a) - 1/(4 a^2)` within
+/// `2^-114`.
+const FAR: f64 = 268_435_456.0; // 2^28
+
+/// `ln(2a) + sign / (4 a^2)`, for `a >= FAR`.
+fn far(a: f64, sign: f64) -> (f64, f64) {
+    let (h, l) = ln_twice_dd(a);
+    fast_two_sum(h, l + sign * 0.25 / a / a)
+}
+
+/// `asinh(x)`.
+pub(super) fn asinh(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    let a = x.abs();
+    // Below TINY, x - x^3/6 rounds to x.
+    if a < TINY || a.is_infinite() {
+        return x;
+    }
+    let (h, l) = if a >= FAR {
+        far(a, 1.0)
+    } else {
+        // ln(1 + a + a^2 / (1 + sqrt(1 + a^2))): nothing cancels, so the argument is within
+        // 2^-99 of itself and its logarithm within as much.
+        let one = (1.0, 0.0);
+        let a2 = two_prod(a, a);
+        let root = dd::sqrt(dd::add(one, a2));
+        let (th, tl) = dd::add((a, 0.0), dd::div(a2, dd::add(one, root)));
+        ln_1p_dd(th, tl)
+    };
+    round_or(h, l, LN_1P_ERR, || accurate::asinh(a)).copysign(x)
+}
+
+/// `acosh(x)`.
+pub(super) fn acosh(x: f64) -> f64 {
+    if x.is_nan() || x < 1.0 {
+        return f64::NAN;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    let (h, l) = if x >= FAR {
+        far(x, -1.0)
+    } else {
+        // ln(1 + d + sqrt(d (x + 1))), d = x - 1 exactly: nothing cancels.
+        let d = two_sum(x, -1.0);
+        let root = dd::sqrt(dd::mul(d, two_sum(x, 1.0)));
+        let (th, tl) = dd::add(d, root);
+        ln_1p_dd(th, tl)
+    };
+    round_or(h, l, LN_1P_ERR, || accurate::acosh(x))
+}
+
+/// `atanh(x)`.
+pub(super) fn atanh(x: f64) -> f64 {
+    let a = x.abs();
+    if x.is_nan() || a > 1.0 {
+        return f64::NAN;
+    }
+    // Below TINY, x + x^3/3 rounds to x.
+    if a < TINY {
+        return x;
+    }
+    if a == 1.0 {
+        return f64::INFINITY.copysign(x);
+    }
+    // (ln(1 + a) - ln(1 - a)) / 2, two terms of one sign.
+    let (mh, ml) = ln_1p_dd(-a, 0.0);
+    let (h, l) = dd::add(ln_1p_dd(a, 0.0), (-mh, -ml));
+    round_or(0.5 * h, 0.5 * l, LN_1P_ERR, || accurate::atanh(a)).copysign(x)
 }
 
 #[cfg(test)]

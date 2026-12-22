@@ -263,7 +263,7 @@ point chamfer_convex_nurbs
   expect match
 
 point round_both
-  note All 64 edges rounded 1: both refuse (scx blend_setback_fill, the pin NotSolidBecause); expected to build.
+  note All 64 edges rounded 1: scx builds (PF5994: each crossing set back past its rails' crossings); the pin refuses NotSolidBecause.
   row PF5994
   mode sample
   param blend round
@@ -272,11 +272,10 @@ point round_both
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":3,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  expect ahead
 
 point round_both_nurbs
-  note NURBS twin of round_both: All 64 edges rounded 1: both refuse (scx blend_setback_fill, the pin NotSolidBecause); expected to build.
+  note NURBS twin of round_both: All 64 edges rounded 1: scx builds the analytic faces and refuses the images (blend_via_setback); the pin refuses both (NotSolidBecause).
   mode sample
   param blend round
   param edges both
@@ -285,6 +284,8 @@ point round_both_nurbs
   param s 1.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect match
+  twin scx PF6017 verdict right=analytic
+  equivalence required the shape exists on either input: scx builds it from the analytic faces, so a refusal of the images is no answer
 
 point chamfer_both
   note All 64 edges chamfered 1: both refuse (scx blend_corner, the pin BlendFailed); expected to build.

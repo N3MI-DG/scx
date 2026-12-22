@@ -193,9 +193,7 @@ impl Shape {
             Self::Parabola { v, y, .. } => (p - v).dot(y) / y.dot(y),
             Self::Hyperbola { c, b, .. } => {
                 let sh = (p - c).dot(b) / b.dot(b);
-                // asinh, without cancellation for either sign.
-                let t = fmath::ln(sh.abs() + fmath::hypot(sh, 1.0));
-                t.copysign(sh)
+                fmath::asinh(sh)
             }
         }
     }

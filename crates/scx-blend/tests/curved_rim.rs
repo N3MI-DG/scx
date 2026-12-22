@@ -22,6 +22,8 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -62,8 +64,7 @@ fn sound(b: &Brep, what: &str) {
     assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
 }
 
-/// `b` has the pin's face count and its volume, to a part in 10^7, and was built by the passes
-/// tried after the corner's refusal.
+/// `b` has the pin's face count and its volume, to a part in 10^7.
 fn as_the_pin(b: &Brep, faces: usize, volume: f64, what: &str) {
     assert_eq!(b.faces().count(), faces, "{what}");
     let got = vol(b);
@@ -167,6 +168,12 @@ fn run(b: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<Brep, InsertE
     with_cx(|cx| blend_with(b, asks, opts, cx)).map(|d| d.done.body)
 }
 
+/// Whether `b` owes the retry the pin makes after the single pass's refusal.
+fn retried(b: &Brep) -> bool {
+    b.edges()
+        .any(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::PinRetry))
+}
+
 /// A knob of radius 20 and height 15 with `count` scallops of radius 8 cut 13 deep about axes
 /// on its rim, each scallop's floor arc rounded 5 (the first at `phase` from +y); its top rim;
 /// and, for scallop `which`, the five edges round its outside: its two walls, the floor round's
@@ -233,7 +240,7 @@ fn knob(count: u32, phase: f64, which: u32) -> Knob {
 
 /// The knob's rim rounded 3.5 and the scallop's outside edges `r`, asked together: the rim's
 /// turns mitred, the walls' mitred first.
-fn round_knob(k: &Knob, r: f64) -> Result<Brep, InsertError> {
+fn knob_asks(k: &Knob, r: f64) -> ([BlendAsk; 2], BlendOptions) {
     let turns = |edges: &[EdgeId], turn, group| {
         edges
             .iter()
@@ -247,11 +254,32 @@ fn round_knob(k: &Knob, r: f64) -> Result<Brep, InsertError> {
         edge_turns,
         ..BlendOptions::default()
     };
-    run(
-        &k.body,
-        &[round_ask(&k.rim, 3.5), round_ask(&k.walls, r)],
-        &opts,
-    )
+    ([round_ask(&k.rim, 3.5), round_ask(&k.walls, r)], opts)
+}
+
+fn round_knob(k: &Knob, r: f64) -> Result<Brep, InsertError> {
+    let (asks, opts) = knob_asks(k, r);
+    run(&k.body, &asks, &opts)
+}
+
+/// The knob's blend on a budget of `limit` units, with the work it reports.
+fn work_on(k: &Knob, r: f64, limit: u64) -> Result<u64, InsertError> {
+    let (asks, opts) = knob_asks(k, r);
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(limit);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(&k.body, &asks, &opts, &mut cx).map(|d| d.done.report.work)
+}
+
+/// The rim's planning, a failed single pass and the two passes spend one budget: half the
+/// work the blend reports is not enough for it, and is told as a spent budget.
+fn spends_one_budget(k: &Knob, r: f64) {
+    let work = work_on(k, r, u64::MAX).unwrap();
+    for limit in [1, work / 8, work / 2] {
+        let e = work_on(k, r, limit).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
+    }
 }
 
 /// The rim's rails on the top, the circles of radius 20 - 3.5 about the knob's axis and
@@ -290,6 +318,8 @@ fn the_wall_edges_of_a_scalloped_knob_round_up_the_rims_mitres() {
         let out = round_knob(&k, r).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         sound(&out, &what);
         as_the_pin(&out, 35, pin, &what);
+        // chosen from the setbacks' room, before any pass
+        assert!(!retried(&out), "{what}");
         assert!(vol(&out) < vol(&rim_only), "{what}");
         let tube = 3.5 - r;
         let middle = |sign: f64, s: f64, z: f64| {
@@ -327,6 +357,7 @@ fn the_wall_edges_of_a_scalloped_knob_round_up_the_rims_mitres() {
             assert!(vertex_at(&out, q), "{what}: a tip at {q:?}");
         }
     }
+    spends_one_budget(&k, 1.0);
 }
 
 /// The pin's `a_scalloped_knob_with_four_scallops_rounds_its_walls_too` (#34094): four
@@ -337,7 +368,10 @@ fn a_scalloped_knob_with_four_scallops_rounds_its_walls_too() {
     let out = round_knob(&k, 1.0).unwrap_or_else(|e| panic!("{e:?}"));
     sound(&out, "four scallops");
     as_the_pin(&out, 31, 14_101.589_025, "four scallops");
+    // the setbacks fit; only the fill's certificate fails, after which the passes run
+    assert!(retried(&out));
     for q in tips(&k) {
         assert!(vertex_at(&out, q), "a tip at {q:?}");
     }
+    spends_one_budget(&k, 1.0);
 }

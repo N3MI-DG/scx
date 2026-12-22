@@ -623,9 +623,24 @@ the light lanes. The coordinator's merge accepts a light lane's pass only while 
 against the main it merges into still falls in that lane (`ci_lane.py` from main's tree), and asks
 for a full run otherwise.
 
+**Probes.** `.github/workflows/probe.yml` runs one test program or filter, or one `scx-lab` command, on
+one 32 vCPU Blacksmith runner and prints its full output. It answers a question about a commit
+while the work is under way and is no check: no merge reads it. It runs only on a request branch
+`ci/probe-<name>`, whose last commit is made by the coordinator's script: the files of the commit
+asked about, with the request's words in `.ci-probe.json` and `probe.yml` as the only workflow, so
+`ci.yml` does not run and the tree is no change's tree. `.github/scripts/ci_probe.py` reads the
+words (a small fixed grammar, no shell; unit-tested in `lint`) and stops the command after 15 minutes.
+It takes a fixed list of `SCX_*` settings and the `scx-lab` commands that only read; a bare suite is
+refused, a filter that selects a whole one is not noticed. Everything asked is public: words, settings
+and values are committed and logged. Names `probe-*` are reserved for these requests: an ordinary
+request may not use one, and a probe's result never becomes a tree's record. The probe builds and runs
+the commit's own code, so the job has a read-only token, keeps no credentials and has no secrets. It
+starts after ordinary requests and is best effort: it can still hold a runner a later run wants. The job mounts the build disk of `tests`, `difftest` or `lab` (8.10)
+and never writes it.
+
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-784a872481` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`b013afb310`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-54472e42f5` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`d1b04fb8c4`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

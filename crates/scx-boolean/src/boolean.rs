@@ -682,6 +682,8 @@ pub(crate) struct Interference {
     pub(crate) points: Vec<Point>,
     /// Where an edge lies on a face of the other operand, by side, edge, face, start.
     pub(crate) spans: Vec<Span>,
+    /// The seams stage 2 read on neither of the two walls they stand between, by wall.
+    pub(crate) apart: Vec<crate::contact::Apart>,
     /// The faces the pairs name, with their parts, read once.
     pub(crate) touched: Touched,
     /// The curved NURBS edges a contact was placed on through its foot, by side: what
@@ -722,8 +724,8 @@ impl Interference {
     /// does for the later stages).
     pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
         match (e, self.feet.first().or_else(|| self.ranged.first())) {
-            (BooleanError::Defect(_), Some(&(side, edge))) => {
-                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot)
+            (BooleanError::Defect(d), Some(&(side, edge))) => {
+                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot(d))
             }
             // the work past a sampled range is not bounded by what the stages read of it:
             // the call is refused at that edge, as it was before the range answered
@@ -815,6 +817,7 @@ pub(crate) fn interfere_pairs(
         pairs,
         points,
         spans,
+        apart: found.apart,
         touched: found.touched,
         feet,
         ranged,

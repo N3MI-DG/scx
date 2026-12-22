@@ -15,6 +15,8 @@
 //!   and judges scx at each (PF5896, truths PF6093).
 //! - [`sweep`] runs a declared grid, records pins and rebuilds them.
 //! - [`nurbs`] reports the NURBS switch's conversions (PF5895).
+//! - [`law`] holds a variable round's radius law and the closed-form gate on its rails
+//!   (PF6354).
 //! - [`json`] writes the results: keys sorted, floats shortest, no clock.
 //!
 //! Nothing in the kernel depends on this crate (layers.txt `[lab]`); it is its own workspace.
@@ -26,6 +28,7 @@ pub mod deviation;
 pub mod edges;
 pub mod gap;
 pub mod json;
+pub mod law;
 pub mod loft;
 pub mod notes;
 pub mod nurbs;

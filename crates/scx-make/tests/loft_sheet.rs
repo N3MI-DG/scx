@@ -811,6 +811,19 @@ fn walls_alone_of_two_sections_are_open_at_both() {
     }
 }
 
+/// PF5099: a flat wall is left out or refused for its area, not its shape. Two rectangles 10 x 0.01,
+/// 200 apart: two of the four walls are 200 long and 0.01 wide, and each keeps its plane.
+#[test]
+fn walls_alone_keep_a_long_thin_flat_wall() {
+    let thin = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.01], [0.0, 0.01]];
+    let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let sections = [
+        outline([0.0; 3], up, x, thin),
+        outline([0.0, 0.0, 200.0], up, x, thin),
+    ];
+    walls_alone(&sections, ([4, 12, 8], 8), 4, 2.0 * (10.0 + 0.01) * 200.0);
+}
+
 /// Each wall of `m` names one segment of each section, the one it has both ends of (`at`: each
 /// section's corners, segment `i` from corner `i` to the next), and no wall names `shared`.
 #[track_caller]

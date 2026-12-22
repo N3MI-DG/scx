@@ -77,6 +77,11 @@ fn eval(name: &str, x: f64, y: f64) -> Vec<(&'static str, f64, Option<f64>)> {
         "sinh" => one("sinh", fmath::sinh(x), mp::sinh(x)),
         "cosh" => one("cosh", fmath::cosh(x), mp::cosh(x)),
         "tanh" => one("tanh", fmath::tanh(x), mp::tanh(x)),
+        "expm1" => one("exp_m1", fmath::exp_m1(x), mp::exp_m1(x)),
+        "log1p" => one("ln_1p", fmath::ln_1p(x), mp::ln_1p(x)),
+        "asinh" => one("asinh", fmath::asinh(x), mp::asinh(x)),
+        "acosh" => one("acosh", fmath::acosh(x), mp::acosh(x)),
+        "atanh" => one("atanh", fmath::atanh(x), mp::atanh(x)),
         "cbrt" => one("cbrt", fmath::cbrt(x), mp::cbrt(x)),
         "hypot" => one("hypot", fmath::hypot(x, y), mp::hypot(x, y)),
         "pow" => one("powf", fmath::powf(x, y), mp::pow(x, y)),
@@ -200,6 +205,11 @@ worst! {
     sinh => "sinh", 0;
     cosh => "cosh", 0;
     tanh => "tanh", 0;
+    exp_m1 => "expm1", 0;
+    ln_1p => "log1p", 0;
+    asinh => "asinh", 0;
+    acosh => "acosh", 0;
+    atanh => "atanh", 0;
     cbrt => "cbrt", 0;
     hypot => "hypot", 0;
     powf => "pow", 0;

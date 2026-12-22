@@ -31,30 +31,30 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::fill::{Channel, Contour, FillOptions, fill};
 use scx_planar::{Region, Seg2, Segment};
 
-type P = (f64, f64);
+pub(crate) type P = (f64, f64);
 
 /// A corner joint: its name, its two parts, the left and the right wall, the way out, the area.
 type Corner<'a> = (&'a str, &'a [P], &'a [P], [P; 2], [P; 2], P, f64);
 
 /// The joint's length.
-const LONG: f64 = 120.0;
+pub(crate) const LONG: f64 = 120.0;
 
-fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+pub(crate) fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 
-fn pt(p: P) -> Point2 {
+pub(crate) fn pt(p: P) -> Point2 {
     Point2::new(p.0, p.1)
 }
 
-fn tan(degrees: f64) -> f64 {
+pub(crate) fn tan(degrees: f64) -> f64 {
     scx_num::fmath::tan(degrees.to_radians())
 }
 
-fn measure(b: &Brep) -> Mass {
+pub(crate) fn measure(b: &Brep) -> Mass {
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
     mass(
         b,
@@ -66,11 +66,11 @@ fn measure(b: &Brep) -> Mass {
     .unwrap()
 }
 
-fn volume(b: &Brep) -> f64 {
+pub(crate) fn volume(b: &Brep) -> f64 {
     measure(b).volume
 }
 
-fn near(got: f64, want: f64, what: &str) {
+pub(crate) fn near(got: f64, want: f64, what: &str) {
     assert!(
         (got - want).abs() <= 1e-8 * want.abs().max(1.0),
         "{what}: got {got}, want {want}"
@@ -78,7 +78,7 @@ fn near(got: f64, want: f64, what: &str) {
 }
 
 /// `b` is one sound solid of volume `want`.
-fn solid(b: &Brep, want: f64, what: &str) {
+pub(crate) fn solid(b: &Brep, want: f64, what: &str) {
     let r = run(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
     // the outside has a shell of its own over the same faces, so ask the solid regions
@@ -102,11 +102,11 @@ fn boxed(b: &Brep, lo: [f64; 3], hi: [f64; 3], what: &str) {
     }
 }
 
-fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+pub(crate) fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
     run(|cx| boolean(a, b, op, cx)).unwrap().body
 }
 
-fn united(bodies: &[&Brep]) -> Brep {
+pub(crate) fn united(bodies: &[&Brep]) -> Brep {
     let mut all = bodies[0].clone();
     for b in &bodies[1..] {
         all = joined(&all, b, BooleanOp::Union);
@@ -115,7 +115,7 @@ fn united(bodies: &[&Brep]) -> Brep {
 }
 
 /// The area and centroid of a polygon, counter-clockwise or not.
-fn moments(poly: &[P]) -> (f64, P) {
+pub(crate) fn moments(poly: &[P]) -> (f64, P) {
     let (mut a, mut x, mut y) = (0.0, 0.0, 0.0);
     for i in 0..poly.len() {
         let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
@@ -128,12 +128,12 @@ fn moments(poly: &[P]) -> (f64, P) {
 }
 
 /// The area of the circular segment of chord `c` and height `h`.
-fn segment(c: f64, h: f64) -> f64 {
+pub(crate) fn segment(c: f64, h: f64) -> f64 {
     let r = (c * c / 4.0 + h * h) / (2.0 * h);
     r * r * scx_num::fmath::acos((r - h) / r) - (r - h) * (c / 2.0)
 }
 
-fn polygon(poly: &[P]) -> Region {
+pub(crate) fn polygon(poly: &[P]) -> Region {
     let n = poly.len();
     let sides = (0..n)
         .map(|i| Segment::line(pt(poly[i]), pt(poly[(i + 1) % n])))
@@ -142,31 +142,31 @@ fn polygon(poly: &[P]) -> Region {
 }
 
 /// `region` of the xy plane swept straight over z `from` to `to`.
-fn straight(region: &Region, from: f64, to: f64) -> Brep {
+pub(crate) fn straight(region: &Region, from: f64, to: f64) -> Brep {
     let span = Span::new(Length::from_mm(from), Length::from_mm(to));
     run(|cx| extrude(region, &Frame::WORLD, span, cx))
         .unwrap()
         .body
 }
 
-fn plate(poly: &[P]) -> Brep {
+pub(crate) fn plate(poly: &[P]) -> Brep {
     straight(&polygon(poly), 0.0, LONG)
 }
 
 /// `region`, its x the radius and its y along the axis, turned all round the world's y axis.
-fn turned(region: &Region) -> Brep {
+pub(crate) fn turned(region: &Region) -> Brep {
     run(|cx| revolve(region, &Frame::WORLD, Turn::Full, cx))
         .unwrap()
         .body
 }
 
 /// The volume of `poly` (radius, along the axis) turned all round, by Pappus.
-fn pappus(poly: &[P]) -> f64 {
+pub(crate) fn pappus(poly: &[P]) -> f64 {
     let (a, c) = moments(poly);
     2.0 * PI * c.0 * a
 }
 
-fn wall(points: &[P]) -> Vec<Seg2> {
+pub(crate) fn wall(points: &[P]) -> Vec<Seg2> {
     points
         .windows(2)
         .map(|w| Seg2::Line {
@@ -185,7 +185,13 @@ fn arc(centre: P, radius: f64, start: f64, sweep: f64) -> Seg2 {
     }
 }
 
-fn filled(left: Vec<Seg2>, right: Vec<Seg2>, out: P, face: Contour, depth: Option<f64>) -> Region {
+pub(crate) fn filled(
+    left: Vec<Seg2>,
+    right: Vec<Seg2>,
+    out: P,
+    face: Contour,
+    depth: Option<f64>,
+) -> Region {
     let channel = Channel {
         left,
         right,
@@ -203,7 +209,7 @@ fn filled(left: Vec<Seg2>, right: Vec<Seg2>, out: P, face: Contour, depth: Optio
 }
 
 /// The channel between two walls of lines opening up +y, filled flush.
-fn flush(left: &[P], right: &[P]) -> Region {
+pub(crate) fn flush(left: &[P], right: &[P]) -> Region {
     filled(wall(left), wall(right), (0.0, 1.0), Contour::Flat, None)
 }
 
@@ -820,7 +826,7 @@ fn a_butt_weld_round_thick_tubes_is_laid_in_rings() {
 
 // ---- moved -----------------------------------------------------------------------------
 
-fn moved(body: &Brep, by: &Affine) -> Brep {
+pub(crate) fn moved(body: &Brep, by: &Affine) -> Brep {
     let doc = Document::default();
     let mut d = body.edit();
     d.transform(by, &doc).unwrap();
@@ -888,7 +894,7 @@ fn a_weld_drawn_on_moved_parts_is_the_weld_moved() {
 /// A step of a path: a line of a length, or an arc of a radius and a turn to the left about +z
 /// (a negative turn is to the right).
 #[derive(Clone, Copy)]
-enum Step {
+pub(crate) enum Step {
     Line(f64),
     Arc(f64, f64),
     /// A sharp corner: a turn on the spot.
@@ -896,7 +902,7 @@ enum Step {
 }
 
 /// `region` (its x to the left of the path, its y up) swept along `steps` from the origin along +x.
-fn along(region: &Region, steps: &[Step]) -> Brep {
+pub(crate) fn along(region: &Region, steps: &[Step]) -> Brep {
     let (mut p, mut a) = (Point3::ORIGIN, 0.0f64);
     let mut pieces = Vec::new();
     for &s in steps {
@@ -1009,7 +1015,7 @@ fn a_groove_between_bent_sheets_runs_round_the_bend() {
 }
 
 /// [`polygon`] turned to run counter-clockwise.
-fn polygon_ccw(poly: &[P]) -> Region {
+pub(crate) fn polygon_ccw(poly: &[P]) -> Region {
     let twice: f64 = (0..poly.len())
         .map(|i| {
             let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);

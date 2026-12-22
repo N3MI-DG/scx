@@ -447,8 +447,8 @@ impl FaceFace {
     /// `BO23h` refuses a failed trace or loop bounded by a NURBS edge (80 `BO23k` as built).
     pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
         match (e, self.feet.first()) {
-            (BooleanError::Defect(_), Some(&(side, edge))) => {
-                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot)
+            (BooleanError::Defect(d), Some(&(side, edge))) => {
+                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot(d))
             }
             // the work past a sampled range is not bounded by what the stages read of it:
             // the call is refused at that edge, as it was before the range answered
@@ -509,6 +509,9 @@ struct Index {
     /// face, its coincident edges related up front, as the pin's
     /// `relate_edges_with_vertices` ([`edge_end`]).
     lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>>,
+    /// Stage 2's seams on neither wall ([`crate::contact::Apart`]), by seam and wall, with the
+    /// distance each was decided at.
+    apart: BTreeMap<(Side, EdgeId, FaceId), f64>,
 }
 
 impl Index {
@@ -605,7 +608,7 @@ impl Index {
     fn of(
         ops: Operands<'_>,
         touched: &Touched,
-        (points, spans): (&[Point], &[Span]),
+        (points, spans, apart): (&[Point], &[Span], &[crate::contact::Apart]),
         proofs: Proofs,
     ) -> Self {
         let mut lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>> = BTreeMap::new();
@@ -632,6 +635,10 @@ impl Index {
             proofs,
             arcs: EdgeArcs::default(),
             lain,
+            apart: apart
+                .iter()
+                .map(|a| ((a.side, a.edge, a.face), a.reach))
+                .collect(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -6559,7 +6566,12 @@ fn pairs<'o>(
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
     let touched = &found.touched;
-    let mut ix = Index::of(ops, touched, (&found.points, &found.spans), proofs);
+    let mut ix = Index::of(
+        ops,
+        touched,
+        (&found.points, &found.spans, &found.apart),
+        proofs,
+    );
     let res = ops.a.resolution();
     let mut out = FaceFace {
         vertex_touches: found.touches.clone(),
@@ -7293,6 +7305,19 @@ fn pairs<'o>(
             .then(p.t.min().total_cmp(&q.t.min()))
     });
     out.lying.dedup();
+    let twins = closing_twins(
+        ops,
+        &out.lying,
+        &out.opened,
+        [&found.points, added],
+        budget,
+        stop,
+    )?;
+    let mut at = 0;
+    out.lying.retain(|_| {
+        at += 1;
+        !twins.contains(&(at - 1))
+    });
     // A coincident pair read as touching along edges only (PF2984) shares a region after all
     // where an edge of either face runs inside the other: refused as before, by name.
     for t in &touching {
@@ -8632,6 +8657,25 @@ fn sections(
         held.push(ends);
     }
     settle_turns(ops, &curve, &mut judged);
+    // PF6281: a piece read along a seam stage 2 decided is on neither of the two walls it
+    // stands between ([`crate::contact::Apart`]) does not run along it: the seam goes with
+    // the gap, and the piece is the pair's own section, inside the seam's face, which goes on
+    // past the seam on both sides (a ball's seam in a strip one zone wide each side of it:
+    // each wall's circle passes the zone from the seam over its half beside it, every sample
+    // on the seam's coincidence). Only at a distance within the one stage 2 decided at, and
+    // not where it holds a span of the edge there (a stated fact).
+    for (_, verdict) in &mut judged {
+        if let Verdict::Along(s, e) | Verdict::Turns(s, e, _) = *verdict
+            && let Some(o) = of.iter().find(|o| o.side == s.other())
+            && let key = (s, e, o.face.id())
+            && ix.apart.get(&key).is_some_and(|&at| reach <= at)
+            && spans
+                .binary_search_by_key(&key, |x| (x.side, x.edge, x.face))
+                .is_err()
+        {
+            *verdict = Verdict::Keep;
+        }
+    }
     for ((t, verdict), ends) in judged.into_iter().zip(held) {
         // A weld's kept piece may run along a plane face's edge by its feet (PF4075).
         let verdict = match verdict {
@@ -11439,6 +11483,174 @@ fn rim_edges(
     Ok((on, gap, owed))
 }
 
+/// A piece of a curve: the curve, its parameters over the piece and its recorded accuracy.
+pub(crate) type Run<'c> = (&'c Curve, &'c Extent1d, Option<Accuracy>);
+
+/// Whether two pieces between the same two `ends` (each a point and its gap) are proved one
+/// place: every point of each within their coincidence of the other, or of an end within that
+/// and its gap. Both ways ([`Curve::proved_together`]): an arc shorter than the balls at its
+/// ends lies in them whole, so it is near the rest of its own circle too, which runs between
+/// the same two ends and is nowhere near it.
+pub(crate) fn one_run(
+    ops: Operands<'_>,
+    [(p, over_p, acc_p), (q, over_q, acc_q)]: [Run<'_>; 2],
+    ends: &[(Point3, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, scx_curve::CurveError> {
+    let reach = ops.coincidence(acc_p, acc_q);
+    let balls: Vec<(Point3, f64)> = ends.iter().map(|&(at, gap)| (at, reach + gap)).collect();
+    p.proved_together(over_p, q, over_q, reach, &balls, budget, stop)
+}
+
+/// The indices in `lying` of an opened mouth's closing arcs beside a lying twin: a piece inside
+/// the face (no `along`) of an edge bounding a face opened with the face it lies on, beside
+/// another piece of the same operand on that face, of an edge bounding no face opened with it,
+/// between the same two merged points and proved one place with it over the two pieces
+/// ([`one_run`]). The twin closes the mouth on that face; the arc is no cut of its own.
+// perf: one table of the lying pieces, and two curve proofs per closing arc and twin on its
+// ends; nothing where no pair was opened.
+fn closing_twins(
+    ops: Operands<'_>,
+    lying: &[Lying],
+    opened: &BTreeSet<[FaceId; 2]>,
+    points: [&[Point]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<usize>, BooleanError> {
+    let mut out = BTreeSet::new();
+    if opened.is_empty() {
+        return Ok(out);
+    }
+    let opens = |side: Side, edge: EdgeId, face: FaceId| {
+        ops.of(side).edge(edge).is_some_and(|ed| {
+            ed.fins().any(|f| {
+                let pair = if side == Side::A {
+                    [f.face, face]
+                } else {
+                    [face, f.face]
+                };
+                opened.contains(&pair)
+            })
+        })
+    };
+    let ends_of = |x: &Lying| {
+        let [a, b] = x.ends;
+        [a.min(b), a.max(b)]
+    };
+    let mut inside: BTreeMap<(Side, FaceId, [usize; 2]), Vec<&Lying>> = BTreeMap::new();
+    for l in lying.iter().filter(|l| l.along.is_none()) {
+        inside
+            .entry((l.side, l.face, ends_of(l)))
+            .or_default()
+            .push(l);
+    }
+    for (i, l) in lying.iter().enumerate() {
+        if l.along.is_some() {
+            continue;
+        }
+        let beside = inside.get(&(l.side, l.face, ends_of(l)));
+        if beside.is_none_or(|b| b.len() < 2) || !opens(l.side, l.edge, l.face) {
+            continue;
+        }
+        let Some(el) = ops.of(l.side).edge(l.edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve: cl, .. } = el.shape() else {
+            continue;
+        };
+        let ends: Vec<(Point3, f64)> = l
+            .ends
+            .iter()
+            .filter_map(|&j| merged(points, j))
+            .map(|q| (q.at, q.gap))
+            .collect();
+        for m in beside.into_iter().flatten() {
+            if m.edge == l.edge || opens(m.side, m.edge, m.face) {
+                continue;
+            }
+            let Some(em) = ops.of(m.side).edge(m.edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve: cm, .. } = em.shape() else {
+                continue;
+            };
+            let near = one_run(
+                ops,
+                [
+                    (cl, &l.t, recorded(el.accuracy())),
+                    (cm, &m.t, recorded(em.accuracy())),
+                ],
+                &ends,
+                budget,
+                stop,
+            )
+            .map_err(|e| curve_failed(e, l.edge, l.side))?;
+            if near {
+                out.insert(i);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The edges of `side` other than `skip` that stage 2 proved lying on `face` (`ix.lain`) and
+/// that `p` is on, each within its coincidence by a certified foot inside a lain stretch
+/// ([`edge_foot`]): an [`On::Edge`] at the foot for each, with the farthest foot's distance,
+/// and the edges whose foot owes `NurbsEdgeFoot`, as [`rim_edges`].
+// perf: one foot per edge lying on that face, per open end.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn lain_edges(
+    ops: Operands<'_>,
+    ix: &Index,
+    (side, skip): (Side, EdgeId),
+    face: FaceId,
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<On>, f64, Vec<EdgeId>), BooleanError> {
+    let (mut on, mut gap, mut owed) = (Vec::new(), 0.0_f64, Vec::new());
+    for (&(s, edge, f), extents) in &ix.lain {
+        if s != side || f != face || edge == skip {
+            continue;
+        }
+        let Some(ed) = ops.of(side).edge(edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, .. } = ed.shape() else {
+            continue;
+        };
+        let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+        let Some(foot) =
+            edge_foot(ed, side, p, reach, budget, stop)?.filter(|x| x.distance <= reach)
+        else {
+            continue;
+        };
+        // Stage 2 may read a closed curve's stretch a period away (`lying`).
+        let period = curve.domain().period();
+        let turns = if period.is_some() {
+            -PERIODS..=PERIODS
+        } else {
+            0..=0
+        };
+        let lain = turns.into_iter().any(|n| {
+            let t = foot.t + f64::from(n) * period.unwrap_or(0.0);
+            extents.iter().any(|x| x.contains_value(t, 0.0))
+        });
+        if !lain {
+            continue;
+        }
+        if foot.owed.is_some() {
+            owed.push(edge);
+        }
+        gap = gap.max(foot.distance);
+        on.push(On::Edge { edge, t: foot.t });
+    }
+    Ok((on, gap, owed))
+}
+
 /// A kept piece's open end `p` on a boundary edge `E` of one face, beside the merged point
 /// `q` next to its foot on `E` (PF3942): `E` crosses the other face's surface at a small
 /// angle, dipping under it by a hair, and stage 2 read its two crossings as one point `q`. The
@@ -11743,6 +11955,18 @@ fn edge_end(
                 let mut gap = foot.distance.max(at.distance);
                 if let Some(slot) = on.get_mut(k) {
                     slot.push(On::Edge { edge: e, t: foot.t });
+                    // `mine`'s edges stage 2 proved lying on the other face that pass there:
+                    // the end is on each too (a mouth's line ending on a rim that lies in the
+                    // wall the line runs on), so its lying stretch is cut at the end.
+                    let (lain, by, owed) =
+                        lain_edges(ops, ix, (side, e), other.face.id(), p, acc, budget, stop)?;
+                    gap = gap.max(by);
+                    ix.feet
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend(owed.into_iter().map(|oe| (side, oe)));
+                    slot.extend(lain);
+                    slot.sort_by_key(On::key);
                 }
                 if let Some(slot) = on.get_mut(1 - k) {
                     // The other face's boundary edges may pass there too: a band's ruling
@@ -12532,6 +12756,103 @@ fn lying(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod one_run_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::f64::consts::TAU;
+
+    use scx_brep::Document;
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::{Operands, one_run};
+
+    /// The unit circle, turning about `z`.
+    fn circle(z: Vec3) -> Curve {
+        let f = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+    }
+
+    /// Whether the pieces, `p`'s ends the vertices, are proved one place: the same either way
+    /// round.
+    fn one(p: (&Curve, [f64; 2]), q: (&Curve, [f64; 2])) -> bool {
+        let made = block(
+            &Frame::WORLD,
+            [Length::from_mm(1.0); 3],
+            &Document::default(),
+        )
+        .unwrap();
+        let ops = Operands {
+            a: &made.body,
+            b: &made.body,
+        };
+        let ext = |[a, b]: [f64; 2]| Extent1d::new(a, b).unwrap();
+        let ends = p.1.map(|t| (p.0.point(t), 0.0));
+        let ask = |x: (&Curve, [f64; 2]), y: (&Curve, [f64; 2])| {
+            one_run(
+                ops,
+                [(x.0, &ext(x.1), None), (y.0, &ext(y.1), None)],
+                &ends,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let got = ask(p, q);
+        assert_eq!(got, ask(q, p), "{:?} {:?}", p.1, q.1);
+        got
+    }
+
+    /// The two arcs of one circle between the same two points are never one place, the short
+    /// one a zone and a half long and so whole inside the balls at its ends, or longer.
+    #[test]
+    fn the_two_arcs_of_a_circle_are_two_places() {
+        let c = circle(Vec3::Z);
+        for cut in [1.5e-5, 1e-3, 1.0, 3.0] {
+            assert!(!one((&c, [0.0, cut]), (&c, [cut, TAU])), "{cut}");
+        }
+    }
+
+    /// Why one way is not enough: the short arc alone is proved near the long one, every point
+    /// of it in a ball at its ends.
+    #[test]
+    fn an_arc_inside_its_ends_balls_is_near_the_rest_of_its_circle() {
+        let c = circle(Vec3::Z);
+        let [short, long] =
+            [[0.0, 1.5e-5], [1.5e-5, TAU]].map(|[a, b]| Extent1d::new(a, b).unwrap());
+        let balls = [short.min(), short.max()].map(|t| (c.point(t), 1e-5));
+        let near = |x: &Extent1d, y: &Extent1d| {
+            c.proved_near(
+                x,
+                &c,
+                y,
+                1e-5,
+                &balls,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(near(&short, &long));
+        assert!(!near(&long, &short));
+    }
+
+    /// An arc and the same arc run the other way are one place, short or long.
+    #[test]
+    fn an_arc_and_its_reverse_are_one_place() {
+        let (c, back) = (circle(Vec3::Z), circle(-Vec3::Z));
+        for [a, b] in [[0.0, 1.5e-5], [0.2, 1.7], [1.5e-5, TAU]] {
+            assert!(one((&c, [a, b]), (&back, [TAU - b, TAU - a])), "{a} {b}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -13397,6 +13718,7 @@ mod place_tests {
             proofs: scx_num::cert::Proofs::Prove,
             arcs: EdgeArcs::default(),
             lain: BTreeMap::new(),
+            apart: BTreeMap::new(),
         }
     }
 

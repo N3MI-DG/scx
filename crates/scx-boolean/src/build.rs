@@ -41,7 +41,7 @@ use scx_brep::{
     ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
-use scx_curve::circle_gap::same_circle;
+use scx_curve::circle_gap::{arc_gap, same_circle};
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
@@ -50,6 +50,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -60,7 +61,7 @@ use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::{FaceFace, poles};
+use crate::faceface::{FaceFace, one_run, poles};
 use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
@@ -465,10 +466,14 @@ pub(crate) fn other_kinds(s: &Surface, t: &Surface) -> bool {
     rank(s).zip(rank(t)).is_some_and(|(a, b)| a != b)
 }
 
+/// A piece of a closed crevice's roof: its opened pair, itself, its side and an upper bound on
+/// its area.
+type RoofPiece = ([FaceId; 2], FaceId, Side, f64);
+
 /// The pieces of a union's closed crevice roof (PF2995's tilt band, the 12-12 ruling: the
 /// roof goes with the closed crevice), each with its opened pair, its side and an upper bound
-/// on its area ([`crate::removed::area_over`] its uv box), removed from `m`'s draft. Decided from topology alone,
-/// never a width: for each pair stage 4 opened, its walls between the mouth's lines are the
+/// on its area ([`crate::removed::area_over`] its uv box), removed from `m`'s draft. Decided from topology,
+/// never a width (an edge of one operand is matched with its twin by proof, [`one_place`]): for each pair stage 4 opened, its walls between the mouth's lines are the
 /// pair's pieces the selection dropped as lying on each other ([`Class::On`]); the crevice's
 /// vertices are theirs. A kept face every edge of which runs between crevice vertices where
 /// the operands meet (pieces of both bound it), and is an edge of a wall or of another such
@@ -478,14 +483,18 @@ pub(crate) fn other_kinds(s: &Surface, t: &Surface) -> bool {
 /// rim, which together bound nothing but the void the closing fills. Any edge elsewhere keeps
 /// the piece, and with it every piece it alone joins to the walls.
 // perf: one pass over the kept faces per opened pair, only in a union that opened one.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn crevice_roof(
+    ops: Operands<'_>,
     m: &mut Imprint,
     cls: &Classes,
     kept: &BTreeMap<FaceId, Kept>,
     ff: &FaceFace,
     face_edges: &BTreeMap<FaceId, Vec<EdgeId>>,
     edge_faces: &BTreeMap<EdgeId, Vec<(Side, FaceId)>>,
-) -> Vec<([FaceId; 2], FaceId, Side, f64)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<RoofPiece>, BooleanError> {
     // An edge where the operands meet: pieces of both bound it.
     let met = |e: EdgeId| {
         edge_faces
@@ -522,15 +531,42 @@ fn crevice_roof(
             .filter_map(|&e| ends(e))
             .flatten()
             .collect();
+        // Both ends at crevice vertices.
+        let inside = |e: EdgeId| ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)));
+        // A mouth's closing arc is one place with its lying twin (the stage dropped the arc's
+        // piece on the other face for it, `faceface::closing_twins`): an edge between the same
+        // two crevice vertices as an edge where the operands meet, and proved one place with
+        // it both ways, is met through that twin. The ends alone do not say it: the rest
+        // of the arc's own rim runs between the same two vertices, round a bore the crevice
+        // only touches.
+        let sorted = |e: EdgeId| ends(e).map(|[a, b]| if a <= b { [a, b] } else { [b, a] });
+        let mut meeting: BTreeMap<[VertexId; 2], Vec<EdgeId>> = BTreeMap::new();
+        for &t in edge_faces.keys().filter(|&&t| met(t) && inside(t)) {
+            if let Some(v) = sorted(t) {
+                meeting.entry(v).or_default().push(t);
+            }
+        }
+        let mut twinned: BTreeSet<EdgeId> = BTreeSet::new();
+        // perf: two curve proofs per edge of one operand beside a meeting edge on its ends.
+        for &e in edge_faces.keys().filter(|&&e| !met(e) && inside(e)) {
+            for &t in sorted(e)
+                .and_then(|v| meeting.get(&v))
+                .into_iter()
+                .flatten()
+            {
+                if one_place(ops, &m.draft, e, t, budget, stop)? {
+                    twinned.insert(e);
+                    break;
+                }
+            }
+        }
+        let met_through = |e: EdgeId| met(e) || twinned.contains(&e);
         let mut roof: BTreeSet<FaceId> = kept
             .keys()
             .copied()
             .filter(|f| {
                 face_edges.get(f).is_some_and(|es| {
-                    !es.is_empty()
-                        && es.iter().all(|&e| {
-                            met(e) && ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)))
-                        })
+                    !es.is_empty() && es.iter().all(|&e| met_through(e) && inside(e))
                 })
             })
             .collect();
@@ -565,7 +601,53 @@ fn crevice_roof(
             out.push((pair, f, side, area));
         }
     }
-    out
+    Ok(out)
+}
+
+/// Whether the draft edges `e` and `t`, which have the same two end vertices, are proved one
+/// place, each near the other ([`one_run`]).
+fn one_place(
+    ops: Operands<'_>,
+    draft: &Draft,
+    e: EdgeId,
+    t: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(e_view), Some(t_view)) = (draft.edge(e), draft.edge(t)) else {
+        return Ok(false);
+    };
+    let (ge, gt) = (e_view.geometry(), t_view.geometry());
+    let (
+        EdgeShape::Curve { curve, interval },
+        EdgeShape::Curve {
+            curve: other,
+            interval: over,
+        },
+    ) = (&ge.shape, &gt.shape)
+    else {
+        return Ok(false);
+    };
+    let ends: Vec<(Point3, f64)> = ge
+        .ends
+        .iter()
+        .filter_map(|&v| draft.vertex(v))
+        .map(|v| {
+            let held = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
+            (v.point(), held)
+        })
+        .collect();
+    one_run(
+        ops,
+        [
+            (curve, interval, recorded(ge.accuracy.as_deref())),
+            (other, over, recorded(gt.accuracy.as_deref())),
+        ],
+        &ends,
+        budget,
+        stop,
+    )
+    .map_err(|err| crate::faceface::curve_failed(err, e, Side::A))
 }
 
 /// Where a recorded removal lies, for a shortened edge's piece to be held by it (PF3794): a
@@ -1167,8 +1249,17 @@ fn selected(
         }
     }
     if unites {
-        for (pair, f, side, area) in crevice_roof(&mut m, cls, &kept, ff, &face_edges, &edge_faces)
-        {
+        for (pair, f, side, area) in crevice_roof(
+            ops,
+            &mut m,
+            cls,
+            &kept,
+            ff,
+            &face_edges,
+            &edge_faces,
+            budget,
+            stop,
+        )? {
             kept.remove(&f);
             mouth_pieces.push((pair, side, f, area));
         }
@@ -4322,22 +4413,23 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     if beside {
         return None;
     }
-    // The kept piece's accuracy, but where two pieces of one curve or two lines join
-    // ([`joined_accuracy`]).
-    let mut accuracy = keep.accuracy().map(|r| Arc::new(*r));
+    // What the joined edge claims covers both pieces ([`joined_accuracy`]).
+    let accuracy;
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
     } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
         // One circle written in two frames (a profile's two arcs, each turned or cut with
         // its own start; MR1r): the second's interval read in the first's frame runs on.
-        if first.accuracy() != second.accuracy() {
-            return None;
-        }
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
-        let (at, slack) = one_circle(k0, k1, reach)?;
-        let i1 = Extent1d::new(i1.min() + at, i1.max() + at)?;
-        (c0.clone(), run_on(c0, *i0, i1, slack)?)
+        let i;
+        (i, accuracy) = circles_run_on(
+            (k0, *i0, first.accuracy()),
+            (k1, *i1, second.accuracy()),
+            reach,
+            rounding_of_copies(ops.size()).mm(),
+        )?;
+        (c0.clone(), i)
     } else if let (Curve::Line(l0), Curve::Line(l1)) = (c0, c1) {
         // One line within the edges' coincidence: every end of both pieces lies that near
         // the kept line, so the absorbed piece runs along it nowhere farther (a near-coplanar
@@ -4361,6 +4453,39 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         accuracy,
         turned,
     })
+}
+
+/// The two pieces of circle `a` (running into their vertex) and `b` (out of it) as one piece of
+/// `a`'s circle, where they are one circle within `reach` ([`one_circle`]): its interval, and
+/// what the joined edge claims.
+///
+/// Pieces of one record join with it. Pieces of two records join only where the joined edge can
+/// claim both (PF6511: a foot round's rail kept a vertex under Sample wherever its pieces owed
+/// different proofs):
+/// - the two circles are the same but for `rounding`, so the second piece's length, stated about
+///   its own circle, holds about the first's. A displacement would add to it, and is in neither
+///   record;
+/// - the joined record owes a proof ([`Basis::owes`]), so it claims no bound: the larger length
+///   and one of the proofs owed ([`joined_accuracy`]), the same whichever piece comes first. Two
+///   records that owe none, a certificate beside a measured length or another certificate, stay
+///   two edges: a certificate is of its own piece, and says nothing of the other.
+fn circles_run_on(
+    (a, ia, ra): (&scx_curve::Circle, Extent1d, Option<&Recorded>),
+    (b, ib, rb): (&scx_curve::Circle, Extent1d, Option<&Recorded>),
+    reach: f64,
+    rounding: f64,
+) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
+    let (at, slack) = one_circle(a, b, reach)?;
+    let accuracy = joined_accuracy(ra, rb);
+    if ra != rb {
+        let owes = accuracy.as_ref().is_some_and(|r| r.basis.owes().is_some());
+        if !owes || arc_gap(b, ib, a) > rounding {
+            return None;
+        }
+    }
+    let ib = Extent1d::new(ib.min() + at, ib.max() + at)?;
+    let run = run_on(&Curve::Circle(*a), ia, ib, slack)?;
+    Some((run, accuracy))
 }
 
 /// The accuracy an edge joined from two pieces of one curve claims: the larger of theirs,
@@ -4771,5 +4896,134 @@ mod loop_sense_tests {
             e.operand_entities(),
             vec![(Operand::from_raw(1), Entity::Face(FaceId::from_raw(7)))]
         );
+    }
+}
+
+#[cfg(test)]
+mod circle_join_tests {
+    use super::circles_run_on;
+    use scx_curve::Circle;
+    use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// The pieces stay two edges.
+    #[derive(Debug, PartialEq)]
+    struct Apart;
+
+    const REACH: f64 = 1e-5;
+    const ROUNDING: f64 = 1e-13;
+
+    fn sampled(mm: f64, owed: Owed) -> Recorded {
+        record(mm, Basis::Sampled { owed })
+    }
+
+    fn record(mm: f64, basis: Basis) -> Recorded {
+        Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis,
+        }
+    }
+
+    fn certified(mm: f64, read: u64) -> Recorded {
+        record(
+            mm,
+            Basis::Certified(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound: Length::from_mm(mm),
+                method: Method::Interval,
+                reads: Reads::new(&[read]).unwrap(),
+            }),
+        )
+    }
+
+    /// The circle of radius 10 about z, centred `off` along x, its frame turned by a quarter.
+    fn circle(off: f64, turned: bool) -> Circle {
+        let x = if turned { Vec3::Y } else { Vec3::X };
+        let f = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, x).unwrap();
+        Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap()
+    }
+
+    /// The quarter from 0 on one circle, recorded `a`, run on through the next quarter, written
+    /// in a frame turned to its own start on a circle `off` away, recorded `b`: what the joined
+    /// edge records, or `Err` where they stay two edges.
+    fn joined(
+        a: Option<&Recorded>,
+        b: Option<&Recorded>,
+        off: f64,
+    ) -> Result<Option<Recorded>, Apart> {
+        let quarter = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let (i, r) = circles_run_on(
+            (&circle(0.0, false), quarter, a),
+            (&circle(off, true), quarter, b),
+            REACH,
+            ROUNDING,
+        )
+        .ok_or(Apart)?;
+        assert!(i.min() == 0.0 && (i.max() - core::f64::consts::PI).abs() <= 1e-6);
+        Ok(r.map(|r| *r))
+    }
+
+    /// Two pieces sampled at different sites are one edge that owes one of the two proofs and
+    /// states the larger length, the same in either order; so is a sampled piece beside an
+    /// exact, a measured or a certified one. None of them claims a bound.
+    #[test]
+    fn pieces_that_owe_proofs_join_the_same_in_either_order() {
+        let (p, q) = (
+            sampled(2e-6, Owed::TraceMargin),
+            sampled(3e-6, Owed::MarchCert),
+        );
+        let owed = Owed::TraceMargin.min(Owed::MarchCert);
+        for (a, b) in [(p, q), (q, p)] {
+            assert_eq!(
+                joined(Some(&a), Some(&b), 0.0),
+                Ok(Some(sampled(3e-6, owed)))
+            );
+        }
+        for other in [
+            None,
+            Some(record(1e-6, Basis::Measured)),
+            Some(certified(1e-6, 1)),
+        ] {
+            let want = Ok(Some(p));
+            assert_eq!(joined(Some(&p), other.as_ref(), 0.0), want, "{other:?}");
+            assert_eq!(joined(other.as_ref(), Some(&p), 0.0), want, "{other:?}");
+        }
+    }
+
+    /// A certificate is of its own piece: beside a measured piece of the same length, or one with
+    /// a certificate of its own, the pieces stay two edges in either order. Two pieces of one
+    /// record join with it.
+    #[test]
+    fn a_certificate_is_not_spread_over_another_piece() {
+        let (c, m) = (certified(1e-6, 1), record(1e-6, Basis::Measured));
+        for (a, b) in [
+            (c, m),
+            (m, c),
+            (c, certified(1e-6, 2)),
+            (certified(1e-6, 2), c),
+        ] {
+            assert_eq!(joined(Some(&a), Some(&b), 0.0), Err(Apart), "{a:?} {b:?}");
+        }
+        for r in [c, m] {
+            assert_eq!(joined(Some(&r), Some(&r), 0.0), Ok(Some(r)));
+        }
+    }
+
+    /// Two circles 4e-6 apart, within the coincidence of the pieces' records: the second piece
+    /// is its own length off its own circle, so up to 4e-6 more off the first, which neither
+    /// record states. Pieces of unequal records stay two edges in either order.
+    #[test]
+    fn a_displaced_circle_s_piece_is_not_joined_on_the_larger_length() {
+        let (p, q) = (
+            sampled(5e-6, Owed::TraceMargin),
+            sampled(1e-6, Owed::MarchCert),
+        );
+        for (a, b) in [(p, q), (q, p)] {
+            assert_eq!(joined(Some(&a), Some(&b), 4e-6), Err(Apart));
+            assert!(joined(Some(&a), Some(&b), 0.0).is_ok());
+        }
     }
 }

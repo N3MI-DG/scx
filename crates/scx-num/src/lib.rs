@@ -58,6 +58,7 @@ pub mod math;
 pub mod matrix;
 pub mod mesh_edit;
 pub mod motion2;
+pub mod motion3;
 pub mod ordered_solve;
 pub mod periodic_extent1d;
 pub mod polygon;

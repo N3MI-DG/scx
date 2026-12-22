@@ -145,8 +145,7 @@ impl Map {
             Self::Arc { m, k } => m + 2.0 * fmath::atan(k * (2.0 * s - 1.0)),
             Self::Hyperbolic { m, k } => {
                 // `|k (2 s - 1)| <= tanh(1/2)`: `atanh` is well inside its domain.
-                let x = k * (2.0 * s - 1.0);
-                m + fmath::ln((1.0 + x) / (1.0 - x))
+                m + 2.0 * fmath::atanh(k * (2.0 * s - 1.0))
             }
             Self::EdgeOn { base, dir, g0, g1 } => {
                 base + dir * fmath::acos((g0 + s * (g1 - g0)).clamp(-1.0, 1.0))

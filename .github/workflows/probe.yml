@@ -1,0 +1,58 @@
+# Written for solidcorex. Apache-2.0.
+# One probe: a single test program or filter, or one scx-lab command, and its full output in the log
+# (docs/02-testing.md 8a, "Probes"). It answers a question about a commit and checks nothing: no
+# merge reads it. It runs only for a request branch ci/probe-<name>, whose last commit holds the
+# request (.ci-probe.json) and this workflow alone, so ci.yml does not run there. The coordinator's
+# queue pushes such a branch only when this file and ci_probe.py in it are main's. Everything asked
+# is public. The commit's own code runs here, so the job has no secrets and a read-only token.
+name: probe
+on:
+  push:
+    branches: ['ci/probe-*']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  probe:
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: 20 # ci_probe.py stops the command itself at 15, so its output is kept
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # the commit's own code runs below
+      - name: Read the request
+        id: ask
+        run: python3 .github/scripts/ci_probe.py outputs .ci-probe.json >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        if: steps.ask.outputs.disk != 'lab'
+        with:
+          tool: cargo-nextest@0.9.150
+      # The build disk of ci.yml's job of the same name (docs/02-testing.md 8.10), under the same
+      # key: main's last build. A probe never writes it back.
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        env:
+          DISK: ${{ steps.ask.outputs.disk }}
+          MANIFEST: ${{ steps.ask.outputs.manifest }}
+        run: echo "key=${{ github.repository }}-target-$DISK-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' "$MANIFEST" | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/${{ steps.ask.outputs.target }}
+          commit: 'false'
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        env:
+          TARGET: ${{ steps.ask.outputs.target }}
+        run: cargo xtask warm-target prepare --target "$TARGET"
+      - name: Run the probe
+        run: python3 .github/scripts/ci_probe.py run .ci-probe.json

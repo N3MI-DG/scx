@@ -9,7 +9,10 @@ and [`Owed::TraceAtSeam`]'s. Under `Proofs::Prove` and `Proofs::Defer` the certi
 runs, unchanged. A decision site (class `decision`): where the rails leave their faces, cross,
 close or end is read from the sampled march, recorded `Basis::Decided` on the faces built from
 the run, and only a re-run of the feature under Prove settles it. A run already traced sampled
-for its own reason (a seam, a contracted box test, an earlier round's net) keeps that kind.
+for its own reason (a seam, a contracted box test, an earlier round's net) keeps that kind,
+but for one kind: a run sampled at its support's own seam (`Owed::TraceAtSeam`) with an end
+where its faces meet tangentially takes this one (row PF6047), as only this trace starts at
+such an end; its knots are then solved by Newton alone and its faces record this decision.
 Twin: scx-blend::slant_rim::a_round_is_traced_by_samples_under_sample_only
 The fork is the trace's run (`trace::run`, the one place a plan's tracer is made); traces
 asked outside a plan (`trace`, the band cut's sections, contacts) run the Prove arm in every
@@ -25,7 +28,8 @@ step from the end along the chord of the rails' feet toward the middle knot, New
 there, the step halved while its closing piece back to the end is not certified; the march
 then runs away from the end. Where no such piece holds the run refuses `TangentEnd`.
 Owed: none beyond the Prove arm, which scx has (the certified march); a re-run under
-`Proofs::Prove` replaces the sampled rails.
+`Proofs::Prove` replaces the sampled rails. For a run taken from `Owed::TraceAtSeam` that arm is
+itself sampled and still owes that kind's certificates.
 The same arm (row PF4258, as PF3872's Newton knots): the fold test before a link is traced (`trace::planes_may_fold`)
 finds where the round's radius of curvature meets its radius on the edge (`κ r = 1`). Under
 `Proofs::Sample`, for a trace the plan samples, it finds them by the pin's local solve

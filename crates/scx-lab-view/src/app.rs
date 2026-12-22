@@ -1776,6 +1776,13 @@ impl App {
             }
             if let Some((scope, r)) = &self.report {
                 report(ui, *scope, r);
+                let reduced = b
+                    .case
+                    .as_ref()
+                    .map_or_else(|_| Vec::new(), scx_lab::Case::reduced);
+                if !reduced.is_empty() {
+                    list(ui, "reduced checks", &reduced);
+                }
             }
             if let Some((why, what)) = &b.failed {
                 ui.colored_label(Color32::LIGHT_RED, why);

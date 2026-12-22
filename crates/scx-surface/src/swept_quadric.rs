@@ -282,18 +282,6 @@ const PROBES: [f64; 8] = [-1.0, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0];
 /// Most hyperbola pieces (the pin's `MAX_PIECES`): a longer profile is refused.
 const MAX_PIECES: u32 = 64;
 
-/// `asinh x`, `ln(|x| + sqrt(x^2 + 1))` signed.
-fn asinh(x: f64) -> f64 {
-    let m = x.abs();
-    let r = fmath::ln(m + fmath::hypot(m, 1.0));
-    if x < 0.0 { -r } else { r }
-}
-
-/// `acosh y` for `y >= 1`, `ln(y + sqrt(y^2 - 1))`.
-fn acosh(y: f64) -> f64 {
-    fmath::ln(y + ((y - 1.0) * (y + 1.0)).max(0.0).sqrt())
-}
-
 impl Open {
     /// The terms at `t`.
     fn terms(self, t: f64) -> (f64, f64) {
@@ -311,7 +299,7 @@ impl Open {
     fn param(self, y: f64) -> Option<f64> {
         let t = match self {
             Self::Parabola { k, .. } => y / k,
-            Self::Hyperbola { b, .. } => asinh(y / b),
+            Self::Hyperbola { b, .. } => fmath::asinh(y / b),
         };
         t.is_finite().then_some(t)
     }
@@ -325,7 +313,7 @@ impl Open {
                 if r < a {
                     return None;
                 }
-                acosh(r / a).min(asinh(r / b.abs()))
+                fmath::acosh(r / a).min(fmath::asinh(r / b.abs()))
             }
         };
         t.is_finite().then_some(t)

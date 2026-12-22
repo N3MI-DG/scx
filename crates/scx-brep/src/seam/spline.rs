@@ -74,8 +74,26 @@
 //! `join_at`; arcs whose uses need fits are joined with proved fits,
 //! [`Draft::join_curves_at_fitting`]). Such a turn is not carried back.
 //!
+//! **A seam end on a pole** (row PF6209: a sphere's NURBS twin, its seam a meridian from
+//! the pole). An end that no other edge meets, where the net's `v` domain ends within the
+//! `v` tolerance of the seam's pcurve there and that row's `u` iso line is proved within
+//! the seam's reach of one point ([`NurbsSurface::collapsed`], on the control points), is a
+//! pole: it stays under any move in `u`, its vertex fixed and no rim moved there (the pin's
+//! `turn_seam` keeps a pole's vertex, `seam_turn::at_a_pole`).
+//!
+//! **Through a vertex** ([`through`], row PF6209, as row PF6154 for the analytic sphere,
+//! `super::through`). A seam from a pole to a vertex on a feature (a box's foot on the
+//! sphere) is moved to the `u` iso line through a vertex `to` of the seam's loop: the new
+//! place is the mean `u` of the face's pcurves at `to`, the feature's end carried there
+//! (`lift::move_end`), and the face moved with both ends fixed. Each edge ending at `to` is
+//! proved to meet the new place only there: a halving of its stretch next to `to` on which
+//! `u` is strictly monotone, the rest's proved `u` range clear of the new place
+//! ([`clear_but_at`], as `super::through` proves it about an axis); every other use fits
+//! between the new seam's sides as for any move. The two pieces of the feature the old end
+//! split are joined there where the caller asks. Not carried back.
+//!
 //! **Refused** ([`SeamError::SeamShape`]): a face with more than one seam edge, a seam
-//! that ends on anything but such rims and features (a pole), both ends on features, and
+//! that ends on anything but such rims, features and poles, both ends on features, and
 //! a net closed in `v` too. A new place on no arc, or on two, is [`SeamError::Crossing`]. A pcurve the new seam would cross is [`SeamError::Crossing`].
 //!
 //! **Back.** [`turn_back`](super::turn_back) restores each record the move wrote, bit for
@@ -95,7 +113,7 @@ use scx_surface::{Definition, Extrusion, Generator, Surface};
 
 use super::{FaceRead, Hull, Kept, Region, SeamError, SeamRoom, Turned, Wedge, lift, place};
 use crate::document::Document;
-use crate::draft::Draft;
+use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::pcurve::shifted;
 use crate::record::{EdgeShape, FaceRecord, UseGeom};
@@ -139,7 +157,11 @@ impl Closed {
 /// arm), read by its exact net.
 pub(super) fn closed(surface: &Surface) -> Option<Closed> {
     let n = match surface {
-        Surface::Nurbs(n) => Arc::clone(n),
+        // a net closed in `u` whose period is not recorded (a sphere's NURBS twin over its
+        // face's box, row PF6209) is read by the period it is proved to close with, smooth
+        // across its cut (the pin's `spline_seam_at` reads closure from the net, G1 across
+        // the seam: a crease is not moved)
+        Surface::Nurbs(n) => Arc::clone(n).with_smooth_periods(),
         Surface::Procedural(p) => match p.definition() {
             Definition::Extrusion(e) => Arc::new(extrusion_net(e)?),
             _ => return None,
@@ -204,7 +226,8 @@ struct At {
 
 /// A rim the seam ends on: the `v` of its iso line and its pieces at the seam's end; or,
 /// `fixed`, a vertex on a feature that the seam was dropped onto at the new place (module
-/// docs), at that `v`, with no pieces: its edges move as the face's other edges do.
+/// docs), at that `v`, with no pieces: its edges move as the face's other edges do; or,
+/// `fixed`, a pole (its vertex stays; a collapsed edge there keeps its shape, its use moved).
 struct Rim {
     v: f64,
     pieces: Vec<Piece>,
@@ -241,6 +264,10 @@ struct Wrap {
     lift: Option<Lifting>,
     /// Every other use, with its edge.
     rest: Vec<(EdgeId, At)>,
+    /// The edges of `rest` that end where the moved seam ends on a feature ([`through`]):
+    /// each proved to reach the new place only there ([`clear_but_at`]), so its `u` span is
+    /// read by its far part.
+    ending: Vec<(EdgeId, f64)>,
 }
 
 /// A seam end on a feature of the face (module docs): the seam, which of its ends, the
@@ -441,6 +468,7 @@ fn wrap_reading(
             seam: None,
             lift: None,
             rest: uses,
+            ending: Vec::new(),
         });
     };
     let shape = |edge| SeamError::SeamShape { face, edge };
@@ -465,7 +493,7 @@ fn wrap_reading(
             _ => Err(shape(id)),
         }
     };
-    let rim_at = |v: VertexId| -> Result<Rim, SeamError> {
+    let rim_at = |v: VertexId, end: usize| -> Result<Rim, SeamError> {
         if let Some((_, at)) = fixed.filter(|&(f, _)| f == v) {
             return Ok(Rim {
                 v: at,
@@ -483,6 +511,12 @@ fn wrap_reading(
                 let l = geom(rec, at)
                     .and_then(|g| iso(g, reading))
                     .ok_or_else(|| shape(id))?;
+                // a pole's collapsed edge (a sphere's NURBS twin closes its pole row so):
+                // the pole stays, its vertex fixed, only its use moved with the net
+                let pole = read
+                    .edges
+                    .iter()
+                    .any(|e| e.id == id && e.shape == EdgeShape::Collapsed);
                 Ok(Rim {
                     v: l.v,
                     pieces: vec![Piece {
@@ -491,7 +525,7 @@ fn wrap_reading(
                         with_u: l.u[1] > l.u[0],
                         side: Side::Whole,
                     }],
-                    fixed: false,
+                    fixed: pole,
                 })
             }
             [&(a, ea), &(b, eb)] if rims == Rims::Broken && ea[0] != ea[1] && eb[0] != eb[1] => {
@@ -537,7 +571,15 @@ fn wrap_reading(
                 })
             }
             [&(id, _), ..] => Err(shape(id)),
-            [] => Err(shape(seam.id)),
+            // no other edge: the seam's end is a pole of the net, or the seam is refused
+            [] => geom(rec, s0)
+                .and_then(|g| pole(c, g, end, seam.reach))
+                .map(|v| Rim {
+                    v,
+                    pieces: Vec::new(),
+                    fixed: true,
+                })
+                .ok_or_else(|| shape(seam.id)),
         }
     };
     let broken = rims == Rims::Broken;
@@ -554,7 +596,7 @@ fn wrap_reading(
         )
         .ok_or(e)
     };
-    let rims = match (rim_at(e0), rim_at(e1)) {
+    let rims = match (rim_at(e0, 0), rim_at(e1, 1)) {
         (Ok(a), Ok(b)) => [a, b],
         (Ok(rim), Err(e)) if broken => return lift((1, e1), &rim, e),
         (Err(e), Ok(rim)) if broken => return lift((0, e0), &rim, e),
@@ -576,7 +618,35 @@ fn wrap_reading(
         seam: Some((seam.id, [s0, s1], rims)),
         lift: None,
         rest,
+        ending: Vec::new(),
     })
+}
+
+/// The `v` of the pole a seam's end `end` (0: its start, 1: its end, as the edge runs) lies
+/// on, read from the seam's use `g`: the net's `v` domain end within [`Closed::v_tol`] of
+/// the pcurve's `v` there, whose `u` iso line is proved within `reach` of one point
+/// ([`NurbsSurface::collapsed`], on the control points). The pole stays where it is under any
+/// move in `u`: no vertex moves there and no rim runs along it. `None` for any other end.
+fn pole(c: &Closed, g: &UseGeom, end: usize, reach: f64) -> Option<f64> {
+    let UseGeom::Pcurve { curve, interval } = g else {
+        return None;
+    };
+    let s = if end == 0 {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let at = curve.point(s).y;
+    let d = c.net.domain();
+    let v = [d.y_min(), d.y_max()]
+        .into_iter()
+        .find(|&v| (v - at).abs() <= c.v_tol())?;
+    // not proved one point (or the proof refused): no pole, the seam refused as before
+    matches!(
+        c.net.collapsed(ParamAxis::U, [c.start, v], reach, None),
+        Ok(true)
+    )
+    .then_some(v)
 }
 
 /// The layout of a seam whose end `end` (at `left`) lies on a feature and whose other end
@@ -629,6 +699,7 @@ fn lifting(
             arcs,
         }),
         rest,
+        ending: Vec::new(),
     })
 }
 
@@ -949,16 +1020,7 @@ fn dropped(
         }
         let mut t = laid(draft, face, (read, rec, w), c, by, doc)?;
         let left = drop.ends.left;
-        t.joins = super::chain::join_inner(draft, &[left], doc);
-        // two traced curves on a spline face: their uses written by proved fits
-        if t.joins.is_empty() && draft.vertex(left).is_some() {
-            let (mut budget, stop) = (Budget::new(JOIN_FIT_WORK), Stop::new());
-            if super::chain::runs_on_smoothly(draft, left, doc)
-                && let Ok(j) = draft.join_curves_at_fitting(left, &doc, &mut budget, &stop)
-            {
-                t.joins.push(j);
-            }
-        }
+        t.joins = joined_at(draft, left, doc);
         t.slid = true;
         Ok(t)
     })();
@@ -966,6 +1028,258 @@ fn dropped(
         *draft = start;
     }
     out
+}
+
+/// The most halvings of an edge's stretch next to the new seam's feature end before its
+/// clearance is given up (as [`super::through`]'s).
+const HALVINGS: u32 = 16;
+
+/// [`super::turn_seam_through`] for a closed B-spline face (module docs, "Through a vertex";
+/// row PF6209, as row PF6154's analytic sphere): its one seam runs from a pole of the net to
+/// a vertex `left` on a feature, and is moved to the `u` iso line through vertex `to` of the
+/// seam's loop: the end at `left` carried to `to` ([`lift::move_end`]), the face then moved
+/// by [`laid`] with both ends fixed (the pole stays, `to` is already there). Each edge ending
+/// at `to` is proved to meet the new place only there ([`clear_but_at`]); every other use
+/// fits between the new seam's two sides, as [`laid`] proves. Where `join` is set, the two
+/// pieces of the feature that `left` split are joined there ([`super::chain::join_inner`]).
+/// Not carried back (as the analytic turn through a vertex). All or nothing.
+pub(super) fn through(
+    draft: &mut Draft,
+    face: FaceId,
+    read: &FaceRead,
+    c: &Closed,
+    to: VertexId,
+    join: bool,
+    doc: Document,
+) -> Result<Turned, SeamError> {
+    let off = || SeamError::OffRuling { face, vertex: to };
+    let record = |draft: &Draft| {
+        draft
+            .face(face)
+            .map(|f| f.record().clone())
+            .ok_or_else(|| SeamError::Absent {
+                entity: face.into(),
+            })
+    };
+    let rec = record(draft)?;
+    let seam = match read
+        .edges
+        .iter()
+        .filter(|e| e.uses >= 2)
+        .collect::<Vec<_>>()[..]
+    {
+        [] => return Err(SeamError::NotClosed { face }),
+        [s] => s.clone(),
+        [s, ..] => return Err(SeamError::SeamShape { face, edge: s.id }),
+    };
+    let shape = || SeamError::SeamShape {
+        face,
+        edge: seam.id,
+    };
+    if seam.ends.contains(&to) {
+        return Ok(Turned {
+            face,
+            by: 0.0,
+            was: read.surface.clone(),
+            now: read.surface.clone(),
+            edges: Vec::new(),
+            vertices: Vec::new(),
+            neighbours: Vec::new(),
+            joins: Vec::new(),
+            carried_whole: false,
+            lifted: None,
+            spline: None,
+            slid: false,
+        });
+    }
+    let mut uses: Vec<(EdgeId, At)> = Vec::new();
+    for (lp, l) in rec.loops.iter().enumerate() {
+        for (k, u) in l.uses.iter().enumerate() {
+            uses.push((u.edge, At { lp, k }));
+        }
+    }
+    let seam_lp = match uses
+        .iter()
+        .filter(|(e, _)| *e == seam.id)
+        .collect::<Vec<_>>()[..]
+    {
+        [&(_, a), &(_, b)] if a.lp == b.lp => a.lp,
+        _ => return Err(shape()),
+    };
+    // the feature's end: the one end open edges meet (the other must be a pole or a closed
+    // rim, which [`wrap`] proves after the carry: a sphere's NURBS twin closes its pole row
+    // with an edge closed on the pole's vertex)
+    let others_at = |v: VertexId| {
+        draft.edges().any(|e| {
+            let ends = e.ends();
+            e.id() != seam.id && ends.contains(&v) && ends[0] != ends[1]
+        })
+    };
+    let [a, b] = seam.ends;
+    let (end, left) = match [others_at(a), others_at(b)] {
+        [true, false] => (0, a),
+        [false, true] => (1, b),
+        _ => return Err(shape()),
+    };
+    // `to` on the face: each use of an edge ending there, with the end it reaches it at
+    let mut at_to: Vec<(EdgeId, bool, Point2)> = Vec::new();
+    for &(edge, at) in &uses {
+        let Some(ends) = draft.edge(edge).map(crate::view::Edge::ends) else {
+            continue;
+        };
+        if edge == seam.id || !ends.contains(&to) {
+            continue;
+        }
+        if ends[0] == ends[1] {
+            return Err(SeamError::Crossing { face, edge });
+        }
+        let Some(UseGeom::Pcurve { curve, interval }) = geom(&rec, at) else {
+            return Err(off());
+        };
+        let at_hi = ends[1] == to;
+        let s = if at_hi {
+            interval.max()
+        } else {
+            interval.min()
+        };
+        at_to.push((edge, at_hi, curve.point(s)));
+    }
+    let Some(&(_, _, first)) = at_to.first() else {
+        return Err(off());
+    };
+    // the new place: the mean of the uses' `u` there (whole periods off the first's)
+    let n = at_to.len() as f64;
+    let (mut u_to, mut v_to) = (0.0, 0.0);
+    for (_, _, p) in &at_to {
+        u_to += p.x - ((p.x - first.x) / c.period).round() * c.period;
+        v_to += p.y;
+    }
+    let (u_to, v_to) = (u_to / n, v_to / n);
+    let by = ((u_to - c.start) / c.period).rem_euclid(1.0);
+    let t = c.start + by * c.period;
+    let target = draft
+        .vertex(to)
+        .ok_or_else(|| SeamError::Absent { entity: to.into() })?
+        .record()
+        .point;
+    let reach = read
+        .edges
+        .iter()
+        .filter(|e| e.ends.contains(&to))
+        .map(|e| e.reach)
+        .fold(seam.reach, f64::max);
+    if (c.surface.point(Point2::new(t, v_to)) - target).length() > reach {
+        return Err(off());
+    }
+    let mut ending = Vec::new();
+    for &(edge, at_hi, _) in &at_to {
+        let Some(at) = uses.iter().find(|(e, _)| *e == edge).map(|&(_, at)| at) else {
+            continue;
+        };
+        let Some(UseGeom::Pcurve { curve, interval }) = geom(&rec, at) else {
+            return Err(off());
+        };
+        let far = clear_but_at(curve, *interval, at_hi, t, c.period)
+            .ok_or(SeamError::Crossing { face, edge })?;
+        ending.push((edge, far));
+    }
+    let backup = draft.clone();
+    let ends = lift::Ends {
+        seam: seam.id,
+        end,
+        left,
+        at: seam_lp,
+    };
+    lift::move_end(draft, face, ends, to).ok_or_else(off)?;
+    let zone = doc.resolution().zone().mm();
+    let out = (|| {
+        let rec = record(draft)?;
+        let read = super::read_draft(draft, face, zone)?;
+        let edges = draft.edges().map(|e| (e.id(), e.ends()));
+        let mut w = wrap(
+            &read,
+            &rec,
+            c,
+            face,
+            Rims::Closed,
+            edges,
+            c.start,
+            Some((to, v_to)),
+        )?;
+        if w.seam.is_none() || w.lift.is_some() {
+            return Err(shape());
+        }
+        w.ending = ending;
+        let mut turned = laid(draft, face, (read, rec, w), c, by, doc)?;
+        if join {
+            turned.joins = joined_at(draft, left, doc);
+        }
+        turned.slid = true;
+        // not carried back, as the analytic turn through a vertex is not
+        turned.spline = None;
+        Ok(turned)
+    })();
+    if out.is_err() {
+        *draft = backup;
+    }
+    out
+}
+
+/// The two pieces of a feature a seam end left at vertex `left` joined where they run on
+/// ([`super::chain::join_inner`], the pin's `join_at`); two traced curves on a spline face,
+/// whose uses the exact writer cannot write, are joined with proved fits
+/// ([`Draft::join_curves_at_fitting`], under [`JOIN_FIT_WORK`]). None where they stay apart.
+fn joined_at(draft: &mut Draft, left: VertexId, doc: Document) -> Vec<EdgeJoin> {
+    let joins = super::chain::join_inner(draft, &[left], doc);
+    // two traced curves on a spline face: their uses written by proved fits
+    if !joins.is_empty() || draft.vertex(left).is_none() {
+        return joins;
+    }
+    let (mut budget, stop) = (Budget::new(JOIN_FIT_WORK), Stop::new());
+    if super::chain::runs_on_smoothly(draft, left, doc)
+        && let Ok(j) = draft.join_curves_at_fitting(left, &doc, &mut budget, &stop)
+    {
+        return vec![j];
+    }
+    Vec::new()
+}
+
+/// Whether the pcurve `curve` over `interval`, ending at its `interval`'s top (`at_hi`) or
+/// bottom on the new seam's place `t`, meets `t` (whole periods `period` off) only there,
+/// as [`super::through`]'s `clear_but_at` proves it about an axis: for some halving of the
+/// stretch next to that end, the rest's proved `u` range ([`Curve2::extent_over`], widened by
+/// [`SPAN_TOL`] of the period) holds no `t + k period` and is under a period wide, and on the
+/// stretch `u` is strictly monotone (the enclosure of `u'` keeps one sign). The `u` of a
+/// point of the rest, by which [`laid`] shifts the use by whole periods; `None` where no
+/// halving proves it.
+fn clear_but_at(
+    curve: &Curve2,
+    interval: Extent1d,
+    at_hi: bool,
+    t: f64,
+    period: f64,
+) -> Option<f64> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let tol = SPAN_TOL * period;
+    let mut step = 0.5 * (hi - lo);
+    for _ in 0..HALVINGS {
+        let (near, far) = if at_hi {
+            ((hi - step, hi), (lo, hi - step))
+        } else {
+            ((lo, lo + step), (lo + step, hi))
+        };
+        if let Some(e) = curve.extent_over(far.0, far.1, tol) {
+            let x = e.x_interval();
+            let (a, b) = (x.min() - tol, x.max() + tol);
+            let clear = b - a < period && t + ((a - t) / period).ceil() * period > b;
+            let [d] = curve.enclose_jet_over(near.0, near.1).d;
+            if clear && d.x.is_finite() && d.x.mig() > 0.0 {
+                return Some(curve.point(0.5 * (far.0 + far.1)).x);
+            }
+        }
+        step *= 0.5;
+    }
+    None
 }
 
 /// [`turn`] of a face laid out by [`wrap`] with no end to lift.
@@ -997,14 +1311,21 @@ fn laid(
     let mut neighbours: Vec<FaceId> = Vec::new();
     for &(edge, at) in &w.rest {
         let Some(g) = geom(&rec, at) else { continue };
-        let (lo, hi) = span(g, 0.0).ok_or(SeamError::Crossing { face, edge })?;
         // An edge a dropped seam end split ends on the new seam, to the rounding of the
         // split: it may reach past it by the span's tolerance.
         let tol = SPAN_TOL * period;
-        let m = ((t - tol - lo) / period).ceil();
-        if !(lo + m * period >= t - tol && hi + m * period <= t + period + tol) {
-            return Err(SeamError::Crossing { face, edge });
-        }
+        let m = if let Some(&(_, far)) = w.ending.iter().find(|(e, _)| *e == edge) {
+            // proved to meet the new place only at its end there: the whole periods that
+            // bring a point of its far part into `(t, t + L)`
+            ((t - far) / period).ceil()
+        } else {
+            let (lo, hi) = span(g, 0.0).ok_or(SeamError::Crossing { face, edge })?;
+            let m = ((t - tol - lo) / period).ceil();
+            if !(lo + m * period >= t - tol && hi + m * period <= t + period + tol) {
+                return Err(SeamError::Crossing { face, edge });
+            }
+            m
+        };
         if m == 0.0 {
             continue;
         }
@@ -1120,21 +1441,24 @@ fn laid(
                     .edge(piece.edge)
                     .and_then(|e| e.shape().cloned())
                     .ok_or(SeamError::Pending { edge: piece.edge })?;
-                if let Some(e) = draft.edge(piece.edge) {
-                    for f in e.fins().map(|f| f.face) {
-                        if f != face && !neighbours.contains(&f) {
-                            neighbours.push(f);
+                // a pole's collapsed edge keeps its shape: only its use moves
+                if before != EdgeShape::Collapsed {
+                    if let Some(e) = draft.edge(piece.edge) {
+                        for f in e.fins().map(|f| f.face) {
+                            if f != face && !neighbours.contains(&f) {
+                                neighbours.push(f);
+                            }
                         }
                     }
+                    edges.push((
+                        piece.edge,
+                        before,
+                        EdgeShape::Curve {
+                            curve: Curve::Nurbs(Arc::new(curve)),
+                            interval,
+                        },
+                    ));
                 }
-                edges.push((
-                    piece.edge,
-                    before,
-                    EdgeShape::Curve {
-                        curve: Curve::Nurbs(Arc::new(curve)),
-                        interval,
-                    },
-                ));
                 let pc = line(
                     Point2::new(0.0, rim.v),
                     Vec2::new(dir, 0.0),

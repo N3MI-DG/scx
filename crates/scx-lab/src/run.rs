@@ -36,10 +36,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, carry};
+use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, VertexId, carry};
 pub use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -48,7 +48,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::case::{
     Bend, BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
@@ -226,7 +226,7 @@ impl PointReport {
     #[must_use]
     pub fn json(&self) -> Json {
         let modes = self.modes.iter().map(mode_json).collect::<Vec<_>>();
-        Json::obj()
+        let mut j = Json::obj()
             .with("case", self.case.name.as_str())
             .with("params", point_json(&self.case.point))
             .with("modes", modes)
@@ -234,7 +234,12 @@ impl PointReport {
             .with("outcomes_agree", self.agreement.outcomes)
             .with("bodies_agree", self.agreement.bodies.map(Verdict::name))
             .with("volume_gap", self.agreement.volume_gap)
-            .with("rank", u64::from(self.rank()))
+            .with("rank", u64::from(self.rank()));
+        let reduced = self.case.reduced();
+        if !reduced.is_empty() {
+            j = j.with("reduced", reduced);
+        }
+        j
     }
 }
 
@@ -342,6 +347,8 @@ struct Made {
     tags: BTreeMap<FaceId, Tags>,
     owed: BTreeSet<String>,
     warnings: BTreeSet<String>,
+    /// A blend's own faces (none carries an input face's origin), for its rails gate.
+    rounds: BTreeSet<FaceId>,
 }
 
 impl Made {
@@ -360,6 +367,7 @@ impl Made {
             tags,
             owed: BTreeSet::new(),
             warnings: BTreeSet::new(),
+            rounds: BTreeSet::new(),
         }
     }
 
@@ -757,6 +765,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 warnings,
                 body: done.body,
                 tags,
+                rounds: BTreeSet::new(),
             }
             .live())
         }
@@ -789,6 +798,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 warnings,
                 body: done.body,
                 tags,
+                rounds: BTreeSet::new(),
             }
             .live())
         }
@@ -798,15 +808,38 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             kind,
             size,
             overflow,
+            law,
         }) => {
             let m = get(*body)?;
             let edges = blend_edges(case, i, m, from)?;
-            let (size, section) = match kind {
-                BlendKind::Round => (Size::Radius(mm(*size)), Section::Circle),
-                BlendKind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(*size))), Section::Chord),
+            let (size, section, asked) = match (kind, law) {
+                (BlendKind::Round, Some(law)) => {
+                    let (start, run) = law_run(&m.body, &edges, law.start)
+                        .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
+                    let spline = law.spline();
+                    let values: Vec<Length> = spline.radii.iter().map(|&r| mm(r)).collect();
+                    let law = EdgeLaw::bspline(
+                        Measure::Radius,
+                        LawRound::RollingBall,
+                        spline.degree,
+                        &spline.knots,
+                        &values,
+                        start,
+                    )
+                    .map_err(|e| not_made!(i, e, no_entities))?;
+                    (Size::law(law), Section::Circle, run)
+                }
+                (BlendKind::Round, None) => {
+                    (Size::Radius(mm(*size)), Section::Circle, edges.clone())
+                }
+                (BlendKind::Chamfer, _) => (
+                    Size::Chamfer(Chamfer::Equal(mm(*size))),
+                    Section::Chord,
+                    edges.clone(),
+                ),
             };
             let ask = BlendAsk {
-                edges: edges.clone(),
+                edges: asked,
                 size,
                 section,
             };
@@ -828,6 +861,12 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 })?
                 .done;
             let mut tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
+            let rounds = done
+                .body
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|f| !tags.contains_key(f))
+                .collect();
             joined_origins(&m.body, &m.tags, &edges, &done.body, &mut tags);
             let (owed, warnings) = debt_of(&done.report.warnings);
             Ok(Made {
@@ -835,10 +874,115 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 warnings,
                 body: done.body,
                 tags,
+                rounds,
             }
             .live())
         }
         None => Err(lab_refusal(i, "lab_no_node")),
+    }
+}
+
+/// Where a round's law starts and its edges in order from there (PF6354), as SolidCraft's
+/// variable fillet hands them to scx: one edge from its end nearest `start` (the first end on
+/// a tie); several, one open chain from its end (a vertex only one of them has) nearest
+/// `start`, each edge after the one it joins, any left over last for the blend to refuse. A
+/// closed chain runs from its vertex nearest `start`, along the first listed edge there. None
+/// for an edge not in the body.
+fn law_run(body: &Brep, edges: &[EdgeId], start: [f64; 3]) -> Option<(VertexId, Vec<EdgeId>)> {
+    let far = |v: VertexId| {
+        body.vertex(v).map_or(f64::INFINITY, |x| {
+            let p = x.point();
+            let d = [p.x - start[0], p.y - start[1], p.z - start[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+    };
+    let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
+    if let [e] = edges {
+        let [a, b] = ends(*e)?;
+        return Some((if far(a) <= far(b) { a } else { b }, vec![*e]));
+    }
+    let mut uses: Vec<(VertexId, usize)> = Vec::new();
+    for &e in edges {
+        for v in ends(e)? {
+            match uses.iter_mut().find(|(w, _)| *w == v) {
+                Some((_, n)) => *n += 1,
+                None => uses.push((v, 1)),
+            }
+        }
+    }
+    let from = uses
+        .iter()
+        .filter(|(_, n)| *n == 1)
+        .map(|(v, _)| *v)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .or_else(|| {
+            // closed: from its vertex nearest `start`
+            uses.iter()
+                .map(|(v, _)| *v)
+                .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        })?;
+    let mut run: Vec<EdgeId> = Vec::with_capacity(edges.len());
+    let mut at = from;
+    while let Some((e, [a, b])) = edges.iter().filter(|e| !run.contains(e)).find_map(|&e| {
+        ends(e)
+            .filter(|[a, b]| *a == at || *b == at)
+            .map(|x| (e, x))
+    }) {
+        run.push(e);
+        at = if a == at { b } else { a };
+    }
+    let rest: Vec<EdgeId> = edges.iter().filter(|e| !run.contains(e)).copied().collect();
+    run.extend(rest);
+    Some((from, run))
+}
+
+/// The samples a rails gate takes along each rail edge.
+const RAIL_SAMPLES: usize = 32;
+
+/// A variable round's rails gate ([`crate::law`]) on `body`, `rounds` the faces the round
+/// made: each edge between one of them and a face it did not make, sampled, its samples away
+/// from the path's ends measured against the law. Why it fails, or none. It measures the rail
+/// edges there are and fails when no sample was taken at all; it does not prove that they
+/// cover the whole path on both faces.
+fn rails_unmet(
+    body: &Brep,
+    rounds: &BTreeSet<FaceId>,
+    law: &crate::law::Law,
+    rails: &crate::law::Rails,
+) -> Option<String> {
+    // (beyond the allowance, the miss, its share, the allowance)
+    let mut worst: Option<(f64, f64, f64, f64)> = None;
+    let mut taken = 0_usize;
+    for e in body.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        let made = faces.iter().filter(|f| rounds.contains(f)).count();
+        if made == 0 || made == faces.len() {
+            continue;
+        }
+        let allow = rails.tol + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        for k in 0..RAIL_SAMPLES {
+            let t = interval.min()
+                + (k as f64 + 0.5) / RAIL_SAMPLES as f64 * (interval.max() - interval.min());
+            let p = curve.point(t);
+            let Some((miss, s)) = rails.miss(law, [p.x, p.y, p.z]) else {
+                continue;
+            };
+            taken += 1;
+            let over = miss.abs() - allow;
+            if worst.is_none_or(|w| over > w.0) {
+                worst = Some((over, miss, s, allow));
+            }
+        }
+    }
+    match worst {
+        None => Some("rails: no rail sample (no edge between the round and its faces)".to_string()),
+        Some((over, miss, s, allow)) if over > 0.0 => Some(format!(
+            "rails off the law by {miss:.3e} mm at share {s:.4} (allowed {allow:.1e}, {taken} samples)"
+        )),
+        Some(_) => None,
     }
 }
 
@@ -1023,6 +1167,7 @@ fn to_nurbs(m: &Made, node: usize) -> Result<(Made, Converted), String> {
         tags: m.tags.clone(),
         owed: m.owed.clone(),
         warnings: m.warnings.clone(),
+        rounds: m.rounds.clone(),
     };
     Ok((made, c))
 }
@@ -1482,6 +1627,12 @@ fn report_on(
                     .unmet
                     .push(format!("{n}: {got} {what}, expected {w}"));
             }
+        }
+        if let Some(rails) = &e.rails
+            && let Some(Node::Blend { law: Some(law), .. }) = case.nodes.get(n)
+            && let Some(why) = rails_unmet(&m.body, &m.rounds, law, rails)
+        {
+            report.unmet.push(format!("{n}: {why}"));
         }
     }
     let t3 = clock();

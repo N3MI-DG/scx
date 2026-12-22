@@ -10,9 +10,10 @@
 //!   is a hole of it (a boss's foot, a pocket's or hole's rim): the loop is taken off and the
 //!   neighbour's own surface covers the gap. No geometry is computed, so the neighbour may be
 //!   any surface.
-//! - **Collapse.** The piece has one cycle running over three or four distinct analytic or
-//!   NURBS neighbours, with one spoke edge (not on `G`) at each junction between two runs. Three
-//!   neighbours meet at one point: the junctions merge there and the spokes extend to it.
+//! - **Collapse.** One cycle runs over distinct neighbours with a single
+//!   spoke outside the gap at each junction. Three analytic or NURBS
+//!   neighbours, or more planes around a truncated apex, can meet in
+//!   a point. The junctions merge there and the spokes extend to it.
 //!   Four neighbours close to an edge: for each pair of opposite neighbours `(n_t, n_t+2)`
 //!   the two junction pairs move to where the spokes meet the opposite face, and the new
 //!   edge is the closed-form intersection of the pair through both points. Exactly one
@@ -1590,6 +1591,8 @@ fn plan(
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
             } else if net_apart(work, f, &reached, touch)?
                 || flat_apart(body, f, &added.pieces, &faces, zone, work.tol)
+                || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
+                || outside_trim(work, f, held, &hull)?
             {
                 clear.insert(f);
             }
@@ -1717,7 +1720,7 @@ fn bounds_region(made: &Brep, f: FaceId) -> bool {
 /// out. A patch whose box does not is split in halves both ways and tried again; a point of
 /// the surface inside a box, or a piece no wider than the zone that still meets one, means
 /// the face is not shown apart (`false`). Each patch box read charges one unit of the
-/// operation's budget, and running out is not apart. The material the heal adds or takes
+/// operation's budget, and running out is an error, not a face that is met. The material the heal adds or takes
 /// off lies in those boxes (the deleted faces' and the patch's), so a face apart from them
 /// meets none of it, whatever its kind (the pin builds the patch and never rejects it on a
 /// contact, `SmFeatureExecutive::ValidatePatch`, WR-640).
@@ -1759,9 +1762,7 @@ fn net_apart(
         }
         let (ku, kv) = (piece.knots(ParamAxis::U), piece.knots(ParamAxis::V));
         for &[su, sv] in piece.patch_tree().patches() {
-            if work.budget.charge(1).is_err() {
-                return Ok(false);
-            }
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
             let b = patch_box(&piece, su, sv);
             if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return Ok(false);
@@ -2371,6 +2372,77 @@ fn flat_apart(
         boxes.push(b);
     }
     misses_boxes(face.surface(), held, &boxes, tol)
+}
+
+/// A planar component can share a support with a growing neighbour
+/// but be on the far side of a cut. Its rectangular bounds may cover
+/// the gap. Try a separating direction in the plane, chosen from the
+/// two box centres. Every linear extremum on a bounded plane patch
+/// lies on its rim. Enclose the full curves, including their accuracy,
+/// and all eight corners of the reach in this frame.
+fn rim_apart(
+    body: &Brep,
+    f: FaceId,
+    held: Held,
+    hull: &Extent3d,
+    zone: f64,
+    tol: f64,
+) -> Option<bool> {
+    let face = body.face(f)?;
+    let Surface::Plane(plane) = face.surface() else {
+        return None;
+    };
+    if face.record().is_bounded_region() != Some(true) {
+        return None;
+    }
+    let d = held.world(hull.mid()) - face.bounding_box()?.mid();
+    let z = plane.frame().z().as_vec();
+    let y = z.cross(d).normalized()?.as_vec();
+    let x = y.cross(z).normalized()?.as_vec();
+    let frame = Held::along([x, y, z]);
+    let extent = frame.hull(held.corners(hull))?;
+    let uses: Vec<_> = face.uses().map(|u| u.record().clone()).collect();
+    let rim = edges_box(body, frame, &uses).ok()?;
+    let grow = face.accuracy().map_or(0., |a| a.length().mm()) + zone;
+    Some(rim.expanded(grow)?.are_disjoint(&extent, tol))
+}
+
+/// No single separating axis need exist for a concave planar trim.
+/// The projection of the reach lies in the rectangle enclosing its
+/// eight projected corners. Only accept a proof for the entire cell,
+/// including the accuracy of the rim and the distance allowance.
+/// Running out of work is an error, not a face that is met: this is the last clearance test.
+fn outside_trim(
+    work: &mut Work<'_, '_>,
+    f: FaceId,
+    held: Held,
+    hull: &Extent3d,
+) -> Result<bool, LocalError> {
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(false);
+    };
+    for _ in face.uses() {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+    }
+    let grow =
+        face.rim_accuracy().map_or(0., |a| a.length().mm()) + work.res.zone().mm() + work.tol;
+    let mut bounds: Option<Extent2d> = None;
+    for p in held.corners(hull) {
+        let Some(point) = Extent3d::hull([p]) else {
+            return Ok(false);
+        };
+        let [u, v] = plane.foot_over(&point, grow);
+        let Some(b) = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi) else {
+            return Ok(false);
+        };
+        bounds = Some(bounds.map_or(b, |r| r.union(b)));
+    }
+    let outside =
+        bounds.and_then(|cell| face.side_of_cell(cell)) == Some(scx_brep::UvSide::Outside);
+    work.stop.check().map_err(|_| LocalError::Stopped)?;
+    Ok(outside)
 }
 
 /// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that
@@ -4045,7 +4117,8 @@ fn ring_pieces(
 
 /// [`ring_pieces`] of one deleted face: its surface `s` over `over`, each piece's box grown
 /// by `grow`; `None` where it has no exact NURBS image or a piece's feet on the closed
-/// edge `curve` (over `ivl`) span half of it or more.
+/// edge `curve` (over `ivl`) span half of it or more. Running out of work is an error, not the
+/// one box, which could name a face the pieces clear.
 fn surface_pieces(
     work: &mut Work<'_, '_>,
     s: &Surface,
@@ -4066,9 +4139,7 @@ fn surface_pieces(
         let mut piece: Option<Extent3d> = None;
         let mut feet = Vec::with_capacity(4 * group.len());
         for &[su, sv] in group {
-            if work.budget.charge(1).is_err() {
-                return Ok(None);
-            }
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
             let b = patch_box(&net, su, sv);
             if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return Ok(None);
@@ -5024,6 +5095,153 @@ fn unbounded(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
     Ok(on_axis(cyl.frame(), circle.frame()).is_some())
 }
 
+#[derive(Clone, Copy)]
+enum PlanarEnd {
+    Apex,
+    Ridge(usize),
+}
+
+/// A polygon truncating an apex has one straight spoke per vertex.
+/// Four spokes can also meet in two pairs very close to a tip.
+/// Choose the first meetings along the spokes before testing their
+/// separation. A small miss from one spoke does not bound the ridge.
+fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<PlanarEnd> {
+    let [id] = faces else { return None };
+    let cap = body.face(*id)?;
+    if cap.loops().len() != 1 || !matches!(cap.surface(), Surface::Plane(_)) {
+        return None;
+    }
+    let ray = |r: &Run| {
+        let v = body.vertex(r.junction)?;
+        let mut edges = v.edges().filter(|e| e.fins().all(|f| f.face != *id));
+        let e = edges.next()?;
+        if edges.next().is_some()
+            || e.fins().len() != 2
+            || !matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        let other = if e.start().id() == v.id() {
+            e.end()
+        } else {
+            e.start()
+        };
+        Some((
+            v.point(),
+            (v.point() - other.point()).normalized()?.as_vec(),
+        ))
+    };
+    let hit = |i: usize| {
+        let (a, t) = ray(runs.get(i)?)?;
+        let Surface::Plane(plane) = body.face(runs.get((i + 2) % runs.len())?.face)?.surface()
+        else {
+            return None;
+        };
+        let n = plane.frame().z().as_vec();
+        let den = n.dot(t);
+        if den.abs() <= 128. * f64::EPSILON {
+            return None;
+        }
+        let travel = (plane.frame().origin() - a).dot(n) / den;
+        (travel.is_finite() && travel > tol).then_some(a + t * travel)
+    };
+    if runs.len() > 4 {
+        // A small perpendicular miss from every infinite line does not
+        // put the finite ends together, particularly for shallow spokes.
+        // Parameterize the rays by the travel of the cap. The first
+        // closing side gives the event at which to compare all vertices.
+        let Surface::Plane(plane) = cap.surface() else {
+            return None;
+        };
+        let axis = plane.frame().z().as_vec();
+        let normal = axis * ray(runs.first()?)?.1.dot(axis).signum();
+        let mut spokes = Vec::with_capacity(runs.len());
+        for r in runs {
+            let (p, v) = ray(r)?;
+            let speed = v.dot(normal);
+            if speed <= 128. * f64::EPSILON {
+                return None;
+            }
+            spokes.push((p, v / speed));
+        }
+        let mut first = f64::INFINITY;
+        for (&(p, u), &(q, v)) in spokes.iter().zip(spokes.iter().cycle().skip(1)) {
+            let edge = q - p;
+            let rate = edge.dot(u - v);
+            if rate > 0. {
+                first = first.min(edge.dot(edge) / rate);
+            }
+        }
+        if !first.is_finite() || first <= 0. {
+            return None;
+        }
+        // The diagonal bounds every pair, in linear time and with no
+        // dependence on which lid vertex started the walk. A finite
+        // multi-sided ridge needs a separate construction.
+        let ends = Extent3d::hull(spokes.into_iter().map(|(p, v)| p + v * first))?;
+        if ends.min().distance(ends.max()) > body.resolution().zone().mm() {
+            return None;
+        }
+    }
+    let tip = hit(0)?;
+    let zone = body.resolution().zone().mm();
+    let mut seen = BTreeSet::new();
+    for r in runs {
+        if r.bounds.len() != 1
+            || !seen.insert(r.face)
+            || !matches!(body.face(r.face)?.surface(), Surface::Plane(_))
+        {
+            return None;
+        }
+        let (p, v) = ray(r)?;
+        let to = tip - p;
+        if !to.is_finite() || to.dot(v) <= tol || to.cross(v).length() > tol {
+            return None;
+        }
+    }
+    if let [r0, r1, r2, r3] = runs {
+        // Point i lies on spokes i and i+1. For each of the two
+        // possible ridges the ends are opposite points in this list.
+        let points = [tip, hit(1)?, hit(2)?, hit(3)?];
+        let mut pick = None;
+        for (i, r) in [r0, r1, r2, r3].into_iter().enumerate() {
+            let (origin, dir) = ray(r)?;
+            let previous = (i + 3) % 4;
+            let here = *points.get(i)?;
+            let back = *points.get(previous)?;
+            let delta = (here - back).dot(dir);
+            if delta.abs() <= 128. * f64::EPSILON * here.distance(origin) {
+                continue;
+            }
+            let t = if delta < 0. { i % 2 } else { previous % 2 };
+            if pick.is_some_and(|p| p != t) {
+                return None;
+            }
+            pick = Some(t);
+        }
+        // Meeting points are obtained by extending the finite
+        // spokes. Allow for rounding in those extensions right at
+        // the coincidence threshold.
+        let scale = runs
+            .iter()
+            .filter_map(|r| body.vertex(r.junction))
+            .map(|v| tip.distance(v.point()))
+            .fold(0., f64::max);
+        if let Some(t) = pick
+            && points.get(t)?.distance(*points.get(t + 2)?) > zone + 128. * f64::EPSILON * scale
+        {
+            return Some(PlanarEnd::Ridge(t));
+        }
+    }
+    Some(PlanarEnd::Apex)
+}
+
 /// Plans a collapse of the one cycle `c` (module docs).
 fn collapse(
     work: &mut Work<'_, '_>,
@@ -5063,7 +5281,10 @@ fn collapse(
                 .face(r.face)
                 .is_some_and(|f| is_analytic(f.surface()))
         });
-    if k != 3 && k != 4 && !stack {
+    let end = (k >= 4 && !stack)
+        .then(|| planar_end(work.body, faces, &runs, work.tol))
+        .flatten();
+    if k != 3 && k != 4 && !stack && end.is_none() {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
             count: k,
@@ -5080,7 +5301,7 @@ fn collapse(
     // perf: a stack cycle (six runs or more read as a stack, PF3200) copies the plan and the
     // continued surfaces once before its attempt; no other cycle does.
     let before = stack.then(|| (plan.clone(), work.wide.clone()));
-    let closed = collapse_runs(work, faces, (runs, stack), given, plan);
+    let closed = collapse_runs(work, faces, (runs, stack, end), given, plan);
     match closed {
         Err(
             LocalError::Stopped
@@ -5109,7 +5330,7 @@ fn collapse(
 fn collapse_runs(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
-    (runs, stack): (Vec<Run>, bool),
+    (runs, stack, end): (Vec<Run>, bool, Option<PlanarEnd>),
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
@@ -5254,7 +5475,7 @@ fn collapse_runs(
         }
     }
 
-    // The candidates: one point for three runs, each opposite pair for four.
+    // One point for three runs or a common apex, opposite pairs for a ridge.
     let mut found: Vec<Candidate> = Vec::new();
     if stack {
         // Each stacked face is one surface with itself, and the caps are apart across the
@@ -5300,12 +5521,15 @@ fn collapse_runs(
             }
             .into());
         }
-    } else if k == 3 {
+    } else if k == 3 || matches!(end, Some(PlanarEnd::Apex)) {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
             found.push(cand);
         }
     } else {
         for t in 0..2 {
+            if matches!(end, Some(PlanarEnd::Ridge(pick)) if t != pick) {
+                continue;
+            }
             match meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior) {
                 Ok(Some(cand)) => found.push(cand),
                 Ok(None) => {}
@@ -7993,7 +8217,18 @@ fn meet_edge(
         pieces = Some(found);
         (pa, pb)
     };
-    if pa.distance(pb) <= tol {
+    // The intersection tolerance bounds the surface residual.
+    // The length of a straight ridge uses the coincidence zone.
+    let reach = if spokes.iter().all(|(_, c)| matches!(c, Curve::Line(_)))
+        && runs.iter().all(|r| {
+            body.face(r.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        }) {
+        work.res.zone().mm()
+    } else {
+        tol
+    };
+    if pa.distance(pb) <= reach {
         return Ok(None);
     }
     let (ja, jb) = (
@@ -8920,7 +9155,7 @@ fn apply(
         touched.insert(f);
     }
     // A face on a NURBS surface, or with a NURBS edge, has pcurves with no closed form: they
-    // are fitted (FT6), as the face replacement's are. Every other face's are exact.
+    // are fitted (FT6), as the face replacement's are. Analytic faces try exact trims first.
     let mut raised = Vec::new();
     for &f in &touched {
         pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
@@ -9004,7 +9239,7 @@ fn apply(
     Ok((made, changes, raised, turned))
 }
 
-/// Writes face `f`'s pcurves: fitted where [`fitted`] says, else exact.
+/// Writes face `f`'s pcurves, preferring exact analytic trims.
 fn pcurves(
     draft: &mut Draft,
     f: FaceId,
@@ -9013,6 +9248,18 @@ fn pcurves(
     budget: &mut Budget,
     raised: &mut Vec<Raise>,
 ) -> Result<(), LocalError> {
+    let fit_error = |e: scx_brep::PcurveWriteError| match e {
+        _ if cx.stop.is_set() => LocalError::Stopped,
+        scx_brep::PcurveWriteError::Fit {
+            cause: scx_brep::FitCause::Stopped,
+            ..
+        } => LocalError::Stopped,
+        scx_brep::PcurveWriteError::Fit {
+            cause: scx_brep::FitCause::Exhausted(x),
+            ..
+        } => CurveError::Exhausted(x).into(),
+        other => LocalDefect::Pcurves(other).into(),
+    };
     if fitted(draft, f, plan) {
         // A ring's new edge built on a decided section (row PF1146, [`ring`] under
         // `Proofs::Sample`), on a face still on the surface the section was traced on, takes
@@ -9041,15 +9288,24 @@ fn pcurves(
             .collect();
         let fit = draft
             .write_pcurves_fitting_given(f, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
-            .map_err(|e| match cx.stop.check() {
-                Err(_) => LocalError::Stopped,
-                Ok(()) => LocalDefect::Pcurves(e).into(),
-            })?;
+            .map_err(fit_error)?;
         raised.extend(fit.into_iter().filter_map(|u| u.raise));
     } else {
-        draft
-            .write_pcurves(f, cx.doc)
-            .map_err(LocalDefect::Pcurves)?;
+        // A retained analytic edge need not have an exact pcurve on its
+        // support (e.g. an oblique circle on a sphere). Require a proved
+        // fit within the existing tolerance, even in sampling mode.
+        match draft.write_pcurves(f, cx.doc) {
+            Ok(()) => {}
+            Err(e @ scx_brep::PcurveWriteError::NeedsFit { .. }) => {
+                let fit = draft
+                    .write_pcurves_fitting(f, cx.doc, Proofs::Prove, budget, cx.stop)
+                    .map_err(fit_error)?;
+                if !fit.iter().all(|u| u.proved && u.raise.is_none()) {
+                    return Err(LocalDefect::Pcurves(e).into());
+                }
+            }
+            Err(e) => return Err(LocalDefect::Pcurves(e).into()),
+        }
     }
     Ok(())
 }
