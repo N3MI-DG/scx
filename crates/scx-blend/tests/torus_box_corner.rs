@@ -89,6 +89,81 @@ fn a_torus_box_corner_rounded_one_has_no_crease() {
     corner(1.0, 7_566.045_733);
 }
 
+/// A point on each of the sixteen cut curves, and one on each of the four upright edges.
+fn every_pick() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let (a, z) = (13.508_954_444_559_343, 4.910_748_522_530_022);
+    let (mut curves, mut uprights) = (Vec::new(), Vec::new());
+    for s in [-1.0, 1.0] {
+        for t in [-1.0, 1.0] {
+            uprights.push([16.0 * s, 16.0 * t, 0.0]);
+            for sz in [-1.0, 1.0] {
+                curves.push([16.0 * s, a * t, z * sz]);
+                curves.push([a * t, 16.0 * s, z * sz]);
+            }
+        }
+    }
+    (curves, uprights)
+}
+
+/// Every cut curve rounded `r` and every upright edge `k` in one blend, against the rolling
+/// ball's volume `truth`: row `PF6158`. The ball of `r` inside the torus rolls along the flat
+/// walls and round the upright rounds' cylinders, its centre on the torus of tube `5 - r` and
+/// `r` off the walls (at a corner on the cylinder of radius `k + r` about the upright round's
+/// axis); the volume is `2 z dx^dy` integrated over the torus outside its contact and over
+/// the band of arcs between its two contacts (Gauss-Legendre, 24 to 96 points agreeing to
+/// 1e-9). The corner's face before that row cut the upright round at a constant height,
+/// 1.2 mm3 above the ball's at `r` 1.
+fn every_edge(proofs: Proofs, r: f64, k: f64, truth: f64) {
+    let b = body();
+    let (curves, uprights) = every_pick();
+    let ask = |pts: &[[f64; 3]], size: f64| scx_blend::BlendAsk {
+        edges: edges_at(&b, pts),
+        size: scx_blend::Size::Radius(mm(size)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let asks = [ask(&curves, r), ask(&uprights, k)];
+    assert_eq!((asks[0].edges.len(), asks[1].edges.len()), (16, 4));
+    let done = with_proofs(proofs, |cx| {
+        scx_blend::blend_with(&b, &asks, &scx_blend::BlendOptions::default(), cx)
+    })
+    .unwrap();
+    let body = done.done.body;
+    let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.class, Class::Solid);
+    let v = vol(&body);
+    assert!(
+        (v - truth).abs() < 1e-8 * truth,
+        "{v} against the ball's {truth}, {} faces",
+        body.faces().count()
+    );
+}
+
+/// The pin gives 7545.050634 (case lab point `corner_1`).
+#[test]
+fn every_edge_of_a_torus_box_rounded_one_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 1.0, 1.0, 7_545.050_625_303);
+}
+
+/// The pin gives 7579.967353 (case lab point `corner_half`).
+#[test]
+fn every_edge_of_a_torus_box_rounded_half_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 0.5, 0.5, 7_579.967_341_953);
+}
+
+/// The proving mode builds the same body.
+#[test]
+fn every_edge_of_a_torus_box_rounded_one_is_the_rolling_ball_s_proving() {
+    every_edge(Proofs::Prove, 1.0, 1.0, 7_545.050_625_303);
+}
+
+/// The upright rounds larger and smaller than the curves': the ball rolls round them all the
+/// same (a concave round of any radius has room for it).
+#[test]
+fn every_edge_of_a_torus_box_rounded_one_with_other_uprights_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 1.0, 1.5, 7_556.378_010_283);
+    every_edge(Proofs::Sample, 1.0, 0.5, 7_538.419_563_902);
+}
 /// All sixteen cut curves rounded 0.5, Sample (case lab `torus_box_corner` point `curves`):
 /// before row `PF5935` the mitre at `(-16, 16, -3.37)` was refused as untraced, its rib's end
 /// on the shared row `2.3e-15` short of it where the mirror-image corners' reach it. Now

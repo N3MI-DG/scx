@@ -9668,8 +9668,8 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
-    // the pin's saddle corners of three plane rounds, else the convex rounds ending on a
-    // concave chain (row PF6218, `corner::saddle::rolled`): two kinds of corner the plan
+    // the pin's saddle corners of three plane rounds, else the rounds ending on a chain that
+    // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): two kinds of corner the plan
     // decides, never one tried after the other refused
     let saddle = match corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? {
         Some(saddle) => saddle,
@@ -9775,8 +9775,8 @@ fn saddle_first(
             // both, at R cot(theta) from the vertex along each pair edge (leaning, in an
             // ellipse's arc, at `corner::saddle::leaning_setbacks`); the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
-            // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
-            // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
+            // by ten tolerances, so each keeps a piece ending on the arc. A round ending on a chain
+            // of the other bend (`corner::saddle::rolled`, rows PF6218, PF6158) is a line between two
             // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
             // NURBS image within the resolution), its round leaving each side along a line at
             // R cot(phi / 2) off it, and was taken only where each pair edge's run (on through

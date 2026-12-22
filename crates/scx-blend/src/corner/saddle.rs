@@ -106,14 +106,19 @@ pub(crate) struct Saddle {
     pub(crate) corners: Vec<SaddleCorner>,
 }
 
-/// The convex rounds first where a convex round ends on a chain of concave ones (row
-/// `PF6218`): a corner of three asked edges, each a ball's circular round, one convex (`odd`)
-/// and two concave of one radius (the pair; the convex radius may differ), its other edges at
-/// the vertex only seams (both sides one face). The convex edge is a line between two flat faces
+/// The odd rounds first where a round ends on a chain of two that bend the other way (rows
+/// `PF6218` and `PF6158`): a corner of three asked edges, each a ball's circular round, one of
+/// one bend (`odd`) and two of the other of one radius (the pair; the odd radius may differ),
+/// its other edges at the vertex only seams (both sides one face). Either bend may be the odd
+/// one: the body and its complement round alike, a convex round of the one the concave round of
+/// the other. A sphere under a box has the convex edge odd (row `PF6218`, told below), a torus
+/// cut by a box the concave one (row `PF6158`: the box's upright edge filled first, then the
+/// ball inside the torus rolls along the cut curves and round the upright round's cylinder, its
+/// contact there no curve of constant height). The odd edge is a line between two flat faces
 /// (the sides, each proved a plane over its face: a plane or a NURBS image within the
 /// resolution of one), each holding one pair edge; the pair's shared face (the floor) bends both ways
 /// at the vertex, read from its own geometry, so a face and its NURBS image are one answer.
-/// The convex round runs between the sides, so once it is built the floor meets it along an
+/// With the convex edge odd, the convex round runs between the sides, so once it is built the floor meets it along an
 /// arc tangent to both pair edges' pieces, and the concave ball rolls on along that arc round
 /// the convex round: every edge rounded at its asked radius, the closing of the opened body
 /// (a box's edges rounded, then its junction with a sphere, at any turn of the sphere's seam).
@@ -123,9 +128,9 @@ pub(crate) struct Saddle {
 /// a cylinder, either's NURBS image) the pin's one pass stays: on a plane it is the ball's
 /// own sweep (row `PF2308`); on a cylinder the two differ and are judged under row `PF6243`.
 ///
-/// Room: the convex round leaves each side along a line parallel to the convex edge, at its
+/// Room: the odd round leaves each side along a line parallel to the odd edge, at its
 /// setback `R cot(phi / 2)` (`phi` the sides' wedge, read from the pair edges' far ends off
-/// the convex edge's line); each pair edge must reach past every such line on it (the corners
+/// the odd edge's line, one angle whichever side of it the body lies); each pair edge must reach past every such line on it (the corners
 /// at both its ends) by ten tolerances, so the first pass leaves it a piece ending on the arc.
 /// A pair edge is read with the edges it runs on into through vertices where only a seam
 /// parts its smooth curve ([`pair_run`]: never across a turn or the plan's chain break; row
@@ -134,11 +139,11 @@ pub(crate) struct Saddle {
 /// far end; the second pass rounds what the first left of the whole run. A run that
 /// does not reach past the setbacks leaves the plan on the pin's one pass.
 ///
-/// Taken only where every Mixed corner of the plan is one, so each pass's corners are of one
-/// convexity; the first pass is every convex asked edge. A corner whose style is the
+/// Taken only where every Mixed corner of the plan is one and their odd edges bend alike, so
+/// each pass's corners are of one convexity; the first pass is every asked edge of that bend. A corner whose style is the
 /// setback's ([`crate::CornerChoice::Setback`]) is none. `None` where no corner is one or
 /// another Mixed corner is not. With geometry promotion disabled (`promotes` false, row
-/// `PF6194`) the convex edge must be a stored line and the sides stored planes: no NURBS edge
+/// `PF6194`) the odd edge must be a stored line and the sides stored planes: no NURBS edge
 /// or side is recognized, and such a corner keeps the one pass. Work: topology, and one foot
 /// of each corner's vertex on its floor (a NURBS floor's certified search).
 ///
@@ -168,8 +173,10 @@ pub(crate) fn rolled(
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
     };
     let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
-    // each corner, its setback and its pair edges' spans off its convex edge's line
+    // each corner, its setback and its pair edges' spans off its odd edge's line
     let mut found: Vec<(SaddleCorner, f64, [f64; 2])> = Vec::new();
+    // the bend of every corner's odd edge, set by the first corner
+    let mut odd_bend: Option<Bend> = None;
     for c in plan.corners() {
         if !matches!(
             c.kind(),
@@ -187,9 +194,14 @@ pub(crate) fn rolled(
                 .collect()
         };
         let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
-        let (&[odd], &[a, b]) = (convex.as_slice(), concave.as_slice()) else {
-            return Ok(None);
+        let (bend, odd, a, b) = match (convex.as_slice(), concave.as_slice()) {
+            (&[odd], &[a, b]) => (Bend::Convex, odd, a, b),
+            (&[a, b], &[odd]) => (Bend::Concave, odd, a, b),
+            _ => return Ok(None),
         };
+        if *odd_bend.get_or_insert(bend) != bend {
+            return Ok(None);
+        }
         if blended.len() != 3
             || !c.others().iter().all(|&e| seam(e))
             || !blended.iter().all(|&e| ball_round(plan, asks, e))
@@ -227,7 +239,7 @@ pub(crate) fn rolled(
         if !bends_both_ways(k, r, tol) {
             return Ok(None);
         }
-        // the sides' wedge and each pair edge's span, off the convex edge's line
+        // the sides' wedge and each pair edge's span, off the odd edge's line
         // with geometry promotion disabled (row PF6194) only a stored line is a line: a NURBS
         // edge is not read as one, and the corner stays on the one pass
         if !promotes
@@ -260,8 +272,8 @@ pub(crate) fn rolled(
         };
         let (ua, ub) = (off(end_a), off(end_b));
         // each side a plane over its whole face, read from its geometry: a plane, or a NURBS
-        // surface proved within the resolution of one (`flat::proved_plane`), so the convex
-        // round leaves it along a line at the setback off the convex edge's line
+        // surface proved within the resolution of one (`flat::proved_plane`), so the odd
+        // round leaves it along a line at the setback off the odd edge's line
         for e in [a, b] {
             let side: Vec<FaceId> = faces_of(e).into_iter().filter(|f| fo.contains(f)).collect();
             let &[side] = side.as_slice() else {
@@ -312,9 +324,9 @@ pub(crate) fn rolled(
             [la, lb],
         ));
     }
-    if found.is_empty() {
+    let (Some(odd_bend), false) = (odd_bend, found.is_empty()) else {
         return Ok(None);
-    }
+    };
     // room along each pair edge's run for every corner's setback on it, summed
     for (c, _, spans) in &found {
         for (run, span) in c.runs.iter().zip(spans) {
@@ -331,7 +343,7 @@ pub(crate) fn rolled(
     let first: Vec<EdgeId> = plan
         .chains()
         .iter()
-        .filter(|c| c.bend() == Bend::Convex)
+        .filter(|c| c.bend() == odd_bend)
         .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
         .collect();
     Ok(Some(Saddle {
