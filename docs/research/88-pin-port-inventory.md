@@ -143838,6 +143838,6 @@ measured from the cylinder's own origin, so one solid drawn two ways got two cor
   about 8e-9 for each mm, and the unrounded disc's 6e-11. The estimate does not count it. The test measures both in one pose.
 - The case lab: `round`'s options take `setback: d` (every corner of three or more picked edges), and the new case
   `flat_disc_corner` reaches this code, which no lab case did (a run with the cylinder's spring made to fail turned no lab test
-  red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over five drawings.
+  red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over four drawings.
 - sampled: none new. retries: none. slow-downs: a few additions a spring, not measured.
 - Apart: the least fill degree that certifies jumps by about 0.13 mm^3 as an input crosses its line (row PF6595).
