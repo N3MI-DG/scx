@@ -22,7 +22,6 @@ use scx_local::{
     Measure, MeetRefusal, MeetUnsupported, extend_each_other, extend_sheet,
 };
 use scx_make::{Bound, face, sheet};
-use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -30,7 +29,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
-use scx_surface::{Cone, Surface};
+use scx_surface::{Cylinder, Surface};
 
 fn p2(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -228,14 +227,16 @@ fn two_strips_extended_at_each_other_meet_on_their_planes_line() {
     assert!(rel(total_area(&swapped.body), want) < 1e-6);
 }
 
-/// Row `PF6811`, review 1222qS: a strip sewn to the base along a curved edge does not cross it there.
-/// The base is the quarter disc of radius 10; off its side on y = 0 the strip y = -z, off its rim the
-/// cone x² + y² = (10 + z)², both 5 high, with a gap between them at (10, 0, 0). They meet where
-/// x² = 100 + 20 z, up to (√200, -5, 5). The strip is then `√2 ∫ √(100 + 20 z)`, (200^1.5 - 1000) / 30
-/// of it, and the cone `√2 ∫ (10 + z) (π/2 + asin(z / (10 + z)))`, by Simpson's rule here.
+/// Row `PF6811`, review 1222qS: a face sewn to the base along a curved edge does not cross it there.
+/// The base is the quarter disc of radius 10. Off its side on y = 0 stands the trapezoid in y = -z over
+/// x from 0 to 10, 8 at the top, off its rim the quarter cylinder, both 5 high, a gap between them from
+/// (10, 0, 0) up. They meet where x² + z² = 100, up to (√75, -5, 5): the trapezoid becomes
+/// √2 ∫ √(100 - z²) = √2 (5√75 + 100 π/6) / 2, the cylinder 10 ∫ (π/2 + asin(z / 10)) =
+/// 25π + 10 (5 π/6 + √75 - 10).
 #[test]
-fn a_flared_strip_on_a_round_rim_meets_a_flat_one() {
+fn a_cylinder_on_a_round_rim_meets_a_flat_strip() {
     let p = p2;
+    let pi = core::f64::consts::PI;
     let sector = vec![
         Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
         Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(0.0, 10.0), Sense::Forward),
@@ -245,43 +246,41 @@ fn a_flared_strip_on_a_round_rim_meets_a_flat_one() {
     let base = sheet(&[region], &plain(), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
+    // the frame's y is its normal's cross with x, (0, 1, -1) / √2: the strip lies at y < 0 in it
+    let slanted = frame([0.0, 0.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
     let tall = 50f64.sqrt();
-    let flat = frame([0.0, 0.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
-    // the frame's y is its normal's cross with x: (0, 1, -1) / √2, so the strip lies at y < 0 in it
-    let flat = rect_in(&flat, 0.0, -tall, 10.0, 0.0);
-    let cone = Cone::new(plain(), Length::from_mm(10.0), rad(45.0), Sense::Forward).unwrap();
-    let (lo, hi) = (p(0.0, 0.0), p(core::f64::consts::FRAC_PI_2, 5.0));
-    let (lo, hi) = (cone.from_step(lo), cone.from_step(hi));
-    let over = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
-    let flared = face(
-        &Surface::Cone(cone),
-        &Bound::Box(over),
+    let strip = poly_in(
+        &slanted,
+        &[[0.0, -tall], [8.0, -tall], [10.0, 0.0], [0.0, 0.0]],
+    );
+    let cylinder = Cylinder::new(plain(), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let round = 5.0 * pi;
+    let rect = [[0.0, 0.0], [round, 0.0], [round, 5.0], [0.0, 5.0]].map(|[u, v]| p(u, v));
+    let rect = (0..4)
+        .map(|i| Segment::line(rect[i], rect[(i + 1) % 4]))
+        .collect();
+    let rect = Region::new(rect, vec![], doc().resolution()).unwrap();
+    let wall = face(
+        &Surface::Cylinder(cylinder),
+        &Bound::Region(rect),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()
     .body;
-    let s = sewn(&[&base, &flat, &flared]);
-    let picks = [[10.0, -2.5, 2.5], [12.5, 0.0, 2.5]];
-    let out = met(&s, &picks).body;
-    assert_eq!((out.faces().len(), class(&out)), (3, Class::Sheet));
-    assert!(has_vertex(&out, [200f64.sqrt(), -5.0, 5.0], 1e-5));
-    let round = |z: f64| (10.0 + z) * (core::f64::consts::FRAC_PI_2 + fmath::asin(z / (10.0 + z)));
-    let n = 200;
-    let h = 5.0 / f64::from(n);
-    let cone_part: f64 = (0..=n)
-        .map(|i| {
-            let w = if i == 0 || i == n {
-                1.0
-            } else {
-                f64::from(2 + 2 * (i % 2))
-            };
-            w * round(h * f64::from(i)) * h / 3.0
-        })
-        .sum();
-    let flat_part = (200.0 * 200f64.sqrt() - 1000.0) / 30.0;
-    let want = 25.0 * core::f64::consts::PI + 2f64.sqrt() * (flat_part + cone_part);
-    let got = total_area(&out);
-    assert!(rel(got, want) < 1e-6, "{got} vs {want}");
+    let s = sewn(&[&base, &strip, &wall]);
+    let picks = [[9.0, -2.5, 2.5], [10.0, 0.0, 2.5]];
+    let top = 75f64.sqrt();
+    let want = 25.0 * pi
+        + 2f64.sqrt() * 0.5 * (5.0 * top + 100.0 * pi / 6.0)
+        + 25.0 * pi
+        + 10.0 * (5.0 * pi / 6.0 + top - 10.0);
+    for picks in [picks, [picks[1], picks[0]]] {
+        let out = met(&s, &picks).body;
+        assert_eq!((out.faces().len(), class(&out)), (3, Class::Sheet));
+        assert!(has_vertex(&out, [top, -5.0, 5.0], 1e-5));
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-6, "{got} vs {want}");
+    }
 }
 
 /// Two strips of one height (30 degrees, 5 long each) meet on x = y through V, the joint from

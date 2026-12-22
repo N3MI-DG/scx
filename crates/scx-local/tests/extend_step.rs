@@ -7,6 +7,7 @@
 
 use core::f64::consts::PI;
 
+use scx_boolean::{BooleanError, BooleanRefusal};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, EdgeId};
 use scx_check::Class;
@@ -19,9 +20,6 @@ use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Surface};
 
 use crate::common::{doc, edge_through, mm, one_area, plain, rel, stepped, total_area, with_cx};
-
-/// How far along x the walls are moved to stand far from the origin.
-const FAR: f64 = 8_589_934_592.0;
 
 /// A wall over the line from `p` to `q` in z = 0, `up[0]` high at `p` and `up[1]` at `q`.
 type Wall = ([f64; 2], [f64; 2], [f64; 2]);
@@ -132,7 +130,10 @@ fn a_top_at_30_degrees_to_the_crease_steps_beside_a_level_one() {
 /// more, moved 5. To the tolerance one vertex holds both ends (its reach and the edge's, a zone
 /// each); past it the step is an edge longer than both. Either way both tops keep their distance,
 /// no edge is as short as the tolerance and the sheet is Full clean at its own resolution. The same
-/// 2^33 along x (review 1222qS), where the step's own coordinates still differ by what they did.
+/// 2^27 along x (review 1222qS), where 8 roundings of x are a hundredth of the tolerance and more, and
+/// one vertex at 2^33 too. A step a hundredth over the tolerance is not built there: whether it runs into
+/// another face is not decided that finely so far out (the Boolean's reach grows by x's rounding),
+/// and it is refused naming the two vertices. Three times the tolerance it is built.
 #[test]
 fn a_step_shorter_than_the_tolerance_is_one_vertex() {
     let tol = doc().resolution().xsect().mm();
@@ -148,17 +149,34 @@ fn a_step_shorter_than_the_tolerance_is_one_vertex() {
         let slant: Wall = ([0.0, 0.0], [0.0, 20.0], [8.0, 8.0 - 20.0 * slope]);
         let level: Wall = ([0.0, 0.0], [20.0, 0.0], [8.0, 8.0]);
         let along = |(p, q, up): Wall, x: f64| ([p[0] + x, p[1]], [q[0] + x, q[1]], up);
-        for (of, x) in [
-            ([slant, level], 0.0),
-            ([level, slant], 0.0),
-            ([slant, level], FAR),
-            ([level, slant], FAR),
-        ] {
+        let at = [0.0, 134_217_728.0, 8_589_934_592.0];
+        for (of, x) in at
+            .into_iter()
+            .flat_map(|x| [([slant, level], x), ([level, slant], x)])
+        {
             let of = of.map(|w| along(w, x));
             let b = walls(&of);
+            if steps && x > 1e9 && f < 2.0 {
+                let err = with_cx(|cx| {
+                    let picks = tops(&b, &of);
+                    let how = Continuation::Natural;
+                    extend_sheet(&b, &picks, mm(5.0), how, Measure::AllAlong, cx)
+                })
+                .unwrap_err();
+                assert!(
+                    matches!(
+                        err,
+                        LocalError::Boolean(BooleanError::Refused(
+                            BooleanRefusal::VerticesWithinCoincidence { .. }
+                        ))
+                    ),
+                    "{err}"
+                );
+                continue;
+            }
             let out = grown(&b, &tops(&b, &of), 5.0);
             let extra = usize::from(steps);
-            assert_eq!(counts(&out), (7 + extra, 6 + extra), "{f}");
+            assert_eq!(counts(&out), (7 + extra, 6 + extra), "{f} at {x}");
             let want = 520.0 - 200.0 * slope + 100.0 * (sec - 1.0);
             // a corner held by the vertex moves the slanted top's end by up to the tolerance
             assert!((total_area(&out) - want).abs() < 20.0 * tol, "{f}");

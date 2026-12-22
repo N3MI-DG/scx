@@ -2645,6 +2645,40 @@ fn cylinder_corner(far: f64) -> Brep {
     out
 }
 
+/// Row `PF6811`, review 1222qS: face by face too, two ends one vertex holds are one, wherever the
+/// sheet stands. The cylinder above beside a wall whose top falls so that it carries the ruling on by
+/// `f` times the tolerance more than the cylinder's 5: one vertex short of it, a step past it, at the
+/// origin and 2^27 along the ruling.
+#[test]
+fn a_cylinder_and_a_wall_share_a_corner_to_the_tolerance_far_out_too() {
+    let tol = doc().resolution().xsect().mm();
+    for (f, steps) in [(0.0, false), (0.4, false), (0.99, false), (1.01, true)] {
+        let sec: f64 = 1.0 + f * tol / 5.0;
+        let b = cylinder_corner(15.0 - 20.0 * (sec * sec - 1.0).sqrt());
+        let was = counts(&b);
+        for x in [0.0, 134_217_728.0] {
+            let mut d = b.edit();
+            let by = Affine::translation(Vec3::new(0.0, 0.0, x));
+            d.transform(&by, &doc()).unwrap();
+            let b = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+            let tops = [
+                [0.0, 10.0, 15.0],
+                [20.0, 0.0, 15.0 - 10.0 * (sec * sec - 1.0).sqrt()],
+            ]
+            .map(|[p, q, z]| edge_through(&b, [p, q, x + z]));
+            let out = run(&b, &tops, 5.0, Continuation::Natural)
+                .unwrap_or_else(|e| panic!("{f} at {x}: {e}"))
+                .body;
+            let extra = usize::from(steps);
+            assert_eq!(
+                counts(&out),
+                (was.0, was.1 + extra, was.2 + extra),
+                "{f} at {x}"
+            );
+        }
+    }
+}
+
 /// PF6811 (D108) on PF5255, the pin's `a_trimmed_cylinder_moves_on_to_meet_a_slanted_wall` (the
 /// corner solve's secant arm, `trim_extend::corner::reach`, on a curved face that falls short): the
 /// half cylinder's level top beside a flat wall whose top falls 0.5 a unit away from the corner (to

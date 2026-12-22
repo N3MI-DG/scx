@@ -654,44 +654,75 @@ struct Carry {
 }
 
 impl Carry {
-    /// The seam that ran over `was` to `corner`, at its upper end where `at_max`, carried on
-    /// along `curve` over `over`. The old corner's parameter is where it was, taken by the whole
-    /// periods the interval's kept end was; a line put for the seam's curve has a parameter of its
-    /// own, and one foot. `None` where neither is at the corner, to `tol`, or nothing lies past
-    /// it: the curve is not the seam carried on.
+    /// The seam `seam` over `was`, that ended at `corner` (its upper end where `at_max`), carried
+    /// on along `curve` over `over`. On the seam's own curve the old corner's parameter is where it
+    /// was, taken by the whole periods the interval's kept end was. A face may carry it on along a
+    /// curve of its own (its surface's iso curve, in the surface's parameter): there it is the
+    /// corner's foot, and what the curve runs before it is as long as the old seam, to `tol`, so
+    /// the foot is not on a later pass of a curve that comes back. `None` where that is not so,
+    /// where the curve is farther than `tol` from the corner there, or where nothing lies past it.
+    #[allow(clippy::too_many_arguments)]
     fn of(
         (curve, over): (&Curve, Extent1d),
-        was: Extent1d,
+        (seam, was): (&Curve, Extent1d),
         at_max: bool,
         corner: Point3,
         tol: f64,
-    ) -> Option<Self> {
-        let shift = if at_max {
-            over.min() - was.min()
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, LocalError> {
+        let own = curve == seam;
+        let from = if own {
+            let shift = if at_max {
+                over.min() - was.min()
+            } else {
+                over.max() - was.max()
+            };
+            let turned = if curve.domain().period().is_some() {
+                shift
+            } else {
+                0.0
+            };
+            turned + if at_max { was.max() } else { was.min() }
         } else {
-            over.max() - was.max()
+            curve
+                .invert_within(corner, Some(&over), budget, stop)?
+                .foot()
+                .at
         };
-        let turned = if curve.domain().period().is_some() {
-            shift
+        let (kept, past) = if at_max {
+            (
+                Extent1d::new(over.min(), from),
+                Extent1d::new(from, over.max()),
+            )
         } else {
-            0.0
+            (
+                Extent1d::new(from, over.max()),
+                Extent1d::new(over.min(), from),
+            )
         };
-        let from = match curve {
-            Curve::Line(l) => l.invert(corner, None).foot().at,
-            _ if at_max => was.max() + turned,
-            _ => was.min() + turned,
+        let (Some(kept), Some(past)) = (kept, past) else {
+            return Ok(None);
         };
-        let past = if at_max {
-            Extent1d::new(from, over.max())
-        } else {
-            Extent1d::new(over.min(), from)
-        }?;
-        (past.length() > 0.0 && curve.point(from).distance(corner) <= tol).then(|| Self {
+        if past.length() <= 0.0 || curve.point(from).distance(corner) > tol {
+            return Ok(None);
+        }
+        if !own {
+            let width = 0.125 * tol;
+            let (now, then) = (
+                curve.length_bracket(kept, width)?,
+                seam.length_bracket(was, width)?,
+            );
+            if (now.upper - then.lower).max(then.upper - now.lower) > tol {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self {
             curve: curve.clone(),
             over,
             past,
             at_max,
-        })
+        }))
     }
 
     /// Where `p` lies on the seam past the old corner and short of its new end, or `None`: past
@@ -3158,7 +3189,11 @@ impl Grow<'_, '_> {
         let parts = || LocalError::from(ExtendRefusal::Parts(c.seam));
         let seam = body.edge(c.seam).ok_or_else(|| absent(c.seam.into()))?;
         let at_max = seam.ends()[1] == c.v;
-        let EdgeShape::Curve { interval: was, .. } = seam.geometry().shape else {
+        let EdgeShape::Curve {
+            curve: old,
+            interval: was,
+        } = &seam.geometry().shape
+        else {
             return Err(parts());
         };
         let mut ends = Vec::with_capacity(2);
@@ -3169,7 +3204,16 @@ impl Grow<'_, '_> {
             else {
                 return Err(parts());
             };
-            let carry = Carry::of((curve, *over), was, at_max, c.old, tol).ok_or_else(parts)?;
+            let carry = Carry::of(
+                (curve, *over),
+                (old, *was),
+                at_max,
+                c.old,
+                tol,
+                self.work.budget,
+                self.work.stop,
+            )?
+            .ok_or_else(parts)?;
             ends.push((f, p, carry));
         }
         let [a, b] = ends.as_slice() else {
@@ -4475,7 +4519,9 @@ mod tests {
             Extent1d::new(0.0, 1.0).unwrap(),
             Extent1d::new(0.0, 4.0).unwrap(),
         );
-        let k = Carry::of((&curve, over), was, true, Point3::ORIGIN, 2e-5).unwrap();
+        let (o, seam) = (Point3::ORIGIN, (&curve, was));
+        let k = Carry::of((&curve, over), seam, true, o, 2e-5, &mut budget, &stop);
+        let k = k.unwrap().unwrap();
         // nearest on the old seam (t = 0.6), and 1e-6 off the way back (t = 3.9)
         let t = k.passes(Point3::new(0.0, -4.0, 0.0), 2e-5, &mut budget, &stop);
         assert!((t.unwrap().unwrap() - 3.9).abs() < 1e-3);
@@ -4483,29 +4529,46 @@ mod tests {
         assert_eq!(t.unwrap(), None, "on the old seam alone");
         // the seam run the other way, its corner at the interval's start
         let back = Extent1d::new(3.0, 4.0).unwrap();
+        let (corner, seam) = (Point3::new(1e-6, 5.0, 0.0), (&curve, back));
         let k = Carry::of(
             (&curve, over),
-            back,
+            seam,
             false,
-            Point3::new(1e-6, 5.0, 0.0),
+            corner,
             2e-5,
-        )
-        .unwrap();
+            &mut budget,
+            &stop,
+        );
+        let k = k.unwrap().unwrap();
         let t = k.passes(Point3::new(0.0, -4.0, 0.0), 2e-5, &mut budget, &stop);
         assert!((t.unwrap().unwrap() - 0.6).abs() < 1e-3);
         // a curve that is not at the old corner there is not the seam carried on
-        assert!(Carry::of((&curve, over), was, true, Point3::new(0.0, 1.0, 0.0), 2e-5).is_none());
+        let (off, seam) = (Point3::new(0.0, 1.0, 0.0), (&curve, was));
+        let k = Carry::of((&curve, over), seam, true, off, 2e-5, &mut budget, &stop);
+        assert!(k.unwrap().is_none());
+        // the seam as a line of its own, the curve in another parameter: the corner is its foot,
+        // but not where the curve before that foot is longer than the seam (its way back)
+        let line: Curve = Line::new(Point3::new(0.0, -10.0, 0.0), Vec3::Y)
+            .unwrap()
+            .into();
+        for (long, at) in [(10.0, Some(1.0)), (8.0, None)] {
+            let seam = (&line, Extent1d::new(0.0, long).unwrap());
+            let k = Carry::of((&curve, over), seam, true, o, 2e-5, &mut budget, &stop).unwrap();
+            assert_eq!(k.map(|k| k.past.min()), at, "a seam {long} long");
+        }
         // round a circle the kept end may have moved by whole turns
         let circle = Circle::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward);
         let circle: Curve = circle.unwrap().into();
         let k = Carry::of(
             (&circle, Extent1d::new(TAU - 1.0, TAU + 1.0).unwrap()),
-            Extent1d::new(-1.0, 0.0).unwrap(),
+            (&circle, Extent1d::new(-1.0, 0.0).unwrap()),
             true,
             Point3::new(10.0, 0.0, 0.0),
             2e-5,
-        )
-        .unwrap();
+            &mut budget,
+            &stop,
+        );
+        let k = k.unwrap().unwrap();
         let on = |a: f64| circle.point(a);
         let t = k
             .passes(on(0.5), 2e-5, &mut budget, &stop)
