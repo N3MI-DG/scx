@@ -80,16 +80,23 @@ pub(crate) enum Param {
     },
 }
 
-/// The weighted control points `(p_i, w_i)` of a [`Param::Bernstein`] as exact enclosures,
-/// the first `n + 1` of the array.
+/// The weighted control points `(p_i - p_0, w_i)` of a [`Param::Bernstein`] as enclosures, the
+/// first `n + 1` of the array. Taken from the first of them, not from the origin: the enclosures of
+/// `sum w_i B_i p_i` and of `sum w_i B_i` over a range know nothing of one another, so their
+/// quotient is as wide as the range times the size of the `p_i`, and a curve far out would be
+/// enclosed by its distance and not by its size (PF7039).
 fn bernstein_terms(
     n: usize,
     p: &[Point2; MAX_BEZIER_CTRL],
     mid: f64,
 ) -> [(IP, Iv); MAX_BEZIER_CTRL] {
-    let mut out = [(IP::exact(p[0]), Iv::exact(1.0)); MAX_BEZIER_CTRL];
+    let from = IP::exact(p[0]);
+    let mut out = [(from.sub(from), Iv::exact(1.0)); MAX_BEZIER_CTRL];
     for (i, (slot, &q)) in out.iter_mut().zip(p).enumerate().take(n + 1) {
-        *slot = (IP::exact(q), Iv::exact(if i == 1 { mid } else { 1.0 }));
+        *slot = (
+            IP::exact(q).sub(from),
+            Iv::exact(if i == 1 { mid } else { 1.0 }),
+        );
     }
     out
 }
@@ -443,16 +450,15 @@ impl Param {
             Self::Cubic { p } => {
                 let t = Iv::exact(1.0) - s;
                 let three = Iv::exact(3.0);
-                let w = [t * t * t, three * t * t * s, three * t * s * s, s * s * s];
-                p[0].scale(w[0])
-                    .add(p[1].scale(w[1]))
-                    .add(p[2].scale(w[2]))
-                    .add(p[3].scale(w[3]))
+                // from the first control point, as [`bernstein_terms`]
+                p[0].add(p[1].sub(p[0]).scale(three * t * t * s))
+                    .add(p[2].sub(p[0]).scale(three * t * s * s))
+                    .add(p[3].sub(p[0]).scale(s * s * s))
             }
             Self::Bernstein { n, p, mid } => {
                 let terms = bernstein_terms(n, &p, mid);
                 let (num, den) = bernstein(n, s, &terms);
-                num.scale(Iv::exact(1.0).div(den))
+                IP::exact(p[0]).add(num.scale(Iv::exact(1.0).div(den)))
             }
         }
     }
@@ -2192,5 +2198,43 @@ pub fn conic_share_lift(w: f64) -> (f64, f64) {
             w * (fmath::acos(w) / s2.sqrt() - w) / s2
         };
         (f, (f - 2.0 / 3.0) / k / f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A piece of a curve is enclosed as tightly 4 m from the origin as at it: the box's width is
+    /// the curve's own, not the distance times the range (PF7039).
+    #[test]
+    fn a_curve_far_out_is_enclosed_as_one_at_the_origin() {
+        let far = Vec2::new(4096.0, -2048.0);
+        let q = [
+            Point2::new(0.0, 0.0),
+            Point2::new(1.5, 1.0),
+            Point2::new(2.0, 0.25),
+            Point2::new(3.0, 0.0),
+        ];
+        for at in [
+            |[a, b, c, _]: [Point2; 4]| Segment::Conic {
+                start: a,
+                apex: b,
+                end: c,
+                weight: 0.5,
+            },
+            |[start, c1, c2, end]: [Point2; 4]| Segment::Cubic { start, c1, c2, end },
+        ] {
+            let (near, away) = (Param::of(&at(q)), Param::of(&at(q.map(|p| p + far))));
+            for k in 0..12_i32 {
+                let s0 = 0.25;
+                let s1 = s0 + fmath::powi(0.5, k + 1);
+                let (n, f) = (
+                    width(&near.point(Iv(Ivl::new(s0, s1)))),
+                    width(&away.point(Iv(Ivl::new(s0, s1)))),
+                );
+                assert!((f - n).abs() < 1e-11, "{k}: {f} for {n}");
+            }
+        }
     }
 }
