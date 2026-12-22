@@ -347,7 +347,7 @@ pub(crate) fn extension_margins(
     let own = distances.get(&face.id()).copied().unwrap_or(0.0);
     let tangent_sine = fmath::sin(TANGENT_ANGLE);
     let own_sign = outward_sign(face);
-    let fb = face.uv_box();
+    let fb = face.uv_box_loose();
     let mut reach = 0.0_f64;
     let mut met = false;
     let mut sides = SideMargins::default();
@@ -529,7 +529,7 @@ pub(crate) fn extension_margins(
 /// ([`EDGE_SAMPLES`]): all four for one that leaves the sides, none where the face has no
 /// such use or no box.
 pub(crate) fn use_sides(face: Face<'_>, edge: scx_brep::EdgeId) -> [bool; 4] {
-    let Some(fb) = face.uv_box() else {
+    let Some(fb) = face.uv_box_loose() else {
         return [false; 4];
     };
     let mut on = OnSides::NONE;
