@@ -2173,7 +2173,7 @@ pub fn conic_share_lift(w: f64) -> (f64, f64) {
     } else {
         let f = if r2 > 0.0 {
             let root = r2.sqrt();
-            w * (w - fmath::ln(w + root) / root) / r2
+            w * (w - fmath::acosh(w) / root) / r2
         } else {
             let s2 = -r2;
             w * (fmath::acos(w) / s2.sqrt() - w) / s2

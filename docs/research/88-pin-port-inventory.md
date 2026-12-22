@@ -141803,3 +141803,15 @@ or new external dependency; determinism by plain f64 and `fmath`.
   `__powidf2`'s bits; `fmath::powi` rounds once instead, so they do not port.
 - sampled: none. retries: none (Ziv's accurate phase is `fmath`'s own design). slow-downs: none, no
   kernel call changed.
+
+## PF5073 as built (12-22), second part: one copy of the inverse hyperbolic functions
+
+- `fmath::{asinh, acosh, atanh}` replace the kernel's private copies: `scx-curve` `open_conic` (its `ln1p`,
+  `asinh`, `acosh`, `atanh`), `nurbs_form` and `boost_line`; `scx-surface` `swept_quadric`; `scx-ssi`
+  `analytic/clip`; `scx-check` `cross/conic_at`; `scx-sheetmetal` `seg`; `scx-planar`
+  `conic_share_lift`; `scx-hlr` `project`. `scx-surface` `intersect`'s hyperbola map keeps its own
+  quotient, which is exact at the range's ends.
+- The copies by `ln(|x| + sqrt(x^2 + 1))` and `ln((1 + x) / (1 - x))` lost relative accuracy near zero (an
+  absolute error of an ulp of 1); these do not. Elsewhere the last bits move.
+- tests: `open_conic`'s `inverse_hyperbolics_are_accurate_and_odd` goes with the copies it tested; scx-num
+  `fmath.rs` and `fmath_worst.rs` hold the functions to correct rounding.
