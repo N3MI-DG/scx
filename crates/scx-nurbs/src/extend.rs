@@ -80,6 +80,37 @@ impl<'a> Continuation<'a> {
         KnotVector::new(p, knots)
     }
 
+    /// `U[..=span]`, then `end` `p + 1` times: the last span lengthened, with no joint.
+    fn lengthened_knots(&self) -> Result<KnotVector> {
+        let p = self.degree;
+        let kept = self.knots.get(..=self.span).ok_or(SHORT)?;
+        let knots = kept
+            .iter()
+            .copied()
+            .chain(core::iter::repeat_n(self.end, p + 1))
+            .collect();
+        KnotVector::new(p, knots)
+    }
+
+    /// The control points on [`Self::lengthened_knots`]: those whose window lies in `U[..=span]`
+    /// kept bit for bit, the last `p` the blossom of the last span's polynomial at their new
+    /// window.
+    fn lengthened<P: Control>(&self, old: &[P]) -> Option<Vec<P>> {
+        let (p, k) = (self.degree, self.span);
+        let base = old.get(k.checked_sub(p)?..=k)?;
+        let mut out = Vec::with_capacity(k + 1);
+        out.extend_from_slice(old.get(..=k - p)?);
+        let mut args = Vec::with_capacity(p);
+        let mut scratch = Vec::with_capacity(p + 1);
+        for i in k - p + 1..=k {
+            args.clear();
+            args.extend_from_slice(self.knots.get(i + 1..=k)?);
+            args.extend(core::iter::repeat_n(self.end, i + p - k));
+            out.push(self.blossom(base, &args, 0.0, &mut scratch)?.0);
+        }
+        Some(out)
+    }
+
     /// The continued polygon (`span + 1 + p` points) and a bound on how far each of its
     /// coordinates is from the exact continuation's of a polygon whose coordinates are each
     /// within `err` of `old`'s (module docs).
@@ -202,6 +233,46 @@ impl<const D: usize> NurbsCurve<D> {
             curve = curve.reversed().continued(e)?.reversed();
         }
         Ok(curve)
+    }
+
+    /// [`NurbsCurve::extended`] with no joint: the end span an end of `to` lies past is
+    /// lengthened to it, its own polynomial over the longer span, so the curve has as many
+    /// spans as before and `p + 1` end knots at `to`'s end. The same curve as `extended`'s, to
+    /// rounding; the control points whose knots reach the end move.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsCurve::extended`].
+    pub fn lengthened(&self, to: Extent1d) -> Result<Self> {
+        let (high, low) = ends(self.domain(), to);
+        let mut curve = match high {
+            Some(e) => self.lengthened_to(e)?,
+            None => self.clone(),
+        };
+        if let Some(e) = low {
+            curve = curve.reversed().lengthened_to(e)?.reversed();
+        }
+        Ok(curve)
+    }
+
+    /// The curve's last span lengthened to `end`, past its high end.
+    fn lengthened_to(&self, end: f64) -> Result<Self> {
+        let plan = Continuation::new(self.knot_vector(), end);
+        let knots = plan.lengthened_knots()?;
+        match self.weights().zip(self.weighted_points()) {
+            None => Self::new(knots, plan.lengthened(self.points()).ok_or(SHORT)?, None),
+            Some((w, wp)) => {
+                let h: Vec<Weighted<D>> = wp
+                    .iter()
+                    .zip(w)
+                    .map(|(&point, &weight)| Weighted { point, weight })
+                    .collect();
+                let points = plan.lengthened(&h).ok_or(SHORT)?;
+                check_positive(&points, points.len())?;
+                let (weighted, weights) = split_weights(points);
+                Self::from_homogeneous(knots, weighted, weights)
+            }
+        }
     }
 
     /// The curve continued past its high end to `end`.
@@ -387,6 +458,28 @@ mod tests {
                 let t = -1.0 + 5.0 * f64::from(i) / 100.0;
                 assert!(close(at(&e, t), at(&c, t), 1e-12), "{rational} at {t}");
             }
+        }
+    }
+
+    /// Lengthened at both ends, clamped or not: the same curve on its domain and past it, with
+    /// the spans it had and no joint.
+    #[test]
+    fn a_lengthened_curve_is_the_same_curve_with_no_joint() {
+        for (clamped, rational) in [(true, false), (true, true), (false, false), (false, true)] {
+            let c = cubic(clamped, rational);
+            let e = c.lengthened(ext(-1.5, 3.75)).unwrap();
+            assert_eq!(
+                e.knots(),
+                &[
+                    -1.5, -1.5, -1.5, -1.5, 0.25, 0.25, 1.5, 3.75, 3.75, 3.75, 3.75
+                ]
+            );
+            for i in 0..=105 {
+                let t = -1.5 + f64::from(i) / 20.0;
+                let far = close(at(&e, t), at(&c, t), 1e-12);
+                assert!(far, "{clamped} {rational} at {t}");
+            }
+            assert_eq!(c.lengthened(ext(0.0, 1.0)).unwrap(), c);
         }
     }
 

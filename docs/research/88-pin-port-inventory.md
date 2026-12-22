@@ -142118,3 +142118,23 @@ axis, at a full and a half turn. SolidCraft's adapter moves such an end onto the
 `revolve_joined` gives what `revolve` gives. After the move the volumes are the pin's to about 1e-15
 relative. scx takes an overrun up to its own resolution, 1e-5, as a profile on the axis; to move an end
 further is to edit the caller's geometry, so the 1e-4 snap stays in the adapter.
+#### PF6563 as built (2026-12-22): a trim's end beside a knot keeps no stub of a span
+
+- Case: a pin of radius 2.5 square to a B-spline bump off its crest, its top dished by a ball down to the rim (SolidCraft's
+  spot weld). Its volume was right and the Full check gave one `TrimShape` `Sharp` finding: the rim's edge ends 7.4e-10
+  past a double knot of its section, and its trim on the ball ended in a span that long.
+- Why: the boolean ends the uses at a recorded vertex at one uv (`Draft::end_at_one_uv`). The end moved is cut at the
+  vertex's parameter (`cut_at`) and the knot beside it stayed. In a span `h` long the rounding `e` of the control points
+  is a second derivative of `e / h^2`: a turn that is not the curve's.
+- Now `without_end_stub`: a knot inside the use beside the moved end goes, and the span before it is run on to the end
+  (`NurbsCurve::lengthened`: the same polynomial, no joint), where that changes the trim by no more than the move being
+  made does (`deviation::distance`, certified). The change is counted in the use's recorded move. The interval stays.
+- Why that width: a move `d` of the end of a span `h` long is a second derivative of the order `d / h^2`; the span's own,
+  at a knot where it steps by `J`, shows as `J h^2 / 2`. They are equal in size where that is `d`. A longer span, or one past a
+  corner, has more shape than the move and stays. The zone only ends the search.
+- Tests: `a_pin_under_an_extruded_spline_face_is_dished_by_a_ball` (scx-offset),
+  `a_nurbs_end_moved_beside_a_knot_keeps_no_stub_of_a_span` and `a_nurbs_end_moved_beside_a_bend_keeps_the_bend`
+  (scx-brep), `a_lengthened_curve_is_the_same_curve_with_no_joint`
+  (scx-nurbs).
+- sampled: none. retries: none. slow-downs: two surface points for each moved NURBS end, and a cut and a bound for each
+  knot within the zone of it; not measured.
