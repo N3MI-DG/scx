@@ -142210,6 +142210,7 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - Open from #31095: `seam_pieces::off_short_pieces` (a closed B-spline's own seam) compares a
   piece with the round's radius only, without the pin's corner factor `cot(a / 2)`
   (`within_corner_reach`). A cylinder's seam has no vertex in scx, so its cases do not need it.
+
 ## PF6519 as built (12-22, area-setback-general-7): a setback's cut past an edge's end, or not found
 
 The closed forms beside quadrics (`corner/curved.rs`) read a ball's station on its edge with the pin's `along_edge`: Newton
@@ -142220,6 +142221,13 @@ crossing was not found as no claim on the edge's room. t2 review 1221zzUX, secti
 - `Round::station` answers one of four (`Along`): behind the vertex, at a length, past the far end, not found. Newton
   as before, each step held between the last point short of the target and the first past it. Both the closed forms and the
   route solved on the faces read it; `foot`, `along` and the old `station` are gone.
+- The station is held to the resolution along the edge, not across it (t2 review 1221zzZR, item 5): the offset from the
+  plane and its rounding, over the rate the offset falls at, are together at most the tolerance, at the ends as inside;
+  Newton goes on until the offset is `1e-3` of that or rounding. On a circle of radius 10 from (10, 0), the target
+  (0.001, 4e-9) has an offset of 4e-9 at the vertex and its station 4e-5 along; the offset alone read it as the vertex.
+  The rounding is of the points as evaluated, to first order: `2 u |c| + 8 u |p - c|` about a line's origin or a conic's
+  centre `c`, so an arc whose far centre cancels is charged for it; a spline's is an estimate, 64 ulps of its largest
+  control coordinate. Where that leaves the station past the tolerance there is none (`Unresolved`).
 - `Ring::cuts` gives each round's cut (`Cut`): to a length (zero: none), the whole edge, or not found with its face. The
   farther of an edge's two faces' crossings is its cut, and one not found leaves it not found.
 - The least, the setbacks and the far end's claim take it from there: the whole edge cut refuses
@@ -142231,6 +142239,7 @@ crossing was not found as no claim on the edge's room. t2 review 1221zzUX, secti
   Newton alone holds (about 67 degrees; past 90 it runs away from the foot).
 - Tests: `general/tests.rs` `a_target_past_an_edges_end_cuts_the_whole_edge` (target 2 and 1 on the unit edge from both
   ends), `a_target_far_round_an_arc_is_stationed_at_its_angle` (and the arc's axis, unresolved),
+  `a_target_beside_an_arcs_axis_is_stationed_along_it`, `an_arc_far_from_its_centre_is_read_to_its_centres_rounding`,
   `a_crossing_not_found_is_never_no_cut`; `curved_setback.rs` `a_ball_far_round_its_arc_is_measured_there`.
 - Between planes (`clearing`, `room_and_cut`) nothing changes: the least there is the lines' crossing, not clamped.
 - sampled: none new (`CrossingNewton` as before). retries: none (the bisected step is the same solve, inside its bracket).

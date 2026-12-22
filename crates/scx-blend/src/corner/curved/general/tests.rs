@@ -126,6 +126,73 @@ fn a_target_far_round_an_arc_is_stationed_at_its_angle() {
     assert_eq!(arc(170.0, true).station(axis, t), Along::Unresolved);
 }
 
+/// Beside the circle's axis the plane at the vertex passes within `4e-9` of targets whose
+/// stations lie far off along the arc (t2 review 1221zzZR, item 5): each is stationed at its own
+/// angle, `10 atan2(y, x)`, from either end, and one so near the axis that the points' rounding
+/// alone moves its station past the resolution has none.
+#[test]
+fn a_target_beside_an_arcs_axis_is_stationed_along_it() {
+    let circle = |c: Point3| {
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(c, z, x).unwrap();
+        Curve::from(scx_curve::Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap())
+    };
+    let t = tol();
+    let turn = 1.5;
+    for (x, y) in [
+        (1e-3, 4e-9),
+        (1e-3, 1e-9),
+        (1e-3, 1e-3),
+        (1e-5, 1e-11),
+        (1e-7, 3e-8),
+    ] {
+        let want = 10.0 * scx_num::fmath::atan2(y, x);
+        // the points' rounding, 3e-14 here, over the offset's rate, `|(x, y)| / 10`
+        let held = 2e-3 * t + 3e-13 / scx_num::fmath::hypot(x, y);
+        let ahead = round(circle(Point3::ORIGIN), [0.0, turn], true);
+        let got = at(&ahead, Point3::new(x, y, 2.0));
+        assert!((got - want).abs() <= held, "({x}, {y}): {got}, not {want}");
+        // the same from the far end: the target as far short of the end's angle
+        let (sin, cos) = scx_num::fmath::sin_cos(turn);
+        let turned = Point3::new(x * cos + y * sin, x * sin - y * cos, 2.0);
+        let back = round(circle(Point3::ORIGIN), [0.0, turn], false);
+        let got = at(&back, turned);
+        assert!(
+            (got - want).abs() <= held,
+            "({x}, {y}), back: {got}, not {want}"
+        );
+    }
+    let arc = round(circle(Point3::ORIGIN), [0.0, turn], true);
+    // 8 resolutions behind the vertex, and the arc's end as far short of the station
+    assert_eq!(arc.station(Point3::new(1e-3, -4e-9, 0.0), t), Along::Behind);
+    let short = round(circle(Point3::ORIGIN), [0.0, 0.1], true);
+    let (sin, cos) = scx_num::fmath::sin_cos(0.1 + 4e-6);
+    let past = Point3::new(1e-3 * cos, 1e-3 * sin, 0.0);
+    assert_eq!(short.station(past, t), Along::PastEnd);
+    for (x, y) in [(1e-9, 0.0), (1e-9, 1e-9), (1e-10, 3e-10)] {
+        let got = arc.station(Point3::new(x, y, 0.0), t);
+        assert_eq!(got, Along::Unresolved, "({x}, {y})");
+    }
+}
+
+/// A far-centred arc passing beside the coordinates' origin is read from its centre: its points'
+/// rounding is the centre's and the radius's, however small their own coordinates. At a radius
+/// of `1e9` that is within the resolution and the station is found; at `1e11` it is past it,
+/// and there is none, though the point and the target are millimetres from the origin.
+#[test]
+fn an_arc_far_from_its_centre_is_read_to_its_centres_rounding() {
+    let arc = |r: f64| {
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Point3::new(-r, 0.0, 0.0), z, x).unwrap();
+        let circle = scx_curve::Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        round(Curve::from(circle), [0.0, 10.0 / r], true)
+    };
+    let target = Point3::new(0.0, 3.0, 1.0);
+    let got = at(&arc(1e9), target);
+    assert!((got - 3.0).abs() <= tol(), "{got}");
+    assert_eq!(arc(1e11).station(target, tol()), Along::Unresolved);
+}
+
 /// What an edge's two crossings make of it: the farther is the edge's cut, one past its end
 /// cuts it whole, and one not found is never read as no cut.
 #[test]
