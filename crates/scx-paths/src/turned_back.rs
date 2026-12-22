@@ -58,6 +58,7 @@ const MOST_PAIRS: u64 = 200_000;
 const MOST_HALVINGS: u32 = 40;
 /// The outline is halved to this part of the profile's extent before the path is: outline
 /// parts tell apart by their heights, while two halves of a path stretch still ask for its hull.
+/// Under it the wider of the two in space is halved ([`Walls::outline_first`]).
 const FINE_OUTLINE: f64 = 1.0 / 64.0;
 /// The equal parts of each path piece whose tangent and curvature are enclosed once.
 const PARTS: u32 = 16;
@@ -499,14 +500,36 @@ impl Walls {
         all
     }
 
-    /// Whether one of `cells` is still wider than [`FINE_OUTLINE`] of the `outline`.
-    fn outline_first(&self, cells: &[Cell], outline: &[Ivl; 2]) -> Option<bool> {
+    /// Whether one of `cells` is still wider than [`FINE_OUTLINE`] of the `outline`, or than
+    /// the farthest a point of it moves over one of `stretches`: halving the stretches alone
+    /// would leave the boxes as wide as the cell.
+    fn outline_first(
+        &self,
+        cells: &[Cell],
+        stretches: &[[f64; 2]],
+        outline: &[Ivl; 2],
+    ) -> Option<bool> {
         let extent = |w: &[Ivl; 2]| w.iter().map(|i| i.hi - i.lo).fold(0.0, f64::max);
-        let mut widest = 0.0_f64;
+        let far = |i: &Ivl| i.lo.abs().max(i.hi.abs());
+        let (mut widest, mut arm) = (0.0_f64, 0.0_f64);
         for &c in cells {
-            widest = widest.max(extent(&self.held(c)?.w));
+            let w = self.held(c)?.w;
+            widest = widest.max(extent(&w));
+            arm = arm.max(w.iter().map(far).sum());
         }
-        Some(widest > FINE_OUTLINE * extent(outline))
+        if widest > FINE_OUTLINE * extent(outline) {
+            return Some(true);
+        }
+        let mut moved = 0.0_f64;
+        for &[a, b] in stretches {
+            let hull = self
+                .over(a, b)?
+                .into_iter()
+                .map(|p| (p.at, p.turn))
+                .reduce(|([x, y], t), ([u, v], r)| ([x.hull(u), y.hull(v)], t.hull(r)))?;
+            moved = moved.max(extent(&hull.0) + arm * (hull.1.hi - hull.1.lo));
+        }
+        Some(widest > moved)
     }
 
     fn clear(&self, budget: &mut Budget) -> Option<bool> {
@@ -544,7 +567,7 @@ impl Walls {
                 if depth == MOST_HALVINGS {
                     return Some(false);
                 }
-                if self.outline_first(&[c], &outline)? {
+                if self.outline_first(&[c], &[s], &outline)? {
                     todo.extend(halves(c).map(|c| (c, s, depth + 1)));
                 } else {
                     todo.extend(halved(s).map(|s| (c, s, depth + 1)));
@@ -582,7 +605,7 @@ impl Walls {
             if depth == MOST_HALVINGS {
                 return Some(false);
             }
-            let outline_first = self.outline_first(&[a, b], &outline)?;
+            let outline_first = self.outline_first(&[a, b], &[s, t], &outline)?;
             // a part against itself: the two mixed halves are one pair
             let own = a == b && s == t;
             for i in 0..2 {

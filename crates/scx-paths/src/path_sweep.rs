@@ -839,29 +839,34 @@ fn swept(
                         Ok(())
                     })?;
             }
+            // the walls' own proof, on an open smooth path in one plane (module `turned_back`)
+            let mut standing = |at: (usize, f64)| match across {
+                Some(a) if !walk.closed && walk.corners.is_empty() => crate::turned_back::clear(
+                    &segs,
+                    (&profile.loops(), plane),
+                    a.normal,
+                    (start.0, start.1.as_vec()),
+                    at,
+                    zone,
+                    budget,
+                ),
+                _ => Standing::Undecided,
+            };
             if let Some((fold, x)) = back {
-                // turned-back sections of a leaning profile need not make its walls cross
-                // (module `turned_back`): read where one bend decides, on an open smooth path
-                // in one plane
-                let standing = match across {
-                    Some(a) if !walk.closed && walk.corners.is_empty() => {
-                        let start = (start.0, start.1.as_vec());
-                        crate::turned_back::clear(
-                            &segs,
-                            (&profile.loops(), plane),
-                            a.normal,
-                            start,
-                            (fold.piece, x),
-                            zone,
-                            budget,
-                        )
-                    }
-                    _ => Standing::Undecided,
-                };
-                match standing {
+                // turned-back sections of a leaning profile need not make its walls cross: read
+                // where one bend decides
+                match standing((fold.piece, x)) {
                     Standing::Clear => walls_clear = true,
                     other => return Err(folds(fold, x, other == Standing::Crosses)),
                 }
+            } else if matches!(fold_reach, Reach::Sided { .. })
+                && most.iter().any(|k| k * (fold_reach.most() + zone) >= 1.0)
+            {
+                // the profile reaches past the bend's radius on its outer side only: no section
+                // turns back, but the guard below reads the reach whichever way the path bends
+                // and refuses every such sweep, so the walls' own proof takes its place; what
+                // that does not clear the guard refuses, naming the places
+                walls_clear = standing((0, 0.0)) == Standing::Clear;
             }
             (Vec::new(), most)
         }

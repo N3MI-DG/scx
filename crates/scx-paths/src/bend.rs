@@ -80,7 +80,7 @@ pub(crate) enum Reach {
 
 impl Reach {
     /// The reach whichever way the path bends.
-    fn most(self) -> f64 {
+    pub(crate) fn most(self) -> f64 {
         match self {
             Self::Round(r) => r,
             Self::Sided { sides: [a, b], .. } => a.max(b),
