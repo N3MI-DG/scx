@@ -143478,3 +143478,21 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   contract).
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.
+
+## PF6690 slice 2 as built (12-22): an ellipse arc no single conic holds is split at its joint
+
+- `Segment::moved_to` is `Segment::with_ends` that may give more than one segment (`Moved`). Where an ellipse arc fails the endpoint test at its
+  new ends and has no single rational form (a middle weight not above `MIN_CONIC_WEIGHT`: a half turn or more, or within 2e-9 of one), it is cut
+  at the pieces of `Segment::conic_pieces`, equal and at most a quarter turn each. The piece at a missed end is a conic with its end control
+  point moved, so its tangent at the cut stays; the rest is one ellipse arc where that passes the test at its own ends, else conics too.
+  A piece moved again is one segment.
+- Each piece keeps the source and direction of its segment: `Chain::members` names it once a piece, `meet_at_shared_ends_from` gives the index
+  of the piece given, a rip's `EdgeFrom` is repeated, `pinch_vertices` keeps each segment's source (curve regions, and the loops of a
+  pinched region Boolean).
+- Open: a region's joints (`region::close`), `Region::drawn`'s repeats and seams and `without_short` still use `with_end`, one segment for
+  one. A region numbers its segments as given and an extrusion its walls by them, so a split there needs a map from the held segment to the
+  given one, as `Drawn::given` has.
+- tests: `an_arc_near_a_half_turn_is_one_conic_down_to_the_least_weight_and_then_split`,
+  `a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints`, `two_thin_ellipses_side_by_side_are_both_split_at_their_joint`.
+- sampled: none. retries: none (which pieces stay one arc is decided by the test). slow-downs: at most three more endpoint tests, on an arc
+  that is split only; not measured. solidcore bugs: none.

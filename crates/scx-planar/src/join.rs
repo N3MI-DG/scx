@@ -76,7 +76,8 @@ pub struct Chain {
     /// The segments in order, each starting exactly where the one before ends, and (when
     /// `closed`) the last ending where the first starts. Moved ends are the join points.
     pub segments: Vec<Segment>,
-    /// The pieces they came from, in the same order.
+    /// The pieces they came from, in the same order. A piece split where it was joined
+    /// ([`Segment::moved_to`]) is named by each of its segments, one after the other.
     pub members: Vec<Member>,
     /// Whether the last piece joins the first.
     pub closed: bool,
@@ -309,8 +310,10 @@ pub fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError> {
             let out_end = id ^ 1;
             let start = mate_of(id).map_or_else(|| s.start(), |(_, p)| p);
             let end = mate_of(out_end).map_or_else(|| s.end(), |(_, p)| p);
-            segments.push(s.with_ends([start, end]));
-            members.push(Member { piece, reversed });
+            for &s in s.moved_to([start, end]).segments() {
+                segments.push(s);
+                members.push(Member { piece, reversed });
+            }
             match mate_of(out_end) {
                 None => break,
                 Some((m, _)) => {
