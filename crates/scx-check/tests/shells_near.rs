@@ -494,43 +494,23 @@ fn rims_and_apexes_touch_by_their_distance() {
     right(&rows, &[Form::Own], &GAPS);
 }
 
-/// The radius-10 ball less a strip through its middle, as two caps: they are apart by the
-/// strip's width all round their rims (PF6524's own case, a strip of just under twice the
-/// allowance).
+/// Two half-ball bowls rim over rim: the round outsides, and the flat rims, are apart by the
+/// gap all round (PF6524's own case, a ball less a strip just under two allowances wide, whose
+/// two halves were read as touching).
 #[test]
-fn caps_either_side_of_a_strip_touch_by_its_width() {
-    let doc = Document::default();
-    let mut bad = Vec::new();
-    for (k, touch) in [
-        (0.99, true),
-        (1.5, false),
-        (1.98, false),
-        (1.99, false),
-        (3.0, false),
-    ] {
-        let cap = |x: f64| {
-            made::sphere_cap(
-                &frame([0.0; 3], [0.0, 0.0, 1.0], [x, 0.0, 0.0]),
-                mm(10.0),
-                mm(k * A / 2.0),
-                &doc,
-            )
-            .unwrap()
-            .body
-        };
-        let b = beside(&[cap(1.0), cap(-1.0)], Form::Own, false);
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let f = full(&b, proofs);
-            let (touches, open) = read(&f);
-            if (touches > 0) != touch || !open.is_empty() {
-                bad.push(format!(
-                    "{k} {proofs:?}: {touches} touches, open {open:?}, work {}",
-                    f.spent.work
-                ));
-            }
-        }
-    }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+fn bowls_rim_over_rim_touch_by_their_distance() {
+    let row: (&str, Pair) = ("bowls", |g| {
+        let doc = Document::default();
+        [1.0, -1.0].map(|up| {
+            let f = frame([0.0, 0.0, -0.5 * up * g], [0.0, 0.0, up], [1.0, 0.0, 0.0]);
+            made::bowl(&f, mm(8.0), mm(10.0), &doc).unwrap().body
+        })
+    });
+    right(
+        &[row],
+        &[Form::Own],
+        &[0.5, 0.99, 1.05, 1.5, 1.98, 1.99, 3.0],
+    );
 }
 
 /// Two blocks that share the vertex where their corners meet hold their contact there: no
