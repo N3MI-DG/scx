@@ -470,7 +470,14 @@ impl BreakMap {
         let (origin, step) = (a.to_vec().dot(*self.normal), delta.dot(*self.normal));
         let mut cuts = vec![0.0, 1.0];
         if delta.length() > EPS && step != 0.0 {
-            let crossed = self.lines().map(|line| (line - origin) / step);
+            // A line at one of the step's ends, to the roundoff of their coordinates, is not
+            // crossed: it would leave a piece of no length there.
+            let round_off = self.tolerance / self.factor;
+            let is_end = |line: f64| {
+                (line - origin).abs() <= round_off || (line - origin - step).abs() <= round_off
+            };
+            let crossed = self.lines().filter(|&line| !is_end(line));
+            let crossed = crossed.map(|line| (line - origin) / step);
             cuts.extend(crossed.filter(|&t| t > 0.0 && t < 1.0));
         }
         cuts.sort_by(f64::total_cmp);

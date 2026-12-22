@@ -414,6 +414,22 @@ fn a_stroke_that_only_touches_a_break_line_is_no_crossing() {
     assert_eq!(unknown, Err(BreakError::ManyCrossings));
 }
 
+/// A line that ends on a break line, a roundoff to either side of it, leaves no speck past it.
+#[test]
+fn a_line_ending_on_a_break_line_leaves_no_speck_past_it() {
+    let bands = [band(0.0, 30.0, 2.0)];
+    let m = map(1.0, &bands);
+    for off in [-1e-10, -1e-15, 0.0, 1e-15, 1e-10] {
+        let (inside, end) = (p(15.0, -10.0), p(off, -10.0));
+        assert_eq!(m.line(inside, end), Ok(vec![]), "{off}");
+        assert_eq!(m.line(end, inside), Ok(vec![]), "{off}");
+        assert_eq!(m.line(p(-5.0, -10.0), end).unwrap().len(), 1, "{off}");
+        // The same on the sheet, where the view's origin is at (100, 50).
+        let on_sheet = cut(&view(&bands), &[line(p(115.0, 40.0), p(100.0 + off, 40.0))]);
+        assert!(on_sheet.runs.is_empty(), "{off}: {on_sheet:?}");
+    }
+}
+
 #[test]
 fn a_curve_is_cut_as_chords_within_the_limit_given() {
     let v = view(&[band(40.0, 80.0, 5.0)]);
