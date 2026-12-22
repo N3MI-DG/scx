@@ -146688,3 +146688,62 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
 - Not built: d 10 exactly (PF5548), and R 8 where the foot crosses the round's
   smooth seam onto the left face.
 - sampled: none new. retries: none.
+## area-lab-star-sweep-3 as built (12-22): PF6369 a leaning profile whose sections turn back
+
+- Case (user case 19, R19d): a lens reaching 10 along a bow whose tightest radius is 8.33 (drawn as a sketch spline) or
+  6.25 (as a 3D fit spline), leaning 16.7 or 11.3 degrees where it starts. scx refused it; the pin builds 527.057850
+  and 538.918368, which are A L cos(lean).
+- Geometry: a point `f` towards the bend's centre crosses its section at `cos(lean) - kappa f`, below 0 past `f = R
+  cos(lean)` (7.98 and 6.13), so the lens's far tip turns back. A square section's point would run back along its own
+  track; a leaning one slides sideways by `sin(lean)`, so its track never comes back on itself. The walls keep clear of
+  each other and bound a solid of the carried volume. They cross only farther out: on these bows between reach 15 and
+  16, and between 12 and 14 (sampled outlines).
+- The pin's own body was sampled along its edges (reach 10, both bows): its two tip edges lie within 5e-7 of the exact
+  tracks, never cross themselves or each other, though the inner one runs back, and its check is clean. At reach 25 it
+  builds a body whose walls cross on the sketch spline (docs/12 `leaning-sweep-walls-cross`).
+- Known difference: the turned-back sections sweep a sliver past the walls, about 0.2 of 538.9 on the 3D spline
+  (rastered on a 0.02 grid) and at most 0.07 of 527.1 on the sketch spline (the turned-back volume). The body is what
+  its walls enclose, as the pin's; the union of all sections is PF6675.
+- Route: no pin route to port, the pin does not check. `scx_paths` `turned_back` proves the walls clear by interval
+  enclosures of the tracks, pair by pair (heights, boxes, one-way crossing, a direction within a half turn), and each
+  end's section clear of them. Clear: it builds. Not: `LawFault::Folds`, naming the least radius met, the reach towards
+  it, the place, and whether the walls are shown to meet or only not shown clear. Both verdicts rest on enclosures: that
+  walls meet is shown on a stretch of the outline round an extreme of its height that crosses the path's first section
+  forwards and a tight one backwards (derived in the module docs). The old rule (every point crosses
+  its section one way) still clears a sweep first, and the search runs only where it does not.
+- The one-way rule reads the reach by side on a path in one plane: a profile wholly outside the bend is not refused. The
+  guard behind it reads the reach both ways, so where the outer side alone passes a bend's radius the walls' own proof
+  takes its place.
+- A disc at 0.995 of the reach a 350 degree ring of cubic spans allows builds too: its sections turn back by thousandths.
+- Still refused, undecided: a path not in one plane, a closed one, one with corners, once a section turns back. A
+  profile square to the path is held to the bend's radius as before (`TightArc`).
+- Tests: `a_leaning_profile_builds_until_its_walls_cross` (reach just under and over the turn-back, 10, 12 and 25; a disc
+  outside the bend builds, inside it is shown to cross; a square section either side of the radius; analytic and
+  free-form profiles, both modes), the lab's `a_lens_that_turns_back_on_the_bow_builds`; points `lens_on_spline` and twin
+  known -> match.
+- sampled: the skin is `Owed::PathSkin` as before; the proof that the walls keep clear is not sampled. retries: none.
+  slow-downs: none on a sweep the one-way rule clears; the search otherwise, on sweeps refused before; not measured.
+
+## area-lab-star-sweep-10 as built (12-22): PF6369, the proof that the walls keep clear, after review
+
+Three gaps in `scx_paths::turned_back`, none met by the user's lens:
+
+- **Which ends join.** The last side was taken as going on to the first for an open chain too, so its two ends rising
+  through one height could be read as one wall. A side's successor is now `None` at the end of a chain
+  (`Polycurve::closed`). Test: an open chain rising at 14 and at 12 inside the bow, whose tracks cross, is refused; at 10
+  and 8.5 it builds.
+- **A path not quite in its plane.** `bend::one_plane` lets a path leave its plane by 64 roundings of its largest
+  coordinate, 7e-5 at 1e10. `Leaves` bounds what that does to a carried point: with `e` the most the tangent climbs, the
+  true frame is within `e (2 + turn)` of the flat one. `Part::strays` bounds the velocity's difference. Heights must
+  differ by more than the first; a section is crossed, and a direction kept, by the flat velocity widened by the second;
+  on one rising stretch of outline the track must also gain more than the outline runs for the climb left over. `Crosses`
+  is said only where the leftover is within the zone. Free-form pieces are read from the path's start, so their
+  coordinates' size is not in the bounds. Test: walls 2e-5 apart in height at 1e10, clear in the plane, not proved with
+  one control point 6.1e-5 off it.
+- **Work.** Pairs of sides are taken one after the other, not listed first. The set-up, the reading of the outline and
+  the search charge the operation's budget and poll its stop; either ends the operation
+  (`PathSweepCause::Bend`, `Exhausted` or `Stopped`) and is no longer read as undecided. A profile with more pairs of
+  sides than the search takes (200,000, so 632 sides) is refused as undecided before the set-up.
+
+The full check of every sampled lens stays as `every_sampled_leaning_profile_passes_the_full_check`, ignored in the
+ordinary lane (PF6925). sampled: none new. retries: none.

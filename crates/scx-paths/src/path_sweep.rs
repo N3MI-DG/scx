@@ -44,8 +44,11 @@
 //!   so every section is the profile moved by the same rotation-minimising motion. Its walls
 //!   fold unless they cross its carried plane one way; a point `w` off the path crosses at
 //!   `n . t0 + kappa w . (n x B)` per unit of path, so the bend rule above, read for the reach
-//!   over `|n . t0|`, proves they do (`Walk::lean`), refused as the exact sweep refuses
-//!   (`LawFault::Crossing`). A plane holding the start's tangent is `Refusal::Placement`
+//!   over `|n . t0|`, proves they do (`Walk::lean`). Where they do not, on an open smooth path
+//!   in one plane, the sections turn back but the walls may still keep clear of each other,
+//!   proved by enclosures (module `turned_back`, PF6369): then it builds, bounded by its
+//!   walls, as the pin builds it. Otherwise it is refused, naming the bend
+//!   (`LawFault::Folds`; a law's fold `LawFault::Crossing`). A plane holding the start's tangent is `Refusal::Placement`
 //!   (but a chain of lines on the line where it meets the plane square to the path is drawn
 //!   square, below, PF3058), and so is a plane a hair off holding it where a line of the
 //!   profile lies within the zone of the tangent's direction, whose wall would be an edge
@@ -170,7 +173,9 @@ mod tests;
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use crate::bend::Reach;
 use crate::fold::{Fold, SweepFold};
+use crate::turned_back::Standing;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, FaceId};
@@ -249,7 +254,9 @@ pub enum PathSweepCause {
     /// onto the path's start in its plane, is not a region at the resolution.
     Cap(PlanarError),
     /// The search for a free-form span's greatest curvature, which decides whether the
-    /// profile reaches its centre of curvature (PF1091), gave no answer.
+    /// profile reaches its centre of curvature (PF1091), gave no answer; or the budget ran out
+    /// or the caller stopped while the walls of a leaning profile were being proved clear of
+    /// each other there (PF6369).
     Bend(PropertyError),
     /// The swept walls fold through themselves round this bend, and the operation keeps the
     /// fold: a plain sweep of it, a marked sweep ([`crate::SweepFold::Allow`]) combined other
@@ -546,6 +553,14 @@ impl<'a> Carried<'a> {
         }
     }
 
+    /// Whether each of its loops' last segment joins its first.
+    const fn closed(self) -> bool {
+        match self {
+            Carried::Region(_) => true,
+            Carried::Chain(c) => c.closed(),
+        }
+    }
+
     /// The farthest it reaches from its plane's origin.
     fn reach(self) -> f64 {
         match self {
@@ -776,46 +791,96 @@ fn swept(
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
     // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`); an
     // oblique one's walls must cross its plane one way, the same rule for its reach read
-    // through its lean ([`Walk::lean`]), refused as the exact sweep refuses an oblique
-    // profile that folds (`LawFault::Crossing`, at the piece's start), under
+    // through its lean ([`Walk::lean`]), refused naming the bend and the reach
+    // where its walls cross or are not proved clear (`LawFault::Folds`, module `turned_back`,
+    // PF6369; a law's `LawFault::Crossing`, at the piece's start), under
     // `SweepFold::Allow` too (the fold route cuts square sections)
     // on a path in one plane a plain profile's sections are read across that plane (PF4865,
     // [`across_one_plane`]): its walls fold only where the curvature times its reach across
-    // `B x n0` reaches the lean
+    // `B x n0`, on the side the path bends towards, reaches the lean
     let across = match frame {
         PathFrame::Shaped(shape) if lean > 1.0 && *shape == Shape::PLAIN => {
-            across_one_plane(&segs, profile, plane, start.0)
+            across_one_plane(&segs, profile, plane, start)
         }
         _ => None,
     };
+    // whether the walls are already proved clear of each other all along the path
+    let mut walls_clear = false;
     let (folds, curvature) = match frame {
         PathFrame::Shaped(_) if lean > 1.0 => {
-            let fold_reach = across.map_or(reach * lean, |(most, _)| {
-                (most * lean * (1.0 + gamma(4))).min(reach * lean)
-            });
-            let crossing = |piece: usize| -> PathSweepCause {
-                let before = walk.lengths.iter().take(piece).fold(0.0, |a, l| a + l);
-                let stop = Stop::At(before / walk.total);
-                MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing { stop })).into()
+            let limit = lean * (1.0 + gamma(4));
+            let fold_reach = match across {
+                Some(Across { normal, sides, .. }) => Reach::Sided {
+                    normal,
+                    sides: sides.map(|side| (side * limit).min(reach * lean)),
+                },
+                None => Reach::Round(reach * lean),
             };
-            if let Some(piece) = crate::bend::tight_at_a_start(&segs, fold_reach, zone) {
-                return Err(crossing(piece));
-            }
-            let bends = crate::bend::clear_of_bends(
-                &segs,
-                fold_reach,
-                zone,
-                SweepFold::Refuse,
-                budget,
-                cx.stop,
-            )
-            .map_err(|e| match e {
-                PathSweepCause::Make(MakeError::Refused(Refusal::TightArc { piece, .. })) => {
-                    crossing(piece)
+            let plain = matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN);
+            let folds = |fold: Fold, x: f64, crosses: bool| -> PathSweepCause {
+                let before = walk.lengths.iter().take(fold.piece).fold(0.0, |a, l| a + l);
+                if !plain {
+                    // a law's own turn and scale are in its lean: not the bend's alone
+                    let stop = Stop::At(before / walk.total);
+                    return MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing { stop }))
+                        .into();
                 }
-                e => e,
-            })?;
-            (bends.folds, bends.most)
+                let within = match segs.get(fold.piece) {
+                    Some(PathSeg::Bezier(b)) => b.length_to(x).unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                MakeError::Refused(Refusal::Law(scx_make::LawFault::Folds {
+                    stop: Stop::At((before + within) / walk.total),
+                    radius: fold.radius,
+                    reach: fold.reach / lean,
+                    needs: fold.reach,
+                    crosses,
+                }))
+                .into()
+            };
+            // the tightest place of the first piece whose sections turn back, and otherwise
+            // each piece's greatest curvature
+            let mut back = crate::bend::tight_at_a_start(&segs, fold_reach, zone).map(|f| (f, 0.0));
+            let mut most = Vec::new();
+            if back.is_none() {
+                most =
+                    crate::bend::search(&segs, fold_reach, zone, budget, cx.stop, &mut |f, x| {
+                        back = back.or(Some((f, x)));
+                        Ok(())
+                    })?;
+            }
+            // the walls' own proof, on an open smooth path in one plane (module `turned_back`)
+            let mut standing = |at: (usize, f64)| match across {
+                Some(a) if !walk.closed && walk.corners.is_empty() => crate::turned_back::clear(
+                    &segs,
+                    (&profile.loops(), profile.closed(), plane),
+                    a.normal,
+                    (start.0, start.1.as_vec()),
+                    at,
+                    zone,
+                    budget,
+                    cx.stop,
+                )
+                .map_err(PathSweepCause::Bend),
+                _ => Ok(Standing::Undecided),
+            };
+            if let Some((fold, x)) = back {
+                // turned-back sections of a leaning profile need not make its walls cross: read
+                // where one bend decides
+                match standing((fold.piece, x))? {
+                    Standing::Clear => walls_clear = true,
+                    other => return Err(folds(fold, x, other == Standing::Crosses)),
+                }
+            } else if matches!(fold_reach, Reach::Sided { .. })
+                && most.iter().any(|k| k * (fold_reach.most() + zone) >= 1.0)
+            {
+                // the profile reaches past the bend's radius on its outer side only: no section
+                // turns back, but the guard below reads the reach whichever way the path bends
+                // and refuses every such sweep, so the walls' own proof takes its place; what
+                // that does not clear the guard refuses, naming the places
+                walls_clear = standing((0, 0.0))? == Standing::Clear;
+            }
+            (Vec::new(), most)
         }
         PathFrame::Shaped(shape)
             if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
@@ -923,8 +988,11 @@ fn swept(
     }
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
-    if lean > 1.0 && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN) {
-        let spread = across.map(|(_, spread)| spread);
+    if lean > 1.0
+        && !walls_clear
+        && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN)
+    {
+        let spread = across.map(|a| a.spread);
         walk.clear_of_itself(&runs, plane, start, (reach, &curvature, spread), zone)?;
     }
     // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
@@ -2306,7 +2374,12 @@ impl<'a> Walk<'a> {
             let (Some((_, ka)), Some((kb, _))) = (a.curvatures(), b.curvatures()) else {
                 return Err(PathCause::Interval.into());
             };
+            // no jump but rounding: nothing creases, also where a section turns back (PF6369)
+            // and nothing below bounds its turn
             let most = ka.length().max(kb.length());
+            if (kb - ka).length() <= gamma(64) * most {
+                continue;
+            }
             let bend = most * reach * (1.0 + gamma(8));
             let jump = (kb - ka).length() + gamma(64) * most;
             let step = jump * side * (1.0 + bend / (1.0 - bend)) * (1.0 + gamma(16));
@@ -3280,17 +3353,34 @@ fn sides(p: &Placed, loop_sides: &[Side]) -> Result<Vec<PatchSide>, PathSweepCau
         .collect()
 }
 
+/// How a plain profile's sections lie across the plane a path lies in ([`across_one_plane`]).
+#[derive(Debug, Clone, Copy)]
+struct Across {
+    /// The path's plane's unit normal `B`.
+    normal: Vec3,
+    /// How far the profile reaches from the path's start towards the centre of a bend turning
+    /// right-handed about `B`, and of one turning left-handed, along `B x n0`; 0 for a profile
+    /// wholly on the bend's other side.
+    sides: [f64; 2],
+    /// The box of its points' offsets.
+    spread: scx_make::Spread,
+}
+
 /// How a plain profile's sections lie across the plane a path lies in (PF4865), `None` for a
-/// path not in one plane ([`crate::bend::one_plane`]): the most `|(B x n0) . (q - p0)|` over the
-/// profile's points `q` (`B` the path's plane's unit normal, `n0` the profile's, `p0` the path's
-/// start), and the box of the offsets `w` of its points from the foot of `p0` on its plane,
-/// along the unit `x` along `B x n0` and `y = n0 x x` ([`scx_make::Spread`]).
+/// path not in one plane ([`crate::bend::one_plane`]): the least and most `f = (B x n0) . (q -
+/// p0)` over the profile's points `q` (`B` the path's plane's unit normal, `n0` the profile's,
+/// `p0` the path's start), as its reach to either side ([`Across::sides`]), and the box of the
+/// offsets `w` of its points from the foot of `p0` on its plane, along the unit `x` along `B x
+/// n0` and `y = n0 x x` ([`scx_make::Spread`]).
 ///
 /// The frame carrying the profile rigidly along a path in one plane turns about `B` with the
 /// tangent (`M(s) B = B`), so `(B x n(s)) . (X - p(s)) = (B x n0) . (q - p0)`, the carried
-/// point's `f` of `scx_make::Stretches`'s bent window, stays put. The walls cross the carried
-/// plane one way while `kappa |f| < a` (`h' = kappa f - a`), so the fold rule reads the reach
-/// `max |f| / a` in place of `R / a`. The two agree for a profile leaning about `B` (`|B x n0|
+/// point's `f` of `scx_make::Stretches`'s bent window, stays put. A point crosses the carried
+/// plane at `a - kappa f` per unit of path, `a = n0 . t0` and `kappa` the curvature signed
+/// about `B`: the walls cross it one way while `kappa f < a` (for `a` above 0). So the fold
+/// rule reads the reach `max f / a` against a bend right-handed about `B` and `max -f / a`
+/// against a left-handed one, in place of `R / a`; a profile standing off the path on a bend's
+/// outside is not folded by it (PF6369). The two agree for a profile leaning about `B` (`|B x n0|
 /// = 1`, its farthest point across it); a profile leaning out of the plane (`B . n0 = c`) has
 /// `|B x n0| = sqrt(1 - c^2)`, and a disc of radius `r` about the start folds only at `kappa r
 /// = 1` where `R / a` read `kappa r = a`. The exact sweep reads its arcs' sections by their
@@ -3299,8 +3389,8 @@ fn across_one_plane(
     segs: &[PathSeg],
     profile: Carried<'_>,
     plane: &Frame,
-    p0: Point3,
-) -> Option<(f64, scx_make::Spread)> {
+    (p0, t0): (Point3, UnitVec3),
+) -> Option<Across> {
     let b = crate::bend::one_plane(segs)?;
     let n0 = plane.z().as_vec();
     let u = b.as_vec().cross(n0);
@@ -3318,14 +3408,21 @@ fn across_one_plane(
     let ((lx, hx), (ly, hy)) = (read(x), read(y));
     // the unit axes' and the shift's own rounding, the box's corners
     let pad = gamma(16) * (lx.abs().max(hx.abs()).max(ly.abs()).max(hy.abs()));
-    let most = size * lx.abs().max(hx.abs()) * (1.0 + gamma(8)) + pad;
-    Some((
-        most,
-        scx_make::Spread {
+    let side = |f: f64| (size * f * (1.0 + gamma(8)) + pad).max(0.0);
+    // a profile facing back along the path crosses it the other way: its sides change over
+    let (right, left) = if n0.dot(t0.as_vec()) < 0.0 {
+        (side(-lx), side(hx))
+    } else {
+        (side(hx), side(-lx))
+    };
+    Some(Across {
+        normal: b.as_vec(),
+        sides: [right, left],
+        spread: scx_make::Spread {
             x,
             y,
             lo: [lx - pad, ly - pad],
             hi: [hx + pad, hy + pad],
         },
-    ))
+    })
 }
