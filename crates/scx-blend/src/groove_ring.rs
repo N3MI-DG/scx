@@ -12,9 +12,8 @@
 //! in one face per rim corner. The round is one face, its own seam at a rim corner's azimuth,
 //! where the wall always stays ([`crate::groove_rim::Groove::limit`]).
 //!
-//! The crossings of the rim with the circle are looked for from samples of each edge and then
-//! bisected; a missed one leaves a loop open or a crease without its ends, refused
-//! ([`RollWhy::NotExact`]), never another body.
+//! The crossings of the rim with the circle are the rim's with the circle's plane, every one
+//! certified ([`crossings`]); an undecided one is refused ([`RollWhy::NotExact`]).
 
 use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
@@ -26,15 +25,19 @@ use scx_brep::{
     UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, Torus, fit_pcurve};
+use scx_surface::{
+    Contact as Meets, CurveSurfaceHit, PcurveAim, PcurveFit, PcurveFitError, Plane, Surface,
+    SurfaceError, Torus, fit_pcurve, intersect_curve,
+};
 
 use crate::crease_trim::Creased;
 use crate::groove_rim::Groove;
@@ -42,9 +45,6 @@ use crate::{BlendAsk, InsertError, Plan, RollWhy};
 
 /// The surfaces' normals read from above in both directions.
 const ABOVE: [scx_nurbs::Approach; 2] = [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above];
-
-/// How many spans of each edge are looked at for a crossing of the contact circle.
-const LOOKS: u32 = 64;
 
 /// An edge written on a contact circle or across an outer face: its ends (in its own sense)
 /// and its span.
@@ -62,6 +62,10 @@ struct Contact {
     frame: Frame,
     radius: f64,
     height: f64,
+    /// The radius at which the face's meridian passes the circle's plane again.
+    other: f64,
+    /// Past every point of the face from the axis at this height.
+    reach: f64,
     /// The meridian's point the kept side runs from, and its direction there, in
     /// `(rho, height)`.
     keep: [f64; 2],
@@ -269,7 +273,7 @@ impl Work<'_, '_, '_> {
             let w = from - g.centre;
             (w - g.axis * w.dot(g.axis)).length()
         };
-        let contact = |p: [f64; 2]| -> Option<Contact> {
+        let contact = |p: [f64; 2], other: f64| -> Option<Contact> {
             let frame = Frame::new(g.centre + g.axis * p[1], g.axis, x)?;
             Some(Contact {
                 curve: Curve::Circle(
@@ -278,34 +282,43 @@ impl Work<'_, '_, '_> {
                 frame: base,
                 radius: p[0],
                 height: p[1],
+                other,
+                reach: 2.0 * (g.major + g.minor + big + sh.abs()),
                 keep: [p[0] - edge_rho, p[1] - h0],
             })
         };
-        let wall_at = contact(on_wall).ok_or_else(bad)?;
-        let ball_at = contact(on_ball).ok_or_else(bad)?;
+        let wall_at = contact(on_wall, 2.0 * g.major - on_wall[0]).ok_or_else(bad)?;
+        let ball_at = contact(on_ball, -on_ball[0]).ok_or_else(bad)?;
         let ball_face = body
             .edge(first)
             .and_then(|e| e.fins().map(|f| f.face).find(|f| *f != g.face))
             .ok_or_else(bad)?;
         // the round's torus about the axis
         let round_at = Frame::new(g.centre + g.axis * c[1], g.axis, x).ok_or_else(bad)?;
-        let torus = Surface::Torus(
-            Torus::new(
-                round_at,
-                Length::from_mm(c[0]),
-                Length::from_mm(r),
-                Sense::Forward,
-            )
-            .map_err(|_| bad())?,
-        );
+        let round = Torus::new(
+            round_at,
+            Length::from_mm(c[0]),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .map_err(|_| bad())?;
+        let torus = Surface::Torus(round);
         let tube = |p: [f64; 2]| wrap(fmath::atan2(p[1] - c[1], p[0] - c[0]));
+        // the section's angles, radians: the seam's circle runs in them, the torus's own
+        // parameters are turns
         let (v_wall, v_ball) = (tube(on_wall), tube(on_ball));
 
         let sides_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
         let wall = self.clip(g.face, edges, &wall_at, first)?;
         let ball = self.clip(ball_face, edges, &ball_at, first)?;
         let vs = Extent1d::new(v_wall.min(v_ball), v_wall.max(v_ball)).ok_or_else(bad)?;
-        let creases = self.creases(body, &wall, &torus, vs, first)?;
+        let creases = self.creases(
+            body,
+            &wall,
+            &torus,
+            band(&round, vs).ok_or_else(bad)?,
+            first,
+        )?;
 
         // the round's loop: the wall's circle and the creases counterclockwise, the seam, the
         // sphere's circle back, the seam back
@@ -504,7 +517,9 @@ impl Work<'_, '_, '_> {
             else {
                 continue;
             };
-            let roots = crossings(&curve, interval, at, self.tol);
+            let res = self.cx.doc.resolution();
+            let roots =
+                crossings(&curve, interval, at, res, self.budget, self.cx.stop)?.ok_or_else(bad)?;
             let mut knots = vec![interval.min()];
             knots.extend(&roots);
             knots.push(interval.max());
@@ -697,7 +712,7 @@ impl Work<'_, '_, '_> {
         body: &Brep,
         wall: &Clipped,
         torus: &Surface,
-        vs: Extent1d,
+        band: Extent2d,
         first: EdgeId,
     ) -> Result<Vec<(Arc1, EdgeUse)>, InsertError> {
         let refused = self.bad;
@@ -735,7 +750,7 @@ impl Work<'_, '_, '_> {
                     }
                     if let Some(ends) = run.take() {
                         let (arc, on_round, on_face) =
-                            self.crease(body, [torus, &rec.surface], vs, f, ends, first)?;
+                            self.crease(body, [torus, &rec.surface], band, f, ends, first)?;
                         out.push((arc, on_round));
                         put.push(on_face);
                     }
@@ -759,7 +774,7 @@ impl Work<'_, '_, '_> {
         &mut self,
         body: &Brep,
         [torus, surface]: [&Surface; 2],
-        vs: Extent1d,
+        band: Extent2d,
         f: FaceId,
         ends: [VertexId; 2],
         first: EdgeId,
@@ -768,7 +783,6 @@ impl Work<'_, '_, '_> {
         let bad = || refused.clone();
         let res = self.cx.doc.resolution();
         let floor = Accuracy::new(res.zone()).ok_or_else(bad)?;
-        let us = Extent2d::from_bounds(0.0, vs.min(), TAU, vs.max()).ok_or_else(bad)?;
         let (fbox, acc) = {
             let face = self.draft.face(f).ok_or_else(bad)?;
             (
@@ -795,7 +809,7 @@ impl Work<'_, '_, '_> {
         };
         let traced = scx_ssi::general::intersect(
             torus,
-            &us,
+            &band,
             surface,
             &fbox,
             [floor, acc],
@@ -890,52 +904,61 @@ impl Work<'_, '_, '_> {
     }
 }
 
-/// Where `curve` over `interval` crosses the contact circle, ascending: sampled for changes of
-/// side and for dips between samples, then bisected.
-fn crossings(curve: &Curve, interval: Extent1d, at: &Contact, tol: f64) -> Vec<f64> {
-    let side = |t: f64| at.side(curve.point(t));
-    let (a, w) = (interval.min(), interval.max() - interval.min());
-    let mut ts: Vec<f64> = (0..=LOOKS)
-        .map(|k| a + w * f64::from(k) / f64::from(LOOKS))
-        .collect();
-    // the least side near each sample that is less than its neighbours, by thirds
-    let dips: Vec<f64> = ts
-        .windows(3)
-        .filter_map(|x| {
-            let &[mut l, m, mut h] = x else { return None };
-            if side(m) <= 0.0 || side(m) > side(l) || side(m) > side(h) {
-                return None;
-            }
-            for _ in 0..60 {
-                let (p, q) = (l + (h - l) / 3.0, h - (h - l) / 3.0);
-                if side(p) < side(q) { h = q } else { l = p }
-            }
-            Some(0.5 * (l + h))
-        })
-        .collect();
-    ts.extend(dips);
-    ts.sort_by(f64::total_cmp);
-    let mut out: Vec<f64> = Vec::new();
-    for x in ts.windows(2) {
-        let &[mut l, mut h] = x else { continue };
-        let low = side(l) >= 0.0;
-        if low == (side(h) >= 0.0) {
+/// The torus's whole turn about its axis between the section's angles `vs` (radians), in the
+/// torus's own parameters, which are turns.
+fn band(t: &Torus, vs: Extent1d) -> Option<Extent2d> {
+    let [lo, hi] = [vs.min(), vs.max()].map(|v| t.from_step(Point2::new(0.0, v)).y);
+    Extent2d::from_bounds(0.0, lo, 1.0, hi)
+}
+
+/// Where the edge `curve` over `interval`, on the circle's face, crosses the contact circle,
+/// ascending: its crossings of the circle's plane, every one certified
+/// ([`scx_surface::intersect_curve`]), on the circle's side of the face's meridian. `None`
+/// where the edge touches that plane or lies in it, or a root is not decided.
+fn crossings(
+    curve: &Curve,
+    interval: Extent1d,
+    at: &Contact,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<f64>>, InsertError> {
+    let Curve::Circle(c) = &at.curve else {
+        return Ok(None);
+    };
+    let level = Surface::Plane(Plane::new(*c.frame()));
+    let Some(over) = Extent2d::from_bounds(-at.reach, -at.reach, at.reach, at.reach) else {
+        return Ok(None);
+    };
+    let hits = match intersect_curve(curve, &interval, &level, &over, res, budget, stop) {
+        Ok(h) => h,
+        Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let tol = res.approx().mm();
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    let mut out = Vec::with_capacity(hits.len());
+    for h in hits {
+        let CurveSurfaceHit::Point {
+            t, point, contact, ..
+        } = h
+        else {
+            return Ok(None);
+        };
+        // the plane meets the face's meridian twice: the other point is not the circle's
+        let ([rho, _], _) = at.meridian(point);
+        if (rho - at.radius).abs() >= (rho - at.other).abs() {
             continue;
         }
-        for _ in 0..80 {
-            let m = 0.5 * (l + h);
-            if (side(m) >= 0.0) == low {
-                l = m;
-            } else {
-                h = m;
-            }
-        }
-        let t = 0.5 * (l + h);
-        let p = curve.point(t);
         // a crossing at the edge's own end splits nothing
-        if (p - curve.point(a)).length() > tol && (p - curve.point(interval.max())).length() > tol {
-            out.push(t);
+        if ends.iter().any(|e| (point - *e).length() <= tol) {
+            continue;
         }
+        if contact != Meets::Crossing {
+            return Ok(None);
+        }
+        out.push(t);
     }
-    out
+    Ok(Some(out))
 }
