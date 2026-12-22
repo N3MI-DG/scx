@@ -62,7 +62,6 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
     Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, or_left, period_band,
@@ -217,7 +216,7 @@ fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> O
 ///   edge's other face `E` stands square to `C` at the vertex (their normals there, within
 ///   `PARALLEL_ANGLE_RAD`: read from the surfaces as stored, so a cylinder on a plane and their
 ///   exact NURBS images answer alike, row PF6562), and the round's contact on `E`, `r` from the
-///   vertex along `C`'s outward normal, is on `E`'s boundary: [`classify_point`](scx_bodyq::classify_point) puts it
+///   vertex along `C`'s outward normal, is on `E`'s boundary: [`boundary_entity`](scx_bodyq::boundary_entity) puts it
 ///   on an edge or vertex of `E`, within coincidence. Such an end runs out at the seam (a fin
 ///   whose side lies in a tube's seam plane, #19505; a half-round foot whose ends lie on the
 ///   block's front plane). A contact inside `E` or off it keeps the seam: the blend builds
@@ -319,7 +318,8 @@ fn whole_section(
         if out.dot(other).abs() > fmath::sin(PARALLEL_ANGLE_RAD) {
             return Ok(None);
         }
-        scx_bodyq::classify_point(body, p + out * r.mm(), budget, cx.stop).map(Some)
+        // only the boundary is asked for: no ray is fired to tell the region
+        scx_bodyq::boundary_entity(body, p + out * r.mm(), budget, cx.stop).map(Some)
     });
     let class = match class {
         Ok(Some(class)) => class,
@@ -336,8 +336,8 @@ fn whole_section(
     };
     let on_e = |x: EdgeId| body.edge(x).is_some_and(|x| x.fins().any(|f| f.face == e));
     let on_rim = match class {
-        PointClass::On(Entity::Edge(x)) => on_e(x),
-        PointClass::On(Entity::Vertex(w)) => body
+        Some(Entity::Edge(x)) => on_e(x),
+        Some(Entity::Vertex(w)) => body
             .vertex(w)
             .is_some_and(|w| w.edges().any(|x| on_e(x.id()))),
         _ => false,

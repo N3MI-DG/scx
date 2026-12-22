@@ -3427,10 +3427,11 @@ fn tube_circle(
 /// How often [`covers`] halves the interval at most: a piece this short has not closed.
 const COVER_HALVINGS: u32 = 40;
 
-/// How many pieces [`covers`] reads at most for each knot span of the curve in the interval. A
-/// piece's hull stands off its curve by the square of the piece's length, and so does a curve
-/// from a side it touches, so a touch leaves a few pieces open at each halving and no more; a
-/// span of degree `p` touches the sides at most `2 (p - 1)` times inside.
+/// How many pieces [`covers`] reads at most for each knot span of the curve in the interval;
+/// a curve that needs more has no closed form. A piece's hull stands off its curve by the
+/// square of the piece's length, and so does a curve from a side it touches, so a touch leaves
+/// a few pieces open at each halving and no more. Read (`a_curve_touching_its_box_is_covered_in_few_pieces`):
+/// at most 250 for one span of degree up to 9, and 45 a span for 1001 spans that touch a side each.
 const COVER_PIECES_A_SPAN: usize = 1024;
 
 /// The pcurve of a NURBS curve `C` on the net `S` as it is stored, and a bound on
@@ -3623,6 +3624,11 @@ fn near_linear(s: &NurbsSurface<3>, tol: f64) -> Option<NearLinear> {
         y,
         off: 0.0,
     };
+    // perf: the corner the map was not made from is asked first. A net flat almost to its end
+    // is told by it, not by a pass over every control before the last few.
+    if map.miss([*us.last()?, *vs.last()?], *net.get(iu, jv)?) > tol {
+        return None;
+    }
     for (i, &u) in us.iter().enumerate() {
         for (j, &v) in vs.iter().enumerate() {
             let miss = map.miss([u, v], *net.get(i, j)?);
@@ -3805,6 +3811,60 @@ mod tests {
             // and gives up no more than the rounding
             let ulps = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()));
             assert!(lo - room.lo >= past - ulps && room.hi - hi >= past - ulps);
+        }
+    }
+
+    /// Row PF6562 (review 1222hH): the pieces [`covers`] reads on curves that touch the box's
+    /// sides, or stop short of them or pass them by down to rounding: the Chebyshev polynomial
+    /// `T_p`, which touches `+-1` at `p - 1` places inside, and a quadratic spline that touches
+    /// `+-1/2` in the middle of each of its spans, which no halving of the whole falls on.
+    #[test]
+    fn a_curve_touching_its_box_is_covered_in_few_pieces() {
+        let choose =
+            |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+        let mut cases = Vec::new();
+        for p in 2..=9_usize {
+            let c = (0..=p)
+                .map(|j| {
+                    let s = if (p - j) % 2 == 0 { 1.0 } else { -1.0 };
+                    [s * choose(2 * p, 2 * j) / choose(p, j), 0.0]
+                })
+                .collect();
+            let k = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            cases.push((p, k, c, 1.0));
+        }
+        for spans in [1_usize, 37, 1001] {
+            let c = (0..spans + 2)
+                .map(|i| [if i % 2 == 0 { 1.0 } else { -1.0 }, 0.0])
+                .collect();
+            let k = (0..spans + 5).map(|i| i as f64 - 2.0).collect();
+            cases.push((2, k, c, 0.5));
+        }
+        for (p, k, c, side) in cases {
+            let knots = KnotVector::new(p, k).unwrap();
+            let (over, spans) = (knots.domain(), knots.breakpoints().count() - 1);
+            let pc = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, c, None).unwrap()));
+            let most = spans * COVER_PIECES_A_SPAN;
+            // the count is what the bound allows, and a cover cut short is not a proof
+            assert!(!covers(&pc, over, [Ivl::whole(); 2], &mut 0));
+            for e in 2..=17 {
+                for gap in [10.0_f64.powi(-e), 0.0, -(10.0_f64.powi(-e))] {
+                    let edge = side + gap;
+                    let mut left = most;
+                    let chart = [Ivl::new(-edge, edge), Ivl::new(-1.0, 1.0)];
+                    let held = covers(&pc, over, chart, &mut left);
+                    let read = most - left;
+                    let few = 60 * spans.max(2) + 10 * p * usize::try_from(e).unwrap();
+                    assert!(read <= few, "{p} {spans} {gap:e}: {read} pieces");
+                    // clear of the sides by more than rounding it closes, past them it does not
+                    if gap >= 1e-12 {
+                        assert!(held, "{p} {spans} {gap:e}: {read} pieces");
+                    }
+                    if gap <= -1e-12 {
+                        assert!(!held, "{p} {spans} {gap:e}: {read} pieces");
+                    }
+                }
+            }
         }
     }
 

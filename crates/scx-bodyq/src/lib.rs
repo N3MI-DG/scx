@@ -197,7 +197,9 @@ pub use cap::{
     Lies, PlaneAt, PrismCut, PrismPart, Reach, curve_lies_on_face, is_face_on_plane,
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
-pub use classify::{PointClass, classify_point, classify_point_sampled, ray_region_sampled};
+pub use classify::{
+    PointClass, boundary_entity, classify_point, classify_point_sampled, ray_region_sampled,
+};
 pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 /// The rounds alone, for tests that compare the whole sampled search with them (row PF6542).

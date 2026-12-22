@@ -115,6 +115,31 @@ pub fn ray_region_sampled(
     })
 }
 
+/// The entity of `body` that `p` is on, as [`classify_point`] gives it in
+/// [`PointClass::On`]; `None` for a point off the boundary, whose region is not read.
+///
+/// perf: a caller that asks only for the boundary fires no ray (row PF6562: over a body of
+/// NURBS faces each ray is a certified search of every face it may meet).
+///
+/// # Errors
+///
+/// [`BodyqError`] for a point that is not finite, and as [`classify_point`]'s boundary step.
+pub fn boundary_entity(
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Entity>, BodyqError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+    }
+    stop.check()?;
+    match body.bounding_box() {
+        Some(b) if !b.contains_point(p, 0.0) => Ok(None),
+        _ => on_entity(body, p, budget, stop),
+    }
+}
+
 /// [`classify_point`] with the rays `rays` tried in order before the fallback.
 pub(crate) fn classify_with(
     body: &Brep,
