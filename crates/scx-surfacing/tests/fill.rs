@@ -1568,7 +1568,7 @@ fn a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned() {
     for turn in 0..3 {
         let mut at = at.clone();
         at.rotate_left(turn);
-        let (h, v) = crowned(&b, &at, &spec, 1);
+        let (h, v, _) = crowned(&b, &at, &spec, 1);
         assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
         assert_eq!(h.edges.len(), 3);
     }
