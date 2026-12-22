@@ -3375,7 +3375,8 @@ fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
         assert_eq!(err.kind(), ErrorKind::Exhausted);
 /// Row `PF6909`: the leaning plane patch `(0, 0) (10, 0) (6, 8) (16, 8)` as a net whose far
 /// weights differ, both slanting sides picked: its straight foot and top are lengthened at both
-/// ends. Each side gains the strip `10 x d` square to it.
+/// ends. Each side gains the strip `10 x d` square to it. At its sharp corner a moved side is
+/// carried on to its neighbour by an edge of its own, as when it is picked alone.
 #[test]
 fn two_opposite_sides_with_straight_neighbours_are_moved_together() {
     let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -3396,14 +3397,20 @@ fn two_opposite_sides_with_straight_neighbours_are_moved_together() {
     let s = Surface::Nurbs(net.into());
     let b = kept_net(|cx| face(&s, &Bound::Box(bx), cx).unwrap().body);
     let sides = [[3.0, 4.0, 0.0], [13.0, 4.0, 0.0]].map(|p| edge_through(&b, p));
-    for d in [1.0, 3.0] {
-        let out = kept_net(|cx| {
+    let grow = |picks: &[EdgeId], d: f64| {
+        kept_net(|cx| {
             let how = Continuation::Natural;
-            extend_sheet(&b, &sides, mm(d), how, Measure::AllAlong, cx)
+            extend_sheet(&b, picks, mm(d), how, Measure::AllAlong, cx)
         })
         .unwrap_or_else(|err| panic!("{d}: {err:?}"))
-        .body;
-        assert_eq!(counts(&out), counts(&b), "{d}");
+        .body
+    };
+    for d in [1.0, 3.0] {
+        for side in sides {
+            assert_eq!(counts(&grow(&[side], d)), (1, 5, 5), "{d}");
+        }
+        let out = grow(&sides, d);
+        assert_eq!(counts(&out), (1, 6, 6), "{d}");
         assert!((total_area(&out) - (80.0 + 20.0 * d)).abs() < 1e-5, "{d}");
         assert_eq!(class(&out), Class::Sheet, "{d}");
         for (x, y) in [(-d / 0.8, 0.0), (10.0 + d / 0.8, 0.0)] {
