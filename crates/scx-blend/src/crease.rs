@@ -8746,6 +8746,23 @@ pub(crate) fn own(c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTreeSet<
     own_tools(c, &table)
 }
 
+/// [`own`], one operand holding every region: its round faces and its other faces, each with
+/// the edge it is made along (row `PF6388`).
+pub(crate) fn own_region(
+    c: Changes,
+    rounds: Vec<(FaceId, EdgeId)>,
+    others: BTreeMap<FaceId, EdgeId>,
+) -> (Changes, BTreeSet<FaceId>) {
+    own_tools(
+        c,
+        &[Owned {
+            rounds,
+            others,
+            edge: None,
+        }],
+    )
+}
+
 /// One Boolean operand's faces by the edge each is made along ([`own_tools`]): its round faces,
 /// each its round's edge, and its other faces, each the edge of the round it belongs to
 /// (`edge` for a face not named).

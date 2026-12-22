@@ -80,6 +80,7 @@
 mod apart;
 pub(crate) mod band_cut;
 mod blended_fans;
+mod capped_foot;
 mod carried;
 mod carried_down;
 mod carry_on;

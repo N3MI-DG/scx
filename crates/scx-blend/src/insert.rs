@@ -11845,6 +11845,12 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // the foot round of a boss on a net, taller than the boss (row PF6388): the rounds on the
+    // walls continued, cut by the top's plane and united; read from the body and the plan
+    if let Some(made) = crate::capped_foot::capped_foot(body, plan, asks, opts, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     refuse_corners(body, plan, asks, opts, routes)?;
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
     // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the
@@ -25196,7 +25202,10 @@ pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
 /// pin's sampled fit (research 80 `SE1j`, `Owed::TraceAtSeam`). `sampled` is what the
 /// net's samples and the trace measured, not a bound, so the record is `basis` (the face's
 /// [`Basis::Sampled`]), kept even within the tolerance so the body says what it owes.
-fn sampled_bound(sampled: Option<f64>, basis: Basis) -> Result<Option<Arc<Recorded>>, Uncertified> {
+pub(crate) fn sampled_bound(
+    sampled: Option<f64>,
+    basis: Basis,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let s = sampled.ok_or(Uncertified)?;
     let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
     Ok(Some(Arc::new(Recorded { acc, basis })))

@@ -1,0 +1,1037 @@
+// Written for solidcorex. Apache-2.0.
+//! The foot round of a boss on a net, taller than the boss (row `PF6388`): the rails on the
+//! boss's walls run past the walls' top edge, and the round is capped by the top's plane.
+//!
+//! **The pin's method** (`rails_fit::concave_blend_walls_past`, then
+//! `FilletSession::trim_at_creases`): the rounds are traced on the walls continued, and their
+//! sheet is cut where the walls end and sewn in.
+//!
+//! **Here** the fill is one solid `W`, given to the Boolean: every chain is traced with its
+//! wall continued ([`crate::plan::plan_walls`]), the rounds are mitred at the boss's uprights
+//! as the insert mitres them, and `W` is written ([`fronted_region`]) between the rounds, the
+//! walls continued and the ball's own surface. `W` is split by the top's plane, the part under
+//! it is united with the body. The Boolean makes the top's new faces and the history.
+//!
+//! The route is read from the body and the plan ([`read`]) before anything is traced. `W` is
+//! united only where its box is proved clear of everything else the body holds ([`clear`]).
+//! Nothing is tried twice: each `None` is the one answer, and the corner's refusal stands.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use scx_boolean::{BooleanOp, Tool, boolean, split};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::budget::Budget;
+use scx_num::cert::Recorded;
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::crease_trim::Creased;
+use crate::region_writer::{RegionEdge, RegionFace, RegionUse, fronted_region};
+use crate::{
+    Bend, BlendAsk, BlendFace, BlendOptions, CornerKind, FaceEnd, FaceRail, InsertError, JoinKind,
+    MadeFace, Overflow, Plan, Rib,
+};
+
+/// The steps a rail's crossing of an upright is bisected in: past the last bit of a double.
+const HALVINGS: usize = 80;
+
+/// The samples a pcurve's uv box is read at.
+const BOX_SAMPLES: usize = 64;
+
+/// The boss read from the body ([`read`]).
+struct Foot {
+    /// The face every round's other rail lies on.
+    base: FaceId,
+    /// Each chain's wall.
+    walls: Vec<FaceId>,
+    /// The face past every wall's top edge.
+    top: FaceId,
+    /// Per turn of the foot, the wall's own side edge there.
+    uprights: BTreeMap<VertexId, EdgeId>,
+}
+
+/// The boss whose foot `plan` rounds, where a round stands past its wall from the start:
+/// concave circle rounds on one face `base`, each chain along one wall, the walls (one of them
+/// a net; analytic walls are the crease trim's) meeting two and two along straight uprights,
+/// and every wall's other edges bordering one face, the top. `None` on any other plan.
+fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<Foot> {
+    if !plan
+        .overflows()
+        .iter()
+        .any(|o| matches!(o, Overflow::Off { .. }))
+    {
+        return None;
+    }
+    let mut foot: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut pairs = Vec::new();
+    for c in plan.chains() {
+        let ask = asks.get(c.ask())?;
+        if c.bend() != Bend::Concave
+            || c.chain().is_closed()
+            || !matches!(ask.size, crate::Size::Radius(_))
+            || ask.section != scx_surface::blend::Section::Circle
+        {
+            return None;
+        }
+        let mut pair: Option<BTreeSet<FaceId>> = None;
+        for l in c.chain().links() {
+            foot.insert(l.edge());
+            let on: BTreeSet<FaceId> = body.edge(l.edge())?.fins().map(|f| f.face).collect();
+            if on.len() != 2 || pair.as_ref().is_some_and(|p| *p != on) {
+                return None;
+            }
+            pair = Some(on);
+        }
+        pairs.push(pair?);
+    }
+    let common = pairs
+        .iter()
+        .skip(1)
+        .fold(pairs.first()?.clone(), |a, b| &a & b);
+    let mut common = common.into_iter();
+    let (Some(base), None) = (common.next(), common.next()) else {
+        return None;
+    };
+    let walls: Vec<FaceId> = pairs
+        .iter()
+        .filter_map(|p| p.iter().copied().find(|f| *f != base))
+        .collect();
+    let net = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    if !net(base) || !walls.iter().any(|w| net(*w)) {
+        return None;
+    }
+    let ring: BTreeSet<FaceId> = walls.iter().copied().collect();
+    let mut uprights = BTreeMap::new();
+    for c in plan.corners() {
+        match c.kind() {
+            CornerKind::Join(JoinKind::Plain) => {}
+            CornerKind::Turn => {
+                let v = c.vertex();
+                let mut sides = body.vertex(v)?.edges().filter(|e| {
+                    let mut f = e.fins().map(|f| f.face);
+                    !foot.contains(&e.id()) && f.all(|f| ring.contains(&f))
+                });
+                let (Some(e), None) = (sides.next(), sides.next()) else {
+                    return None;
+                };
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                crate::flat::line_of(curve, *interval, tol)?;
+                uprights.insert(v, e.id());
+            }
+            _ => return None,
+        }
+    }
+    let sides: BTreeSet<EdgeId> = uprights.values().copied().collect();
+    let mut tops = BTreeSet::new();
+    for w in &walls {
+        for u in body.face(*w)?.uses() {
+            let e = u.record().edge;
+            if !foot.contains(&e) && !sides.contains(&e) {
+                tops.extend(body.edge(e)?.fins().map(|f| f.face).filter(|f| f != w));
+            }
+        }
+    }
+    let mut tops = tops.into_iter();
+    let (Some(top), None) = (tops.next(), tops.next()) else {
+        return None;
+    };
+    (top != base && !ring.contains(&top)).then_some(Foot {
+        base,
+        walls,
+        top,
+        uprights,
+    })
+}
+
+/// Why a step gave nothing: the call must end, or the region is not built here.
+enum Halt {
+    End(InsertError),
+    Not,
+}
+
+impl<E: Into<InsertError>> From<E> for Halt {
+    fn from(e: E) -> Self {
+        Self::End(e.into())
+    }
+}
+
+type Step<T> = Result<T, Halt>;
+
+fn some<T>(x: Option<T>) -> Step<T> {
+    x.ok_or(Halt::Not)
+}
+
+/// The vertices, edges and faces of `W` as they are written.
+#[derive(Default)]
+struct Draft {
+    vertices: Vec<Point3>,
+    edges: Vec<RegionEdge>,
+    faces: Vec<RegionFace>,
+    fronts: Vec<Sense>,
+    /// The blended edge each face that is a round is made along.
+    rounds: Vec<Option<EdgeId>>,
+}
+
+/// An edge of a face's ring, not yet turned: its index, its pcurve and the use's record.
+type Side = (usize, Curve2, Option<Arc<Recorded>>);
+
+impl Draft {
+    fn vertex(&mut self, p: Point3) -> usize {
+        self.vertices.push(p);
+        self.vertices.len() - 1
+    }
+
+    fn edge(
+        &mut self,
+        curve: Curve,
+        over: Extent1d,
+        ends: [usize; 2],
+        accuracy: Option<Arc<Recorded>>,
+    ) -> usize {
+        self.edges.push(RegionEdge {
+            curve,
+            over,
+            ends,
+            accuracy,
+        });
+        self.edges.len() - 1
+    }
+
+    /// `sides` put in order round their ring and each turned to run along it. `None` where
+    /// they are not one ring.
+    fn ring(&self, mut sides: Vec<Side>) -> Option<Vec<RegionUse>> {
+        let mut out = Vec::with_capacity(sides.len());
+        let first = self.edges.get(sides.first()?.0)?.ends;
+        let mut at = first[0];
+        while !sides.is_empty() {
+            let k = sides
+                .iter()
+                .position(|(e, ..)| self.edges.get(*e).is_some_and(|e| e.ends.contains(&at)))?;
+            let (edge, pcurve, bound) = sides.remove(k);
+            let [a, b] = self.edges.get(edge)?.ends;
+            let sense = if a == at {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            at = if a == at { b } else { a };
+            out.push(RegionUse {
+                edge,
+                sense,
+                pcurve: Some(pcurve),
+                bound,
+            });
+        }
+        (at == first[0]).then_some(out)
+    }
+
+    fn face(
+        &mut self,
+        surface: Surface,
+        sides: Vec<Side>,
+        front: Sense,
+        round: Option<EdgeId>,
+    ) -> Option<()> {
+        let uses = self.ring(sides)?;
+        self.faces.push(RegionFace { surface, uses });
+        self.fronts.push(front);
+        self.rounds.push(round);
+        Some(())
+    }
+}
+
+/// The rib a round shares with its neighbour at an end, and its cut by the shorter round's
+/// wall there, if any, with that wall.
+fn ribs(end: &FaceEnd) -> Option<(VertexId, &Rib, Option<(&Rib, FaceId)>)> {
+    match end {
+        FaceEnd::Join { vertex, rib } | FaceEnd::Rounded { vertex, rib, .. } => {
+            Some((*vertex, rib, None))
+        }
+        FaceEnd::SideCut {
+            vertex,
+            ribs,
+            face,
+            gap: None,
+            ..
+        } => Some((*vertex, &ribs[0], Some((&ribs[1], *face)))),
+        _ => None,
+    }
+}
+
+/// The side of its wall's normal the body lies outside of: the way the face looks out.
+fn outward(body: &Brep, f: FaceId) -> Option<Sense> {
+    let f = body.face(f)?;
+    let [front, back] = f.record().sides;
+    let solid = |s| {
+        body.shell(s)
+            .and_then(|s| body.region(s.record().region))
+            .is_some_and(|r| r.is_solid())
+    };
+    match (solid(front), solid(back)) {
+        (false, true) => Some(Sense::Forward),
+        (true, false) => Some(Sense::Reversed),
+        _ => None,
+    }
+}
+
+/// `s` over a domain that holds every pcurve of `on` too, by its own continuation; `None`
+/// where that is not proved within `tol`.
+fn held(s: &Surface, on: &[(Curve2, Extent1d)], tol: f64) -> Option<Surface> {
+    let Surface::Nurbs(n) = s else {
+        return Some(s.clone());
+    };
+    let mut box2 = n.domain();
+    for (c, o) in on {
+        box2 = box2.union(uv_box(c, *o)?);
+    }
+    if box2 == n.domain() {
+        return Some(s.clone());
+    }
+    let box2 = box2.expanded(box2.max_dimension())?;
+    let (grown, bound) = n.extended_ruled_bounded(box2).ok()?;
+    (bound <= tol).then(|| Surface::Nurbs(Arc::new(grown)))
+}
+
+/// A box about `c` over `o`, from its samples, grown by the widest step between two of them.
+fn uv_box(c: &Curve2, o: Extent1d) -> Option<Extent2d> {
+    let at = |k: usize| c.point(o.min() + o.length() * k as f64 / BOX_SAMPLES as f64);
+    let (mut lo, mut hi, mut step) = (at(0), at(0), 0.0_f64);
+    let mut last = at(0);
+    for k in 1..=BOX_SAMPLES {
+        let q = at(k);
+        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
+        step = step.max((q - last).length());
+        last = q;
+    }
+    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)?.expanded(step)
+}
+
+/// A rail's record: certified, or what the round's rails owe.
+fn record(f: &BlendFace, r: &FaceRail) -> Step<Option<Arc<Recorded>>> {
+    let got = match f.sampled() {
+        Some(b) => crate::insert::sampled_bound(r.bound, b),
+        None => crate::insert::use_bound(r.bound),
+    };
+    got.map_err(|_| Halt::Not)
+}
+
+/// A rail in `W`: its edges, in order, split where it crosses an upright.
+struct Railed {
+    edges: Vec<(usize, Extent1d)>,
+    on_support: Curve2,
+    bound: Option<Arc<Recorded>>,
+}
+
+impl Railed {
+    fn sides(&self) -> impl Iterator<Item = Side> + '_ {
+        self.edges
+            .iter()
+            .map(|(e, _)| (*e, self.on_support.clone(), self.bound.clone()))
+    }
+}
+
+/// The filled foot of the boss `plan` rounds (the module docs); `None` where the plan is no
+/// such foot, or `W` is not built.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn capped_foot(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let Some(foot) = read(body, plan, asks, cx.doc.resolution().approx().mm()) else {
+        return Ok(None);
+    };
+    match fill(body, asks, &foot, opts, budget, cx) {
+        Ok(made) => Ok(Some(made)),
+        Err(Halt::Not) => {
+            cx.stop.check()?;
+            Ok(None)
+        }
+        Err(Halt::End(e)) => Err(e),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn fill(
+    body: &Brep,
+    asks: &[BlendAsk],
+    foot: &Foot,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Step<Creased> {
+    let tolerance = cx.doc.resolution().approx();
+    let tol = tolerance.mm();
+    let res = some(Resolution::new(tolerance * 2.0))?;
+    let proofs = cx.settings.proofs;
+    let top = match crate::flat::proved_plane(body, foot.top, Accuracy::ZERO, budget, cx.stop) {
+        Ok(p) => some(p)?,
+        Err(crate::flat::Halt::Exhausted(x)) => return Err(x.into()),
+        Err(crate::flat::Halt::Stopped) => return Err(Halt::End(InsertError::Stopped)),
+    };
+    let ended = |k: ErrorKind| k == ErrorKind::Exhausted;
+    // perf: the foot is traced a second time, every wall continued, once `read` has taken it
+    let past = crate::plan::plan_walls(body, asks, foot.base, tolerance, budget, cx.stop, proofs)
+        .map_err(|e| match e {
+        crate::PlanError::Exhausted(_) | crate::PlanError::Stopped => {
+            Halt::End(InsertError::Plan(e))
+        }
+        _ => Halt::Not,
+    })?;
+    if past.chains().len() != foot.walls.len() {
+        return Err(Halt::Not);
+    }
+    let turns: Vec<_> = past
+        .corners()
+        .iter()
+        .filter(|c| c.kind() == CornerKind::Turn)
+        .collect();
+    let turned: Vec<EdgeId> = turns
+        .iter()
+        .flat_map(|c| c.blended().iter().copied())
+        .collect();
+    let nets = crate::geom::NetPlan {
+        turned: &turned,
+        proofs,
+    };
+    let (mut all, mut blends) = (Vec::new(), Vec::new());
+    for k in 0..past.chains().len() {
+        let (f, b) =
+            crate::geom::chain_faces(body, &past, k, tolerance, opts.fit, nets, budget, cx.stop)
+                .map_err(|e| match e {
+                    crate::GeomError::Exhausted(x) => Halt::End(InsertError::Exhausted(x)),
+                    crate::GeomError::Stopped => Halt::End(InsertError::Stopped),
+                    _ => Halt::Not,
+                })?;
+        all.push(f);
+        blends.push(b);
+    }
+    let bound = past
+        .chains()
+        .iter()
+        .filter_map(|c| c.trace())
+        .flat_map(|t| t.runs())
+        .map(|r| r.bound())
+        .fold(0.0, f64::max);
+    let reach = crate::insert::vertex_reach(tol, bound);
+    for c in &turns {
+        budget.charge(1)?;
+        let owed = crate::corner::mitre(
+            body,
+            &past,
+            &mut all,
+            c.vertex(),
+            reach,
+            res,
+            budget,
+            cx.stop,
+            proofs,
+        )
+        .map_err(|e| match e {
+            crate::CornerError::Exhausted(x) => Halt::End(InsertError::Exhausted(x)),
+            crate::CornerError::Stopped => Halt::End(InsertError::Stopped),
+            _ => Halt::Not,
+        })?;
+        if let Some(owed) = owed {
+            cx.scratch.owe(owed, None);
+        }
+    }
+    let (draft, reaches) = write(body, foot, &all, reach, res, budget, cx)?;
+    let rounds = draft.rounds;
+    let (w, ids) = fronted_region(
+        &draft.vertices,
+        draft.edges,
+        draft.faces,
+        &draft.fronts,
+        *cx.doc,
+    )
+    .map_err(|_| Halt::Not)?;
+    // the part of `W` under the top
+    let by = Surface::Plane(top);
+    let up = {
+        let n: Vec3 = top.frame().z().into();
+        let along = some(foot_side(body, foot))? - top.frame().origin();
+        n.dot(along) < 0.0
+    };
+    let halves = split(&w, &Tool::Surface(&by), cx).map_err(|e| {
+        if ended(e.kind()) {
+            Halt::End(InsertError::Crease {
+                chain: 0,
+                cause: crate::CreaseError::Boolean(e),
+            })
+        } else {
+            Halt::Not
+        }
+    })?;
+    let under = if up { &halves.back } else { &halves.front };
+    if under.is_empty() {
+        return Err(Halt::Not);
+    }
+    let kept = |f: FaceId| halves.done.changes.faces.kept(f);
+    let mut owner: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
+    for (f, e) in ids.iter().zip(&rounds) {
+        if let Some(e) = e {
+            owner.extend(kept(*f).into_iter().map(|g| (g, *e)));
+        }
+    }
+    let (part, _) = halves
+        .done
+        .body
+        .part(under, cx.doc)
+        .map_err(|_| Halt::Not)?;
+    owner.retain(|f, _| part.face(*f).is_some());
+    if !clear(body, foot, &reaches, tol) {
+        return Err(Halt::Not);
+    }
+    // every other face of the part goes to the round beside it
+    let mut others = BTreeMap::new();
+    for e in part.edges() {
+        let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        for f in &on {
+            if let Some(o) = on.iter().filter_map(|g| owner.get(g)).min()
+                && !owner.contains_key(f)
+            {
+                let slot = others.entry(*f).or_insert(*o);
+                *slot = (*slot).min(*o);
+            }
+        }
+    }
+    budget.charge(1)?;
+    cx.stop.check()?;
+    let done = boolean(body, &part, BooleanOp::Union, cx).map_err(|e| {
+        if ended(e.kind()) {
+            Halt::End(InsertError::Crease {
+                chain: 0,
+                cause: crate::CreaseError::Boolean(e),
+            })
+        } else {
+            Halt::Not
+        }
+    })?;
+    let (changes, rounds) = crate::crease::own_region(
+        done.changes,
+        owner.iter().map(|(f, e)| (*f, *e)).collect(),
+        others,
+    );
+    let mut made = Vec::new();
+    for (f, origins) in &changes.faces.created {
+        if !rounds.contains(f) {
+            continue;
+        }
+        let edge = origins.iter().find_map(|o| match o {
+            scx_brep::Origin::Edge(e) => Some(*e),
+            _ => None,
+        });
+        let edge = some(edge)?;
+        let at = all.iter().enumerate().find_map(|(k, c)| {
+            c.iter()
+                .position(|b| b.edge == edge)
+                .and_then(|j| Some((k, blends.get(k)?.get(j)?)))
+        });
+        let (chain, blend) = some(at)?;
+        made.push(MadeFace {
+            face: *f,
+            edge,
+            chain,
+            ask: some(past.chains().get(chain))?.ask(),
+            blend: crate::MadeBlend::Rolled(blend.clone()),
+        });
+    }
+    if made.is_empty() {
+        return Err(Halt::Not);
+    }
+    Ok((done.body, changes, made, Vec::new()))
+}
+
+/// A point of the foot: one end of an upright.
+fn foot_side(body: &Brep, foot: &Foot) -> Option<Point3> {
+    Some(body.vertex(*foot.uprights.keys().next()?)?.point())
+}
+
+/// `W` drafted from the mitred rounds `all`, and per round a box that holds its part of `W`.
+#[allow(clippy::too_many_lines)]
+fn write(
+    body: &Brep,
+    foot: &Foot,
+    all: &[Vec<BlendFace>],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Step<(Draft, Vec<Extent3d>)> {
+    let tol = cx.doc.resolution().approx().mm();
+    let base = some(body.face(foot.base))?;
+    let mut d = Draft::default();
+    let mut at_foot: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut on_base: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut on_wall: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut rib_edges: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut feet: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for f in all.iter().flatten() {
+        for (end, high) in f.ends().iter().zip([false, true]) {
+            let (v, rib, _) = some(ribs(end))?;
+            let p = some(body.vertex(v))?.point();
+            at_foot.entry(v).or_insert_with(|| d.vertex(p));
+            if rib_edges.contains_key(&v) {
+                continue;
+            }
+            let r = some(f.rails().iter().find(|r| r.face() == foot.base))?;
+            let o = r.over();
+            let q = r.curve().point(if high { o.max() } else { o.min() });
+            let [a, b] = [rib.over().min(), rib.over().max()].map(|t| rib.curve().point(t));
+            let from_base = (a - q).length() <= (b - q).length();
+            let (qb, qw) = if from_base { (a, b) } else { (b, a) };
+            let (nb, nw) = (d.vertex(qb), d.vertex(qw));
+            on_base.insert(v, nb);
+            on_wall.insert(v, nw);
+            let ends = if from_base { [nb, nw] } else { [nw, nb] };
+            let e = d.edge(rib.curve().clone(), rib.over(), ends, rib.sampled.clone());
+            rib_edges.insert(v, e);
+        }
+        let e = some(body.edge(f.edge))?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Err(Halt::Not);
+        };
+        let [a, b] = e.ends();
+        let ends = [*some(at_foot.get(&a))?, *some(at_foot.get(&b))?];
+        let acc = e.accuracy().map(|r| Arc::new(*r));
+        feet.insert(f.edge, d.edge(curve.clone(), *interval, ends, acc));
+    }
+    // the body's own pcurve of a foot edge
+    let own = |edge: EdgeId, face: FaceId| -> Step<Side> {
+        let f = some(body.face(face))?;
+        let u = some(f.uses().find(|u| u.record().edge == edge))?;
+        let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            return Err(Halt::Not);
+        };
+        Ok((
+            *some(feet.get(&edge))?,
+            curve.clone(),
+            u.bound().map(|r| Arc::new(*r)),
+        ))
+    };
+    // the uprights' direction, up from the foot
+    let mut rises: BTreeMap<VertexId, Vec3> = BTreeMap::new();
+    for (v, e) in &foot.uprights {
+        let e = some(body.edge(*e))?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Err(Halt::Not);
+        };
+        let (_, dir) = some(crate::flat::line_of(curve, *interval, tol))?;
+        rises.insert(*v, if e.ends()[0] == *v { dir } else { -dir });
+    }
+    // per turn, the vertices its upright runs through, up from the foot: each wall's side of
+    // it up to its own rail, and the piece between the two rails
+    let mut lower: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut gaps: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut side_cuts: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut crossings: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut tips: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for f in all.iter().flatten() {
+        for end in f.ends() {
+            let (v, _, Some((cut, _))) = some(ribs(end))? else {
+                continue;
+            };
+            // the longer round's rail ends on the upright, at the cut's far end
+            let m = *some(d.vertices.get(*some(on_wall.get(&v))?))?;
+            let [a, b] = [cut.over().min(), cut.over().max()].map(|t| cut.curve().point(t));
+            let from_m = (a - m).length() <= (b - m).length();
+            let tip = d.vertex(if from_m { b } else { a });
+            let w = *some(on_wall.get(&v))?;
+            let ends = if from_m { [w, tip] } else { [tip, w] };
+            let e = d.edge(cut.curve().clone(), cut.over(), ends, cut.sampled.clone());
+            side_cuts.insert(v, e);
+            tips.insert(v, tip);
+        }
+    }
+    // the shorter rounds' rails split at the uprights
+    let mut railed: BTreeMap<(EdgeId, FaceId), Railed> = BTreeMap::new();
+    let mut slivers: BTreeMap<VertexId, (EdgeId, FaceId, usize)> = BTreeMap::new();
+    for f in all.iter().flatten() {
+        for r in f.rails() {
+            let o = r.over();
+            let mut stops: Vec<(f64, usize)> = Vec::new();
+            let mut cut_at: Vec<(VertexId, bool)> = Vec::new();
+            for (end, high) in f.ends().iter().zip([false, true]) {
+                let (v, _, cut) = some(ribs(end))?;
+                let t = if high { o.max() } else { o.min() };
+                if r.face() == foot.base {
+                    stops.push((t, *some(on_base.get(&v))?));
+                } else if cut.is_some() {
+                    stops.push((t, *some(tips.get(&v))?));
+                } else {
+                    stops.push((t, *some(on_wall.get(&v))?));
+                    // the shorter round of a stepped turn runs past the upright to the mitre
+                    if tips.contains_key(&v) {
+                        let p = some(body.vertex(v))?.point();
+                        let along = r.curve().point(o.mid()) - p;
+                        let up = *some(rises.get(&v))?;
+                        let n = along - up * (along.dot(up) / up.dot(up));
+                        let g = |t: f64| (r.curve().point(t) - p).dot(n);
+                        let (mut out, mut inn) = (t, o.mid());
+                        if !(g(out) < 0.0 && g(inn) > 0.0) {
+                            return Err(Halt::Not);
+                        }
+                        for _ in 0..HALVINGS {
+                            let m = 0.5 * (out + inn);
+                            if g(m) < 0.0 { out = m } else { inn = m }
+                        }
+                        let x = r.curve().point(inn);
+                        let off = (x - p) - up * ((x - p).dot(up) / up.dot(up));
+                        if off.length() > reach {
+                            return Err(Halt::Not);
+                        }
+                        let x = d.vertex(x);
+                        crossings.insert(v, x);
+                        stops.push((inn, x));
+                        cut_at.push((v, high));
+                    }
+                }
+            }
+            stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let acc = record(f, r)?;
+            let mut edges = Vec::new();
+            for (a, b) in stops.iter().zip(stops.iter().skip(1)) {
+                let over = some(Extent1d::new(a.0, b.0))?;
+                edges.push((
+                    d.edge(r.curve().clone(), over, [a.1, b.1], acc.clone()),
+                    over,
+                ));
+            }
+            for (v, high) in cut_at {
+                let e = if high { edges.last() } else { edges.first() };
+                slivers.insert(v, (f.edge, r.face(), some(e)?.0));
+            }
+            railed.insert(
+                (f.edge, r.face()),
+                Railed {
+                    edges,
+                    on_support: r.on_support().clone(),
+                    bound: acc,
+                },
+            );
+        }
+    }
+    for v in foot.uprights.keys() {
+        let line = |d: &mut Draft, a: usize, b: usize| -> Step<usize> {
+            let (p, q) = (*some(d.vertices.get(a))?, *some(d.vertices.get(b))?);
+            let l = Line::through(p, q).map_err(|_| Halt::Not)?;
+            Ok(d.edge(Curve::Line(l), some(Extent1d::new(0.0, 1.0))?, [a, b], None))
+        };
+        let from = *some(at_foot.get(v))?;
+        if let (Some(x), Some(tip)) = (crossings.get(v), tips.get(v)) {
+            let e = line(&mut d, from, *x)?;
+            lower.insert(*v, e);
+            let e = line(&mut d, *x, *tip)?;
+            gaps.insert(*v, e);
+        } else {
+            let e = line(&mut d, from, *some(on_wall.get(v))?)?;
+            lower.insert(*v, e);
+        }
+    }
+    // the rounds
+    let mut boxes = Vec::new();
+    for f in all.iter().flatten() {
+        let mut sides: Vec<Side> = Vec::new();
+        for r in f.rails() {
+            let bound = record(f, r)?;
+            for (e, _) in &some(railed.get(&(f.edge, r.face())))?.edges {
+                sides.push((*e, r.on_blend().clone(), bound.clone()));
+            }
+        }
+        for end in f.ends() {
+            let (v, rib, cut) = some(ribs(end))?;
+            sides.push((
+                *some(rib_edges.get(&v))?,
+                rib.on_blend.clone(),
+                rib.sampled.clone(),
+            ));
+            if let Some((cut, _)) = cut {
+                let e = *some(side_cuts.get(&v))?;
+                sides.push((e, cut.on_blend.clone(), cut.sampled.clone()));
+            }
+        }
+        // the round's front looks away from the fill: from its middle, away from the edge
+        let mid = f.rails()[0].over().mid();
+        let across = [0, 1].map(|j| f.rails()[j].on_blend().point(mid));
+        let uv = across[0] + (across[1] - across[0]) * 0.5;
+        let above = [scx_nurbs::Approach::Above; 2];
+        let n = Vec3::from(some(f.surface().normal(uv, above))?);
+        let e = some(body.edge(f.edge))?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Err(Halt::Not);
+        };
+        let into = curve.point(interval.mid()) - f.surface().point(uv);
+        let front = if n.dot(into) < 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        some(d.face(f.surface().clone(), sides, front, Some(f.edge)))?;
+        // the box of this round's part of the fill
+        let rail = some(railed.get(&(f.edge, foot.base)))?;
+        let r = some(f.rails().iter().find(|r| r.face() == foot.base))?;
+        let uv = some(uv_box(&own(f.edge, foot.base)?.1, *interval))?
+            .union(some(uv_box(&rail.on_support, r.over()))?);
+        let uv = match base.surface() {
+            Surface::Nurbs(n) => some(uv.intersect(n.domain()))?,
+            _ => uv,
+        };
+        let round = some(f.surface().box_over(some(round_box(f))?))?;
+        boxes.push(round.union(some(base.surface().box_over(uv))?));
+    }
+    let aim = scx_surface::PcurveAim::within(tol);
+    let mut fitted = |d: &Draft, e: usize, s: &Surface| -> Step<Side> {
+        let g = some(d.edges.get(e))?;
+        match scx_surface::fit_pcurve(
+            &g.curve,
+            s,
+            g.over,
+            aim,
+            cx.doc.resolution(),
+            budget,
+            cx.stop,
+        ) {
+            Ok(f) => Ok((e, f.curve(), None)),
+            Err(scx_surface::PcurveFitError::Exhausted(x)) => Err(x.into()),
+            Err(scx_surface::PcurveFitError::Stopped) => Err(Halt::End(InsertError::Stopped)),
+            Err(_) => Err(Halt::Not),
+        }
+    };
+    let _ = res;
+    // the walls, up to their rails, and the slivers beside them
+    for (chain, wall) in all.iter().zip(&foot.walls) {
+        let w = some(body.face(*wall))?;
+        let mut on = Vec::new();
+        for f in chain {
+            let r = some(f.rails().iter().find(|r| r.face() == *wall))?;
+            on.push((r.on_support().clone(), r.over()));
+        }
+        let surface = some(held(w.surface(), &on, tol))?;
+        let out = some(outward(body, *wall))?;
+        let mut sides = Vec::new();
+        for f in chain {
+            sides.push(own(f.edge, *wall)?);
+            let rail = some(railed.get(&(f.edge, *wall)))?;
+            let sliver = |e: usize| slivers.values().any(|(.., s)| *s == e);
+            sides.extend(rail.sides().filter(|(e, ..)| !sliver(*e)));
+        }
+        let (first, last) = (some(chain.first())?, some(chain.last())?);
+        for (f, end) in chain
+            .iter()
+            .flat_map(|f| f.ends().iter().map(move |e| (f, e)))
+        {
+            let (v, ..) = some(ribs(end))?;
+            if foot.uprights.contains_key(&v) && (f.edge == first.edge || f.edge == last.edge) {
+                sides.push(fitted(&d, *some(lower.get(&v))?, &surface)?);
+                // the longer round's wall runs on up to its own rail
+                if ribs(end).is_some_and(|(.., cut)| cut.is_some()) {
+                    sides.push(fitted(&d, *some(gaps.get(&v))?, &surface)?);
+                }
+            }
+        }
+        some(d.face(surface.clone(), sides, out.reversed(), None))?;
+        for (v, (edge, face, piece)) in &slivers {
+            if face != wall {
+                continue;
+            }
+            let rail = some(railed.get(&(*edge, *face)))?;
+            let cut = all.iter().flatten().flat_map(|f| f.ends()).find_map(|e| {
+                let (u, _, cut) = ribs(e)?;
+                let (cut, on) = cut?;
+                (u == *v && on == *wall).then_some(cut)
+            });
+            let cut = some(cut)?;
+            let sides = vec![
+                (*piece, rail.on_support.clone(), rail.bound.clone()),
+                (
+                    *some(side_cuts.get(v))?,
+                    some(cut.on_face.clone())?,
+                    cut.sampled.clone(),
+                ),
+                fitted(&d, *some(gaps.get(v))?, &surface)?,
+            ];
+            some(d.face(surface.clone(), sides, out, None))?;
+        }
+    }
+    // the ball under the fill: the foot, the rails, and the base's own seam where the foot
+    // crosses it
+    let mut sides: Vec<RegionUse> = Vec::new();
+    let mut seam = None;
+    for v in on_base.keys().filter(|v| !foot.uprights.contains_key(v)) {
+        let e = some(body.vertex(*v))?
+            .edges()
+            .find(|e| e.fins().len() == 2 && e.fins().all(|f| f.face == foot.base))
+            .map(|e| (*v, e.id()));
+        if let Some(e) = e
+            && seam.replace(e).is_some()
+        {
+            return Err(Halt::Not);
+        }
+    }
+    let (v0, seam) = some(seam)?;
+    let seam_edge = {
+        let e = some(body.edge(seam))?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Err(Halt::Not);
+        };
+        let to = *some(on_base.get(&v0))?;
+        let q = *some(d.vertices.get(to))?;
+        let foot_t = if e.ends()[0] == v0 {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let t = match curve.invert_within(q, Some(interval), budget, cx.stop) {
+            Ok(f) if f.foot().distance <= reach => f.foot().at,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(x.into()),
+            Err(scx_curve::CurveError::Stopped) => return Err(Halt::End(InsertError::Stopped)),
+            _ => return Err(Halt::Not),
+        };
+        let from = *some(at_foot.get(&v0))?;
+        let over = some(Extent1d::new(foot_t.min(t), foot_t.max(t)))?;
+        let ends = if foot_t < t { [from, to] } else { [to, from] };
+        d.edge(
+            curve.clone(),
+            over,
+            ends,
+            e.accuracy().map(|r| Arc::new(*r)),
+        )
+    };
+    let mut turn: Vec<Side> = Vec::new();
+    for f in all.iter().flatten() {
+        turn.push(own(f.edge, foot.base)?);
+    }
+    let inner = some(open_run(&d, turn, *some(at_foot.get(&v0))?))?;
+    let mut turn: Vec<Side> = Vec::new();
+    for f in all.iter().flatten() {
+        turn.extend(some(railed.get(&(f.edge, foot.base)))?.sides());
+    }
+    let outer = some(open_run(&d, turn, *some(on_base.get(&v0))?))?;
+    // the seam's two uses, each where its pcurve goes on from the foot's end
+    let tip = |u: &RegionUse, end: bool| -> Option<Point2> {
+        let o = d.edges.get(u.edge)?.over;
+        let forward = (u.sense == Sense::Forward) == end;
+        Some(
+            u.pcurve
+                .as_ref()?
+                .point(if forward { o.max() } else { o.min() }),
+        )
+    };
+    let leaves = some(inner.last().and_then(|u| tip(u, true)))?;
+    let mut two: Vec<Curve2> = Vec::new();
+    for u in base.uses().filter(|u| u.record().edge == seam) {
+        if let UseGeom::Pcurve { curve, .. } = u.geom() {
+            two.push(curve.clone());
+        }
+    }
+    let up = if some(d.edges.get(seam_edge))?.ends[0] == *some(at_foot.get(&v0))? {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let used = |sense: Sense, c: &Curve2| RegionUse {
+        edge: seam_edge,
+        sense,
+        pcurve: Some(c.clone()),
+        bound: None,
+    };
+    let [a, b] = two.as_slice() else {
+        return Err(Halt::Not);
+    };
+    let gap = |c: &Curve2| tip(&used(up, c), false).map(|q| (q - leaves).length());
+    let (out_by, back_by) = if some(gap(a))? <= some(gap(b))? {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let gone = some(tip(&used(up, out_by), true))?;
+    sides.extend(inner);
+    sides.push(used(up, out_by));
+    // the rails run back the other way round
+    let starts = some(outer.first().and_then(|u| tip(u, false)))?;
+    let ends = some(outer.last().and_then(|u| tip(u, true)))?;
+    if (starts - gone).length() <= (ends - gone).length() {
+        sides.extend(outer);
+    } else {
+        sides.extend(outer.into_iter().rev().map(|mut u| {
+            u.sense = u.sense.reversed();
+            u
+        }));
+    }
+    sides.push(used(up.reversed(), back_by));
+    d.faces.push(RegionFace {
+        surface: base.surface().clone(),
+        uses: sides,
+    });
+    d.fronts.push(some(outward(body, foot.base))?.reversed());
+    d.rounds.push(None);
+    Ok((d, boxes))
+}
+
+/// The uv box of a round: its rails' and its ends' pcurves.
+fn round_box(f: &BlendFace) -> Option<Extent2d> {
+    let [a, b] = f.rails();
+    let mut held = uv_box(a.on_blend(), a.over())?.union(uv_box(b.on_blend(), b.over())?);
+    for end in f.ends() {
+        let (_, rib, cut) = ribs(end)?;
+        held = held.union(uv_box(&rib.on_blend, rib.over())?);
+        if let Some((cut, _)) = cut {
+            held = held.union(uv_box(&cut.on_blend, cut.over())?);
+        }
+    }
+    match f.surface() {
+        Surface::Nurbs(n) => held.intersect(n.domain()),
+        _ => Some(held),
+    }
+}
+
+/// `sides` in order round the ring from vertex `from` back to it.
+fn open_run(d: &Draft, mut sides: Vec<Side>, from: usize) -> Option<Vec<RegionUse>> {
+    let k = sides
+        .iter()
+        .position(|(e, ..)| d.edges.get(*e).is_some_and(|e| e.ends[0] == from))?;
+    sides.swap(0, k);
+    d.ring(sides)
+}
+
+/// Whether everything the body holds but the boss's own foot, uprights and top edges, and the
+/// faces they bound, is clear of `boxes`, which hold the fill: every other edge, and every
+/// other face, by its box.
+fn clear(body: &Brep, foot: &Foot, boxes: &[Extent3d], tol: f64) -> bool {
+    let ring: BTreeSet<FaceId> = foot.walls.iter().copied().collect();
+    let own = |f: FaceId| f == foot.base || f == foot.top || ring.contains(&f);
+    let apart =
+        |b: Option<Extent3d>| b.is_some_and(|b| boxes.iter().all(|w| w.are_disjoint(&b, tol)));
+    let edges = body.edges().all(|e| {
+        let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        // the boss's own edges, and the base's seam, which crosses nothing the base bounds
+        let its = on.len() == 2
+            && on.iter().all(|f| own(*f))
+            && (on.iter().any(|f| ring.contains(f)) || on == [foot.base; 2]);
+        its || apart(e.bounding_box())
+    });
+    edges && body.faces().all(|f| own(f.id()) || apart(f.bounding_box()))
+}
