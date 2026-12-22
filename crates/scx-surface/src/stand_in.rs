@@ -27,6 +27,10 @@
 //!   box, whose rounding is taken off the accuracy; the side is proved of the support itself, its
 //!   own pieces' partials enclosed over the box, since a distance says nothing of a normal. A quadric's
 //!   exact net goes on round the quadric; a net only near one leaves it, and is refused.
+//!   The side has to be proved at every point: a box that reaches a cone's apex, where the cone
+//!   has no normal, or an end the net draws to a point by rounding alone, where it may turn within
+//!   that rounding, holds no claim. [`StandIn::of`] claims the box short of such an end by a
+//!   sixty-five-thousandth part of it; an end drawn to a point exactly is in the claim.
 //! - **Offset** of an analytic or NURBS base, not placed by a map and no direction flipped (the
 //!   offset keeps its base's uv). An offset of a quadric by `d` is exactly a quadric, so the
 //!   claim is the base's: a NURBS base is proved within the accuracy of the analytic surface
@@ -57,7 +61,9 @@ use scx_nurbs_surface::ParamAxis;
 
 use crate::error::SurfaceError;
 use crate::procedural::{Definition, Offset};
-use crate::recognize::{left_over, on_quadric, on_side, recognize, recognize_revolution};
+use crate::recognize::{
+    clear_of_poles, left_over, on_quadric, on_side, recognize, recognize_revolution,
+};
 use crate::surface::Surface;
 
 /// An analytic surface another surface stands for, and the scope the claim was proved over
@@ -146,7 +152,8 @@ impl From<SurfaceError> for StandInError {
 
 impl StandIn {
     /// The analytic surface `support` stands for over the uv box `over`, proved within
-    /// `within` (module docs); `None` where none is proved.
+    /// `within` (module docs); `None` where none is proved. Its scope ([`StandIn::over`]) is
+    /// `over`, less a strip at an end no claim can reach (a cone's apex, a point by rounding).
     ///
     /// # Errors
     ///
@@ -161,15 +168,31 @@ impl StandIn {
     ) -> Result<Option<Self>, SurfaceError> {
         // found within what the proof of the claim has left of the accuracy, and its side proved
         // of the surface itself, so the claim is the one a reader proves again
-        let mut recognised = |s: &Surface| -> Result<Option<Surface>, SurfaceError> {
-            let Some(left) = left_over(s, over, within) else {
+        let mut recognised = |s: &Surface| -> Result<Option<(Surface, Extent2d)>, SurfaceError> {
+            let least = |a: Accuracy, b: Accuracy| if a.length() < b.length() { a } else { b };
+            let short = clear_of_poles(s, over, true);
+            let Some(left) = left_over(s, over, within)
+                .zip(left_over(s, &short, within))
+                .map(|(a, b)| least(a, b))
+            else {
                 return Ok(None);
             };
             let found = recognize(s, over, left, budget, stop)?
                 .filter(|r| r.deviation <= left.length() && is_analytic(&r.surface));
             let Some(r) = found else { return Ok(None) };
-            match on_side(s, &r.surface, over, budget, stop) {
-                Ok(()) => Ok(Some(r.surface)),
+            let on = if matches!(r.surface, Surface::Cone(_)) {
+                short
+            } else {
+                clear_of_poles(s, over, false)
+            };
+            // the distance is proved over `over` already; a shorter box is cut anew, as its reader does
+            let proof = if on == *over {
+                on_side(s, &r.surface, over, budget, stop)
+            } else {
+                on_quadric(s, &r.surface, &on, within, budget, stop)
+            };
+            match proof {
+                Ok(()) => Ok(Some((r.surface, on))),
                 Err(StandInError::Surface(e)) => Err(*e),
                 Err(_) => Ok(None),
             }
@@ -177,20 +200,23 @@ impl StandIn {
         let found = match support {
             Surface::Nurbs(_) => recognised(support)?,
             Surface::Procedural(p) => match p.definition() {
-                Definition::Revolution(_) => revolved(support, over, within, within),
+                Definition::Revolution(_) => {
+                    let on = clear_of_poles(support, over, true);
+                    revolved(support, &on, within, within).map(|s| (s, on))
+                }
                 Definition::Offset(o) if keeps_uv(o) => match o.base() {
                     b @ Surface::Nurbs(_) => recognised(b)?,
                     Surface::Procedural(_) => None,
-                    analytic => Some(analytic.clone()),
+                    analytic => Some((analytic.clone(), *over)),
                 }
-                .and_then(|b| offset(&b, o.distance())),
+                .and_then(|(b, on)| Some((offset(&b, o.distance())?, on))),
                 _ => None,
             },
             _ => None,
         };
-        Ok(found.map(|surface| Self {
+        Ok(found.map(|(surface, over)| Self {
             surface: Arc::new(surface),
-            over: *over,
+            over,
             within,
         }))
     }
@@ -391,11 +417,11 @@ fn in_domain(s: &Surface, over: &Extent2d) -> bool {
 /// `PF1766`): its axis is the revolution's own, so a round beside it is coaxial with it as
 /// with the analytic cone. The pin reads the revolution's B-spline image with its cone
 /// recogniser (`quadric_of_surface`'s `bspline_part`, `Cone::is_nurb_surface_cone_on`); the
-/// definition gives the same cone with no fit. `None` for any other generator or where the
-/// bound is beyond `accuracy`.
+/// definition gives the same cone with no fit. `None` for any other generator, where the
+/// bound is beyond `accuracy`, or where a piece of the box has no side proved (the apex).
 fn revolved(s: &Surface, over: &Extent2d, within: Accuracy, accuracy: Accuracy) -> Option<Surface> {
     recognize_revolution(s, over, within)
-        .filter(|r| r.deviation <= accuracy.length())
+        .filter(|r| r.deviation <= accuracy.length() && r.owed.is_empty() && !r.rounded_pole)
         .map(|r| r.surface)
         .filter(|k| matches!(k, Surface::Cylinder(_) | Surface::Cone(_)))
 }
@@ -644,6 +670,148 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The bilinear patch `S(u, v) = (u (v - e), v, 1)` on the unit square: on the plane `z = 1`
+    /// exactly, its row `v = 0` as long as `e`.
+    fn tapered(e: f64) -> Surface {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [-e, 0.0, 1.0],
+            [1.0 - e, 1.0, 1.0],
+        ];
+        let n = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// Row `PF6347`: a row as short as its rounding is not a pole. With `e = 2^-52` the patch's
+    /// normal is `v - e`: turned over on the strip below `e`, so its claim over the whole square is
+    /// refused, as the plan's own box is short of it. The triangle, `e = 0`, is claimed whole.
+    #[test]
+    fn a_row_within_its_rounding_is_not_a_pole() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let of = |s: &Surface| {
+            StandIn::of(s, &whole, acc, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap()
+        };
+        let again = |s: &Surface, k: &StandIn, over: Extent2d| {
+            StandIn::proved(
+                s,
+                k.surface().clone(),
+                over,
+                acc,
+                acc,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let exact = tapered(0.0);
+        let claim = of(&exact);
+        assert_eq!(claim.over(), whole);
+        assert_eq!(again(&exact, &claim, whole), Ok(claim));
+
+        let e = f64::EPSILON;
+        let spread = tapered(e);
+        let Surface::Nurbs(n) = &spread else { return };
+        assert_eq!(
+            n.boundary_collapsed(scx_nurbs_surface::Boundary::VMin, 0.0),
+            Ok(true)
+        );
+        let claim = of(&spread);
+        let Surface::Plane(k) = claim.surface() else {
+            unreachable!("{claim:?}")
+        };
+        assert!(k.frame().z().as_vec().z > 0.0);
+        assert_eq!(again(&spread, &claim, whole), Err(StandInError::Side));
+        assert!(claim.over().min().y > e && claim.over().min().y < 1e-4);
+        assert_eq!(claim.over().max(), whole.max());
+        assert_eq!(again(&spread, &claim, claim.over()), Ok(claim));
+    }
+
+    /// Row `PF6347`: a cone has no normal at its apex, so no claim reaches it: a NURBS cone, or a
+    /// revolved line, down to its apex is claimed short of it, and refused over the whole box. The
+    /// same cone cut off above the apex is claimed whole.
+    #[test]
+    fn a_cones_claim_stops_short_of_its_apex() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let k = crate::Cone::new(
+            scx_num::frame::Frame::WORLD,
+            Length::from_mm(0.0),
+            0.5,
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        for (from, reaches) in [(0.0, true), (0.5, false)] {
+            let part = Extent2d::from_bounds(0.0, from, 0.4, 5.0).unwrap();
+            let n = Surface::Cone(k).to_nurbs(&part).unwrap();
+            let whole = n.domain();
+            let s = Surface::Nurbs(Arc::new(n));
+            let claim = StandIn::of(&s, &whole, acc, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap();
+            assert!(matches!(claim.surface(), Surface::Cone(_)));
+            let again = |over| {
+                StandIn::proved(
+                    &s,
+                    claim.surface().clone(),
+                    over,
+                    acc,
+                    acc,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+            };
+            assert_eq!(again(claim.over()).as_ref(), Ok(&claim), "{from}");
+            assert_eq!(claim.over() == whole, !reaches, "{from}");
+            assert_eq!(again(whole).is_err(), reaches, "{from}");
+        }
+    }
+
+    /// Row `PF6347`: the copy a box starts on is not guessed. A fan about the origin in the plane
+    /// `z = 0`, closed with period 0.1, runs back on its last fifth. A box from 1 starts a rounding before
+    /// the cut (`1` is not ten times the number `0.1`), so it holds the end of the part that runs back,
+    /// and its claim is refused; one from just past the cut is proved.
+    #[test]
+    fn a_box_from_the_cut_holds_the_side_before_it() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.1]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = [0.0_f64, 100.0, 200.0, 300.0, 380.0, 0.0]
+            .iter()
+            .flat_map(|t| {
+                let (s, c) = scx_num::fmath::sin_cos(t.to_radians());
+                [[c, s, 0.0], [2.0 * c, 2.0 * s, 0.0]]
+            })
+            .collect();
+        let n = NurbsSurface::new(ku, kv, Net::new(6, 2, pts).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        let near = Extent2d::from_bounds(0.001, 0.0, 0.019, 1.0).unwrap();
+        let claim = StandIn::of(&s, &near, acc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        let again = |a: f64, b: f64| {
+            let over = Extent2d::from_bounds(a, 0.0, b, 1.0).unwrap();
+            StandIn::proved(
+                &s,
+                claim.surface().clone(),
+                over,
+                acc,
+                acc,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .map(|c| c.over())
+        };
+        assert_eq!(again(1.0, 1.02), Err(StandInError::Side));
+        assert!(again(1.001, 1.019).is_ok());
+        assert!(again(0.0, 0.02).is_ok());
     }
 
     /// Row `PF6347`: a box across the cut of a closed net, or on another copy of it, is proved on the

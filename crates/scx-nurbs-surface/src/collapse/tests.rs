@@ -629,3 +629,34 @@ fn the_fork_keeps_the_certified_limit_where_it_answers() {
         assert_eq!(read.owed(), None);
     }
 }
+
+/// A row is one point exactly only where its homogeneous points are proportional as numbers
+/// (row `PF6347`): equal points with no weights, or with weights whose products are exact. A row
+/// spread by one rounding is collapsed at reach 0 and not one point, along either direction and at
+/// either end; so is a weighted row whose products were rounded.
+#[test]
+fn one_point_exactly_allows_no_rounding() {
+    let e = f64::EPSILON;
+    let rows = |spread: f64, w: f64, z: f64| {
+        vec![
+            vec![([0.0, 0.0, z], 1.0), ([spread, 0.0, z], w)],
+            vec![([0.0, 1.0, z], 1.0), ([1.0, 1.0, z], w)],
+        ]
+    };
+    for (rows, exact) in [
+        (rows(0.0, 1.0, 1.0), true),
+        (rows(0.0, 0.75, 1.0), true),
+        (rows(0.0, MID, 4.0), true),
+        (rows(e, 1.0, 1.0), false),
+        (rows(e, 0.75, 1.0), false),
+        // `0.1 w` is rounded, so the net's own homogeneous row is not one point
+        (rows(0.0, MID, 0.1), false),
+    ] {
+        let s = spline([1, 1], &rows);
+        assert_eq!(s.collapse([0.0, 0.5], 0.0).unwrap(), Collapse::V);
+        assert_eq!(s.one_point_exactly(ParamAxis::V, 0.0), exact, "{rows:?}");
+        assert!(!s.one_point_exactly(ParamAxis::V, 1.0));
+        assert!(!s.one_point_exactly(ParamAxis::V, 0.5));
+        assert!(!s.one_point_exactly(ParamAxis::U, 0.0));
+    }
+}

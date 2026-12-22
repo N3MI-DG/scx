@@ -142602,8 +142602,19 @@ one (found by PF6336's audit).
   outward intervals, past its domain its end pieces' polynomials, never a net built from it; the signed product
   has to clear zero over every piece, else the stand-in is refused, in the plan and on read. A strip of a plane whose
   tangent runs out at its end, 1e-12 past it or 1e-3 past it lies on the plane wherever it is read, and its claim stops
-  at the turn (`a_claim_stops_where_the_end_piece_turns_back`). The last piece at a cone's apex, where the kind has
-  no normal, stays unread as in `recognize` (`Owed::SingularPiece`).
+  at the turn (`a_claim_stops_where_the_end_piece_turns_back`).
+- **Nothing in the box is left unread** (12-22, second review). A claim with any piece owed is refused
+  (`Owed::SingularPiece`, `Owed::UnreadSpan`), so a plan claims its box short of a cone's apex, by `4^-8` of it
+  (`recognize::clear_of_poles`); a box to the apex is refused. A row of control points is a pole only where it is one point
+  as numbers (`NurbsSurface::one_point_exactly`, its homogeneous points proportional): `boundary_collapsed` at reach 0
+  allows a rounding, and the bilinear patch `(u (v - 2^-52), v, 1)` lies on its plane with its normal turned over on a
+  strip that wide. Beside a row collapsed by rounding alone the partial left on it is enclosed and kept, over the
+  distance from it; on it nothing is claimed (`Recognized::rounded_pole`), and a plan stops short of it by the same strip.
+  Many spheres written as NURBS have such rows, their weighted points being rounded products.
+- `recognize`'s other callers take a surface with such a row as they did: `rounded_pole` says so, and owes no tag yet.
+- **A closed net's cut.** The copy a box starts on is read from an enclosed quotient, its low end: `1` is not ten times
+  the number `0.1`, and rounded it was, which left the piece before the cut out of the proof
+  (`a_box_from_the_cut_holds_the_side_before_it`).
 - **The distance's rounding** counts the continuation, each cut of the net to the box and the levelled weights
   (`recognize::cut_to`), rounded outward; what is left of the accuracy is rounded down, and the plan finds its surface
   within the same remainder a reader has. A box across a closed net's cut is proved on the net's own copy, in two
@@ -142624,5 +142635,7 @@ one (found by PF6336's audit).
   whose support stands for the cylinder; `encode`/`decode`, same supports and exact class, same
   bytes again, counts, volume within 1e-9 relative, Full clean); scx-surface
   `a_quarter_cylinders_claim_is_proved_past_its_end`, `a_claim_is_widened_only_where_it_is_proved`,
-  `a_claim_is_proved_a_rounding_past_the_end`, `a_claim_stops_where_the_end_piece_turns_back` and
-  `a_closed_nets_claim_is_proved_across_its_cut`.
+  `a_claim_is_proved_a_rounding_past_the_end`, `a_claim_stops_where_the_end_piece_turns_back`,
+  `a_closed_nets_claim_is_proved_across_its_cut`, `a_row_within_its_rounding_is_not_a_pole`,
+  `a_cones_claim_stops_short_of_its_apex` and `a_box_from_the_cut_holds_the_side_before_it`;
+  scx-nurbs-surface `one_point_exactly_allows_no_rounding`.
