@@ -302,6 +302,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
+- [`acute-cylinder-corner-set-back-refused`](#acute-cylinder-corner-set-back-refused): a setback of 3 at an acute corner beside a cylinder is refused though it fits.
 - [`cylinder-spring-follows-its-origin`](#cylinder-spring-follows-its-origin): a set-back corner beside a cylinder moves up to 0.31 mm with where the cylinder's origin lies along its axis (1000 mm away), the solid being the same; scx's does not (row PF6565).
 - [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 - [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
@@ -3775,6 +3776,16 @@ Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_cross
 - scx: ported as it was (the same bodies: 2335.398225063, 2335.530575222, 2335.479819578 and 2335.308553579), then changed (row PF6565, t2 1221zzYV): `h` is measured from the middle of the edge's two ends, so the body is one, 2335.399114822, from every origin. On purpose it is no longer the pin's: 0.0009 mm^3 from the pin's answer from z = 0, and 0.0129 on the D prism (2256.125240); the edge moves by 0.0026 and 0.0029 mm there, and by up to 0.31 mm from the pin's at an origin 1000 mm away.
 
 Evidence: a probe of each kernel, 12-22; the formula alone gives the same 0.308256. Current pin.
+
+### `acute-cylinder-corner-set-back-refused`
+
+**At an acute corner beside a cylinder the pin refuses a setback that fits.**
+- Input: the disc of radius 10, z 0 to 10, less `x > -4`; the three edges at (-4, sqrt 84, 10) rounded 1, a setback of 3 asked there. The same with both uprights and both corners.
+- solidcore (784a872481, probe): `CornerUnsupported`, "SmBlendSetback: a round must be one Bezier span across its rails".
+- Truth: there is room (the corner's least is under 3), and the body scx builds is tangent along every edge of the fill to 1e-11 degrees and Full clean.
+- scx: builds it, 777.097155372 with one corner set back. No closed form for the fill.
+
+Evidence: a probe of each kernel, 12-22; the case lab's `flat_disc_corner`, point `acute`. Current pin.
 
 ### `curved-least-arc-foot-missed`
 

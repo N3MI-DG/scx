@@ -143821,9 +143821,14 @@ measured from the cylinder's own origin, so one solid drawn two ways got two cor
 
 - The D prism's 0.0129 mm^3 is not a change of degree: held at degree 5 it is the same, and at degree 6 0.0115. The volume
   moves in a straight line with the origin, 0.0019 mm^3 for each mm; the ends' middle is 6.625 mm above the old origin.
+- The pin (784a872481) gives the "before" column where it builds, to 4e-8 mm^3; it refuses the acute corner
+  (docs/12 `acute-cylinder-corner-set-back-refused`).
 - The normals either side of the fill's edges agree to 5.6e-10 degrees on the cylinder and 3.8e-9 elsewhere, under both.
 - tests: `spring_on/tests.rs` `a_cylinder_s_spring_does_not_follow_its_origin` (origins to 1e6 mm, the axis reversed, the ends
   swapped, ends at one height), `a_leaning_cylinder_s_spring_is_the_upright_one_s`, `a_cylinder_s_spring_shrinks_with_its_ends`;
   `curved_setback.rs` `a_set_back_corner_does_not_follow_its_cylinder_s_origin` (eleven drawings of one solid).
+- The case lab: `round`'s options take `setback: d` (every corner of three or more picked edges), and the new case
+  `flat_disc_corner` reaches this code, which no lab case did (a run with the cylinder's spring made to fail turned no lab test
+  red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over five drawings.
 - sampled: none new. retries: none. slow-downs: none (a few additions a spring).
 - Apart: the least fill degree that certifies jumps by about 0.13 mm^3 as an input crosses its line (row PF6595).
