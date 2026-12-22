@@ -146867,7 +146867,8 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   the solve's accuracy. One not told claims as far as it may lie; none is dropped.
 - A round crosses the rails on its two faces at two places, and its least setback is the farther. At the nearer one the ball's
   other contact may lie past the end of that face's net, where a plane goes on: that crossing claims nothing, and is taken only
-  where the other is farther by more than the tolerance. The turned boxes' twin 1e-4 degrees off: a rail crosses the sharp
+  where the other, checked and with its contact on the face as trimmed, is farther by more than the tolerance. How far a
+  crossing not told from behind may lie holds the setback clear of it, but lets no other off. The turned boxes' twin 1e-4 degrees off: a rail crosses the sharp
   edge beside it 2.87e-7 mm ahead (0.414 times the cosine of the angle, 6.9e-7), its other contact 0.29 mm past the net.
 - The rounding of a net's cells is counted from the controls they are cut out of, not from their own size. A rail's box that leaves
   a net whose ends may meet is not placed on it, and the clearance is refused.
