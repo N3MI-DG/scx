@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF6943`: a flat face held as a NURBS net, and a wall that leaves it along a shared edge.
+//! Row `PF6926`: a flat face held as a NURBS net, and a wall that leaves it along a shared edge.
 //! The sheet is the trapezium `(-1, -3) (12, -3) (10, 0) (0, 0)` in `z = 0`, so its partials turn
 //! within its plane. The wall stands on the sheet's side `y = 0`:
 //! `(10 u, -w t, a t + b t^2)` for `t` in `0..1`, over the sheet, its chart sheared so that the
@@ -7,7 +7,7 @@
 //! shared edge, and at `t = -a / b`, the line `y = w a / b`, inside both faces where that lies in
 //! `0..1`: a crossing as deep as the line lies from the edge.
 
-#![allow(missing_docs, clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(missing_docs, clippy::unwrap_used)]
 
 use std::sync::Arc;
 
@@ -207,9 +207,10 @@ fn each_place(wall: Wall, read: impl Fn(&str, &Findings)) {
 }
 
 #[test]
-fn a_wall_off_a_flat_net_only_shares_their_edge() {
+fn a_wall_off_a_flat_net_is_decided_beside_their_edge() {
     each_place(CLEAR, |name, f| {
         assert!(f.list.is_empty() && f.undecided.is_empty(), "{name}: {f:?}");
+        assert!(f.spent.work < WORK, "{name}: {}", f.spent.work);
     });
 }
 
@@ -222,3 +223,6 @@ fn a_wall_that_comes_back_through_a_flat_net_crosses_it() {
         });
     }
 }
+
+/// Units of work: some times what the cells beside the edge take, and far under a sweep's.
+const WORK: u64 = 4_000;
