@@ -1069,7 +1069,7 @@ fn continued_kind(f: scx_brep::Face<'_>) -> Result<(Surface, Option<Extent2d>), 
         Surface::Procedural(p) => p,
         _ => return Ok((s.clone(), None)),
     };
-    let dom = super::pcurve_box(f).ok_or(ExtendUnsupported::Surface(f.id()))?;
+    let dom = super::pcurve_box(f).ok_or_else(|| ExtendUnsupported::Surface(f.id()))?;
     Ok(match p.definition() {
         Definition::Revolution(_) | Definition::Extrusion(_) => {
             let n = p.to_nurbs(&dom)?;
