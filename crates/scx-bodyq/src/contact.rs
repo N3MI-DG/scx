@@ -941,15 +941,15 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
 
 /// How far apart `a` and `b` are proved along `n`: the gap between their certified ranges.
 fn along_gap(a: &Part<'_>, b: &Part<'_>, n: Vec3) -> Option<f64> {
-    apart_along(range(a, n)?, range(b, n)?, n)
+    Some(apart_along(range(a, n)?, range(b, n)?, n))
 }
 
 /// How far apart two sets are whose ranges along `n` are `ra` and `rb`, whichever is further
 /// along it. Negative where the ranges overlap.
-fn apart_along(ra: Ivl, rb: Ivl, n: Vec3) -> Option<f64> {
+fn apart_along(ra: Ivl, rb: Ivl, n: Vec3) -> f64 {
     let g = (rb.lo - ra.hi - ROUND * (rb.lo.abs() + ra.hi.abs()))
         .max(ra.lo - rb.hi - ROUND * (ra.lo.abs() + rb.hi.abs()));
-    Some(g / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND))
+    g / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND)
 }
 
 /// The line through the nearest pair found so far (the pin's `axis` of `pair_lower`), and how
@@ -1001,7 +1001,7 @@ impl Axis {
             })
         };
         let (ra, rb) = (met(a, of_a)?, met(b, of_b)?);
-        apart_along(ra, rb, n)
+        Some(apart_along(ra, rb, n))
     }
 }
 
