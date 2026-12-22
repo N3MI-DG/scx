@@ -3130,6 +3130,10 @@ fn section(
                     cx.stop,
                 ) {
                     Ok(m) => {
+                        // the trace refuses it on the face (`SizeError::ChamferThroughFace`)
+                        if m.through(ask.section).is_some() {
+                            return Ok(Err(RollWhy::Section));
+                        }
                         if let Some(c) = m.curved() {
                             crate::size::AtWedge {
                                 size: scx_surface::blend::Size::Offsets(

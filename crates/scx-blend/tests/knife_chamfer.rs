@@ -257,7 +257,7 @@ fn through(refused: &InsertError) -> Option<(EdgeId, FaceId)> {
         InsertError::Plan(PlanError::Trace {
             cause:
                 TraceError::Size {
-                    cause: SizeError::ChamferThroughFace { edge, face },
+                    cause: SizeError::ChamferThroughFace { edge, face, .. },
                     ..
                 },
             ..
