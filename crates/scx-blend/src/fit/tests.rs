@@ -70,6 +70,7 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
         [1.0, 1.0],
         None,
         None,
+        false,
         &mut budget,
         &stop,
     )
@@ -115,6 +116,7 @@ fn only_one_face_sizes_only_the_rail_on_it() {
             [1.0, 1.0],
             None,
             Some(only),
+            false,
             &mut budget,
             &stop,
         )
@@ -189,6 +191,7 @@ fn a_seam_cut_by_a_hole_bounds_nothing() {
         [1.0, 1.0],
         None,
         None,
+        false,
         &mut budget,
         &stop,
     )
@@ -433,6 +436,7 @@ fn a_fit_whose_sections_fail_names_no_size() {
             [1.0, 1.0],
             Some(&rolled),
             None,
+            false,
             &mut budget,
             &stop,
         )

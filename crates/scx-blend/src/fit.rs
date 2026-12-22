@@ -986,6 +986,11 @@ impl Rolled {
 /// takes); a sphere's seam cut by a hole, its piece from the hole to a pole inside the band,
 /// read as a boundary, gave a size of 0 at the pole.
 ///
+/// With `carried` (a chamfer cut under the walls beside it, row PF4948), a concave edge between
+/// planes ([`cut_under`]) bounds nothing: past it the rail runs under the wall that stands there,
+/// and the chamfer is cut there as well. The pin names the size at that edge, which is not the
+/// largest it builds.
+///
 /// # Errors
 ///
 /// A stop or a spent budget.
@@ -1000,6 +1005,7 @@ pub(crate) fn largest_size_on_its_faces(
     ratio: [f64; 2],
     rolled: Option<&Rolled>,
     only: Option<FaceId>,
+    carried: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Sized>, InsertError> {
@@ -1078,6 +1084,9 @@ pub(crate) fn largest_size_on_its_faces(
                 || rail_ends.contains(&e.end().id())
                 || chained.contains(&e.id())
             {
+                continue;
+            }
+            if carried && along.is_some() && cut_under(body, e, own, budget, stop)? {
                 continue;
             }
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -1179,7 +1188,7 @@ pub(crate) enum Sized {
 
 /// The unit direction of `e` where its curve is an exact line ([`Curve::Line`]; a NURBS
 /// within a tolerance of one is not taken: row PF6138, t2 1221zzMO).
-fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
+pub(crate) fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
     match e.shape() {
         EdgeShape::Curve {
             curve: Curve::Line(l),
@@ -1607,6 +1616,32 @@ fn smooth(
     use crate::plan::{Character, character};
     match character(body, e, radius, budget, stop) {
         Ok(c) => Ok(c == Character::Smooth),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether `e` is a straight concave edge between two planes: a wall standing on the face a
+/// chamfer of size `own` runs over, which is cut under where the rail passes it.
+fn cut_under(
+    body: &Brep,
+    e: scx_brep::Edge<'_>,
+    own: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use crate::PlanError;
+    use crate::plan::{Character, character};
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    if exact_line(e).is_none() || !e.fins().all(|x| plane(x.face)) {
+        return Ok(false);
+    }
+    match character(body, e.id(), own, budget, stop) {
+        Ok(c) => Ok(c == Character::Sharp(crate::Bend::Concave)),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),

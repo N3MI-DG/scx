@@ -1977,7 +1977,7 @@ fn ordinary(
     corner_picks_checked(body, asks, opts)?;
     let doc = *cx.doc;
     blend_given(body, asks, opts, cx)
-        .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
+        .map_err(|refused| cap_refused_as_too_large(body, asks, opts, refused, cx))
         .map_err(|refused| match opts.named_fit {
             crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
             crate::NamedFit::Estimated => refused,
@@ -2210,6 +2210,7 @@ fn scaled_to_unit_weight(
 fn cap_refused_as_too_large(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
@@ -2222,7 +2223,7 @@ fn cap_refused_as_too_large(
     ) {
         return refused;
     }
-    match faces_fit(body, asks, cx, FitScope::All) {
+    match faces_fit(body, asks, cx, FitScope::of(asks, opts)) {
         Ok(Some(too_large)) => too_large,
         Ok(None) => refused,
         Err(stopped) => stopped,
@@ -3943,7 +3944,7 @@ fn blend_uncut(
             if let Some(made) = full_round_in_turns(body, asks, opts, cx)? {
                 return Ok(made);
             }
-            Err(named_past_side(body, asks, refused, cx)?)
+            Err(named_past_side(body, asks, opts, refused, cx)?)
         }
         done => done,
     }
@@ -5287,7 +5288,7 @@ fn blend_turned(
                 None => Err(
                     match bands_fit(body, asks, carry, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx, FitScope::All),
+                        None => faces_fit(body, asks, cx, FitScope::of(asks, opts)),
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -5314,7 +5315,7 @@ fn blend_turned(
                 _ => false,
             }) =>
         {
-            Err(match faces_fit(body, asks, cx, FitScope::All) {
+            Err(match faces_fit(body, asks, cx, FitScope::of(asks, opts)) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
                 Err(stopped) => stopped,
@@ -5333,7 +5334,7 @@ fn blend_turned(
                     ..a.clone()
                 })
                 .collect();
-            Err(match faces_fit(body, &only, cx, FitScope::All) {
+            Err(match faces_fit(body, &only, cx, FitScope::of(asks, opts)) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
                 Err(stopped) => stopped,
@@ -5348,7 +5349,7 @@ fn blend_turned(
             Err(e)
         }
         Err(e @ InsertError::IntoMaterial { .. }) => {
-            Err(match faces_fit(body, asks, cx, FitScope::All) {
+            Err(match faces_fit(body, asks, cx, FitScope::of(asks, opts)) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
                 Err(stopped) => stopped,
@@ -5385,7 +5386,7 @@ fn blend_turned(
                 ..
             }
             | InsertError::LeavesFace { .. }),
-        ) => Err(match faces_fit(body, asks, cx, FitScope::All) {
+        ) => Err(match faces_fit(body, asks, cx, FitScope::of(asks, opts)) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
             Err(stopped) => stopped,
@@ -6278,6 +6279,9 @@ fn folds_past_fit(
 enum FitScope {
     /// Every rail of every asked edge (the pin's `note_fit_on_its_faces`).
     All,
+    /// [`FitScope::All`], of chamfers cut under the walls that stand on their faces
+    /// ([`WallFoot::CutUnder`]): such a wall bounds none of them (row PF4948).
+    CutUnder,
     /// After a ball refused off the face it keeps ([`RollWhy::OffFace`]): where some asked
     /// edge's rail rolls over onto the face beyond, only such edges
     /// (`refuse_rollover_past_its_fit`); where none does, every edge, as the pin names the fit
@@ -6298,6 +6302,19 @@ enum FitScope {
     /// pin's check at the blend's setup, before its roll-overs are decided
     /// (`check_conic_room`).
     Asked,
+}
+
+impl FitScope {
+    /// Every rail of `asks`, as `opts` has a chamfer take the walls on its faces.
+    fn of(asks: &[BlendAsk], opts: &BlendOptions) -> Self {
+        use scx_surface::blend::Section;
+        if opts.wall_foot == WallFoot::CutUnder && asks.iter().all(|a| a.section == Section::Chord)
+        {
+            Self::CutUnder
+        } else {
+            Self::All
+        }
+    }
 }
 
 /// The pin's `check_conic_room` (`session/two_offsets.rs`, #15243): the largest size of
@@ -6367,6 +6384,8 @@ struct EdgeSizing<'b> {
     own: f64,
     rolled: Option<crate::fit::Rolled>,
     only: Option<FaceId>,
+    /// Whether a wall standing on a face is cut under, not a bound ([`FitScope::CutUnder`]).
+    carried: bool,
 }
 
 impl EdgeSizing<'_> {
@@ -6392,6 +6411,7 @@ impl EdgeSizing<'_> {
             self.ratio,
             self.rolled.as_ref(),
             self.only,
+            self.carried,
             budget,
             stop,
         )?
@@ -6528,7 +6548,7 @@ fn edge_sizing<'b>(
     });
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
-        FitScope::All | FitScope::OffKept | FitScope::Asked => None,
+        FitScope::All | FitScope::CutUnder | FitScope::OffKept | FitScope::Asked => None,
     };
     Ok(Some(EdgeSizing {
         ball,
@@ -6539,6 +6559,7 @@ fn edge_sizing<'b>(
         own,
         rolled,
         only,
+        carried: matches!(scope, FitScope::CutUnder),
     }))
 }
 
@@ -11377,22 +11398,56 @@ fn wall_judged(ask: &BlendAsk, wall_foot: WallFoot) -> Option<f64> {
     }
 }
 
-/// Whether the rail `past` runs off its face into `body`'s material: under the wall past the
-/// face's side edge, or no farther past that edge's end than the resolution, where the two are
-/// one place.
-fn into_corner(
+/// Where a rail that runs off its face past the end of the face's side edge comes to
+/// ([`crate::crease::PastSide::at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PastTo {
+    /// At the side edge's end, to the resolution, or on the wall past it: one place with the
+    /// face's corner, nothing over it to keep.
+    Corner,
+    /// In the material, or on the skin at its far side.
+    Material,
+    /// Out of the body.
+    Air,
+}
+
+/// [`PastTo`] of the rail `past`.
+fn past_to(
     body: &Brep,
     past: &crate::crease::PastSide,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<PastTo, InsertError> {
     use scx_bodyq::{BodyqError, PointClass};
+    use scx_brep::Entity;
     if (past.at - past.far).length() <= cx.doc.resolution().zone().mm() {
-        return Ok(true);
+        return Ok(PastTo::Corner);
     }
+    let wall = |f: FaceId| {
+        f != past.face
+            && body
+                .edge(past.across)
+                .is_some_and(|e| e.fins().any(|x| x.face == f))
+    };
+    let on_wall = |e: scx_brep::Edge<'_>| e.fins().any(|x| wall(x.face));
     match scx_bodyq::classify_point(body, past.at, budget, cx.stop) {
-        Ok(c) => Ok(matches!(c, PointClass::In(r)
-            if body.region(r).is_some_and(scx_brep::Region::is_solid))),
+        Ok(PointClass::In(r)) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {
+            Ok(PastTo::Material)
+        }
+        Ok(PointClass::On(on)) => {
+            let over = match on {
+                Entity::Face(f) => wall(f),
+                Entity::Edge(e) => body.edge(e).is_some_and(on_wall),
+                Entity::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(on_wall)),
+                Entity::Region(_) | Entity::Shell(_) => false,
+            };
+            Ok(if over {
+                PastTo::Corner
+            } else {
+                PastTo::Material
+            })
+        }
+        Ok(_) => Ok(PastTo::Air),
         Err(BodyqError::Cancelled) => Err(InsertError::Stopped),
         Err(BodyqError::Exhausted { limit }) => Err(InsertError::Exhausted(Exhausted { limit })),
         Err(cause) => Err(InsertError::Joint {
@@ -11403,14 +11458,34 @@ fn into_corner(
     }
 }
 
+/// Whether a blend whose rail comes `to` past the end of its face's side edge is built
+/// ([`once`]): a chamfer at the corner itself, or into the material, cut under the wall over
+/// the corner or stopping on it where it is a plane.
+fn past_built(
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    past: &crate::crease::PastSide,
+    to: PastTo,
+) -> bool {
+    asks.get(past.ask)
+        .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
+        && match to {
+            PastTo::Corner => true,
+            PastTo::Material => opts.wall_foot != WallFoot::Stop || past.stop.is_some(),
+            PastTo::Air => false,
+        }
+}
+
 /// The final refusal `refused` of a blend at an end that runs out, naming the size that fits
 /// (row PF4948, the pin's `size_reaching`, #30062): where the rail runs into the material past
 /// its face's side edge, the size at which it reaches that edge's far end, less the fit margin;
-/// else the largest whose rails stay on their faces. Read once the blend is refused, so it
-/// changes no route.
+/// else, or where the blend past that end is built ([`past_built`]), the largest whose rails
+/// stay on their faces. A blend at no such end is refused as it is. Read once the blend is
+/// refused, so it changes no route.
 fn named_past_side(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> Result<InsertError, InsertError> {
@@ -11438,14 +11513,19 @@ fn named_past_side(
         Err(PlanError::Stopped) => return Err(InsertError::Stopped),
         Err(_) => return Ok(refused),
     };
+    let pasts = crate::crease::past_sides(body, &plan, asks, &mut budget, cx)?;
+    if pasts.is_empty() {
+        return Ok(refused);
+    }
     let mut least: Option<(f64, EdgeId, FitSite)> = None;
-    for past in crate::crease::past_sides(body, &plan, asks, &mut budget, cx)? {
+    for past in pasts {
         let (Some(part), Some(ask), Some(e)) =
             (past.reaches, asks.get(past.ask), body.edge(past.edge))
         else {
             continue;
         };
-        if !into_corner(body, &past, &mut budget, cx)? {
+        let to = past_to(body, &past, &mut budget, cx)?;
+        if to == PastTo::Air || past_built(asks, opts, &past, to) {
             continue;
         }
         let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(body, e);
@@ -11465,7 +11545,7 @@ fn named_past_side(
             site: Some(site),
         });
     }
-    Ok(faces_fit(body, asks, cx, FitScope::All)?.unwrap_or(refused))
+    Ok(faces_fit(body, asks, cx, FitScope::of(asks, opts))?.unwrap_or(refused))
 }
 
 /// Whether a convex ask's rail leaving its face across a concave edge is judged into the
@@ -11564,23 +11644,20 @@ fn once(
         )
     }) {
         let pasts = crate::crease::past_sides(body, plan, asks, budget, cx)?;
-        let chord = |p: &crate::crease::PastSide| {
-            asks.get(p.ask)
-                .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
-        };
-        let mut into = !pasts.is_empty() && pasts.iter().all(chord);
+        let mut into = !pasts.is_empty();
+        // the walls it stops on; at the corner itself there is nothing over it to keep
+        let mut stops = Vec::new();
         for p in &pasts {
-            into = into && into_corner(body, p, budget, cx)?;
+            let to = past_to(body, p, budget, cx)?;
+            into = past_built(asks, opts, p, to);
+            if !into {
+                break;
+            }
+            if opts.wall_foot == WallFoot::Stop && to == PastTo::Material {
+                stops.extend(p.stop.map(|w| (p.edge, w)));
+            }
         }
-        // the walls it stops on; past a side edge's end by no more than the resolution there
-        // is nothing over the corner to keep
-        let zone = cx.doc.resolution().zone().mm();
-        let stops: Option<Vec<_>> = pasts
-            .iter()
-            .filter(|p| opts.wall_foot == WallFoot::Stop && (p.at - p.far).length() > zone)
-            .map(|p| p.stop.map(|w| (p.edge, w)))
-            .collect();
-        if into && let (Some(first), Some(stops)) = (pasts.first(), stops) {
+        if into && let Some(first) = pasts.first() {
             let o = first.overflow;
             let made = crate::crease::crease_stopped(body, plan, asks, o, &stops, budget, cx)?;
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;

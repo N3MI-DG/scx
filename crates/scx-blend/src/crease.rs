@@ -4787,17 +4787,33 @@ fn runs_into(
     };
     let o = r.start + *foot;
     let q = o + r.dir * (n.dot(at - o) / n.dot(r.dir));
-    es.iter().filter(|e| **e != r.edge).any(|e| {
-        let Some(edge) = body.edge(*e) else {
+    past_end(body, r.edge, es, at, (*f, g), q, tol)
+}
+
+/// Whether `q` lies past the vertex `at` on the line of the edge the faces `f` and `g` share
+/// there (one of `es`, not the blended `edge`), away from that edge.
+fn past_end(
+    body: &Brep,
+    edge: EdgeId,
+    es: &[EdgeId],
+    at: Point3,
+    (f, g): (FaceId, FaceId),
+    q: Point3,
+    tol: f64,
+) -> bool {
+    es.iter().filter(|e| **e != edge).any(|e| {
+        let Some(edge) = body
+            .edge(*e)
+            .filter(|e| crate::fit::exact_line(*e).is_some())
+        else {
             return false;
         };
         let mut faces = edge.fins().map(|x| x.face);
-        if !(faces.clone().any(|x| x == *f) && faces.any(|x| x == g)) {
+        if !(faces.clone().any(|x| x == f) && faces.any(|x| x == g)) {
             return false;
         }
         let (a, b) = (edge.start().point(), edge.end().point());
         let far = if (a - at).length() <= tol { b } else { a };
-        // both faces are planes, so their edge is a line
         let Some(c) = unit(at - far) else {
             return false;
         };
@@ -5662,6 +5678,9 @@ fn turned_cap(
             past = Some(g);
         }
     }
+    let out = plan
+        .corner(v)
+        .is_some_and(|c| c.kind() == CornerKind::End(EndKind::RunsOut));
     for (k, foot) in r.feet.into_iter().enumerate() {
         if r.off.get(k).copied().unwrap_or(false) {
             continue;
@@ -5676,14 +5695,16 @@ fn turned_cap(
         // ([`ran_past`])
         let runs_on = past.is_some() && leaves_past(plan, r, t, k, (angle, q), tol);
         // a rail past the far end of its face's side edge on a wall the edge runs into ends on
-        // that wall's plane carried on, as a line's does (row PF4948)
+        // that wall's plane carried on, as a line's does; so does the other face's, which runs
+        // on past `v` beside the wall's continued side ([`runs_into`], as [`line_cap`]) (row
+        // PF4948)
         let past_side = || {
-            r.faces
-                .get(k)
-                .and_then(|f| {
-                    rail_past_side(body, r, v, (at_end(r, v).1.get(k).copied()?, *f), g, es)
-                })
-                .is_some()
+            let Some(f) = r.faces.get(k).copied() else {
+                return false;
+            };
+            let foot = at_end(r, v).1.get(k).copied();
+            foot.is_some_and(|foot| rail_past_side(body, r, v, (foot, f), g, es).is_some())
+                || (out && past_end(body, r.edge, es, at, (f, g), q, tol))
         };
         if !(runs_on || on_end(body, r, es, q, tol) || past_side()) {
             return Err(RollWhy::Cap { vertex: v });
