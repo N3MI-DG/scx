@@ -15,7 +15,7 @@
 
 use scx_num::certified::UNIT;
 use scx_num::expansion::Expansion;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::{H, SideRows};
 use crate::{NurbsSurface, ParamAxis};
@@ -110,7 +110,8 @@ pub fn rows_moved_within(net: &NurbsSurface<3>, across: ParamAxis, slack: f64) -
 
 /// How far the distance across the surface `strip` from one of its sides to the opposite one can
 /// be, at any point of either, from the length of any of its rows across, which run along `across`
-/// (`strip`: the piece a surface was grown by). `None` where nothing is bounded.
+/// (`strip`: the piece a surface was grown by). `None` where nothing is bounded, or where the first
+/// row's polygon is short of `least`: its points then round together, and what is read is not it.
 ///
 /// With `e` how far a control point is from `R_j + T_i` ([`Moved`]) and `m` the same of the weights,
 /// `D` the reach of `R` and `F` of the `T_i`, `n` the points of a row:
@@ -133,7 +134,7 @@ pub fn rows_moved_within(net: &NurbsSurface<3>, across: ParamAxis, slack: f64) -
 /// Linear in every error, with no allowance: a net as uneven as its rounding gives a bound as small as
 /// that, wherever it stands, and a coordinate all its points share adds nothing.
 #[must_use]
-pub fn uneven_by(strip: &NurbsSurface<3>, across: ParamAxis) -> Option<f64> {
+pub fn uneven_by(strip: &NurbsSurface<3>, across: ParamAxis, least: f64) -> Option<f64> {
     let m = Moved::of(strip, across)?;
     let (reach, far) = (longest(&m.row), longest(&m.by));
     let legs: Vec<Vec3> = m
@@ -142,6 +143,9 @@ pub fn uneven_by(strip: &NurbsSurface<3>, across: ParamAxis) -> Option<f64> {
         .zip(m.row.iter().skip(1))
         .map(|(&a, &b)| b - a)
         .collect();
+    if legs.iter().map(|l| l.length()).sum::<f64>() < least {
+        return None;
+    }
     let count = legs.iter().fold(0.0, |n, _| n + 1.0);
     let rows = count * (2.0 * (m.off + 2.1 * m.weight_off * far) + 8.0 * m.weight_off * reach);
     let place = m.off + 2.1 * m.weight_off * (reach + far);
@@ -149,8 +153,8 @@ pub fn uneven_by(strip: &NurbsSurface<3>, across: ParamAxis) -> Option<f64> {
         v.iter()
             .copied()
             .max_by(|a, b| a.length().total_cmp(&b.length()))
-            .and_then(|a| a.normalized())
-            .map(|a| a.as_vec())
+            .and_then(Vec3::normalized)
+            .map(UnitVec3::as_vec)
     };
     let along = |a: Vec3, x: Vec3| a * x.dot(a);
     let square = |a: Vec3, x: Vec3| x - a * x.dot(a);
@@ -159,7 +163,7 @@ pub fn uneven_by(strip: &NurbsSurface<3>, across: ParamAxis) -> Option<f64> {
         let seen: Vec<Vec3> = legs
             .iter()
             .filter_map(|&l| shows(l).normalized())
-            .map(|u| u.as_vec())
+            .map(UnitVec3::as_vec)
             .collect();
         // an angle is at most pi / 2 times its chord
         let turning = seen
@@ -439,7 +443,7 @@ mod tests {
             ];
             for rows in [long, short] {
                 let n = net(&rows, None);
-                let by = uneven_by(&n, ParamAxis::V).unwrap();
+                let by = uneven_by(&n, ParamAxis::V, 0.0).unwrap();
                 assert!((5e-6..1e-4).contains(&by), "{by} at {z}");
                 assert!(!rows_moved_within(&n, ParamAxis::V, 1e-9), "{z}");
             }
@@ -459,7 +463,7 @@ mod tests {
             [QUARTER.map(placed).to_vec(), up.map(placed).to_vec()]
         };
         let by = |rows: &[Vec<[f64; 3]>], w: Option<&[f64]>, axis: ParamAxis| {
-            uneven_by(&net(rows, w), axis).unwrap()
+            uneven_by(&net(rows, w), axis, 0.0).unwrap()
         };
         let along_arc = by(&arch(0.0, 0.0), Some(&w), ParamAxis::V);
         assert!(along_arc < 1e-12, "{along_arc}");
@@ -483,7 +487,7 @@ mod tests {
         let two = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let weights = Net::new(2, 3, w.to_vec()).unwrap();
         let n = NurbsSurface::new(one, two, points, Some(weights)).unwrap();
-        let by = uneven_by(&n, ParamAxis::V).unwrap();
+        let by = uneven_by(&n, ParamAxis::V, 0.0).unwrap();
         assert!((1e-6..1e-3).contains(&by), "{by}");
     }
 }

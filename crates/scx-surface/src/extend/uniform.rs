@@ -142,10 +142,10 @@ fn grows_evenly(
     let Surface::Nurbs(whole) = &grown.extended.surface else {
         return Ok(false);
     };
-    // a piece that cannot be cut out is not bounded
+    // a piece that cannot be cut out is not bounded; the distance is met to 1e-6 of it at the worst
     let strip = piece.and_then(|b| whole.restrict(&b).ok());
     Ok(strip
-        .and_then(|s| uneven_by(&s, across))
+        .and_then(|s| uneven_by(&s, across, (1.0 - 1e-6) * distance))
         .is_some_and(|by| by <= slack))
 }
 
