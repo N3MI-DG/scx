@@ -16,30 +16,27 @@
 //!
 //! A replaced face is not turned: its new surface, the caller's, carries its own seam.
 
-use core::f64::consts::{PI, TAU};
 use std::collections::BTreeSet;
 
+use crate::error::LocalError;
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, cut_frame, or_left, seam_frame, seam_room, seam_room_beside,
     seam_room_clear_of, turn_back, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
-use scx_curve::{Circle, Curve};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
-use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath;
-use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, CurveSurfaceHit, Surface, intersect_curve};
+use scx_surface::{CurveSurfaceHit, Plane, Surface, intersect_curve};
 
 pub(crate) mod poles;
+mod rim;
 
 /// A body with its asked faces' seams turned clear of their loops.
 pub(crate) struct Cleared {
@@ -90,26 +87,23 @@ fn neighbours(body: &Brep, replaced: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
 
 /// `body` with the seam of every wrapping neighbour of `replaced` turned clear of the face's
 /// loops, and of the lens its new loop will cut off ([`lens`]) or of what its moved rim loses
-/// ([`rim_passed`]), where one is to turn; `None`
+/// ([`rim::passed`]), where one is to turn; `None`
 /// where none is (the replacement runs on `body`). `with` are the replaced faces' new
 /// surfaces.
+///
+/// # Errors
+///
+/// As [`room`].
 pub(crate) fn clear(
     body: &Brep,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
-) -> Option<Cleared> {
+) -> Result<Option<Cleared>, LocalError> {
     let mut draft = None;
     let mut turned = Vec::new();
     for g in neighbours(body, replaced) {
-        let room = match lens(body, g, with, replaced, cx) {
-            Some(band) => or_left(seam_room_clear_of(body, g, &band), cx.trace),
-            None => match rim_passed(body, g, with, replaced, cx) {
-                Some(band) => or_left(seam_room_beside(body, g, &band), cx.trace),
-                None => or_left(seam_room(body, g, &Region::Loops), cx.trace),
-            },
-        };
-        let Ok(room @ SeamRoom::Turn { .. }) = room else {
+        let Some(room) = room(body, g, with, replaced, cx)? else {
             continue;
         };
         // A refused turn leaves the draft as it was: the face keeps its input seam.
@@ -121,14 +115,52 @@ pub(crate) fn clear(
         }
     }
     if turned.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let (body, changes) = draft?.finish(cx.doc).ok()?;
-    Some(Cleared {
+    let finished = draft.and_then(|d| d.finish(cx.doc).ok());
+    Ok(finished.map(|(body, changes)| Cleared {
         body,
         changes,
         turned,
-    })
+    }))
+}
+
+/// The turn that clears the seam of wrapping neighbour `g` of its loops and of what the
+/// replacement takes from the face: the lens its new loop cuts off ([`lens`]), or else what
+/// its moved rim loses ([`rim::passed`]). `None` where the seam stays. Both are read on one
+/// budget, the operation's for this face.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], or the spent budget's cause ([`LocalError::spent`]): not an
+/// answer that nothing is cut away. Whatever else is not read leaves the loops alone to say.
+fn room(
+    body: &Brep,
+    g: FaceId,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<Option<SeamRoom>, LocalError> {
+    let mut budget = cx.budget();
+    let room = if let Some(band) = lens(body, g, with, replaced, &mut budget, cx)? {
+        seam_room_clear_of(body, g, &band)
+    } else if let Some(band) = rim::passed(body, g, with, replaced, &mut budget, cx)? {
+        seam_room_beside(body, g, &band)
+    } else {
+        seam_room(body, g, &Region::Loops)
+    };
+    Ok(or_left(room, cx.trace)
+        .ok()
+        .filter(|r| matches!(r, SeamRoom::Turn { .. })))
+}
+
+/// `read`, `None` where it is refused; a stop or a spent budget is passed on.
+fn unless_spent<T, E: Into<LocalError>>(read: Result<T, E>) -> Result<Option<T>, LocalError> {
+    match read.map_err(Into::into) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.spent() => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// [`clear`] for the replacement's second try (the pin's `local_operation_for_thread`,
@@ -140,12 +172,16 @@ pub(crate) fn clear(
 /// where the face's does (the pin's `align_replacement`). `with` again with those new
 /// surfaces; `None` where no replaced face turns (the pin's attempt then returns without
 /// running: nothing would differ from the first).
+///
+/// # Errors
+///
+/// As [`room`].
 pub(crate) fn clear_moving(
     body: &Brep,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
-) -> Option<(Cleared, Vec<(FaceId, Surface)>)> {
+) -> Result<Option<(Cleared, Vec<(FaceId, Surface)>)>, LocalError> {
     let mut draft = body.edit();
     let mut turned = Vec::new();
     let mut aligned = with.to_vec();
@@ -186,32 +222,25 @@ pub(crate) fn clear_moving(
         moved_any = true;
     }
     if !moved_any {
-        return None;
+        return Ok(None);
     }
     for g in neighbours(body, replaced) {
-        let room = match lens(body, g, with, replaced, cx) {
-            Some(band) => or_left(seam_room_clear_of(body, g, &band), cx.trace),
-            None => match rim_passed(body, g, with, replaced, cx) {
-                Some(band) => or_left(seam_room_beside(body, g, &band), cx.trace),
-                None => or_left(seam_room(body, g, &Region::Loops), cx.trace),
-            },
-        };
-        let Ok(room @ SeamRoom::Turn { .. }) = room else {
+        let Some(room) = room(body, g, with, replaced, cx)? else {
             continue;
         };
         if let Ok(t) = or_left(turn_seam(&mut draft, g, &room, cx.doc), cx.trace) {
             turned.push(t);
         }
     }
-    let (body, changes) = draft.finish(cx.doc).ok()?;
-    Some((
-        Cleared {
+    let finished = draft.finish(cx.doc).ok();
+    Ok(finished.map(|(body, changes)| {
+        let cleared = Cleared {
             body,
             changes,
             turned,
-        },
-        aligned,
-    ))
+        };
+        (cleared, aligned)
+    }))
 }
 
 /// Whether `old` and `new` are cylinders or cones on one axis line: parallel axes (the pin's
@@ -266,22 +295,33 @@ fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
 /// stretches, as of the loops: the result does not hang on where the seam lay. Each edge of
 /// `g` not on a replaced face and not its seam is cut where its curve meets the new surface
 /// ([`intersect_curve`]); a piece whose middle stands behind the new surface by more than the
-/// zone, and did not stand so behind the old one (a pocket's floor), goes in the hull. Decided
-/// up front, from the input and the asked surfaces.
+/// zone goes in the hull. An edge already behind the old plane all along ([`stays_behind`], a
+/// pocket's floor) is none that the move cuts away (row PF5711). Decided up front, from the
+/// input and the asked surfaces.
+///
+/// # Errors
+///
+/// As [`room`].
 fn lens(
     body: &Brep,
     g: FaceId,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<Hull> {
-    let face = body.face(g)?;
-    let (frame, spread) = or_left(cut_frame(body, g), cx.trace).ok()?;
+) -> Result<Option<Hull>, LocalError> {
+    let Some(face) = body.face(g) else {
+        return Ok(None);
+    };
+    let Ok((frame, spread)) = or_left(cut_frame(body, g), cx.trace) else {
+        return Ok(None);
+    };
     let res = body.resolution();
     let zone = res.zone().mm();
-    let corners = body.bounding_box()?.corners();
+    let Some(corners) = body.bounding_box().map(|b| b.corners()) else {
+        return Ok(None);
+    };
     let m = corners[0].distance(corners[7]);
-    let mut budget = cx.budget();
     let mut uses: Vec<EdgeId> = Vec::new();
     for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
         uses.push(u.edge);
@@ -300,24 +340,22 @@ fn lens(
         // top it replaces faces up, and its material side is then the other one).
         let Some(old) = body.face(*f) else { continue };
         let points = crate::replace::side_points(old);
-        let Ok(Some(alike)) =
-            crate::replace::faces_alike(old.surface(), s, points, &mut budget, cx.stop)
-        else {
+        let alike = crate::replace::faces_alike(old.surface(), s, points, budget, cx.stop);
+        let Some(Some(alike)) = unless_spent(alike)? else {
             continue;
         };
-        let before = (old.surface(), out);
-        let after = (s, if alike { out } else { -out });
+        let new_out = if alike { out } else { -out };
         // The new surface's extent over the body's box (its feet, and the box's size past).
-        let se = over_box(s, &corners, m, &mut budget, cx)?;
-        let behind = |(s, out): (&Surface, f64), p: Point3, budget: &mut _| -> Option<bool> {
-            let uv = s.invert(p, None, None, budget, cx.stop).ok()?.foot().at;
-            let n = s.normal(uv, [Approach::Above; 2])?.as_vec() * out;
-            Some((p - s.point(uv)).dot(n) < -zone)
+        let Some(se) = over_box(s, &corners, m, budget, cx)? else {
+            return Ok(None);
         };
-        // Cut away: behind the new surface, and not behind the old one already, as the floor of
-        // a pocket sunk from `f` is wherever `f` goes (row PF5711).
-        let cut = |p: Point3, budget: &mut _| -> Option<bool> {
-            Some(behind(after, p, budget)? && !behind(before, p, budget)?)
+        let behind = |p: Point3, budget: &mut Budget| -> Result<Option<bool>, LocalError> {
+            let Some(at) = unless_spent(s.invert(p, None, None, budget, cx.stop))? else {
+                return Ok(None);
+            };
+            let uv = at.foot().at;
+            Ok(s.normal(uv, [Approach::Above; 2])
+                .map(|n| (p - s.point(uv)).dot(n.as_vec() * new_out) < -zone))
         };
         for (i, &e) in uses.iter().enumerate() {
             // Not the seam (used twice), nor an edge the replaced face moves.
@@ -327,17 +365,29 @@ fn lens(
             {
                 continue;
             }
-            let edge = body.edge(e)?;
+            let Some(edge) = body.edge(e) else {
+                return Ok(None);
+            };
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 // A collapsed edge (a pole or apex) is its vertex: on the axis, the hull holds
                 // it as the axis where it stands behind.
                 let p = edge.start().point();
-                if cut(p, &mut budget)? {
-                    hull.add_points(&frame, &[p], zone + spread.mm());
+                match behind(p, budget)? {
+                    None => return Ok(None),
+                    Some(true) => hull.add_points(&frame, &[p], zone + spread.mm()),
+                    Some(false) => {}
                 }
                 continue;
             };
-            let hits = intersect_curve(curve, interval, s, &se, res, &mut budget, cx.stop).ok()?;
+            if let Surface::Plane(plane) = old.surface()
+                && stays_behind(plane, out, curve, *interval, zone)
+            {
+                continue;
+            }
+            let hits = intersect_curve(curve, interval, s, &se, res, budget, cx.stop);
+            let Some(hits) = unless_spent(hits)? else {
+                return Ok(None);
+            };
             let mut cuts: Vec<f64> = hits
                 .iter()
                 .filter_map(|h| match h {
@@ -349,216 +399,63 @@ fn lens(
             cuts.sort_by(f64::total_cmp);
             let mut from = interval.min();
             for to in cuts.into_iter().chain([interval.max()]) {
-                if to > from && cut(curve.point(0.5 * (from + to)), &mut budget)? {
-                    hull.add_curve(&frame, curve, Extent1d::new(from, to)?, zone + spread.mm());
+                if to > from {
+                    let Some(cut) = behind(curve.point(0.5 * (from + to)), budget)? else {
+                        return Ok(None);
+                    };
+                    if cut {
+                        let Some(piece) = Extent1d::new(from, to) else {
+                            return Ok(None);
+                        };
+                        hull.add_curve(&frame, curve, piece, zone + spread.mm());
+                    }
                 }
                 from = to;
             }
         }
     }
-    (hull.is_whole() || !hull.arcs().is_empty()).then_some(hull)
+    Ok((hull.is_whole() || !hull.arcs().is_empty()).then_some(hull))
+}
+
+/// Whether `curve` over `interval` is shown to stand behind `plane` (the side `-out` of its
+/// normal) all along: none of it in front by more than `zone`, some of it behind by more. It
+/// may end on the plane, as a pocket's side edges do. Read over the whole edge from the
+/// curve's proved extremes along the normal ([`Curve::ends_along`]), so it hangs neither on
+/// where the edge is cut nor on a sample of it; `false` where they are not proved.
+fn stays_behind(plane: &Plane, out: f64, curve: &Curve, interval: Extent1d, zone: f64) -> bool {
+    let n = plane.frame().z().as_vec() * out;
+    let height = |p: Point3| (p - plane.frame().origin()).dot(n);
+    curve
+        .ends_along(interval.min(), interval.max(), n)
+        .is_some_and(|[low, high]| height(low) < -zone && height(high) <= zone)
 }
 
 /// The extent of `s` over the feet of `corners` on it, grown by `m`.
+///
+/// # Errors
+///
+/// As [`room`].
 fn over_box(
     s: &Surface,
     corners: &[Point3],
     m: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<Extent2d> {
+) -> Result<Option<Extent2d>, LocalError> {
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     for &c in corners {
-        let uv = s.invert(c, None, None, budget, cx.stop).ok()?.foot().at;
+        let Some(at) = unless_spent(s.invert(c, None, None, budget, cx.stop))? else {
+            return Ok(None);
+        };
+        let uv = at.foot().at;
         lo = Point2::new(lo.x.min(uv.x), lo.y.min(uv.y));
         hi = Point2::new(hi.x.max(uv.x), hi.y.max(uv.y));
     }
     let d = s.domain();
-    Some(Extent2d::from_intervals(
-        crate::replace::range(d.u, lo.x, hi.x, m)?,
-        crate::replace::range(d.v, lo.y, hi.y, m)?,
-    ))
-}
-
-/// What the rim a seam of wrapping face `g` ends on will lose on a replaced face, where the
-/// loss takes in the seam's end (row PF5711), as a hull on `g`'s seam frame; `None` where the
-/// seam's end stays on its rim, or the rim is not read (the face keeps [`Region::Loops`]).
-///
-/// A notch's wall opens in a replaced face `f` along one arc of a circle about the wall's axis,
-/// between two edges where the notch leaves the body through its side, and the wall's seam ends
-/// on that arc, which its end parts in two. Moved, `f` cuts the wall in another circle, and the
-/// arc runs between the points where that circle meets the two sides: where the side leans, the
-/// arc narrows from both its ends (a notch in a cone's rim, the cone's top raised), past the
-/// seam's end wherever that lies but at the last place left. The seam is a parameterisation, so
-/// it goes to the arc's new run: the hull is the rest of the new circle. Read up front from the
-/// input and the asked surfaces, each new end the meeting of the new circle with the side's
-/// surface nearest, round the axis, to the old end. An arc that is consumed whole has no new
-/// run, and the replacement says so ([`crate::ReplaceRefusal::EndsPassed`]).
-///
-/// perf: for a wrapping neighbour whose seam ends between two arcs on a replaced face only, one
-/// closed-form section and two curve-surface intersections.
-fn rim_passed(
-    body: &Brep,
-    g: FaceId,
-    with: &[(FaceId, Surface)],
-    replaced: &BTreeSet<FaceId>,
-    cx: &Cx<'_>,
-) -> Option<Hull> {
-    let face = body.face(g)?;
-    let uses: Vec<EdgeId> = face.uses().map(|u| u.record().edge).collect();
-    let is_seam = |e: EdgeId| uses.iter().filter(|&&o| o == e).count() > 1;
-    let mut found = None;
-    for (f, s) in with.iter().filter(|(f, _)| replaced.contains(f)) {
-        // The wall's edges on `f`, and the two of them that meet at an end of its seam.
-        let arcs: Vec<EdgeId> = uses
-            .iter()
-            .copied()
-            .filter(|&e| body.edge(e).is_some_and(|e| e.fins().any(|n| n.face == *f)))
-            .collect();
-        let split = uses
-            .iter()
-            .filter(|&&e| is_seam(e))
-            .filter_map(|&e| body.edge(e))
-            .flat_map(scx_brep::Edge::ends)
-            .find_map(|v| {
-                let mut at = arcs
-                    .iter()
-                    .copied()
-                    .filter(|&e| body.edge(e).is_some_and(|e| e.ends().contains(&v)));
-                match (at.next(), at.next(), at.next()) {
-                    (Some(a), Some(b), None) if a != b => Some((v, [a, b])),
-                    _ => None,
-                }
-            });
-        if let Some((v, pair)) = split {
-            found = Some((*f, s, v, pair));
-            break;
-        }
-    }
-    let (f, s, v, pair) = found?;
-    let (frame, spread) = or_left(cut_frame(body, g), cx.trace).ok()?;
-    let res = body.resolution();
-    let zone = res.zone().mm();
-    let corners = body.bounding_box()?.corners();
-    let m = corners[0].distance(corners[7]);
-    let mut budget = cx.budget();
-    let round = |p: Point3| {
-        let d = p - frame.origin();
-        fmath::atan2(d.dot(frame.y().as_vec()), d.dot(frame.x().as_vec()))
-    };
-    // The new rim, a circle about the wall's axis.
-    let on_wall = over_box(face.surface(), &corners, m, &mut budget, cx)?;
-    let on_new = over_box(s, &corners, m, &mut budget, cx)?;
-    let Closed::Solved(Intersection::Pieces { curves, .. }) = analytic::intersect(
-        s,
-        &on_new,
-        face.surface(),
-        &on_wall,
-        [Accuracy::ZERO; 2],
-        res,
-    ) else {
-        return None;
-    };
-    let old = body.vertex(v)?.point();
-    let height = |p: Point3| (p - frame.origin()).dot(frame.z().as_vec());
-    let circle = curves
-        .iter()
-        .filter_map(|c| match &c.curve {
-            Curve::Circle(c)
-                if c.frame()
-                    .z()
-                    .as_vec()
-                    .cross(frame.z().as_vec())
-                    .length()
-                    <= PARALLEL_ANGLE_RAD =>
-            {
-                Some(*c)
-            }
-            _ => None,
-        })
-        // Of two circles (a ball's), the one nearer the old rim.
-        .min_by(|a, b| {
-            let off = |c: &Circle| (height(c.frame().origin()) - height(old)).abs();
-            off(a).total_cmp(&off(b))
-        })?;
-    let curve = Curve::Circle(circle);
-    let turn = Extent1d::new(0.0, TAU)?;
-    // Each arc's far end: how far it stands round the axis from the seam's end, and its new
-    // place. The one that lies before the seam's end is read as a negative angle.
-    let seam = round(old);
-    let mut ends = [None; 2];
-    for e in pair {
-        let edge = body.edge(e)?;
-        let EdgeShape::Curve {
-            curve: Curve::Circle(arc),
-            interval,
-        } = edge.shape()
-        else {
-            return None;
-        };
-        let [a, b] = edge.ends();
-        let far = if a == v { b } else { a };
-        if far == v {
-            return None;
-        }
-        let along = arc.frame().z().as_vec().dot(frame.z().as_vec()) > 0.0;
-        let run = if (a == v) == along {
-            interval.length()
-        } else {
-            -interval.length()
-        };
-        // The side the arc ends at: the one other face of the wall's next edge there.
-        let mut sides = uses
-            .iter()
-            .filter(|&&o| o != e && !is_seam(o))
-            .filter_map(|&o| body.edge(o))
-            .filter(|o| o.ends().contains(&far))
-            .flat_map(|o| o.fins().map(|n| n.face).collect::<Vec<_>>())
-            .filter(|&h| h != g && h != f);
-        let h = sides.next()?;
-        if sides.any(|o| o != h) {
-            return None;
-        }
-        let side = match with.iter().find(|(o, _)| *o == h) {
-            Some((_, new)) => new,
-            None => body.face(h)?.surface(),
-        };
-        let extent = over_box(side, &corners, m, &mut budget, cx)?;
-        let at = seam + run;
-        let moved = intersect_curve(&curve, &turn, side, &extent, res, &mut budget, cx.stop)
-            .ok()?
-            .iter()
-            .filter_map(|hit| match hit {
-                CurveSurfaceHit::Point { point, .. } => {
-                    let d = (round(*point) - at).rem_euclid(TAU);
-                    Some((if d > PI { d - TAU } else { d }, *point))
-                }
-                CurveSurfaceHit::Overlap { .. } => None,
-            })
-            .min_by(|p, q| p.0.abs().total_cmp(&q.0.abs()))?;
-        let slot = ends.get_mut(usize::from(run > 0.0))?;
-        if slot.replace((run + moved.0, moved.1)).is_some() {
-            return None;
-        }
-    }
-    let [Some((lo, _)), Some((hi, from))] = ends else {
-        return None;
-    };
-    // Consumed whole, or no loss: the new run is `lo..hi` about the seam's end.
-    let left = hi - lo;
-    if left <= 0.0 || left >= TAU {
-        return None;
-    }
-    let start = circle.invert(from, None).foot().at;
-    let rest = if circle.frame().z().as_vec().dot(frame.z().as_vec()) > 0.0 {
-        Extent1d::new(start, start + (TAU - left))
-    } else {
-        Extent1d::new(start - (TAU - left), start)
-    }?;
-    let mut hull = Hull::new();
-    hull.add_curve(&frame, &curve, rest, zone + spread.mm());
-    hull.holds(0.0).then_some(hull)
+    Ok(crate::replace::range(d.u, lo.x, hi.x, m)
+        .zip(crate::replace::range(d.v, lo.y, hi.y, m))
+        .map(|(u, v)| Extent2d::from_intervals(u, v)))
 }
 
 /// `done`, the replacement on `cleared`'s body, with the faces it kept turned back to their
@@ -591,3 +488,6 @@ pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<
         Done::new(body, changes, report)
     }
 }
+
+#[cfg(test)]
+mod tests;
