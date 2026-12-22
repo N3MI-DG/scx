@@ -375,3 +375,108 @@ fn a_patch_cut_from_a_sheet_shares_a_region_with_it() {
         assert_eq!(t.coincident.len(), 1, "{t:?}");
     }
 }
+
+/// The degree-7 sheet of [`a_patch_cut_from_a_sheet_shares_a_region_with_it`] over `0..1` by
+/// `0..5`, and its piece over `0.99..0.999_999_76` by `0.5..4.5` refitted: the piece's own net
+/// with each inner control point's height moved by `nudge(i, j)` (row PF4990, the notch's wall
+/// fitted apart from the folded flap's).
+fn sheet_and_refit(nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
+    let section: [[f64; 2]; 8] = [
+        [0.0, 0.0],
+        [1.5, 0.8],
+        [3.0, -0.6],
+        [4.5, 1.1],
+        [6.0, -0.4],
+        [7.5, 0.9],
+        [9.0, -0.2],
+        [10.0, 0.5],
+    ];
+    let mut points = Vec::new();
+    for [x, z] in section {
+        for j in 0..4 {
+            points.push([x, 5.0 * f64::from(j) / 3.0, z]);
+        }
+    }
+    let sheet = NurbsSurface::new(
+        KnotVector::new(7, [[0.0; 8], [1.0; 8]].concat()).unwrap(),
+        KnotVector::new(3, [[0.0; 4], [5.0; 4]].concat()).unwrap(),
+        Net::new(8, 4, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let ae = Extent2d::from_bounds(0.0, 0.0, 1.0, 5.0).unwrap();
+    let be = Extent2d::from_bounds(0.99, 0.5, 0.999_999_76, 4.5).unwrap();
+    let cut = sheet.restrict(&be).unwrap();
+    let (rows, cols) = (cut.points().nrows(), cut.points().ncols());
+    let moved: Vec<[f64; 3]> = cut
+        .points()
+        .points()
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let (i, j) = (k / cols, k % cols);
+            let inner = i > 0 && i + 1 < rows && j > 0 && j + 1 < cols;
+            let dz = if inner { nudge(i, j) } else { 0.0 };
+            [p[0], p[1], p[2] + dz]
+        })
+        .collect();
+    let refit = NurbsSurface::new(
+        cut.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+        cut.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+        Net::new(rows, cols, moved).unwrap(),
+        None,
+    )
+    .unwrap();
+    [
+        (Surface::Nurbs(Arc::new(sheet)), ae),
+        (Surface::Nurbs(Arc::new(refit)), be),
+    ]
+}
+
+/// The pair asked in both orders.
+fn both_orders(pair: &[Patch; 2]) -> [Result<(Traced, Option<Owed>), SsiError>; 2] {
+    let [a, b] = pair;
+    [[a, b], [b, a]].map(|[p, q]| {
+        intersect_sampled(
+            &p.0,
+            &p.1,
+            &q.0,
+            &q.1,
+            [Accuracy::new(mm(TOL)).unwrap(); 2],
+            Resolution::new(mm(TOL)).unwrap(),
+            mm(1e-3),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    })
+}
+
+/// A refit of a piece of a sheet whose control heights stand `1e-8` off the sheet's, up and
+/// down by turns (row PF4990): its normals part from the sheet's by more than the pin's shape
+/// test allows at this size, but the certified proof beside the stretch has them one place.
+/// One region, in both orders.
+#[test]
+fn a_refit_a_hair_from_its_sheet_shares_a_region_with_it() {
+    let pair = sheet_and_refit(|i, j| if (i + j) % 2 == 0 { 1e-8 } else { -1e-8 });
+    for got in both_orders(&pair) {
+        let (t, owed) = got.unwrap();
+        assert_eq!(owed, Some(Owed::CoincidentPatches));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        assert_eq!(t.coincident.len(), 1, "{t:?}");
+    }
+}
+
+/// The control: the refit's inner heights moved `1e-4` (a hundred times the resolution), or
+/// one inner control point alone by `1e-5` (a bulge in the piece the proof reads): no shared
+/// region, in either order.
+#[test]
+fn a_refit_that_stands_off_its_sheet_shares_nothing() {
+    for pair in [
+        sheet_and_refit(|_, _| 1e-4),
+        sheet_and_refit(|i, j| if (i, j) == (3, 1) { 1e-5 } else { 0.0 }),
+    ] {
+        for (t, _) in both_orders(&pair).into_iter().flatten() {
+            assert!(t.coincident.is_empty(), "{t:?}");
+        }
+    }
+}
