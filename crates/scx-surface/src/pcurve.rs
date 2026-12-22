@@ -732,11 +732,25 @@ fn span_at(iso: &NurbsCurve<3>, at: f64) -> Option<NurbsCurve<3>> {
 /// How a pcurve [`pcurve_standing`] gives stands to its curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// On it at every sample (over the whole interval, for a NURBS curve on a NURBS surface
-    /// that is no iso line of it), to the rounding of the points compared.
+    /// On it to rounding. Which of three things says so depends on the form (row PF6835):
+    ///
+    /// - On a NURBS surface's iso curve, a bound over the whole interval on the distance of the
+    ///   curve from the net's own iso curve ([`scx_nurbs::deviation`]); of a spline that is no iso
+    ///   curve of it, on the distance from its image under the net (`on_net`).
+    /// - For a line or conic on an analytic surface, or along a procedural one's ruling or rim,
+    ///   the samples, where the miss is of a form they hold between them to a few times their
+    ///   longest: affine in `t`, `P + A cos t + B sin t` ([`samples_bound_a_turn`]), or, through the
+    ///   chart of a quadric, of the second degree in those. Where they do not (more than a turn and
+    ///   a third, a torus's chart, a conic past half of a cone's radius nearer its apex at one place
+    ///   than at another) it is [`Standing::Near`].
+    /// - For a spline on any other surface the samples alone, which say nothing between them:
+    ///   the caller searches there (`scx_brep::between_samples`).
+    ///
+    /// [`standing_of`] says it by the samples alone, whatever the form.
     Exact,
-    /// Off it at a sample, or by its bound, by more than rounding, within `res.approx()`: the form is of a
-    /// curve near this one. How far off it is everywhere is the caller's to certify
+    /// Not shown to be on it: off it at a sample by more than rounding, or proved no closer
+    /// than that to a net's iso curve, within `res.approx()`: the form is of a curve near this
+    /// one. How far off it is everywhere is the caller's to certify
     /// ([`pcurve_edge_gap`](crate::pcurve_edge_gap)).
     Near,
 }
@@ -762,11 +776,20 @@ pub fn pcurve_standing(
     };
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
+    let held = |iso: Iso| -> Result<(Curve2, Standing), PcurveError> {
+        let fit = lifted(&iso.pc, curve, surface, &ts, &points, tol)?;
+        // the net's iso curve has as many freedoms as control points: it is on the curve
+        // where the two are proved together, not where nine samples of it are (row PF6835).
+        // The proof counts each curve's own rounding: twice what it leaves for the iso curve
+        // and itself, and the lifted points' own, is no gap
+        let near = iso.apart > 2.0 * iso.rounding + lift_rounding(curve, surface, &points);
+        Ok((iso.pc, if near { Standing::Near } else { fit }))
+    };
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
         let periodic = |a: ParamAxis| seamed(s, a);
         // the iso line is told first, for its simpler form; any other curve's form holds by its
         // bound over the whole interval, not by the samples
-        let Some(pc) = iso_line(c, s, periodic, points[0], over, tol) else {
+        let Some(iso) = iso_line(c, s, periodic, points[0], over, tol) else {
             let (pc, off) = on_net(c, s, over, tol).ok_or(no_form)?;
             let exact = off <= lift_rounding(curve, surface, &points);
             let standing = if exact {
@@ -776,46 +799,45 @@ pub fn pcurve_standing(
             };
             return Ok((pc, standing));
         };
-        let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
-        return Ok((pc, fit));
+        return held(iso);
     }
     // A line that is a straight iso curve of a NURBS face, in the face's own parameter (the
     // side of an extrusion's net, `C(u) + v d` at a fixed `u`, a slid edge's end path): the
     // iso line its degree-1 form is, when it lifts onto the line; otherwise as before.
     if let (Curve::Line(_), Surface::Nurbs(s)) = (curve, surface)
         && let Ok(form) = curve.nurbs_over(over)
-        && let Some(pc) = iso_line(&form, s, |a: ParamAxis| seamed(s, a), points[0], over, tol)
-        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+        && let Some(iso) = iso_line(&form, s, |a: ParamAxis| seamed(s, a), points[0], over, tol)
+        && let Ok(fit) = held(iso)
     {
-        return Ok((pc, fit));
+        return Ok(fit);
     }
     // The same row run at another pace: the line's parameter affine in the row's but not
     // equal to it (PF1794: a sheet's side line over `t in [0, 1]` on a row of `v in [0, 10]`).
     if let (Curve::Line(l), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(pc) = affine_iso(l, s, over, tol)
-        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+        && let Some(iso) = affine_iso(l, s, over, tol)
+        && let Ok(fit) = held(iso)
     {
-        return Ok((pc, fit));
+        return Ok(fit);
     }
     // A circle that is a NURBS face's iso curve, a single rational quadratic arc of the
     // face's own (the sweep of a conic): the exact angle line through that arc's map, in
     // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
     // before.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(RowArc { pcurve: pc, .. }) = conic_iso(c, s, over, tol)
-        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+        && let Some(iso) = conic_iso(c, s, over, tol).and_then(|row| row.held(c.radius()))
+        && let Ok(fit) = held(iso)
     {
-        return Ok((pc, fit));
+        return Ok(fit);
     }
     // A circle that is a control row of a NURBS face laid out as quarter arcs from parameter
     // 0 (a quadric's own net in its uv, 63 D13: a whole torus's parallel or equator, SD13):
     // the exact angle line on those arcs. The layouts are told apart by their knots, so at
     // most one of the two forms is made for a face.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(RowArc { pcurve: pc, .. }) = turn_iso(c, s, over, tol)
-        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+        && let Some(iso) = turn_iso(c, s, over, tol).and_then(|row| row.held(c.radius()))
+        && let Ok(fit) = held(iso)
     {
-        return Ok((pc, fit));
+        return Ok(fit);
     }
     // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
     // closed form of a wall and a coaxial cylinder gives; a revolution's generator, the row at
@@ -823,7 +845,7 @@ pub fn pcurve_standing(
     // definition; otherwise no closed form, as before. The periods are the surface's: its net
     // is clamped over one turn and has none of its own (row PF1135).
     if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface)
-        && let Some(pc) = iso_line(
+        && let Some(Iso { pc, .. }) = iso_line(
             c,
             s.net(),
             |a| match a {
@@ -1017,11 +1039,146 @@ fn lifted(
         }
         worst = worst.max(miss);
     }
-    Ok(if worst <= lift_rounding(curve, surface, points) {
-        Standing::Exact
-    } else {
-        Standing::Near
-    })
+    Ok(
+        if worst <= lift_rounding(curve, surface, points)
+            && samples_hold(pc, curve, surface, ts, points)
+        {
+            Standing::Exact
+        } else {
+            Standing::Near
+        },
+    )
+}
+
+/// Whether samples of `pc`'s image on `curve` hold the image to a few times their longest miss
+/// between them, by the form of the miss (row PF6835). Where they do not they show nothing there.
+///
+/// A line's miss from any closed form but the chart's is affine in `t`, and a circle's or an
+/// ellipse's `P + A cos t + B sin t` ([`samples_bound_a_turn`]). A parabola's from its own form is
+/// quadratic in `t`, and a hyperbola's `P + A cosh t + B sinh t` ([`samples_bound_degree_two`]).
+/// Through a chart see [`samples_hold_chart`]. A spline has as many freedoms as control points: the
+/// samples hold nothing of it, and it is let through for its caller to search.
+fn samples_hold(
+    pc: &Curve2,
+    curve: &Curve,
+    surface: &Surface,
+    ts: &[f64; SAMPLES],
+    points: &[Point3; SAMPLES],
+) -> bool {
+    match (curve, pc) {
+        (Curve::Nurbs(_), _) => true,
+        (_, Curve2::OnChart(_)) => samples_hold_chart(pc, curve, surface, ts, points),
+        (Curve::Circle(_) | Curve::Ellipse(_), _) => {
+            Extent1d::new(ts[0], ts[SAMPLES - 1]).is_some_and(samples_bound_a_turn)
+        }
+        (Curve::Parabola(_) | Curve::Hyperbola(_), _) => samples_bound_degree_two(curve, ts),
+        _ => true,
+    }
+}
+
+/// The widest gap between samples of a hyperbola [`samples_bound_degree_two`] takes.
+const HYPERBOLIC_GAP: f64 = 1.0;
+
+/// How far, of the gap between them, samples may stand off an even grid for
+/// [`samples_bound_degree_two`].
+const EVEN: f64 = 1.0 / 65536.0;
+
+/// Whether the samples `ts` lie so that a combination of the products of two of `curve`'s
+/// coordinates is nowhere on them past 7/4 of its largest at a sample: a trigonometric polynomial
+/// of the second degree for a circle or an ellipse, one of `cosh` and `sinh` for a hyperbola, a
+/// polynomial of the fourth degree for a line or a parabola.
+///
+/// Each is a space of five dimensions in which the value at `t` is the sum over five nodes `t_j` of
+/// the value there times the product over the other nodes of `f((t - t_k)/2) / f((t_j - t_k)/2)`,
+/// `f` the sine, the hyperbolic sine or the identity. So it is at most the largest at the nodes
+/// times the sum of the products' sizes, whichever five are taken. That is under 7/4
+///
+/// - in the first cell of the nine on the nodes 0, 1, 2, 4 and 5, for gaps to `pi / 3` and for a
+///   polynomial; for a hyperbola, whose gaps go to 1, those give 2.18 and the nodes 0, 1, 4, 7 and
+///   8 are taken;
+/// - in the others on five neighbours in a row, the cell one of the middle two between them;
+/// - in the last as in the first, read backwards.
+///
+/// The test `five_samples_bound_a_miss_of_the_second_degree` proves each by bounds over boxes
+/// that cover every gap and place, nodes off an even grid by [`EVEN`] of a gap included.
+fn samples_bound_degree_two(curve: &Curve, ts: &[f64; SAMPLES]) -> bool {
+    let gap = (ts[SAMPLES - 1] - ts[0]) / (SAMPLES - 1) as f64;
+    let widest = match curve {
+        Curve::Line(_) | Curve::Parabola(_) => f64::INFINITY,
+        Curve::Circle(_) | Curve::Ellipse(_) => FRAC_PI_3,
+        Curve::Hyperbola(_) => HYPERBOLIC_GAP,
+        _ => return false,
+    };
+    // the differences round by a unit of themselves, far inside what `EVEN` leaves over
+    gap > 0.0
+        && gap <= widest
+        && ts
+            .iter()
+            .enumerate()
+            .all(|(i, t)| (t - ts[0] - i as f64 * gap).abs() <= 0.5 * EVEN * gap)
+}
+
+/// Whether samples of a line or conic on its image through `surface`'s chart hold the two within
+/// seven times their longest miss, everywhere between them. A torus's do not: its distance is of
+/// the fourth degree in the angle, and `sin 4t` is zero at every sample of a whole turn.
+///
+/// With `rho` the curve's vector from the axis (from a sphere's centre) and `q` the surface's
+/// radius at its height, the image is the curve's point moved along `rho` to the length `q`, and
+/// the miss is `m = | |rho| - q |`. So `F = |rho|^2 - q^2` is of the second degree in the curve's
+/// coordinates, as [`samples_bound_degree_two`] needs, and `m (|rho| + q) = |F|`. With `M` the
+/// longest at a sample, `Q` and `q0` the largest and least `q`, `|F| <= 7/4 M (2 Q + M)`, and
+/// `|rho| + q >= q0`, and near twice it: `rho^2 >= q0^2 - |F|`. For `Q <= 2 q0` and `M` under a
+/// five-hundredth of `q0`, `m` is under `3.52 M`. The rounding of a sample's reading is as much again
+/// as the reading allows, so it is seven of those at the most.
+///
+/// A cylinder's and a sphere's `q` is fixed. A cone's is affine in the height, so between two
+/// samples a gap `h` apart it is under the lesser of its values there by at most `h^2 / 8` of its
+/// largest second derivative: the slope times the curve's own.
+fn samples_hold_chart(
+    pc: &Curve2,
+    curve: &Curve,
+    surface: &Surface,
+    ts: &[f64; SAMPLES],
+    points: &[Point3; SAMPLES],
+) -> bool {
+    if !is_chart_image(curve, pc, surface) || !samples_bound_degree_two(curve, ts) {
+        return false;
+    }
+    let rounding = lift_rounding(curve, surface, points);
+    let [least, most] = match surface {
+        // the miss is the height
+        Surface::Plane(_) => return true,
+        Surface::Cylinder(s) => [s.radius().mm(); 2],
+        Surface::Sphere(s) => [s.radius().mm(); 2],
+        Surface::Cone(s) => {
+            if !rounding_covers_radius(surface, rounding) {
+                return false;
+            }
+            let axes = Axes::new(s.frame(), s.sense());
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &p in points {
+                let q = s.radius().mm() + s.slope() * axes.local(p).2;
+                (least, most) = (least.min(q), most.max(q));
+            }
+            let from = |o: Point3| points.iter().fold(0.0_f64, |m, &p| m.max((p - o).length()));
+            // the second derivative of a circle, an ellipse or a hyperbola is its step from its
+            // centre, up to sign; a hyperbola's grows to an end, an ellipse's is within its axes
+            let bend = match curve {
+                Curve::Line(_) => 0.0,
+                Curve::Circle(c) => c.radius().mm(),
+                Curve::Ellipse(c) => c.semi_x().mm().max(c.semi_y().mm()),
+                Curve::Hyperbola(c) => from(c.frame().origin()),
+                Curve::Parabola(c) => 2.0 * c.focal().mm(),
+                _ => return false,
+            };
+            let gap = (ts[SAMPLES - 1] - ts[0]) / (SAMPLES - 1) as f64;
+            let sagitta = s.slope().abs() * bend * gap * gap / 8.0;
+            [least - sagitta, most + sagitta]
+        }
+        Surface::Torus(_) | Surface::Nurbs(_) | Surface::Procedural(_) => return false,
+    };
+    // NaN holds nothing
+    least > 0.0 && most <= 2.0 * least && 1024.0 * rounding <= least
 }
 
 /// Whether `pc` is `curve`'s own projection onto `plane`, bit for bit as [`pcurve_of`] makes it.
@@ -1097,7 +1254,8 @@ pub fn spline_off_plane(
 }
 
 /// How a pcurve its caller already holds stands to `curve` over `over`, by the samples
-/// [`pcurve_standing`] takes. A miss that is not a number is [`Standing::Near`].
+/// [`pcurve_standing`] takes and by those alone. A miss that is not a number is
+/// [`Standing::Near`].
 #[must_use]
 pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d) -> Standing {
     let ts = samples(over);
@@ -1561,6 +1719,29 @@ fn seamed(surface: &NurbsSurface<3>, axis: ParamAxis) -> bool {
     surface.period(axis).is_some() || surface.closes(axis)
 }
 
+/// The pcurve of a curve that is a net's iso curve, and how far apart the two are proved to be
+/// at any one parameter ([`scx_nurbs::deviation`], its rounding included).
+#[derive(Debug, Clone)]
+struct Iso {
+    pc: Curve2,
+    apart: f64,
+    /// What the same proof leaves for the iso curve and itself: rounding alone.
+    rounding: f64,
+}
+
+impl Iso {
+    /// `pc` with the net's `iso` proved `apart` from the curve over `over`.
+    // perf: one more span comparison a form found, none where none is (row PF6835)
+    fn new(pc: Curve2, apart: f64, iso: &NurbsCurve<3>, over: [f64; 2]) -> Option<Self> {
+        let rounding = scx_nurbs::deviation::distance_within(iso, iso, over).ok()?;
+        Some(Self {
+            pc,
+            apart,
+            rounding,
+        })
+    }
+}
+
 /// The iso line of the NURBS `surface` that `curve`, starting
 /// at `start`, is over `over`: `t -> (f, t)` where `curve` is the surface's iso curve at
 /// `u = f` ([`NurbsSurface::iso`] along [`ParamAxis::U`]), `t -> (t, f)` at `v = f`;
@@ -1590,7 +1771,7 @@ fn nurbs_iso(
     start: Point3,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<Iso> {
     let line = |axis: ParamAxis, f: f64| {
         let (origin, dir) = match axis {
             ParamAxis::U => (Point2::new(f, 0.0), Vec2::new(0.0, 1.0)),
@@ -1613,7 +1794,10 @@ fn nurbs_iso(
         let iso = surface.iso(axis, f).ok()?;
         let d =
             scx_nurbs::deviation::distance_within(&iso, curve, [over.min(), over.max()]).ok()?;
-        (d <= tol).then(|| line(axis, f)).flatten()
+        (d <= tol)
+            .then(|| line(axis, f))
+            .flatten()
+            .and_then(|pc| Iso::new(pc, d, &iso, [over.min(), over.max()]))
     };
     for &axis in &axes {
         let sides = surface.knot_vector(axis).domain();
@@ -1667,7 +1851,7 @@ fn affine_iso(
     surface: &NurbsSurface<3>,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<Iso> {
     let (t0, t1) = (over.min(), over.max());
     let ends = [line.point(t0), line.point(t1)];
     let foot = |p: Point3| {
@@ -1688,7 +1872,7 @@ fn affine_iso(
         ParamAxis::V => at.y,
     };
     // The pcurve on the row `f` of `axis`, when that row holds the line.
-    let on = |axis: ParamAxis, f: f64| -> Option<Curve2> {
+    let on = |axis: ParamAxis, f: f64| -> Option<Iso> {
         let iso = surface.iso(axis, f).ok()?;
         let d = surface.knot_vector(other(axis)).domain();
         let at = |p: Point3, foot: Point2| {
@@ -1724,7 +1908,9 @@ fn affine_iso(
             ParamAxis::U => (Point2::new(f, a - pace * t0), Vec2::new(0.0, pace)),
             ParamAxis::V => (Point2::new(a - pace * t0, f), Vec2::new(pace, 0.0)),
         };
-        Line2::new(origin, dir).ok().map(Curve2::Line)
+        Line2::new(origin, dir)
+            .ok()
+            .and_then(|l| Iso::new(Curve2::Line(l), dist, &iso, [lo, hi]))
     };
     for axis in [ParamAxis::U, ParamAxis::V] {
         let sides = surface.knot_vector(axis).domain();
@@ -1984,6 +2170,7 @@ fn turn_pcurve(
         iso,
         angles: [t0, s * FRAC_PI_4],
         past,
+        off,
     })
 }
 
@@ -1999,9 +2186,20 @@ struct RowArc {
     /// How far, in radians, the interval runs past the row's arcs (at most the slack the form
     /// allows).
     past: f64,
+    /// How far, at most, the row stands from the circle's arcs at a common parameter
+    /// ([`scx_nurbs::deviation::distance`]), read where the two lie.
+    off: f64,
 }
 
 impl RowArc {
+    /// The form as an iso curve's, and how far it stands from the circle of radius `r`: past the
+    /// row's ends the image and the circle each go on by at most the angle past them.
+    fn held(self, r: Length) -> Option<Iso> {
+        let d = self.iso.domain();
+        let apart = self.off + 2.0 * r.mm() * self.past;
+        Iso::new(self.pcurve, apart, &self.iso, [d.min(), d.max()])
+    }
+
     /// At most how far, in `circle`'s radii, the row stands from the circle's own standard-form
     /// arcs at a common parameter, but for the rounding of those arcs ([`circle_row_gap`]): both
     /// are read from the circle's centre and at weights whose first is one.
@@ -2133,6 +2331,7 @@ fn arc_pcurve(
         iso,
         angles: [t0, 0.5 * sweep],
         past,
+        off,
     })
 }
 
@@ -2157,7 +2356,7 @@ fn iso_line(
     start: Point3,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<Iso> {
     if let Some(pc) = nurbs_iso(curve, surface, periodic, start, over, tol) {
         return Some(pc);
     }
@@ -2169,12 +2368,17 @@ fn iso_line(
     if !held {
         return None;
     }
-    match nurbs_iso(&curve.reversed(), surface, periodic, start, back, tol)? {
+    let iso = nurbs_iso(&curve.reversed(), surface, periodic, start, back, tol)?;
+    match iso.pc {
         Curve2::Line(l) => {
             let v = l.direction();
             Line2::new(l.origin(), Vec2::new(-v.x, -v.y))
                 .ok()
-                .map(Curve2::Line)
+                .map(|l| Iso {
+                    pc: Curve2::Line(l),
+                    apart: iso.apart,
+                    rounding: iso.rounding,
+                })
         }
         _ => None,
     }
@@ -5644,6 +5848,158 @@ mod tests {
                     "{turns} turns, t {t}: {miss}"
                 );
             }
+        }
+    }
+
+    /// The bound [`samples_bound_degree_two`] states: five nodes hold every polynomial of its spaces
+    /// to 7/4 of its largest at them. Each box of places `x` in a cell and half-gaps `u` is bounded
+    /// whole: `f(a u) / f(b u)` is `a s(a u) / (b s(b u))` with `s(z) = f(z) / z`, which falls on
+    /// `[0, pi]` for the sine, rises for the hyperbolic sine and is 1 for the identity, so its ends
+    /// bound it. A box is halved until its bound is under 7/4, less 1e-10 for rounding.
+    #[test]
+    fn five_samples_bound_a_miss_of_the_second_degree() {
+        // The least and largest of `f(z) / z` between two places.
+        type Range<'a> = &'a dyn Fn(f64, f64) -> [f64; 2];
+        // Five nodes, in gaps from the first, that hold the first cell of nine samples, those for a
+        // hyperbola, and five that hold their second and third cells.
+        const END_NODES: [f64; 5] = [0.0, 1.0, 2.0, 4.0, 5.0];
+        const FAR_NODES: [f64; 5] = [0.0, 1.0, 4.0, 7.0, 8.0];
+        const MID_NODES: [f64; 5] = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let sinc = |z: f64| if z == 0.0 { 1.0 } else { fmath::sin(z) / z };
+        let sinhc = |z: f64| if z == 0.0 { 1.0 } else { fmath::sinh(z) / z };
+        // The least and largest of `s` over `[lo, hi]`.
+        let trig = |lo: f64, hi: f64| [sinc(hi), sinc(lo)];
+        let hyperbolic = |lo: f64, hi: f64| [sinhc(lo), sinhc(hi)];
+        let bound = |s: Range<'_>, nodes: &[f64; 5], x: [f64; 2], u: [f64; 2]| {
+            let mut sum = 0.0;
+            for tj in nodes {
+                let mut product = 1.0;
+                for tk in nodes.iter().filter(|k| *k != tj) {
+                    // each node and the cell's own ends stand off the grid by `EVEN` at most
+                    let (lo, hi) = (x[0] - tk, x[1] - tk);
+                    let far = lo.abs().max(hi.abs()) + 2.0 * EVEN;
+                    let near = if lo * hi <= 0.0 {
+                        0.0
+                    } else {
+                        lo.abs().min(hi.abs())
+                    };
+                    let near = (near - 2.0 * EVEN).max(0.0);
+                    let b = (tj - tk).abs();
+                    let (b0, b1) = (b - 2.0 * EVEN, b + 2.0 * EVEN);
+                    let above = s(near * u[0], far * u[1])[1];
+                    let below = s(b0 * u[0], b1 * u[1])[0];
+                    assert!(below > 0.0);
+                    product *= far * above / (b0 * below);
+                }
+                sum += product;
+            }
+            sum
+        };
+        let spaces: [(Range<'_>, f64, &[f64; 5]); 2] = [
+            (&trig, 0.5 * FRAC_PI_3, &END_NODES),
+            (&hyperbolic, 0.5 * HYPERBOLIC_GAP, &FAR_NODES),
+        ];
+        // At `u = 0` either is the polynomials' own.
+        for (s, widest, end) in spaces {
+            for (nodes, cells) in [(end, [0.0, 1.0]), (&MID_NODES, [1.0, 3.0])] {
+                let mut boxes = vec![(cells, [0.0, widest], 0)];
+                while let Some((x, u, depth)) = boxes.pop() {
+                    if bound(s, nodes, x, u) < 1.75 - 1e-10 {
+                        continue;
+                    }
+                    assert!(depth < 40, "{nodes:?}, x {x:?}, u {u:?}");
+                    let half = |[a, b]: [f64; 2]| [[a, 0.5 * (a + b)], [0.5 * (a + b), b]];
+                    if depth % 2 == 0 {
+                        boxes.extend(half(x).map(|x| (x, u, depth + 1)));
+                    } else {
+                        boxes.extend(half(u).map(|u| (x, u, depth + 1)));
+                    }
+                }
+            }
+        }
+        // Every cell of the nine is one of those in either space, as it lies or read backwards.
+        let within = |end: &[f64; 5], cell: usize| {
+            let from = |first: usize, nodes: &[f64; 5], cells: [usize; 2]| {
+                let last = first + nodes[4] as usize;
+                last < SAMPLES && (cells[0]..cells[1]).contains(&(cell.wrapping_sub(first)))
+            };
+            from(0, end, [0, 1]) || (0..SAMPLES).any(|k| from(k, &MID_NODES, [1, 3]))
+        };
+        for (_, _, end) in spaces {
+            for cell in 0..SAMPLES - 1 {
+                let either = within(end, cell) || within(end, SAMPLES - 2 - cell);
+                assert!(either, "{cell}");
+            }
+        }
+    }
+
+    /// Row PF6835: a slant section of a cone is on it by its samples where the cone is nowhere
+    /// twice as wide along it as elsewhere, and only near where it is, or on a torus.
+    #[test]
+    fn a_conic_through_a_chart_is_exact_only_where_its_samples_hold() {
+        let cone = Cone::new(Frame::WORLD, Length::from_mm(10.0), 0.4, Sense::Forward).unwrap();
+        // The plane `z = m x` cuts it in an ellipse, `x` the way of its long axis.
+        let section = |m: f64| {
+            let k = m * cone.slope();
+            let [far, near] = [10.0 / (1.0 - k), -10.0 / (1.0 + k)];
+            let mid = 0.5 * (far + near);
+            let long = 0.5 * (far - near) * fmath::hypot(1.0, m);
+            let y = ((10.0 + k * mid) * (10.0 + k * mid) - mid * mid).sqrt();
+            let x = Vec3::new(1.0, 0.0, m);
+            let z = x.cross(Vec3::Y);
+            let at = Frame::new(Point3::new(mid, 0.0, m * mid), z, x).unwrap();
+            let [long, y] = [long, y].map(Length::from_mm);
+            Curve::Ellipse(Ellipse::new(at, long, y, Sense::Forward).unwrap())
+        };
+        let on = Surface::Cone(cone);
+        for (m, want) in [(0.3, Standing::Exact), (1.5, Standing::Near)] {
+            let c = section(m);
+            for over in [span(0.0, 1.0), span(0.0, TAU)] {
+                let (pc, got) = pcurve_standing(&c, &on, over, Resolution::DEFAULT).unwrap();
+                assert!(matches!(pc, Curve2::OnChart(_)), "{pc:?}");
+                let whole = over.length() > 2.0;
+                assert!(!whole || got == want, "slope {m}: {got:?}");
+                let points = samples(over).map(|t| c.point(t));
+                let worst = (samples(over).iter().zip(points))
+                    .map(|(&t, p)| (on.point(pc.point(t)) - p).length())
+                    .fold(0.0, f64::max);
+                assert!(
+                    worst <= lift_rounding(&c, &on, &points),
+                    "slope {m}: {worst:e}"
+                );
+            }
+        }
+    }
+
+    /// Row PF6835: a net's side row that leaves a line between the samples. The row is linear in
+    /// `x` over [0, 1] but for a bump in `z` on [1/32, 3/32], 1e-7 high at 1/16: the nine samples,
+    /// at `i / 8`, all read it on the line, which its form is only near. Without the bump it is
+    /// on it.
+    #[test]
+    fn a_line_beside_a_bump_no_sample_meets_is_near_its_iso_row() {
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        for (bump, want) in [(1e-7, Standing::Near), (0.0, Standing::Exact)] {
+            let u = KnotVector::new(
+                1,
+                vec![0.0, 0.0, 1.0 / 32.0, 1.0 / 16.0, 3.0 / 32.0, 1.0, 1.0],
+            )
+            .unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let pts = [0.0, 1.0 / 32.0, 1.0 / 16.0, 3.0 / 32.0, 1.0]
+                .into_iter()
+                .flat_map(|x| {
+                    let z = if x == 1.0 / 16.0 { bump } else { 0.0 };
+                    [[x, 0.0, z], [x, 1.0, 0.0]]
+                })
+                .collect();
+            let net = scx_nurbs_surface::Net::new(5, 2, pts).unwrap();
+            let s = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+            let (pc, got) =
+                pcurve_standing(&line, &s, span(0.0, 1.0), Resolution::DEFAULT).unwrap();
+            assert_eq!(got, want, "bump {bump:e}: {pc:?}");
+            // the samples alone do not see it
+            let alone = standing_of(&pc, &line, &s, span(0.0, 1.0));
+            assert_eq!(alone, Standing::Exact, "bump {bump:e}");
         }
     }
 }

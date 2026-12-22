@@ -2599,8 +2599,8 @@ pub enum Between {
     /// Neither: the search ended first.
     Undecided,
     /// Not looked at here: a line or a conic, which the writer's own rule bounds where it
-    /// makes the form (the module's sinusoidal miss on an analytic surface, the certified iso
-    /// of a NURBS face's conic row). It proves nothing by itself.
+    /// makes the form ([`Standing::Exact`]: the module's sinusoidal miss on an analytic
+    /// surface, the proved iso of a NURBS one). It proves nothing by itself.
     NotHere,
 }
 
@@ -2797,7 +2797,17 @@ fn between_bound(
     re: f64,
 ) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
     let [zone, reach] = [zone, re].map(Length::from_mm);
-    match between_samples(surface, pc, curve, interval, zone, reach) {
+    let found = between_samples(surface, pc, curve, interval, zone, reach);
+    between_record(found, edge, reach)
+}
+
+/// The record of a use found so between its samples.
+fn between_record(
+    found: Between,
+    edge: EdgeId,
+    reach: Length,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    match found {
         // a line or conic's form is bounded where it was made
         Between::Exact(_) | Between::NotHere => Ok(None),
         Between::Within(gap) => Ok(certified(gap)),
@@ -2935,6 +2945,32 @@ fn given_bound(
         }));
     }
     match standing_of(&g.pcurve, curve, surface, interval) {
+        // A line's or conic's miss from a caller's spline pcurve, or on a net, is as free as
+        // the control points, and no rule bounds it where it was made: searched as a spline
+        // edge's is (row PF6835).
+        // perf: one gap search per such use given with no bound, a second where the first finds a gap
+        Standing::Exact
+            if !matches!(curve, Curve::Nurbs(_))
+                && (matches!(g.pcurve, Curve2::Nurbs(_))
+                    || matches!(surface, Surface::Nurbs(_))) =>
+        {
+            let [z, reach] = [zone, tube].map(Length::from_mm);
+            let found = searched(surface, &g.pcurve, curve, interval, z, reach, Narrow::First);
+            // that search stops at a width past the share of the zone below which a gap is none:
+            // one it only bounds so is read to that share, and the lesser recorded
+            let found = match found {
+                Between::Within(gap) => {
+                    let fine = zone * EXACT_SHARE;
+                    match lift_gap((surface, &g.pcurve, curve, interval), 0.5 * fine) {
+                        Some(near) if near.mm() <= fine => Between::Exact(near),
+                        Some(near) => Between::Within(Length::from_mm(near.mm().min(gap.mm()))),
+                        None => found,
+                    }
+                }
+                _ => found,
+            };
+            between_record(found, g.edge, reach)
+        }
         Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, tube),
         Standing::Near => standing_off_under(
             proofs,

@@ -148030,3 +148030,27 @@ volumes of the three builds agree to every digit printed:
 | 6 x 4 turned 40, r 1 | 2887 / 29327 | 4249 / 38777 | 2934 / 29501 |
 
 What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Prove.
+
+## PF6835 as built (2026-12-22): on a net's iso curve by a bound, not by nine samples
+
+- Fault: `scx_surface::pcurve_standing` called a pcurve `Standing::Exact` where nine samples of its image met the curve to rounding. A line
+  beside a NURBS face's side row with a bump of 1e-7 between two samples was Exact, and a reader that trusts it records no gap.
+- Fix: every form on a NURBS surface is found by a distance from the net's own iso curve that is proved over the whole interval
+  (`scx_nurbs::deviation`). That distance was compared with the approximation tolerance and dropped. It is kept now (`Iso::apart`): past
+  twice what the same proof leaves for the iso curve and itself, and the samples' rounding, the form is `Near`, and its use's gap is measured by the routes `Near` has.
+- What the samples may still settle is told by the form of the miss (`samples_hold`), and where they do not hold it the form is `Near`:
+  - a line's is affine; a circle's or an ellipse's on its own form `P + A cos t + B sin t`, held to twice its longest sample
+    (`samples_bound_a_turn`, up to a turn and a third);
+  - a line's or a conic's through the chart of a cylinder, sphere or cone: the difference of the squares of the curve's distance from the axis
+    and the surface's radius is of the second degree. Five samples of the nine hold such a function to 7/4 of its largest at them, for gaps to
+    pi / 3 (a hyperbola's to 1). Derived: the sum of the interpolation products, bounded over boxes that cover every gap and place
+    (scx-surface `five_samples_bound_a_miss_of_the_second_degree` proves it each run). It replaces a factor of 1.89 computed at 33 places a
+    span on seven spans. Divided by the sum of the two radii it holds the miss to seven roundings, where a cone's radius along the curve
+    nowhere passes twice its least;
+  - through a torus's chart, never: the distance is of the fourth degree, and `sin 4t` is 0 at all nine samples of a whole turn.
+- A spline on another surface is still Exact at the samples. Readers: the writer searches between them (`between_samples`), as before; the blend's
+  rail on its support (scx-blend `on_support_exact`) stated 0 there and now takes its gap by a search. scx-local `kept_record` and scx-step
+  `writer_reading` read only whether there is a form, and claim no distance by it.
+- A line or conic given with a spline pcurve, or on a net, and no bound (scx-brep `given_bound`) is searched as a spline edge is.
+- Tests: scx-surface `a_conic_through_a_chart_is_exact_only_where_its_samples_hold`; `a_line_beside_a_bump_no_sample_meets_is_near_its_iso_row`, the bump and the same row without it.
+- sampled: none added. retries: none. slow-downs: one gap search a use newly `Near`, or given without a bound. Not measured.
