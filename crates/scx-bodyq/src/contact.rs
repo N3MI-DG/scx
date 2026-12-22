@@ -1342,8 +1342,17 @@ fn axis_reach(b: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
 }
 
 /// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side); with a lower
-/// bound known for it (its parent's), the nearest pair so far and its axis.
-type PushFn<'a, 'f> = dyn FnMut(&mut BinaryHeap<Pair<'a>>, &mut [bool; 2], Part<'a>, Part<'a>, f64, &Best, &mut Axis)
+/// bound known for it (its parent's), the nearest pair so far and its axis. The bound it was
+/// queued at, `None` where it was dropped or set aside.
+type PushFn<'a, 'f> = dyn FnMut(
+        &mut BinaryHeap<Pair<'a>>,
+        &mut [bool; 2],
+        Part<'a>,
+        Part<'a>,
+        f64,
+        &Best,
+        &mut Axis,
+    ) -> Option<f64>
     + 'f;
 
 /// Whether no point of cell `c` inside its face can be nearest to a point in `other`: the
@@ -1870,7 +1879,8 @@ fn search<'a>(
                     pb: Part<'a>,
                     floor: f64,
                     best: &Best,
-                    axis: &mut Axis| {
+                    axis: &mut Axis|
+     -> Option<f64> {
         // perf: boxes further apart than the aim asks settle a pair the search starts from, and
         // boxes no nearer than the best pair settle any other, before the other bounds are read
         let mut lo = box_gap(&pa.bx(), &pb.bx()).max(floor);
@@ -1885,12 +1895,12 @@ fn search<'a>(
                     if let Some(f) = aside.get_mut(i) {
                         *f = true;
                     }
-                    return;
+                    return None;
                 }
             }
         }
         if lo >= best.upper {
-            return;
+            return None;
         }
         if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
@@ -1912,6 +1922,7 @@ fn search<'a>(
             b: pb,
         });
         seq += 1;
+        Some(lo)
     };
     let mut best = Best {
         upper: f64::INFINITY,
@@ -2030,8 +2041,16 @@ fn search<'a>(
         let step = (|| -> Result<(), BodyqError> {
             stop.check()?;
             budget.charge(1)?;
-            if !matches!(top.a, Part::Node(_)) && !matches!(top.b, Part::Node(_)) {
-                witness(&top.a, &top.b, &mut best, budget, stop)?;
+            let seen = |best: &mut Best, budget: &mut Budget| {
+                if matches!(top.a, Part::Node(_)) || matches!(top.b, Part::Node(_)) {
+                    return Ok(());
+                }
+                witness(&top.a, &top.b, best, budget, stop)
+            };
+            // the first witness of all comes before the split: the pairs are dropped against it
+            let first = best.witness.is_none();
+            if first {
+                seen(&mut best, budget)?;
             }
             // split the larger part; a cell that cannot be cut gives way to the other
             let bigger_a = top.a.bx().max_length() >= top.b.bx().max_length();
@@ -2049,14 +2068,22 @@ fn search<'a>(
                 let Some(kids) = split(part, body, budget, sides)? else {
                     continue;
                 };
+                let mut open = false;
                 for k in kids {
-                    if split_a {
-                        push(&mut heap, &mut aside, k, top.b, top.lower, &best, &mut axis);
-                    } else {
-                        push(&mut heap, &mut aside, top.a, k, top.lower, &best, &mut axis);
-                    }
+                    let (ka, kb) = if split_a { (k, top.b) } else { (top.a, k) };
+                    let lower = push(&mut heap, &mut aside, ka, kb, top.lower, &best, &mut axis);
+                    open |= lower.is_some_and(|lo| lo <= enough);
+                }
+                // perf: a pair whose parts are all proved past the allowance, dropped or set
+                // aside holds nothing a witness could decide by, so none is looked for: walls a
+                // constant distance apart are popped mostly at the size their parts part at
+                if open && !first {
+                    seen(&mut best, budget)?;
                 }
                 return Ok(());
+            }
+            if !first {
+                seen(&mut best, budget)?;
             }
             stuck = stuck.min(top.lower);
             Ok(())
