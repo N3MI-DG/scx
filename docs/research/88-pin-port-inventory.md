@@ -142325,3 +142325,27 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
   `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.
+
+
+## PF6542 as built (12-22, area-face-distance-1): two faces side by side are measured from their axes
+
+- Under Sample `scx_bodyq::faces_nearest` read a rod touching a plate as 0.0062 mm away, a ball on a plate 0.0087, a
+  ring 0.0025, a shaft in its bore 0.00028: alternating projections between two features a gap `g` apart and curved to
+  a radius `r` turn towards the nearest pair by about `g / r` a round, so 400 rounds stop short of it.
+- Ported from SolidCraft's #33138 (`kernel-solidcore` `distance.rs`: `settle_from_cores`, `from_cores_of_b`,
+  `cores_of`, `closed_form`, `crossing`; `cad-geom` `facing.rs`: `Core`, `same_way_round`) into
+  `scx-bodyq/src/contact/sampled/facing.rs`, inside the same Sample arm (`Owed::SeededNearest`).
+- Where scx differs from the pin:
+  - The pin searches from the cores only when the rounds ran out. scx reads the two features' kinds and takes the
+    facing pairs beside the settled one always; the nearest on both faces wins. Nothing is tried because something else
+    missed. The rounds stay because they are what finds two faces that cross.
+  - Closed forms where a pair has one: against a plane, a cylinder's, sphere's, torus's or circle's least height; two
+    cylinders, the common perpendicular of their axes and the height the search started at. Others search from a core,
+    at most 32 rounds, as the pin does.
+  - A NURBS face takes part, as the plane, sphere, cylinder or torus it is recognised as. The pin leaves out every
+    spline. A fitted edge stays out in both: its nearest point is the deepest place of the fit (the coped tube).
+- Prove was right on the same bodies before this change and is untouched: its bracket holds 0, 1e-5 and 1e-2 for each
+  class. The widest was a ball beside a rod, up to 3.9e-8 over.
+- Tests: scx-make `sc_repin_c25_distance` (the pin's `distance_tests`, with far from the origin, a hair's overlap and
+  the coped tube; the NURBS forms of one body, the other and both; the certified bracket).
+- sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.
