@@ -307,6 +307,20 @@ fn an_oloid_scaled_down_is_clean() {
     assert_image_clean(&a, 0.1);
 }
 
+/// As the turned one, from inches: row `PF6737`'s case, whose check did not end.
+#[test]
+fn an_oloid_scaled_up_is_clean() {
+    let a = Affine::uniform_scaling(Point3::ORIGIN, 25.4).unwrap();
+    assert_image_clean(&a, 25.4);
+}
+
+/// As the turned one, mirrored in a plane oblique to every axis.
+#[test]
+fn a_mirrored_oloid_is_clean() {
+    let a = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 1.0, 0.5)).unwrap();
+    assert_image_clean(&a, 1.0);
+}
+
 fn turned_far() -> Affine {
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
     Affine::translation(Vec3::new(900.0, -4000.0, 70.0)) * turn
