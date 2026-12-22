@@ -146216,3 +146216,49 @@ resolution (PF3173) and then returns no body, which is still `Touch`. A refusal 
   slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run.
   Instructions, base 219b67d46c to 77f71347c7 (before that box was carried to the end of the part), chamfer 2: beside a square end wall 83M to 64M stopped, 48M to 30M cut under; beside a leaning end wall that stops short of the part's
   end, 166M to 194M stopped (round 2: 185M to 215M), 100M to 175M cut under, where both shas took too much (see the test above), so that work is new; with no end wall, unchanged.
+## PF5076 plates as built (12-22): cad-geom slice S10, the plates of `plate_layout`, and `plate_samples` (research 107)
+
+SolidCraft's `cad_geom::{plate_layout, plate_samples}` at 54472e42f5 (both as at the pin 784a872481) onto scx types.
+
+- `scx_frames::joint_plate`: `Strip` (a member's band, its direction a `UnitVec2`), `plate_outline` over `Arm`s, and what is
+  asked of the finished `Plate`: `runs`, `overhangs`, `hole_fits`, `hole_runs`, `contact`, `packers`. A `Plate` is a planar
+  `Region` of one loop of lines and arcs, so a boundary that crosses itself, is open or runs clockwise cannot be asked.
+- `scx_frames::end_plate`: `EndPlate::samples`. A hole is its two ends; the centre, the slot's length and which way it runs
+  follow from them and cannot disagree.
+- **Contracts.** Every number is checked where it is given, against `MAX_SIZE` (1e6) and its own range, also when nothing
+  would use it; no function answers for a NaN. `hole_runs` charges the budget a unit a place.
+- **Route.** The pin's logic, `clip_half_plane` included: each segment cut where it crosses the line, the runs of kept pieces
+  joined along it. One change: a run is joined to the next one along the line, not round the outline, so a strip across a
+  notch gives two regions where the pin gives one loop of two lobes that is not simple. scx-planar's Boolean was tried in its
+  place and lost: 16 (contact) and 26 (packers) times the pin's clip, and it needs a region at every step, so 17 joints of
+  20,000 whose outline crosses itself only where the set-back then cuts were refused where the pin builds them. The outline
+  is now judged once, finished. The pin's segment helpers were in scx-planar already.
+- **Tolerances.** A piece of edge on a strip, and a piece left out for its length, are judged at the region's resolution (the
+  pin's `EPS`, 1e-9); a hole's distances keep the pin's 1e-9.
+- **Differs, scx right** (docs/12 `pin-overhang-stops-at-reach`,
+  `pin-hole-beside-an-arc-refused`).
+- **Refused by a cause of its own**: fewer than two ends (the pin: `NoPlate` for none, `MembersTooClose` for one), an end
+  open on both sides, as two members in line (the pin draws a plate of no area there and answers `NoPlate`), a set-back that
+  leaves parts, an outline that is no region (the pin returns it; SolidCraft's `loop_crosses_itself` refuses it next). A
+  circle of arc edges past `MAX_SIZE` is no circle: straight edges.
+- **Compared with the pin's code** (784a872481) on 20,000 random joints of two to five members. Outlines: 16,680 the same
+  (area within 1e-12), 3,280 refused by both, 40 refused by scx alone, whose pin loop crosses itself (SolidCraft refuses it
+  next). On the 16,680: contact and packers within 1e-3 mm2 everywhere (51 packer lists of the same area in another number of
+  parts), edge runs the same; overhangs the same but for 118 plates where scx's are longer (`pin-overhang-stops-at-reach`);
+  hole runs the same on 16,663 (every plate built when that was run).
+- Ledger: 29 `cad_geom::{plate_layout, plate_samples}::*` keys. The members' lines, their joint point and the plane they lie in
+  are the slice's second part.
+- tests: scx-frames `joint_plate.rs`, `end_plate.rs`: every pin test of these functions and the closed forms of
+  SolidCraft's `joint_plate_tests.rs` that reach them.
+- sampled: `hole_runs` (the caller's places) and `EndPlate::samples` (places to look at); neither is recorded on an entity, and
+  nothing is owed. retries: none. slow-downs: (release, a call, the pin's then scx's) `contact` 1.6 and 12.3 us, `packers` 5.3
+  and 29.8 us, `plate_outline` 0.27 and 3.2 us, with set-back and cuts 0.95 and 7.4 us. Each result is proved a region
+  here, which the pin leaves to its caller; how much of the difference that is was not measured.
+
+## PF5077 joint plates, packers told apart as built (12-22, area-joint-point-6)
+
+`Plate::packers` takes where the member's body begins and ends along it, and gives its parts with the regions of each. SolidCraft
+refuses a packer that the plate's notch splits ("a packer in two parts") and builds a member's several packers either side of a nearer
+member. The pin's clip joins two lobes into one loop, whose crossing itself is that refusal; scx's keeps lobes apart, so a flat list no
+longer told the two cases. A part of more than one region is the split. The body's ends cut first, so a lobe past them splits nothing.
+Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled: none. retries: none.
