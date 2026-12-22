@@ -144927,18 +144927,29 @@ one (found by PF6336's audit).
   net is made (`Blend::stood_over`, `StandIn::over_too`). In three of the five (the arc round's torus piece
   beside the round run past its end) the rail leaves the support's own NURBS domain, up to 2.25 of a piece one
   long, where the surface is its end piece continued: the claim is proved of that continuation
-  (`NurbsSurface::extended_even_bounded`, its rounding taken off the accuracy), so a NURBS support's box may pass its
+  (`NurbsSurface::extended_bounded`, its rounding taken off the accuracy), so a NURBS support's box may pass its
   domain, in the plan's claim and in the record. A quadric's exact net goes on round the quadric. A claim not proved there stays off its scope and the
   body is still refused on write: it is never written without the claim.
 - **A rail a rounding past the end.** Two NURBS twins (`pt-1c20faec92382d7e`, `pt-3fe3baa15d05cda6`) end their
-  rail 5e-12 and 8e-12 past the support's domain, more than the rail's extent is read to (2.5e-12). Continued with a
-  joint at the old end, the net had a last span that long, whose normals are only rounding: the distance was proved,
-  the side was not, and the bodies were refused. The continuation is now cut at the middle of the end piece and what
-  is past it where that is the shorter (`CompatibleCurves::extended_even_bounded`): the same polynomials, no span
-  under half the end piece (`a_claim_is_proved_a_rounding_past_the_end`).
-- **Measured** before that last change over the three fillet corpora: of 2080 bodies built on their own faces 28
+  rail 5e-12 and 8e-12 past the support's domain, more than the rail's extent is read to (2.5e-12). Read off a net
+  continued with a joint at the old end, whose last span is that long, the normals were only rounding, the side was not
+  proved and the bodies were refused (`a_claim_is_proved_a_rounding_past_the_end`).
+- **The side is the support's own** (12-22, after review). The distance is proved on a net cut, continued and
+  levelled, with a bound on what that moves a point, so it holds of the support. A side proved on that net holds of that
+  net alone: where the support's tangent is nearly nothing, a net a rounding away may turn the other way. So the
+  side is proved of the support itself (`recognize::on_side`): its own pieces' partials enclosed over the box in
+  outward intervals, past its domain its end pieces' polynomials, never a net built from it; the signed product
+  has to clear zero over every piece, else the stand-in is refused, in the plan and on read. A strip of a plane whose
+  tangent runs out at its end, 1e-12 past it or 1e-3 past it lies on the plane wherever it is read, and its claim stops
+  at the turn (`a_claim_stops_where_the_end_piece_turns_back`). The last piece at a cone's apex, where the kind has
+  no normal, stays unread as in `recognize` (`Owed::SingularPiece`).
+- **The distance's rounding** counts the continuation, each cut of the net to the box and the levelled weights
+  (`recognize::cut_to`), rounded outward; what is left of the accuracy is rounded down, and the plan finds its surface
+  within the same remainder a reader has. A box across a closed net's cut is proved on the net's own copy, in two
+  boxes, not on the two ends joined.
+- **Measured** before those last two changes over the three fillet corpora: of 2080 bodies built on their own faces 28
   hold a standing support (36 faces) and all write and read back; of 1376 built on NURBS twins 455 do (874 faces),
-  all but those two. The proof is 0.8 % of the time to read the 28 (median 1.3 ms, most 12.8 ms; unoptimised
+  all but the two whose rail ends a rounding past the support. The proof is 0.8 % of the time to read the 28 (median 1.3 ms, most 12.8 ms; unoptimised
   checks on) and 0.6 % for the twins (median 0.2 ms, most 405 ms of a 666 ms read, `pt-63e1ba784c0bce65`).
 - Not bounded, in the plan or the read: an offset support's own distance from the claimed
   surface, which adds the offset distance times the angle between the base's normals and the
@@ -144951,4 +144962,6 @@ one (found by PF6336's audit).
   quadric_stand_in part, its top arc edge rounded 1 with a conic section rho 0.5: a net face
   whose support stands for the cylinder; `encode`/`decode`, same supports and exact class, same
   bytes again, counts, volume within 1e-9 relative, Full clean); scx-surface
-  `a_quarter_cylinders_claim_is_proved_past_its_end` and `a_claim_is_widened_only_where_it_is_proved`.
+  `a_quarter_cylinders_claim_is_proved_past_its_end`, `a_claim_is_widened_only_where_it_is_proved`,
+  `a_claim_is_proved_a_rounding_past_the_end`, `a_claim_stops_where_the_end_piece_turns_back` and
+  `a_closed_nets_claim_is_proved_across_its_cut`.
