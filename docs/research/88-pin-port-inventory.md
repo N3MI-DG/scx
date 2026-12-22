@@ -146519,3 +146519,30 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   offset's own bound; and `a_span_one_float_wide_is_not_judged_by_its_neighbour`: a span folding by itself, one float wide, both ways round.
 - sampled: none. retries: none. slow-downs: before PF5101 these inputs were fitted, at 2.5 to 3.8 G instructions against the
   pin's 1 M; what they cost since its reading of short arcs is row PF6950's to measure.
+
+## PF6891 as built (2026-12-22): a ball's pipe beside the plane it comes off is not traced against it
+
+- **Case.** A round rolled over a concave crease (PF6357): the pipe against the top face, which it leaves at one end of the crease
+  tangent and clears on the way to the other. The general intersection took 0.2 to 0.3 s for the pair, to find nothing off the crease.
+- **Proof** (`scx_boolean::tangent_along`, `Contact::Beside`, through `stands_clear`). `h` is the height over the plane, `s` the side the
+  far rows stand on. Rim row `|h| <= e`, next row `s h >= -e` only, every other control point `s h >= m > 0`. The rational basis is positive and
+  sums to 1, so `s h >= -e + m W`, `W` the share of the rows past the next. On the end span (a Bézier piece of degree `p >= 2`, least weight over
+  greatest `r`) `W >= r P(X >= 2) >= r x^2`, and past it `W = 1`. A common point has `h = 0`: `x^2 <= e / (m r)`, whichever way the
+  next row stands, so the tangent end needs no case of its own. In space it is within `sqrt(e / (m r)) L max |S_across|` of the
+  crease; at most a quarter of the pair's coincidence is asked, as for the two contacts known before. `e`, `m`, `r`, the root, the strip and the
+  speed are intervals' ends, rounded outward. A next row that dips by `c` counts in `e`.
+- `stands_clear` read the plane of the rim row alone, and a straight rim has none. Against a plane face it now reads that face's plane too.
+- **Where the plane face's points are** (`Past::of_plane`). A point is `o + u X + v Y` on the stored axes, and those are square to `Z` only up to
+  rounding (a dot up to `8 EPSILON` is kept). So `h = (u X.Z + v Y.Z) / |Z|`, enclosed over the face's box, and the most of `s h` is added to `e`.
+  It is zero only where both products are exactly zero. A face `1e10` from its frame's origin can stand `1e-5` off its own nominal plane.
+- The band (`band_height`) is not read for this contact: it needs the next row's height from above. For the other contacts it is now read only
+  where every point of the other face is known to be on the plane, not wherever nothing of it is past the plane.
+- The strip the speed across is read over has its inner end rounded outward.
+- Tests: `a_pipe_beside_a_plane_meets_it_only_along_its_rim` (either end, either side, 1 and 2000 times the size),
+  `a_pipe_whose_next_row_dips_past_the_plane_is_proved_up_to_the_bar` (7.5e-13 is proved, 8.1e-13 not; the bar is at 7.8e-13),
+  `a_pipe_that_meets_the_plane_again_is_no_proof`, `a_plane_face_is_read_where_its_points_are_not_where_its_normal_says` (the net `(x, 2t, t^2)`
+  meets a face `1e10` from its origin 0.00632 from the rim: no proof by any contact, in either order; leaning the other way it is proved),
+  `a_plane_face_near_its_origin_is_still_proved`, `the_height_over_the_strip_counts_only_on_the_plane_itself`, and `tests/split_nurbs.rs`
+  `a_pipe_beside_a_plane_is_not_cut_and_one_that_dips_through_it_is` (the piece's area by the midpoint rule).
+- sampled: none. retries: none. perf: up to three passes over the net's control points a rim, only for a NURBS face against a plane that is
+  about to be traced.
