@@ -709,12 +709,12 @@ fn a_closed_nonperiodic_section_has_two_runs_across_the_cut() {
         .body;
     let res = doc.resolution();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut work = super::planning(
+    let mut work = planning(
         &body,
         (res, res.xsect().mm()),
         &mut budget,
         &stop,
-        super::Distances::Automatic,
+        Distances::Automatic,
     );
     // A closed section with a cut halfway down the left side.
     let section = |gap: f64| {
@@ -796,12 +796,12 @@ fn a_fine_knot_beside_the_cut_keeps_the_run_across_it() {
         .body;
     let res = doc.resolution();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut work = super::planning(
+    let mut work = planning(
         &body,
         (res, res.xsect().mm()),
         &mut budget,
         &stop,
-        super::Distances::Automatic,
+        Distances::Automatic,
     );
     let fine = f64::EPSILON / 256.; // 2^-60
     let square = cut_square(
@@ -843,12 +843,12 @@ fn a_run_across_the_cut_without_a_curve_is_declined() {
         .body;
     let res = doc.resolution();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut work = super::planning(
+    let mut work = planning(
         &body,
         (res, res.xsect().mm()),
         &mut budget,
         &stop,
-        super::Distances::Automatic,
+        Distances::Automatic,
     );
     let a = f64::EPSILON / 256.; // 2^-60
     let square = cut_square(

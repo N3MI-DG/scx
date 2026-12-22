@@ -514,8 +514,10 @@ fn a_limit_inside_the_concave_trim_scan_is_exhaustion() {
     let total = full.charged();
     for limit in 0..total {
         let out = run(&mut PlainCx::with_budget(limit));
-        assert!(
-            matches!(out, Err(scx_offset::OffsetError::Exhausted)),
+        // A limit in the last crossing check names the pair of faces it left open.
+        assert_eq!(
+            out.as_ref().err().map(scx_offset::OffsetError::kind),
+            Some(scx_num::error::ErrorKind::Exhausted),
             "limit {limit} of {total}: {:?}",
             out.err()
         );
