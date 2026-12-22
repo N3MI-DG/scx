@@ -128,8 +128,8 @@ pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{
     MeridianError, NetScrew, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine, ScrewedError,
-    ScrewedOffset, Separator, as_screw, controls_in_meridian, meridian_rail, net_screw,
-    offset_screwed, screw_line,
+    ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
+    meridian_rail, net_screw, offset_screwed, screw_line,
 };
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
