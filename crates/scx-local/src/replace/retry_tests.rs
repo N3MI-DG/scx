@@ -81,7 +81,7 @@ pub(crate) fn scanning(budget: &Budget, stop: &Stop) {
     let Some(a) = armed.as_mut().filter(|a| a.stop == key(stop)) else {
         return;
     };
-    a.scan.get_or_insert(budget.used());
+    a.scan.get_or_insert_with(|| budget.used());
     if a.halt {
         stop.set();
     }
