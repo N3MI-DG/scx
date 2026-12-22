@@ -47,10 +47,12 @@ use crate::error::BodyqError;
 /// Most steps of one search. A contact is reached in about 60 from a body's size away.
 const STEPS: usize = 128;
 
-/// The first damping, as a share of the second derivative along a unit of length, and the
-/// least that is kept: a step along a line the features touch in has no second derivative.
-const DAMPING: f64 = 1e-3;
+/// The least damping: a step along a line the features touch in has no second derivative.
 const LEAST_DAMPING: f64 = 1e-14;
+
+/// Dampings tried for one step, each four times the last: from a rounding of the second
+/// derivative to past it.
+const DAMPINGS: usize = 40;
 
 /// Meridians looked along from a pole: the slope along them is a cosine of the turn, so one of
 /// eight goes down wherever any does by more than a rounding.
@@ -260,7 +262,7 @@ impl<'a> Joint<'a> {
         let Some(mut at) = self.slope(w) else {
             return Ok(None);
         };
-        let mut damping = LEAST_DAMPING;
+        let mut damping = 0.0_f64;
         for _ in 0..STEPS {
             stop.check()?;
             budget.charge(1)?;
@@ -268,19 +270,18 @@ impl<'a> Joint<'a> {
             if apart <= self.contact {
                 break;
             }
-            // A parameter at a side of its range that would go on out stays there.
-            let mut held = [false; 4];
-            for (((h, x), g), (lo, hi)) in held.iter_mut().zip(w).zip(at.g).zip(self.range()) {
-                *h = lo >= hi || (x <= lo && g >= 0.0) || (x >= hi && g <= 0.0);
+            // How far the point is pushed, by length, where it may go.
+            let mut push = 0.0_f64;
+            for ((x, g), (lo, hi)) in w.iter().zip(at.g).zip(self.range()) {
+                if !stays(*x, g, lo, hi) {
+                    push = push.max(g.abs());
+                }
             }
-            let Some(mut step) = damped(&at, held, damping) else {
-                damping = (4.0 * damping).max(DAMPING);
-                continue;
+            let Some((step, used)) = self.step(w, &at, damping.max(LEAST_DAMPING), push) else {
+                break;
             };
+            damping = used;
             let long = step.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
-            if long > self.size {
-                step = step.map(|s| s * (self.size / long));
-            }
             let mut to = w;
             for ((x, s), n) in to.iter_mut().zip(step).zip(at.unit) {
                 *x += s / n;
@@ -289,11 +290,7 @@ impl<'a> Joint<'a> {
             let next = self.slope(to);
             if let Some(next) = next.filter(|n| n.apart.length() < apart) {
                 (w, at) = (to, next);
-                damping = if damping > DAMPING {
-                    damping / 8.0
-                } else {
-                    LEAST_DAMPING
-                };
+                damping /= 16.0;
             } else if long <= SETTLED * self.size {
                 let Some(beyond) = self.across(w, &at) else {
                     break;
@@ -301,12 +298,55 @@ impl<'a> Joint<'a> {
                 let Some(next) = self.slope(beyond) else {
                     break;
                 };
-                (w, at, damping) = (beyond, next, DAMPING);
+                (w, at, damping) = (beyond, next, 0.0);
             } else {
-                damping = (4.0 * damping).max(DAMPING);
+                // The damping under which the same push goes a quarter as far.
+                damping = 4.0 * damping.max(push / long);
             }
         }
         Ok(Some(w))
+    }
+
+    /// The step from `w` to the low point of the second order there, kept in the parameters'
+    /// box and no longer than the size, and the damping it took, at least `damping`. A
+    /// parameter the step would take past its side goes to the side, and the others' step is
+    /// taken again with it there: cut short by itself it would leave the points apart.
+    fn step(&self, w: Params, at: &Slope, damping: f64, push: f64) -> Option<(Params, f64)> {
+        let mut damping = damping;
+        for _ in 0..DAMPINGS {
+            let mut fixed = [None; 4];
+            for (((f, x), g), (lo, hi)) in fixed.iter_mut().zip(w).zip(at.g).zip(self.range()) {
+                *f = stays(x, g, lo, hi).then_some(0.0);
+            }
+            let mut step = damped(at, fixed, damping);
+            for _ in 0..4 {
+                let Some(s) = step else { break };
+                let mut past = false;
+                for ((((f, x), s), n), (lo, hi)) in fixed
+                    .iter_mut()
+                    .zip(w)
+                    .zip(s)
+                    .zip(at.unit)
+                    .zip(self.range())
+                {
+                    if f.is_none() && !(lo..=hi).contains(&(x + s / n)) {
+                        *f = Some((if s < 0.0 { lo - x } else { hi - x }) * n);
+                        past = true;
+                    }
+                }
+                if !past {
+                    break;
+                }
+                step = damped(at, fixed, damping);
+            }
+            if let Some(s) = step
+                && s.iter().all(|x| x.abs() <= self.size)
+            {
+                return Some((s, damping));
+            }
+            damping = 4.0 * damping.max(push / self.size);
+        }
+        None
     }
 
     /// The same two points by other parameters, from which the distance goes down: across a
@@ -439,21 +479,32 @@ impl<'a> Joint<'a> {
     }
 }
 
+/// Whether a parameter `x` in `[lo, hi]` with slope `g` is held at a side: it would go on out.
+fn stays(x: f64, g: f64, lo: f64, hi: f64) -> bool {
+    lo >= hi || (x <= lo && g >= 0.0) || (x >= hi && g <= 0.0)
+}
+
 /// The step to the low point of the slope's own second order, each parameter's second
-/// derivative raised by `damping`; `None` where that has none.
-fn damped(at: &Slope, held: [bool; 4], damping: f64) -> Option<Params> {
+/// derivative raised by `damping`, those `fixed` taking the step given; `None` where that has
+/// none.
+fn damped(at: &Slope, fixed: [Option<f64>; 4], damping: f64) -> Option<Params> {
     let mut m = [[0.0_f64; 5]; 4];
-    for (i, (((row, h), g), fixed)) in m.iter_mut().zip(at.h).zip(at.g).zip(held).enumerate() {
-        for (j, ((e, x), other)) in row.iter_mut().zip(h).zip(held).enumerate() {
-            *e = match (i == j, fixed || other) {
-                (true, true) => 1.0,
-                (false, true) => 0.0,
-                (true, false) => x + damping,
-                (false, false) => x,
+    for (i, (((row, h), g), own)) in m.iter_mut().zip(at.h).zip(at.g).zip(fixed).enumerate() {
+        let mut to = own.unwrap_or(-g);
+        for (j, ((e, x), other)) in row.iter_mut().zip(h).zip(fixed).enumerate() {
+            *e = match (own, other) {
+                (None, None) if i == j => x + damping,
+                (None, None) => x,
+                (Some(_), _) if i == j => 1.0,
+                (Some(_), _) => 0.0,
+                (None, Some(s)) => {
+                    to -= x * s;
+                    0.0
+                }
             };
         }
         if let Some(e) = row.last_mut() {
-            *e = if fixed { 0.0 } else { -g };
+            *e = to;
         }
     }
     // Elimination on the diagonal: every pivot is above nought just where the form has a low
