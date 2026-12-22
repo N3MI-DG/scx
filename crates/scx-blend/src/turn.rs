@@ -145,6 +145,28 @@ pub(crate) fn nets_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
     })
 }
 
+/// Whether the turn at `corner` is an analytic chamfer's or chord's and a chord-section
+/// net's on one plane support whose side rails reach the sharp edge apart (row `PF6829`): a
+/// cone cut by a slanted plane that also crosses its base, the cut's edge on the cone and
+/// its straight edge on the base chamfered together. The pin's `FilletXSideFace`
+/// (`adjust_topology_nx2`, `blend/fillet_corner/p3.rs`) whatever the two faces are;
+/// [`net_side_turn`] solves it, as [`chamfer_and_net`] picks it at the solve (row `PF5596`).
+pub(crate) fn chamfer_net_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let Some(s) = sides(body, plan, corner) else {
+        return false;
+    };
+    let net = match &s.exact {
+        [Some(e), None] if chamfer(e) => corner.blended().get(1),
+        [None, Some(e)] if chamfer(e) => corner.blended().first(),
+        _ => return false,
+    };
+    !s.close
+        && s.plane_shared(body)
+        && net
+            .and_then(|e| run_of(plan, *e))
+            .is_some_and(|r| r.blend().section() == Section::Chord)
+}
+
 /// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
 /// here: the two rails beside the sharp edge leave their supports at one point, and the two
 /// faces are both nets ([`net_mitre`], as [`closes`] reads it), both analytic, one of them

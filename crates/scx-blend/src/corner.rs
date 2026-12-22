@@ -2025,7 +2025,8 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// their supports lying on one surface, end on the seam they share and a cut each
 /// ([`crate::turn::stepped`], row `PF528`); on one curved support with their side rails
 /// apart, the analytic one is cut by the net's side face, a plane (row `PF962`) or curved (row
-/// `PF1192`). The rest (a turn on
+/// `PF1192`); on one plane support with their side rails apart, the deeper is cut by the
+/// other's side face ([`crate::turn::chamfer_net_side_turn`], row `PF6829`). The rest (a turn on
 /// curved supports whose rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex other than the facet's above, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
@@ -2128,7 +2129,8 @@ fn chord_corner(
             sharp != 1
                 || !(crate::turn::chord_turn(body, plan, corner)
                     || crate::turn::chamfer_side_turn(body, plan, corner)
-                    || crate::turn::nets_side_turn(body, plan, corner))
+                    || crate::turn::nets_side_turn(body, plan, corner)
+                    || crate::turn::chamfer_net_side_turn(body, plan, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
