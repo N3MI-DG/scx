@@ -71,8 +71,12 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::Arc;
+
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -429,7 +433,7 @@ pub fn candidates(
 /// along that direction no longer crushed toward one end, so the samples spread over it and
 /// the certificate reads a level weight form. `None` where nothing changes: a polynomial or
 /// periodic surface, level weights, or a scaling that would not be exact.
-fn level(n: &NurbsSurface<3>) -> Option<std::sync::Arc<NurbsSurface<3>>> {
+fn level(n: &NurbsSurface<3>) -> Option<Arc<NurbsSurface<3>>> {
     let weights = n.weights()?;
     if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
         return None;
@@ -454,7 +458,7 @@ fn level(n: &NurbsSurface<3>) -> Option<std::sync::Arc<NurbsSurface<3>>> {
         Some(w),
     )
     .ok()
-    .map(std::sync::Arc::new)
+    .map(Arc::new)
 }
 
 /// The normalisation of `n`'s control box: its centre and diagonal; `None` for a box of no
@@ -1462,10 +1466,51 @@ pub fn normals_oppose(
     )
 }
 
+/// `n` over a domain that holds `over`, its end pieces continued past the bounded ends `over`
+/// passes, with a bound of how far a point of it lies from the exact continuation's; `n` itself
+/// and 0 where `over` passes none.
+///
+/// Each homogeneous coordinate of a point is a mean of the net's, so it is within the net's own
+/// bound `e` of the exact one, and for `p = X / w` the point built and `p0 = X0 / w0` the exact
+/// one, `p0 - p = ((X0 - X) - p (w0 - w)) / w0`, no longer than `e (sqrt 3 + |p|) / (w - e)`.
+fn continued_to(n: &Arc<NurbsSurface<3>>, over: &Extent2d) -> Result<(Surface, f64), StandInError> {
+    let d = n.domain();
+    let to = |axis, want: Extent1d, have: Extent1d| match n.param_domain(axis) {
+        ParamDomain::Bounded(_) => (want.min().min(have.min()), want.max().max(have.max())),
+        _ => (have.min(), have.max()),
+    };
+    let (u0, u1) = to(ParamAxis::U, over.x_interval(), d.x_interval());
+    let (v0, v1) = to(ParamAxis::V, over.y_interval(), d.y_interval());
+    let to = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(StandInError::OutsideDomain)?;
+    if to == d {
+        return Ok((Surface::Nurbs(n.clone()), 0.0));
+    }
+    let (whole, e) = n.extended_bounded(to).map_err(SurfaceError::Nurbs)?;
+    let reach = whole
+        .points()
+        .points()
+        .iter()
+        .map(|p| Vec3::from(*p).length())
+        .fold(0.0, f64::max);
+    let least = whole.weights().map_or(1.0, |w| {
+        w.points().iter().copied().fold(f64::INFINITY, f64::min)
+    });
+    let moved = if e > 0.0 {
+        up(e * (3.0_f64.sqrt() + reach) / (least - e))
+    } else {
+        0.0
+    };
+    if !(least > e && moved.is_finite()) {
+        return Err(StandInError::OutsideDomain);
+    }
+    Ok((Surface::Nurbs(Arc::new(whole)), moved))
+}
+
 /// Whether the NURBS `surface` over `over` is proved to be the analytic `exact` within
 /// `accuracy`: every point within it ([`crate::certificate::on_analytic`], on the net
 /// [`recognize`] reads, its weights levelled) and the normals on `exact`'s own side over the
-/// whole box ([`normals_oppose`]). What [`recognize`] proves of a candidate it found, of one it
+/// whole box ([`normals_oppose`], read off the net as it is cut and continued). Past its domain the
+/// surface is its end pieces continued ([`continued_to`]). What [`recognize`] proves of a candidate it found, of one it
 /// is given ([`crate::StandIn::proved`]).
 ///
 /// # Errors
@@ -1481,18 +1526,29 @@ pub(crate) fn on_quadric(
     stop: &Stop,
 ) -> Result<(), StandInError> {
     let kind = Analytic::of(exact).ok_or(StandInError::NotAnalytic)?;
-    let restricted = surface.restrict(*over)?;
+    let Surface::Nurbs(own) = surface else {
+        return Err(StandInError::NoStandIn);
+    };
+    let off = StandInError::NotWithin {
+        accuracy: accuracy.length(),
+    };
+    let (whole, moved) = continued_to(own, over)?;
+    // the rounding of what is continued is part of the distance
+    let left = accuracy.length().mm() - moved;
+    if !(left > 0.0) {
+        return Err(off);
+    }
+    let left = Accuracy::new(Length::from_mm(left)).ok_or_else(|| off.clone())?;
+    let restricted = whole.restrict(*over)?;
     let Surface::Nurbs(n) = &restricted else {
         return Err(StandInError::NoStandIn);
     };
     let n = level(n).unwrap_or_else(|| n.clone());
     if !matches!(
-        on_analytic(&n, &kind, accuracy, budget, stop)?,
+        on_analytic(&n, &kind, left, budget, stop)?,
         Proof::Proved { .. }
     ) {
-        return Err(StandInError::NotWithin {
-            accuracy: accuracy.length(),
-        });
+        return Err(off);
     }
     match normals_oppose(exact, &Surface::Nurbs(n), over, budget, stop)? {
         Some(NormalSide { opposed: false, .. }) => Ok(()),
