@@ -20,7 +20,11 @@
 //!   analytic surface ([`crate::certificate::on_analytic`]'s certificate, the one
 //!   [`recognize`] accepts its own candidates by), and its normals take the analytic
 //!   surface's side over the whole box ([`crate::normals_oppose`]). A surface tangent to the
-//!   support at one station, or at every station of a rail, does not pass.
+//!   support at one station, or at every station of a rail, does not pass. The box may run past
+//!   the surface's domain, where a ball rolled past the face's end does: there the surface is its
+//!   end pieces' polynomials continued, as [`Surface::point`] reads it, and those are proved
+//!   ([`NurbsSurface::extended_bounded`], whose rounding is taken off the accuracy). A quadric's
+//!   exact net goes on round the quadric; a net only near one leaves it, and is refused.
 //! - **Offset** of an analytic or NURBS base, not placed by a map and no direction flipped (the
 //!   offset keeps its base's uv). An offset of a quadric by `d` is exactly a quadric, so the
 //!   claim is the base's: a NURBS base is proved within the accuracy of the analytic surface
@@ -32,6 +36,8 @@
 //!   cylinder is a closed form of the definition, so the claimed one has to be it, to the bit.
 //!   Its bound is of the whole generator turned the whole way round, whatever the box, so it
 //!   holds everywhere on the surface; only the normals' side is proved over the box alone.
+//!
+//! [`NurbsSurface::extended_bounded`]: scx_nurbs_surface::NurbsSurface::extended_bounded
 //!
 //! Any other support (an analytic one, which is its own quadric, or another procedural kind)
 //! has no stand-in.
@@ -69,7 +75,7 @@ pub enum StandInError {
     NotAnalytic,
     /// The support is of a kind no surface stands in for (module docs).
     NoStandIn,
-    /// The scope is not in the support's domain.
+    /// The scope is not in the domain of a support that is no NURBS surface.
     OutsideDomain,
     /// The support is not proved within the accuracy of the claimed surface over the scope.
     NotWithin {
@@ -205,7 +211,8 @@ impl StandIn {
         let off = StandInError::NotWithin {
             accuracy: accuracy.length(),
         };
-        if !in_domain(support, &over) {
+        // a NURBS surface goes on past its domain as its end pieces continued
+        if !matches!(support, Surface::Nurbs(_)) && !in_domain(support, &over) {
             return Err(StandInError::OutsideDomain);
         }
         match support {
@@ -242,9 +249,10 @@ impl StandIn {
     }
 
     /// The same claim of `support` over its scope joined with the boxes `more`, proved
-    /// ([`StandIn::proved`]) within the same accuracy. A box past the end of a bounded
-    /// direction is read to that end; in a closed direction it is taken on the turn nearest
-    /// the scope.
+    /// ([`StandIn::proved`]) within the same accuracy. In a closed direction a box is taken on the
+    /// turn nearest the scope. One past the end of a bounded direction by no more than `slack`
+    /// (its own rounding) is read to that end; further past, a NURBS surface is read as its end
+    /// piece continued, and any other to its end.
     ///
     /// # Errors
     ///
@@ -253,15 +261,32 @@ impl StandIn {
         &self,
         support: &Surface,
         more: &[Extent2d],
+        slack: f64,
     ) -> Result<Self, StandInError> {
         let d = support.domain();
+        let past = if matches!(support, Surface::Nurbs(_)) {
+            slack
+        } else {
+            f64::INFINITY
+        };
         let join = |d: ParamDomain, [a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
             let turns = d
                 .period()
                 .map_or(0.0, |q| (((a + b) - (lo + hi)) / (2.0 * q)).round() * q);
             let (a, b) = (a.min(lo + turns), b.max(hi + turns));
             match d {
-                ParamDomain::Bounded(e) => [a.max(e.min()), b.min(e.max())],
+                ParamDomain::Bounded(e) => [
+                    if e.min() - a <= past {
+                        a.max(e.min())
+                    } else {
+                        a
+                    },
+                    if b - e.max() <= past {
+                        b.min(e.max())
+                    } else {
+                        b
+                    },
+                ],
                 _ => [a, b],
             }
         };
@@ -378,7 +403,7 @@ fn offset(s: &Surface, d: Length) -> Option<Surface> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
     use super::*;
     use scx_nurbs::KnotVector;
@@ -397,6 +422,51 @@ mod tests {
         Surface::Nurbs(Arc::new(n))
     }
 
+    /// Row `PF6347`: a rail that runs on past the end of a NURBS surface (a ball rolling off a
+    /// quarter tube) reads its end piece continued. A quarter cylinder's exact net goes on round
+    /// the cylinder: its claim is proved there, over the box the rail takes, and again as a
+    /// record's reader is given it.
+    #[test]
+    fn a_quarter_cylinders_claim_is_proved_past_its_end() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let k = crate::Cylinder::new(
+            scx_num::frame::Frame::WORLD,
+            Length::from_mm(4.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let q = 2.0 * std::f64::consts::PI;
+        let own = Extent2d::from_bounds(0.0, 0.0, q, 3.0).unwrap();
+        let s = Surface::Nurbs(Arc::new(k.to_nurbs(&own).unwrap()));
+        let claim = StandIn::of(&s, &own, acc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        let rail = Extent2d::from_bounds(0.5, 1.0, 2.25 * q, 1.0).unwrap();
+        let on = claim.over_too(&s, &[rail], 1e-11).unwrap();
+        assert_eq!(on.over().max().x, 2.25 * q);
+        assert_eq!(on.surface(), claim.surface());
+        for i in 0..=20 {
+            let p = s.point(scx_num::vector2d::Point2::new(
+                2.25 * q * f64::from(i) / 20.0,
+                1.0,
+            ));
+            assert!(
+                (scx_num::fmath::hypot(p.x, p.y) - 4.0).abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        let again = StandIn::proved(
+            &s,
+            claim.surface().clone(),
+            on.over(),
+            acc,
+            acc,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(again, Ok(on));
+    }
+
     /// Row `PF6347`: a claim proved over a face's box is proved again over it joined with a
     /// rail's that runs on past it, to the surface's own end; where the surface leaves the
     /// plane past the face the wider claim is refused, not taken.
@@ -411,14 +481,25 @@ mod tests {
                 .unwrap()
         };
         let near = lifted(1e-6);
-        let wider = of(&near).over_too(&near, &[rail]).unwrap();
+        let wider = of(&near).over_too(&near, &[rail], 1e-8).unwrap();
         assert_eq!(
             wider.over(),
             Extent2d::from_bounds(0.0, 1.0, 10.0, 4.0).unwrap()
         );
+        // 0.5 past the surface's own end the end piece's parabola is at 2.25e-6; 2 past, at 9e-6
+        let past = |x: f64| Extent2d::from_bounds(2.0, 2.0, x, 2.5).unwrap();
+        let on = of(&near).over_too(&near, &[past(10.5)], 1e-8).unwrap();
+        assert_eq!(
+            on.over(),
+            Extent2d::from_bounds(0.0, 1.0, 10.5, 4.0).unwrap()
+        );
+        assert!(matches!(
+            of(&near).over_too(&near, &[past(12.0)], 1e-8),
+            Err(StandInError::NotWithin { .. })
+        ));
         let far = lifted(1e-3);
         assert!(matches!(
-            of(&far).over_too(&far, &[rail]),
+            of(&far).over_too(&far, &[rail], 1e-8),
             Err(StandInError::NotWithin { .. })
         ));
     }

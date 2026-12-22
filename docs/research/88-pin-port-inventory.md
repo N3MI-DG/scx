@@ -142569,7 +142569,7 @@ one (found by PF6336's audit).
   takes one. A support unrolled across its seam keeps the claim over its copies
   (`StandIn::unrolled`).
 - **Proved again on read**, never read as written (`ReadCause::StandIn`): the claimed surface must
-  be analytic; the box within the support's domain; a NURBS support within the accuracy of it over
+  be analytic; the box within the support's domain unless that is a NURBS surface; a NURBS support within the accuracy of it over
   the whole box, its normals on its side; an offset's NURBS base likewise of the surface the
   distance back, an analytic base's closed form equal to it; a turned straight line's own closed
   form equal to it. The accuracy is the smaller of the one recorded and the approximation tolerance
@@ -142585,7 +142585,11 @@ one (found by PF6336's audit).
   run. Bodies that saved before were then refused on write (five steps of the rig's fillet corpus, among them
   `14755-round-between-cone-and-plane-chamfers`). Now the class of a blend with a standing support is read
   inside its rails' run, and a net's supports are proved over the claim's box joined with the rail's when the
-  net is made (`Blend::stood_over`, `StandIn::over_too`). A claim not proved there stays off its scope and the
+  net is made (`Blend::stood_over`, `StandIn::over_too`). In three of the five (the arc round's torus piece
+  beside the round run past its end) the rail leaves the support's own NURBS domain, up to 2.25 of a piece one
+  long, where the surface is its end piece continued: the claim is proved of that continuation
+  (`NurbsSurface::extended_bounded`, its rounding taken off the accuracy), so a NURBS support's box may pass its
+  domain, in the plan's claim and in the record. A quadric's exact net goes on round the quadric. A claim not proved there stays off its scope and the
   body is still refused on write: it is never written without the claim.
 - Not bounded, in the plan or the read: an offset support's own distance from the claimed
   surface, which adds the offset distance times the angle between the base's normals and the
@@ -142597,4 +142601,5 @@ one (found by PF6336's audit).
   scx-blend `a_conic_round_beside_a_nurbs_cylinder_reads_back_standing_for_it` (the
   quadric_stand_in part, its top arc edge rounded 1 with a conic section rho 0.5: a net face
   whose support stands for the cylinder; `encode`/`decode`, same supports and exact class, same
-  bytes again, counts, volume within 1e-9 relative, Full clean).
+  bytes again, counts, volume within 1e-9 relative, Full clean); scx-surface
+  `a_quarter_cylinders_claim_is_proved_past_its_end` and `a_claim_is_widened_only_where_it_is_proved`.

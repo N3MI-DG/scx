@@ -767,8 +767,9 @@ fn seed_param(blend: &Blend) -> f64 {
 impl Blend {
     /// This blend with each support's claim ([`Support::standing_for`]) proved over all its
     /// rail uses over `range` ([`Blend::stand_ins_hold`]): a rail runs on past the face the
-    /// claim was read over where the ball rolls past the face's end, so a claim that does not
-    /// reach there is proved again over its box joined with the rail's ([`StandIn::over_too`]).
+    /// claim was read over where the ball rolls past the face's end, and past a NURBS surface's own
+    /// end, where its end piece is continued, so a claim that does not reach there is proved
+    /// again over its box joined with the rail's ([`StandIn::over_too`]).
     /// One not proved there stays as it was, and does not hold (row `PF6347`).
     ///
     /// [`StandIn::over_too`]: crate::StandIn::over_too
@@ -780,11 +781,11 @@ impl Blend {
         let seed = seed_param(self);
         for s in &mut out.supports {
             let Some(claim) = s.stand_in() else { continue };
-            let tol = claim_rounding(claim.over());
+            let tol = claim_rounding(s);
             let used = [[seed; 2], [range.min(), range.max()]]
                 .map(|[lo, hi]| s.rail().extent_over(lo, hi, tol));
             let [Some(a), Some(b)] = used else { continue };
-            if let Ok(wider) = claim.over_too(s.surface(), &[a, b]) {
+            if let Ok(wider) = claim.over_too(s.surface(), &[a, b], tol) {
                 s.stand_in = Some(Arc::new(wider));
             }
         }
@@ -801,20 +802,21 @@ impl Blend {
     /// # Errors
     ///
     /// [`StandInError::OffScope`].
+    #[allow(clippy::float_cmp)] // a scope's end that is the surface's is that number itself
     pub fn stand_ins_hold(&self, range: Option<Extent1d>) -> Result<(), StandInError> {
         let seed = seed_param(self);
         for s in &self.supports {
             let Some(claim) = s.stand_in() else { continue };
             let (over, d) = (claim.over(), s.surface().domain());
-            let slack = claim_rounding(over);
+            let slack = claim_rounding(s);
             let holds = |lo: f64, hi: f64, own: [f64; 2], d: ParamDomain| {
                 let [a, b] = own;
                 // a scope that ends where the surface does holds a rail along that side,
                 // whose own arithmetic may put it a rounding past
                 let (a, b) = match d {
                     ParamDomain::Bounded(e) => (
-                        if a <= e.min() { a - slack } else { a },
-                        if b >= e.max() { b + slack } else { b },
+                        if a == e.min() { a - slack } else { a },
+                        if b == e.max() { b + slack } else { b },
                     ),
                     _ => (a, b),
                 };
@@ -833,9 +835,7 @@ impl Blend {
             };
             let used = |r: [f64; 2]| {
                 let [lo, hi] = r;
-                s.rail()
-                    .extent_over(lo, hi, claim_rounding(over))
-                    .is_some_and(inside)
+                s.rail().extent_over(lo, hi, slack).is_some_and(inside)
             };
             if !used([seed; 2]) || range.is_some_and(|r| !used([r.min(), r.max()])) {
                 return Err(StandInError::OffScope);
@@ -845,12 +845,18 @@ impl Blend {
     }
 }
 
-/// The accuracy a rail's extent is read to against the scope `over`: rounding of its size.
-fn claim_rounding(over: Extent2d) -> f64 {
-    ROUNDING
-        * [over.min(), over.max()]
+/// The accuracy the extent of `s`'s rail is read to against its claim's scope: rounding of the
+/// rail's size at its ends. Of the rail alone, so a scope grown to the extent is met by the same
+/// extent read again.
+fn claim_rounding(s: &Support) -> f64 {
+    let size = match s.rail().domain() {
+        ParamDomain::Bounded(e) => [e.min(), e.max()]
+            .map(|t| s.rail().point(t))
             .iter()
-            .fold(1.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()))
+            .fold(1.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs())),
+        _ => 1.0,
+    };
+    ROUNDING * size
 }
 
 fn spine_seed(spine: &Curve) -> f64 {
