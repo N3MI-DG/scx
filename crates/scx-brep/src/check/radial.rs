@@ -8,8 +8,9 @@
 //! sample, `σ` the use's sense. Taken in the fins' order, the counter-clockwise gaps from
 //! each direction to the next add up to a whole number of turns: one turn when the order
 //! is right, more when it is not. The check sums lower bounds on the gaps and refuses
-//! only when they prove a second turn, so a refusal is a proof; a gap it cannot bound
-//! counts as nothing.
+//! only when they prove a second turn, so a refusal is a proof, but for a pair ordered by its
+//! bends where those are an estimate ([`crate::radial_tie::Lens`]): there the build does not take an
+//! order the estimate it goes by itself says is wrong. A gap it cannot bound counts as nothing.
 //!
 //! Each direction is known within its *spread*: the normal is taken at the lift, which
 //! stands within the use's reach and the edge's of the true edge, so it is off by at most

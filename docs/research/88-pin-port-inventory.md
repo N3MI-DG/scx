@@ -147037,3 +147037,20 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
 - Tests: the one above, and scx-brep `an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof`.
 - sampled: `LensBends` (pending). retries: none. slow-downs: one closed form a tied pair on an edge of three or more fins, at the order, the
   finish and the contract. Pin route: none, the pin has no such rule.
+
+## PF6831, second slice as built (2026-12-22): an order wrong by an estimate is not proved wrong
+
+- Fault (review 1222mS): the basis was carried where the order was found right and dropped where it was found wrong. scx-check's
+  `radial::one` gave `Finding::RadialOrder` for a ring that a lens of estimated bends puts out of order, before it lists what the edge owes;
+  the contract's `structure` answered `Broken(EdgeNotRadial)` before `along` reads the body's note.
+- scx-check: such a ring is `Undecided::RadialOrder` (`Why::Tangent`), under every mode, where the fins may turn once with the estimated pairs
+  read the other way (`may_turn_once`). A ring out of order whichever way they lie, or by a lens proved on quadrics, is found as before.
+- The contract: `is_radial` is `ring` and answers `InOrder`, `Estimated(owed)` or `Out`. An estimated one is `EdgeUndecided` on a body with no
+  note of it, and `Broken` on one that notes it, whose own order rests on the same estimate. So for a lens and for faces within their spread
+  (PF6972). Bends that part by no more than their slack stay `Broken`: the contract asks for an order.
+- A mixed ring: `sides::tie_angles` and `ball::tie_angles` read an untied pair by its directions though it was a lens; they read it by the lens
+  rule now, as the untied ring does. `sections::tie_angles` reads every pair past the band and needs no estimate.
+- The finish still refuses an order its estimate says is wrong, as the build orders by the same one; its module doc says so.
+- Tests: scx-check `a_ring_out_of_order_by_an_estimated_lens_is_undecided` (beside the quadric control, three modes),
+  `an_order_wrong_by_an_estimate_alone_is_not_proved_wrong` (lens and spread), and on a body, `an_order_wrong_by_an_estimated_lens_is_undecided`.
+- sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.

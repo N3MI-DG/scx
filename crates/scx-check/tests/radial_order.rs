@@ -30,12 +30,14 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{
-    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, check, contract,
+    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, check, contract,
 };
 use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
@@ -394,4 +396,163 @@ fn contract_refuses_a_radial_edge_that_swaps_along_it() {
     let list = order_findings(&f);
     assert_eq!(list.len(), 1, "{:?} / {:?}", f.list, f.undecided);
     assert_bracketed(&s, edge, &list[0]);
+}
+
+/// Row PF6831: two blocks touching along an edge, sheared until the gaps between them there are a
+/// thousandth of a radian, and one face bulged through its neighbour (a net, tangent to its plane at
+/// the edge, bending by 2 a millimetre at the middle). Within the resolution the two cross and
+/// cross back, so by their bends the fins are out of order, and that is an estimate on a net. A
+/// use of the bulged face states a bound of 0.2, within which the finish cannot tell and lets the
+/// caller's order stand. The contract cannot either, and Full lists the edge undecided; on a body
+/// whose note takes such an estimate the contract refuses the order by it.
+#[test]
+fn an_order_wrong_by_an_estimated_lens_is_undecided() {
+    let gap = 1e-3;
+    let shear = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(1.0, gap, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::ORIGIN,
+    );
+    let b = kind(Kind::Touching, 0, 1);
+    let mut d = b.into_draft();
+    d.transform(&shear, &Document::default()).unwrap();
+    let b = finish(d);
+    let e = b.edges().find(|e| e.fins().len() == 4).unwrap();
+    let edge = e.id();
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        panic!("a curve edge");
+    };
+    let mid = 0.5 * (interval.min() + interval.max());
+    // two neighbours a thousandth apart
+    let tan = curve.tangent_dir(mid, Approach::Above).unwrap().as_vec();
+    let leaving: Vec<(FaceId, Vec3)> = (e.fins())
+        .map(|f| {
+            let u = e.uses().find(|u| u.face().id() == f.face).unwrap();
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                panic!("a pcurve");
+            };
+            let n = (u.face().surface())
+                .normal(pc.point(mid), [Approach::Above; 2])
+                .unwrap();
+            (f.face, n.as_vec().cross(tan) * f.sense.sign())
+        })
+        .collect();
+    let (face, past) = (0..4)
+        .find_map(|i| {
+            let ((face, a), (_, b)) = (leaving[i], leaving[(i + 1) % 4]);
+            (a.dot(b) > 0.9).then_some((face, a.cross(b).dot(tan)))
+        })
+        .expect("two faces nearly one");
+    assert!((past - gap).abs() < 0.1 * gap, "{past}");
+    let toward = tan.cross(centre(&b, face) - curve.point(mid));
+    let mut d = b.clone().into_draft();
+    let f = d.face_mut(face).unwrap();
+    f.surface = bulged(&b, face, edge, toward);
+    let wide = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(0.2)).unwrap(),
+        basis: Basis::Stated,
+    });
+    for l in &mut f.loops {
+        for u in l.uses.iter_mut().filter(|u| u.edge == edge) {
+            u.bound = Some(wide.clone());
+        }
+    }
+    let mut noted = d.clone();
+    let s = finish(d);
+    assert!(s.noted().iter().all(|n| n.owes() != Some(Owed::LensBends)));
+    assert_eq!(
+        radial_contract(&s),
+        Err(ContractError::EdgeUndecided {
+            edge,
+            why: Why::Tangent
+        })
+    );
+    let f = found(&s, Scope::Full);
+    assert!(order_findings(&f).is_empty(), "{:?}", f.list);
+    let open = order_undecided(&f);
+    assert!(
+        matches!(open[..], [Undecided::RadialOrder { edge: e, why: Why::Tangent, .. }] if e == edge),
+        "{open:?}"
+    );
+    noted.rest_on(Owed::LensBends);
+    assert_eq!(
+        radial_contract(&finish(noted)),
+        Err(ContractError::Broken(Breach::EdgeNotRadial { edge }))
+    );
+}
+
+/// The plane of `face`, whose uv box is its boundary, bulged toward `toward`: by `s (1 - s) t^2
+/// (1 - t)` along its normal, `s` along `edge` and `t` across from it, so its rim and its tangent plane
+/// along `edge` stay and it bends there by 2 a millimetre at the middle.
+fn bulged(body: &Brep, face: FaceId, edge: EdgeId, toward: Vec3) -> Surface {
+    let f = body.face(face).unwrap();
+    let s = f.surface().clone();
+    let bx = f.uv_box().unwrap();
+    let (u, v) = (bx.x_interval(), bx.y_interval());
+    let e = body.edge(edge).unwrap();
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        panic!("a curve edge");
+    };
+    let use_ = e.uses().find(|u| u.face().id() == face).unwrap();
+    let UseGeom::Pcurve { curve: pc, .. } = use_.geom() else {
+        panic!("a pcurve");
+    };
+    let (q0, q1) = (pc.point(interval.min()), pc.point(interval.max()));
+    let along_u = (q0.y - q1.y).abs() < 1e-9;
+    let low = if along_u {
+        (q0.y - v.min()).abs() < 1e-9
+    } else {
+        (q0.x - u.min()).abs() < 1e-9
+    };
+    let (gb, mut hb) = (
+        bernstein(&[0.0, 1.0, -1.0], 2),
+        bernstein(&[0.0, 0.0, 1.0, -1.0], 3),
+    );
+    if !low {
+        hb.reverse();
+    }
+    let normal = (s
+        .normal(Point2::new(u.min(), v.min()), [Approach::Above; 2])
+        .unwrap())
+    .as_vec();
+    let corner = |a: f64, b: f64| s.point(Point2::new(a, b));
+    let o = corner(u.min(), v.min());
+    let across = if along_u {
+        (corner(u.min(), v.max()) - o).length()
+    } else {
+        (corner(u.max(), v.min()) - o).length()
+    };
+    // `g = 1/4` at the middle, and `h'' = 2` there over the width squared
+    let c = toward.dot(normal).signum() * 4.0 * across * across;
+    let (du, dv) = if along_u { (2, 3) } else { (3, 2) };
+    let mut pts = Vec::new();
+    for i in 0..=du {
+        for j in 0..=dv {
+            let q = corner(
+                u.min() + (u.max() - u.min()) * i as f64 / du as f64,
+                v.min() + (v.max() - v.min()) * j as f64 / dv as f64,
+            );
+            let w = if along_u {
+                gb[i] * hb[j]
+            } else {
+                hb[i] * gb[j]
+            };
+            let q = q + normal * (c * w);
+            pts.push([q.x, q.y, q.z]);
+        }
+    }
+    let knots = |d: usize, lo: f64, hi: f64| {
+        let mut k = vec![lo; d + 1];
+        k.extend(vec![hi; d + 1]);
+        KnotVector::new(d, k).unwrap()
+    };
+    let net = Net::new(du + 1, dv + 1, pts).unwrap();
+    let n = NurbsSurface::new(
+        knots(du, u.min(), u.max()),
+        knots(dv, v.min(), v.max()),
+        net,
+        None,
+    );
+    Surface::Nurbs(Arc::new(n.unwrap()))
 }
