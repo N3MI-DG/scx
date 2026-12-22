@@ -10235,22 +10235,102 @@ fn vase_profile(w: &mut W, angle: f64) -> u64 {
     ))
 }
 
+/// What the curved face of a [`vase`] lies on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VaseWall {
+    /// The spline profile, on a `SURFACE_OF_REVOLUTION`.
+    Turned,
+    /// The same profile, the turned face as a rational spline surface: its start line half way
+    /// round the turn the vase leaves out.
+    Net,
+    /// A ball of radius 10, its poles at the profile's ends.
+    Ball,
+}
+
+impl VaseWall {
+    /// The volume of the vase per radian of its width: half the integral of the profile's
+    /// `r^2 dz`, for the spline 2700 / 7 and for the ball `2 / 3 r^3`.
+    fn per_radian(self) -> f64 {
+        match self {
+            Self::Turned | Self::Net => 2700.0 / 7.0,
+            Self::Ball => 2000.0 / 3.0,
+        }
+    }
+
+    /// The profile at `angle` about z, from the low pole to the high one.
+    fn profile(self, w: &mut W, angle: f64) -> u64 {
+        if self != Self::Ball {
+            return vase_profile(w, angle);
+        }
+        let (sin, cos) = fmath::sin_cos(angle);
+        // from -z towards the outward direction, so about its negative cross with +z
+        w.circle([0.0; 3], [sin, -cos, 0.0], [0.0, 0.0, -1.0], 10.0)
+    }
+
+    /// The surface, its natural normal outward; `first` is the profile at angle 0.
+    fn surface(self, w: &mut W, first: u64, width: f64) -> u64 {
+        match self {
+            Self::Turned => {
+                let (o, d) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+                let about = w.add(format!("AXIS1_PLACEMENT('',#{o},#{d})"));
+                w.add(format!("SURFACE_OF_REVOLUTION('',#{first},#{about})"))
+            }
+            Self::Ball => {
+                let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"))
+            }
+            Self::Net => {
+                let start = 0.5 * (width + TAU);
+                let c = real(core::f64::consts::FRAC_1_SQRT_2);
+                let (mut rows, mut weights) = (Vec::new(), Vec::new());
+                for k in 0..9 {
+                    let corner = k % 2 == 1;
+                    let (sin, cos) = fmath::sin_cos(start + 0.25 * PI * f64::from(k % 8));
+                    let reach = if corner {
+                        core::f64::consts::SQRT_2
+                    } else {
+                        1.0
+                    };
+                    let row: Vec<u64> = [(0.0, -10.0), (10.0, -10.0), (10.0, 10.0), (0.0, 10.0)]
+                        .iter()
+                        .map(|&(r, h)| w.pt([r * reach * cos, r * reach * sin, h]))
+                        .collect();
+                    rows.push(format!("({})", list(&row)));
+                    let x = if corner { c.as_str() } else { "1." };
+                    weights.push(format!("({x},{x},{x},{x})"));
+                }
+                w.add(format!(
+                    "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,3,({}),.UNSPECIFIED.,.T.,.F.,.F.)\
+                     B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(4,4),(0.,0.25,0.5,0.75,1.),(0.,1.),\
+                     .UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+                     REPRESENTATION_ITEM('')SURFACE())",
+                    rows.join(","),
+                    weights.join(",")
+                ))
+            }
+        }
+    }
+}
+
 /// The faces of half a vase (#34147): [`vase_profile`] turned by `width` radians from angle 0,
 /// and the two flats between it and the axis. Its volume is 1/2 width (integral of r^2 dz) =
 /// 2700 / 7 width.
 fn vase(w: &mut W, width: f64, fault: VaseFault) -> Vec<u64> {
-    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    vase_on(w, VaseWall::Turned, width, fault)
+}
+
+/// [`vase`], its curved face on `wall`.
+fn vase_on(w: &mut W, wall: VaseWall, width: f64, fault: VaseFault) -> Vec<u64> {
+    let x = [1.0, 0.0, 0.0];
     let (low, high) = ([0.0, 0.0, -10.0], [0.0, 0.0, 10.0]);
     let (vl, vh) = (w.vertex(low), w.vertex(high));
-    let first = vase_profile(w, 0.0);
-    let last = vase_profile(w, width);
+    let first = wall.profile(w, 0.0);
+    let last = wall.profile(w, width);
     let first_edge = w.add(format!("EDGE_CURVE('',#{vl},#{vh},#{first},.T.)"));
     let last_edge = w.add(format!("EDGE_CURVE('',#{vl},#{vh},#{last},.T.)"));
     let axis_edge = w.line_edge((vl, low), (vh, high), true);
     // The revolution's natural normal, about +z with the profile running up, points outward.
-    let (o, d) = (w.pt([0.0; 3]), w.dir(z));
-    let about = w.add(format!("AXIS1_PLACEMENT('',#{o},#{d})"));
-    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{first},#{about})"));
+    let surface = wall.surface(w, first, width);
     let uses = [w.oe(last_edge, true), w.oe(first_edge, false)];
     let bound = w.bound(
         &uses,
@@ -10284,8 +10364,13 @@ fn vase(w: &mut W, width: f64, fault: VaseFault) -> Vec<u64> {
 
 /// [`vase`] as a solid of its own, built.
 fn vase_built(width: f64, fault: VaseFault) -> Result<Built, BuildError> {
+    vase_built_on(VaseWall::Turned, width, fault)
+}
+
+/// [`vase_on`] as a solid of its own, built.
+fn vase_built_on(wall: VaseWall, width: f64, fault: VaseFault) -> Result<Built, BuildError> {
     let mut w = W::default();
-    let faces = vase(&mut w, width, fault);
+    let faces = vase_on(&mut w, wall, width, fault);
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('vase',#{shell})"));
     try_built(&w.file(&[solid]))
@@ -10336,22 +10421,57 @@ fn a_half_vase_between_two_poles_checks_clean() {
     }
 }
 
+/// The half vase `width` wide on `wall` with `fault` reads as `want` radians of it, with no
+/// finding and, where `turns`, its curved face or its shell noted as turned over.
+#[track_caller]
+fn reads_as(wall: VaseWall, width: f64, fault: VaseFault, want: f64, turns: bool) {
+    let case = format!("{wall:?} {width} {fault:?}");
+    let s = vase_built_on(wall, width, fault).unwrap_or_else(|e| panic!("{case}: {e}"));
+    let volume = wall.per_radian() * want;
+    assert!(
+        (vol(&s) - volume).abs() < 1e-8 * volume,
+        "{case}: {} for {volume}",
+        vol(&s)
+    );
+    assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+    assert_eq!(turned(&s) > 0, turns, "{case}: {:?}", s.notes);
+}
+
+const VASE_WALLS: [VaseWall; 3] = [VaseWall::Turned, VaseWall::Net, VaseWall::Ball];
+
 /// #34147: the narrow half vase whose curved face has its loop, or its `same_sense`, written
-/// the wrong way round is still the narrow half vase, its curved face turned over.
+/// the wrong way round is still the narrow half vase, its curved face turned over (the pin's
+/// test asks a clean Full check too, which waits for row PF6039). On the turned spline, on the
+/// same face as a rational net, and on a ball.
 #[test]
-#[ignore = "PF6038 a reversed bound between two poles reads the rest of the turn (#33963)"]
 fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over() {
-    for width in [0.2, 1.2, 3.0] {
-        for fault in [VaseFault::Loop, VaseFault::Sense] {
-            let s = vase_built(width, fault).unwrap_or_else(|e| panic!("{width} {fault:?}: {e}"));
-            let want = 2700.0 / 7.0 * width;
-            assert!(
-                (vol(&s) - want).abs() < 1e-8 * want,
-                "{width} {fault:?}: {} for {want}",
-                vol(&s)
-            );
-            full_clean(&s);
-            assert!(turned(&s) > 0, "{width} {fault:?}: {:?}", s.notes);
+    for wall in VASE_WALLS {
+        for width in [0.2, 1.2, 3.0] {
+            for fault in [VaseFault::Loop, VaseFault::Sense] {
+                reads_as(wall, width, fault, width, true);
+            }
+        }
+    }
+}
+
+/// Row PF6038: a wide half vase whose curved face alone has its loop the wrong way round is the
+/// wide one: both flats, right themselves, have the solid on the wide side. The pin takes the
+/// narrower lune, 2 pi less the width (docs/12 `wide-lune-with-a-reversed-bound-read-narrow`).
+#[test]
+fn a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide() {
+    for wall in VASE_WALLS {
+        for width in [PI + 1e-3, 4.7, 6.2] {
+            reads_as(wall, width, VaseFault::Loop, width, true);
+        }
+    }
+}
+
+/// Row PF6038: a right file reads as it is written on every wall, whatever its width.
+#[test]
+fn a_right_face_between_two_poles_keeps_its_width_on_every_wall() {
+    for wall in VASE_WALLS {
+        for width in [0.2, 1.2, 3.0, PI, 3.2, 4.7, 6.2] {
+            reads_as(wall, width, VaseFault::None, width, false);
         }
     }
 }
@@ -10359,17 +10479,42 @@ fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_o
 /// #34147: every loop written the wrong way round: the faces agree with each other, so the
 /// file is the narrow half vase written inside out, and is read as it, turned over.
 #[test]
-#[ignore = "PF6038 a reversed bound between two poles reads the rest of the turn (#33963)"]
 fn flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles() {
-    let s = vase_built(1.2, VaseFault::Loops).unwrap();
-    let want = 2700.0 / 7.0 * 1.2;
-    assert!(
-        (vol(&s) - want).abs() < 1e-8 * want,
-        "{} for {want}",
-        vol(&s)
-    );
-    full_clean(&s);
-    assert!(turned(&s) > 0, "{:?}", s.notes);
+    for wall in VASE_WALLS {
+        reads_as(wall, 1.2, VaseFault::Loops, 1.2, true);
+    }
+}
+
+/// Row PF6038: a half vase as a void of a block, its shell written facing out of the vase (and
+/// so into the material, which its reversing `ORIENTED_CLOSED_SHELL` puts right) or, unreversed,
+/// the wrong way for a void, is the block less the vase at any width.
+#[test]
+fn a_right_half_vase_shaped_void_keeps_its_width() {
+    for wall in VASE_WALLS {
+        for width in [1.2, 4.7] {
+            for reversed in [true, false] {
+                let mut w = W::default();
+                let none = &mut |_: &mut W, _: f64| Vec::new();
+                let outer = box_faces(&mut w, [-20.0; 3], [20.0; 3], BoxStyle::default(), none);
+                let outer = closed_shell(&mut w, &outer);
+                let inner = vase_on(&mut w, wall, width, VaseFault::None);
+                let inner = closed_shell(&mut w, &inner);
+                let void = w.add(format!(
+                    "ORIENTED_CLOSED_SHELL('',*,#{inner},{})",
+                    b(!reversed)
+                ));
+                let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+                let case = format!("{wall:?} {width} {reversed}");
+                let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let want = 64_000.0 - wall.per_radian() * width;
+                assert!(
+                    (vol(&s) - want).abs() < 1e-8 * want,
+                    "{case}: {} for {want}",
+                    vol(&s)
+                );
+            }
+        }
+    }
 }
 
 /// #34147: where the flats beside the curved face disagree (one has its own loop the wrong way
