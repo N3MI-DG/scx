@@ -69,6 +69,29 @@ fn an_aligned_dimension_lies_on_its_text_s_side_with_arrows_facing_out() {
     assert_eq!(dimension_lines(kind, p0, p0, STYLE, None), None);
 }
 
+/// Text level with the points is on neither side: the line stays on the side its height says,
+/// whatever the roundoff of the coordinates.
+#[test]
+fn text_level_with_the_points_leaves_the_line_on_its_height_s_side() {
+    for height in [-28.565_846_892_878_97, 28.565_846_892_878_97, 3.3] {
+        let level = DimensionKind::Orthogonal {
+            height,
+            along: Axis2::X,
+        };
+        let (p0, p1) = (p(-10.0, 20.0), p(0.0, 20.0));
+        let lines = dimension_lines(level, p0, p1, PLAIN, Some(p(20.0, 20.0))).unwrap();
+        assert!((lines[2][0].y - (20.0 + height)).abs() < 1e-12, "{lines:?}");
+        // A slanted edge, the text a third of the way along it.
+        let (p0, p1) = (p(0.1, 0.2), p(0.7, 1.1));
+        let aligned = DimensionKind::Aligned { height };
+        let text = Some(p0.lerp(p1, 1.0 / 3.0));
+        let lines = dimension_lines(aligned, p0, p1, PLAIN, text).unwrap();
+        let normal = (p1 - p0).normalized().unwrap().perp();
+        let off = (lines[2][0] - p0).dot(*normal);
+        assert!((off - height).abs() < 1e-12, "{lines:?}");
+    }
+}
+
 #[test]
 fn an_orthogonal_dimension_measures_along_its_axis_from_the_first_point() {
     let (p0, p1) = (p(1.0, 2.0), p(11.0, 6.0));

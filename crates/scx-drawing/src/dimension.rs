@@ -144,14 +144,14 @@ fn measured(
         let across = *along.perp();
         [p0 + across * by, p1 + across * (by - (p1 - p0).dot(across))]
     };
-    let mut ends = crossed(height);
-    if let Some(text) = text {
-        let off = |[a, b]: [Point2; 2]| a.midpoint(b).distance(text);
-        let other = crossed(-height);
-        if off(other) < off(ends) {
-            ends = other;
-        }
-    }
+    // The text's side of the points, where it is on one: text level with them, to the roundoff of
+    // the coordinates, leaves the line on the side its height says.
+    let other_side = text.is_some_and(|text| {
+        let off = (text - p0).dot(*along.perp());
+        let round_off = 8.0 * f64::EPSILON * (text.to_vec().length() + p0.to_vec().length());
+        off.abs() > round_off && (off < 0.0) != (height < 0.0)
+    });
+    let ends = crossed(if other_side { -height } else { height });
     let (offset, beyond) = (
         style.extension_offset.max(0.0),
         style.extension_height.max(0.0),
