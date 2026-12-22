@@ -838,11 +838,7 @@ fn walled_off(
                 }),
                 // a rim reached and not resolved: the trim's to refuse, naming the edge and face
                 // ([`prepare`]), never the insert's to build past
-                //
-                // But where an end of the arc is its chain's End (a ledge's cliff, row PF901),
-                // the rail may leave over the end's own rims, which the insert closes on the end
-                // face continued: the insert answers as before
-                Fill::Crossed(f) => (!ends_at_end(plan, &r)).then_some(f),
+                Fill::Crossed(f) => Some(f),
                 Fill::Unread => None,
             };
             if let Some(face) = face {
@@ -7843,6 +7839,8 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
                 }
                 RimWall::Clear => {}
                 RimWall::Unread => unread = true,
+                // the insert's to close, with the End it is part of
+                RimWall::Crossed if end_runs_on(body, plan, *f, r, e) => unread = true,
                 RimWall::Crossed => return Fill::Crossed(*f),
                 RimWall::Wall(w) => {
                     walled = Some(*f);
@@ -7864,11 +7862,41 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
     }
 }
 
-/// Whether either end of `r`'s edge is an End of its chain, not a turn or a join.
-fn ends_at_end(plan: &Plan, r: &Round) -> bool {
-    r.ends.iter().any(|v| {
-        plan.corner(*v)
+/// Whether the rim `e` of the arc's face `f` is one its End runs on into: the rim of `f` at a
+/// vertex where the arc's chain ends ([`CornerKind::End`]) meets `e` at its other end, and the
+/// two run on into each other there without turning. The end's face and the wall across `e` are
+/// then one smooth wall, and the insert closes the round on it, as at a ledge's cliff (row
+/// PF901: the bore's circle runs on into the flat wall over it). A rim that turns off the end's
+/// (row PF6346, t2 1221zzVW), or stands anywhere else, is none of the end's.
+fn end_runs_on(body: &Brep, plan: &Plan, f: FaceId, r: &Round, e: EdgeId) -> bool {
+    let (Some(face), Some(rim)) = (body.face(f), body.edge(e)) else {
+        return false;
+    };
+    let ends_at = |v: VertexId| {
+        plan.corner(v)
             .is_some_and(|c| matches!(c.kind(), CornerKind::End(_)))
+    };
+    face.uses().map(|u| u.record().edge).any(|n| {
+        if n == r.edge || n == e {
+            return false;
+        }
+        let Some([a, b]) = body.edge(n).map(|x| x.ends()) else {
+            return false;
+        };
+        [(a, b), (b, a)].into_iter().any(|(v, w)| {
+            r.ends.contains(&v)
+                && ends_at(v)
+                && rim.ends().contains(&w)
+                && match (
+                    crate::runout::leaving(body, n, w),
+                    crate::runout::leaving(body, e, w),
+                ) {
+                    (Some(p), Some(q)) => {
+                        p.dot(q) < 0.0 && p.cross(q).length() <= crate::fill_past_rim::SQUARE
+                    }
+                    _ => false,
+                }
+        })
     })
 }
 
