@@ -6740,6 +6740,7 @@ impl Ctx<'_> {
                 self.march(),
                 None,
                 None,
+                None,
                 budget,
             )? {
                 return Ok(self.past_domain(f, rib));
@@ -8478,6 +8479,19 @@ impl Ctx<'_> {
         let face = self.body.face(f).ok_or(general)?;
         let raw = face.uv_box().ok_or(general)?;
         let end = self.end_box(face.surface(), raw, p, self.rib_reach(), budget)?;
+        // an end face the blend uncovers more of: the rib may stand past the face's old box
+        // between rail ends that lie in it (row PF6102), so both the cut and the march run in
+        // the box taken past it
+        let wide = match at {
+            Some(v) if self.uncovers(f, v, p, budget)? => {
+                self.uncovered_box((surface, re), face.surface(), raw, p, budget)?
+            }
+            _ => None,
+        };
+        let end = match wide {
+            Some(w) => Some(widened(w, end)),
+            None => end,
+        };
         // a face the cut runs past takes on its continued surface: an edge of it at the
         // round's end vertex that a rail end lies past the far end of cannot be re-ended
         // there, which is known before the cut
@@ -8511,7 +8525,18 @@ impl Ctx<'_> {
         if let Some(touch) = touch {
             let past = past.as_ref().map(|(s, g)| (s.as_ref(), *g));
             return self
-                .marched_rib(surface, re, f, p, on, march, past, Some(touch), budget)?
+                .marched_rib(
+                    surface,
+                    re,
+                    f,
+                    p,
+                    on,
+                    march,
+                    past,
+                    Some(touch),
+                    wide,
+                    budget,
+                )?
                 .ok_or_else(|| GeomError::RibTrace {
                     edge: self.edge(),
                     face: f,
@@ -8533,7 +8558,7 @@ impl Ctx<'_> {
             let (edge, face) = (self.edge(), f);
             let past = Some((s.as_ref(), *g));
             return self
-                .marched_rib(surface, re, f, p, on, march, past, None, budget)?
+                .marched_rib(surface, re, f, p, on, march, past, None, wide, budget)?
                 .ok_or(GeomError::RibTrace {
                     edge,
                     face,
@@ -8551,7 +8576,9 @@ impl Ctx<'_> {
                 Err(GeomError::RibNeedsGeneral { .. }) => {}
                 found => return found,
             }
-            if let Some(rib) = self.marched_rib(surface, re, f, p, on, march, None, None, budget)? {
+            if let Some(rib) =
+                self.marched_rib(surface, re, f, p, on, march, None, None, wide, budget)?
+            {
                 return Ok(rib);
             }
         }
@@ -8564,7 +8591,7 @@ impl Ctx<'_> {
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() && !touch =>
             {
-                self.marched_rib(surface, re, f, p, on, march, None, None, budget)?
+                self.marched_rib(surface, re, f, p, on, march, None, None, wide, budget)?
                     .ok_or(refused)
             }
             found => found,
@@ -8905,6 +8932,7 @@ impl Ctx<'_> {
         march: March,
         past: Option<(Option<&Surface>, Option<Extent2d>)>,
         touch: Option<Touch>,
+        wide: Option<Extent2d>,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         let Some(face) = self.body.face(f) else {
@@ -8921,10 +8949,12 @@ impl Ctx<'_> {
         // `fillet_drafted_plane_meets_drafted_cylinder`), as the pin's two-point march
         // (`calc_fillet_int_side_face`) takes it. So is a rib marched on the end face's
         // continuation (`past`, row PF5807): a rail end lies off the face, so the rib does,
-        // as the certified cut over the same box ([`Self::cut_through`]) may.
+        // as the certified cut over the same box ([`Self::cut_through`]) may. An end face the
+        // blend uncovers more of is held to `wide`, its box taken past the old one
+        // ([`Self::uncovered_box`], row PF6102).
         let in_box =
             if on == OnFace::Within && past.is_none() && matches!(surface, Surface::Nurbs(_)) {
-                let Some(b) = face.uv_box() else {
+                let Some(b) = wide.or_else(|| face.uv_box()) else {
                     return Ok(None);
                 };
                 Some(b)
@@ -9371,6 +9401,164 @@ impl Ctx<'_> {
             grown: Some(grown),
             off: far,
         }))
+    }
+
+    /// Whether the blend uncovers more of end face `f` at its end vertex `v` (row PF6102): the
+    /// blend is convex and both side edges there, `f`'s with the blend's two faces, are
+    /// concave, so the material it takes stood on `f` (a post's upright edge ending on the
+    /// surface the post stands on). `p`, the rail ends, whose distance the bends are read at.
+    /// Never on a plane: its rib, a line or an arc bulging toward the vertex, stays in the box
+    /// that holds the rail ends and the vertex. An edge not read or not found, or a smooth
+    /// one, is no such end, and the face's own box holds.
+    fn uncovers(
+        &self,
+        f: FaceId,
+        v: VertexId,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let flat = |s: &Surface| matches!(s, Surface::Plane(_));
+        let (Some(face), Some(vertex)) = (self.body.face(f), self.body.vertex(v)) else {
+            return Ok(false);
+        };
+        if self.fills || flat(face.surface()) {
+            return Ok(false);
+        }
+        let size = (p[1] - p[0]).length();
+        for g in self.run.faces() {
+            let Some(side) = vertex.edges().find(|x| {
+                x.id() != self.edge()
+                    && x.fins().any(|h| h.face == g)
+                    && x.fins().any(|h| h.face == f)
+            }) else {
+                return Ok(false);
+            };
+            match crate::plan::character(self.body, side.id(), size, budget, self.stop) {
+                Ok(crate::plan::Character::Sharp(crate::Bend::Concave)) => {}
+                Err(crate::PlanError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(crate::PlanError::Stopped) => return Err(GeomError::Stopped),
+                Ok(_) | Err(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// The box an end face's cut runs in where the blend uncovers more of the face
+    /// ([`Self::uncovers`], row PF6102): the face's uv box `raw` and every point of `fs` the
+    /// blend itself can meet. On a curved end face the rib bows out of `raw` between two feet
+    /// inside it, but it lies on the blend `surface` over `re`, so in that piece's certified
+    /// box: the parameters of `fs` start at its whole bounded domain, one turn about `raw`, or
+    /// (a cylinder's or cone's ruling, whose speed is constant) as far as the blend is from the
+    /// feet of the rail ends `p`, and each side is brought in while the strip it gives up is
+    /// certified clear of the blend's box. It never passes a domain's side, a pole there
+    /// included, nor takes in a second turn: a net that ends short of the rib (a cone's twin
+    /// stops at its face's edge) is not run on for it, and a rib that runs over a pole is cut
+    /// there, no piece holding both
+    /// its ends, and the end is refused. `None` where a box or a foot is not read.
+    fn uncovered_box(
+        &self,
+        (surface, re): (&Surface, &Extent2d),
+        fs: &Surface,
+        raw: Extent2d,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Extent2d>, GeomError> {
+        let Some(blend) = surface.box_over(*re) else {
+            return Ok(None);
+        };
+        let d = fs.domain();
+        let open = |d: &ParamDomain| !matches!(d, ParamDomain::Bounded(_)) && d.period().is_none();
+        // along a cylinder's or cone's ruling, the only open parameter of a curved kind, a
+        // point `s` away in space is at most `s` over the speed away in the parameter
+        let mut along = [raw.x_interval(), raw.y_interval()];
+        if open(&d.u) || open(&d.v) {
+            let reach = |q: Point3| {
+                let (lo, hi) = (blend.min(), blend.max());
+                let far = |x: f64, lo: f64, hi: f64| (x - lo).abs().max((hi - x).abs());
+                Vec3::new(
+                    far(q.x, lo.x, hi.x),
+                    far(q.y, lo.y, hi.y),
+                    far(q.z, lo.z, hi.z),
+                )
+                .length()
+            };
+            for q in p {
+                let foot = match fs.invert(q, None, None, budget, self.stop) {
+                    Ok(i) => i.into_foot(),
+                    Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                    Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                    Err(_) => return Ok(None),
+                };
+                let jet = fs.jet::<1>(foot.at, [Approach::Above; 2]);
+                let far = reach(q) + foot.distance;
+                for (slot, x, s) in [(0, foot.at.x, jet.get(1, 0)), (1, foot.at.y, jet.get(0, 1))] {
+                    let by = far / s.map_or(0.0, Vec3::length);
+                    let (Some(slot), Some(e)) =
+                        (along.get_mut(slot), Extent1d::new(x - by, x + by))
+                    else {
+                        return Ok(None);
+                    };
+                    *slot = slot.union(e);
+                }
+            }
+        }
+        let most = |d: &ParamDomain, raw: Extent1d, along: Extent1d| match d {
+            ParamDomain::Bounded(x) => x.union(raw),
+            ParamDomain::AtLeast { from, .. } => {
+                Extent1d::new(along.min().max(*from), along.max()).unwrap_or(raw)
+            }
+            ParamDomain::AtMost { to, .. } => {
+                Extent1d::new(along.min(), along.max().min(*to)).unwrap_or(raw)
+            }
+            _ => match d.period() {
+                Some(turn) if raw.length() < turn => {
+                    let half = 0.5 * (turn - raw.length());
+                    Extent1d::new(raw.min() - half, raw.max() + half).unwrap_or(raw)
+                }
+                Some(_) => raw,
+                None => along,
+            },
+        };
+        let [au, av] = along;
+        let (u, v) = (
+            most(&d.u, raw.x_interval(), au),
+            most(&d.v, raw.y_interval(), av),
+        );
+        let mut sides = [u.min(), v.min(), u.max(), v.max()];
+        // each side in by a half, a quarter, ... of the box: within 1/64 of its width
+        for k in 0..4_usize {
+            let width = if k % 2 == 0 { u.length() } else { v.length() };
+            let mut step = 0.5 * width;
+            for _ in 0..6 {
+                budget.charge(1)?;
+                let mut strip = sides;
+                let (Some(&at), Some(&held)) = (
+                    sides.get(k),
+                    [raw.x_min(), raw.y_min(), raw.x_max(), raw.y_max()].get(k),
+                ) else {
+                    return Ok(None);
+                };
+                // never past `raw`'s own side
+                let to = if k < 2 {
+                    (at + step).min(held)
+                } else {
+                    (at - step).max(held)
+                };
+                if let Some(far) = strip.get_mut((k + 2) % 4) {
+                    *far = to;
+                }
+                let [x0, y0, x1, y1] = strip;
+                let clear = Extent2d::from_bounds(x0, y0, x1, y1)
+                    .and_then(|s| fs.box_over(s))
+                    .is_some_and(|b| b.intersect(blend).is_none());
+                if clear && let Some(side) = sides.get_mut(k) {
+                    *side = to;
+                }
+                step *= 0.5;
+            }
+        }
+        let [x0, y0, x1, y1] = sides;
+        Ok(Extent2d::from_bounds(x0, y0, x1, y1))
     }
 
     /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
@@ -12100,6 +12288,23 @@ const TOUCH: f64 = 1e-5;
 /// A rib's bounded domains on the round and its end surface, and its rail ends with their
 /// feet on each ([`Ctx::rib_feet`]).
 type RibFeet = ([Option<Extent2d>; 2], [(Point3, [Point2; 2]); 2]);
+
+/// `end` with its cut traced over `over` too, a box within the end face's own domain
+/// ([`Ctx::uncovered_box`]): the surface is never run on for it.
+fn widened(over: Extent2d, end: Option<EndBox>) -> EndBox {
+    match end {
+        Some(e) => EndBox {
+            over: e.over.union(over),
+            ..e
+        },
+        None => EndBox {
+            surface: None,
+            over,
+            grown: None,
+            off: false,
+        },
+    }
+}
 
 /// The box `b` taken to the points `feet` on `s`, each periodic parameter taken to its turn
 /// nearest the box's middle (row PF3215).
