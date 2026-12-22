@@ -144690,3 +144690,10 @@ Slow-downs: none.
   second recess 83.1M and 81.2M. Main refuses both, at 4.7M and 5.2M. The pin's cost of refusing was not measured. A chamfer no
   recess touches (1.12M) and one that notches a recess (2.64M) cost what they do without this row.
 - sampled: none new. retries: none.
+## PF6774 slice 1 as built (12-22): an intersection's memo of its pieces has a bound
+
+- An intersection's memo of its pieces (`scx-ssi`, `patch.rs`) kept every piece it was asked for, 16 GB on a plane tangent to a
+  net all along a curve. It is emptied at 32,768 pieces; an emptied piece is made again. This bounds the memo only: the three
+  twins of the row still run without an end.
+- tests: `a_memo_of_pieces_never_holds_more_than_its_bound`.
+- sampled: none. retries: none. slow-downs: a memo past its bound makes pieces again; not measured.
