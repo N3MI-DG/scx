@@ -141808,3 +141808,15 @@ The pin tests of #28689, #31095, #31628, #31102 and #30923 run on scx.
   this row. The arc's run starts on the outer round (`trace::neighbour`) and rolls onto the cap
   (`trace::roll_on`). `pocket_rim_on_outer_rounds.rs` holds it to the ball's opening.
 - **#31102**, **#31095** built before this row (`sc_d3_rounds.rs`, `pin_move_pm1_8c.rs`).
+- **#30923 / #29742** (a top round rolling onto an earlier foot round just before its end, also
+  row PF5272). The foot round leans to the end face, so the ball at the edge's end touches it
+  short of that face, and the piece on it, marched to the edge's end, had one rail that never
+  met the face. `plan::end_cut` reads the end's shape before the march: where one end face cuts
+  the round, `trace::roll_on` runs the piece on past the vertex, as the run itself ran, and that
+  face cuts both rails (the pin solves the rolled rail's end past its side edge, retraces and
+  finds the other end again on the retraced rail). `runout::shape` reads the piece's rails
+  (`run_at`) and the rolled-on rail's end on the edge past the rolled-off face's side edge
+  (`side_edge`). `sc_d10_pocket.rs` holds r 1.2, 1.4, 1.6 and 2.0 to the ball's contacts.
+- Open from #31095: `seam_pieces::off_short_pieces` (a closed B-spline's own seam) compares a
+  piece with the round's radius only, without the pin's corner factor `cot(a / 2)`
+  (`within_corner_reach`). A cylinder's seam has no vertex in scx, so its cases do not need it.

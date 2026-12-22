@@ -58,6 +58,10 @@ pub(crate) struct Crossing {
     /// builds its last piece on past the end face, `p5/planned`): the piece is marched on that
     /// line, not the run's spine past its end. `None` elsewhere.
     pub(crate) beyond: Option<(f64, Vec3)>,
+    /// Row `PF4949`: the end face that alone cuts the round at the end the piece runs to
+    /// (`crate::plan`'s `end_cut`): the piece runs on past the vertex as far as the run's kept
+    /// rail did, its rolled-on rail leaving across that face. `None` elsewhere.
+    pub(crate) cut: Option<FaceId>,
 }
 
 /// What a roll-on's piece runs to past its crossing, the one place its target is named.
@@ -644,6 +648,14 @@ fn march_piece(
         {
             run.lims.get(at.end).copied()
         }
+        // an end one end face cuts (row PF4949): on past the vertex to where the run's kept
+        // rail stopped, for the end face to cut both rails
+        Toward::End
+            if at.cut.is_some()
+                && let Some(TraceEnd::RunsOut { t: reach }) = kept_end =>
+        {
+            Some(reach)
+        }
         // the run's rail on the kept face ran on past the vertex: the piece runs to the
         // End's plane through the vertex, where the cap cuts both: the edge's end, or past
         // it as far as the run's kept rail first crosses that plane where the round's
@@ -948,7 +960,10 @@ fn march_piece(
         scale,
         vanish: [None, None],
         zeros: [None, None],
-        runs_out: [false; 2],
+        // row PF4949: past the end face the rolled-on ball may meet a limit point of its
+        // sections (its contact at the far side of the round it rolled onto) before the
+        // run's own reach: the piece runs out there, its rail already off across that face
+        runs_out: [0, 1].map(|x| at.cut.is_some() && x == at.end),
         settles: false,
         unrolled: [None, None],
         swapped: [None, None],
@@ -1075,8 +1090,10 @@ fn march_piece(
     // boundary hands the leg over ([`super::Leg::handed`]): as above, the roll-on past its exit
     // carries the kept rail on to the join
     let handed = pick(&leg.exits, swap).is_some() && leg.handed;
-    let reached = (leg.reached == limit || led_out || handed) && kept_on;
-    if leg.out || (if free { !left } else { !reached }) {
+    // row PF4949: the stall past the end face, the rolled-on rail off across it
+    let ran_out = at.cut.is_some() && leg.out && pick(&leg.exits, swap).is_some();
+    let reached = (leg.reached == limit || led_out || handed || ran_out) && kept_on;
+    if (leg.out && !ran_out) || (if free { !left } else { !reached }) {
         return Ok(None);
     }
     let exit = *pick(&leg.exits, swap);
@@ -1104,11 +1121,8 @@ fn march_piece(
             [stop_at, start]
         }
     };
-    let mut rails = [lo_hi(if led_out || handed {
-        leg.reached
-    } else {
-        limit
-    }); 2];
+    let last = if ran_out { leg.reached } else { limit };
+    let mut rails = [lo_hi(if led_out || handed { leg.reached } else { last }); 2];
     let mut ends = [[TraceEnd::RunsOut { t: start }; 2]; 2];
     for (j, end) in ends.iter_mut().enumerate() {
         if let Some(slot) = end.get_mut(at.end) {
@@ -1117,7 +1131,7 @@ fn march_piece(
                     TraceEnd::Boundary { bracket }
                 }
                 (_, Toward::Join) => TraceEnd::Join { vertex: at.vertex },
-                (_, Toward::End) => TraceEnd::RunsOut { t: limit },
+                (_, Toward::End) => TraceEnd::RunsOut { t: last },
             };
         }
     }
@@ -1166,7 +1180,7 @@ fn march_piece(
             exit_past_end: None,
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
-            lims: lo_hi(limit),
+            lims: lo_hi(last),
             tol,
             swapped: [None; 2],
             ruled: tracer.ruled,
@@ -1189,7 +1203,7 @@ fn march_piece(
             valleys,
             seam_station,
         },
-        whole: free || gone.is_none(),
+        whole: free || gone.is_none() || (at.cut.is_some() && gone == Some(swap)),
         left: gone,
     }))
 }
@@ -1381,6 +1395,7 @@ pub(crate) fn chained(
             to: at.to,
             swing,
             beyond: None,
+            cut: None,
         };
         pieces.push((at, boundary, m.run));
         (at, boundary) = (next_at, l.edge());

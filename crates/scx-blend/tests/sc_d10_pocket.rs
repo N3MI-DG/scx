@@ -125,16 +125,48 @@ fn sloped_pocket() -> Brep {
     round(&b, foot, FOOT).unwrap()
 }
 
-/// The x of the ball's centre of the top round `r` at `y`: `5 - r` while it touches the end
-/// wall; once it has rolled onto the foot round (`h < 0`, `h` its centre's height over the foot
-/// round's axis along the end wall's normal in y, z), `FOOT + r` from that axis.
-fn ball_x(r: f64, y: f64) -> f64 {
+/// The centre of the top round `r`'s ball at `y` and its contact on the end wall or, once it
+/// has rolled over (`h < 0`, `h` its centre's height over the foot round's axis along the end
+/// wall's normal in y, z), on the foot round: `FOOT + r` from that axis, the contact `r` back
+/// toward it.
+fn ball(r: f64, y: f64) -> (Point3, Point3) {
     let h = -0.6 * (y - 10.0) + 0.8 * (20.0 - r - floor(10.0) - 1.25 * FOOT);
     if h >= 0.0 {
-        return 5.0 - r;
+        return (p3(5.0 - r, y, 20.0 - r), p3(5.0, y, 20.0 - r));
     }
     let reach = FOOT + r;
-    5.0 + FOOT - (reach * reach - h * h).sqrt()
+    let dx = -(reach * reach - h * h).sqrt();
+    let c = p3(5.0 + FOOT + dx, y, 20.0 - r);
+    let back = Vec3::new(dx, -0.6 * h, 0.8 * h) * (r / reach);
+    (c, c - back)
+}
+
+/// How far `p` lies from the nearest edge of `b`: each curve's nearest of 256 samples, then
+/// narrowed between its neighbours.
+fn off_edges(b: &Brep, p: Point3) -> f64 {
+    let mut best = f64::INFINITY;
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |k: f64| interval.min() + interval.length() * k.clamp(0.0, 1.0);
+        let far = |k: f64| (curve.point(at(k)) - p).length();
+        let near = (0..=256)
+            .map(|i| f64::from(i) / 256.0)
+            .min_by(|x, y| far(*x).total_cmp(&far(*y)))
+            .unwrap();
+        let (mut lo, mut hi) = (near - 1.0 / 256.0, near + 1.0 / 256.0);
+        for _ in 0..80 {
+            let (x, y) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if far(x) < far(y) {
+                hi = y;
+            } else {
+                lo = x;
+            }
+        }
+        best = best.min(far(f64::midpoint(lo, hi)));
+    }
+    best
 }
 
 /// The top round `r` of each of `radii` builds sound, taking the volume above.
@@ -150,8 +182,23 @@ fn top_rounds(radii: &[f64]) {
         let section = r * r * (1.0 - PI / 4.0);
         let removed = before - vol(&b);
         let rolls_at = 26.0 - (r - 1.125) / 0.75;
+        // both rails are the ball's contacts, up to the round's end on the top face at y = 26
+        let rolled = (26.0 - rolls_at).max(0.0);
+        let on_both = [12.0, 18.0, rolls_at.min(26.0) - 0.5]
+            .into_iter()
+            .chain([0.25, 0.5, 0.75].map(|f| 26.0 - rolled * (1.0 - f)));
+        for y in on_both {
+            let (c, wall) = ball(r, y);
+            for q in [p3(c.x, y, 20.0), wall] {
+                let off = off_edges(&b, q);
+                assert!(off < 1e-5, "r {r}: {q:?} off by {off}");
+            }
+        }
+        let (end, _) = ball(r, 26.0);
+        let off = off_edges(&b, p3(end.x, 26.0, 20.0));
+        assert!(off < 1e-5, "r {r}: the round's end on the top off by {off}");
         let bound = if rolls_at < 26.0 {
-            let shift = ball_x(r, 26.0) - (5.0 - r);
+            let shift = end.x - (5.0 - r);
             (26.0 - rolls_at) * shift * (PI * r / 2.0 + r)
         } else {
             1e-6
@@ -170,10 +217,9 @@ fn a_top_round_short_of_the_earlier_foot_round_takes_its_sections() {
     top_rounds(&[1.0]);
 }
 
-/// r 1.2 to 2: the ball rolls onto the foot round before the end. scx refuses r 1.2 with
-/// `Corner { kind: End(RunsOut) }`; the pin builds all four (#29742).
+/// r 1.2 to 2: the ball rolls onto the foot round before the end, whose face cuts both rails
+/// (#29742, the pin's four radii).
 #[test]
-#[ignore = "PF5057 D10: scx refuses the rolled end (Corner End RunsOut) where the pin builds; row requested"]
 fn a_top_round_rolling_onto_an_earlier_foot_round_before_its_end_builds() {
     top_rounds(&[1.2, 1.4, 1.6, 2.0]);
 }

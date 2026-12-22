@@ -600,6 +600,19 @@ impl Planned {
         Some((run, None))
     }
 
+    /// The piece of the run of `e` rolled on to its end at `v` ([`Self::run_ending`]), with its
+    /// leaves; `None` where the run itself reaches that end.
+    pub(crate) fn piece_ending(&self, e: EdgeId, v: VertexId) -> Option<(&Run, &[Leave])> {
+        self.seams
+            .iter()
+            .filter(|s| s.next.is_none() && s.at.vertex == v && s.at.to == Toward::End)
+            .find_map(|s| {
+                let i = s.traced?;
+                let run = self.rolled.get(i).filter(|r| r.edge() == e)?;
+                Some((run, self.rolled_leaves(i)))
+            })
+    }
+
     /// The pieces of chained roll-ons (row `BL16u`), traced with the plan.
     pub(crate) fn rolled(&self) -> &[Run] {
         &self.rolled
@@ -725,6 +738,7 @@ fn roll_on(
         to,
         swing,
         beyond: None,
+        cut: None,
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -1206,6 +1220,7 @@ fn onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
+            cut: end_cut(body, run, vertex, rims),
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -1240,6 +1255,7 @@ fn read_onto_ends(
     ls: &[Leave],
     (tol, scale): (f64, f64),
     bend_of: &BTreeMap<EdgeId, Bend>,
+    rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Leave, Run)>, PlanError> {
@@ -1272,6 +1288,7 @@ fn read_onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
+            cut: end_cut(body, run, vertex, rims),
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -1417,6 +1434,19 @@ fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(Poi
         planes.push((plane.frame().origin(), out));
     }
     Some(planes)
+}
+
+/// Row `PF4949` (the pin's #29742): the one end face that cuts the round of `run` at its end
+/// `v` ([`crate::runout::runs_out_onto`]: the vertex's two other edges, each between a face
+/// of the run and that face). A piece rolled on toward such an end runs on past the vertex as
+/// far as the run did, until its rolled-on rail leaves the face beyond across the end face:
+/// where that face leans to the edge, the ball at the edge's end touches it short of the end
+/// face. `None` at an End at a smooth vertex, whose cap ends both rails on its own plane.
+fn end_cut(body: &Brep, run: &Run, v: VertexId, rims: &crate::closed::Rims<'_>) -> Option<FaceId> {
+    if rims.rolls_to_end(run.edge(), v) {
+        return None;
+    }
+    crate::runout::runs_out_onto(body, v, run.edge(), &run.faces())
 }
 
 /// Row `PF4360` (the pin's #31876, `support_plan`'s walk past a transfer): where the piece
@@ -2150,6 +2180,7 @@ fn back_on(
             to: Toward::Join,
             swing: 0.0,
             beyond: None,
+            cut: None,
         };
         if roll_on_next(body, t.runs(), k, at).is_some() {
             return Ok(Backed::Not);
@@ -2246,6 +2277,7 @@ fn onto_links(
                 to: Toward::Join,
                 swing: 0.0,
                 beyond: None,
+                cut: None,
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -2317,6 +2349,7 @@ fn joins_read(
                     to: Toward::Join,
                     swing: 0.0,
                     beyond: None,
+                    cut: None,
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
@@ -3405,7 +3438,9 @@ fn plan_body(
                         // (18823's slope link, on the round at its middle)
                         (None, None) => {
                             let at = (tolerance.mm(), a.size.scale().mm());
-                            read_onto_ends(body, ask, &t, k, &ls, at, &bend_of, budget, stop)?
+                            read_onto_ends(
+                                body, ask, &t, k, &ls, at, &bend_of, &rims, budget, stop,
+                            )?
                         }
                         _ => Vec::new(),
                     };
