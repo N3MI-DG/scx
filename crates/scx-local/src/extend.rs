@@ -157,6 +157,7 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
+use crate::turns::{from_on, holds_step, param_tol, past};
 
 mod curved;
 mod each_other;
@@ -2088,31 +2089,6 @@ impl Grow<'_, '_> {
     }
 }
 
-/// `t` moved by whole periods `per` into `[from, from + per)`, in one step however far off it
-/// is; `t` itself, bit for bit, where it lies there.
-fn from_on(t: f64, from: f64, per: f64) -> f64 {
-    t - per * ((t - from) / per).floor()
-}
-
-/// `t` moved by whole periods `per` into `(from, from + per]`, as [`from_on`].
-fn past(t: f64, from: f64, per: f64) -> f64 {
-    t - per * (((t - from) / per).ceil() - 1.0)
-}
-
-/// Whether the parameters at both ends of `over` tell a step of `eps` apart.
-fn holds_step(over: &Extent1d, eps: f64) -> bool {
-    [over.min(), over.max()]
-        .iter()
-        .all(|t| t + eps > *t && t - eps < *t)
-}
-
-/// `tol` as a step of `curve`'s parameter at the start of `over`.
-fn param_tol(curve: &Curve, over: &Extent1d, tol: f64) -> f64 {
-    tol / curve.jet::<1>(over.min(), Approach::Above).d[0]
-        .length()
-        .max(tol)
-}
-
 /// The pin's `near` (ops `extend.rs`): an edge within ten tolerances of a box side runs along
 /// it.
 const NEAR: f64 = 10.0;
@@ -3943,25 +3919,6 @@ mod tests {
     use scx_ssi::analytic::{Contact, IntersectionCurve};
 
     use super::*;
-
-    /// Row `PF6607`: a parameter any number of turns off is brought back in one step (turn by
-    /// turn, 1e17 less a period of 1 is 1e17 again), one in place is left bit for bit, and a
-    /// range out there no longer holds a small step.
-    #[test]
-    fn a_parameter_many_turns_off_is_brought_back_in_one_step() {
-        for t in [0.25, 1.25, -7.75, 3.0e9 + 0.25, -3.0e9 + 0.25] {
-            assert_eq!(from_on(t, 0.0, 1.0), 0.25);
-            assert_eq!(past(t, 0.0, 1.0), 0.25);
-        }
-        assert_eq!((from_on(2.0, 1.0, 1.0), past(2.0, 1.0, 1.0)), (1.0, 2.0));
-        assert_eq!(from_on(0.1 + 0.2, 0.0, 1.0), 0.1 + 0.2);
-        for t in [1.0e17, -1.0e17, 1.0e300] {
-            assert!((0.0..1.0).contains(&from_on(t, 0.0, 1.0)), "{t}");
-        }
-        let at = |t: f64| Extent1d::new(t, t + 64.0).unwrap();
-        assert!(holds_step(&at(0.0), 1e-7) && holds_step(&at(-1.0e6), 1e-7));
-        assert!(!holds_step(&at(1.0e17), 1e-7) && !holds_step(&at(-1.0e17), 1e-7));
-    }
 
     /// Row `PF1492`: the mate takes the section piece nearest the edge's middle by the piece
     /// itself. A line piece far along its line (10 to 20) whose line runs through the middle
