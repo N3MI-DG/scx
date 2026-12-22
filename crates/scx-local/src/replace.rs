@@ -149,7 +149,7 @@ mod kept;
 mod nodes;
 mod reach;
 #[cfg(test)]
-mod retry_tests;
+pub(crate) mod retry_tests;
 mod saddle_end;
 mod split;
 mod step;
@@ -975,7 +975,7 @@ fn replace_placed(
     // (the pin's `clear_sphere_poles`); the placement is kept.
     let placed = crate::seams::poles::clear(body, with, replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let first = match crate::seams::clear(body, with, replaced, cx) {
+    let first = match crate::seams::clear(body, with, replaced, cx)? {
         None => replace_parting(body, with, known, cx),
         Some(cleared) => replace_parting(&cleared.body, with, known, cx)
             .map(|(done, touched)| (crate::seams::back(cleared, done, cx), touched)),
@@ -1021,7 +1021,7 @@ fn seams_turned_clear(
     known: &mut Known,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Parted>, LocalError> {
-    let Some((cleared, aligned)) = crate::seams::clear_moving(body, with, replaced, cx) else {
+    let Some((cleared, aligned)) = crate::seams::clear_moving(body, with, replaced, cx)? else {
         return Ok(None);
     };
     let (done, touched) = match replace_parting(&cleared.body, &aligned, known, cx) {
