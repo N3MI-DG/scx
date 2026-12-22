@@ -142199,22 +142199,21 @@ read as lines in space. No solidcore or new external dependency; trigonometry by
 
 - `scx_dxf::object_frame`: the arbitrary axis algorithm as a `Frame`, made once an entity. The pin works
   the axes out again for every point. `None` for no direction; the caller names its default.
-- `scx_dxf::{arc_pieces, circle_pieces}`: an `ARC` or `CIRCLE` as three-point arcs, by degree trigonometry, so quarter
-  turns are exact and the halves of a circle meet exactly. Angles are read modulo 360, and ends a sketch
-  takes as one point are a whole turn (docs/12 `dxf-arc-angles-not-modulo-a-turn`,
-  `dxf-nearly-whole-arc-lost`). A value that is not finite is `NoArc::BadValue`.
-  An arc over 359.9 degrees is two halves too: three points whose ends all but meet do not hold its
-  centre (docs/12 `dxf-nearly-whole-arc-off-its-centre`). The limit is an angle, so a drawing gives the
-  same pieces wherever it lies. A bulge that nearly closes keeps the ends the file gives: the file itself
-  holds its centre no better.
-  Whole turns are told by `start_and_sweep`, from the two directions, each brought within a turn by itself:
-  1e-9 degrees short of a turn or less, or 3.6e-11 past it or less (360 rounded up). The allowance is of one
-  turn, however many the angles hold. A short arc across 0 stays one. Where the directions are that close, the
-  angles as written decide: a turn or more apart (0 to 360, 360 to 0) they are a whole turn; side by side
-  (0 to 1e-11) they are an arc that short.
-  Equal angles have no length, `NoArc::Degenerate`, for the caller to name in its report; so has an arc whose
-  ends round to one point. The pin draws a circle for equal angles here and none in its 2-D reader; which is
-  meant is an open question (12-22). A `CIRCLE` has its own entry, so it never depends on the answer.
+- `scx_dxf::{arc_pieces, circle_pieces}`: an `ARC` or `CIRCLE` as three-point arcs, by degree trigonometry, so
+  quarter turns are exact and the halves of a circle meet exactly. A value that is not finite is `NoArc::BadValue`.
+- An `ARC`'s angles (`start_and_sweep`), read modulo 360 (docs/12 `dxf-arc-angles-not-modulo-a-turn`):
+  - Written less than 1e-9 degrees apart they are one angle, to a writer's rounding, and the arc has no length:
+    `NoArc::Degenerate`, for the caller to name as skipped (Brett, 12-22, as AutoCAD does). The pin draws a circle.
+  - Written apart but in one direction (0 to 360, 0 to 720, 360 to 0), to 3.6e-11 degrees (1e-13 of a turn, the pin's
+    2-D allowance), they are a turn or more apart: the circle.
+- An arc just short of a turn (docs/12 `dxf-nearly-whole-arc-lost`, `dxf-nearly-whole-arc-off-its-centre`):
+  - Over 359 degrees with its ends under 0.001 mm apart, it is closed: the file's own circle, as a `CIRCLE` is
+    (Brett, 12-22: repair it, do not split it). Below the sketch's `MEET` it closes at any sweep over a half turn.
+    The gap is `2 r sin((360 - sweep) / 2)` in millimetres of the sketch, so the call takes the scale; it is told
+    before a point is rounded, so it does not depend on the place. `ClosedGap` has the gap, the limit and the ends
+    as written, for the import report and for the caller to see whether another entity met one.
+  - Any other is one arc where three points hold its centre and plane to 1e-6 mm: the points' rounding times the
+    diameter over the gap. Else two halves of one entity. `ends_lost` tells of ends one point to the sketch there.
 - `scx_dxf::bulge_middle`: the chord's length cancels, so there is no root and no shortest chord.
 - `scx_dxf::WirePlacement`: pivot, turn, scale, move. The turn is in degrees (the caller has them), exact
   at a quarter turn. Each point is measured from the pivot first, as in the pin.

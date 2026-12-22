@@ -63,7 +63,10 @@ pub use number::{MIN_ELLIPSE_RATIO, dxf_encoding, spell_real};
 pub use parse::read;
 pub use place::{Expanded, RefusalCause, Refused, Transform2};
 pub use reader::{Item, Reader};
-pub use space::{NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces, object_frame};
+pub use space::{
+    ArcPieces, ClosedGap, NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces,
+    object_frame,
+};
 pub use text::{CodePage, DecodeError, Encoding, RawName, decode};
 pub use tokens::{Format, Group, Tokens, Value, ValueKind, value_kind};
 pub use units::Units;

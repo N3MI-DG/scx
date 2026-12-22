@@ -14,7 +14,9 @@
     clippy::indexing_slicing
 )]
 
-use scx_dxf::{NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces, object_frame};
+use scx_dxf::{
+    ArcPieces, NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces, object_frame,
+};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
@@ -31,6 +33,14 @@ fn p3(x: f64, y: f64, z: f64) -> Point3 {
 
 fn near3(a: Point3, b: Point3, tol: f64) {
     assert!(a.distance(b) <= tol, "{a:?} against {b:?}");
+}
+
+/// An arc held by one triple, in a drawing in millimetres.
+fn one(centre: Point3, radius: f64, degrees: [f64; 2], frame: &Frame) -> [Point3; 3] {
+    match arc_pieces(centre, radius, degrees, frame, 1.0) {
+        Ok(ArcPieces::One(points)) => points,
+        other => panic!("{degrees:?} on {radius}: {other:?}"),
+    }
 }
 
 fn is_arc([a, m, b]: [Point3; 3]) -> bool {
@@ -77,10 +87,7 @@ fn the_x_axis_changes_its_reference_at_a_64th() {
 #[test]
 fn an_arc_is_bounded_by_its_extent_not_by_its_three_points() {
     let centre = p3(0.0, 0.0, 5.0);
-    let pieces = arc_pieces(centre, 10.0, [0.0, 270.0], &UP).unwrap();
-    let [[a, m, b]] = pieces[..] else {
-        panic!("{pieces:?}")
-    };
+    let [a, m, b] = one(centre, 10.0, [0.0, 270.0], &UP);
     let e = arc_from_3_points(a, m, b).unwrap().extent().unwrap();
     near3(e.min(), p3(-10.0, -10.0, 5.0), 1e-9);
     near3(e.max(), p3(10.0, 10.0, 5.0), 1e-9);
@@ -92,17 +99,16 @@ fn an_arc_is_bounded_by_its_extent_not_by_its_three_points() {
 #[test]
 fn an_arc_and_a_bulge_give_their_middle_points() {
     // Quarter circle of radius 2 about (1, 1, 5), from 0 to 90 degrees: its ends are exact.
-    let quarter = arc_pieces(p3(1.0, 1.0, 5.0), 2.0, [0.0, 90.0], &UP).unwrap();
+    let quarter = one(p3(1.0, 1.0, 5.0), 2.0, [0.0, 90.0], &UP);
     let r2 = 2.0_f64.sqrt();
-    assert_eq!(quarter.len(), 1);
-    assert_eq!(quarter[0][0], p3(3.0, 1.0, 5.0));
-    near3(quarter[0][1], p3(1.0 + r2, 1.0 + r2, 5.0), 1e-15);
-    assert_eq!(quarter[0][2], p3(1.0, 3.0, 5.0));
+    assert_eq!(quarter[0], p3(3.0, 1.0, 5.0));
+    near3(quarter[1], p3(1.0 + r2, 1.0 + r2, 5.0), 1e-15);
+    assert_eq!(quarter[2], p3(1.0, 3.0, 5.0));
     // An end angle below the start runs through 0.
-    let through_0 = arc_pieces(Point3::ORIGIN, 1.0, [270.0, 90.0], &UP).unwrap();
+    let through_0 = one(Point3::ORIGIN, 1.0, [270.0, 90.0], &UP);
     assert_eq!(
         through_0,
-        [[p3(0.0, -1.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)]]
+        [p3(0.0, -1.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)]
     );
 
     // A half circle (bulge 1) counter-clockwise from (0, 0) to (2, 0) passes below the chord;
@@ -145,39 +151,37 @@ fn a_segment_of_no_length_or_a_bad_number_has_no_middle() {
 }
 
 #[test]
-fn a_nearly_straight_run_is_not_an_arc_and_a_full_turn_is_two_halves() {
+fn a_nearly_straight_run_is_not_an_arc() {
     // 100 mm with a bulge of 1e-8: a radius of about 2.5e9, outside what a sketch holds.
     let (a, b) = (Point3::ORIGIN, p3(100.0, 0.0, 0.0));
     let of = |bulge| [a, bulge_middle(a, b, bulge, &UP).unwrap(), b];
     assert!(!is_arc(of(1e-8)));
     assert!(is_arc(of(0.5)));
-    // 0 to 360 is a full turn, however it is written; 0 to 359 is one arc.
+}
+
+/// Angles written a turn or more apart in one direction are the entity's circle, as a `CIRCLE` is.
+#[test]
+fn an_arc_of_a_whole_turn_is_its_circle() {
     let c = p3(1.0, 2.0, 3.0);
+    let halves = circle_pieces(c, 5.0, &UP).unwrap();
     for turn in [
         [0.0, 360.0],
         [30.0, 390.0],
         [-90.0, 270.0],
-        [0.1, 0.1 - 1e-12],
+        [360.0, 0.0],
+        [0.0, 720.0],
+        [30.0, 750.0],
+        [0.0, 360_000_000_000_000.0],
         // 360 rounded, up and down.
         [0.0, 360.000_000_000_000_06],
         [0.0, 359.999_999_999_999_94],
-        [360.0, 0.0],
-        [0.0, 720.0],
+        [200.0, 560.000_000_000_000_1],
     ] {
-        let halves = arc_pieces(c, 5.0, turn, &UP).unwrap();
-        assert_eq!(halves.len(), 2, "{turn:?}");
-        assert!(halves.iter().all(|h| is_arc(*h)), "{turn:?}");
-        // They close exactly, and between them fill the circle's box.
-        assert_eq!((halves[0][2], halves[1][2]), (halves[1][0], halves[0][0]));
-        let boxes = [0, 1].map(|i| {
-            let [a, m, b] = halves[i];
-            arc_from_3_points(a, m, b).unwrap().extent().unwrap()
-        });
-        let whole = boxes[0].union(boxes[1]);
-        near3(whole.min(), p3(-4.0, -3.0, 3.0), 1e-12);
-        near3(whole.max(), p3(6.0, 7.0, 3.0), 1e-12);
+        let got = arc_pieces(c, 5.0, turn, &UP, 1.0);
+        let closed = None;
+        assert_eq!(got, Ok(ArcPieces::Whole { halves, closed }), "{turn:?}");
     }
-    assert_eq!(arc_pieces(c, 5.0, [0.0, 359.0], &UP).unwrap().len(), 1);
+    one(c, 5.0, [0.0, 359.0], &UP);
 }
 
 /// A `CIRCLE` says it is one: it asks nothing of angles.
@@ -192,7 +196,10 @@ fn a_circle_is_two_halves_that_close() {
             [p3(-4.0, 2.0, 3.0), p3(1.0, -3.0, 3.0), p3(6.0, 2.0, 3.0)],
         ]
     );
-    assert_eq!(arc_pieces(c, 5.0, [0.0, 360.0], &UP).unwrap(), halves);
+    let boxes = halves.map(|[a, m, b]| arc_from_3_points(a, m, b).unwrap().extent().unwrap());
+    let whole = boxes[0].union(boxes[1]);
+    near3(whole.min(), p3(-4.0, -3.0, 3.0), 1e-12);
+    near3(whole.max(), p3(6.0, 7.0, 3.0), 1e-12);
     for (centre, radius) in [
         (p3(f64::NAN, 2.0, 3.0), 5.0),
         (c, f64::NAN),
@@ -209,92 +216,165 @@ fn a_circle_is_two_halves_that_close() {
     }
 }
 
-/// Equal angles say nothing of a turn: a writer may have dropped one, or a trim have left no arc.
-/// Nothing is drawn, and the caller can name the entity.
+/// Two angles written as one, to a writer's rounding, are no arc: nothing is drawn, and the caller
+/// can name the entity.
 #[test]
 fn an_arc_of_equal_angles_has_no_length() {
     let c = p3(1.0, 2.0, 3.0);
-    for angle in [0.0, 30.0, -90.0, 360.0, 390.0, f64::MAX] {
-        let got = arc_pieces(c, 5.0, [angle, angle], &UP);
-        assert_eq!(got, Err(NoArc::Degenerate), "{angle}");
+    for (from, to) in [
+        (0.0, 0.0),
+        (0.0, -0.0),
+        (30.0, 30.0),
+        (390.0, 390.0),
+        (f64::MAX, f64::MAX),
+        (0.0, 1e-11),
+        (0.1, 0.1 - 1e-12),
+        (720.0, 720.000_000_000_5),
+    ] {
+        let got = arc_pieces(c, 5.0, [from, to], &UP, 1.0);
+        assert_eq!(got, Err(NoArc::Degenerate), "{from} to {to}");
     }
-    assert_eq!(arc_pieces(c, 5.0, [0.0, -0.0], &UP), Err(NoArc::Degenerate));
-}
-
-/// Angles 1e-11 degrees apart are an arc that short, not the turn that 0 to 360 rounded up is,
-/// though both end in one direction to a ten-billionth.
-#[test]
-fn a_tiny_arc_is_not_a_whole_turn() {
-    for (from, to) in [(0.0, 1e-11), (-5e-12, 5e-12), (0.0, 3.5e-11)] {
-        let pieces = arc_pieces(Point3::ORIGIN, 5.0, [from, to], &UP).unwrap();
-        let [[a, m, b]] = pieces[..] else {
-            panic!("{from} to {to}: {pieces:?}")
-        };
-        let length = 5.0 * f64::to_radians(to - from);
-        assert!((a.distance(b) - length).abs() < 1e-15, "{from} to {to}");
-        assert!(
-            (a.distance(m) - length * 0.5).abs() < 1e-15,
-            "{from} to {to}"
-        );
-    }
-    // Too short for its place: 1.7e-13 of arc where an f64 steps by 1.2e-7.
+    // Past the rounding it is a short arc, as is one across 0.
+    let [a, _, b] = one(Point3::ORIGIN, 5.0, [0.0, 2e-9], &UP);
+    assert!((a.distance(b) - 5.0 * 2e-9_f64.to_radians()).abs() < 1e-15);
+    one(
+        Point3::ORIGIN,
+        5.0,
+        [359.999_999_999_9, 0.000_000_000_1],
+        &UP,
+    );
+    // Too short for its place: 1.7e-10 of arc where an f64 steps by 1.2e-7.
     let far = p3(1e9, 1e9, 0.0);
-    let got = arc_pieces(far, 1.0, [30.0, 30.000_000_000_01], &UP);
+    let got = arc_pieces(far, 1.0, [30.0, 30.000_000_01], &UP, 1.0);
     assert_eq!(got, Err(NoArc::Degenerate));
 }
 
-/// An arc short of a whole turn by 1e-8 degrees on a radius of 1: its ends are 1.7e-10 apart, one
-/// point to a sketch. SolidCraft's gives one arc that no sketch takes, and the circle is lost.
-#[test]
-fn ends_a_sketch_takes_as_one_point_are_a_whole_turn() {
-    let nearly = [0.0, 360.0 - 1e-8];
-    let halves = arc_pieces(Point3::ORIGIN, 1.0, nearly, &UP).unwrap();
-    assert_eq!(halves.len(), 2);
-    assert!(halves.iter().all(|h| is_arc(*h)));
-    assert_eq!(halves[1][2], halves[0][0]);
-    // On a radius of 100 they are 1.7e-8 apart, two points: the arc stays open.
-    let open = arc_pieces(Point3::ORIGIN, 100.0, nearly, &UP).unwrap();
-    let gap = open[1][2].distance(open[0][0]);
-    assert!((gap - 1e-6_f64.to_radians()).abs() < 1e-13, "{gap}");
-    // Ends as near each other on a short arc are a short arc.
-    let short = arc_pieces(Point3::ORIGIN, 1.0, [0.0, 1e-8], &UP).unwrap();
-    assert_eq!(short.len(), 1);
-    let across_0 = [359.999_999_999_9, 0.000_000_000_1];
-    let short = arc_pieces(Point3::ORIGIN, 1e6, across_0, &UP).unwrap();
-    assert_eq!(short.len(), 1);
+/// The degrees an arc on `radius` leaves out of its turn when its ends are `chord` apart.
+fn left_out(chord: f64, radius: f64) -> f64 {
+    2.0 * (chord / (2.0 * radius)).asin().to_degrees()
 }
 
-/// Every arc comes back on its own centre and radius, however near its ends are, far from the
-/// origin and on a tilted plane. As one triple of points the last two sweeps miss by up to 0.03.
+/// Ends under 0.001 mm apart on a nearly whole arc are a circle its writer did not close: it is
+/// the `CIRCLE` of the file's own centre and radius, and the gap is told. The same drawing moved,
+/// tilted or in inches gives the same answer.
 #[test]
-fn a_nearly_whole_arc_keeps_its_centre() {
+fn a_nearly_whole_arc_is_closed_under_a_thousandth_and_open_at_it() {
     let tilted = object_frame(Vec3::new(0.3, 0.4, 0.8)).unwrap();
-    let c = p3(987.3, 912.7, 951.1);
-    for frame in [UP, tilted] {
-        let centre = frame.to_world(c);
-        for radius in [1.0, 5.0, 100.0] {
-            // The last leaves the ends 2e-9 apart.
-            let least = (2e-9_f64 / radius).to_degrees();
-            for (left_out, count) in [(90.0, 1), (0.1001, 1), (0.0999, 2), (1e-3, 2), (least, 2)] {
-                for from in [0.0, 17.3, 201.9] {
-                    let turn = [from, from + 360.0 - left_out];
-                    let pieces = arc_pieces(c, radius, turn, &frame).unwrap();
-                    let at = format!("r {radius}, {turn:?}");
-                    assert_eq!(pieces.len(), count, "{at}");
-                    for &[a, m, b] in &pieces {
-                        let arc = arc_from_3_points(a, m, b).unwrap();
-                        assert!(arc.centre.distance(centre) < MEET, "{at}: {arc:?}");
-                        assert!((arc.radius - radius).abs() < MEET, "{at}: {arc:?}");
+    for (mm, frame) in [(1.0, UP), (1.0, tilted), (25.4, UP), (25.4, tilted)] {
+        for centre in [Point3::ORIGIN, p3(987.3, 912.7, 951.1)] {
+            for radius_mm in [1.0, 100.0, 1000.0] {
+                let radius = radius_mm / mm;
+                for gap in [2e-9, 1e-6, 0.000_99, 0.001_01] {
+                    let from = 17.3;
+                    let turn = [from, from + 360.0 - left_out(gap / mm, radius)];
+                    let got = arc_pieces(centre, radius, turn, &frame, mm).unwrap();
+                    let at = format!("{gap} on {radius_mm}, {mm} mm: {got:?}");
+                    if gap > 1e-3 {
+                        assert!(!matches!(got, ArcPieces::Whole { .. }), "{at}");
+                        continue;
                     }
-                    assert!(pieces.windows(2).all(|p| p[0][2] == p[1][0]), "{at}");
-                    let ends = [pieces[0][0], pieces[count - 1][2]];
-                    let chord = 2.0 * radius * (left_out.to_radians() * 0.5).sin();
-                    let gap = ends[0].distance(ends[1]);
-                    assert!((gap - chord).abs() < 1e-11, "{at}: {gap} for {chord}");
+                    let ArcPieces::Whole {
+                        halves,
+                        closed: Some(closed),
+                    } = got
+                    else {
+                        panic!("{at}")
+                    };
+                    assert_eq!(Some(halves), circle_pieces(centre, radius, &frame), "{at}");
+                    // An angle near 377 steps by 5.7e-14 degrees.
+                    let step = 1e-13_f64.to_radians() * radius_mm;
+                    assert!((closed.gap - gap).abs() < 2.0 * step + 1e-15, "{at}");
+                    assert_eq!(closed.limit, 1e-3);
+                    let apart = closed.ends[0].distance(closed.ends[1]) * mm;
+                    assert!((apart - gap).abs() < 1e-11, "{at}: {apart}");
                 }
             }
         }
     }
+}
+
+/// On a radius of 0.0005 the ends of three quarters of a circle are 0.0007 apart, and are meant; a
+/// short arc's are as near on any radius. Ends a sketch takes as one point close either way.
+#[test]
+fn a_small_gap_closes_only_a_nearly_whole_arc() {
+    let (o, radius) = (Point3::ORIGIN, 0.000_5);
+    let [a, _, b] = one(o, radius, [0.0, 270.0], &UP);
+    near3(a, p3(radius, 0.0, 0.0), 0.0);
+    near3(b, p3(0.0, -radius, 0.0), 0.0);
+    one(o, 100.0, [0.0, left_out(0.000_707, 100.0)], &UP);
+    // In metres that arc is half a metre across.
+    let metres = arc_pieces(o, radius, [0.0, 270.0], &UP, 1000.0).unwrap();
+    assert_eq!(metres, ArcPieces::One(one(o, radius, [0.0, 270.0], &UP)));
+    let tiny = arc_pieces(o, 5e-10, [0.0, 270.0], &UP, 1.0).unwrap();
+    let ArcPieces::Whole {
+        closed: Some(closed),
+        ..
+    } = tiny
+    else {
+        panic!("{tiny:?}")
+    };
+    assert_eq!(closed.limit, MEET);
+    assert!((closed.gap - 5e-10 * 2.0_f64.sqrt()).abs() < 1e-22);
+}
+
+/// Every arc keeps its centre, radius and plane to 1e-6 mm: by one triple of points, or by two halves
+/// where the rounding of its ends would move the circle.
+#[test]
+fn an_open_arc_keeps_its_centre_and_plane() {
+    let tilted = object_frame(Vec3::new(0.3, 0.4, 0.8)).unwrap();
+    let (mut ones, mut twos) = (0, 0);
+    for frame in [UP, tilted] {
+        for far in [0.0, 1e3, 1e6] {
+            let c = p3(far, far * 0.93, far * 0.95);
+            let centre = frame.to_world(c);
+            for radius in [1.0, 100.0, 1000.0] {
+                for gap in [1.01e-3, 1e-2, 1.0] {
+                    for k in 0..40 {
+                        let from = 0.0137 + 9.0 * f64::from(k);
+                        let turn = [from, from + 360.0 - left_out(gap, radius)];
+                        let got = arc_pieces(c, radius, turn, &frame, 1.0).unwrap();
+                        let at = format!("gap {gap} on {radius} at {far}, from {from}: {got:?}");
+                        let pieces = match got {
+                            ArcPieces::One(points) => {
+                                ones += 1;
+                                vec![points]
+                            }
+                            ArcPieces::Halves { halves, ends_lost } => {
+                                twos += 1;
+                                assert!(!ends_lost, "{at}");
+                                assert_eq!(halves[0][2], halves[1][0], "{at}");
+                                halves.to_vec()
+                            }
+                            ArcPieces::Whole { .. } => panic!("{at}"),
+                        };
+                        let apart = pieces[0][0].distance(pieces[pieces.len() - 1][2]);
+                        assert!((apart - gap).abs() < 2e-9, "{at}: {apart}");
+                        for [a, m, b] in pieces {
+                            let arc = arc_from_3_points(a, m, b).unwrap();
+                            assert!(arc.centre.distance(centre) < 1e-6, "{at}: {arc:?}");
+                            assert!((arc.radius - radius).abs() < 1e-6, "{at}: {arc:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(ones > 0 && twos > 0, "{ones} by one triple, {twos} by two");
+    // Beside the origin one triple always does, at the smallest gap that stays open.
+    let turn = [0.0, 360.0 - left_out(1.01e-3, 1000.0)];
+    one(Point3::ORIGIN, 1000.0, turn, &UP);
+    // At 1e14 an f64 steps by 0.016: the ends are one point, and that is told.
+    let lost = arc_pieces(p3(1e14, 1e14, 0.0), 1000.0, turn, &UP, 1.0).unwrap();
+    assert!(
+        matches!(
+            lost,
+            ArcPieces::Halves {
+                ends_lost: true,
+                ..
+            }
+        ),
+        "{lost:?}"
+    );
 }
 
 /// Angles are directions: any whole number of turns more or less is the same arc. SolidCraft's
@@ -303,13 +383,12 @@ fn a_nearly_whole_arc_keeps_its_centre() {
 fn an_arc_s_angles_are_read_modulo_a_turn() {
     let c = p3(1.0, 2.0, 3.0);
     for (turns, want) in [([0.0, 810.0], [0.0, 90.0]), ([0.0, -450.0], [0.0, 270.0])] {
-        let got = arc_pieces(c, 5.0, turns, &UP).unwrap();
-        assert_eq!(got, arc_pieces(c, 5.0, want, &UP).unwrap(), "{turns:?}");
+        let got = one(c, 5.0, turns, &UP);
+        assert_eq!(got, one(c, 5.0, want, &UP), "{turns:?}");
     }
-    let got = arc_pieces(c, 5.0, [-270.0, 540.0], &UP).unwrap();
-    assert_eq!(got.len(), 1);
-    near3(got[0][0], p3(1.0, 7.0, 3.0), 0.0);
-    near3(got[0][2], p3(-4.0, 2.0, 3.0), 0.0);
+    let got = one(c, 5.0, [-270.0, 540.0], &UP);
+    near3(got[0], p3(1.0, 7.0, 3.0), 0.0);
+    near3(got[2], p3(-4.0, 2.0, 3.0), 0.0);
 }
 
 /// However many turns the angles hold, each is a direction by itself: 360000000000030 is 30
@@ -331,27 +410,11 @@ fn an_arc_s_far_angles_keep_their_ends_and_sweep() {
             let (sin, cos) = deg.to_radians().sin_cos();
             p3(c.x + radius * cos, c.y + radius * sin, c.z)
         };
-        let pieces = arc_pieces(c, radius, turns, &UP).unwrap();
-        let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
-        near3(first[0], at(start), 1e-13);
-        near3(last[2], at(start + sweep), 1e-13);
+        let [a, m, b] = one(c, radius, turns, &UP);
+        near3(a, at(start), 1e-13);
+        near3(b, at(start + sweep), 1e-13);
         // The middle tells the arc from the rest of its circle.
-        let middle = if pieces.len() == 1 {
-            first[1]
-        } else {
-            first[2]
-        };
-        near3(middle, at(start + sweep * 0.5), 1e-13);
-        assert_eq!(pieces.len(), if sweep > 359.9 { 2 } else { 1 }, "{turns:?}");
-    }
-    // A turn and a writer's rounding, after any number of turns, is still a whole turn.
-    for turns in [
-        [0.0, 360_000_000_000_000.0],
-        [30.0, 750.0],
-        [200.0, 560.000_000_000_000_1],
-    ] {
-        let pieces = arc_pieces(c, radius, turns, &UP).unwrap();
-        assert_eq!(pieces[1][2], pieces[0][0], "{turns:?}");
+        near3(m, at(start + sweep * 0.5), 1e-13);
     }
 }
 
@@ -360,21 +423,27 @@ fn an_arc_of_a_bad_number_is_refused() {
     let bad_value = Err(NoArc::BadValue);
     let c = p3(1.0, 2.0, 3.0);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(arc_pieces(c, bad, [0.0, 90.0], &UP), bad_value);
-        assert_eq!(arc_pieces(c, 1.0, [bad, 90.0], &UP), bad_value);
-        assert_eq!(arc_pieces(c, 1.0, [0.0, bad], &UP), bad_value);
+        assert_eq!(arc_pieces(c, bad, [0.0, 90.0], &UP, 1.0), bad_value);
+        assert_eq!(arc_pieces(c, 1.0, [bad, 90.0], &UP, 1.0), bad_value);
+        assert_eq!(arc_pieces(c, 1.0, [0.0, bad], &UP, 1.0), bad_value);
         assert_eq!(
-            arc_pieces(p3(1.0, 2.0, bad), 1.0, [0.0, 90.0], &UP),
+            arc_pieces(p3(1.0, 2.0, bad), 1.0, [0.0, 90.0], &UP, 1.0),
             bad_value
         );
     }
+    for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(arc_pieces(c, 1.0, [0.0, 90.0], &UP, scale), bad_value);
+    }
     for radius in [0.0, -0.0, -1.0] {
-        assert_eq!(arc_pieces(c, radius, [0.0, 90.0], &UP), bad_value);
+        assert_eq!(arc_pieces(c, radius, [0.0, 90.0], &UP, 1.0), bad_value);
     }
     // A point past an f64: the start, or a point only the middle of the arc reaches.
     let far = p3(f64::MAX, 0.0, 0.0);
-    assert_eq!(arc_pieces(far, f64::MAX, [0.0, 90.0], &UP), bad_value);
-    assert_eq!(arc_pieces(far, f64::MAX, [270.0, 90.0], &UP), bad_value);
+    assert_eq!(arc_pieces(far, f64::MAX, [0.0, 90.0], &UP, 1.0), bad_value);
+    assert_eq!(
+        arc_pieces(far, f64::MAX, [270.0, 90.0], &UP, 1.0),
+        bad_value
+    );
 }
 
 #[test]

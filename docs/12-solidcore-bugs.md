@@ -5704,7 +5704,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: radius 1, 0 to 360 - 1e-8 degrees. The ends are 1.7e-10 apart.
 - Truth: a circle, to 1.7e-10.
 - solidcore (pin 784a872481, `dxf_arc_pieces`): one three-point arc. The sketch takes ends under 1e-9 apart as one point, so `is_arc` refuses it and the reader puts the 1.7e-10 chord in its place. It is a whole turn there only within 1e-9 degrees.
-- scx (PF5077): two halves where the ends are one point to a sketch: `ends_a_sketch_takes_as_one_point_are_a_whole_turn`.
+- scx (PF5077): the `CIRCLE` of the file's centre and radius, the gap closed told to the caller: `a_nearly_whole_arc_is_closed_under_a_thousandth_and_open_at_it`.
 - Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
 
 ### `dxf-short-extrusion-ignored`
@@ -5722,5 +5722,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (`cad_geom::placement3::dxf_arc_pieces`): centre (987.3, 912.7, 951.1), extrusion (0.3, 0.4, 0.8), the ends 2e-9 apart, 200 start angles.
 - Truth: the entity's own centre and radius.
 - solidcore (pin 784a872481): the circle through its three points has its centre off by up to 8.4e-4 on a radius of 5 and 2.2e-2 on a radius of 100 (2.3e-8 at 0.001 degrees short). The ends' rounding turns the chord between them. Exact arithmetic on the same three points misses by as much, so no formula for the centre mends it.
-- scx (PF5077): an arc over 359.9 degrees is two halves, the centre within 1e-9: `crates/scx-dxf/tests/space.rs` `a_nearly_whole_arc_keeps_its_centre`.
+- scx (PF5077): an arc over 359 degrees whose ends are under 0.001 mm apart in the sketch is closed, the `CIRCLE` of the file's own centre and radius (Brett, 12-22), with the gap and the limit for the import report. Any other keeps its ends and holds its centre to 1e-6 mm: one arc, or two halves where the points' rounding would move it farther (a gap of 0.00101 on a radius of 100, 1 km from the origin). `crates/scx-dxf/tests/space.rs` `a_nearly_whole_arc_is_closed_under_a_thousandth_and_open_at_it`, `an_open_arc_keeps_its_centre_and_plane`.
 - Row: none (scx right). Seen: pins 784a872481, 54472e42f5.
