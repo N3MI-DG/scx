@@ -150,7 +150,7 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     let walls = |r: &Brep| -> Vec<FaceId> {
         r.faces()
             .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect()
     };
     let (wa, wb) = (walls(&a), walls(&b));

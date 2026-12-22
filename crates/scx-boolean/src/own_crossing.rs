@@ -274,7 +274,7 @@ fn whole_ends(body: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     let mut ends: BTreeSet<FaceId> = own
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(|f| f.uses())
+        .flat_map(Face::uses)
         .flat_map(|u| u.edge().fins())
         .map(|fin| fin.face)
         .collect();
