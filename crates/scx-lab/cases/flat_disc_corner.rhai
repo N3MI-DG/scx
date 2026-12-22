@@ -10,9 +10,9 @@
 // cylinder's own bottom left on, `between(cyl, past)` would pick the flat's bottom edge as well.
 // The solid before the round is the same for every `drawn`, so the rounded one must be too. solidcore's follows the
 // cylinder's origin (docs/12 cylinder-spring-follows-its-origin): its edge there moves 0.03 mm for
-// 100 mm and its volume by up to 0.13 mm3 a corner, less than a point's allowance, so the kernel's own test
-// (scx-blend curved_setback a_set_back_corner_does_not_follow_its_cylinder_s_origin) holds that
-// to 1e-8 and the points here hold the corner's being built, clean, at the pin's volume to 1e-4.
+// 100 mm and its volume by up to 0.13 mm3 a corner, so the point drawn from 100 below expects the
+// pin's volume from 1 below, not from there. The kernel's own test (scx-blend curved_setback
+// a_set_back_corner_does_not_follow_its_cylinder_s_origin) holds one body to 1e-8.
 //
 // No closed form for the fill: a clean body is expected, never a volume or a count.
 
