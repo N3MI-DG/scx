@@ -53,7 +53,9 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use scx_brep::UseGeom;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
@@ -61,7 +63,7 @@ use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{OnSurface, Surface, curve_on_surface};
+use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
 use crate::runout::{leaving, outward};
@@ -337,8 +339,9 @@ pub(crate) fn on_tangent_plane(
     let Some(end) = plain_end(body, e, c.others()).map(|(end, _)| end) else {
         return Ok(None);
     };
-    match tangent_class(body, v, e, c.others()) {
-        Some((junction, n)) => {
+    match plan.ledge(v, e) {
+        Ledge::Open(_) => Err(end),
+        Ledge::On(junction, n) => {
             let square = corner::cap(body, plan, v, e).ok_or(end)?;
             let tol = body.resolution().approx().mm();
             // the feet and the vertex hold the cap's whole footprint (the section's arc bends
@@ -362,7 +365,7 @@ pub(crate) fn on_tangent_plane(
                 Err(end)
             }
         }
-        None => Ok(None),
+        Ledge::Not => Ok(None),
     }
 }
 
@@ -386,87 +389,458 @@ pub(crate) fn ledge_plane(
     if c.blended() != [e] {
         return None;
     }
-    let (_, n) = tangent_class(body, v, e, c.others())?;
+    let Ledge::On(_, n) = plan.ledge(v, e) else {
+        return None;
+    };
     Some((body.vertex(v)?.point(), -n))
 }
 
-/// The side edge along which a plain end's end face is a cylinder tangent to the plane through
-/// `v` square to `e` ([`corner::FLUSH`]), lying past that plane from the round
-/// ([`on_tangent_plane`]'s class), with the end face's tangent plane itself: its unit normal out
-/// past the vertex, the plane holding that side edge. `None` where the end is not of that class.
-fn tangent_class(body: &Brep, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Option<(EdgeId, Vec3)> {
-    let tol = body.resolution().approx().mm();
-    let (end, supports) = plain_end(body, e, others)?;
-    let Surface::Cylinder(cyl) = body.face(end)?.surface() else {
-        return None;
-    };
-    let out = -leaving(body, e, v)?;
-    let point = body.vertex(v)?.point();
-    let axis = Vec3::from(cyl.frame().z());
-    // the cylinder's normal at the vertex, unsigned: its radial direction there
-    let from = point - cyl.frame().origin();
-    let radial = from - axis * from.dot(axis);
-    let unit = radial.normalized()?;
-    // tangent to P at the vertex, and lying past P away from the round (its axis there).
-    // This is the tangent-plane cap's zero-tilt case only: t2 zzLY B rules the end law is the
-    // cap on F's tangent plane along the junction at any tilt, with no FLUSH or angle
-    // selection between laws; row PF6136 replaces this comparison (the cap itself is on that
-    // plane wherever the square one is not within tolerance of it, never `Cap.on` = F)
-    if unit.as_vec().cross(out).length() > corner::FLUSH || radial.dot(out) >= 0.0 {
-        return None;
+/// A plain end's class for the ledge ([`on_tangent_plane`]), read once per end when the plan is
+/// made ([`ledges`]) under the plan's budget and stop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ledge {
+    /// The end face `F` is tangent along this side edge, over the cap's reach, to one plane `P`,
+    /// square to the edge to [`corner::FLUSH`], and lies past it from the round there: the
+    /// round ends on `P`, given by its unit normal out past the vertex.
+    On(EdgeId, Vec3),
+    /// No such end: the round ends as any other plain end.
+    Not,
+    /// The end's topology is of the class, but the reads of `F` neither prove nor rule out
+    /// its geometry (an inversion not found, a cone not proved within the pieces' limit, or no
+    /// box for the face's reach): refused by the end face, never taken as either law.
+    Open(FaceId),
+}
+
+/// The ledge class of the plain end of `e` at each vertex of `plan` where one round ends
+/// alone ([`tangent_class`]), each read once.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+pub(crate) fn ledges(
+    body: &Brep,
+    plan: &Plan,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(VertexId, EdgeId, Ledge)>, SurfaceError> {
+    let mut out = Vec::new();
+    for c in plan.corners() {
+        let &[e] = c.blended() else {
+            continue;
+        };
+        let class = tangent_class(body, plan, c.vertex(), e, c.others(), budget, stop)?;
+        if class != Ledge::Not {
+            out.push((c.vertex(), e, class));
+        }
     }
-    // the side edge on a support that is a line along the axis: F's generator through the
-    // vertex, so F's tangent plane is P all along it; and a sharp edge there, the support's
+    Ok(out)
+}
+
+/// The side edge along which a plain end's end face `F` is tangent to the plane `P` through
+/// `v` square to `e`, curving away past `P` from the round ([`on_tangent_plane`]'s class).
+///
+/// Read from `F`'s surface as it is stored, whatever its kind (row `PF6272`), so a cylinder and
+/// its exact NURBS image answer alike; no surface is recognized as another kind. The topology
+/// first: the side edge `L` a line of `F` in `P`, on a support `F` meets sharply at `v`, and
+/// `F`'s trace on the other support leaving on the wall's open side. Then `F`'s geometry over
+/// the cap's reach, the ball about `v` holding the cap's triangle (its farthest foot), or the
+/// whole face where the plan has no cap at `v`:
+///
+/// - **tangent along `L`** ([`tangent_along`]): over pieces of `L`'s pcurve on `F`, `F`'s
+///   normals proved within an angle of `P`'s whose tilt across the reach stays within the
+///   resolution;
+/// - **past `P`** ([`past_plane`]): over cells of `F` in the reach, no point proved back
+///   through `P` toward the round by more than the resolution, and some point proved past it
+///   by more (an exact plane's NURBS image, within the resolution of `P` everywhere, is no
+///   such end: the cut by it is the cap's plane already).
+///
+/// Every bound is in the resolution, over the reach the cap needs: how long the side edge
+/// runs on past the reach does not change the class (t2 1221zzSF). A read neither proves nor
+/// rules out is [`Ledge::Open`].
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+fn tangent_class(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Ledge, SurfaceError> {
+    let tol = body.resolution().approx().mm();
+    let Some((end, supports)) = plain_end(body, e, others) else {
+        return Ok(Ledge::Not);
+    };
+    let (Some(face), Some(leave), Some(vertex)) =
+        (body.face(end), leaving(body, e, v), body.vertex(v))
+    else {
+        return Ok(Ledge::Not);
+    };
+    // perf: an exact plane is within the resolution of P wherever it is tangent to it, so
+    // `past_plane` would answer no ledge: not read (the same class, without the cap's build)
+    if matches!(face.surface(), Surface::Plane(_)) {
+        return Ok(Ledge::Not);
+    }
+    let out = -leave;
+    let point = vertex.point();
+    // the side edge: a line of F in P, on a support with a sharp edge there, the support's
     // normal at the vertex off P's (a support F runs on from smoothly, an earlier round's
     // tangent face, is no such end: the round ends on F as before)
-    let wall_of = |y: EdgeId| -> Option<FaceId> {
-        let g = body.edge(y)?;
-        if !is_line(g, tol) || leaving(body, y, v)?.cross(axis).length() > corner::FLUSH {
-            return None;
-        }
-        g.fins()
-            .map(|f| f.face)
-            .find(|&f| supports.contains(&f) && sharp_to(body, f, point, out))
+    let in_plane = |y: EdgeId| {
+        body.edge(y).is_some_and(|g| {
+            is_line(g, tol)
+                && g.fins().any(|f| f.face == end)
+                && leaving(body, y, v).is_some_and(|d| d.dot(out).abs() <= corner::FLUSH)
+        })
     };
-    let (junction, wall) = others.iter().find_map(|&y| wall_of(y).map(|w| (y, w)))?;
+    let Some(junction) = others.iter().copied().find(|&y| in_plane(y)) else {
+        return Ok(Ledge::Not);
+    };
+    let mut wall = None;
+    for f in body
+        .edge(junction)
+        .into_iter()
+        .flat_map(|g| g.fins().map(|f| f.face))
+    {
+        if !supports.contains(&f) {
+            continue;
+        }
+        match tangent_outward_by(body, f, v, None, budget, stop)? {
+            Some(m) if m.cross(out).length() > corner::FLUSH => wall = Some(f),
+            Some(_) => {}
+            None => return Ok(Ledge::Open(end)),
+        }
+    }
+    let Some(wall) = wall else {
+        return Ok(Ledge::Not);
+    };
     // and F leaves the other support `S` on the wall's open side: the trace of F on `S` at the
     // vertex, F's other edge there, runs away from the round's side of the wall. Where it runs
     // into that side, F is a wall standing across `S`'s strip the round runs on (a boss over a
     // top face, an arc cut into a plate), and the round runs on to it as before
-    let other = supports.into_iter().find(|&f| f != wall)?;
-    let trace = others.iter().copied().find(|&y| {
+    let Some(other) = supports.into_iter().find(|&f| f != wall) else {
+        return Ok(Ledge::Not);
+    };
+    let Some(trace) = others.iter().copied().find(|&y| {
         y != junction
             && body
                 .edge(y)
                 .is_some_and(|g| g.fins().any(|f| f.face == other))
-    })?;
-    let open = crate::cliff::outward_at(body, wall, point)?;
-    if leaving(body, trace, v)?.dot(open).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return None;
+    }) else {
+        return Ok(Ledge::Not);
+    };
+    let Some(open) = tangent_outward_by(body, wall, v, None, budget, stop)? else {
+        return Ok(Ledge::Open(end));
+    };
+    if leaving(body, trace, v).is_none_or(|d| d.dot(open) <= 0.0) {
+        return Ok(Ledge::Not);
     }
-    // the tangent plane holding the junction's own line: the radial direction less its part
-    // along it, turned out past the vertex (`radial` points in, above)
-    let along = leaving(body, junction, v)?;
-    let n = -unit.as_vec();
-    let n = (n - along * n.dot(along)).normalized()?.as_vec();
-    Some((junction, if n.dot(out) < 0.0 { -n } else { n }))
+    // `P`: F's own tangent plane holding the side edge's line, square to `e` to FLUSH only (row
+    // PF6378): F's normal at the vertex less its part along that line, out past the vertex.
+    // This is the tangent-plane cap's zero-tilt case only: t2 zzLY B rules the end law is the
+    // cap on that plane at any tilt, with no FLUSH or angle selection between laws; row PF6136
+    // replaces this comparison
+    let (Some(normal), Some(line)) = (
+        tangent_outward_by(body, end, v, Some(junction), budget, stop)?,
+        leaving(body, junction, v),
+    ) else {
+        return Ok(Ledge::Open(end));
+    };
+    let Some(n) = (normal - line * normal.dot(line)).normalized() else {
+        return Ok(Ledge::Open(end));
+    };
+    let n = n.as_vec();
+    if n.cross(out).length() > corner::FLUSH {
+        return Ok(Ledge::Not);
+    }
+    let out = if n.dot(out) < 0.0 { -n } else { n };
+    // the reach: the ball about the vertex holding the cap's triangle. Where the plan has no
+    // cap there, the whole face: a face proved within the resolution of `P` over it (a plane's
+    // exact NURBS image) is no ledge and ends as any plain end; one of the class is refused by
+    // its end face ([`on_tangent_plane`], no cap to build), as is one the reads leave open
+    let s = face.surface();
+    let rho = if let Some(cap) = corner::cap(body, plan, v, e) {
+        cap.spokes
+            .iter()
+            .map(|s| (s.foot - point).length())
+            .fold(0.0, f64::max)
+    } else {
+        let Some(bx) = face.uv_box().and_then(|uv| s.box_over(uv)) else {
+            return Ok(Ledge::Open(end));
+        };
+        let (lo, hi) = (bx.min(), bx.max());
+        Vec3::new(
+            (point.x - lo.x).abs().max((hi.x - point.x).abs()),
+            (point.y - lo.y).abs().max((hi.y - point.y).abs()),
+            (point.z - lo.z).abs().max((hi.z - point.z).abs()),
+        )
+        .length()
+    };
+    let reach = Reach {
+        o: point,
+        out,
+        rho,
+        tol,
+    };
+    let Some((pcurve, over)) = face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| u.edge().id() == junction)
+        .find_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, interval } => Some((curve.clone(), *interval)),
+            UseGeom::Point(_) => None,
+        })
+    else {
+        return Ok(Ledge::Open(end));
+    };
+    let along = tangent_along(s, &pcurve, [over.min(), over.max()], reach, budget, stop)?;
+    let past = match along {
+        Reading::Holds => match face.uv_box() {
+            Some(uv) => {
+                let mut sides = face.cell_sides();
+                past_plane(s, uv, &mut |c| sides.side_of(c), reach, budget, stop)?
+            }
+            None => Reading::Open,
+        },
+        other => other,
+    };
+    Ok(match past {
+        Reading::Holds => Ledge::On(junction, out),
+        Reading::Fails => Ledge::Not,
+        Reading::Open => Ledge::Open(end),
+    })
 }
 
-/// Whether face `f`'s normal at `q` (on it) is proved off the line of `n`: `f` a plane, or a
-/// cylinder; any other surface is not read, and answers no.
-fn sharp_to(body: &Brep, f: FaceId, q: Point3, n: Vec3) -> bool {
-    let normal = body.face(f).and_then(|face| match face.surface() {
-        Surface::Plane(p) => Some(Vec3::from(p.frame().z())),
-        Surface::Cylinder(c) => {
-            let a = Vec3::from(c.frame().z());
-            let w = q - c.frame().origin();
-            (w - a * w.dot(a))
-                .normalized()
-                .map(scx_num::math::UnitVec3::as_vec)
+/// The frame a ledge's geometry is read in: the cap's plane `P` through `o`, `out` its unit
+/// normal pointing past it away from the round, the cap's reach `rho` about `o` and the
+/// resolution `tol`.
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    o: Point3,
+    out: Vec3,
+    rho: f64,
+    tol: f64,
+}
+
+impl Reach {
+    /// Whether the box `b` comes within the reach of `o`.
+    fn meets(&self, b: &Extent3d) -> bool {
+        let (lo, hi) = (b.min(), b.max());
+        let d = Vec3::new(
+            (lo.x - self.o.x).max(self.o.x - hi.x).max(0.0),
+            (lo.y - self.o.y).max(self.o.y - hi.y).max(0.0),
+            (lo.z - self.o.z).max(self.o.z - hi.z).max(0.0),
+        );
+        d.length() <= self.rho
+    }
+}
+
+/// What a read of the ledge's geometry proved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The condition holds over the reach.
+    Holds,
+    /// It is proved not to hold somewhere in the reach.
+    Fails,
+    /// Neither, within the pieces' limit.
+    Open,
+}
+
+/// The most times a piece of the side edge, or a cell of the face no larger than the reach, is
+/// halved.
+const HALVINGS: usize = 24;
+
+/// Whether `s` is tangent to the plane `P` of `r` along the side edge's pcurve `pcurve` over
+/// `t` (where it lies in the reach), to the resolution over the reach.
+///
+/// Each piece's normals lie in a cone proved over the pcurve's uv enclosure
+/// ([`Surface::normal_cone_over`]). A tangent plane tilted by `theta` off `P` along the edge
+/// stands `sin theta` per unit off `P` across it, so over the reach `rho` the cap's plane and
+/// `F`'s tangent plane part by at most `rho sin theta`: the piece holds where that is within
+/// the resolution at the cone's widest, fails where it is past it at the cone's narrowest, and
+/// is halved otherwise. Pieces whose image lies past the reach are not read.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` (one unit per piece) runs out,
+/// [`SurfaceError::Stopped`] when `stop` is set.
+fn tangent_along(
+    s: &Surface,
+    pcurve: &Curve2,
+    [t0, t1]: [f64; 2],
+    r: Reach,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Reading, SurfaceError> {
+    // the rounding of the angle read (its atan2 and the cone's own half angle are proved;
+    // the products here are a few units of rounding each)
+    let slack = 16.0 * f64::EPSILON;
+    let mut stack = vec![(t0, t1, 0_usize)];
+    let mut open = false;
+    while let Some((a, b, depth)) = stack.pop() {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let p = pcurve.enclose_over(a, b);
+        let read = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi).and_then(|uv| {
+            if s.box_over(uv).is_some_and(|bx| !r.meets(&bx)) {
+                return Some(Reading::Holds);
+            }
+            let (axis, half) = s.normal_cone_over(uv)?;
+            let n = axis.normalized()?.as_vec();
+            // the cone's axis off the line of `out`, unsigned
+            let theta = fmath::atan2(n.cross(r.out).length(), n.dot(r.out).abs());
+            let wide = (theta + half).min(core::f64::consts::FRAC_PI_2) + slack;
+            let narrow = theta - half - slack;
+            Some(if r.rho * fmath::sin(wide) <= r.tol {
+                Reading::Holds
+            } else if narrow > 0.0 && r.rho * fmath::sin(narrow) > r.tol {
+                Reading::Fails
+            } else {
+                Reading::Open
+            })
+        });
+        match read {
+            Some(Reading::Holds) => {}
+            Some(Reading::Fails) => return Ok(Reading::Fails),
+            _ if depth < HALVINGS && b - a > 0.0 => {
+                let m = 0.5 * (a + b);
+                if m <= a || m >= b {
+                    open = true;
+                } else {
+                    stack.push((a, m, depth + 1));
+                    stack.push((m, b, depth + 1));
+                }
+            }
+            _ => open = true,
         }
-        _ => None,
-    });
-    normal.is_some_and(|m| m.cross(n).length() > corner::FLUSH)
+    }
+    Ok(if open { Reading::Open } else { Reading::Holds })
+}
+
+/// Whether `s` over the face's uv box `uv` lies past the plane `P` of `r` within its reach:
+/// no point of the face proved back through `P` toward the round by more than the resolution,
+/// and some point proved past it by more.
+///
+/// Each cell's signed distance from `P` is enclosed ([`Surface::range_along`], second order
+/// in the cell's size where the face is seen along its normal, as beside a tangent edge).
+/// `side` tells a cell's place in the face's region: a cell `Outside` holds no point of the
+/// face and is not read; only a cell wholly `Inside` proves a point of the face back through
+/// `P` or past it; one the region does not decide is halved. A cell whose image lies past the
+/// reach is not read.
+///
+/// The halvings are counted from the reach's size, not the face's: a cell whose image is
+/// larger than the reach's ball is halved uncounted. Beside a tangent edge a cell `w` across
+/// it is enclosed to about `w^2 / 32 R` back through `P` (`R` the face's radius there), so
+/// it is decided once `w` is some `sqrt(32 R tol)`; counted from the face's own box, a face
+/// large beside the reach ran out of halvings short of that (a boss's whole turn, 0.018 a
+/// cell for a radius of 12 and a round of 0.5) and was left open.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` (one unit per cell) runs out,
+/// [`SurfaceError::Stopped`] when `stop` is set.
+fn past_plane(
+    s: &Surface,
+    uv: Extent2d,
+    side: &mut dyn FnMut(Extent2d) -> Option<scx_brep::UvSide>,
+    r: Reach,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Reading, SurfaceError> {
+    let level = r.o.to_vec().dot(r.out);
+    let size = uv.size();
+    let mut stack = vec![(uv, 0_usize)];
+    // a point of the face proved past `P` by more than the resolution; a cell reaching past
+    // it at all; a cell left undecided at the halvings' limit
+    let (mut past, mut above, mut open) = (false, false, false);
+    while let Some((cell, depth)) = stack.pop() {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let image = s.box_over(cell);
+        if image.is_some_and(|bx| !r.meets(&bx)) {
+            continue;
+        }
+        // a cell larger than the reach's ball does not count toward the limit; one with no
+        // finite box does
+        let larger = image.is_some_and(|bx| {
+            let d = (bx.max() - bx.min()).length();
+            d.is_finite() && d > 2.0 * r.rho
+        });
+        let deeper = if larger { depth } else { depth + 1 };
+        let place = side(cell);
+        if place == Some(scx_brep::UvSide::Outside) {
+            continue;
+        }
+        let inside = place == Some(scx_brep::UvSide::Inside);
+        // whether the cell needs halving: `None` when it is decided, `Some(true)` when a
+        // point of it may lie back through `P`, `Some(false)` when only the search for a
+        // point past `P` would go on in it
+        let halve = match s.range_along(r.out, cell) {
+            Some(h) if h.lo.is_finite() && h.hi.is_finite() => {
+                let (lo, hi) = (h.lo - level, h.hi - level);
+                if hi < -r.tol && inside {
+                    return Ok(Reading::Fails);
+                }
+                above |= hi > r.tol;
+                if lo > r.tol && inside {
+                    past = true;
+                    None
+                } else if lo < -r.tol {
+                    Some(true)
+                } else if past || hi <= r.tol {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+            _ => Some(true),
+        };
+        let Some(needed) = halve else {
+            continue;
+        };
+        if past && !needed {
+            continue;
+        }
+        let w = cell.size();
+        let (lo, hi) = (cell.min(), cell.max());
+        // the side longer against the box's own is halved
+        let halves = if w.y * size.x > w.x * size.y {
+            let m = 0.5 * (lo.y + hi.y);
+            [
+                Extent2d::from_bounds(lo.x, lo.y, hi.x, m),
+                Extent2d::from_bounds(lo.x, m, hi.x, hi.y),
+            ]
+        } else {
+            let m = 0.5 * (lo.x + hi.x);
+            [
+                Extent2d::from_bounds(lo.x, lo.y, m, hi.y),
+                Extent2d::from_bounds(m, lo.y, hi.x, hi.y),
+            ]
+        };
+        match halves {
+            [Some(a), Some(b)] if depth < HALVINGS && a != cell && b != cell => {
+                stack.push((a, deeper));
+                stack.push((b, deeper));
+            }
+            _ => open |= needed,
+        }
+    }
+    Ok(if open {
+        Reading::Open
+    } else if past {
+        Reading::Holds
+    } else if above {
+        // past `P` somewhere, by no more than the cells' enclosures could prove
+        Reading::Open
+    } else {
+        // within the resolution of `P` over the whole reach: `P` itself, no curved end
+        Reading::Fails
+    })
 }
 
 /// Whether the round of `e` ends at `v` on one end face's plane ([`end_plane`]): the free cap's
@@ -629,33 +1003,65 @@ fn side_on(body: &Brep, others: &[EdgeId], supports: [FaceId; 2], f: FaceId) -> 
 /// ruling the side edge leaves along gives it, read at a point of that ruling one edge chord
 /// from the apex. `None` with no side edge.
 fn tangent_outward(body: &Brep, f: FaceId, v: VertexId, side: Option<EdgeId>) -> Option<Vec3> {
-    let face = body.face(f)?;
-    let at = body.vertex(v)?.point();
-    let s = face.surface();
-    let tol = body.resolution().approx().mm();
     // perf: one inversion, only at a crowded end beside a curved end face (row LB54)
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    tangent_outward_by(body, f, v, side, &mut budget, &stop)
+        .ok()
+        .flatten()
+}
+
+/// [`tangent_outward`] under the caller's `budget` and `stop` (row `PF6272`): `Ok(None)` where
+/// the foot is not found or no normal is read there.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+fn tangent_outward_by(
+    body: &Brep,
+    f: FaceId,
+    v: VertexId,
+    side: Option<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, SurfaceError> {
+    let (Some(face), Some(vertex)) = (body.face(f), body.vertex(v)) else {
+        return Ok(None);
+    };
+    let at = vertex.point();
+    let s = face.surface();
+    let tol = body.resolution().approx().mm();
     let near = match s {
         Surface::Cone(c) if (c.pole().point - at).length() <= tol => {
-            let g = body.edge(side?)?;
+            let Some(g) = side.and_then(|y| body.edge(y)) else {
+                return Ok(None);
+            };
             let chord = (g.end().point() - g.start().point()).length();
-            at + leaving(body, g.id(), v)? * chord
+            let Some(d) = leaving(body, g.id(), v) else {
+                return Ok(None);
+            };
+            at + d * chord
         }
         _ => at,
     };
-    let foot = s
-        .invert(near, None, None, &mut budget, &stop)
-        .ok()?
-        .into_foot();
+    let foot = match s.invert(near, None, None, budget, stop) {
+        Ok(found) => found.into_foot(),
+        Err(SurfaceError::Exhausted(x)) => return Err(SurfaceError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(SurfaceError::Stopped),
+        Err(_) => return Ok(None),
+    };
     if (s.point(foot.at) - near).length() > tol {
-        return None;
+        return Ok(None);
     }
-    let n = s.normal(foot.at, [Approach::Above; 2])?.as_vec();
-    Some(if face.shell(FaceSide::Front).region().is_solid() {
+    let Some(n) = s.normal(foot.at, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let n = n.as_vec();
+    Ok(Some(if face.shell(FaceSide::Front).region().is_solid() {
         -n
     } else {
         n
-    })
+    }))
 }
 
 /// The end face whose plane closes the round of `e` at its end `v`, where two plane end faces
@@ -2317,6 +2723,157 @@ fn side_of(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The NURBS patch of degrees `du`, `dv` over the unit square with control points
+    /// `points(i, j)` (Bezier: one span each way).
+    fn patch(du: usize, dv: usize, points: impl Fn(usize, usize) -> [f64; 3]) -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let knots = |d: usize| {
+            let mut k = vec![0.0; d + 1];
+            k.extend(vec![1.0; d + 1]);
+            KnotVector::new(d, k).unwrap()
+        };
+        let net: Vec<[f64; 3]> = (0..=du)
+            .flat_map(|i| (0..=dv).map(move |j| (i, j)))
+            .map(|(i, j)| points(i, j))
+            .collect();
+        let n = NurbsSurface::new(
+            knots(du),
+            knots(dv),
+            Net::new(du + 1, dv + 1, net).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n))
+    }
+
+    /// The cap's plane `z = 0` through the origin, the round below it, a reach of `rho` and
+    /// the resolution `1e-5`.
+    fn reach(rho: f64) -> Reach {
+        Reach {
+            o: Point3::new(0.0, 0.0, 0.0),
+            out: Vec3::new(0.0, 0.0, 1.0),
+            rho,
+            tol: 1e-5,
+        }
+    }
+
+    /// The side edge `v = 0` of a patch, `u` over `[0, 1]`.
+    fn side_edge() -> Curve2 {
+        use scx_num::vector2d::Vec2;
+        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap())
+    }
+
+    fn unit() -> Extent2d {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()
+    }
+
+    fn along(s: &Surface, rho: f64) -> Reading {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        tangent_along(s, &side_edge(), [0.0, 1.0], reach(rho), &mut budget, &stop).unwrap()
+    }
+
+    fn past(s: &Surface, uv: Extent2d, rho: f64) -> Reading {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        past_plane(
+            s,
+            uv,
+            &mut |_| Some(scx_brep::UvSide::Inside),
+            reach(rho),
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+    }
+
+    /// t2 1221zzSF's graph `S(u, v) = (u, v, v^2 + u (1 - u) v)`: its side edge `v = 0` is a
+    /// straight line in `P` (`z = 0`), the normals at both ends are `P`'s and the curvature
+    /// across it at the vertex is 2 toward `+z`, yet at `u = 1/2` the slope across is `1/4`:
+    /// the tangent plane turns along the edge, so it is no ledge (the old endpoint reading
+    /// admitted it). Its `z` in Bernstein form: `v^2` is `(0, 0, 1)` in `v`, `v` is
+    /// `(0, 1/2, 1)`, and `u (1 - u)` is `(0, 1/2, 0)` in `u`.
+    #[test]
+    fn a_tangent_plane_turning_along_the_side_edge_is_no_ledge() {
+        let (c, d, e) = ([0.0, 0.0, 1.0], [0.0, 0.5, 1.0], [0.0, 0.5, 0.0]);
+        let s = patch(2, 2, |i, j| {
+            [i as f64 / 2.0, j as f64 / 2.0, c[j] + d[j] * e[i]]
+        });
+        assert_eq!(along(&s, 1.0), Reading::Fails);
+    }
+
+    /// The graph `z = v^2 (1 - 2 v)`: tangent to `P` all along `v = 0` and bending past it,
+    /// but back through it past `v = 1/2` (`z(3/4) = -9/32`), within a reach of 1 of the
+    /// vertex: no ledge. Within a reach of 0.4 it never comes back, and is one. Its `z` in
+    /// cubic Bernstein form in `v`: `(0, 0, 1/3, -1)`.
+    #[test]
+    fn a_face_coming_back_through_the_plane_within_the_reach_is_no_ledge() {
+        let z = [0.0, 0.0, 1.0 / 3.0, -1.0];
+        let s = patch(1, 3, |i, j| [i as f64, j as f64 / 3.0, z[j]]);
+        assert_eq!(along(&s, 1.0), Reading::Holds);
+        assert_eq!(past(&s, unit(), 1.0), Reading::Fails);
+        assert_eq!(past(&s, unit(), 0.4), Reading::Holds);
+    }
+
+    /// A plane's NURBS image in `P`, 50 by 30, read over the whole face (no cap at the end,
+    /// the reach its box): tangent along the side edge, and nowhere past `P`, so no ledge.
+    #[test]
+    fn a_flat_nurbs_face_read_whole_is_no_ledge() {
+        let s = patch(2, 2, |i, j| [25.0 * i as f64, 15.0 * j as f64, 0.0]);
+        assert_eq!(along(&s, 60.0), Reading::Holds);
+        assert_eq!(past(&s, unit(), 60.0), Reading::Fails);
+    }
+
+    /// The control, `z = v^2` along a side edge 1 or 1000 long (`x = l u`): a ledge either
+    /// way, the reach the same; the class is read over the cap's reach, not the face's size
+    /// (t2 1221zzSF: the old bound, the curvature times the face box's half diagonal squared,
+    /// changed with the length). A thin strip of it (`v` up to 0.01, `z` up to `1e-4`) is
+    /// one too, and one up to 0.001 (`z` up to `1e-6`, within the resolution of `P`) is not:
+    /// `P` itself to the resolution, whatever the length.
+    #[test]
+    fn a_long_or_thin_face_is_read_over_the_reach() {
+        for l in [1.0, 1000.0] {
+            let s = patch(1, 2, |i, j| {
+                [l * i as f64, j as f64 / 2.0, if j == 2 { 1.0 } else { 0.0 }]
+            });
+            assert_eq!(along(&s, 1.0), Reading::Holds, "length {l}");
+            assert_eq!(past(&s, unit(), 1.0), Reading::Holds, "length {l}");
+            for (w, class) in [(0.01, Reading::Holds), (0.001, Reading::Fails)] {
+                let strip = Extent2d::from_bounds(0.0, 0.0, 1.0, w).unwrap();
+                assert_eq!(past(&s, strip, 1.0), class, "length {l} width {w}");
+            }
+        }
+    }
+
+    /// A cylinder of radius `r` and height 40 tangent to `P` along its ruling at `phase` of a
+    /// turn, past it from the round, its whole turn the face (a boss joined at a box's side):
+    /// past `P` within a reach of 0.5 whatever the radius and wherever its seam lies (the
+    /// halvings counted from the turn, not the reach, left these open; solidcraft#556).
+    #[test]
+    fn a_whole_turn_of_a_large_cylinder_is_read_to_the_reach() {
+        use core::f64::consts::TAU;
+        for r in [12.0, 60.0, 2000.0] {
+            for phase in [0.0, 0.25, 0.651_057] {
+                let a = TAU * phase;
+                let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+                // the ruling at the angle `a` from `x` is the one through the origin, along `y`
+                let frame = scx_num::frame::Frame::new(
+                    Point3::new(0.0, 0.0, r),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(sin, 0.0, -cos),
+                )
+                .unwrap();
+                let (radius, sense) = (
+                    scx_num::units::Length::from_mm(r),
+                    scx_num::frame::Sense::Forward,
+                );
+                let s =
+                    Surface::Cylinder(scx_surface::Cylinder::new(frame, radius, sense).unwrap());
+                let uv = Extent2d::from_bounds(0.0, -20.0, TAU * r, 20.0).unwrap();
+                assert_eq!(past(&s, uv, 0.5), Reading::Holds, "r {r} phase {phase}");
+            }
+        }
+    }
 
     /// The cap triangle of a 2 mm round on the corner `x, z >= 0` at the origin, its plane
     /// `y = 0`: the feet at `(2, 0, 0)` and `(0, 0, 2)`.
