@@ -24,16 +24,22 @@
 //! shrink along the edge.
 
 use scx_brep::{Face, UseGeom, UvSide};
+use scx_curve::arcs::Arcs;
 use scx_curve::{Circle, Curve, Curve2};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::trig::Trig as _;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{Part, Piece, ROUND, off_line, peaks};
+
+/// A torus's `v` round its tube, from the outer equator, and a sphere's from pole to pole.
+const TUBE: Arcs = Arcs::turn(1.0);
+const LATITUDE: Arcs = Arcs::half();
 
 /// A point of the half-plane: distance from the axis, height along it.
 type Rz = (f64, f64);
@@ -57,6 +63,25 @@ struct Arc {
 }
 
 impl Arc {
+    /// The stretch over the angles `a0..a1` of the circle about `c` of radius `r`, grown by the
+    /// angles' rounding; `None`, the whole circle, where that goes all round it.
+    ///
+    /// Its middle is half way by the angle. A torus's and a sphere's `v` is not in step with the
+    /// angle, so the surface's point at the middle of a cell's `v` is nearer one end, and points
+    /// beside the other would be left out. Nor is it read from the surface's points: far from the
+    /// origin they lie off the circle by the rounding of their coordinates, which near the point
+    /// opposite the middle moves an end along the circle by its root.
+    fn over(c: Rz, r: f64, [a0, a1]: [f64; 2]) -> Option<Self> {
+        let half = 0.5 * (a1 - a0) + 16.0 * ROUND * (1.0 + a0.abs().max(a1.abs()));
+        let mid = 0.5 * (a0 + a1);
+        let at = |t: f64| (c.0 + r * fmath::cos(t), c.1 + r * fmath::sin(t));
+        // (a NaN is no stretch)
+        (half < core::f64::consts::PI && mid.is_finite()).then(|| Self {
+            ends: [at(mid - half), at(mid + half)],
+            mid: at(mid),
+        })
+    }
+
     /// Whether the circle's point `p` lies on the stretch, taken in when within `slack` of it.
     fn holds(&self, p: Rz, slack: f64) -> bool {
         let [a, _] = self.ends;
@@ -320,10 +345,6 @@ fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                 (off_line(p, o, d), d.dot(p - o))
             };
             let ends = |o: Point3, d: Vec3| [lo.y, hi.y].map(|v| at(o, d, v));
-            let arc = |o: Point3, d: Vec3| Arc {
-                ends: ends(o, d),
-                mid: at(o, d, 0.5 * (lo.y + hi.y)),
-            };
             let one = match s {
                 Surface::Cylinder(k) => {
                     let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
@@ -350,9 +371,8 @@ fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                 }
                 Surface::Torus(k) => {
                     let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
-                    // `v` turns the tube once over `[0, 1]`
                     let (c, r) = ((k.major().mm(), 0.0), k.minor().mm());
-                    let arc = (hi.y - lo.y < 1.0).then(|| arc(o, d));
+                    let arc = Arc::over(c, r, [lo.y, hi.y].map(|v| TUBE.angle(v)));
                     Some(Turn::Axial {
                         o,
                         d,
@@ -362,11 +382,16 @@ fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                 Surface::Sphere(k) => {
                     let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
                     let r = k.radius().mm();
-                    let prof = Prof::Arc {
-                        c: (0.0, 0.0),
-                        r,
-                        arc: Some(arc(o, d)),
-                    };
+                    // (past a pole the sphere runs back over itself: the whole circle)
+                    let over = [lo.y, hi.y].map(|v| LATITUDE.angle(v));
+                    let top = core::f64::consts::FRAC_PI_2 + 16.0 * ROUND;
+                    let arc = over
+                        .iter()
+                        .all(|a| a.abs() <= top)
+                        .then(|| Arc::over((0.0, 0.0), r, over))
+                        .flatten();
+                    let c = (0.0, 0.0);
+                    let prof = Prof::Arc { c, r, arc };
                     return [
                         Some(Turn::Ball { c: o, r, arc: None }),
                         Some(Turn::Axial { o, d, prof }),
@@ -653,7 +678,7 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
             let ball = Prof::Arc {
                 c: (0.0, zc),
                 r,
-                arc: arc.map(|(k, over)| band_of(k, over, d, zc)),
+                arc: arc.and_then(|(k, over)| band_of(k, over, d, zc)),
             };
             prof.gap(ball) - off_line(c, o, d)
         }
@@ -714,29 +739,44 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
 
 /// The arc of the circle about `(0, zc)` that the piece of circle `k` over the angles `over` maps
 /// into about the axis along the unit `d` through its centre: the sphere's points between the
-/// piece's least and greatest height.
-fn band_of(k: &Circle, [t0, t1]: [f64; 2], d: Vec3, zc: f64) -> Arc {
+/// piece's least and greatest height over its centre, both rounded outward. `None`, the whole
+/// circle, where they have no finite bound.
+///
+/// The heights are `a cos t + b sin t`, not those of the circle's points less its centre: a point
+/// loses the last digits of its height to its coordinates, and near a pole of the sphere the
+/// radius goes as the root of the height left (row PF6524: 3e-5 of radius at a height of 2^25).
+fn band_of(k: &Circle, [t0, t1]: [f64; 2], d: Vec3, zc: f64) -> Option<Arc> {
     let (f, r) = (k.frame(), k.radius().mm());
-    let (a, b) = (
-        r * f.x().as_vec().dot(d),
-        r * k.sense().sign() * f.y().as_vec().dot(d),
-    );
-    let (z0, z1) = (
-        d.dot(k.point(t0) - f.origin()),
-        d.dot(k.point(t1) - f.origin()),
-    );
-    let [top, bottom] = peaks([a, b], [t0, t1]);
-    let (amp, pad) = (norm(a, b), 4.0 * ROUND * r);
-    let hi = (if top { amp } else { z0.max(z1) } + pad).min(r);
-    let lo = (if bottom { -amp } else { z0.min(z1) } - pad).max(-r);
+    let part = |v: Vec3, by: f64| {
+        let dot = Ivl::from(v.x) * Ivl::from(d.x)
+            + Ivl::from(v.y) * Ivl::from(d.y)
+            + Ivl::from(v.z) * Ivl::from(d.z);
+        dot * Ivl::from(by)
+    };
+    let a = part(f.x().as_vec(), r);
+    let b = part(f.y().as_vec(), r * k.sense().sign());
+    let height = |t: f64| {
+        let (s, c) = Ivl::from(t).sin_cos();
+        a * c + b * s
+    };
+    let ends = height(t0).hull(height(t1));
+    let amp = (a * a + b * b).sqrt().hi;
+    if !(ends.is_finite() && amp.is_finite()) {
+        return None;
+    }
+    let [top, bottom] = peaks([a.mid(), b.mid()], [t0, t1]);
+    // (the frame's axes and `d` are unit to rounding)
+    let pad = 4.0 * ROUND * r;
+    let hi = (if top { amp } else { ends.hi } + pad).min(r);
+    let lo = (if bottom { -amp } else { ends.lo } - pad).max(-r);
     let at = |z: f64| (((r - z) * (r + z)).max(0.0).sqrt(), zc + z);
     // the middle of the arc by its angle, which the two ends are as far from
     let turn = |z: f64| fmath::atan2(z, ((r - z) * (r + z)).max(0.0).sqrt());
     let mid = 0.5 * (turn(lo) + turn(hi));
-    Arc {
+    Some(Arc {
         ends: [at(lo), at(hi)],
         mid: (r * fmath::cos(mid), zc + r * fmath::sin(mid)),
-    }
+    })
 }
 
 /// The least and greatest distance from the point `w` of a plane's uv to the points of the
@@ -1165,7 +1205,7 @@ mod tests {
         )
         .unwrap();
         for (t0, t1) in [(0.1, 0.6), (0.3, 2.0), (-1.0, 0.4), (2.0, 5.0)] {
-            let a = band_of(&k, [t0, t1], z, 1.0);
+            let a = band_of(&k, [t0, t1], z, 1.0).unwrap();
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
             for i in 0..=2000 {
                 let q = k.point(t0 + (t1 - t0) * f64::from(i) / 2000.0);
@@ -1175,6 +1215,99 @@ mod tests {
             }
             assert!((a.ends[0].1 - 1.0 - lo).abs() < 2e-6 && a.ends[0].1 - 1.0 <= lo);
             assert!((a.ends[1].1 - 1.0 - hi).abs() < 2e-6 && a.ends[1].1 - 1.0 >= hi);
+        }
+    }
+
+    /// The piece of `c` over `t0..t1`, of no body.
+    fn part(c: &Curve, t0: f64, t1: f64) -> Part<'_> {
+        let over = scx_num::extent1d::Extent1d::new(t0, t1).unwrap();
+        Part::Piece(
+            super::super::piece(super::super::Of::Probe(c, over), Some((c, t0, t1))).unwrap(),
+        )
+    }
+
+    fn circle(o: Point3, z: Vec3, x: Vec3, r: f64) -> Curve {
+        let frame = scx_num::frame::Frame::new(o, z, x).unwrap();
+        let r = scx_num::units::Length::from_mm(r);
+        Curve::Circle(Circle::new(frame, r, scx_num::frame::Sense::Forward).unwrap())
+    }
+
+    /// Both orders' bounds on the distance between `a` and `b`.
+    fn both(a: &Part<'_>, b: &Part<'_>) -> [f64; 2] {
+        [super::super::lower(a, b), super::super::lower(b, a)]
+    }
+
+    /// A meridian's stretch that ends just short of the pole meets the level circle through that
+    /// end, at the origin and 2^25 up, where the end's height is rounded by more than it is under
+    /// the pole's: no bound may part them (3.2e-5 was proved up there). The circle a tenth higher
+    /// is parted.
+    #[test]
+    fn a_stretch_ending_by_the_pole_meets_its_end_s_circle_far_up() {
+        for up in [0.0, 33_554_432.0] {
+            let o = Point3::new(0.0, 0.0, up);
+            let t0 = 0.000_09;
+            // the point at `t` is (sin t, 0, up + cos t)
+            let ball = circle(o, Vec3::Y, Vec3::Z, 1.0);
+            let end = ball.point(t0);
+            assert!(
+                (end.x - fmath::sin(t0)).abs() < 1e-15 && end.y == 0.0,
+                "{end:?}"
+            );
+            let meridian = part(&ball, t0, 0.1);
+            let level = |z: f64| circle(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X, fmath::sin(t0));
+            let (at, over) = (level(end.z), level(end.z + 0.1));
+            let turn = core::f64::consts::TAU;
+            assert_eq!(both(&meridian, &part(&at, 0.0, turn)), [0.0; 2], "{up}");
+            for g in both(&meridian, &part(&over, 0.0, turn)) {
+                assert!(g > 0.099 && g <= 0.100_01, "{up}: {g}");
+            }
+        }
+    }
+
+    /// Every level circle on a ball's cell or a torus's meets it, wherever the cell's `v` starts
+    /// and ends and however far off the origin: no bound parts them. `v` is not in step with the
+    /// angle, so a stretch read from the point at the cell's middle `v` left out up to 0.3 at one
+    /// end of a ball of radius 10.
+    #[test]
+    fn a_cell_meets_every_circle_on_it() {
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made::{sphere, torus};
+        let doc = scx_brep::Document::default();
+        for up in [0.0, 1e6] {
+            let o = Point3::new(0.0, 0.0, up);
+            let frame = scx_num::frame::Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let mm = Length::from_mm;
+            let ball = sphere(&frame, mm(10.0), &doc).unwrap().body;
+            let ring = torus(&frame, mm(20.0), mm(10.0), &doc).unwrap().body;
+            for (name, body) in [("ball", &ball), ("ring", &ring)] {
+                let face = body.faces().next().unwrap();
+                let s = face.surface();
+                for (v0, v1) in [
+                    (0.0, 0.25),
+                    (0.25, 0.5),
+                    (0.5, 0.625),
+                    (0.1, 0.9),
+                    (0.75, 1.0),
+                    (0.0, 0.999),
+                ] {
+                    let uv = Extent2d::from_bounds(0.0, v0, 0.25, v1).unwrap();
+                    let bx = s.box_over(uv).unwrap();
+                    let side = UvSide::Inside;
+                    let cell = Part::Cell(super::super::Cell { face, uv, bx, side });
+                    for i in 1..64 {
+                        let v = v0 + (v1 - v0) * f64::from(i) / 64.0;
+                        let p = s.point(Point2::new(0.1, v));
+                        let r = off_line(p, o, Vec3::Z);
+                        let k = circle(Point3::new(0.0, 0.0, p.z), Vec3::Z, Vec3::X, r);
+                        let level = part(&k, 0.0, core::f64::consts::TAU);
+                        assert_eq!(
+                            both(&cell, &level),
+                            [0.0; 2],
+                            "{name} {up} {v0}..{v1} at {v}"
+                        );
+                    }
+                }
+            }
         }
     }
 

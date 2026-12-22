@@ -750,8 +750,9 @@ fn tops<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Result<Vec<Part<'a>>, Bo
 
 /// The edges of `body` (of the listed faces only, given a list) as whole pieces: the
 /// parts that stand for the faces' boundaries once a cell has been set aside for them (see
-/// [`no_inner_least`]).
-fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Vec<Part<'a>> {
+/// [`no_inner_least`]). `None` where one has no box ([`whole_edge`]): without it they do not cover
+/// the boundary, so no cell may be set aside for them.
+fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Option<Vec<Part<'a>>> {
     let mut edges: Vec<Edge<'a>> = match list {
         Some(list) => list
             .iter()
@@ -764,7 +765,7 @@ fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Vec<Part<'a>> {
     edges.dedup_by_key(|e| e.id());
     edges
         .into_iter()
-        .filter_map(|edge| whole_edge(edge).map(Part::Piece))
+        .map(|edge| whole_edge(edge).map(Part::Piece))
         .collect()
 }
 
@@ -970,7 +971,7 @@ fn cell<'a>(
 }
 
 /// The quarters of `c` (halves when one direction cannot be cut in floating point), each
-/// made with [`cell`]; `None` when neither direction can be cut.
+/// made with [`cell`]; `None` when neither direction can be cut, or a quarter has no uv box.
 fn quarters<'a>(
     c: &Cell<'a>,
     budget: &mut Budget,
@@ -996,7 +997,7 @@ fn quarters<'a>(
         for &(v0, v1) in vs {
             budget.charge(1)?;
             let Some(uv) = Extent2d::from_bounds(u0, v0, u1, v1) else {
-                continue;
+                return Ok(None);
             };
             if let Some(Some(q)) = cell(c.face, uv, Some(c.side), None, sides)? {
                 out.push(q);
@@ -1944,16 +1945,16 @@ fn search<'a>(
     b: &'a Brep,
     tops_a: &[Part<'a>],
     tops_b: &[Part<'a>],
-    rims_a: &dyn Fn() -> Vec<Part<'a>>,
-    rims_b: &dyn Fn() -> Vec<Part<'a>>,
+    rims_a: &dyn Fn() -> Option<Vec<Part<'a>>>,
+    rims_b: &dyn Fn() -> Option<Vec<Part<'a>>>,
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, ContactError<Found>> {
-    // perf: a body's edges are boxed only once a pair is set aside on its side
+    // perf: a body's edges are boxed only once a pair is to be set aside on its side
     let (kept_a, kept_b) = (OnceCell::new(), OnceCell::new());
-    let rims_a = || kept_a.get_or_init(rims_a).as_slice();
-    let rims_b = || kept_b.get_or_init(rims_b).as_slice();
+    let rims_a = || kept_a.get_or_init(rims_a).as_deref();
+    let rims_b = || kept_b.get_or_init(rims_b).as_deref();
     // the lower bound past which a pair is never cut: no pair is, where the aim is a width
     let enough = match aim {
         Aim::Width(_) => f64::INFINITY,
@@ -1994,6 +1995,8 @@ fn search<'a>(
             for (i, (p, q)) in [(&pa, &pb), (&pb, &pa)].into_iter().enumerate() {
                 if let Part::Cell(c) = p
                     && no_inner_least(c, &q.bx())
+                    // the edges must stand for all of the boundary, or the cell stays
+                    && (if i == 0 { rims_a() } else { rims_b() }).is_some()
                 {
                     if let Some(f) = aside.get_mut(i) {
                         *f = true;
@@ -2062,11 +2065,13 @@ fn search<'a>(
                 rimmed[0]
             };
             let (mine, tops, theirs) = if first {
-                (rims_a(), tops_b, if other_rimmed { rims_b() } else { &[] })
+                (rims_a(), tops_b, other_rimmed.then(rims_b))
             } else {
-                (rims_b(), tops_a, if other_rimmed { rims_a() } else { &[] })
+                (rims_b(), tops_a, other_rimmed.then(rims_a))
             };
-            for &e in mine {
+            // (a side is set aside only where its edges are all boxed, so both are there)
+            let theirs = theirs.flatten().unwrap_or_default();
+            for &e in mine.unwrap_or_default() {
                 budget.charge(1)?;
                 let others = tops.iter().chain(theirs);
                 for &o in others {
@@ -2205,7 +2210,7 @@ fn search<'a>(
 
 /// The parts `part` of `body` splits into: a node's two children or, for a leaf, its
 /// faces' cells; a cell's quarters; a piece's halves. `None` for a cell or piece that
-/// cannot be cut.
+/// cannot be cut, or of which some part has no box: the parts together cover it, or it stays.
 fn split<'a>(
     part: &Part<'a>,
     body: Option<&'a Brep>,
@@ -2246,9 +2251,10 @@ fn split<'a>(
             let mut out = Vec::with_capacity(2);
             for (lo, hi) in [(t0, m), (m, t1)] {
                 budget.charge(1)?;
-                if let Some(k) = piece(e.of, Some((c, lo, hi))) {
-                    out.push(Part::Piece(k));
-                }
+                let Some(k) = piece(e.of, Some((c, lo, hi))) else {
+                    return Ok(None);
+                };
+                out.push(Part::Piece(k));
             }
             Ok(Some(out))
         }
@@ -2754,11 +2760,17 @@ impl<R: scx_brep::Located> scx_brep::Located for ContactError<R> {
 mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
-    use super::arc_box;
-    use scx_curve::Circle;
+    use super::{Of, Part, Piece, Sides, arc_box, rims, search, split, tops};
+    use scx_brep::Document;
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent3d::Extent3d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Aim;
+    use scx_testkit::bodies::made::block;
 
     /// A circle of radius 10 in a frame turned 35 degrees about z and tipped, run either
     /// way: over whole turns and over arcs, its box holds every sampled point, and its
@@ -2802,6 +2814,55 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A body whose edges cannot all be boxed sets no cell aside: the search closes on its cells
+    /// alone, on the same distance. Two blocks corner to corner, 3 by 4 by 12 apart.
+    #[test]
+    fn a_side_without_all_its_rims_sets_nothing_aside() {
+        let doc = Document::default();
+        let cube = |lo: Point3| {
+            let frame = Frame::new(lo, Vec3::Z, Vec3::X).unwrap();
+            block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap().body
+        };
+        let (a, b) = (cube(Point3::ORIGIN), cube(Point3::new(4.0, 5.0, 13.0)));
+        let (ta, tb) = (tops(&a, None).unwrap(), tops(&b, None).unwrap());
+        for (has_a, has_b) in [(true, true), (true, false), (false, true), (false, false)] {
+            let gap = search(
+                Some(&a),
+                &b,
+                &ta,
+                &tb,
+                &|| rims(&a, None).filter(|_| has_a),
+                &|| rims(&b, None).filter(|_| has_b),
+                Aim::Width(1e-3),
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap()
+            .gap;
+            assert!(
+                gap.lower() <= 13.0 && 13.0 <= gap.upper() + 1e-12 && gap.width() <= 1e-3,
+                "{has_a} {has_b}: {gap:?}"
+            );
+        }
+    }
+
+    /// A piece one of whose halves has no box is not cut: the half that has one does not stand
+    /// for it.
+    #[test]
+    fn a_piece_is_not_cut_where_a_half_has_no_box() {
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let over = Extent1d::new(0.0, f64::MAX).unwrap();
+        for (end, parts) in [(8.0, Some(2)), (f64::MAX, None)] {
+            let whole = Part::Piece(Piece {
+                of: Of::Probe(&line, over),
+                span: Some((&line, 0.0, end)),
+                bx: Extent3d::from_bounds(0.0, 0.0, 0.0, end, 0.0, 0.0).unwrap(),
+            });
+            let kids = split(&whole, None, &mut Budget::new(10), &mut Sides::default()).unwrap();
+            assert_eq!(kids.map(|k| k.len()), parts, "{end}");
         }
     }
 }

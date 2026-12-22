@@ -144850,6 +144850,10 @@ The search (`scx_bodyq::contact`):
   (`square_gap`); and between profiles about an axis, a torus cell's an arc of its tube and a ball cell's the arc between
   its circles (`contact/profile.rs`, `Arc`): distances between arcs, segments and circles in closed form. A ball a hair
   past a cone's wall crossed the wall's circle in cells the size of the gap (49 238 pairs), and takes 36 by its arc.
+  An arc's ends and middle are worked out about its own centre: a cell's from the angles its `v` stands for, which is not in
+  step with them (the point at the middle `v` left up to 0.3 of a ball of radius 10 out of its own arc, and proved a gap to a rim
+  touching it there), and a circle's stretch from its heights in intervals, rounded outward, not from points that lose them to a far
+  origin (3.2e-5 of false gap at 2^25). Where neither gives a finite arc the whole circle stands.
 - An edge ends where its curve ends, a collapsed one where its uses' uv put it on the surface (`ends`, `collapsed`), each
   worked out once a search. A vertex stored at a ball's pole a zone past the rim is no point of the face.
 - A pair is split before a witness is looked for, and none is where every part is proved past the allowance, dropped or
@@ -144858,11 +144862,14 @@ The search (`scx_bodyq::contact`):
   of the face's edges: a rod's cap turned 37 degrees and hung two allowances under a plane took 1 380 363 units
   against 405 straight. The cell's partials are kept from one
   pair to the next (12 x 12 plates: 20 889 M instructions to 4 002 M).
+- A body's edges stand for its boundary only where every one has a box: else no cell of it is set aside (`rims`). A stretch with
+  a half that has no box is not cut (`split`), and `curve_contact` refuses a listed edge with none.
 
 What a boolean stores for a rim one zone from a pole or a seam: the edge there may be the seam itself, within its own
 accuracy, the zone. The stored edge bounds the face, so the face reaches it (`pole_contact.rs`, `stored`).
 
-Tests: `shells_near.rs`, `pole_contact.rs` (each touching pole beside one cut away), unit tests in `contact/profile.rs`.
+Tests: `shells_near.rs`, `pole_contact.rs` (each touching pole beside one cut away, a ball over a bore's rim), unit tests in
+`contact/profile.rs` (`a_stretch_ending_by_the_pole_meets_its_end_s_circle_far_up`, `a_cell_meets_every_circle_on_it`) and `contact.rs`.
 Where a budget runs out before the rims are queued, the search proves no floor and says the budget ran out. Before, it took
 the queue's least for one, and an empty queue for a body without a boundary (`thin.rs`,
 `any_budget_too_small_is_a_short_answer`).
