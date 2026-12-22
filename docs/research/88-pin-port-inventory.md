@@ -142604,6 +142604,7 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   end's rim is not a line on a plane, any rim that a whole ring would reach leaves the round unread.
 - Three answers are kept apart (`Fill`): the walls (none: clear); unread, where the trim does not apply and the
   insert answers as before; and crossed, a rim reached whose clipping is not resolved, refused by the crease trim
-  naming the edge and the face (`Unrolled`, `Off`, `Concave`), never handed to the insert.
+  naming the edge and the face (`Unrolled`, `Off`, `Concave`). Where an end of the arc is its chain's End the insert
+  still answers (a ledge's cliff, row PF901: its end closes on the end face continued).
 - The same reading serves the whole rings (rows PF2225, PF3042, PF4580). Line rounds (`line_fill_walls`) already ask
   for a rim along the whole edge.

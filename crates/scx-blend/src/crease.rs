@@ -838,7 +838,11 @@ fn walled_off(
                 }),
                 // a rim reached and not resolved: the trim's to refuse, naming the edge and face
                 // ([`prepare`]), never the insert's to build past
-                Fill::Crossed(f) => Some(f),
+                //
+                // But where an end of the arc is its chain's End (a ledge's cliff, row PF901),
+                // the rail may leave over the end's own rims, which the insert closes on the end
+                // face continued: the insert answers as before
+                Fill::Crossed(f) => (!ends_at_end(plan, &r)).then_some(f),
                 Fill::Unread => None,
             };
             if let Some(face) = face {
@@ -7858,6 +7862,14 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
         None if t.whole => Fill::Unread,
         _ => Fill::Walls(walls),
     }
+}
+
+/// Whether either end of `r`'s edge is an End of its chain, not a turn or a join.
+fn ends_at_end(plan: &Plan, r: &Round) -> bool {
+    r.ends.iter().any(|v| {
+        plan.corner(*v)
+            .is_some_and(|c| matches!(c.kind(), CornerKind::End(_)))
+    })
 }
 
 /// Whether the edge `e` ends at either end of `r`'s edge.
