@@ -26,6 +26,7 @@ use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_local::blend::{FilletChain, Recognised, identify, remove};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -1210,8 +1211,13 @@ fn a_slot_floor_with_a_curved_foot_leaves_the_chamfer_to_the_other_routes() {
     let added = vol(&done) - vol(&b);
     assert!((added - want).abs() < 1e-5, "{added} against {want}");
     assert_eq!(done.faces().len(), b.faces().len() + 1);
-    let past = chamfer(&b, &[e], 1.2);
-    assert!(past.is_err(), "{:?}", past.map(|d| vol(&d)));
+    // refused for its size: no kernel fault, stop or spent budget
+    let past = chamfer(&b, &[e], 1.2).map(|d| vol(&d)).unwrap_err();
+    let kind = past.kind();
+    assert!(
+        matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported),
+        "{kind:?}: {past}"
+    );
 }
 
 /// Row PF5114: the feet of two such slots, on opposite sides of the tube, chamfered in one
