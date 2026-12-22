@@ -143970,3 +143970,41 @@ polynomial curves are read as before.
 
 - Tests: `deviation/tests.rs`, both cases, the same from homogeneous points, and a frame past the floating range.
 - sampled: none. retries: none.
+
+## PF6514 as built (2026-12-22)
+
+A closed face on a procedural surface of revolution is read from where it is cut open, as `PF6373` reads the other
+kinds: `seam::cut_of` takes the surface's `seam_frame`, proves the face's own cuts on one half-plane of it, and else
+starts the surface at the cut by the rigid turn about its axis (`Rotation::surface`, the map `turned_surface` already
+used for this kind). A cut not proved on one half-plane is refused with `CutShape`: the frame of such a revolution has
+no one angle for its seam. `spread_on` now reads every curve kind: an ellipse as a circle, by the exact ranges of
+its two coordinates, an arc of a parabola or a hyperbola by its three controls as a rational quadratic.
+
+The middle control is read from the conic's own form (`seam::Controls`): `F a b` and `F (a + b)` along a parabola's axes over
+`[a, b]`; a hyperbola's or an ellipse's own functions at the middle of the span over the even one at half of it. Each
+control's coordinate is enclosed term by term along the direction asked for, and a cut not proved within its reach by
+those enclosures is refused. It replaces the meeting point of the end tangents solved in space, where the rounding of
+one large coordinate reached the others: a parabola's arc 2^42 up the axis, 1.197e-5 off its half-plane, passed for
+5e-6. `Hull` took the same solved point for every conic and now takes the same controls, its reach widened by their
+enclosures' width; an arc too straight for its tangents to be crossed no longer counts as the whole turn.
+
+`seam::place` keeps a seam already in the middle third of a gap as wide as the widest within twice the hull's
+tolerance angle, all that each gap's ends are known to. On a half sphere between two meridians the two gaps are equal,
+and the rounding of the hull's points chose: with the enclosed controls the seam would have been turned by half a turn,
+and again each time it was asked for.
+Tests: `seam::tests::an_open_conic_s_low_arc_is_bounded_whatever_its_height`, `a_hull_holds_an_arc_far_from_its_conic_s_vertex`,
+`a_conic_s_hull_holds_its_points`, `a_seam_stays_in_one_of_two_gaps_as_wide`.
+The gap a seam is kept in must itself be wider than three tolerance angles, as any gap a seam is placed in
+(`Hull::has_room`); else the widest is taken: `a_seam_is_not_kept_in_a_gap_too_narrow_for_one`.
+
+`CutShape` never reaches a user as an operation's error. Every caller (the offset's and the replacement's turns clear
+of the loops, the Boolean's seam lift, the blend's turns off a seam) leaves a seam it cannot turn where it is and goes
+on, as for every other refusal of a turn. Each reports it on
+the operation's trace first (`Event::SeamLeft`, the face and the edge it is cut along; `seam::or_left`), as nothing then
+says the seam is clear of what the step moves it off. `interference` builds only to decide and reports none.
+Test: `shell_seam::a_seam_with_no_one_angle_left_in_place_is_traced`, a drum cut open along a slanted ellipse arc,
+shelled closed and with its top moved, against its twin cut open along a ruling, which reports nothing. The same drum
+shelled with its top open refuses (`Unsupported(Replace(Seam))`), where the twin builds: open.
+
+Test: `seam_turn::a_revolved_wall_s_seam_is_turned_from_where_it_is_cut`, an elliptic ring at five starts of its
+surface, judged by Pappus's volume, the seam's place and the turn back; the same seam bent off its half-plane refuses.
