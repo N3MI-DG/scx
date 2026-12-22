@@ -15,8 +15,8 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeTurn, InsertError, LawRound, Measure, Size,
-    TurnChoice, blend_with, two_distance_conic,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeTurn, InsertError, Size, TurnChoice, blend_with,
+    two_distance_conic,
 };
 use scx_bodyq::closest_to_point;
 use scx_boolean::{BooleanOp, boolean};
@@ -29,7 +29,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made;
 
 /// The share of a square a quarter circle leaves out.
@@ -230,7 +230,7 @@ fn knob(count: u32, phase: f64, which: u32) -> Knob {
     let wall_x = (400.0 - WALL_Y * WALL_Y).sqrt();
     // the floor round is the torus of tube 5 about the circle of radius 3 at z = 7: 5.5 from
     // the scallop's axis its foot on the side lies at y = (800 - 5.5^2) / 40
-    let foot_y = (800.0 - 5.5 * 5.5) / 40.0;
+    let foot_y: f64 = (800.0 - 5.5 * 5.5) / 40.0;
     let foot_x = (400.0 - foot_y * foot_y).sqrt();
     let foot_z = 7.0 - (25.0_f64 - 2.5 * 2.5).sqrt();
     let walls = [
