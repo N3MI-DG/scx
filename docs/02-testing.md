@@ -557,7 +557,7 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 
 | Job | What |
 |---|---|
-| `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest` |
+| `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest`. The formatting check runs in up to four parts and the checks that only read files up to four at a time; `XTASK_JOBS=1` or `2` lowers that. Every check that fails is named |
 | `tests` | `cargo xtask tests` on one 32 vCPU Blacksmith runner: every library and test kit, xtask's tests and the doctests, exactly what `cargo xtask fast` tests |
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
