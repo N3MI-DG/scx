@@ -1720,7 +1720,7 @@ fn bounds_region(made: &Brep, f: FaceId) -> bool {
 /// out. A patch whose box does not is split in halves both ways and tried again; a point of
 /// the surface inside a box, or a piece no wider than the zone that still meets one, means
 /// the face is not shown apart (`false`). Each patch box read charges one unit of the
-/// operation's budget, and running out is not apart. The material the heal adds or takes
+/// operation's budget, and running out is an error, not a face that is met. The material the heal adds or takes
 /// off lies in those boxes (the deleted faces' and the patch's), so a face apart from them
 /// meets none of it, whatever its kind (the pin builds the patch and never rejects it on a
 /// contact, `SmFeatureExecutive::ValidatePatch`, WR-640).
@@ -1762,9 +1762,7 @@ fn net_apart(
         }
         let (ku, kv) = (piece.knots(ParamAxis::U), piece.knots(ParamAxis::V));
         for &[su, sv] in piece.patch_tree().patches() {
-            if work.budget.charge(1).is_err() {
-                return Ok(false);
-            }
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
             let b = patch_box(&piece, su, sv);
             if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return Ok(false);
@@ -4119,7 +4117,8 @@ fn ring_pieces(
 
 /// [`ring_pieces`] of one deleted face: its surface `s` over `over`, each piece's box grown
 /// by `grow`; `None` where it has no exact NURBS image or a piece's feet on the closed
-/// edge `curve` (over `ivl`) span half of it or more.
+/// edge `curve` (over `ivl`) span half of it or more. Running out of work is an error, not the
+/// one box, which could name a face the pieces clear.
 fn surface_pieces(
     work: &mut Work<'_, '_>,
     s: &Surface,
@@ -4140,9 +4139,7 @@ fn surface_pieces(
         let mut piece: Option<Extent3d> = None;
         let mut feet = Vec::with_capacity(4 * group.len());
         for &[su, sv] in group {
-            if work.budget.charge(1).is_err() {
-                return Ok(None);
-            }
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
             let b = patch_box(&net, su, sv);
             if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 return Ok(None);
