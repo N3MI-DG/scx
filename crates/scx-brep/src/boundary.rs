@@ -40,7 +40,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
 
 use crate::cells::parts;
@@ -1174,10 +1174,7 @@ fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
         return first;
     }
     let m = 0.5 * (a + b);
-    let first = meet(
-        first,
-        split_at_middle(curve, [a, m, b], c, w, j.point.x, d.y),
-    );
+    let first = meet(first, split_at_middle(curve, [a, m, b], c, w, j.point.x, d));
     if !smooth {
         return first;
     }
@@ -1197,18 +1194,30 @@ fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
 }
 
 /// The split form of [`part_area`] over `[a, b]`, `m` its middle and `w` its width:
-/// `(u(m) - c) (v(b) - v(a)) + w (u_box - u(m)) dv_box`, `u_box` and `dv_box` the part's
-/// enclosures of `u` and `v'`. `None` where a point value is not finite.
+/// `(u(m) - c) (v(b) - v(a)) + w (u_box - u(m)) v'(I)`, `u_box` and `d` the part's
+/// enclosures of `u` and of the derivative `(u', v')`. `None` where a point value is not finite.
+///
+/// The second term is met with its mean value form: `u(t) - u(m)` is `t - m` times the mean of
+/// `u'` between them, so the integrand is `(t - m) W(t)` with `W` in `u'(I) v'(I)`, and `t - m` keeps one sign on each side of `m`: the term is in
+/// `W (b - m)^2 / 2 - W (a - m)^2 / 2`. Its width is a quarter of the part's length squared
+/// times the width of `W` alone, where the box's is the length times the whole rise of `u`: along
+/// a slanted side `u'` and `v'` hardly change, so the two halves cancel, and a strip thin
+/// against its slant (a coil's narrow wall on its cylinder) shows its sign (PF5100).
 fn split_at_middle(
     curve: &Curve2,
     [a, m, b]: [f64; 3],
     c: Ivl,
     w: Ivl,
     u_box: Ivl,
-    dv_box: Ivl,
+    d: Vec2<Ivl>,
 ) -> Option<Ivl> {
     let (pa, pm, pb) = (at(curve, a)?, at(curve, m)?, at(curve, b)?);
-    Some((pm.x - c) * (pb.y - pa.y) + w * (u_box - pm.x) * dv_box)
+    let whole = (pm.x - c) * (pb.y - pa.y);
+    let boxed = w * (u_box - pm.x) * d.y;
+    let (ra, rb) = (Ivl::from(a) - Ivl::from(m), Ivl::from(b) - Ivl::from(m));
+    let slopes = d.x * d.y * Ivl::from(0.5);
+    let paired = slopes * (rb * rb) - slopes * (ra * ra);
+    Some(whole + meet(boxed, Some(paired)))
 }
 
 /// `known` narrowed by `other`, both enclosures of one value: `known` alone where `other` is
@@ -1557,7 +1566,6 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::{Frame, Frame2};
     use scx_num::units::Length;
-    use scx_num::vector2d::Vec2;
     use scx_surface::{Cylinder, Plane, Surface};
 
     use super::*;
@@ -2418,15 +2426,22 @@ mod tests {
     }
 
     #[test]
-    fn a_band_thinner_than_its_rounding_stays_undecided() {
-        // A band whose area is far below the enclosures' rounding keeps no sign, either way
-        // round: the split form narrows a part, it never decides from rounding.
+    fn a_band_thinner_than_its_rounding_is_never_given_the_wrong_sign() {
+        // A band whose area is near the enclosures' rounding has its own sign or none, either
+        // way round: the split form narrows a part, it never decides from rounding. The band
+        // is `h` times the period, counter-clockwise when run forward.
         for far in [0.0, 1e3] {
             for tilt in [0.3, 1.0] {
                 for h in [1e-6, 1e-4] {
-                    for sense in [Sense::Forward, Sense::Reversed] {
+                    for (sense, own) in [
+                        (Sense::Forward, Ordering::Greater),
+                        (Sense::Reversed, Ordering::Less),
+                    ] {
                         let s = sign(&band(far, h, tilt, sense));
-                        assert_eq!(s, None, "{far} {tilt} {h} {sense:?}");
+                        assert!(
+                            s.is_none_or(|s| s == own),
+                            "{far} {tilt} {h} {sense:?}: {s:?}"
+                        );
                     }
                 }
             }
