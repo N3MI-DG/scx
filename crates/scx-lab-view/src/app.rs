@@ -1755,6 +1755,18 @@ impl App {
             if self.building {
                 ui.label(RichText::new("building...").italics());
             }
+            // first of all: what is drawn is not the shape (PF7138)
+            if let Some(n) = self.built.as_ref().and_then(|b| b.failed.as_ref()) {
+                ui.label(
+                    RichText::new(n.headline())
+                        .color(Color32::LIGHT_RED)
+                        .strong()
+                        .size(16.0),
+                );
+                ui.colored_label(Color32::LIGHT_RED, &n.reason);
+                ui.label(&n.marks);
+                ui.separator();
+            }
             if self.beside {
                 self.beside_table(ui);
                 self.pin_view_panel(ui);
@@ -1765,7 +1777,9 @@ impl App {
             if let Err(e) = &b.case {
                 ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
             }
-            if let Some(scope) = self.checking {
+            if let Some(scope) = self.checking
+                && b.failed.is_none()
+            {
                 ui.label(RichText::new(format!("{} running...", check_name(scope))).italics());
             }
             if let Some((scope, why)) = &self.check_failed {
@@ -1783,10 +1797,6 @@ impl App {
                 if !reduced.is_empty() {
                     list(ui, "reduced checks", &reduced);
                 }
-            }
-            if let Some((why, what)) = &b.failed {
-                ui.colored_label(Color32::LIGHT_RED, why);
-                ui.label(what);
             }
             if let Err(e) = &b.scene {
                 ui.colored_label(Color32::LIGHT_RED, format!("no body to show: {e}"));
@@ -2244,12 +2254,16 @@ impl App {
             if let Err(e) = &b.scene {
                 lines.push((e.clone(), Color32::from_rgb(200, 40, 40)));
             }
-            if let Some((why, what)) = &b.failed {
-                lines.push((why.clone(), Color32::from_rgb(200, 40, 40)));
-                lines.push((what.clone(), Color32::from_rgb(60, 60, 70)));
+            if let Some(n) = &b.failed {
+                lines.push((n.headline(), Color32::from_rgb(200, 40, 40)));
+                lines.push((n.reason.clone(), Color32::from_rgb(200, 40, 40)));
+                lines.push((n.marks.clone(), Color32::from_rgb(60, 60, 70)));
             }
         }
-        if let Some((scope, r)) = &self.report {
+        // no body, no check: the lines above say so
+        if let Some((scope, r)) = &self.report
+            && r.not_made.is_none()
+        {
             lines.push((
                 format!(
                     "{}: {} (rank {}), {}",
@@ -2267,7 +2281,9 @@ impl App {
                 Color32::from_rgb(200, 40, 40),
             ));
         }
-        if let Some(scope) = self.checking {
+        if let Some(scope) = self.checking
+            && self.built.as_ref().is_none_or(|b| b.failed.is_none())
+        {
             lines.push((
                 format!("{} running...", check_name(scope)),
                 Color32::from_rgb(60, 60, 70),
@@ -2684,10 +2700,12 @@ fn overlay(ui: &egui::Ui, rect: egui::Rect, lines: Vec<(String, Color32)>) {
     let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(15.0);
     let mut at = rect.left_top() + egui::vec2(10.0, 10.0);
+    // a long line wraps: beside solidcore's view the half is narrow (PF7138)
+    let width = (rect.width() - 20.0).max(60.0);
     let placed: Vec<_> = lines
         .into_iter()
         .map(|(text, colour)| {
-            let galley = painter.layout_no_wrap(text, font.clone(), colour);
+            let galley = painter.layout(text, font.clone(), colour, width);
             let pos = at;
             at.y += galley.size().y + 4.0;
             (pos, galley)
@@ -2749,6 +2767,7 @@ fn check_name(scope: Scope) -> &'static str {
 fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     ui.label(
         RichText::new(match scope {
+            _ if r.not_made.is_some() => "Nothing checked: no body was made",
             Scope::Full => "Full check: every test, the face pairs too",
             _ => "Feature check (each edit): every test but the face pairs",
         })
@@ -2807,7 +2826,9 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
         }
     }
     ui.separator();
-    list(ui, &format!("{} findings", check_name(scope)), &r.findings);
+    if r.not_made.is_none() {
+        list(ui, &format!("{} findings", check_name(scope)), &r.findings);
+    }
     if r.undecided > 0 {
         ui.label(format!("undecided checks: {}", r.undecided));
     }

@@ -93,13 +93,16 @@ pub fn status_text(p: &TestPoint) -> String {
     match &p.expect {
         Expect::Match => "matches the pin".to_string(),
         Expect::Ahead => "scx ahead of the pin".to_string(),
-        Expect::Known(a) => format!(
-            "known failure{}: {}",
-            p.row.as_ref().map_or_else(String::new, |r| format!(" {r}")),
-            a.not_made
-                .as_ref()
-                .map_or_else(|| a.outcome.clone(), |(_, _, name)| name.clone())
-        ),
+        Expect::Known(a) => {
+            let row = p.row.as_ref().map_or_else(String::new, |r| format!(" {r}"));
+            match &a.not_made {
+                Some((_, _, name)) => {
+                    format!("known failure{row}: refused, no body made ({name})")
+                }
+                // a body: wrong, or its truth still open; the note says which
+                None => format!("known{row}: a body made, {}", a.outcome),
+            }
+        }
         Expect::Truth(t) => format!(
             "truth {}: the pin {} (docs/12)",
             t.volume,
@@ -247,7 +250,10 @@ mod tests {
         let words: Vec<String> = points.list().iter().map(status_text).collect();
         assert_eq!(
             words,
-            ["matches the pin", "known failure PF5896: blend_trim"]
+            [
+                "matches the pin",
+                "known failure PF5896: refused, no body made (blend_trim)"
+            ]
         );
         assert_eq!(points.pin_commit(), Some("6b3886e7c2"));
         let bad = Points::load(Some("points 9\n"));
