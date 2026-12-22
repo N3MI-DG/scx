@@ -113,6 +113,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
 - [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
 - [`dipping-corner-wedge-intersect-empty`](#dipping-corner-wedge-intersect-empty): a cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.
+- [`rim-dip-at-resolution-wrong-solid`](#rim-dip-at-resolution-wrong-solid): a leaning cylinder whose end rim dips 1e-5 into a block's top, its seam at the dip, gives the whole block as their common part; with the seam elsewhere some orders are refused, empty or fail the check.
 - [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
 - [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
 - [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
@@ -1335,6 +1336,21 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: builds the wedge, one solid, Full clean, to the closed form within 1e-12, with the far end's sliver recorded, since PF4060.
 - Evidence: research 88, "PF4060 as built".
 - Seen: earlier pin.
+
+### `rim-dip-at-resolution-wrong-solid`
+
+**A leaning cylinder whose end rim dips by the resolution into a block's top, its seam vertex at the dip, has the whole block as its common part with the block, and that body passes solidcore's own check. With the seam elsewhere some operations are refused, lose the lens or fail the check.**
+
+- Input: the block 20 x 20 x 10 and a cylinder of radius 2 and height 10n leaning up at slope `a` (n = sqrt(a^2 + 1)), its end rim's lowest point `d` under the top at (5, 10); `a` 0.1 and 0.5, `d` 1e-5 and 1.01e-5, the rim's seam vertex turned 0, 1e-3, 0.05, pi/2 and pi about the axis from the lowest point.
+- Truth: the common part is one lens of volume `8/15 sqrt(2 R) (d n)^(5/2) / a` (to leading order, integrated along the axis from the circular segment `4/3 sqrt(2 R) h^(3/2)`): 3.415e-12 at `a` 0.1, `d` 1e-5. A lens the resolution deep may be dropped; no reading makes it 4000.
+- solidcore (pin 784a872481, every fix on, release probe of `solidcore_ops::boolean`, `check(All)`), both depths alike:
+  - seam at the dip, `a` 0.1: block ∩ cylinder is the block (4000, valid); cylinder ∩ block, block ∪ cylinder and cylinder - block `Status(1001)`; block - cylinder `EmptyRefuted`. At `a` 0.5: `Status(1001)`, `LoopLeftOpen` or `EmptyRefuted` for all six.
+  - seam 1e-3 round, `a` 0.1: block - cylinder and both common parts are built and fail the check (`SmFace::Test #34`, partially coincident edges). `a` 0.5: all right.
+  - seam 0.05, pi/2 or pi round: cylinder ∪ block `Status(1001)` at `a` 0.1 and failing the check (`SmBrep::Test #90`) at 0.5; cylinder ∩ block empty at 0.1, both common parts empty at 0.5.
+  - `d` 2e-5 to 0.1: every operation right and valid, the lens at the closed form.
+- scx: at `d` 1.01e-5 and 2e-5 every operation, both orders, all five seams and both slopes: one solid, Full clean, nothing removed, at the closed form (the lens at 2e-5 within 1e-3 of itself; at 1.01e-5 with the seam 1e-3 round 0.2% small leaning 0.1 and 4.7% leaning 0.5, the test's envelope 10%). Test: `crates/scx-boolean/tests/point_dip.rs` `a_rim_dipping_past_the_resolution_builds_wherever_its_seam_stands`. At exactly 1e-5: `point_touch.rs` `a_rim_dipping_exactly_the_resolution_builds_every_operation`.
+- Row: none (scx right).
+- Seen: pin 784a872481.
 
 ### `dipping-corner-union-status-1001`
 

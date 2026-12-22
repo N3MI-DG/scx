@@ -605,3 +605,78 @@ fn a_dip_at_the_zone_is_kept_away_from_the_origin() {
         }
     }
 }
+
+/// The lens a rim dipping by `d` at slope `a` leaves under the top: at `s` along the axis the
+/// wall's lowest ruling is `h = d n - a s` under it along the radius (`n` the slope's
+/// hypotenuse), a segment of area about `4/3 sqrt(2 R) h^(3/2)`. That is the leading order in
+/// `h / R` (at most 2e-5 here); integrated, `8/15 sqrt(2 R) (d n)^(5/2) / a`.
+fn rim_lens(a: f64, d: f64) -> f64 {
+    let dn = d * fmath::hypot(a, 1.0);
+    8.0 / 15.0 * (2.0 * R).sqrt() * dn * dn * dn.sqrt() / a
+}
+
+/// The rim dipping by the resolution and just past it, its seam vertex at the touch, beside
+/// it and far round. Every operation builds in both orders, Full clean, at the closed form:
+/// the block less the lens, the cylinder less it, their union one solid and their common part
+/// the lens. (solidcore gives the whole block for the common part with the seam at the touch,
+/// and nothing, a refusal or a body failing its own check elsewhere: docs/12
+/// `rim-dip-at-resolution-wrong-solid`.)
+#[test]
+fn a_rim_dipping_past_the_resolution_builds_wherever_its_seam_stands() {
+    let bx = top_block();
+    let mut bad = Vec::new();
+    for a in [0.1, 0.5] {
+        for d in [1.01e-5, 2e-5] {
+            for phi in [0.0, 1e-3, 0.05, PI / 2.0, PI] {
+                let c = seam_at(a, -d, phi);
+                let (vc, lens) = (PI * R * R * 10.0 * fmath::hypot(a, 1.0), rim_lens(a, d));
+                for (op, ba, want) in [
+                    (BooleanOp::Union, false, 4000.0 + vc - lens),
+                    (BooleanOp::Union, true, 4000.0 + vc - lens),
+                    (BooleanOp::Subtract, false, 4000.0 - lens),
+                    (BooleanOp::Subtract, true, vc - lens),
+                    (BooleanOp::Intersect, false, lens),
+                    (BooleanOp::Intersect, true, lens),
+                ] {
+                    let (p, q) = if ba { (&c, &bx) } else { (&bx, &c) };
+                    let tag = format!("a {a} dip {d:e} seam {phi} {op:?} ba {ba}");
+                    let done = match boolean(p, q, op, &mut PlainCx::new().cx(&Document::default()))
+                    {
+                        Ok(done) => done,
+                        Err(e) => {
+                            bad.push(format!("{tag}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    let solids = done.body.regions().filter(|g| g.is_solid()).count();
+                    let v = if solids == 0 { 0.0 } else { volume(&done.body) };
+                    // Just past the resolution, with the seam 1e-3 round, the seam's crossing
+                    // of the lens is one with a corner of it within the resolution, and the
+                    // lens is 0.2% (leaning 0.1) and 4.7% (0.5) small. The 10% is a regression
+                    // envelope over that, not a derived bound.
+                    let tol = match op {
+                        BooleanOp::Intersect if d < 2e-5 => 0.1 * lens,
+                        BooleanOp::Intersect => 1e-3 * lens,
+                        _ => 1e-12 * want,
+                    };
+                    // Positive comparisons: a volume that is no number fails them.
+                    let right = v.is_finite() && v > 0.0 && (v - want).abs() <= tol;
+                    let check = scx_check::check(
+                        &done.body,
+                        &mut PlainCx::new().cx(&Document::default()),
+                        Scope::Full,
+                    )
+                    .unwrap();
+                    if solids != 1 || !right || !check.is_clean() || !done.body.removed().is_empty()
+                    {
+                        bad.push(format!(
+                            "{tag}: {solids} solids, {v:e} against {want:e}, removed {}, {check:?}",
+                            done.body.removed().len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} bad:\n{}", bad.len(), bad.join("\n"));
+}
