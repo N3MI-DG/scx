@@ -9482,6 +9482,9 @@ fn arriving(dir: f64) -> Approach {
     }
 }
 
+/// One try of a march's step: the knot it ends at and the span to it.
+type Tried = Result<(RailKnot, RailSpan), TraceError>;
+
 /// A span's certified bound in space, over both rails.
 fn worst(span: &RailSpan) -> f64 {
     let [a, b] = span.bound();
@@ -12215,7 +12218,13 @@ impl<'a> Tracer<'a> {
     /// the least, proved a span of bound 0.45 where a fifth of it holds 1.5e-6, and the march
     /// then steps at that fifth within the tolerance). Where the tries run out the last,
     /// shortest span is the answer, its bound as found. Later spans are sized by the ones
-    /// before ([`Last`]) and stop at the least step as before.
+    /// before ([`Last`]) and stop at the least step, their bound as found, unless that bound is
+    /// wider than either foot moves along the span: such a span is cut the same way (row
+    /// `PF6332`: a bound of 154 mm on a chamfer's rail set the reach within which insert takes
+    /// two new vertices as one, and the rail's two ends became one), while each cut brings the
+    /// bound nearer the length: where one does not, the span before it is the answer. A held
+    /// chamfer's span whose wedge is not settled ([`TraceError::LeavesWedge`] with no turn
+    /// proved) is halved as well: its normals are read over cells as wide as its bound.
     fn knot_aimed(
         &self,
         cur: &RailKnot,
@@ -12232,17 +12241,23 @@ impl<'a> Tracer<'a> {
         // the last try at or under the least step, halved because it ran past a support's
         // domain
         let mut short = None;
+        // a later span whose bound is wider than the span, and by how much: the answer where
+        // cutting it brings the two no nearer
+        let mut wide: Option<(Tried, f64)> = None;
         for _ in 0..SAMPLED_HALVINGS {
             let h = (t1 - cur.t()).abs();
             // the step rounds to nothing at `cur` (the least step under `cur`'s ulp): the
             // rails' system turns singular here faster than the march can follow, as at a
             // fold of the edge's planes, so the leg stalls typed, not as a span out of order
             if !(h > 0.0) {
-                return Err(TraceError::Stalled {
-                    edge: self.edge,
-                    t: cur.t(),
-                    step: least,
-                });
+                return match wide {
+                    Some((kept, _)) => kept,
+                    None => Err(TraceError::Stalled {
+                        edge: self.edge,
+                        t: cur.t(),
+                        step: least,
+                    }),
+                };
             }
             let tried = self.knot_at_once(cur, t1, budget);
             // the part of the step to try next
@@ -12268,14 +12283,35 @@ impl<'a> Tracer<'a> {
             };
             if !(h > least) || t1 == last {
                 let cut = match &tried {
-                    // the first span of a leg (row PF1613): no earlier span sized its step,
-                    // so a proved span past the tolerance is cut by the same aim
+                    // a leg's first span past the tolerance is cut by the same aim (row
+                    // PF1613)
                     Ok(_) if first => part,
+                    // a later one too where its bound is wider than the span is long, which
+                    // says nothing of where its rail lies, while each cut brings the bound
+                    // nearer the length (row PF6332)
+                    Ok((knot, span)) => {
+                        let over = worst(span) / reach(cur, knot);
+                        if !(over > 1.0) {
+                            return tried;
+                        }
+                        if let Some((kept, was)) = wide.take()
+                            && !(over < was)
+                        {
+                            return kept;
+                        }
+                        wide = Some((tried, over));
+                        t1 = cur.t() + dir * part * h;
+                        continue;
+                    }
+                    // the wedge is not settled over a span's cells, which are as wide as its
+                    // bound: a shorter span's are narrower (row PF6332). One that turns over
+                    // is the input's
+                    Err(TraceError::LeavesWedge { turns: false, .. }) => 0.5,
                     Err(TraceError::Rail {
                         cause: RailError::NoSeries { past, .. },
                         ..
                     }) if *past || first => 0.5,
-                    _ => return tried,
+                    _ => return wide.map_or(tried, |(kept, _)| kept),
                 };
                 t1 = cur.t() + dir * cut * h;
                 short = Some(tried);
@@ -12287,7 +12323,7 @@ impl<'a> Tracer<'a> {
                 cur.t() + dir * part * h
             };
         }
-        match short {
+        match wide.map(|(kept, _)| kept).or(short) {
             Some(tried) => tried,
             None => self.knot_at_once(cur, last, budget),
         }
