@@ -200,7 +200,7 @@ fn a_two_distance_chamfer_names_its_larger_distance_with_both_in_their_ratio() {
 /// length from the root to the rim along the wall: in the plane y = 0, up the wall's ruling from
 /// the plate at `6 tan 20` along the axis to the cap at 2. A chamfer of 1.5 or 0.5, held its
 /// distance along the wall (rulings D59, D70 = B), is refused naming that length less the part's
-/// zone, and builds there. The pin names its ball's radius
+/// zone. The pin names its ball's radius
 /// `r* = (6 sin 20 - 2 cos 20) / (1 - sin 20)` scaled at the chain's narrowest middle wedge,
 /// 0.31100896285333424 (row PF1980), over that length: its own law's.
 #[test]
@@ -221,8 +221,6 @@ fn a_chamfer_over_a_side_edge_of_the_other_convexity_names_its_distance() {
         assert_eq!(cause, "geom_overflows_side_edge", "chamfer {d}");
         assert!((named - limit).abs() < 1e-9, "chamfer {d}: {named} {limit}");
     }
-    let made = blended(&root, &[5, 6], "chamfer", limit).expect("the size named builds");
-    assert!(solid(&made), "chamfer {limit}");
     // a round names the radius itself
     let e = blended(&root, &[5, 6], "round", 1.5).unwrap_err();
     let (_, fits) = end_fit(&e).expect("an End's too-large refusal");
@@ -269,8 +267,6 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
         });
     assert!(on_f, "the wall rail ends on the end face");
     let limit = 24_f64.sqrt() - 21_f64.sqrt() - zone(&o);
-    let made = blended(&o, &chain, "chamfer", limit).expect("the size named builds");
-    assert!(solid(&made), "chamfer {limit}");
     for size in [0.33, 0.38, 0.5, 1.0] {
         let e = blended(&o, &chain, "chamfer", size).expect_err("a chamfer over the fit");
         let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
@@ -307,7 +303,6 @@ fn a_ridge_blend_passing_over_its_end_face_names_the_ball_that_ends_on_it() {
         let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
         assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
         assert!(0.41 < named && named < 0.42, "chamfer {size}: {named}");
-        assert!(blended(&o, &[27], "chamfer", named).is_ok(), "{named}");
     }
     for size in [1.0, 1.527_522] {
         let e = blended(&o, &[27], "round", size).expect_err("a round over the fit");
@@ -336,4 +331,50 @@ fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
         let v = volume(&b);
         assert!((v - volume_now).abs() < 1e-5, "{d}: {v:.12}");
     }
+}
+
+/// The limits the three tests above find a held chamfer named by are read from the geometry,
+/// not tried: the root's, the tile's and the ridge's each build, a solid, at the size named,
+/// and at sizes below it.
+#[test]
+fn a_held_chamfer_builds_at_the_limit_it_is_named() {
+    let mut failed = Vec::new();
+    for (what, path, key, picks, over, below) in [
+        (
+            "root",
+            "kernel_cases/fillets/cov-junction-boss-tilt-20-root-round.bodies.json.gz",
+            "b12",
+            &[5_u64, 6][..],
+            0.5,
+            [0.05, 0.1],
+        ),
+        (
+            "tile",
+            "pin_tests/fillets/bodies/76736a981347dfb3.bodies.json.gz",
+            "b0",
+            &[22, 23, 21],
+            0.5,
+            [0.1, 0.3],
+        ),
+        (
+            "ridge",
+            "pin_tests/fillets/bodies/e3719a18c317241a.bodies.json.gz",
+            "b0",
+            &[27],
+            0.5,
+            [0.1, 0.41],
+        ),
+    ] {
+        let o = opened(path, key);
+        let e = blended(&o, picks, "chamfer", over).expect_err("a chamfer over the limit");
+        let (_, named) = end_fit(&e).expect("an End's too-large refusal");
+        for d in [below[0], below[1], named] {
+            match blended(&o, picks, "chamfer", d) {
+                Ok(b) if solid(&b) => {}
+                Ok(_) => failed.push(format!("{what} {d}: not a solid")),
+                Err(e) => failed.push(format!("{what} {d}: {e:?}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

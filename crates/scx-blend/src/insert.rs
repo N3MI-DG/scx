@@ -2148,7 +2148,8 @@ enum FitIn {
 /// built once with every ask at that fit (the same options). Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
-/// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
+/// Any other refusal is `refused` as it is, and so is a held chamfer's whose limit is a length
+/// read from the geometry (row `PF1992`), named without a build. A stop or an exhausted budget of the build is
 /// the answer.
 ///
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
@@ -2178,6 +2179,17 @@ fn fit_named_if_built(
     let Some((fit_in, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
         return refused;
     };
+    // row PF1992: the length along its face from the edge to where a held chamfer's rail may not
+    // pass is read from the geometry and named as it is. A build that fails there is that
+    // size's own defect, which its own ask shows; dropping the size hid both
+    let from_geometry = matches!(&refused, InsertError::Geom { cause, .. }
+    if radius_fit(cause).is_some_and(|(edge, _)| {
+        (asks.iter().find(|a| a.edges.contains(&edge)))
+            .is_some_and(|a| a.size.held_law(a.section))
+    }));
+    if from_geometry {
+        return refused;
+    }
     let Some(fits) = named_fit(&refused, fit_in, asked) else {
         return refused;
     };
