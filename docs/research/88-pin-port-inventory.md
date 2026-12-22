@@ -147146,3 +147146,40 @@ crevice (slice 2).
   `what_is_open_in_a_notch_exactly_the_resolution_deep_is_its_own_two_arcs`; `own_crossing::tests::a_round_leaves_its_rim_s_level_only_where_it_does_not_come_back`.
 - sampled: none. retries: none. slow-downs: none past the spread of two runs of main (up to 3.3%) on a plate of 64 holes against 64 pins.
   A chamfered pin's own cost was not measured.
+
+## PF6253 slice 2 as built (2026-12-22): walls parted in a thin lens
+
+A piece of a parted wall can be nearer than the resolution to the other wall all over. The build read it as a crevice (PF2762,
+PF2894) and refused the common part (`ThinnerThanResolution`), often in one order alone.
+- **No crevice.** Two walls decided to cross in two lines (`OwnCrossings`) bound none (`build::lens::crevice`). An undecided pair
+  reads as before. The common part keeps a parting: 5 faces and 9 edges for one parted wall, 4 and 6 for none.
+- **Two partings at one place.** Where one wall's parting runs within the reach of the other wall's parting, or of its seam, their
+  ends would be two corners at one place, and Full rejects the body (`VerticesWithinCoincidence`; main returns 12 such). `merge` drops
+  the parting there (`build::facing_partings`), at the heights both walls share. Its two faces are one cylinder, so no surface
+  moves. Making the two partings one edge would put four faces on it and pinch the lens.
+- **What may go** is a narrow exception to keeping an operand's edges (PF1686): a straight edge between two faces of the
+  result that come from two faces of one wall (one cylinder, one sense, the same cells either side), at the heights both walls
+  share, within the reach of such an edge or the seam of the other wall. A wall's own seam, real boundaries and partings elsewhere stay.
+  The merged face stands for both operand faces: the first operand's face in its merge record's lineage (`absorbed` or `taken`; the
+  lookup `EntityChanges::kept` does not read `taken`), the second's as an origin.
+- **`interference`** answered `Touch` for 69 of 882 queries on such rods. All 69 are `Overlap` now.
+- **At the resolution.** A lens proved thinner is a touch, walls parted or not; one at it, or whose bound straddles it, is kept (D103).
+
+**Probed** beside main b29ea9d33c, each operation against its closed form and the contract check; none that main has right is lost.
+| group | operations | main right | PF6645 | with slice 2 |
+|---|---|---|---|---|
+| plain rods, walls parted | 3,024 | 2,854 | 2,854 | 3,024 |
+| topped rods, walls parted | 6,912 | 4,892 | 6,648 | 6,912 |
+| staggered and equal spans, plain and topped rods | 3,780 | 2,964 | 3,780 | 3,780 |
+| chamfered rods | 270 | 184 | 236 | 236 |
+| tubes | 360 | 288 | 288 | 288 |
+
+- **The Full check** has no definite finding on any body of these groups. It is undecided on lenses exactly 1e-5 deep: `AtAllowance` on the
+  lens's two arcs, and `LoopsCross` (`Precision`) on 543 of them, some with walls that are not parted. The tests take each
+  only where the two arcs' circles cross at an end of the arcs or off them ("PF6645 as built"); they count as undecided. A lens
+  1.000001e-5 deep has no `LoopsCross`. On 42 bodies 1.5e-5 deep (18 of them the same on main) `EdgeAlongChain` is at its allowance too: by the lens's
+  form its arcs stand 1e-5 apart where that parting ends.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `walls_parted_into_many_faces_share_the_same_lens`,
+  `only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so`,
+  `a_lens_under_the_resolution_is_a_touch_however_the_walls_are_parted`; the Full check on every common part and subtraction.
+- sampled: none. retries: none. No pin function was ported. The cost of `facing_partings` was not measured.

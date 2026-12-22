@@ -50,6 +50,7 @@ use scx_surface::{Aim, Surface, curve_curve_gap, curve_surface_gap, point_curve_
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Side;
 use crate::imprint::Imprint;
+use crate::own_crossing::OwnCrossings;
 
 /// A face of the draft that collapses, as [`lens`] or [`crevice`] reads it: `face` is left
 /// out, and `across` runs along `kept` where it ran along `gone` (one edge for a lens, the
@@ -102,6 +103,7 @@ struct Collapse {
 /// Also each face collapsed, with the face across that took its place ([`Lenses::across`]).
 pub(crate) fn lenses(
     m: &mut Imprint,
+    crossings: &OwnCrossings,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -132,7 +134,8 @@ pub(crate) fn lenses(
         // off it first, and the face read again.
         if let Some((g, v)) = seam_split(m, f)
             && (lens_along_chain(m, [f, g], v, &reaches, budget, stop) == Some(true)
-                || crevice(m, f, &reaches, doc, budget, stop).is_some_and(|c| c.strip.is_some()))
+                || crevice(m, f, crossings, &reaches, doc, budget, stop)
+                    .is_some_and(|c| c.strip.is_some()))
         {
             todo.extend(unseam(
                 m,
@@ -152,7 +155,7 @@ pub(crate) fn lenses(
         }
         let c = match lens(m, f, &reaches, doc, budget, stop) {
             Some(c) => c,
-            None => match crevice(m, f, &reaches, doc, budget, stop) {
+            None => match crevice(m, f, crossings, &reaches, doc, budget, stop) {
                 Some(Crevice { strip: Some(c), .. }) => c,
                 Some(Crevice {
                     across,
@@ -222,7 +225,7 @@ pub(crate) fn lenses(
             .flat_map(|l| &l.uses)
             .any(|u| touched.contains(&u.edge));
         if operand_faces(m, f, across).is_some()
-            && crevice(m, f, &reaches, doc, budget, stop)
+            && crevice(m, f, crossings, &reaches, doc, budget, stop)
                 .is_some_and(|c| raised_here || c.pinched || c.within_records)
         {
             return Err(refused(m, f, across));
@@ -1361,6 +1364,7 @@ fn other(m: &Imprint, e: EdgeId, f: FaceId) -> Option<FaceId> {
 fn crevice(
     m: &Imprint,
     f: FaceId,
+    crossings: &OwnCrossings,
     reaches: &Reaches,
     doc: Document,
     budget: &mut Budget,
@@ -1412,6 +1416,12 @@ fn crevice(
         };
         g
     };
+    // PF6253: two walls decided to cross in two lines bound a lens or a crescent, which its
+    // ends close however thin it is; a wall parted in it leaves a piece within the reach of
+    // the other all over, and the lens's own end beside it.
+    if operand_faces(m, f, across).is_some_and(|[x, y]| crossings.lines(Side::A, x, y).is_some()) {
+        return None;
+    }
     let Surface::Cylinder(theirs) = m.draft.face(across)?.surface().clone() else {
         return None;
     };

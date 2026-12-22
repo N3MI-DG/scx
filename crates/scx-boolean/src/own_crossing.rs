@@ -59,8 +59,8 @@ use crate::geom::{Operands, Side, recorded};
 pub(crate) struct OwnCrossings {
     /// The pairs of walls asked.
     asked: Asked,
-    /// The two lines of each pair of `asked` decided to cross in two.
-    crossed: BTreeMap<usize, [Line; 2]>,
+    /// Each pair of `asked` decided to cross in two lines.
+    crossed: BTreeMap<usize, Crossed>,
     /// Each seam, and each end of one, with the pairs of `asked` whose other wall it is apart from.
     edges: BTreeMap<(Side, EdgeId), Vec<usize>>,
     vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
@@ -70,6 +70,16 @@ pub(crate) struct OwnCrossings {
     tips: BTreeMap<(Side, VertexId), Vec<FaceId>>,
     /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
     ends: BTreeSet<(FaceId, FaceId)>,
+}
+
+/// Two walls that cross in two lines.
+#[derive(Debug, Clone, PartialEq)]
+struct Crossed {
+    lines: [Line; 2],
+    /// `a`'s wall's axis: its origin, and its direction, a unit vector.
+    axis: (Point3, Vec3),
+    /// The heights both walls share, along `axis`.
+    over: [f64; 2],
 }
 
 /// Pairs of walls, each wall by its faces: `a`'s, then `b`'s. A wall parted into many faces is
@@ -195,7 +205,13 @@ impl OwnCrossings {
             for f in ea {
                 out.ends.extend(eb.iter().map(|&g| (f, g)));
             }
-            out.crossed.insert(i, lines);
+            let frame = met.cylinders[0].frame();
+            let crossed = Crossed {
+                lines,
+                axis: (frame.origin(), frame.z().as_vec()),
+                over: met.over,
+            };
+            out.crossed.insert(i, crossed);
             for (side, e, f) in beyond.rims {
                 out.rims.entry((side, e)).or_default().push(f);
             }
@@ -224,7 +240,25 @@ impl OwnCrossings {
             Side::A => (f, g),
             Side::B => (g, f),
         };
-        self.crossed.get(&self.asked.find(fa, fb)?)
+        Some(&self.crossed.get(&self.asked.find(fa, fb)?)?.lines)
+    }
+
+    /// The pairs of walls decided to cross in two lines whose wall of `side` holds both `f` and
+    /// `g`, by index: a line between the two faces parts that wall.
+    pub(crate) fn parting(&self, side: Side, [f, g]: [FaceId; 2]) -> impl Iterator<Item = usize> {
+        self.crossed.keys().copied().filter(move |&i| {
+            self.asked
+                .wall(i, side)
+                .is_some_and(|w| w.contains(&f) && w.contains(&g))
+        })
+    }
+
+    /// Whether `p` is at a height both walls of the pair `i` of [`Self::parting`] share.
+    pub(crate) fn beside(&self, i: usize, p: Point3) -> bool {
+        self.crossed.get(&i).is_some_and(|c| {
+            let h = (p - c.axis.0).dot(c.axis.1);
+            c.over[0] < h && h < c.over[1]
+        })
     }
 
     /// Where the circle `c` over `ivl`, a rim of the face `f` of `side`, meets the wall of `g`

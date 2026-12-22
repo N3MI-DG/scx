@@ -14,9 +14,9 @@
     clippy::indexing_slicing
 )]
 
-use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
+use scx_boolean::{BooleanOp, Interference, Tool, boolean, interference, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Origin};
 use scx_check::{Contacts, Findings, Scope, Undecided, Why};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
@@ -188,8 +188,8 @@ fn off_by_in(
     if let Err(e) = scx_check::contract(body, &mut cx, Contacts::Refused) {
         return Some(format!("{e:?}").chars().take(160).collect());
     }
-    // the lens alone: every point of it is near another face
-    if op != BooleanOp::Intersect {
+    // the lens alone, where every point is near another face, and the notch one leaves in the other
+    if op == BooleanOp::Union {
         return None;
     }
     match scx_check::check(body, &mut cx, Scope::Full) {
@@ -511,13 +511,15 @@ fn a_longer_rod_s_seam_in_the_lens_runs_through_the_shorter_one_s_caps() {
 /// each and a seam in it or away: more edges on the same solids. A wall parted at its seam in the
 /// lens has one line on each side of it, on a face that does not hold the middle of the lens.
 ///
-/// Not asked: what the rods share where both have a seam in the lens. Two pieces of the parted walls
-/// there are nowhere the resolution apart, and most such common parts are refused by name
-/// (`ThinnerThanResolution`) though the lens as a whole is as deep as the resolution.
+/// With a seam of each in the lens, two pieces of the parted walls are nowhere the resolution apart,
+/// though the lens is as deep as it: what the rods share keeps both pieces, and the rods overlap.
+///
+/// Where the two walls' partings stand nearer each other than the resolution, or one's parting and the
+/// other's seam, their ends would be two corners at one place: the partings beside the other wall go.
 #[test]
 fn walls_parted_into_many_faces_share_the_same_lens() {
     let mut bad = Vec::new();
-    for depth in [1e-5, 1.2e-5] {
+    for depth in [1e-5, 1.000_001e-5, 1.2e-5] {
         for turns in [
             [1.0, 1.0],
             [0.0, 1.0],
@@ -525,7 +527,6 @@ fn walls_parted_into_many_faces_share_the_same_lens() {
             [1e-3, 5e-4],
             [1e-3, -1e-3],
         ] {
-            let both = turns.iter().all(|t| *t < 0.5);
             for (z, h) in [
                 ([-30.0; 2], [60.0; 2]),
                 ([-30.0, -10.0], [60.0, 20.0]),
@@ -533,16 +534,188 @@ fn walls_parted_into_many_faces_share_the_same_lens() {
             ] {
                 let (p, q) = rods(depth, [5.0; 2], turns, z, h);
                 let lens = shared_area(p, q) * h[1].min(h[0]);
-                let (a, b) = (parted(p), parted(q));
-                let (a, b) = ((&a, p.volume()), (&b, q.volume()));
-                for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
-                    if both && op == BooleanOp::Intersect {
-                        continue;
-                    }
-                    for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
-                        if let Some(why) = off_by(two, lens, op) {
-                            bad.push(format!("{depth:e} {turns:?} {h:?} {op:?} {order}: {why}"));
+                let whole = q.body(Document::default());
+                for (name, a, b) in [("both", parted(p), parted(q)), ("one", parted(p), whole)] {
+                    for (order, x, y) in [("ab", &a, &b), ("ba", &b, &a)] {
+                        let doc = Document::default();
+                        let (settings, mut scratch, stop) =
+                            (Settings::new(), Scratch::new(), Stop::new());
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let met = interference(x, y, &mut cx);
+                        if !matches!(met, Ok(Interference::Overlap { .. })) {
+                            bad.push(format!(
+                                "{depth:e} {turns:?} {h:?} {name} interference {order}: {met:?}"
+                            ));
                         }
+                    }
+                    let (a, b) = ((&a, p.volume()), (&b, q.volume()));
+                    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                        for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                            if let Some(why) = off_by_in(1, two, lens, op) {
+                                bad.push(format!(
+                                    "{depth:e} {turns:?} {h:?} {name} {op:?} {order}: {why}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Which partings go, and what the history says of them (PF6253, PF1686): of two walls each parted in
+/// the lens, the two partings nearer each other than the resolution, and no other. Each parted wall is
+/// one face of the result with both of its operand's in its history, and neither parting is in the
+/// result; the partings elsewhere on the walls are the operand's own edges still. Two partings well
+/// apart in the lens both stay.
+#[test]
+fn only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so() {
+    let doc = Document::default();
+    let on_wall = |b: &Brep| {
+        let walls = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        walls.map(scx_brep::Face::id).collect::<Vec<_>>()
+    };
+    // the partings of a wall: straight edges, each with its faces
+    let partings = |b: &Brep| {
+        let straight = |e: &scx_brep::Edge<'_>| matches!(e.shape(), scx_brep::EdgeShape::Curve { curve, .. } if curve.as_line().is_some());
+        let lines = b.edges().filter(straight);
+        lines
+            .map(|e| (e.id(), e.fins().map(|f| f.face).collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+    };
+    for (facing, turns) in [(true, [1e-3, -1e-3]), (false, [1e-3, 1e-3])] {
+        let (p, q) = rods(1.2e-5, [5.0; 2], turns, [-30.0; 2], [60.0; 2]);
+        // the seam of each rod, the one parting of its wall in the lens
+        let seam = |b: &Brep, r: Rod| {
+            let at = Point3::new(
+                r.x + r.r * fmath::cos(r.turn),
+                r.r * fmath::sin(r.turn),
+                0.0,
+            );
+            let found = partings(b).into_iter().find(|(e, _)| {
+                let ends = b
+                    .edge(*e)
+                    .unwrap()
+                    .ends()
+                    .map(|v| b.vertex(v).unwrap().point());
+                fmath::hypot(ends[0].x - at.x, ends[0].y - at.y) < 1e-9
+            });
+            found.unwrap()
+        };
+        let (a, b) = (parted(p), parted(q));
+        for (order, x, y, [rx, ry]) in [("ab", &a, &b, [p, q]), ("ba", &b, &a, [q, p])] {
+            let ((ex, fx), (ey, fy)) = (seam(x, rx), seam(y, ry));
+            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(x, y, op, &mut cx).unwrap();
+                let tag = format!("facing {facing} {order} {op:?}");
+                let (faces, edges) = (&done.changes.faces, &done.changes.edges);
+                // where each entity of `y` went: the faces and edges that name it as an origin
+                let from_y = |at: scx_brep::Entity| {
+                    let is = |o: &Origin| matches!(*o, Origin::Operand(_, e) if e == at);
+                    let made = faces.created.iter().filter(|(_, o)| o.iter().any(is));
+                    let taken = faces.merged.iter().filter(|m| m.taken.iter().any(is));
+                    let mut to: Vec<_> = made
+                        .map(|(f, _)| *f)
+                        .chain(taken.map(|m| m.survivor))
+                        .filter(|f| done.body.face(*f).is_some())
+                        .collect();
+                    to.sort_unstable();
+                    to.dedup();
+                    to
+                };
+                let edge_of_y = edges.created.iter().any(|(_, o)| {
+                    o.iter().any(
+                        |o| matches!(*o, Origin::Operand(_, scx_brep::Entity::Edge(e)) if e == ey),
+                    )
+                });
+                if op == BooleanOp::Intersect {
+                    let n = on_wall(&done.body).len();
+                    assert_eq!(n, if facing { 2 } else { 4 }, "{tag}: walls");
+                    // a face of `x` that went by a piece the merge took in is in the merge's lineage
+                    let to: Vec<_> = fx
+                        .iter()
+                        .map(|&f| {
+                            let took = |m: &&scx_brep::Merge<scx_brep::FaceId>| {
+                                m.taken.contains(&Origin::Face(f))
+                            };
+                            let took = faces.merged.iter().filter(took).map(|m| m.survivor);
+                            let mut to: Vec<_> = faces.kept(f).into_iter().chain(took).collect();
+                            to.sort_unstable();
+                            to.dedup();
+                            to
+                        })
+                        .collect();
+                    let too: Vec<_> = fy
+                        .iter()
+                        .map(|&f| from_y(scx_brep::Entity::Face(f)))
+                        .collect();
+                    for (side, to) in [("x", to), ("y", too)] {
+                        assert!(
+                            to.iter().all(|t| t.len() == 1),
+                            "{tag} {side}: {to:?} {faces:?}"
+                        );
+                        assert_eq!(to[0] == to[1], facing, "{tag} {side}: {to:?}");
+                    }
+                    assert_eq!(edges.kept(ex).is_empty(), facing, "{tag}: x's parting");
+                    assert_eq!(edge_of_y, !facing, "{tag}: y's parting");
+                } else {
+                    // the other partings of `x` are where they were, between the same two faces
+                    for (e, two) in partings(x).into_iter().filter(|(e, _)| *e != ex) {
+                        let still = done.body.edge(e);
+                        let still = still.map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>());
+                        let still = still.unwrap_or_default();
+                        let of = |f: &scx_brep::FaceId| {
+                            still.iter().filter(|g| faces.kept(*f).contains(g)).count()
+                        };
+                        assert_eq!(
+                            two.iter().map(of).collect::<Vec<_>>(),
+                            [1, 1],
+                            "{tag}: {e:?}"
+                        );
+                    }
+                }
+                if op == BooleanOp::Subtract {
+                    // the notch is `y`'s wall alone, `x`'s gone from it: nothing faces the parting
+                    assert!(edge_of_y, "{tag}: y's parting in the notch");
+                }
+            }
+        }
+    }
+}
+
+/// A lens thinner than the resolution over its whole width is no solid (PF6232): the rods share
+/// nothing and touch, their walls parted or not. One as deep as the resolution is kept, though each point
+/// of either wall is within the resolution of the other.
+#[test]
+fn a_lens_under_the_resolution_is_a_touch_however_the_walls_are_parted() {
+    let doc = Document::default();
+    let mut bad = Vec::new();
+    for depth in [1e-6, 9e-6] {
+        for turns in [[1.0, 1.0], [0.0, 1.0], [1e-4, -5e-5]] {
+            let (p, q) = rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2]);
+            let (whole, cut) = ([p.body(doc), q.body(doc)], [parted(p), parted(q)]);
+            for (name, [a, b]) in [("whole", &whole), ("parted", &cut)] {
+                for (order, x, y) in [("ab", a, b), ("ba", b, a)] {
+                    let (settings, mut scratch, stop) =
+                        (Settings::new(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let shared = boolean(x, y, BooleanOp::Intersect, &mut cx);
+                    let met = interference(x, y, &mut cx);
+                    if !shared
+                        .as_ref()
+                        .is_ok_and(|s| s.body.faces().next().is_none())
+                        || !matches!(met, Ok(Interference::Touch { .. }))
+                    {
+                        bad.push(format!(
+                            "{name} {depth:e} {turns:?} {order}: {:?}, {met:?}",
+                            shared.map(|s| s.body.faces().count())
+                        ));
                     }
                 }
             }

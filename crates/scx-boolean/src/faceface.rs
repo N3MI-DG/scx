@@ -443,6 +443,9 @@ pub(crate) struct FaceFace {
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
     /// gap the film closes.
     pub(crate) dropped_across: BTreeSet<[FaceId; 2]>,
+    /// The walls decided to cross in two lines, as stage 2 decided them (PF6253): the build
+    /// reads no crevice between the two ([`crate::build`]'s lenses).
+    pub(crate) crossings: OwnCrossings,
 }
 
 impl FaceFace {
@@ -6730,6 +6733,7 @@ fn pairs<'o>(
     );
     let res = ops.a.resolution();
     let mut out = FaceFace {
+        crossings: found.touched.apart().clone(),
         vertex_touches: found.touches.clone(),
         shortened: found.shortened.clone(),
         ..FaceFace::default()
