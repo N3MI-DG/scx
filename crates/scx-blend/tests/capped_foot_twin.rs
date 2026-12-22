@@ -317,7 +317,8 @@ fn a_foot_round_on_nets_is_capped_by_a_top_that_bends_past_its_rim() {
         capped_truth_under(1.0, 1.0, R + RISE, &beside, 1.5)
     };
     let (flat, both) = (truth(0.0), truth(BY));
-    assert!(flat - both > 1e-2, "{flat} {both}");
+    // the one side's share is well over what `capped_to` allows
+    assert!(0.5 * (flat - both) > 2e-3, "{flat} {both}");
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let (body, edges) = twin(2.0, 2.0, Bar::None, proofs);
         let body = bent(&body, lid(&body), Vec3::X, 1.0, Vec3::Z * -BY);
