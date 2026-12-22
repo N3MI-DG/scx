@@ -2534,6 +2534,16 @@ impl Procedural {
         contains(&self.net.domain(), uv).then_some((&self.net, self.net_pad()))
     }
 
+    /// [`Procedural::net_over`] where the pad is a bound: `None` for an offset's net fitted
+    /// under [`scx_num::Proofs::Defer`] or `Sample`, whose pad is twice the largest distance
+    /// seen at samples ([`NetProof::Deferred`]) and holds nothing between them (row PF7055). A
+    /// blend's placed net is the surface itself, whatever its fit to the rolling ball owes.
+    pub(crate) fn proved_net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
+        let estimate =
+            self.exact_net().is_none() && matches!(self.proof(), NetProof::Deferred { .. });
+        if estimate { None } else { self.net_over(uv) }
+    }
+
     /// How far this surface's points lie from its net's at the same parameters, over the
     /// net's box: 0 for a surface that is exactly its net ([`Procedural::exact_net`], a
     /// blend's, whose [`Procedural::bound`] is its gap to the rolling-ball surface it stands

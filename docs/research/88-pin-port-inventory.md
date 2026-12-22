@@ -147677,3 +147677,29 @@ alone, and a round end meets the notch's walls tangent.
 - An answer grows from none to one, but for one shape: the entity absorbed by one neighbour and its only other piece taken
   in by another. There one place becomes the two it went to, and a caller that wants one face refuses.
 - sampled: none. retries: none.
+## PF7055 as built (2026-12-22): the box of an offset whose net was only sampled
+
+- A net fitted under Sample states twice the largest distance seen at its samples. That is no bound between them, yet the
+  offset's certified box was the net's box widened by it: a sheet with a bump between the samples, moved 1 up, had points
+  0.37 above its box.
+- `Procedural::proved_net_over` gives no net for such a fit. `box_over`, `piece_boxes` and `range_along` then read the
+  definition: its interval form met with `Offset::moved_box`, the base's box moved along its enclosed unit normal. The
+  same on every turn of a closed face. A certified fit, and a blend's placed net, are read as before.
+- The box is looser than the net's was on a wide face: about 7 mm on a parabola 1 x 1 in its parameters read whole, 0.03 mm
+  on 1/256 of it. It takes less time to read.
+- Cost, instructions of a Subtract alone (release, best of 3, main / with it), the sheet's face on a sampled offset. The pin was not
+  measured:
+
+  | sheet, block | Sample | Prove |
+  |---|---|---|
+  | trough, slab across | 25.3M / 27.8M | 25.2M / 27.7M |
+  | trough, block at a side | 47.9M / 55.6M | 69.9M / 68.4M |
+  | trough, block beside it | 1.19M / 1.15M | 1.19M / 1.15M |
+  | 12 x 12 spans, slab across | 546.7M / 570.1M | 837.1M / 917.4M |
+  | 12 x 12 spans, block at a side | 355.2M / 363.8M | 477.2M / 507.7M |
+  | 12 x 12 spans, block beside it | 20.0M / 20.0M | 20.0M / 20.0M |
+
+  A face on a certified offset costs the same as before, within 0.2%.
+- Not mended here: a Boolean still reads such a face through its net (`read_as`), so a block over the bump alone leaves the
+  sheet whole, under Prove too (PF7071).
+- sampled: none added. retries: none. slow-downs: the table, up to 16%.
