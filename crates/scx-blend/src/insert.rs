@@ -7835,6 +7835,75 @@ fn others_then_trimmed(
     )))
 }
 
+/// Row `PF6364`: the rounds of `plan` but the junctions in grooves of `with`, blended on
+/// `budget` as their own plan, and those junctions written into that body, the rims' rounds
+/// giving way to them ([`crate::groove_ring::merged`]). The junctions reach nothing the others
+/// change but the rims' rounds, so which is written first changes no face: it is the junction
+/// that keeps its torus whole. One route, decided from the plan; either step's refusal is the
+/// answer.
+fn rims_give_way(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    with: &crate::groove_ring::Merging,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Blended, InsertError> {
+    let links = |c: &crate::Planned| -> Vec<EdgeId> {
+        let links = c.chain().links().iter();
+        links.map(crate::chain::Link::edge).collect()
+    };
+    let mut others = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let chains = plan.chains().iter().enumerate();
+        let edges: Vec<EdgeId> = chains
+            .filter(|(k, c)| !with.junctions.contains(k) && c.ask() == i)
+            .flat_map(|(_, c)| links(c))
+            .collect();
+        if !edges.is_empty() {
+            others.push(BlendAsk { edges, ..a.clone() });
+        }
+    }
+    let first = blend_metered(body, &others, opts, &[], cx, budget)?;
+    let (out, changes, new, fills) =
+        crate::groove_ring::merged(&first.done.body, plan, asks, with, &first.made, budget, cx)?;
+    crate::room::room(&out, &changes, &new, &fills, budget, cx)?;
+    // the rims' rounds, each piece the junction cut one into its own face
+    let mut all = Vec::with_capacity(first.made.len() + new.len());
+    for m in first.made {
+        let pieces = changes.faces.created.iter().filter(|(f, os)| {
+            os.contains(Origin::Face(m.face)) && !new.iter().any(|n| n.face == *f)
+        });
+        let pieces: Vec<FaceId> = pieces.map(|(f, _)| *f).collect();
+        for face in pieces {
+            all.push(MadeFace { face, ..m.clone() });
+        }
+        if out.face(m.face).is_some() {
+            all.push(m);
+        }
+    }
+    all.extend(new);
+    // named by the chains and the asks of the plan the caller asked
+    for m in &mut all {
+        let of = plan.chains().iter().enumerate();
+        if let Some((chain, c)) = of.into_iter().find(|(_, c)| links(c).contains(&m.edge)) {
+            m.chain = chain;
+            m.ask = c.ask();
+        }
+    }
+    all.sort_by_key(|m| m.chain);
+    let mut every = first.fills;
+    for f in &mut every {
+        f.carried(&changes, &out);
+    }
+    every.extend(fills);
+    let work = budget.used().saturating_sub(first.done.report.work);
+    let report = reported(&out, work);
+    let done = first.done.then(Done::new(out, changes, report));
+    Ok(Blended::new(done, all, every))
+}
+
 /// Row `PF4220`: how far apart a locally reached rail end and an edge's far vertex may stand
 /// and still be one point. `apart` is the ends' own reach, raised to `own`, the edge's
 /// recorded accuracy, and capped at `whole`, the insert's whole reach: never wider than the
@@ -8351,6 +8420,11 @@ fn blend_metered(
     // asked is built at other sizes, named on its edge (row PF4823)
     for w in plan.straight() {
         cx.scratch.note_warning(w);
+    }
+    // the round of a ball in a groove meeting the round of the groove's own rim (row PF6364):
+    // the junction first, the rim's round rolling on it, decided from the plan
+    if let Some(with) = crate::groove_ring::merging(body, &plan, asks, budget, cx)? {
+        return rims_give_way(body, &plan, asks, &with, opts, cx, budget);
     }
     // corners of three plane rounds with one odd round (row PF2160, the pin's
     // `mixed_saddle_passes`): the odd rounds first, then the others with the arcs they left,
@@ -11842,6 +11916,15 @@ fn once(
     // PF6404): each circle's region taken away, decided from the circles' reaches before any
     // corner is judged (no corner is left where the edge was)
     if let Some(made) = crate::crease::rings(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // a ball's round in a groove whose contact only meets the groove's rim, or the rim's round,
+    // in single points (row PF6364): the wall is left in one face between each two, whether the
+    // trace reads the contact short of the rim or past it
+    if crate::groove_ring::meets(body, plan, asks, budget, cx)? {
+        let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
+        let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
