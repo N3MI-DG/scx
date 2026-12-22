@@ -143130,3 +143130,22 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
   `a_corner_that_no_coordinate_can_place_is_refused`. Pin: docs/12 `moved-edge-crossing-lost-on-a-large-sheet`.
 - slow-downs: the crossing check now makes one difference and two products of three a corner, where the cost table above has two
   products of two; not measured.
+
+## PF6385 as built (12-22, area-lab-wing-cap-1): a round between slanting wings ends on their edges
+
+- Case: two wings on a box, their inner corner rounded, the wings drafted so that their lower and upper edges slant
+  (`six_edge_vertex`'s wings, the round alone). Drafted out, scx built a valid solid whose round stopped on the plane square to the
+  edge and left a stub of the sharp corner beyond it: 0.411 mm^3 at each end at 5 degrees, r 3, 1.485 at 10. Drafted in, it refused
+  (`Crowded`).
+- `free_cap::side_line_plane`: the cap is on the plane the two supports' side edges span, through the vertex and both rails'
+  crossings with them. The pin ends its rails there too (`finish_nx1_end`, both side edges cliffs) and its bodies' cap is that plane
+  (wings alone at 5/5, -5/-5 and -5/5).
+- One wing straight: that plane is the slanting wing's own underside, and the cap is part of that face.
+- A rail that crosses its side edge's line past the edge's end is refused `ViaSetback` `Crowded` at that vertex.
+- Square as before, unmeasured against the pin: a side edge that is no line, that has a curved
+  face across it, or that leaves the vertex away from the round.
+- NURBS twin: a crowded end on NURBS planes is blended with those faces on their planes (`flat::flattens`), as a `NotPlanar`
+  corner is; with geometry promotion off, as the lab runs its twins, it refuses `Crowded` as before.
+- Lab: `all_in` and `mixed` (all six edges) pass this end and refuse at the six-edge vertex now (`blend_setback_fill`, row PF6121).
+- Tests: `wing_cap.rs`, the closed form in both proof modes, on planes and on their NURBS twin.
+- sampled: none. retries: none. slow-downs: none known; the change adds two edge reads at a crowded end.
