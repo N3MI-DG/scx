@@ -5,6 +5,7 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -5131,14 +5132,28 @@ fn run<R: Reach>(
     };
     let at_held = match held_asked {
         Some(held) => {
+            // the faces the shortcut reads that are planes, a wall written as a NURBS plane too
+            // (`flat::proved_plane`: the plan puts no stand-in on those)
+            // perf: one recognition for each NURBS face beside the link or one it runs on along
+            let mut flats: BTreeSet<FaceId> = BTreeSet::new();
+            let next = ran_on.iter().flatten().filter_map(|n| body.edge(*n));
+            let next = next.flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>());
+            let read: BTreeSet<FaceId> = reading.faces.into_iter().chain(next).collect();
+            if let Some(acc) = Accuracy::new(body.resolution().approx()) {
+                for f in read {
+                    match crate::flat::proved_plane(body, f, acc, budget, stop) {
+                        Ok(Some(_)) => {
+                            flats.insert(f);
+                        }
+                        Ok(None) => {}
+                        Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                        Err(Halt::Stopped) => return Err(TraceError::Stopped),
+                    }
+                }
+            }
+            let planes = |faces: [FaceId; 2]| faces.iter().all(|f| flats.contains(f));
             let straight = |n: EdgeId, faces: [FaceId; 2]| {
-                crate::chamfer_section::sections_straight(body, n, faces)
-            };
-            let planes = |faces: [FaceId; 2]| {
-                faces.iter().all(|f| {
-                    body.face(*f)
-                        .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
-                })
+                planes(faces) || crate::chamfer_section::sections_straight(body, n, faces)
             };
             let beside_planes = |n: EdgeId| {
                 body.edge(n).is_some_and(|x| {
