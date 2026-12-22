@@ -28,6 +28,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -348,6 +349,164 @@ fn a_rims_round_gives_way_to_the_junctions_in_one_blend() {
     // just past where they meet
     let just = together(&b, 0.669, 0.669, EdgeOverflow::KeepEdges, Proofs::Sample).unwrap();
     full_clean(&just);
+}
+
+/// The area of a face.
+fn face_area(f: scx_brep::Face<'_>) -> f64 {
+    scx_mass::face_area(
+        f,
+        RelAccuracy::new(1e-6).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The upper wall's faces, on the groove's own torus.
+fn upper_wall(b: &Brep) -> Vec<scx_brep::Face<'_>> {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Torus(t) if t.minor() == mm(5.0)))
+        .filter(|f| f.uses().any(|u| u.edge().start().point().z > 1.0))
+        .collect()
+}
+
+/// The wall where the junction's contact, the circle `rho` about the axis, meets the rim's
+/// contact in the middle of each cube face and nowhere else: four faces, alike, each two next
+/// to each other with one vertex in common there and no edge.
+fn assert_met(b: &Brep, rho: f64, what: &str) {
+    let z = (25.0 - (rho - 12.0) * (rho - 12.0)).sqrt();
+    let wall = upper_wall(b);
+    assert_eq!(wall.len(), 4, "{what}");
+    let whole: f64 = wall.iter().map(|f| face_area(*f)).sum();
+    for f in &wall {
+        let a = face_area(*f);
+        assert!(
+            a > 0.1 && (4.0 * a - whole).abs() < 1e-3,
+            "{what}: {a} of {whole}"
+        );
+    }
+    let of = |f: &scx_brep::Face<'_>| -> (Vec<EdgeId>, Vec<scx_brep::VertexId>) {
+        let edges: Vec<_> = f.uses().map(scx_brep::Use::edge).collect();
+        let ends = edges.iter().flat_map(|e| [e.start().id(), e.end().id()]);
+        (
+            edges.iter().map(scx_brep::Edge::id).collect(),
+            ends.collect(),
+        )
+    };
+    for (x, y) in [(rho, 0.0), (0.0, rho), (-rho, 0.0), (0.0, -rho)] {
+        let at = Point3::new(x, y, z);
+        let near: Vec<_> = b
+            .vertices()
+            .filter(|v| (v.point() - at).length() < 1e-3)
+            .collect();
+        let [v] = near.as_slice() else {
+            panic!("{what}: {} vertices at {at:?}", near.len());
+        };
+        assert!((v.point() - at).length() < 1e-5, "{what}: {:?}", v.point());
+        let on: Vec<_> = wall
+            .iter()
+            .map(of)
+            .filter(|f| f.1.contains(&v.id()))
+            .collect();
+        let [p, q] = on.as_slice() else {
+            panic!("{what}: {} wall faces at {at:?}", on.len());
+        };
+        assert!(
+            !p.0.iter().any(|e| q.0.contains(e)),
+            "{what}: an edge at {at:?}"
+        );
+    }
+}
+
+/// First contact: with the rim rounded 1 the two contacts on the wall meet at `r = 1/2` in the
+/// middle of each cube face, `rho = 9.5` (the ball's centre is at 9.75, and the rim round's at
+/// `9.5 - 2.5 / 5 = 10 - 1`). There the wall is left in four faces that share the four points;
+/// just under it is one face round the axis, just past it four faces apart. In every order of
+/// the asks, in two operations as in one. What the junction adds, in closed form: `pi` times
+/// the integral of `rho^2 dz` round its section (three arcs); past the contact the rim's ball
+/// gives way by less than 1e-6.
+#[test]
+fn the_two_rounds_meet_in_four_points() {
+    let b = body();
+    let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
+    let base = volume(&rim);
+    for (r, added, faces) in [
+        (0.499, 2.111_267_262, 1),
+        (0.5, 2.120_157_384, 4),
+        (0.501, 2.129_068_077, 4),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let (first, then) = ((upper(&b, false), 1.0), (upper(&b, true), r));
+            for (order, asks) in [
+                ("rim, junction", [first.clone(), then.clone()]),
+                ("junction, rim", [then, first]),
+            ] {
+                let what = format!("{r} {order} {proofs:?}");
+                let got = asked(&b, &asks, EdgeOverflow::KeepEdges, proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_contact(&got, base + added, faces, &what);
+                if r == 0.5 {
+                    assert_met(&got, 9.5, &what);
+                }
+            }
+        }
+        for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+            let what = format!("{r} after, {how:?}");
+            let got = round_with(&rim, upper(&rim, true), r, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_contact(&got, base + added, faces, &what);
+            if r == 0.5 {
+                assert_met(&got, 9.5, &what);
+            }
+        }
+    }
+}
+
+fn assert_contact(got: &Brep, whole: f64, faces: usize, what: &str) {
+    full_clean(got);
+    let v = volume(got);
+    assert!((v - whole).abs() < 1e-5, "{what}: {v}, not {whole}");
+    for f in got.faces() {
+        let a = face_area(f);
+        assert!(a > 1e-2, "{what}: a face of area {a}");
+    }
+    assert_eq!(upper_wall(got).len(), faces, "{what}");
+}
+
+/// The sharp rim met in the same way, at `r = 35/34`: the ball rolls on it nowhere, and the
+/// wall is left in four faces, under either option.
+#[test]
+fn a_junction_round_meets_the_sharp_rim_in_four_points() {
+    let b = body();
+    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        let got = round_with(&b, upper(&b, true), 35.0 / 34.0, how, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+        full_clean(&got);
+        assert_met(&got, 10.0, &format!("{how:?}"));
+    }
+}
+
+/// A part turned and moved after its rim was rounded: the round's supports are still the
+/// groove's own faces, and the junction's ball rolls on it as before.
+#[test]
+fn a_moved_parts_rounded_rim_is_still_its_own() {
+    let doc = Document::default();
+    let b = body();
+    let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
+    let edges = upper(&rim, true);
+    let axis = Vec3::new(0.3, -0.5, 0.8);
+    let turn = Affine::rotation(Point3::new(3.0, 1.0, -7.0), axis, 1.234).unwrap();
+    let mut d = rim.edit();
+    d.transform(&turn, &doc).unwrap();
+    d.transform(&Affine::translation(Vec3::new(410.0, -270.0, 95.0)), &doc)
+        .unwrap();
+    let moved = d.finish(&doc).unwrap().0;
+    let got = round(&moved, edges, 1.0, Proofs::Sample).unwrap();
+    full_clean(&got);
+    let v = volume(&got);
+    assert!((v - 6_548.500_836).abs() < 5e-5, "{v}");
 }
 
 /// The order of the picks and of the asks, and one ask or two, make no difference; the lower

@@ -39,7 +39,7 @@
 //! one is refused ([`RollWhy::NotExact`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{PI, SQRT_2, TAU};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, analytic_reading};
@@ -367,7 +367,7 @@ pub(crate) fn merging(
                     .filter(|f| f.lead <= 0.0);
                 meets |= flat.is_some_and(|f| {
                     let off = f.off - l;
-                    off > 0.0 && Flat { off, lead: l, ..*f }.reach(m.wall[0]).is_some()
+                    off > 0.0 && Flat { off, lead: l, ..*f }.reach(m.wall[0], tol).is_some()
                 });
             }
         }
@@ -535,7 +535,7 @@ fn write_chains(
         let reached = |rounded: bool| {
             let mut of = flats.values().filter(|f| (f.lead > 0.0) == rounded);
             m.as_ref()
-                .is_some_and(|m| of.any(|f| f.reach(m.wall[0]).is_some()))
+                .is_some_and(|m| of.any(|f| f.crosses(m.wall[0], tol).is_some()))
         };
         // a rounded rim is rolled on under either option; beside a sharp one rolled past, no
         // one face holds the round
@@ -543,7 +543,9 @@ fn write_chains(
         if rounded && past == PastWall::RollPast && reached(false) {
             return Err(concave(&bad));
         }
-        let faces = if past == PastWall::RimGivesWay {
+        // where the contacts only meet, nothing is rolled on: the round is whole, and the wall
+        // in one face between each two of the points ([`Work::clip`])
+        let faces = if past == PastWall::RimGivesWay && rounded {
             w.merge(body, &groove, &flats, &edges, r)?
         } else if rounded || (past == PastWall::Keep && reached(false)) {
             w.keep(body, &groove, &flats, &edges, r)?
@@ -815,7 +817,10 @@ impl Work<'_, '_, '_> {
         // azimuth 0 at the end of a run on the rim, a vertex of every face there
         let x = flats
             .values()
-            .find_map(|f| f.reach(m.wall[0]).map(|t| f.out * f.off + f.along * t))
+            .find_map(|f| {
+                let t = f.crosses(m.wall[0], self.tol)?;
+                Some(f.out * f.off + f.along * t)
+            })
             .and_then(crate::crease::unit)
             .ok_or_else(|| concave(self.bad))?;
         let wall_at = m
@@ -997,7 +1002,10 @@ impl Work<'_, '_, '_> {
         // azimuth 0 at the end of a run, a vertex of the round there
         let x = flats
             .values()
-            .find_map(|f| f.reach(m.wall[0]).map(|t| f.out * f.off + f.along * t))
+            .find_map(|f| {
+                let t = f.crosses(m.wall[0], self.tol)?;
+                Some(f.out * f.off + f.along * t)
+            })
             .and_then(crate::crease::unit)
             .ok_or_else(bad)?;
         let wall_at = m
@@ -1598,7 +1606,7 @@ impl Work<'_, '_, '_> {
     /// Cuts `face` along the contact circle `at`, whose kept side takes the loops, or along
     /// `rails` over their azimuths: the face's edges are split where they cross it, the pieces
     /// short of it go, and its arcs on the face close the loops left. A face left in several
-    /// loops over a broken rim is one face each.
+    /// loops over a rim broken, or met in a point, is one face each.
     fn clip(
         &mut self,
         face: FaceId,
@@ -1620,6 +1628,7 @@ impl Work<'_, '_, '_> {
                 .collect()
         };
         let mut marks: Vec<(f64, VertexId)> = Vec::new();
+        let mut met: BTreeSet<VertexId> = BTreeSet::new();
         let mut on_rails: Vec<Vec<(f64, VertexId)>> = vec![Vec::new(); rails.len()];
         let mut dropped: Vec<EdgeId> = Vec::new();
         // the azimuths over which the circle runs off the face, over the rim: middle and ends
@@ -1650,6 +1659,18 @@ impl Work<'_, '_, '_> {
                 }
             }
             roots.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // the point where the circle only meets the edge: a vertex of both
+            let touch = flat.is_some_and(|f| f.reach(at.radius, self.tol) == Some(0.0));
+            if touch {
+                let ends = self.draft.edge(e).ok_or_else(bad)?.ends();
+                roots.retain(|(t, _)| {
+                    let end = [interval.min(), interval.max()].iter().position(|x| x == t);
+                    if let Some(v) = end.and_then(|k| ends.get(k)) {
+                        met.insert(*v);
+                    }
+                    end.is_none()
+                });
+            }
             let mut knots = vec![interval.min()];
             knots.extend(roots.iter().map(|r| r.0));
             knots.push(interval.max());
@@ -1658,6 +1679,7 @@ impl Work<'_, '_, '_> {
             for (t, rail) in roots.iter().rev() {
                 let (v, tail) = self.draft.split_edge(e, *t).map_err(|_| self.bad.clone())?;
                 match rail {
+                    None if touch => _ = met.insert(v),
                     None => marks.push((at.azimuth(curve.point(*t)), v)),
                     Some((k, s)) => on_rails.get_mut(*k).ok_or_else(bad)?.push((*s, v)),
                 }
@@ -1675,6 +1697,10 @@ impl Work<'_, '_, '_> {
                     off.push([0.5 * (a + b), a, b].map(|t| at.azimuth(curve.point(t))));
                 }
             }
+        }
+        for v in &met {
+            let p = self.draft.vertex(*v).ok_or_else(bad)?.point();
+            marks.push((at.azimuth(p), *v));
         }
         for r in rails.iter() {
             marks.extend(r.at.map(wrap).into_iter().zip(r.ends));
@@ -1721,7 +1747,8 @@ impl Work<'_, '_, '_> {
             }
             all.extend(rail.arcs.iter().cloned());
         }
-        self.reloop(face, junction, at, &all, &dropped, !off.is_empty())?;
+        let broken = !off.is_empty() || !met.is_empty();
+        self.reloop(face, junction, at, &all, &dropped, (&met, broken))?;
         Ok(Clipped {
             arcs,
             start,
@@ -1791,7 +1818,8 @@ impl Work<'_, '_, '_> {
     }
 
     /// Where the edge `curve` over `interval`, on the circle's face, crosses the contact circle,
-    /// ascending: on `flat`, the face across, where the circle meets it in closed form; else the
+    /// ascending: on `flat`, the face across, where the circle meets it in closed form (an end
+    /// of the edge only where the two meet in that one point); else the
     /// edge's crossings of the circle's plane on the circle's side of the face's meridian.
     fn crossings(
         &mut self,
@@ -1804,11 +1832,12 @@ impl Work<'_, '_, '_> {
         let bad = || bad.clone();
         let (o, z) = (at.frame.origin(), Vec3::from(at.frame.z()));
         let planes: Vec<Frame> = if let Some(f) = flat {
-            let Some(t) = f.reach(at.radius) else {
-                return Ok(Vec::new());
+            let t = match f.reach(at.radius, self.tol) {
+                None => return Ok(Vec::new()),
+                Some(0.0) => vec![0.0],
+                Some(t) => vec![-t, t],
             };
-            [-t, t]
-                .into_iter()
+            t.into_iter()
                 .map(|t| Frame::new(o, z.cross(f.out * f.off + f.along * t), z).ok_or_else(bad))
                 .collect::<Result<_, _>>()?
         } else {
@@ -1816,6 +1845,8 @@ impl Work<'_, '_, '_> {
             vec![Frame::new(o + z * at.height, z, x).ok_or_else(bad)?]
         };
         let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+        // where the circle only meets the edge, the point is one of both, an end as well
+        let touch = flat.is_some_and(|f| f.reach(at.radius, self.tol) == Some(0.0));
         let mut out = Vec::new();
         for plane in planes {
             for (t, point) in self.meets(curve, interval, plane, at.reach)? {
@@ -1827,9 +1858,13 @@ impl Work<'_, '_, '_> {
                     (rho - at.radius).abs() >= (rho - at.other).abs()
                 };
                 // a crossing at the edge's own end splits nothing
-                let end = ends.iter().any(|e| (point - *e).length() <= self.tol);
-                if !other && !end {
-                    out.push(t);
+                let end = ends.iter().position(|e| (point - *e).length() <= self.tol);
+                match end {
+                    _ if other => {}
+                    None => out.push(t),
+                    Some(0) if touch => out.push(interval.min()),
+                    Some(_) if touch => out.push(interval.max()),
+                    Some(_) => {}
                 }
             }
         }
@@ -1871,7 +1906,8 @@ impl Work<'_, '_, '_> {
     }
 
     /// Closes `face`'s kept uses with the circle's `arcs`, run in the sense of the edge they
-    /// replace.
+    /// replace. At a vertex of `met` the circle only meets the face's edges: a loop turns there
+    /// from one to the other, so the face is left in one piece between each two.
     fn reloop(
         &mut self,
         face: FaceId,
@@ -1879,7 +1915,7 @@ impl Work<'_, '_, '_> {
         at: &Contact,
         arcs: &[Arc1],
         dropped: &[EdgeId],
-        broken: bool,
+        (met, broken): (&BTreeSet<VertexId>, bool),
     ) -> Result<(), InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
@@ -1933,7 +1969,9 @@ impl Work<'_, '_, '_> {
                 } else {
                     [b, a]
                 };
-                items.push((u.clone(), ends, place.get((k + 1) % n).copied().flatten()));
+                // at a point the circle meets, the loop turns onto it
+                let after = place.get((k + 1) % n).copied().flatten();
+                items.push((u.clone(), ends, after.filter(|_| !met.contains(&ends[1]))));
             }
         }
         let old = items.len();
@@ -2302,8 +2340,7 @@ fn flats(
         for p in beside {
             found.extend(plane(p)?);
         }
-        let zone = cx.doc.resolution().zone().mm();
-        if let Some(x) = rounded(round, g, &found, cx.promotes(), zone) {
+        if let Some(x) = rounded(round, g, &found, cx.promotes()) {
             out.insert(f, x);
         }
     }
@@ -2319,14 +2356,18 @@ fn flats(
 /// `off - l` from the axis. That is the curve [`crate::groove_net`] turns about, and the round
 /// is the tube of radius `l` about it: a ball whose centre lies `r + l` from the curve, square
 /// to it, is tangent to the tube. (The face itself is that tube within its net's own bound,
-/// which it states.) The supports are the groove's faces where they agree to `zone`: a moved
-/// body's are moved with it, each rounded on its own.
+/// which it states.)
+///
+/// The supports are the groove's faces themselves, by [`torus_off`] and [`plane_off`]: the two
+/// bounds together, over everything the ball touches, are no more than the rounding of moving
+/// a body with its faces and its definitions each on its own ([`moved_off`]). A support merely
+/// near the face is another surface and is not read as it; nor is one that two flat faces beside
+/// the round answer to, whose rim it is being undecided.
 fn rounded(
     round: &scx_surface::Procedural,
     g: &Groove,
     flats: &[Flat],
     promotes: bool,
-    zone: f64,
 ) -> Option<Flat> {
     let Definition::Blend(b) = round.definition() else {
         return None;
@@ -2335,7 +2376,7 @@ fn rounded(
     let own = crate::turn::circle_of(blend)?;
     let [scale, _, _] = place.axis_lengths();
     let lead = own * scale;
-    let (mut on_wall, mut on_flat) = (false, None);
+    let (mut on_wall, mut on_flat) = (None, None);
     for s in blend.supports() {
         let surface = match s.surface() {
             x @ (Surface::Torus(_) | Surface::Plane(_)) => x,
@@ -2350,39 +2391,70 @@ fn rounded(
         let centre = place.apply(foot + n * (s.side().sign() * own)) - g.centre;
         match surface.transformed(place).ok()?.0 {
             Surface::Torus(t) => {
-                let reach = g.major + g.minor;
-                let same = (t.frame().origin() - g.centre).length() <= zone
-                    && Vec3::from(t.frame().z()).cross(g.axis).length() * reach <= zone
-                    && (t.major().mm() - g.major).abs() <= zone
-                    && (t.minor().mm() - g.minor).abs() <= zone;
                 let up = centre.dot(g.axis);
                 let from_tube = (centre - g.axis * up).length() - g.major;
                 let away = (from_tube * from_tube + up * up).sqrt();
-                if !same || (away - (g.minor + lead)).abs() > zone {
+                // which side of the wall: the other's centre is `2 lead` nearer
+                if (away - (g.minor + lead)).abs() >= lead {
                     return None;
                 }
-                on_wall = true;
+                on_wall = Some(torus_off(&t, g));
             }
             Surface::Plane(p) => {
-                let n = Vec3::from(p.frame().z());
-                let at = p.frame().origin() - g.centre;
-                on_flat = flats.iter().find(|f| {
-                    let off = f.out * f.off;
-                    (at - off).dot(f.out).abs() <= zone
-                        && n.cross(f.out).length() * (at - off).length().max(f.off) <= zone
-                        && (centre.dot(f.out) - (f.off - lead)).abs() <= zone
+                let mut same = flats.iter().filter_map(|f| {
+                    let off = plane_off(&p, g, f, lead);
+                    let inside = (centre.dot(f.out) - (f.off - lead)).abs() < lead;
+                    (inside && off <= moved_off(g)).then_some((f, off))
                 });
+                on_flat = Some(same.next()?);
+                if same.next().is_some() {
+                    return None;
+                }
             }
             _ => return None,
         }
     }
-    let flat = on_flat.filter(|f| on_wall && lead < f.off)?;
+    let ((flat, plane), wall) = on_flat.zip(on_wall)?;
+    if plane + wall > moved_off(g) || lead >= flat.off {
+        return None;
+    }
     Some(Flat {
         off: flat.off - lead,
         lead,
         ..*flat
     })
 }
+
+/// How far a point of either of the tori `t` and `g`'s wall is at most from the other: the
+/// shifts of the centre and of the two radii and the turn of the circle, added.
+fn torus_off(t: &Torus, g: &Groove) -> f64 {
+    // a circle turned by an angle under a quarter turn moves by `2 sin(angle / 2)` radii
+    let turned = Vec3::from(t.frame().z()).cross(g.axis).length() * SQRT_2;
+    (t.frame().origin() - g.centre).length()
+        + (t.major().mm() - g.major).abs()
+        + (t.minor().mm() - g.minor).abs()
+        + turned * g.major
+}
+
+/// How far the plane `p` is at most from the flat face `f`, over every point a ball of radius
+/// `lead` on `g`'s wall touches: the shift at the groove's centre and the turn over the reach
+/// from it, added, wherever `p`'s own origin is.
+fn plane_off(p: &Plane, g: &Groove, f: &Flat, lead: f64) -> f64 {
+    let n = Vec3::from(p.frame().z());
+    let n = n * n.dot(f.out).signum();
+    let shift = (g.centre - p.frame().origin()).dot(n) + f.off;
+    shift.abs() + (n - f.out).length() * (g.major + g.minor + 2.0 * lead)
+}
+
+/// The most two copies of one of `g`'s faces, moved each on its own, stand apart: rounding of
+/// the sums and products of [`MOVES`] moves, at the size of the groove and of its place.
+fn moved_off(g: &Groove) -> f64 {
+    let place = (g.centre - Point3::ORIGIN).length();
+    MOVES * 16.0 * f64::EPSILON * (place + g.major + g.minor)
+}
+
+/// The moves [`moved_off`] allows for.
+const MOVES: f64 = 64.0;
 
 /// The middle point of edge `e`.
 fn middle(body: &Brep, e: EdgeId) -> Option<Point3> {
@@ -2630,4 +2702,158 @@ fn on_round(
 fn band(t: &Torus, vs: Extent1d) -> Option<Extent2d> {
     let [lo, hi] = [vs.min(), vs.max()].map(|v| t.from_step(Point2::new(0.0, v)).y);
     Extent2d::from_bounds(0.0, lo, 1.0, hi)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::math::Affine;
+    use scx_surface::Procedural;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// The 20 mm cube turned down to radius 11, less the torus (12, 5) about z, its upper rim
+    /// rounded 1: the round on the cube's face at `x = 10`.
+    fn rim_round() -> Procedural {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let cube = made::block(&at(-10.0, -10.0, -10.0), [mm(20.0); 3], &doc).unwrap();
+        let cylinder = made::cylinder(&at(0.0, 0.0, -11.0), mm(11.0), mm(22.0), &doc).unwrap();
+        let ring = made::torus(&at(0.0, 0.0, 0.0), mm(12.0), mm(5.0), &doc).unwrap();
+        let waist = boolean(&cube.body, &cylinder.body, BooleanOp::Intersect, &mut cx).unwrap();
+        let body = boolean(&waist.body, &ring.body, BooleanOp::Subtract, &mut cx).unwrap();
+        let body = body.body;
+        let on = |f: FaceId, torus: bool| {
+            let s = body.face(f).unwrap().surface();
+            matches!(s, Surface::Torus(_)) == torus
+        };
+        let edges = body.edges().filter(|e| {
+            let of: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            of.iter().any(|f| on(*f, true))
+                && of.iter().any(|f| on(*f, false))
+                && e.start().point().z > 0.0
+        });
+        let ask = BlendAsk {
+            edges: edges.map(scx_brep::Edge::id).collect(),
+            size: crate::Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let done = crate::blend_with(&body, &[ask], &crate::BlendOptions::default(), &mut cx);
+        let done = done.unwrap().done.body;
+        let beside = |f: &scx_brep::Face<'_>| {
+            f.uses().all(|u| {
+                let e = u.edge();
+                [e.start(), e.end()].iter().all(|v| v.point().x > 8.0)
+            })
+        };
+        let found = done.faces().filter(beside).find_map(|f| match f.surface() {
+            Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
+                Some(p.as_ref().clone())
+            }
+            _ => None,
+        });
+        found.unwrap()
+    }
+
+    fn groove(centre: Point3, axis: Vec3) -> Groove {
+        Groove {
+            face: FaceId::from_raw(0),
+            centre,
+            axis,
+            major: 12.0,
+            minor: 5.0,
+            ball: (centre, 10.0),
+            up: 1.0,
+        }
+    }
+
+    fn flat(g: &Groove, off: f64, out: Vec3) -> Flat {
+        Flat {
+            off,
+            lead: 0.0,
+            face: FaceId::from_raw(1),
+            wall: [g.major, g.minor],
+            out,
+            along: g.axis.cross(out),
+        }
+    }
+
+    /// The round is the rim's of the groove and the flat face it was made on, and of no other
+    /// merely near them: a flat face shifted, or tilted about the ball's own foot so that the
+    /// two agree there, a groove whose centre, axis or radius is off, each by less than the
+    /// document's zone; nor of either of two flat faces it answers to alike.
+    #[test]
+    fn a_rims_round_is_read_only_on_its_own_supports() {
+        let round = rim_round();
+        let g = groove(Point3::ORIGIN, Vec3::Z);
+        let own = flat(&g, 10.0, Vec3::X);
+        let got = rounded(&round, &g, &[own], true).unwrap();
+        assert!((got.off - 9.0).abs() < 1e-12 && (got.lead - 1.0).abs() < 1e-12);
+
+        let near = 2e-6;
+        assert!(rounded(&round, &g, &[flat(&g, 10.0 + near, Vec3::X)], true).is_none());
+        for tilt in [Vec3::Z, Vec3::Y] {
+            // through the foot the definition's plane has at the middle of the cube's face
+            let foot = Vec3::new(10.0, 0.0, 27.0_f64.sqrt());
+            let out = crate::crease::unit(Vec3::X + tilt * 1e-7).unwrap();
+            let tilted = flat(&g, foot.dot(out), out);
+            assert!(rounded(&round, &g, &[tilted], true).is_none(), "{tilt:?}");
+        }
+        for moved in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let g = groove(Point3::ORIGIN + moved * near, Vec3::Z);
+            assert!(rounded(&round, &g, &[own], true).is_none(), "{moved:?}");
+        }
+        let turned = crate::crease::unit(Vec3::Z + Vec3::Y * 1e-7).unwrap();
+        let wider = Groove {
+            major: g.major + near,
+            ..groove(Point3::ORIGIN, Vec3::Z)
+        };
+        let deeper = Groove {
+            minor: g.minor + near,
+            ..groove(Point3::ORIGIN, Vec3::Z)
+        };
+        for g in [groove(Point3::ORIGIN, turned), wider, deeper] {
+            assert!(rounded(&round, &g, &[own], true).is_none(), "{g:?}");
+        }
+
+        let twin = Flat {
+            face: FaceId::from_raw(2),
+            ..own
+        };
+        assert!(rounded(&round, &g, &[own, twin], true).is_none());
+        // another side of the cube is no candidate
+        let side = flat(&g, 10.0, Vec3::Y);
+        assert!(rounded(&round, &g, &[side, own], true).is_some());
+        assert!(rounded(&round, &g, &[side], true).is_none());
+    }
+
+    /// Moved with its faces, each on its own: still the same supports.
+    #[test]
+    fn a_moved_rims_round_keeps_its_supports() {
+        let round = Surface::Procedural(Arc::new(rim_round()));
+        let axis = Vec3::new(0.3, -0.5, 0.8);
+        let turn = Affine::rotation(Point3::new(3.0, 1.0, -7.0), axis, 1.234).unwrap();
+        let shift = Affine::translation(Vec3::new(4_100.0, -270.0, 95.0));
+        let to = |p: Point3| shift.apply(turn.apply(p));
+        let moved = round.transformed(&turn).unwrap().0;
+        let moved = moved.transformed(&shift).unwrap().0;
+        let Surface::Procedural(round) = &moved else {
+            panic!("{moved:?}");
+        };
+        let g = groove(to(Point3::ORIGIN), turn.apply_vec(Vec3::Z));
+        let own = flat(&g, 10.0, turn.apply_vec(Vec3::X));
+        let got = rounded(round, &g, &[own], true).unwrap();
+        assert!((got.off - 9.0).abs() < 1e-9 && (got.lead - 1.0).abs() < 1e-9);
+        assert!(rounded(round, &g, &[flat(&g, 10.0 + 2e-6, own.out)], true).is_none());
+    }
 }

@@ -75,11 +75,24 @@ impl Flat {
     /// radius `rho` about the axis reaches the rim or its round; `None` where it does not. The
     /// contact is there on the wall's normal through the curve turned about, `lead` past the
     /// wall: that point is `rho + (rho - major) lead / minor` from the axis.
-    pub(crate) fn reach(&self, rho: f64) -> Option<f64> {
+    ///
+    /// 0 where the two contacts meet in one point: the wall between them, in the flat face's
+    /// middle, is at most `tol` wide. A strip rolled there would be no wider.
+    pub(crate) fn reach(&self, rho: f64, tol: f64) -> Option<f64> {
         let [major, minor] = self.wall;
-        let rho = rho + (rho - major) * (self.lead / minor);
-        let s = (rho - self.off) * (rho + self.off);
+        let past = rho + (rho - major) * (self.lead / minor);
+        let own = major + (self.off - major) * (minor / (minor + self.lead));
+        let height = |rho: f64| (minor * minor - (rho - major) * (rho - major)).sqrt();
+        if (rho - own).hypot(height(rho) - height(own)) <= tol {
+            return Some(0.0);
+        }
+        let s = (past - self.off) * (past + self.off);
         (s > 0.0).then(|| s.sqrt())
+    }
+
+    /// [`Self::reach`] where the contact crosses the rim: not where it only meets it.
+    pub(crate) fn crosses(&self, rho: f64, tol: f64) -> Option<f64> {
+        self.reach(rho, tol).filter(|s| *s > 0.0)
     }
 
     /// The offset of the curve's point in the half plane through the axis and `p`, `p` taken
