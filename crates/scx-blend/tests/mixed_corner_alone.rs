@@ -681,3 +681,66 @@ fn radii_below_1_mm_are_one_or_two_by_every_route_alike() {
         }
     }
 }
+
+/// Row `PF7008`: an oblong post, 10 by 12 by 20 on a slab, its foot and four uprights rounded
+/// in one blend, on the body and on its twin. The one pass's twin was 0.134 over at 1.5 and
+/// 1.046 over at 3, clean. Truth: each upright round takes `(1 - pi/4) r^2` off the outline;
+/// the foot's cove is the same section along the straight stretches and turned about the
+/// uprights' axes at the corners, `2 pi (2 r (1 - pi/4) r^2 - r^3 / 6)` over the four.
+#[test]
+fn an_oblong_post_s_whole_blend_is_the_rolling_ball_s() {
+    for way in ways() {
+        let mut body = with_cx(way, |cx| {
+            let at = |x: f64, y: f64, z: f64| {
+                Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap()
+            };
+            let post = block(&at(0.0, 0.0, -2.0), [10.0, 12.0, 22.0].map(mm), cx).unwrap();
+            let slab = block(&at(-15.0, -15.0, -5.0), [40.0, 42.0, 5.0].map(mm), cx).unwrap();
+            boolean(&slab.body, &post.body, BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        });
+        if way.net {
+            body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        }
+        for r in [1.5_f64, 3.0] {
+            let what = format!("radius {r} {way:?}");
+            let on_post = |p: &Point3| {
+                (p.x.abs() < 1e-9 || (p.x - 10.0).abs() < 1e-9)
+                    && (p.y.abs() < 1e-9 || (p.y - 12.0).abs() < 1e-9)
+            };
+            // the foot and the uprights: every edge of the post but the top's
+            let edges: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    let p = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    p.iter().all(on_post) && !p.iter().all(|p| (p.z - 20.0).abs() < 1e-9)
+                })
+                .map(|e| e.id())
+                .collect();
+            assert_eq!(edges.len(), 8, "{what}");
+            let asks = [BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let (out, found) = with_cx(way, |cx| {
+                let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"))
+                    .done
+                    .body;
+                let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+                (out, found)
+            });
+            assert!(found.list.is_empty(), "{what}: {found:?}");
+            let corner = (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
+            let straight = 2.0 * (10.0 + 12.0) - 8.0 * r;
+            let turned = std::f64::consts::TAU * (2.0 * r * corner - r * r * r / 6.0);
+            let truth = 40.0 * 42.0 * 5.0
+                + (10.0 * 12.0 - 4.0 * corner) * 20.0
+                + corner * straight
+                + turned;
+            near(vol(&out), truth, way, &what);
+        }
+    }
+}
