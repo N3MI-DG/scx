@@ -70,6 +70,7 @@ use crate::brep::Brep;
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin, Refusal, SplitError};
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::op::{Event, Trace};
 use crate::pcurve::PcurveWriteError;
 use crate::record::{EdgeShape, FaceRecord};
 
@@ -368,6 +369,22 @@ impl fmt::Display for SeamError {
 }
 
 impl core::error::Error for SeamError {}
+
+/// `turn`, the answer of a step whose caller leaves the seam in place where it is refused: a
+/// [`SeamError::CutShape`] goes to `trace` ([`Event::SeamLeft`]) on the way.
+///
+/// # Errors
+///
+/// `turn`'s own.
+pub fn or_left<T>(turn: Result<T, SeamError>, trace: &dyn Trace) -> Result<T, SeamError> {
+    if let Err(SeamError::CutShape { face, edge }) = &turn {
+        trace.event(Event::SeamLeft {
+            face: *face,
+            edge: *edge,
+        });
+    }
+    turn
+}
 
 /// The closed B-spline a seam move reads on `surface` ([`seam_room`], [`turn_seam`]): its
 /// net (the surface's own, or a linear extrusion's exact net over its closed generator) and
@@ -3082,7 +3099,8 @@ pub fn turn_back(
 ///
 /// # Errors
 ///
-/// Those of [`across`]'s writer, and [`SeamError::Pcurves`] where the exact writer refuses
+/// [`SeamError::CutShape`] for a seam with no one angle, those of [`across`]'s writer, and
+/// [`SeamError::Pcurves`] where the exact writer refuses
 /// the face's pcurves again; the draft is then unchanged.
 pub fn cut_across_holes(
     draft: &mut Draft,
@@ -3131,7 +3149,7 @@ pub fn cut_across_holes(
     let from = match cut_of(f.surface(), &[read], face) {
         Cut::AtStart => f.surface().clone(),
         Cut::Off(surface) => surface,
-        Cut::Unplaced(_) => return Ok(false),
+        Cut::Unplaced(edge) => return Err(SeamError::CutShape { face, edge }),
     };
     let skip: Vec<EdgeId> = used
         .iter()
@@ -3243,6 +3261,27 @@ mod tests {
         };
         assert!(clear(1e-5));
         assert!(!clear(0.0));
+    }
+
+    /// A refusal of a cut with no one angle is reported on its way to a caller that leaves the
+    /// seam in place; any other refusal, and a turn made, is not.
+    #[test]
+    fn a_seam_left_for_its_shape_is_traced() {
+        struct Seen(std::sync::Mutex<Vec<Event>>);
+        impl Trace for Seen {
+            fn event(&self, event: Event) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+        let (face, edge) = (FaceId::from_raw(3), EdgeId::from_raw(7));
+        let seen = Seen(std::sync::Mutex::default());
+        let left = SeamError::CutShape { face, edge };
+        assert_eq!(or_left::<()>(Err(left.clone()), &seen), Err(left));
+        let crossed = SeamError::Crossing { face, edge };
+        assert_eq!(or_left::<()>(Err(crossed.clone()), &seen), Err(crossed));
+        assert_eq!(or_left(Ok(1), &seen), Ok(1));
+        let seen = seen.0.into_inner().unwrap();
+        assert_eq!(seen, [Event::SeamLeft { face, edge }]);
     }
 
     /// A circle's arc is on the half-plane only where its highest point over the interval is

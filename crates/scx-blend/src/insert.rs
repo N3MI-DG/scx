@@ -3381,8 +3381,13 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     let mut cut = false;
     // perf: one certified crossing count per edge of each such face (PF2138)
     for f in cylinders {
-        cut |= scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc)
-            .map_err(|cause| InsertError::SeamAcross { face: f, cause })?;
+        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc);
+        cut |= match scx_brep::seam::or_left(done, cx.trace) {
+            // a seam with no one angle is left across the hole, as one whose crossings are
+            // not decided
+            Err(scx_brep::seam::SeamError::CutShape { .. }) => false,
+            done => done.map_err(|cause| InsertError::SeamAcross { face: f, cause })?,
+        };
     }
     if !cut {
         return Ok(blended);

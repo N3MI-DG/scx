@@ -143828,7 +143828,12 @@ its two coordinates, an arc of a parabola or a hyperbola by the triangle of its 
 
 `CutShape` never reaches a user as an operation's error. Every caller (the offset's and the replacement's turns clear
 of the loops, the Boolean's seam lift, the blend's turns off a seam) leaves a seam it cannot turn where it is and goes
-on, as for every other refusal of a turn.
+on, as for every other refusal of a turn. Each reports it on
+the operation's trace first (`Event::SeamLeft`, the face and the edge it is cut along; `seam::or_left`), as nothing then
+says the seam is clear of what the step moves it off. `interference` builds only to decide and reports none.
+Test: `shell_seam::a_seam_with_no_one_angle_left_in_place_is_traced`, a drum cut open along a slanted ellipse arc,
+shelled closed and with its top moved, against its twin cut open along a ruling, which reports nothing. The same drum
+shelled with its top open refuses (`Unsupported(Replace(Seam))`), where the twin builds: open.
 
 Test: `seam_turn::a_revolved_wall_s_seam_is_turned_from_where_it_is_cut`, an elliptic ring at five starts of its
 surface, judged by Pappus's volume, the seam's place and the turn back; the same seam bent off its half-plane refuses.
