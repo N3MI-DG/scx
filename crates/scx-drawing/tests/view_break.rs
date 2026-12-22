@@ -558,56 +558,210 @@ fn a_break_line_along_a_side_of_the_box_is_whole() {
     }
 }
 
-/// A line at so shallow an angle to a break line that its end is a roundoff from it, though it
-/// crosses it 20 mm along: those 20 mm are shown, whichever way it is drawn, on any paper, at any
-/// scale, on the sheet, and in the view's box.
-#[test]
-fn a_line_that_crosses_a_break_line_at_a_shallow_angle_keeps_what_is_before_it() {
-    let (a, b) = (p(0.0, -3e-10), p(100.0, 1.2e-9));
-    let bands = [band(0.0, 30.0, 2.0)];
-    for limit in [1000.0, PAPER] {
-        for factor in [0.5, 1.0, 2.0] {
-            let m = BreakMap::new(0.0, UnitVec2::Y, factor, &bands, limit).unwrap();
-            // As far off the break line on paper at every scale: past it, more than the paper's
-            // roundoff, within which a line is on the break line and shown.
-            let (a, b) = (p(a.x, a.y / factor), p(b.x, b.y / factor));
-            let [[from, to]] = m.line(a, b).unwrap()[..] else {
-                panic!("one piece at {limit}, {factor}")
-            };
-            near(from, p(0.0, 0.0));
-            assert!(to.distance(p(20.0 * factor, 0.0)) < 1e-5, "{to:?}");
-            let [[back, end]] = m.line(b, a).unwrap()[..] else {
-                panic!("one piece back at {limit}, {factor}")
-            };
-            assert!(back.distance(to) < 1e-9 && end.distance(from) < 1e-9);
-        }
-    }
-    // On the sheet, about (100, 50), where a coordinate is known to 7e-15.
-    let m = BreakMap::new(0.0, UnitVec2::Y, 1.0, &bands, PAPER).unwrap();
-    let v = BrokenView::new(p(100.0, 50.0), m).unwrap();
-    let on = |q: Point2| v.placement().to_paper(q);
-    for ends in [[a, b], [b, a]] {
-        let stroke = cut(&v, &[line(on(ends[0]), on(ends[1]))]);
-        assert_eq!((stroke.runs.len(), stroke.cut_points.len()), (1, 2));
-        let [Seg2::Line { a: from, b: to }] = stroke.runs[0][..] else {
-            panic!("{stroke:?}")
-        };
-        assert!((from.distance(to) - 20.0).abs() < 1e-3, "{from:?} {to:?}");
-    }
+/// The break lines at 0 and 30 along y, on paper no larger than `limit`.
+fn level(factor: f64, limit: f64) -> BreakMap {
+    BreakMap::new(0.0, UnitVec2::Y, factor, &[band(0.0, 30.0, 2.0)], limit).unwrap()
 }
 
-/// A box whose lower side crosses a break line at that angle is as wide as what is before it.
+/// The roundoff (paper mm) within which a point is on one of [`level`]'s break lines.
+fn on_line(factor: f64, limit: f64) -> f64 {
+    16.0 * f64::EPSILON * (limit + 30.0 * factor)
+}
+
+/// A line at so shallow an angle to a break line that its end is a roundoff from it, though it
+/// crosses it 20 mm along: those 20 mm are shown and no more, whichever way it is drawn, on any
+/// paper, at any scale and on the sheet. Only where all of it is within the paper's roundoff of
+/// the line is it on the line, and shown whole.
+#[test]
+fn a_line_that_crosses_a_break_line_at_a_shallow_angle_ends_there() {
+    let (a, b) = (p(0.0, -3e-10), p(100.0, 1.2e-9));
+    let mut whole = 0;
+    for limit in [1000.0, PAPER] {
+        for factor in [0.125, 0.25, 0.5, 1.0, 2.0, 8.0] {
+            let on = 1.2e-9 * factor < on_line(factor, limit);
+            whole += usize::from(on);
+            let want = if on { 100.0 } else { 20.0 } * factor;
+            let v = BrokenView::new(p(100.0, 50.0), level(factor, limit)).unwrap();
+            for (ends, back) in [([a, b], false), ([b, a], true)] {
+                let [mut piece] = v.map().line(ends[0], ends[1]).unwrap()[..] else {
+                    panic!("one piece at {limit}, {factor}")
+                };
+                if back {
+                    piece.reverse();
+                }
+                near(piece[0], p(0.0, 0.0));
+                assert!(piece[1].distance(p(want, 0.0)) < 1e-5, "{piece:?}");
+            }
+        }
+        // On the sheet, about (100, 50), where a coordinate is known to 7e-15.
+        let v = BrokenView::new(p(100.0, 50.0), level(0.5, limit)).unwrap();
+        let on = |q: Point2| v.placement().to_paper(q);
+        for ends in [[a, b], [b, a]] {
+            let stroke = cut(&v, &[line(on(ends[0]), on(ends[1]))]);
+            assert_eq!((stroke.runs.len(), stroke.cut_points.len()), (1, 2));
+            let [Seg2::Line { a: from, b: to }] = stroke.runs[0][..] else {
+                panic!("{stroke:?}")
+            };
+            assert!((from.distance(to) - 10.0).abs() < 1e-3, "{from:?} {to:?}");
+        }
+    }
+    assert_eq!(whole, 2);
+}
+
+/// What a line shows is what the map shows of its points, but for those a roundoff from a break
+/// line: nothing removed is drawn, and nothing kept is left out.
+#[test]
+fn a_line_shows_what_the_map_shows_of_its_points() {
+    let heights = [
+        -5.0, -1e-6, -3e-9, -6e-10, -3e-10, -1e-10, 0.0, 2e-10, 3e-10, 1.2e-9, 1e-7, 4.0, 40.0,
+    ];
+    let mut told = 0;
+    for limit in [1000.0, PAPER] {
+        for factor in [0.25, 0.5, 1.0, 2.0] {
+            let m = level(factor, limit);
+            let clear = 4.0 * on_line(factor, limit) / factor;
+            for near_line in [0.0, 30.0] {
+                for (from, to) in heights.iter().flat_map(|&u| heights.map(|v| (u, v))) {
+                    let (a, b) = (p(0.0, near_line + from), p(100.0, near_line + to));
+                    let pieces = m.line(a, b).unwrap();
+                    for i in 1..200 {
+                        let q = a + (b - a) * (f64::from(i) / 200.0);
+                        let shown = m.to_paper(q).unwrap();
+                        let off = q.y.abs().min((q.y - 30.0).abs());
+                        // A piece's ends are within 1e-9 mm on paper of where they are told apart.
+                        let x = q.x * factor;
+                        let mut on = pieces.iter().filter(|[u, v]| u.x < x && x < v.x);
+                        let end = pieces.iter().flatten().any(|e| (e.x - x).abs() < 1e-6);
+                        if off <= clear || end {
+                            continue;
+                        }
+                        told += 1;
+                        let drawn = on.next();
+                        assert_eq!(drawn.is_some(), shown.is_some(), "{a:?} {b:?} {q:?}");
+                        if let (Some(&[u, v]), Some(shown)) = (drawn, shown) {
+                            near(u + (v - u) * ((x - u.x) / (v.x - u.x)), shown);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(told > 100_000, "{told}");
+}
+
+/// A box whose lower side crosses a break line at that angle is as wide as what is before it, at
+/// every scale.
 #[test]
 fn a_box_keeps_the_part_of_its_side_before_a_shallow_crossing() {
     let bands = [band(0.0, 30.0, 2.0)];
-    let m = BreakMap::new(-1.5e-11, UnitVec2::Y, 1.0, &bands, PAPER).unwrap();
-    let v = BrokenView::new(Point2::ORIGIN, m).unwrap();
-    let shown = v
-        .boundary(Extent2d::spanning(p(0.0, -3e-10), p(100.0, 5.0)).unwrap())
-        .unwrap();
-    assert!((shown.max().x - 20.0).abs() < 1e-3, "{shown:?}");
-    near(shown.min(), p(0.0, 0.0));
-    assert!(shown.max().y.abs() < 1e-6);
+    let model = Extent2d::spanning(p(0.0, -3e-10), p(100.0, 5.0)).unwrap();
+    for limit in [1000.0, PAPER] {
+        for factor in [0.5, 1.0, 2.0] {
+            let m = BreakMap::new(-1.5e-11, UnitVec2::Y, factor, &bands, limit).unwrap();
+            let v = BrokenView::new(Point2::ORIGIN, m).unwrap();
+            let on = |q: Point2| v.placement().to_paper(q);
+            let unbroken = Extent2d::spanning(on(model.min()), on(model.max())).unwrap();
+            let shown = v.boundary(unbroken).unwrap();
+            assert!((shown.max().x - 20.0 * factor).abs() < 1e-3, "{shown:?}");
+            near(shown.min(), p(0.0, 0.0));
+            assert!(shown.max().y.abs() < 1e-6);
+        }
+    }
+}
+
+/// The top of a circle of radius 5e4 reaches past a break line by less than a part in 1e13 of
+/// it: `above` mm. The arc is `half` mm to either side of the top.
+fn top(above: f64, half: f64) -> Seg2 {
+    let radius = 5e4;
+    Seg2::Arc {
+        centre: p(0.0, above - radius),
+        radius,
+        start: FRAC_PI_2 - half / radius,
+        sweep: 2.0 * half / radius,
+    }
+}
+
+/// An arc that reaches past a break line by more than the paper's roundoff is cut there, though
+/// most of what is past it is within the roundoff; one that reaches no farther than that touches
+/// the line, and one all of which is that near is on it.
+#[test]
+fn an_arc_is_cut_at_a_shallow_crossing_and_whole_where_it_touches() {
+    let v = BrokenView::new(Point2::ORIGIN, level(1.0, PAPER)).unwrap();
+    let on = on_line(1.0, PAPER);
+    // The first two thirds of the way up are 8/9 of 3.8e-10, within the roundoff.
+    assert!(3.8e-10 > on && 3.8e-10 * 8.0 / 9.0 < on);
+    for (above, half, pieces) in [
+        (3.8e-10, 1.0, 2),
+        (6e-10, 1.0, 2),
+        (2e-10, 1.0, 1),
+        (0.0, 1.0, 1),
+        (-1e-9, 1.0, 1),
+        (1e-10, 4e-3, 1),
+    ] {
+        let arc = top(above, half);
+        let Seg2::Arc {
+            centre,
+            radius,
+            start,
+            sweep,
+        } = arc
+        else {
+            panic!("an arc")
+        };
+        let back = Seg2::Arc {
+            centre,
+            radius,
+            start: start + sweep,
+            sweep: -sweep,
+        };
+        // How far to either side the circle is past the line.
+        let past = (2.0 * radius * above.max(0.0)).sqrt();
+        for arc in [arc, back] {
+            let kept = v.arc(&arc).unwrap();
+            assert_eq!(kept.len(), pieces, "{above} {half}");
+            let drawn: f64 = kept
+                .iter()
+                .map(|seg| seg.start().unwrap().distance(seg.end().unwrap()))
+                .sum();
+            let gone = if pieces == 2 { 2.0 * past } else { 0.0 };
+            assert!((drawn - 2.0 * half + gone).abs() < 5e-4, "{above} {drawn}");
+            let stroke = cut(&v, &[arc]);
+            assert_eq!(stroke.runs.len(), pieces);
+            assert_eq!(stroke.cut_points.len(), if pieces == 2 { 2 } else { 0 });
+        }
+    }
+    // From inside the band the same arcs are removed but for what is past its second line.
+    let from_inside = |above: f64, half: f64| {
+        let Seg2::Arc {
+            centre,
+            radius,
+            start,
+            sweep,
+        } = top(above, half)
+        else {
+            panic!("an arc")
+        };
+        let centre = centre + Vec2::Y * 30.0;
+        let kept = v.arc(&Seg2::Arc {
+            centre,
+            radius,
+            start,
+            sweep,
+        });
+        kept.unwrap()
+    };
+    let [cap] = from_inside(6e-10, 1.0)[..] else {
+        panic!("the top alone")
+    };
+    let width = cap.start().unwrap().distance(cap.end().unwrap());
+    assert!((width - 2.0 * (6e-5_f64).sqrt()).abs() < 5e-4, "{width}");
+    near(cap.point(0.5).unwrap(), p(0.0, 2.0));
+    assert!(from_inside(2e-10, 1.0).is_empty());
+    // Within the roundoff of that line all along, it is on it, and moves with it.
+    let [on_it] = from_inside(1e-10, 4e-3)[..] else {
+        panic!("one piece")
+    };
+    near(on_it.point(0.5).unwrap(), p(0.0, 2.0));
 }
 
 /// A line along a break line, to roundoff, is on it: one piece, though it may cross it anywhere.

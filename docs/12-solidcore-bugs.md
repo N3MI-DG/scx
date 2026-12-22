@@ -5804,7 +5804,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5075): what lies past the break line at a step's end goes with the rest of the step where the paper would show no more of it than
   a speck: 1e-9 mm, the length up to which a step has no direction, or the roundoff of the paper's coordinates. Both answers are the truth.
   Only a stretch so short is left out: a step at a shallow angle, whose end is as near the break line but which crosses it 20 mm along, is
-  cut there, as SolidCraft's is.
+  cut there, as SolidCraft's is, and each piece is kept or removed by the side it is on. Only a step on the break line to the roundoff
+  for the whole of its length does not cross it.
 - Evidence: scx-drawing `tests/view_break.rs` `a_line_ending_on_a_break_line_leaves_no_speck_past_it`, `a_box_with_a_corner_on_a_break_line_does_not_reach_across_it`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
 

@@ -18,7 +18,11 @@
 //! **Roundoff.** Whether a point is on a break line, or a strip, a kept strip or a gap is wide
 //! enough to tell apart, is decided at 16 machine epsilons of the largest paper coordinate the
 //! breaks and the sheet reach plus the shortening (the pin's rule); a break is refused where its
-//! strips are not four of those wide.
+//! strips are not four of those wide. A point that near a line is on it, so
+//! [`BreakMap::to_paper`] keeps it. A step or an arc is on a line only where the whole of it is
+//! that near; any other is cut where it crosses the line, and each piece is kept or removed by
+//! the side it is on, however near. So whatever a stroke shows, `to_paper` shows at the same
+//! place, and what `to_paper` shows of a removed piece is on a break line.
 //!
 //! | SolidCraft (`cad_geom::drawing_break`) | here |
 //! |---|---|
@@ -30,6 +34,7 @@
 //! | `placed::{same_shortening_axis, cut_coordinate, zigzag}` | the same names |
 //! | `stroke`'s `left: &mut usize` | a `limit` in, [`CutStroke::work`] out |
 
+use core::f64::consts::{PI, TAU};
 use core::fmt;
 
 use scx_num::error::ErrorKind;
@@ -179,9 +184,39 @@ pub struct BreakMap {
     limit: f64,
 }
 
-/// One stretch of a straight step between the break lines it crosses.
+/// One line of a band.
+#[derive(Debug, Clone, Copy)]
+struct BreakLine {
+    /// Its coordinate along the normal (model mm).
+    at: f64,
+    /// Whether it is its band's second: what is on it is then kept with what is past it, and
+    /// else with what is before it.
+    ends_band: bool,
+}
+
+/// The part of a circle past a break line.
+#[derive(Debug, Clone, Copy)]
+enum Past {
+    None,
+    /// What is within this angle (radians) of the break lines' normal, seen from the centre.
+    Within(f64),
+    All,
+}
+
+impl Past {
+    /// Whether the point at the angle `off` from the normal is past the line.
+    fn at(self, off: f64) -> bool {
+        match self {
+            Self::None => false,
+            Self::Within(half) => off < half,
+            Self::All => true,
+        }
+    }
+}
+
+/// One stretch of a straight step or a turn between the break lines it crosses.
 struct Stretch {
-    /// Where it starts and ends, as fractions of the step.
+    /// Where it starts and ends, as fractions of the step or radians along the turn.
     at: [f64; 2],
     /// How far it moves along the normal, on paper; `None` where it is removed.
     shift: Option<f64>,
@@ -325,9 +360,11 @@ impl BreakMap {
         &self.bands
     }
 
-    /// Each break line's coordinate, in order.
-    fn lines(&self) -> impl Iterator<Item = f64> {
-        self.bands.iter().flat_map(|b| [b.start, b.end])
+    /// Each band's two break lines, in order.
+    fn lines(&self) -> impl Iterator<Item = [BreakLine; 2]> {
+        self.bands.iter().map(|b| {
+            [(b.start, false), (b.end, true)].map(|(at, ends_band)| BreakLine { at, ends_band })
+        })
     }
 
     /// How much shorter the view is, along the shortening axis (paper mm).
@@ -359,23 +396,38 @@ impl BreakMap {
             .collect()
     }
 
-    /// How far (paper mm along the normal) a kept point at `coordinate` moves; `None` inside a
-    /// removed band. A break line itself is kept: a band's first with what is before it, its
-    /// second with what is after.
-    fn shift_at(&self, coordinate: f64) -> Option<f64> {
+    /// How far (paper mm along the normal) what is kept moves, given whether it is past each
+    /// band's two lines; `None` inside a removed band.
+    fn shift_past(&self, past: impl Iterator<Item = [bool; 2]>) -> Option<f64> {
         let mut shift = 0.0;
-        let tolerance = self.tolerance / self.factor;
-        for band in &self.bands {
-            if strictly_inside(coordinate, band.start, band.end, tolerance) {
-                return None;
-            }
-            if coordinate >= band.end || at_boundary(coordinate, band.end, tolerance) {
+        for ([start, end], band) in past.zip(&self.bands) {
+            if end {
                 shift += self.removed_along_normal(band);
+            } else if start {
+                return None;
             } else {
                 break;
             }
         }
         Some(shift)
+    }
+
+    /// Whether `value`, a coordinate along the normal, is that of `line` to the paper's roundoff.
+    fn is_on(&self, value: f64, line: BreakLine) -> bool {
+        at_boundary(value, line.at, self.tolerance / self.factor)
+    }
+
+    /// How far (paper mm along the normal) a kept point at `coordinate` moves; `None` inside a
+    /// removed band. A point on a break line is kept, with what is on the line's kept side.
+    fn shift_at(&self, coordinate: f64) -> Option<f64> {
+        let past = |line: BreakLine| {
+            if self.is_on(coordinate, line) {
+                line.ends_band
+            } else {
+                coordinate > line.at
+            }
+        };
+        self.shift_past(self.lines().map(|lines| lines.map(past)))
     }
 
     /// The step along the axis that moves a point by `shift` along the normal.
@@ -467,8 +519,8 @@ impl BreakMap {
     }
 
     /// The step from `a` to `b` cut where it crosses a break line, each stretch kept or removed
-    /// whole by its middle, so roundoff at a cut cannot put its two ends on two sides. A step
-    /// too short to have a direction is one stretch.
+    /// by the side of every line its middle is on. A step too short to have a direction is one
+    /// stretch, and one on a break line for the whole of its length does not cross that line.
     ///
     /// A crossing leaves out what is past it at the step's end only where that is a speck, by its
     /// length along the step. How near the end is to the break line does not say: a step at a
@@ -480,26 +532,35 @@ impl BreakMap {
         let delta = b - a;
         let (origin, step) = (a.to_vec().dot(*self.normal), delta.dot(*self.normal));
         let (length, speck) = (delta.length(), self.speck());
+        let on = |line| self.is_on(origin, line) && self.is_on(origin + step, line);
+        // Sides are told by the order of the crossings along the step: at a shallow angle a
+        // stretch's coordinates may all be a roundoff from the line.
+        let crossing = |line: BreakLine| (line.at - origin) / step;
         let mut cuts = vec![0.0, 1.0];
         if length > EPS && step != 0.0 {
-            let crossed = self.lines().map(|line| (line - origin) / step);
+            let crossed = self.lines().flatten().filter(|&line| !on(line));
+            let crossed = crossed.map(crossing);
             cuts.extend(crossed.filter(|t| t.min(1.0 - t) * length > speck));
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
-        let mut stretches: Vec<Stretch> = Vec::with_capacity(cuts.len());
-        for (&from, &to) in cuts.iter().zip(cuts.iter().skip(1)) {
-            let shift = self.shift_at(origin + step * (from + (to - from) * 0.5));
-            match stretches.last_mut() {
-                // A step along a break line, to roundoff, may cross it and stay on it.
-                Some(last) if last.shift == shift => last.at[1] = to,
-                _ => stretches.push(Stretch {
-                    at: [from, to],
-                    shift,
-                }),
+        let stretch = |(&from, &to): (&f64, &f64)| {
+            let middle = from + (to - from) * 0.5;
+            let past = |line: BreakLine| {
+                if on(line) {
+                    line.ends_band
+                } else if step == 0.0 {
+                    origin > line.at
+                } else {
+                    (middle > crossing(line)) == (step > 0.0)
+                }
+            };
+            Stretch {
+                at: [from, to],
+                shift: self.shift_past(self.lines().map(|lines| lines.map(past))),
             }
-        }
-        Ok(stretches)
+        };
+        Ok(cuts.iter().zip(cuts.iter().skip(1)).map(stretch).collect())
     }
 
     /// The kept pieces of the line from `a` to `b` in the view's plane, in its order, as the
@@ -531,32 +592,66 @@ impl BreakMap {
         (self.tolerance / self.factor / radius).max(round_off)
     }
 
-    /// Where, in radians along the turn, the circle of `radius` about `centre` crosses a break
-    /// line, going from `start` in the way of `sweep` and within it. A line the circle only
-    /// touches is not crossed.
-    fn turn_cuts(&self, centre: Point2, radius: f64, start: f64, sweep: f64) -> Vec<f64> {
+    /// The turn along the circle of `radius` about `centre` from `start` radians by `sweep`, cut
+    /// where it crosses a break line, each stretch in radians along the turn and kept or removed
+    /// as a step's is ([`BreakMap::stretches`]). A line the circle only touches is not crossed:
+    /// one it reaches past, at its farthest, by no more than the paper's roundoff.
+    fn turn(&self, centre: Point2, radius: f64, start: f64, sweep: f64) -> Vec<Stretch> {
         let tolerance = self.angle_tolerance(radius, start);
         let speck = tolerance.max(self.speck() / radius);
         let towards = self.normal.angle();
         let (turn, way) = (sweep.abs(), sweep.signum());
         let middle = centre.to_vec().dot(*self.normal);
-        let mut inner = Vec::new();
-        for line in self.lines() {
-            // normal . (centre + radius (cos t, sin t)) = line where cos(t - towards) = reach.
-            let reach = (line - middle) / radius;
-            if !reach.is_finite() || reach.abs() >= 1.0 {
-                continue;
-            }
-            let half = fmath::acos(reach);
-            for crossing in [towards + half, towards - half] {
-                let along = ((crossing - start) * way).rem_euclid(core::f64::consts::TAU);
-                if along > speck && along < turn - speck {
-                    inner.push(along);
+        let along = |angle: f64| ((angle - start) * way).rem_euclid(TAU);
+        // The turn's least and largest coordinates are at its ends, or where it passes the
+        // circle's own.
+        let ends = [start, start + sweep].map(|at| middle + radius * fmath::cos(at - towards));
+        let extremes = [(towards, radius), (towards + PI, -radius)]
+            .into_iter()
+            .filter(|&(angle, _)| along(angle) <= turn)
+            .map(|(_, reach)| middle + reach);
+        let reached: Vec<f64> = ends.into_iter().chain(extremes).collect();
+        let past = |line: BreakLine| {
+            // normal . (centre + radius (cos t, sin t)) > line where cos(t - towards) > reach.
+            let reach = (line.at - middle) / radius;
+            if reached.iter().all(|&value| self.is_on(value, line)) {
+                if line.ends_band {
+                    Past::All
+                } else {
+                    Past::None
                 }
+            } else if reach >= 1.0 || (reach > 0.0 && self.is_on(middle + radius, line)) {
+                Past::None
+            } else if reach <= -1.0 || (reach < 0.0 && self.is_on(middle - radius, line)) {
+                Past::All
+            } else {
+                Past::Within(fmath::acos(reach))
+            }
+        };
+        let past: Vec<[Past; 2]> = self.lines().map(|lines| lines.map(past)).collect();
+        let mut cuts = vec![0.0];
+        for line in past.iter().flatten() {
+            if let Past::Within(half) = *line {
+                let crossings = [towards + half, towards - half].map(along);
+                cuts.extend(
+                    crossings
+                        .into_iter()
+                        .filter(|&at| at > speck && at < turn - speck),
+                );
             }
         }
-        inner.sort_by(f64::total_cmp);
-        inner.dedup_by(|later, earlier| *later - *earlier <= tolerance);
-        inner
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|later, earlier| *later - *earlier <= tolerance);
+        cuts.push(turn);
+        let stretch = |(&from, &to): (&f64, &f64)| {
+            let middle = start + way * (from + (to - from) * 0.5);
+            let round = (middle - towards).rem_euclid(TAU);
+            let off = round.min(TAU - round);
+            Stretch {
+                at: [from, to],
+                shift: self.shift_past(past.iter().map(|lines| lines.map(|line| line.at(off)))),
+            }
+        };
+        cuts.iter().zip(cuts.iter().skip(1)).map(stretch).collect()
     }
 }

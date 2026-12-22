@@ -284,6 +284,8 @@ impl BrokenView {
         let line = self
             .map
             .lines()
+            .flatten()
+            .map(|line| line.at)
             .min_by(|&a, &b| off(a).total_cmp(&off(b)))
             .filter(|&line| off(line) <= ON_LINE / self.map.factor());
         // A line is on its kept side: a band's first line before it, its second after.
@@ -355,18 +357,11 @@ impl BrokenView {
             Vec2::new(cos, sin)
         };
         let coordinate = |along: f64| (middle + out(along) * size).to_vec().dot(*map.normal());
-        let mut cuts = vec![0.0];
-        cuts.extend(map.turn_cuts(middle, size, start, sweep));
-        cuts.push(turn);
         let (mut pieces, mut removed) = (Vec::new(), Vec::new());
-        for (&from, &to) in cuts.iter().zip(cuts.iter().skip(1)) {
+        for stretch in map.turn(middle, size, start, sweep) {
+            let [from, to] = stretch.at;
             let part = |fraction: f64| from + (to - from) * fraction;
-            // No break line crosses between two cuts, so any point inside says which side of
-            // every line the piece is on, unless the circle touches a line there. It can only
-            // at two opposite points, and the thirds are less than half a turn apart, so one
-            // of them is clear.
-            let [first, second] = [1.0 / 3.0, 2.0 / 3.0].map(|f| map.shift_at(coordinate(part(f))));
-            let (Some(shift), Some(_)) = (first, second) else {
+            let Some(shift) = stretch.shift else {
                 for end in [from, to] {
                     removed.extend(self.cut_point(middle + out(end) * size)?);
                 }
@@ -386,12 +381,14 @@ impl BrokenView {
                 sweep: way * (to - from),
             };
             seg.check(map.limit).map_err(BreakError::Arc)?;
-            // Of the middle and the thirds, the point farthest from every line: at most one of
-            // them is where the circle touches a line.
+            // Of the middle and the thirds, the point farthest from every line. The circle can
+            // touch a line inside the piece, but only at two opposite points, and the thirds are
+            // less than half a turn apart.
             let room = |along: f64| {
                 let c = coordinate(along);
                 map.lines()
-                    .fold(f64::INFINITY, |room, line| room.min((c - line).abs()))
+                    .flatten()
+                    .fold(f64::INFINITY, |room, line| room.min((c - line.at).abs()))
             };
             let [half, low, high] = [0.5, 1.0 / 3.0, 2.0 / 3.0].map(|f| (room(part(f)), part(f)));
             let (_, clear) = [low, high]
