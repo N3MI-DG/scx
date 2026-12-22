@@ -101,6 +101,7 @@ pub(crate) fn leaving(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use scx_testkit::Rat;
     use scx_testkit::nurbs::{Curve, Side};
 
     /// A smooth cubic on knots 0, 1, 2, 3, each inner one double.
@@ -252,10 +253,12 @@ mod tests {
             vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 1.0, 1.0, 1.0, 1.0],
             &[-100.0, -75.0, -50.0, 50.0, 125.0, 200.0],
         );
-        let a = 1.0 / 3.0 - 34.0 * 2.0_f64.powi(-20);
+        let step = 1.0 / 1_048_576.0;
+        let a = 1.0 / 3.0 - 34.0 * step;
         let b = a + 1e-5;
-        // `whole` is 100 (3 t - 1), and `3 a - 1` is exact in one rounding
-        let start = 100.0 * 3.0_f64.mul_add(a, -1.0);
+        // `whole` is 300 t - 100, exactly
+        let rat = |x: f64| Rat::from_f64(x).unwrap();
+        let start = &(&rat(300.0) * &rat(a)) - &rat(100.0);
         let (new, off) = leaving(
             &whole,
             Extent1d::new(a, b).unwrap(),
@@ -264,13 +267,14 @@ mod tests {
         )
         .unwrap();
         let first = new.points().first().unwrap()[0];
-        assert!((first - start).abs() <= off, "{first} {start} {off}");
+        let out = (&rat(first) - &start).to_f64();
+        assert!(out.abs() <= off, "{first} {out} {off}");
         // an enclosed point goes through three levels, each some five last places either side, of
         // poles up to 300 from the one they are read about: two points are 32 of them, and the
         // new curve's own poles are rounded by no more
         let tight = 64.0 * f64::EPSILON * 300.0;
         for i in -40..=40 {
-            let near = 1.0 / 3.0 + f64::from(i) * 2.0_f64.powi(-20);
+            let near = 1.0 / 3.0 + f64::from(i) * step;
             for (c, from, end) in [
                 (&whole, near, near + 1e-5),
                 (&whole, 0.1, near),
