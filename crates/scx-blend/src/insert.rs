@@ -2621,7 +2621,11 @@ fn blend_picked_once(
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
     let made = match crate::touching_faces::first(body, asks, opts, cx)? {
         Some(made) => made,
-        None => blend_past_touching(body, asks, opts, cx)?,
+        None => match blend_past_touching(body, asks, opts, cx) {
+            // the pin's last route after a corner no other builds (row PF6517)
+            Err(refused) => curved_rim_in_passes(body, asks, opts, &refused, cx)?.ok_or(refused)?,
+            made => made?,
+        },
     };
     let mut made = fins_noted(body, asks, made, cx)?;
     let noted = cx.scratch.take_warnings(warned);
@@ -9678,6 +9682,26 @@ fn saddle_first(
             }
         }
     };
+    saddle_passes(body, plan, asks, opts, &saddle, cx, budget)
+}
+
+/// The two passes of `saddle` ([`saddle_first`], [`curved_rim_in_passes`]): its first edges,
+/// then what they left of the others with what they left at each corner
+/// ([`corner::saddle::Along`]). `None` only where a rim's mitre is not found after a first pass
+/// that built (its turn there was not mitred).
+///
+/// # Errors
+///
+/// As [`saddle_first`].
+fn saddle_passes(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    saddle: &corner::saddle::Saddle,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Blended>, InsertError> {
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
     let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
         let mut out = Vec::new();
@@ -9766,7 +9790,18 @@ fn saddle_first(
                     .flat_map(|&e| left_of(&first.done, e))
                     .collect::<Vec<_>>()
             });
-            let arcs = saddle_arc(at, &made_faces, &pieces);
+            let arcs = match c.along {
+                corner::saddle::Along::Arc => saddle_arc(at, &made_faces, &pieces),
+                // the rim's mitre over a wall edge (row PF6517): none where the rim's turn there
+                // was swept or filled, as its options may ask, so the passes do not apply
+                corner::saddle::Along::Mitre { plane } => {
+                    let planes = first.done.changes.faces.kept(plane);
+                    match corner::curved_rim::wall_mitre(at, &made_faces, &pieces[0], &planes) {
+                        Some(mitre) => vec![mitre],
+                        None => return Ok(None),
+                    }
+                }
+            };
             // Neither can happen once the first pass built (the pin's `NoRoom` here is never
             // reached by geometry): the odd edge is a line square to the shared plane, so its
             // round of radius R meets that plane in a circle arc from wall to wall, tangent to
@@ -9889,6 +9924,66 @@ fn saddle_first(
         return Ok(Some(built));
     }
     settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
+}
+
+/// Row `PF6517`, the pin's `curved_rim_in_passes` (solidcore-ops `blend.rs`, #34094): constant
+/// rounds of a plane face's whole rim with smaller rounds on edges between cylinders square to
+/// it, refused with `refused` at a corner every route above does not build (the setback corner
+/// where a wall meets the rim, whose setback a neighbouring mitre of the rim cuts off): the rim
+/// first, then the walls' rounds running on along the rim's mitres to where its rails cross
+/// ([`corner::curved_rim`]). Tried last, where the pin tries it, so a selection another route
+/// builds keeps its result: the pin's own retry, each face it makes owing
+/// [`Owed::PinRetry`]. `None` (the refusal stands) for another refusal, a setback or a swept
+/// turn asked, where the plan does not apply, or where a pass refuses.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: on such a refusal only, one plan more; where the rim plan applies, the rim's blend and
+// the walls' blend (PF6517)
+fn curved_rim_in_passes(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: &InsertError,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let at_corner = matches!(
+        refused,
+        InsertError::Corner { .. } | InsertError::Fill { .. }
+    );
+    let picks = asks.iter().map(|a| a.edges.len()).sum::<usize>();
+    if !at_corner || !opts.setbacks.is_empty() || opts.any_swept() || picks < 3 {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let noted = cx.scratch.owed_mark();
+    let made = checked_plan(body, asks, opts, &[], tolerance, cx, &mut budget).and_then(|plan| {
+        let Some(saddle) = corner::curved_rim::curved_rim(body, &plan, asks, opts) else {
+            return Ok(None);
+        };
+        saddle_passes(body, &plan, asks, opts, &saddle, cx, &mut budget)
+    });
+    cx.scratch.note_charged(budget.used());
+    let mut made = match made {
+        Ok(Some(made)) => made,
+        Err(
+            e @ (InsertError::Exhausted(_)
+            | InsertError::Stopped
+            | InsertError::Plan(PlanError::Exhausted(_) | PlanError::Stopped)),
+        ) => return Err(e),
+        // the refusal the passes were tried after stands, and what they noted goes with them
+        Ok(None) | Err(_) => {
+            drop(cx.scratch.take_warnings(noted));
+            return Ok(None);
+        }
+    };
+    for m in &made.made {
+        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    }
+    made.done.settle(cx.scratch, noted);
+    Ok(Some(made))
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
