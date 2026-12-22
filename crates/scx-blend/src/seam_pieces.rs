@@ -44,7 +44,8 @@
 //! **A seam that ends where an asked edge ends** (row `PF915`, [`off_crowded_ends`]). The
 //! vertex then has one edge more than the solid needs there, and the blend's end would be
 //! refused as crowded or as running out. Which ends are turned is decided before the blend
-//! ([`seam_end_to_turn`]): a seam on no face of the asked edge (face identity), a seam that runs
+//! ([`seam_end_to_turn`]): a seam on no face of the asked edge (face identity) unless the end is
+//! cut by its face's two sectors with the seam between them (row `PF5293`), a seam that runs
 //! on from the asked edge, or a seam on the edge's cylinder where the round has no whole
 //! section at the vertex (the pin's
 //! `section_is_whole`, #19505: its contact on the end plane is on that face's boundary). The
@@ -203,8 +204,9 @@ fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> O
 /// and the blend runs on the body as given:
 ///
 /// - the seam is on no face of the edge: it stands beside the blend's end, one edge more than
-///   the solid needs there, and that end is refused as crowded with it in place. Face identity
-///   only;
+///   the solid needs there, and that end is refused as crowded with it in place. Not where the
+///   end is cut by its face's two sectors, the seam between them ([`cut_across_seam`], row
+///   `PF5293`): nothing is refused there, and the seam stays, as the pin leaves it;
 /// - the seam is on a face of the edge and runs on from the edge at the vertex (within
 ///   `PARALLEL_ANGLE_RAD`, [`crate::runout`]'s `runs_on`): the round's end has no end face's
 ///   edge on that support for the seam to run on from, the pin's seam side (#2843), and is
@@ -244,6 +246,9 @@ pub(crate) fn seam_end_to_turn(
                     continue;
                 }
                 let Some(&c) = seams.iter().find(|f| own.contains(f)) else {
+                    if cut_across_seam(body, asks, v) {
+                        continue;
+                    }
                     return Ok(Some(v));
                 };
                 // the seam runs on from the edge itself: the round's end there has no end face
@@ -257,6 +262,28 @@ pub(crate) fn seam_end_to_turn(
         }
     }
     Ok(None)
+}
+
+/// Whether the one asked edge that ends at `v` ends on one closed face across that face's own
+/// seam, cut by its two sectors with the seam in place ([`crate::corner::cut_by_two`], the
+/// corner's own test of it), whatever the face's surface kind. Topology and one tangent test.
+fn cut_across_seam(body: &Brep, asks: &[BlendAsk], v: VertexId) -> bool {
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+    let (ours, others): (Vec<EdgeId>, Vec<EdgeId>) =
+        around.map(|e| e.id()).partition(|&e| asked(e));
+    let &[e] = ours.as_slice() else {
+        return false;
+    };
+    let faces: Vec<FaceId> = body
+        .edge(e)
+        .into_iter()
+        .flat_map(|e| e.fins().map(|f| f.face))
+        .collect();
+    let Ok(supports) = <[FaceId; 2]>::try_from(faces) else {
+        return false;
+    };
+    crate::corner::cut_by_two(body, &others, supports, e, v).is_some_and(|(_, [f, g])| f == g)
 }
 
 /// Whether the round `ask` of the edge with faces `own`, at its end `v` where the closed face
@@ -347,7 +374,10 @@ pub(crate) fn off_crowded_ends(
         .filter_map(|&e| body.edge(e));
     for v in ends.flat_map(Edge::ends) {
         // an end that has no seam has three edges
-        if v != vertex && body.vertex(v).is_some_and(|v| v.edges().count() > 3) {
+        if v != vertex
+            && body.vertex(v).is_some_and(|v| v.edges().count() > 3)
+            && !cut_across_seam(body, asks, v)
+        {
             for f in own_seams(body, v) {
                 if !seams.contains(&f) {
                     seams.push(f);
@@ -1361,11 +1391,6 @@ fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
                     on.push((e.id(), reach));
                 }
             }
-        }
-        // only a face an asked edge bounds: where the closed wall is the end face the round is
-        // cut by its two sectors with the seam in place (row PF5293)
-        if on.is_empty() {
-            return None;
         }
         return period_band(body, face, &on, &ends);
     };
