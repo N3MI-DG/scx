@@ -33,7 +33,7 @@ use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Scope, check};
-use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -84,6 +84,23 @@ fn volume(b: &Brep) -> f64 {
     )
     .unwrap()
     .volume
+}
+
+/// How far the kernel's own claims let the volume of `out` lie from that of its exact faces:
+/// each face the blend made (one `body` lacks) off by its claimed distance over its area.
+fn claimed_off(out: &Brep, body: &Brep) -> f64 {
+    let zone = out.resolution().zone().mm();
+    out.faces()
+        .filter(|f| body.face(f.id()).is_none())
+        .map(|f| {
+            let claim = f.accuracy().map_or(zone, |a| a.length().mm().max(zone));
+            let (mut s, mut b, stop) = (Scratch::new(), Budget::unlimited(), Stop::new());
+            claim
+                * face_area(f, RelAccuracy::new(1e-11).unwrap(), &mut s, &mut b, &stop)
+                    .unwrap()
+                    .value
+        })
+        .sum()
 }
 
 /// The cylinder with the pocket sunk into it, its outline split at `a` and the point across.
@@ -154,9 +171,13 @@ fn uses_the_wall_up(a: [f64; 2]) {
     assert!(found.list.is_empty(), "{a:?}: {:?}", found.list);
     let whole = PI * R * R * HEIGHT;
     let removed = whole - volume(&body);
+    // the chamfer's faces are nets fitted to the held sections: off by their claimed distance
+    // over their area at most, about 3e-6 (the volume a strip would leave is 1.6e-4 more), and
     // the mass's own accuracy, 1e-12 of the whole cylinder
+    let fit = claimed_off(&body, &pocket);
+    assert!(fit < 1e-5, "{a:?}: the fit's claim {fit}");
     assert!(
-        (removed - POCKET).abs() <= 1e-12 * whole,
+        (removed - POCKET).abs() <= fit + 1e-12 * whole,
         "{a:?}: pocket {removed}, want {POCKET}"
     );
     assert_eq!(body.faces().len(), 6, "{a:?}");

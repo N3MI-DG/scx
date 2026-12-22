@@ -7608,6 +7608,10 @@ fn first_solved<S>(
 /// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
 /// the edge's point, or outside the face (at an end of the edge, `at_end`, outside by more
 /// than the tolerance: [`on_boundary`]). `None` where both feet are on their faces.
+///
+/// So is a held chamfer's foot at any station (row PF1992): a chamfer as deep as its wall has
+/// its foot on the wall's far edge all the way along, a rounding error either side of it (a
+/// round pocket in a cylinder chamfered as deep as it is, PF6410), and takes the wall whole.
 fn feet_off(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
@@ -7617,13 +7621,14 @@ fn feet_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
+    let held = matches!(tracer.blend.size(), DefSize::Chords(_));
     for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
         if !((*foot - reading.p).length() <= reach) {
             return Ok(Some(face));
         }
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
         if tracer.point_side(k, uv)? == UvSide::Outside
-            && !(at_end && on_boundary(tracer, face, *foot, budget, stop)?)
+            && !((at_end || held) && on_boundary(tracer, face, *foot, budget, stop)?)
             && !on_smooth_seam(tracer, reading, k, *foot, budget, stop)?
         {
             return Ok(Some(face));
