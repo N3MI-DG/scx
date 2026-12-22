@@ -825,7 +825,9 @@ struct Plan {
     on_axis: Vec<Vec<bool>>,
     /// By `(section, vertex)`, where a run of arc pieces keeping an outer vertex on their
     /// axes starts: the one vertex it is across them, and its accuracy beyond the
-    /// resolution (`turns`).
+    /// resolution (`turns`); and by a mitred bend's first section, a vertex past its axis or on
+    /// it, on the plane that halves the turn, with how far a segment's point on the axis made
+    /// one with it stands off.
     turns: Turns,
     /// By `(piece, loop, segment)`: a wall snapped to the horn torus (`Snaps`), the sliver it
     /// leaves out.

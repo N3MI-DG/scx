@@ -358,7 +358,8 @@ pub enum Unsupported {
     /// past the axis, `e (1 - cos turn)` apart, `apart`. The union of the parts cannot tell the
     /// walls apart there (row `PF5372`: it left a body of zero-length edges, or failed). A
     /// profile that is one stretch past the axis at every height is swept there, its walls
-    /// mitred, from the resolution on (row `PF5371`).
+    /// mitred, whatever the reach (row `PF5371`); it is refused here only where
+    /// two of its points on the axis are one place to the resolution, `apart` their distance.
     WallsBesideAxis {
         /// The bend.
         piece: usize,

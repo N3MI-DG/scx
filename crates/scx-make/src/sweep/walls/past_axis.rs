@@ -176,7 +176,7 @@ impl Bent {
     }
 
     /// Whether `s` is a line square to the axis.
-    fn square(&self, s: &Option<Segment>) -> bool {
+    fn square(&self, s: Option<&Segment>) -> bool {
         matches!(s, Some(s @ Segment::Line { .. })
             if (self.past(s.start()).1 - self.past(s.end()).1).abs() <= self.pad)
     }
@@ -249,7 +249,7 @@ impl Bent {
             far: vec![false; n],
             flat: core::iter::once(&whole[..])
                 .chain(holes.iter().map(Vec::as_slice))
-                .map(|l| l.iter().map(|s| self.square(s)).collect())
+                .map(|l| l.iter().map(|s| self.square(s.as_ref())).collect())
                 .collect(),
             cut: BTreeMap::new(),
         };
@@ -257,7 +257,6 @@ impl Bent {
         for (i, &(s, circle, run)) in items.iter().enumerate() {
             let next = (i + 1) % n.max(1);
             let line = matches!(s, Segment::Line { .. }) && !run;
-            let (a, b) = (self.past(s.start()), self.past(s.end()));
             if out.is_flat(0, i) {
                 continue;
             }
@@ -275,10 +274,12 @@ impl Bent {
             let crossings = self.crossings(&s, circle.as_ref());
             if crossings.is_empty() {
                 let middle = self.past(s.point_at(0.5)).0;
-                if on(i) && on(next) && middle > 0.0 {
-                    if let Some(f) = out.far.get_mut(i) {
-                        *f = true;
-                    }
+                if on(i)
+                    && on(next)
+                    && middle > 0.0
+                    && let Some(f) = out.far.get_mut(i)
+                {
+                    *f = true;
                 }
                 continue;
             }
@@ -325,20 +326,25 @@ impl Bent {
                 };
                 let ends = [bit.segment.start(), bit.segment.end()];
                 let [p, q] = [point(bit.tips[0], ends[0]), point(bit.tips[1], ends[1])];
-                let (tip, side) = (bit.tips[usize::from(last)], usize::from(last));
+                let tip = if last { bit.tips[1] } else { bit.tips[0] };
                 let Tip::Vertex(j) = tip else { continue };
                 if bits.len() < 2 || self.longer(p, q) {
                     continue;
                 }
                 if !on(j) {
-                    return Err(self.beside(self.past(s.end()).0.max(a.0), p.distance(q)));
+                    return Err(self.beside(
+                        self.past(s.end()).0.max(self.past(s.start()).0),
+                        p.distance(q),
+                    ));
                 }
                 bits.remove(k);
                 let k = if last { bits.len() - 1 } else { 0 };
+                // with the rounding of the points it is between, at their size
+                let off = p.distance(q) + self.pad;
                 if let Some(b) = bits.get_mut(k) {
-                    b.tips[side] = tip;
-                    // with the rounding of the points it is between, at their size
-                    b.off[side] = p.distance(q) + self.pad;
+                    let ([t0, t1], [o0, o1]) = (&mut b.tips, &mut b.off);
+                    let (t, o) = if last { (t1, o1) } else { (t0, o0) };
+                    (*t, *o) = (tip, off);
                 }
             }
             if bits.iter().all(|b| b.far) {
@@ -526,7 +532,9 @@ impl Build<'_, '_> {
         } else {
             Some(k - 1)
         };
-        Some(k).filter(|&p| is(p)).or(before.filter(|&p| is(p)))
+        Some(k)
+            .filter(|&p| is(p))
+            .or_else(|| before.filter(|&p| is(p)))
     }
 
     fn mitre(&self, p: usize) -> Option<&Mitre> {
@@ -695,7 +703,7 @@ impl Build<'_, '_> {
         let on = |q: usize| {
             Some(q + 1)
                 .filter(|&q| q < n)
-                .or(self.plan.closed.then_some(0))
+                .or_else(|| self.plan.closed.then_some(0))
         };
         let joined = |a: Option<usize>, q: usize| a.filter(|&a| bend(a) || bend(q));
         let mut first = p;
@@ -885,32 +893,29 @@ impl Build<'_, '_> {
             u
         };
         let rim = |(e, sense): (EdgeId, Sense), bit: &Bit, u: f64, way: Sense| {
-            let (curve, over) = match (&spindle, &bit.circle) {
-                (Some((sp, whole)), Some(g)) => {
-                    // the bit's own angles start this far on along the wall's circle
-                    let on = (g.a0 - whole.a0).rem_euclid(TAU);
-                    let on = if TAU - on <= 1e-9 { 0.0 } else { on };
-                    let line = AngleLine2::new(
-                        sp.arcs,
-                        AngleAxis::V,
-                        sp.sense.sign() * on,
-                        sp.sense,
-                        u,
-                        0.0,
-                    )
-                    .map_err(defect)?;
-                    (Curve2::AngleLine(line), interval(0.0, g.sweep)?)
-                }
-                _ => {
-                    let [from, to] = if sense == Sense::Forward {
-                        v
-                    } else {
-                        [v[1], v[0]]
-                    };
-                    let line = Line2::new(Point2::new(u, from), Vec2::new(0.0, to - from))
-                        .map_err(defect)?;
-                    (Curve2::Line(line), unit)
-                }
+            let (curve, over) = if let (Some((sp, whole)), Some(g)) = (&spindle, &bit.circle) {
+                // the bit's own angles start this far on along the wall's circle
+                let on = (g.a0 - whole.a0).rem_euclid(TAU);
+                let on = if TAU - on <= 1e-9 { 0.0 } else { on };
+                let line = AngleLine2::new(
+                    sp.arcs,
+                    AngleAxis::V,
+                    sp.sense.sign() * on,
+                    sp.sense,
+                    u,
+                    0.0,
+                )
+                .map_err(defect)?;
+                (Curve2::AngleLine(line), interval(0.0, g.sweep)?)
+            } else {
+                let [from, to] = if sense == Sense::Forward {
+                    v
+                } else {
+                    [v[1], v[0]]
+                };
+                let line =
+                    Line2::new(Point2::new(u, from), Vec2::new(0.0, to - from)).map_err(defect)?;
+                (Curve2::Line(line), unit)
             };
             let sense = if way == Sense::Forward {
                 sense
