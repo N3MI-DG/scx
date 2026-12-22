@@ -240,11 +240,11 @@ fn a_plane_face_has_its_outward_normal_and_a_round_wall_none() {
 fn a_net_that_waves_within_the_resolution_lies_in_the_plane_it_is_read_as() {
     let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let on = |off: f64| {
-        let points = (0..9)
+        let points = (0..9_i32)
             .map(|k| {
                 let (i, j) = (k / 3, k % 3);
                 let lift = if i == 1 || j == 1 { off } else { 0.0 };
-                [0.05 * i as f64, 0.05 * j as f64, 3.0 + lift]
+                [0.05 * f64::from(i), 0.05 * f64::from(j), 3.0 + lift]
             })
             .collect();
         let net = Net::new(3, 3, points).unwrap();

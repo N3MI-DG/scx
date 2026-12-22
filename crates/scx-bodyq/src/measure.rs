@@ -36,7 +36,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Recognized, Surface, recognize};
+use scx_surface::{Plane, Surface, recognize};
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -539,7 +539,7 @@ pub fn face_plane_normal(
     stop: &Stop,
 ) -> Result<Option<Vec3>, BodyqError> {
     let f = body.face(face).ok_or_else(|| no_face(face))?;
-    if read_plane(body, f, own_accuracy(body, f), budget, stop)?.is_none() {
+    if read_plane(f, own_accuracy(body, f), budget, stop)?.is_none() {
         return Ok(None);
     }
     let first = f
@@ -569,26 +569,40 @@ fn own_accuracy(body: &Brep, f: scx_brep::Face<'_>) -> Accuracy {
         .unwrap_or_else(|| Accuracy::new(body.resolution().zone()).unwrap_or(Accuracy::ZERO))
 }
 
+/// The plane a face is read as ([`read_plane`]).
+struct ReadPlane {
+    plane: Plane,
+    /// The proved bound of the face's distance from it.
+    off: Length,
+    /// Whether its normal is proved to be on the face's own side.
+    sided: bool,
+}
+
 /// The plane a face lies in within `accuracy` (the pin's `IsPlanar`): its own, or the one its net is
 /// recognized as over the face, with the proved bound of the net's distance from it.
 fn read_plane(
-    body: &Brep,
     f: scx_brep::Face<'_>,
     accuracy: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Recognized>, BodyqError> {
+) -> Result<Option<ReadPlane>, BodyqError> {
     let flat = |surface: &Surface, over: &Extent2d, budget: &mut Budget| {
         let read = recognize(surface, over, accuracy, budget, stop)
             .map_err(|e| BodyqError::of_surface(e, f.id()))?;
-        Ok(read.filter(|r| matches!(r.surface, Surface::Plane(_))))
+        Ok(read.and_then(|r| match r.surface {
+            Surface::Plane(plane) => Some(ReadPlane {
+                plane,
+                off: r.deviation,
+                sided: r.owed.is_empty(),
+            }),
+            _ => None,
+        }))
     };
     match f.surface() {
-        s @ Surface::Plane(_) => Ok(Some(Recognized {
-            surface: s.clone(),
-            deviation: Length::from_mm(0.0),
-            owed: Vec::new(),
-            rounded_pole: false,
+        Surface::Plane(plane) => Ok(Some(ReadPlane {
+            plane: *plane,
+            off: Length::from_mm(0.0),
+            sided: true,
         })),
         s @ Surface::Nurbs(_) => match f.uv_box() {
             Some(over) => flat(s, &over, budget),
@@ -629,14 +643,11 @@ pub fn face_plane_within(
     let f = body.face(face).ok_or_else(|| no_face(face))?;
     let zone = body.resolution().zone();
     let within = Accuracy::new(zone).unwrap_or(Accuracy::ZERO);
-    let Some(read) = read_plane(body, f, within, budget, stop)? else {
-        return Ok(None);
-    };
-    let Surface::Plane(plane) = &read.surface else {
+    let Some(read) = read_plane(f, within, budget, stop)? else {
         return Ok(None);
     };
     // Where the net's side is not proved the plane's may be the other.
-    if read.deviation.mm() > zone.mm() || !read.owed.is_empty() {
+    if read.off.mm() > zone.mm() || !read.sided {
         return Ok(None);
     }
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().is_solid());
@@ -644,7 +655,7 @@ pub fn face_plane_within(
         return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
     }
     // A recognized surface keeps the side of the one it is read from.
-    let on = plane.frame();
+    let on = read.plane.frame();
     let z = Vec3::from(on.z()) * if front { -1.0 } else { 1.0 };
     Ok(Frame::new(on.origin(), z, on.x().as_vec()))
 }

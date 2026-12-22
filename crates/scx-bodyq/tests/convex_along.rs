@@ -13,7 +13,7 @@
 )]
 
 use crate::along_common;
-use crate::common::nurbs_twin;
+use crate::common::{nurbs_twin, polyhedron};
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -22,7 +22,6 @@ use scx_bodyq::{
     BodyqError, BodyqRefusal, ConvexAlong, Convexity, Descent, convex_along, convex_at, convex_mid,
     descent_along,
 };
-use scx_brep::op::PlainCx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -252,14 +251,14 @@ fn a_face_that_rises_from_a_sloping_edge_is_not_taken_to_go_down() {
         [0.0, 2.0, 0.0],
     ];
     let at = |c: [f64; 3]| Point3::new(c[0], c[1], c[2]);
-    let mut corners: Vec<Point3> = top.map(at).to_vec();
-    corners.extend(top.map(|c| at([c[0], c[1], -10.0])));
+    let mut points = top.to_vec();
+    points.extend(top.map(|c| [c[0], c[1], -10.0]));
+    let corners: Vec<Point3> = points.iter().map(|&c| at(c)).collect();
     let mut rings: Vec<Vec<usize>> = vec![vec![0, 1, 3, 4], vec![1, 2, 3], vec![9, 8, 7, 6, 5]];
     rings.extend((0..5).map(|i| vec![i, i + 5, (i + 1) % 5 + 5, (i + 1) % 5]));
-    let doc = doc();
-    let mut plain = PlainCx::new();
-    let made = scx_make::polyhedron(&corners, &rings, &mut plain.cx(&doc)).unwrap();
-    for body in [made.body.clone(), nurbs_twin(&made.body)] {
+    let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+    let made = polyhedron(&points, &rings);
+    for body in [made.clone(), nurbs_twin(&made)] {
         // the line's edge, and the top's first, from (0, 0) to (0, 2)
         let edge = |a: Point3, b: Point3| {
             body.edges()
@@ -291,7 +290,7 @@ fn a_face_that_rises_from_a_sloping_edge_is_not_taken_to_go_down() {
             let along = descent(&body, first.id(), fin.face, Vec3::Y, None);
             assert_eq!(along, Descent::Level);
         }
-        let far = Extent3d::from_corners(at([8.0, 0.0, -1.0]), at([9.0, 1.0, 0.0]));
+        let far = Extent3d::from_corners(at([8.0, 0.0, -1.0]), at([9.0, 1.0, 0.0])).unwrap();
         let clear = descent(
             &body,
             line.id(),
@@ -317,7 +316,8 @@ fn a_descent_that_changes_along_an_edge_is_mixed_and_is_read_over_the_part_asked
     let (body, end) = (made.body, made.faces.top);
     let rim = body.face(end).unwrap().uses().next().unwrap().edge().id();
     let over = |x0: f64, x1: f64| {
-        let within = Extent3d::from_corners(Point3::new(x0, -1.0, 9.0), Point3::new(x1, 1.0, 11.0));
+        let within =
+            Extent3d::from_corners(Point3::new(x0, -1.0, 9.0), Point3::new(x1, 1.0, 11.0)).unwrap();
         descent(&body, rim, end, Vec3::X, Some(&within))
     };
     let whole = descent(&body, rim, end, Vec3::X, None);
