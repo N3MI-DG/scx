@@ -142560,5 +142560,7 @@ The merge read that as a crossing past the corner and the vertex recorded its di
 by seeds and Newton, whose `uv` is the foot. `nurbs_hits.rs::answer` now gives such a hit the end's
 own foot: the box a monotone piece already proved about the foot of its own end (`Stretch::ends`), so on
 the branch of the surface the search was on, its middle moved onto the extent and measured there against
-the curve's end. One not within the hit's tolerance, or a run with no such box, is `Undecided` at that end;
+the curve's end. It is a hit only where that distance is proved at most the tolerance, equality included: by the
+enclosures' upper bound, or, where the enclosures leave it open, by the two points in exact rational arithmetic
+(`nurbs_hits/exact_gap.rs`, a line or NURBS curve). Otherwise, or for a run with no such box, it is `Undecided` at that end;
 no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolean changed.
