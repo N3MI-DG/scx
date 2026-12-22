@@ -28,12 +28,17 @@
 //! and halves the others, the greatest bound first, until the bounds decide. Every cell left out
 //! is left out by a proof; a surface that cannot be enclosed is refused, and where the search is
 //! cut off ([`MOST`]) the greatest bound still open is the answer, which can only refuse.
+//!
+//! **Work.** One unit of the caller's budget a cell and one a stretch of the old boundary read
+//! against it ([`step`]), besides what the queries charge. A budget that runs out and a query that
+//! fails are the caller's, never a cell read as gained or as clear.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::BodyqError;
 use scx_brep::{Brep, Changes, EdgeShape, FaceId, UvSide};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::Exhausted;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -239,8 +244,8 @@ fn inside(
     let (mut read, mut least) = (0_usize, 0.0_f64);
     let mut todo = vec![whole];
     loop {
-        work.stop.check().map_err(|_| LocalError::Stopped)?;
         for uv in todo.drain(..) {
+            step(work)?;
             read += 1;
             if sides.side_of(uv) == Some(UvSide::Outside) {
                 continue;
@@ -262,6 +267,13 @@ fn inside(
         };
         todo.extend(halves);
     }
+}
+
+/// One unit of work of the caller's budget, and its stop.
+fn step(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
+    work.stop.check().map_err(|_| LocalError::Stopped)?;
+    work.budget.charge(1).map_err(CurveError::Exhausted)?;
+    Ok(())
 }
 
 /// The old faces' outline ([`Against::outline`]).
@@ -361,16 +373,21 @@ fn cell(
         match scx_bodyq::face_contains_except(work.body, g, p, &loops, work.budget, work.stop) {
             Ok(holds) => was |= holds,
             Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(BodyqError::Exhausted { limit }) => {
+                return Err(CurveError::Exhausted(Exhausted { limit }).into());
+            }
+            Err(e @ BodyqError::Defect(_)) => return Err(LocalDefect::Query(e).into()),
             // Not placed: read as gained in the bound, but no witness of a growth.
             Err(_) => unsure = true,
         }
     }
-    if was && !meets(&a.outline, &around, work.tol, 0.25 * r)? {
+    if was && !meets(work, &a.outline, &around, 0.25 * r)? {
         return Ok(None);
     }
     let mut near: Vec<Point3> = Vec::with_capacity(a.old.len());
     let mut d = f64::INFINITY;
     for (c, ivl) in a.old {
+        step(work)?;
         work.calls += 1;
         let inv = work.foot_within(c, p, Some(ivl))?;
         let foot = c.foot_within(ivl, p, inv);
@@ -379,7 +396,7 @@ fn cell(
     }
     let mut bound = if was { r } else { d + r };
     if bound > a.cap && d > r {
-        if rises(a, (uv, m), (p, &around), d + 2.0 * r)? {
+        if rises(work, a, (uv, m), (p, &around), d + 2.0 * r)? {
             return Ok(None);
         }
         bound = bound.min(bound_over(a.surface, (uv, m), (p, r), &near));
@@ -391,19 +408,20 @@ fn cell(
     Ok(Some(Cell { uv, far, bound }))
 }
 
-/// Whether a curve of `curves` may come within `tol` of the box `b`, read down to stretches of
-/// `size`.
+/// Whether a curve of `curves` may come within the tolerance of the box `b`, read down to
+/// stretches of `size`.
 fn meets(
+    work: &mut Work<'_, '_>,
     curves: &[(Curve, Extent1d)],
     b: &Extent3d,
-    tol: f64,
     size: f64,
 ) -> Result<bool, LocalError> {
     for (c, ivl) in curves {
         let mut todo = vec![(ivl.min(), ivl.max())];
         while let Some((lo, hi)) = todo.pop() {
+            step(work)?;
             let s = enclose(c, lo, hi)?;
-            if s.min_distance(b) > tol {
+            if s.min_distance(b) > work.tol {
                 continue;
             }
             let mid = 0.5 * (lo + hi);
@@ -425,6 +443,7 @@ fn meets(
 /// `W = a S_u + b S_v` the direction, `(x - q) . W > 0` is shown over the cell's box, its
 /// partials' enclosures and each stretch's box at once.
 fn rises(
+    work: &mut Work<'_, '_>,
     a: &Against<'_>,
     (uv, m): (Extent2d, Point2),
     (p, around): (Point3, &Extent3d),
@@ -439,6 +458,7 @@ fn rises(
     for (c, ivl) in a.old {
         let mut todo = vec![(ivl.min(), ivl.max())];
         while let Some((lo, hi)) = todo.pop() {
+            step(work)?;
             let s = enclose(c, lo, hi)?;
             if s.min_distance(&at) > within {
                 continue;
@@ -572,4 +592,84 @@ fn balanced(parts: &[(f64, Vec3)], extra: impl Fn(Vec3) -> f64) -> (f64, Vec3) {
         (at, best) = (next, v);
     }
     (best, at.1)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+
+    use super::*;
+    use crate::delete::{Distances, planning};
+
+    /// Reads with `limit` units, over the top of a cube of 10.
+    fn over_a_top<R>(limit: u64, read: impl FnOnce(&mut Work<'_, '_>, FaceId) -> R) -> R {
+        let doc = Document::default();
+        let size = [10.0; 3].map(Length::from_mm);
+        let body = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let top = body
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().z > 9.0))
+            .unwrap()
+            .id();
+        let res = doc.resolution();
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        let tol = res.xsect().mm();
+        let mut work = planning(&body, (res, tol), &mut budget, &stop, Distances::Automatic);
+        read(&mut work, top)
+    }
+
+    fn ran_out<T>(out: &Result<T, LocalError>, limit: u64) -> bool {
+        matches!(
+            out,
+            Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x)))) if x.limit == limit
+        )
+    }
+
+    /// A query that runs out inside a cell is the caller's budget run out: neither a cell in the
+    /// old face, which it is, nor one gained.
+    #[test]
+    fn a_query_that_runs_out_is_never_a_cell_read() {
+        let read = |limit| {
+            over_a_top(limit, |work, top| {
+                let face = work.body.face(top).unwrap();
+                let (from, filled) = (BTreeSet::from([top]), BTreeSet::new());
+                let old = face_curves(work.body, top).unwrap();
+                let against = Against {
+                    image: top,
+                    surface: face.surface(),
+                    from: &from,
+                    filled: &filled,
+                    old: &old,
+                    outline: outline(work.body, &from, &filled).unwrap(),
+                    cap: 0.1,
+                };
+                let m = face.uv_box().unwrap().mid();
+                let uv = Extent2d::from_bounds(m.x - 0.1, m.y - 0.1, m.x + 0.1, m.y + 0.1).unwrap();
+                cell(work, &against, uv, |_| true).map(|c| c.is_some())
+            })
+        };
+        assert!(matches!(read(u64::MAX), Ok(false)));
+        assert!(ran_out(&read(0), 0));
+    }
+
+    /// Halving a stretch of the boundary down is work, and stops when it runs out.
+    #[test]
+    fn halving_the_boundary_draws_on_the_budget() {
+        let read = |limit| {
+            over_a_top(limit, |work, top| {
+                let old = face_curves(work.body, top).unwrap();
+                let near = Extent3d::from_bounds(-1.0, -1.0, 9.0, 1.0, 1.0, 11.0).unwrap();
+                meets(work, &old, &near, 1e-3)
+            })
+        };
+        assert!(matches!(read(u64::MAX), Ok(true)));
+        assert!(ran_out(&read(3), 3));
+    }
 }

@@ -53,7 +53,9 @@ const UNIT: u64 = 1;
 /// material on one side), its material put on the side MA4's certified volume sign says is
 /// inside, and a closed set inside another (by point classification) made a cavity of it:
 /// a void region whose outer side is a shell of the container's solid. No surface is
-/// flipped: a face's sides record says which side the material is on. A result left as
+/// flipped: a face's sides record says which side the material is on. A sheet given closed
+/// already, with no material (a union of open sheets that closes), is a sheet like the rest:
+/// what it encloses becomes material, as the pin's stitch fills it. A result left as
 /// sheets ([`Want::Sheets`], or [`Want::Closed`] when the joins do not close it) keeps the
 /// sheets' sides, and each connected set of its faces is made to face one way, as the pin's
 /// stitch does (row `PF3566`): labelled by parity across its edges from its least face, the
@@ -123,15 +125,24 @@ pub(crate) fn stitched(
 ) -> Result<(Stitched, EdgeNames), StitchError> {
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
-    // Whether every sheet is a sheet: only then can the result be oriented.
+    // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
+    // in closed (a union of sheets) has a void region inside and no material: it is one too,
+    // read below as the sheet it is.
     let mut sheets_only = true;
+    let mut shut: Vec<bool> = vec![false; sheets.len()];
     if want != Want::Sheets {
-        for (i, s) in (0..n).zip(sheets) {
-            let solid = s.regions().any(|r| !r.is_outside())
+        for ((i, s), shut) in (0..n).zip(sheets).zip(&mut shut) {
+            let apart = s.regions().any(|r| !r.is_outside())
                 || s.faces().any(|f| {
                     let [front, back] = f.record().sides;
                     front != back
                 });
+            // one with a wire or a lone vertex is not read so: its piece would lose them
+            *shut = apart
+                && !s.regions().any(scx_brep::Region::is_solid)
+                && s.shells()
+                    .all(|x| x.record().wires.is_empty() && x.record().lone_vertices.is_empty());
+            let solid = apart && !*shut;
             if solid && want == Want::Solid {
                 return Err(StitchError::Unsupported(StitchUnsupported::SolidOperand {
                     operand: Operand::from_raw(i),
@@ -162,6 +173,23 @@ pub(crate) fn stitched(
         }
         removed.extend(found.into_iter().map(|f| (operand, f)));
         cleaned.push(Some(body));
+    }
+    // A sheet given closed, its void sides in two shells, is the sheet the orientation fills:
+    // each connected set of its faces in one shell of the outside, as the sew reads one
+    // ([`crate::single::piece`], the pin's `fill_closed_shell`, #31037).
+    for ((i, (c, s)), _) in (0..n)
+        .zip(cleaned.iter_mut().zip(sheets))
+        .zip(&shut)
+        .filter(|(_, shut)| **shut)
+    {
+        let body = c.as_ref().unwrap_or(s);
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        if !faces.is_empty() {
+            // a body of its own, so its first piece: it keeps its ids and its features
+            let (sheet, _) = crate::single::piece(body, &faces, true, true, cx)
+                .map_err(|e| e.of_sheet(Operand::from_raw(i)))?;
+            *c = Some(sheet);
+        }
     }
     let refs: Vec<&Brep> = cleaned
         .iter()

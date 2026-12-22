@@ -19,7 +19,7 @@
 //! continuity tolerance the volume is held to (a regression bound: the cube's move alone does not
 //! prove the rounds' boundary moves no more).
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -31,6 +31,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
+use crate::crossing_fill;
 use crate::sc::{area, block, edge_at, mm, union, vol};
 
 /// The turn's axis as SolidCraft's move saved it.
@@ -284,4 +285,645 @@ fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
             "{a} on the planes, {b} on the nets"
         );
     }
+}
+
+/// The volume of the join at the exact angle with every edge rounded r 1 (Sample and Prove
+/// alike), measured once the closed-form checks of [`both_rounded`] passed: a regression
+/// record, not a truth (t2 1221zzRT).
+const BOTH_VOLUME: f64 = 9915.502028371806;
+
+/// A line edge of the join between two planes: its faces' planes, each a point of it and its
+/// unit outward normal, and the edge's unit direction, their normals' cross product.
+struct LineEdge {
+    planes: [(Point3, Vec3); 2],
+    along: Vec3,
+}
+
+/// The lines of `b`'s edges, each a line between two planes (the join's 64 edges), read from
+/// their planes alone: each line once, with how many edges lie on it (a cube's edge crossed
+/// by the other cube is two or three edges of the join, on its two planes).
+fn line_edges(b: &Brep) -> Vec<(LineEdge, usize)> {
+    let mut out: Vec<(LineEdge, usize)> = Vec::new();
+    for e in b.edges() {
+        let planes: Vec<(Point3, Vec3)> = e
+            .fins()
+            .map(|f| match b.face(f.face).unwrap().surface() {
+                scx_surface::Surface::Plane(p) => {
+                    let uv = scx_num::vector2d::Point2::new(0.0, 0.0);
+                    (p.point(uv), Vec3::from(p.normal(uv)))
+                }
+                other => panic!("a face beside an edge is no plane: {other:?}"),
+            })
+            .collect();
+        let along = planes[0].1.cross(planes[1].1);
+        let line = LineEdge {
+            planes: [planes[0], planes[1]],
+            along: along * (1.0 / along.length()),
+        };
+        let same = |a: &(Point3, Vec3), b: &(Point3, Vec3)| {
+            (a.1 - b.1).length() <= 1e-12 && (a.0 - b.0).dot(a.1).abs() <= 1e-9
+        };
+        if let Some(k) = out.iter().position(|(l, _)| {
+            (same(&l.planes[0], &line.planes[0]) && same(&l.planes[1], &line.planes[1]))
+                || (same(&l.planes[0], &line.planes[1]) && same(&l.planes[1], &line.planes[0]))
+        }) {
+            out[k].1 += 1;
+        } else {
+            out.push((line, 1));
+        }
+    }
+    out
+}
+
+/// Every round of `x` (a cylinder face) checked against the closed form of the join's edge it
+/// rounds (`edges`), independently of the blend: radius `r`, axis along the edge `r` inside
+/// both its planes for a convex edge or `r` outside both for a concave one, and both tangent
+/// feet: the face's straight rails each at `r` from the axis on one of the two planes, one on
+/// each. Returns the edges' runs: how many cylinder faces round each, and how many of the
+/// lines are convex (the axis inside).
+fn rounds_against_edges(x: &Brep, edges: &[(LineEdge, usize)], r: f64) -> (Vec<usize>, Vec<bool>) {
+    let mut runs = vec![0; edges.len()];
+    let mut convex = vec![false; edges.len()];
+    let tol = 1e-7;
+    for f in x.faces() {
+        let scx_surface::Surface::Cylinder(c) = f.surface() else {
+            continue;
+        };
+        assert!(
+            (c.radius().mm() - r).abs() <= 1e-9,
+            "radius {}",
+            c.radius().mm()
+        );
+        let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+        let mut found = None;
+        for (k, (e, _)) in edges.iter().enumerate() {
+            if e.along.cross(z).length() > 1e-9 {
+                continue;
+            }
+            for s in [-r, r] {
+                let off = e.planes.map(|(a, n)| (o - a).dot(n) - s);
+                if off.iter().all(|d| d.abs() <= tol) {
+                    assert!(found.is_none(), "a cylinder about {o:?} rounds two edges");
+                    found = Some((k, s < 0.0));
+                }
+            }
+        }
+        let (k, inside) = found.unwrap_or_else(|| panic!("a cylinder about {o:?} rounds no edge"));
+        runs[k] += 1;
+        convex[k] = inside;
+        // both tangent feet: straight rails on the two planes, at r from the axis
+        let mut on = [0usize; 2];
+        for u in f.uses() {
+            let edge = u.edge();
+            let [p, q] = edge.ends().map(|v| x.vertex(v).unwrap().point());
+            let d = q - p;
+            if d.length() <= tol || d.cross(z).length() > 1e-9 * d.length() {
+                continue;
+            }
+            let from_axis = |y: Point3| {
+                let w = y - o;
+                (w - z * w.dot(z)).length()
+            };
+            assert!(
+                (from_axis(p) - r).abs() <= tol && (from_axis(q) - r).abs() <= tol,
+                "a rail off the round's radius"
+            );
+            let e = &edges[k].0;
+            for (m, (a, n)) in e.planes.iter().enumerate() {
+                if (p - *a).dot(*n).abs() <= tol && (q - *a).dot(*n).abs() <= tol {
+                    on[m] += 1;
+                }
+            }
+        }
+        assert!(on[0] >= 1 && on[1] >= 1, "a round's tangent feet: {on:?}");
+    }
+    (runs, convex)
+}
+
+/// The join at `off` with every edge (64) rounded `r` under `proofs`, the edges given in
+/// reverse when `reversed`: the Full check sound as [`rounded`]'s, every round the closed
+/// form's (one run each, 44 convex and 20 concave), and its volume. The Full check is run once
+/// for each of `checks`.
+fn both_rounded(off: f64, r: f64, proofs: Proofs, reversed: bool, checks: &[Proofs]) -> Built {
+    let b = joined(exact_deg() + off);
+    let edges = line_edges(&b);
+    assert_eq!(
+        edges.iter().map(|e| e.1).sum::<usize>(),
+        64,
+        "off {off:e}: the join's edges"
+    );
+    let mut picks: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+    if reversed {
+        picks.reverse();
+    }
+    let ask = BlendAsk {
+        edges: picks,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let x = blend(&b, &[ask], &mut cx).map_or_else(
+        |e| panic!("off {off:e} r {r} {proofs:?}: {e}"),
+        |d| d.done.body,
+    );
+    // the Full check in each mode asked: what it finds, and what it leaves open
+    let mut open = Vec::new();
+    let mut unchecked = Vec::new();
+    for &check in checks {
+        let mut settings = Settings::new();
+        settings.proofs = check;
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&x, &mut cx, Scope::Full).unwrap();
+        assert!(
+            report.list.is_empty() && report.class == scx_check::Class::Solid,
+            "off {off:e} r {r} {proofs:?}, checked {check:?}: {:?}",
+            report.list
+        );
+        open.push(report.undecided);
+        unchecked.push(report.unchecked.len());
+    }
+    // the fills clear of themselves and all else, not by the check: every pair it leaves open
+    // is one of a kind shown clear
+    let corners = crossings(&b);
+    let fills = crossing_fill::fills(&x, &corners);
+    let pairs = crossing_fill::clear(&x, &fills, &open);
+    for ((check, p), n) in checks.iter().zip(&pairs).zip(&unchecked) {
+        println!("off {off:e} r {r} {proofs:?}, checked {check:?}: {p:?}, {n} unchecked");
+    }
+    // every edge's round surviving as one run on its line, the closed form's
+    let (runs, convex) = rounds_against_edges(&x, &edges, r);
+    for ((_, n), got) in edges.iter().zip(&runs) {
+        assert_eq!(got, n, "off {off:e} r {r}: runs on a line");
+    }
+    let outside: usize = edges
+        .iter()
+        .zip(&convex)
+        .filter(|(_, c)| **c)
+        .map(|(e, _)| e.1)
+        .sum();
+    assert_eq!(outside, 44, "off {off:e} r {r}: the outside rounds");
+    if off == 0.0 {
+        let [oblique, square] = crossings_match(&b, &x, r);
+        println!("{proofs:?}: a crossing's change, oblique {oblique}, square {square}");
+    }
+    for (k, fill) in fills.iter().enumerate() {
+        let bend = crossing_fill::shape(&x, fill, r);
+        println!("fill {k} at {:?}: {bend:?}", fill.at);
+        // records of the construction, no truth: at |off| 1e-4 and any radius as at off 0, r 1.
+        // A square crossing's fill bends less than an oblique one's.
+        assert!(
+            bend.excess <= 1.54 && bend.back <= 4,
+            "fill {k} turns to and fro {bend:?}"
+        );
+        assert!(
+            bend.spoke_jump <= 27.5 && bend.rim_jump <= 5.0,
+            "fill {k} jumps {bend:?}"
+        );
+    }
+    println!("off {off:e} r {r} {proofs:?}: volume {}", vol(&x));
+    Built {
+        vol: vol(&x),
+        area: area(&x),
+        faces: x.faces().count(),
+        refused: open[0].len(),
+        sampled: unchecked[0],
+    }
+}
+
+/// The ten crossings of the join `b`, its vertices of eight edges, each with the outward
+/// normals of its eight faces (every face of either cube looks away from their centre).
+fn crossings(b: &Brep) -> Vec<(Point3, Vec<Vec3>)> {
+    let centre = Point3::new(10.0, 10.0, 10.0);
+    let mut out = Vec::new();
+    for v in b.vertices() {
+        let at = v.point();
+        let mut faces: Vec<_> = b
+            .edges()
+            .filter(|e| e.ends().contains(&v.id()))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        if faces.len() != 16 {
+            continue;
+        }
+        faces.sort();
+        faces.dedup();
+        assert_eq!(faces.len(), 8, "the faces at a crossing");
+        let normals = faces
+            .into_iter()
+            .map(|f| {
+                let scx_surface::Surface::Plane(p) = b.face(f).unwrap().surface() else {
+                    panic!("no plane");
+                };
+                let n = Vec3::from(p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)));
+                if (at - centre).dot(n) > 0.0 {
+                    n
+                } else {
+                    n * -1.0
+                }
+            })
+            .collect();
+        out.push((at, normals));
+    }
+    assert_eq!(out.len(), 10, "the crossings");
+    out
+}
+
+/// Row `PF5994` (Brett's report d67d9ad3, "this should build"; t2 1221zzRT, route A): every edge
+/// of the join rounded r 1 at the exact angle under Sample. The pin refuses (`NotSolidBecause`).
+/// Each of the ten crossings, two convex ridges crossing, is set back past both its crossings
+/// and filled by one n-sided patch of sixteen sides. A sound solid; every one of the 44
+/// outside and 20 inside rounds the closed form's cylinder with both its tangent feet on its
+/// planes ([`rounds_against_edges`], independent of the blend), and each crossing's fill on
+/// its construction ([`crossings_match`]). No volume bound is taken as
+/// the truth (t2 1221zzRT); the volume is recorded for regression only.
+#[test]
+fn every_edge_rounded_sets_each_crossing_back_past_both_its_crossings() {
+    let at0 = both_rounded(0.0, 1.0, Proofs::Sample, false, &[Proofs::Prove]);
+    assert!(
+        (at0.vol - BOTH_VOLUME).abs() <= 1e-6 * BOTH_VOLUME,
+        "volume {}",
+        at0.vol
+    );
+}
+
+/// Row `PF5994`: the same under Prove, in the reverse pick order, at Brett's point (-1e-4 deg,
+/// r 0.87) and at 1e-5 deg either side of the exact angle (r 1): each sound, every round the
+/// closed form's; Prove's and the reversed order's volume the same as Sample's, the turned
+/// ones within the continuity tolerance of it.
+#[test]
+#[ignore = "six blends of 64 edges and eight Full checks of 3 to 5 minutes each: run by hand"]
+fn every_edge_rounded_builds_in_both_modes_either_order_and_turned() {
+    let at0 = both_rounded(0.0, 1.0, Proofs::Sample, false, &Proofs::ALL);
+    for (proofs, reversed) in [(Proofs::Prove, false), (Proofs::Sample, true)] {
+        let x = both_rounded(0.0, 1.0, proofs, reversed, &[Proofs::Prove]);
+        assert!(
+            (x.vol - at0.vol).abs() <= 1e-9 * at0.vol,
+            "{proofs:?} reversed {reversed}: {} against {}",
+            x.vol,
+            at0.vol
+        );
+    }
+    let _ = both_rounded(-1e-4, 0.87, Proofs::Sample, false, &[Proofs::Prove]);
+    for off in [1e-5, -1e-5] {
+        let x = both_rounded(off, 1.0, Proofs::Sample, false, &[Proofs::Prove]);
+        let moved = 10.0 * 3f64.sqrt() * off.abs().to_radians();
+        assert!(
+            (x.vol - at0.vol).abs() <= at0.area * moved,
+            "off {off:e}: volume {} against {}",
+            x.vol,
+            at0.vol
+        );
+        assert_eq!(x.faces, at0.faces, "off {off:e}: faces");
+    }
+}
+
+/// One of the eight edges of the join at a crossing: its direction away from the vertex, its
+/// two planes' unit outward normals, whether it is convex, and the station (its length from
+/// the vertex) where its round ends.
+struct Arm {
+    along: Vec3,
+    normals: [Vec3; 2],
+    convex: bool,
+    station: f64,
+}
+
+impl Arm {
+    /// The angle its round turns through: its normals'.
+    fn turn(&self) -> f64 {
+        fmath::acos(self.normals[0].dot(self.normals[1]))
+    }
+
+    /// The signed area its round of radius `r` adds to the sharp edge's section: the kite of
+    /// the two tangent lines less the sector, gone from a convex edge, added at a concave one.
+    fn section(&self, r: f64) -> f64 {
+        let t = self.turn();
+        let kite = r * r * (fmath::tan(t / 2.0) - t / 2.0);
+        if self.convex { -kite } else { kite }
+    }
+}
+
+/// One face's corner at a crossing: the two arms beside it, the face's normal, and the
+/// parabola the fill's spring there must be: the ends of the two rounds' rails on the face,
+/// and the rails' crossing between them.
+struct Sector {
+    normal: Vec3,
+    spring: [Vec3; 3],
+}
+
+/// The crossing of the join `b` at `v` with rounds of radius `r`, from the join's planes
+/// alone. On a face, two edges at the angle `t` with their rails `d`, `e` in from them have
+/// the rails cross at the station `(e + d cos t) / sin t` along the first. A round ends past
+/// the farther of its two by the default rule: `max(3/2 r, farther + r/4)`.
+fn crossing(b: &Brep, v: scx_brep::VertexId, r: f64) -> (Vec<Arm>, Vec<Sector>) {
+    let at = b.vertex(v).unwrap().point();
+    let mut arms: Vec<Arm> = Vec::new();
+    for e in b.edges() {
+        let [s, t] = e.ends();
+        if s != v && t != v {
+            continue;
+        }
+        let d = b.vertex(if s == v { t } else { s }).unwrap().point() - at;
+        let normals: Vec<Vec3> = e
+            .fins()
+            .map(|f| match b.face(f.face).unwrap().surface() {
+                scx_surface::Surface::Plane(p) => {
+                    Vec3::from(p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)))
+                }
+                other => panic!("no plane: {other:?}"),
+            })
+            .collect();
+        // outward whichever way the plane runs: a cube's face looks away from its centre
+        let centre = Point3::new(10.0, 10.0, 10.0);
+        let out = |n: Vec3| {
+            if (at - centre).dot(n) > 0.0 {
+                n
+            } else {
+                n * -1.0
+            }
+        };
+        arms.push(Arm {
+            along: d * (1.0 / d.length()),
+            normals: [out(normals[0]), out(normals[1])],
+            convex: false,
+            station: 0.0,
+        });
+    }
+    assert_eq!(arms.len(), 8, "the edges at a crossing");
+    // the ridges' halves: the edges that run straight on through the vertex
+    for i in 0..8 {
+        arms[i].convex = (0..8).any(|j| (arms[i].along + arms[j].along).length() < 1e-9);
+    }
+    let shares = |a: &Arm, n: Vec3| a.normals.iter().any(|m| (*m - n).length() < 1e-9);
+    let mut pairs = Vec::new();
+    for i in (0..8).filter(|&i| arms[i].convex) {
+        for n in arms[i].normals {
+            // the inside edge nearer this half of the ridge on the face
+            let j = (0..8)
+                .filter(|&j| !arms[j].convex && shares(&arms[j], n))
+                .max_by(|&j, &k| {
+                    let c = |k: usize| arms[i].along.dot(arms[k].along);
+                    c(j).total_cmp(&c(k))
+                })
+                .unwrap();
+            pairs.push((i, j, n));
+        }
+    }
+    assert_eq!(pairs.len(), 8, "the faces' corners at a crossing");
+    let rail = |a: &Arm| r * fmath::tan(a.turn() / 2.0);
+    let mut farther = [0.0f64; 8];
+    for &(i, j, _) in &pairs {
+        let c = arms[i].along.dot(arms[j].along);
+        let s = (1.0 - c * c).sqrt();
+        let (d, e) = (rail(&arms[i]), rail(&arms[j]));
+        farther[i] = farther[i].max((e + d * c) / s);
+        farther[j] = farther[j].max((d + e * c) / s);
+    }
+    for (a, f) in arms.iter_mut().zip(farther) {
+        a.station = (1.5 * r).max(f + 0.25 * r);
+    }
+    let sectors = pairs
+        .iter()
+        .map(|&(i, j, normal)| {
+            let (a, g) = (&arms[i], &arms[j]);
+            let c = a.along.dot(g.along);
+            let s = (1.0 - c * c).sqrt();
+            let end =
+                |x: &Arm, y: &Arm| x.along * x.station + (y.along - x.along * c) * (rail(x) / s);
+            Sector {
+                normal,
+                spring: [
+                    end(a, g),
+                    (a.along * rail(g) + g.along * rail(a)) * (1.0 / s),
+                    end(g, a),
+                ],
+            }
+        })
+        .collect();
+    (arms, sectors)
+}
+
+/// `points` along the edge `e` of `x`, ends included.
+fn along_edge(x: &Brep, e: scx_brep::EdgeId, points: usize) -> Vec<Point3> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = x.edge(e).unwrap().shape() else {
+        panic!("a collapsed edge");
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    (0..points)
+        .map(|k| curve.point(lo + (hi - lo) * k as f64 / (points - 1) as f64))
+        .collect()
+}
+
+/// `1/3` the flux of `p - at` through the whole patch `s`, its normal taken on `out`'s side:
+/// Gauss's five points on a 16 x 16 grid of its domain.
+fn cone_volume(s: &scx_surface::Surface, at: Point3, out: Vec3) -> f64 {
+    const X: [f64; 3] = [0.0, 0.538_469_310_105_683_1, 0.906_179_845_938_664];
+    const W: [f64; 3] = [
+        0.568_888_888_888_888_9,
+        0.478_628_670_499_366_47,
+        0.236_926_885_056_189_08,
+    ];
+    let nodes = |d: scx_num::domain::ParamDomain| {
+        let scx_num::domain::ParamDomain::Bounded(e) = d else {
+            panic!("an unbounded patch");
+        };
+        let h = (e.max() - e.min()) / 16.0;
+        let mut v = Vec::new();
+        for k in 0..16 {
+            let mid = e.min() + h * (f64::from(k) + 0.5);
+            for (x, w) in X.into_iter().zip(W) {
+                v.push((mid + x * h / 2.0, w * h / 2.0));
+                if x > 0.0 {
+                    v.push((mid - x * h / 2.0, w * h / 2.0));
+                }
+            }
+        }
+        v
+    };
+    let d = s.domain();
+    let mut sum = 0.0;
+    let mut facing = 0.0;
+    for (u, wu) in nodes(d.u) {
+        for (v, wv) in nodes(d.v) {
+            let uv = scx_num::vector2d::Point2::new(u, v);
+            let j = s.jet::<1>(uv, [scx_nurbs::Approach::Above; 2]);
+            let n = j.get(1, 0).unwrap().cross(j.get(0, 1).unwrap());
+            sum += (s.point(uv) - at).dot(n) * wu * wv;
+            facing += n.dot(out) * wu * wv;
+        }
+    }
+    sum / 3.0 * facing.signum()
+}
+
+/// The ten crossing fills of `x`, the join `b` with every edge rounded `r` at the exact angle,
+/// against the setback construction from the join's planes ([`crossing`]), each crossing
+/// alone; t2 1221zzRT asks each apart since opposite errors cancel in the total.
+///
+/// - Arcs: every edge between the fill and a round lies on the round's circle at its station,
+///   and on each round they add to the whole turn.
+/// - Springs: every edge between the fill and a plane lies on the parabola of the rails' ends
+///   and crossing, tangent there to both rails; on each they add to the whole parabola.
+/// - Volume: a fill's local signed change is a third of the flux of `p - v` through it and the
+///   rounds' end sections (the faces through `v` give none). Equal over the eight oblique
+///   crossings (|dot| 1/2), and over the two square ones.
+/// - Balance: the changes, the rounds' closed-form prisms between their stations and the
+///   cubes' sixteen rounded corners add to the body's volume less the join's.
+///
+/// Returns the oblique and the square crossing's change.
+fn crossings_match(b: &Brep, x: &Brep, r: f64) -> [f64; 2] {
+    let degree = |v| b.edges().filter(|e| e.ends().contains(&v)).count();
+    let at: Vec<_> = b
+        .vertices()
+        .map(|v| (v.id(), v.point()))
+        .filter(|&(v, _)| degree(v) == 8)
+        .collect();
+    assert_eq!(at.len(), 10, "the crossings");
+    let mut fills: Vec<Vec<scx_brep::FaceId>> = vec![Vec::new(); 10];
+    for f in x.faces() {
+        if !matches!(f.surface(), scx_surface::Surface::Nurbs(_)) {
+            continue;
+        }
+        let p = x
+            .vertex(f.uses().next().unwrap().start().id())
+            .unwrap()
+            .point();
+        let near = |k: &usize| (at[*k].1 - p).length();
+        let k = (0..10).min_by(|j, k| near(j).total_cmp(&near(k))).unwrap();
+        fills[k].push(f.id());
+    }
+    let mut changes: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    let mut balance = 0.0;
+    // the end stations of the rounds: a crossing's, or the radius at a cube's corner
+    let mut stations: Vec<(scx_brep::VertexId, Vec<Arm>)> = Vec::new();
+    for (&(v, c), fill) in at.iter().zip(&fills) {
+        assert_eq!(fill.len(), 16, "the patches of a crossing");
+        let (arms, sectors) = crossing(b, v, r);
+        let mut turned = [0.0f64; 8];
+        let mut sprung = [0.0f64; 8];
+        for e in x.edges() {
+            let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+            let Some(&beside) = faces.iter().find(|f| !fill.contains(f)) else {
+                continue;
+            };
+            if !faces.iter().any(|f| fill.contains(f)) {
+                continue;
+            }
+            let pts = along_edge(x, e.id(), 9);
+            match x.face(beside).unwrap().surface() {
+                scx_surface::Surface::Cylinder(_) => {
+                    let on = |a: &Arm| {
+                        let [m, n] = a.normals;
+                        let side = if a.convex { -r } else { r };
+                        let o = a.along * a.station + (m + n) * (side / (1.0 + m.dot(n)));
+                        pts.iter().all(|p| {
+                            let w = (*p - c) - o;
+                            w.dot(a.along).abs() <= 1e-7 && (w.length() - r).abs() <= 1e-7
+                        })
+                    };
+                    let k = arms
+                        .iter()
+                        .position(on)
+                        .unwrap_or_else(|| panic!("an arc off every section"));
+                    turned[k] += pts
+                        .windows(2)
+                        .map(|w| 2.0 * fmath::asin((w[1] - w[0]).length() / (2.0 * r)))
+                        .sum::<f64>();
+                }
+                scx_surface::Surface::Plane(_) => {
+                    // x - X = (1 - t)^2 (P - X) + t^2 (Q - X)
+                    let param = |s: &Sector, p: Point3| {
+                        let [a, m, q] = s.spring;
+                        let (a, q, w) = (a - m, q - m, (p - c) - m);
+                        let n = a.cross(q);
+                        let l = n.dot(n);
+                        let i = w.cross(q).dot(n) / l;
+                        let j = a.cross(w).dot(n) / l;
+                        let (i, j) = (i.max(0.0).sqrt(), j.max(0.0).sqrt());
+                        ((p - c).dot(s.normal).abs() <= 1e-7 && (i + j - 1.0).abs() <= 1e-6)
+                            .then_some(j)
+                    };
+                    let (k, span) = sectors
+                        .iter()
+                        .enumerate()
+                        .find_map(|(k, s)| {
+                            let t: Option<Vec<f64>> = pts.iter().map(|p| param(s, *p)).collect();
+                            t.map(|t| (k, (t[8] - t[0]).abs()))
+                        })
+                        .unwrap_or_else(|| panic!("a spring off every parabola"));
+                    sprung[k] += span;
+                }
+                other => panic!("a fill beside {other:?}"),
+            }
+        }
+        for (a, t) in arms.iter().zip(turned) {
+            assert!((t - a.turn()).abs() <= 1e-6, "arc {t} of {}", a.turn());
+        }
+        for t in sprung {
+            assert!((t - 1.0).abs() <= 1e-4, "spring covered {t}");
+        }
+        let out = sectors
+            .iter()
+            .fold(Vec3::new(0.0, 0.0, 0.0), |s, k| s + k.normal);
+        let change = fill
+            .iter()
+            .map(|f| cone_volume(x.face(*f).unwrap().surface(), c, out))
+            .sum::<f64>()
+            + arms
+                .iter()
+                .map(|a| a.station * a.section(r) / 3.0)
+                .sum::<f64>();
+        let ridges: Vec<_> = arms.iter().filter(|a| a.convex).collect();
+        let dot = ridges
+            .iter()
+            .map(|a| a.along.dot(ridges[0].along).abs())
+            .fold(1.0, f64::min);
+        let square = dot < 1e-9;
+        assert!(square || (dot - 0.5).abs() < 1e-9, "ridges at |dot| {dot}");
+        changes[usize::from(square)].push(change);
+        balance += change;
+        stations.push((v, arms));
+    }
+    assert_eq!([changes[0].len(), changes[1].len()], [8, 2], "the classes");
+    for class in &changes {
+        for c in class {
+            assert!(
+                (c - class[0]).abs() <= 1e-6,
+                "changes in a class: {class:?}"
+            );
+        }
+    }
+    let mut corners = 0;
+    for e in b.edges() {
+        let [s, t] = e.ends();
+        let d = b.vertex(t).unwrap().point() - b.vertex(s).unwrap().point();
+        let (mut length, along) = (d.length(), d * (1.0 / d.length()));
+        // a cube's own edge, square and convex, where no crossing says otherwise
+        let mut section = -(1.0 - core::f64::consts::FRAC_PI_4) * r * r;
+        for (v, toward) in [(s, along), (t, along * -1.0)] {
+            if let Some((_, arms)) = stations.iter().find(|(w, _)| *w == v) {
+                let a = arms
+                    .iter()
+                    .find(|a| (a.along - toward).length() < 1e-9)
+                    .unwrap();
+                length -= a.station;
+                section = a.section(r);
+            } else {
+                length -= r;
+                corners += 1;
+            }
+        }
+        balance += section * length;
+    }
+    assert_eq!(corners, 48, "three edges at each of the cubes' corners");
+    balance -= 16.0 * (1.0 - core::f64::consts::FRAC_PI_6) * r * r * r;
+    let got = vol(x) - vol(b);
+    assert!(
+        (got - balance).abs() <= 1e-5,
+        "volume moved {got}, the parts' {balance}"
+    );
+    [changes[0][0], changes[1][0]]
 }

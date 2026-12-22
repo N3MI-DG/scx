@@ -332,6 +332,21 @@ impl Vec2 {
         Some(UnitVec2(self))
     }
 
+    /// The length and the unit direction of a vector of any finite length, each correctly
+    /// rounded (not upstream). The direction is exact to rounding however short or long the
+    /// vector is; the length is infinite past `f64::MAX`. For a caller with its own least
+    /// length: [`Vec2::normalized`] has none below `1e-12`.
+    ///
+    /// `None` for a component that is not finite, or the zero vector.
+    #[must_use]
+    pub fn length_and_unit(self) -> Option<(f64, UnitVec2)> {
+        if !self.is_finite() || self == Self::ZERO {
+            return None;
+        }
+        let (x, y) = crate::fmath::unit2(self.x, self.y);
+        Some((self.length(), UnitVec2(Self::new(x, y))))
+    }
+
     /// The z component of the 3-D cross product of the two vectors in the xy plane,
     /// `(x * o.y) - (y * o.x)`: positive when `o` turns counter-clockwise from `self`.
     #[must_use]

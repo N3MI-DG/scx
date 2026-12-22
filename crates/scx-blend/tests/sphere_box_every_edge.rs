@@ -27,7 +27,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -611,8 +611,9 @@ fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
 /// Brett's point's NURBS twin rounded with geometry promotion disabled (row `PF6194`): no
 /// NURBS edge reads as a line nor NURBS face as a plane, so the corners stay on the one pass.
 /// The one pass is not the truth on the twin (row `PF6099`, open): at turn 0 it builds
-/// 4302.153948, 0.0999 (2.3e-5 of it) over the truth, and at 45 degrees it refuses (the
-/// seam's chain unsettled, `Overflow`). Recorded so a fix of `PF6099` shows here.
+/// 4302.153948, 0.0999 (2.3e-5 of it) over the truth, and at 45 degrees it refuses: a rail of
+/// the junction runs on tangent to the upright round's edge (`ContinuesTangentially`; since row
+/// `PF6352` the seam at the corner is no edge of it). Recorded so a fix of `PF6099` shows here.
 #[test]
 fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
     for turn in [0.0, std::f64::consts::FRAC_PI_4] {
@@ -645,8 +646,14 @@ fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
             );
             near(vol(&out), TRUTH_6, 1e-4, "turn 0, promotion disabled");
         } else {
-            let Err(e @ InsertError::Overflow(_)) = &got else {
-                panic!("turn 45 not the one pass's overflow: {got:?}");
+            let Err(
+                e @ InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::ContinuesTangentially { .. },
+                    ..
+                }),
+            ) = &got
+            else {
+                panic!("turn 45 not the one pass's refusal: {got:?}");
             };
             assert_ne!(e.kind(), ErrorKind::Defect, "{e:?}");
         }

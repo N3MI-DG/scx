@@ -1496,3 +1496,52 @@ fn the_pin_s_box_opened_by_a_heal_has_its_end_snapped_by_the_hold() {
     near(volume, 1000.0, 1e-9, "volume");
     near(area, 600.0, 1e-9, "area");
 }
+
+/// SolidCraft's `union_all_of_a_body_with_an_edge_off_its_vertex_passes_the_check_a_chain_of_unions_passes`
+/// (issue 790, row PF6481): a 10 cube saved with one edge's line 4e-4 off its start vertex
+/// along the face x = 0, past the 2.6e-4 the record states for it. Refused as written, healed
+/// by one raise. A 3 x 2 x 2 box from (9, 2, 2) joined to it adds 12 less the 4 inside, one from
+/// (9, 6, 2) as much again, one after the other or together.
+#[test]
+fn a_union_of_a_healed_cube_with_an_edge_off_its_vertex_checks_clean() {
+    let mut r = boxes(&[([0.; 3], [10.; 3])]);
+    let e = r
+        .edges
+        .iter()
+        .position(|e| {
+            e.vertices
+                .iter()
+                .all(|&v| r.vertices[v as usize].point[0] == 0.0)
+        })
+        .unwrap();
+    let record::Curve::Line { start, end } = &mut r.edges[e].curve else {
+        panic!("a line")
+    };
+    let across = if start[1] == end[1] { 1 } else { 2 };
+    start[across] += 4e-4;
+    r.edges[e].tolerance = 2.6e-4;
+    for v in r.edges[e].vertices {
+        r.vertices[v as usize].tolerance = 2.6e-4;
+    }
+    let refused = opened(&r, Trust::Exact).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Refused, "{refused}");
+    let cube = opened(&r, Trust::Heal).unwrap().body;
+    let sound = |b: &Brep, volume: f64, what: &str| {
+        let found = run(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{what}: {found:?}");
+        near(measures(b).0, volume, 1e-6, what);
+    };
+    let tool = |y: f64| boxes(&[([9., y, 2.], [12., y + 2., 4.])]);
+    let [a, b] = [2.0, 6.0].map(|y| opened(&tool(y), Trust::Exact).unwrap().body);
+    let union = scx_boolean::BooleanOp::Union;
+    let join = |x: &Brep, y: &Brep| run(|cx| scx_boolean::boolean(x, y, union, cx).unwrap().body);
+    let once = join(&cube, &a);
+    sound(&once, 1008.0, "one box");
+    sound(&join(&once, &b), 1016.0, "one after the other");
+    let all = run(|cx| {
+        scx_boolean::boolean_all(&cube, &[&a, &b], union, cx)
+            .unwrap()
+            .body
+    });
+    sound(&all, 1016.0, "together");
+}

@@ -288,7 +288,7 @@ impl Held {
     }
 
     /// The frame whose axes are `axes` (x, y and z, a rotation).
-    fn along(axes: [Vec3; 3]) -> Self {
+    pub(super) fn along(axes: [Vec3; 3]) -> Self {
         let [x, y, z] = axes;
         let back = Affine::from_axes(x, y, z, Point3::ORIGIN);
         // The inverse of a rotation is its transpose.

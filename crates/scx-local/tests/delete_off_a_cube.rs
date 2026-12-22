@@ -34,6 +34,7 @@ use scx_check::{Class, Scope};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces, delete_faces_within};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -425,6 +426,41 @@ fn faces_grown_by_two_cuts_that_touch_keep_to_the_reach_given() {
         .collect();
     assert_eq!(need.len(), 2);
     held(&b, &cuts, &need, 64_000.0);
+}
+
+/// The check of what the two cuts grow together draws on what taking them off left of the budget,
+/// and counts: any limit short of the whole runs out.
+#[test]
+fn the_check_over_two_cuts_that_touch_draws_on_the_same_budget() {
+    let mut b = between([0.0; 3], [40.0; 3]);
+    b = cut_off(&b, [20.0, 0.0, 40.0], -Vec3::X - Vec3::Y + Vec3::Z);
+    b = cut_off(&b, [20.0, 0.0, 40.0], Vec3::X - Vec3::Y + Vec3::Z);
+    let cuts = slanted(&b);
+    let reach: BTreeMap<_, _> = square(&b)
+        .into_iter()
+        .filter(|&(_, axis, at)| (axis == 2 && at > 39.0) || (axis == 1 && at.abs() < 1e-9))
+        .map(|(f, ..)| (f, mm(10.0 * SQRT_2 + 1e-3)))
+        .collect();
+    assert_eq!(reach.len(), 2);
+    let run = |reach: &BTreeMap<_, _>, limit| {
+        let mut budget = Budget::new(limit);
+        let out =
+            with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces_within(&b, &cuts, reach, cx)));
+        (out.map(|d| d.body), budget.used())
+    };
+    let (plain, groups) = run(&BTreeMap::new(), u64::MAX);
+    let (whole, full) = run(&reach, u64::MAX);
+    assert!(plain.unwrap().same_content(&whole.unwrap()));
+    assert!(groups < full, "{groups} {full}");
+    let (exact, used) = run(&reach, full);
+    assert!(exact.is_ok(), "{exact:?}");
+    assert_eq!(used, full);
+    for limit in [groups, groups.midpoint(full), full - 1] {
+        let (out, used) = run(&reach, limit);
+        let e = out.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+        assert!(used > limit, "{used} {limit}");
+    }
 }
 
 /// A groove round a shaft of 10 whose sides lean apart, `z = +-(5 + 0.3 x)`: 4 wide on one side, 16

@@ -29,7 +29,7 @@
 
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerRoute, FillError, InsertError,
+    BlendAsk, BlendOptions, CornerAt, CornerChoice, CornerRoute, FillError, InsertError, SetBack,
     SetbackStyleWhy, Size, blend_with, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
@@ -313,6 +313,30 @@ fn no_ball_rolls_the_six_sided_corner_and_no_setback_takes_it() {
                 assert_eq!(vertex, v);
                 assert_eq!(why, SetbackStyleWhy::Mixed);
             }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A setback asked along any one round of the six-edge corner, whose rounds end at their
+/// rails' crossings, is refused naming the corner (row `PF5803`): of the corners of both
+/// convexities only the crossing of two convex ridges takes one (row `PF5994`).
+#[test]
+fn a_setback_asked_at_the_six_sided_corner_is_refused() {
+    let body = tower(10.0);
+    let asks = asks(&body, 10.0, 1.0);
+    let v = vertex_at(&body, Point3::new(5.0, 5.0, 10.0));
+    for edge in six(&body, 10.0) {
+        let opts = BlendOptions {
+            setbacks: vec![SetBack {
+                edge,
+                vertex: Some(v),
+                distance: mm(2.0),
+            }],
+            ..BlendOptions::default()
+        };
+        match run(&body, &asks, &opts) {
+            Err(InsertError::MixedSetback { vertex, .. }) => assert_eq!(vertex, v),
             other => panic!("{other:?}"),
         }
     }

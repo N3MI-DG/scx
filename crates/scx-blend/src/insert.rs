@@ -745,7 +745,8 @@ pub enum InsertError {
     /// A setback asked at `vertex`, a corner whose rounds are of both convexities, which the
     /// blend does not set back ([`corner::mixed_setback`], row `PF5803`; the pin's
     /// `CornerRefused`): it sets back only a corner where every edge is rounded and they are
-    /// all convex or all concave, or curvature-continuous rounds of both between planes.
+    /// all convex or all concave, or curvature-continuous rounds of both between planes, or
+    /// two convex ridges crossing with all eight edges rounded (row `PF5994`).
     /// Refused before anything is built, the caller's to fix (the rounds build without the
     /// setback).
     MixedSetback {
@@ -1424,7 +1425,7 @@ impl fmt::Display for InsertError {
                 f.write_str(
                     " is not set back: its rounds are of both convexities, and a corner is set \
                      back only where every edge meeting it is rounded and they are all convex or \
-                     all concave",
+                     all concave, or are two convex ridges crossing",
                 )
             }
             Self::Crowded { .. } => write!(
@@ -9770,7 +9771,8 @@ fn saddle_first(
             // Neither can happen once the first pass built (the pin's `NoRoom` here is never
             // reached by geometry): the odd edge is a line square to the shared plane, so its
             // round of radius R meets that plane in a circle arc from wall to wall, tangent to
-            // both, at R cot(theta) from the vertex along each pair edge; the corner was taken
+            // both, at R cot(theta) from the vertex along each pair edge (leaning, in an
+            // ellipse's arc, at `corner::saddle::leaning_setbacks`); the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
             // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
             // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two

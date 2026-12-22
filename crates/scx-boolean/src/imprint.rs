@@ -2459,7 +2459,8 @@ impl Build<'_> {
     /// a NURBS edge bounding the face, else at the face when a traced section cuts it and an
     /// operand has a NURBS edge. Before `edge_foot`'s search such calls stopped at that
     /// operand's NURBS edge (80 `BO23h` as built); how imprint reads a NURBS rim or a cut
-    /// beside one there is not yet settled. Runs on the error path only.
+    /// beside one there is not yet settled. The refusal holds the defect ([`at_nurbs`]). Runs
+    /// on the error path only.
     fn on_rim(
         &self,
         e: BooleanError,
@@ -2468,12 +2469,12 @@ impl Build<'_> {
         rec: &FaceRecord,
         cuts: &[EdgeId],
     ) -> BooleanError {
-        if !matches!(
-            e,
-            BooleanError::Defect(BooleanDefect::Trace { .. } | BooleanDefect::Loops { .. })
-        ) {
+        let BooleanError::Defect(
+            defect @ (BooleanDefect::Trace { .. } | BooleanDefect::Loops { .. }),
+        ) = e
+        else {
             return e;
-        }
+        };
         let nurbs = |s: &EdgeShape| {
             matches!(
                 s,
@@ -2484,13 +2485,7 @@ impl Build<'_> {
             )
         };
         let operand = side.operand();
-        let refuse = |at| {
-            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                operand,
-                at,
-                site: crate::error::NurbsSite::Imprint,
-            })
-        };
+        let refuse = |at| at_nurbs(operand, at, defect);
         if let Some(u) = rec.loops.iter().flat_map(|l| &l.uses).find(|u| {
             self.ops
                 .of(side)
@@ -3855,6 +3850,16 @@ pub(crate) fn ends_gap(draft: &Draft, edges: impl IntoIterator<Item = EdgeId>) -
         .fold(0.0, f64::max)
 }
 
+/// The refusal at the NURBS edge or cut face `at` of `operand` that stands for `defect`, a
+/// trace or a loop the imprint could not make there, and holds it.
+const fn at_nurbs(operand: scx_brep::Operand, at: Entity, defect: BooleanDefect) -> BooleanError {
+    BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+        operand,
+        at,
+        site: crate::error::NurbsSite::Imprint(defect),
+    })
+}
+
 /// A fit's budget running out is the Boolean's, and a stop its cancel; a refusal of kind
 /// Unsupported is [`BooleanUnsupported::Pcurve`]; anything else a defect.
 pub(crate) const fn loops_error(
@@ -4706,7 +4711,7 @@ mod loops_error_tests {
 
     use scx_brep::{EdgeId, Entity, FaceId, PcurveWriteError};
 
-    use super::loops_error;
+    use super::{at_nurbs, loops_error};
     use crate::boolean::Interference;
     use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
     use crate::faceface::FaceFace;
@@ -4761,6 +4766,42 @@ mod loops_error_tests {
             let said = e.to_string();
             assert!(said.contains("pcurve_off_surface"), "{said}");
             assert!(said.contains(&face.to_string()), "{said}");
+        }
+    }
+
+    /// A refusal at a NURBS edge or cut face says, inside, the defect it stands for, a lost
+    /// walk or a refused loop, with that defect's own face; its text names both places.
+    #[test]
+    fn a_refusal_at_a_nurbs_rim_holds_its_defect() {
+        let (rim, face) = (Entity::Edge(EdgeId::from_raw(20)), FaceId::from_raw(3));
+        let operand = Side::A.operand();
+        let written = PcurveWriteError::OffSurface {
+            edge: EdgeId::from_raw(21),
+            at: 1.75,
+            miss: 1.4e-5,
+        };
+        let BooleanError::Defect(refused) = loops_error(&written, operand, face) else {
+            panic!("a refused loop is a defect")
+        };
+        for (defect, cause) in [
+            (refused, "pcurve_off_surface"),
+            (BooleanDefect::Trace { operand, face }, "lost its way"),
+        ] {
+            for at in [rim, Entity::Face(face)] {
+                let e = at_nurbs(operand, at, defect);
+                assert_eq!(
+                    e,
+                    BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                        operand,
+                        at,
+                        site: NurbsSite::Imprint(defect),
+                    })
+                );
+                let said = e.to_string();
+                for part in [at.to_string(), face.to_string(), cause.to_owned()] {
+                    assert!(said.contains(&part), "{said}");
+                }
+            }
         }
     }
 }
