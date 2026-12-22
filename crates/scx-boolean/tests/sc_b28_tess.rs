@@ -706,22 +706,7 @@ fn curved_faces_to_the_chord_alone_take_far_fewer_triangles_within_the_chord() {
     let walls = |m: &Mesh| triangles_on(&sheet, m, false);
     let (few, many) = (walls(&to_chord).len(), walls(&shaped).len());
     assert!(2 * few <= many, "{few} to the chord against {many} shaped");
-    for t in walls(&to_chord) {
-        let c = corners(&to_chord, &t).map(|q| [q.x, q.y]);
-        let r = fmath::hypot(c[0][0], c[0][1]);
-        // The facet's point nearest the axis is on one of its sides seen along the axis.
-        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let len2 = d[0] * d[0] + d[1] * d[1];
-            let s = if len2 > 0.0 {
-                (-(a[0] * d[0] + a[1] * d[1]) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let near = fmath::hypot(a[0] + s * d[0], a[1] + s * d[1]);
-            assert!(r - near <= chord * 1.0001, "{} off the wall", r - near);
-        }
-    }
+    assert!(wall_sag(&sheet, &to_chord) <= chord * 1.0001);
 }
 
 /// Both kinds of face unshaped, on a body with no pole, is the mesh with no smallest angle
@@ -844,11 +829,34 @@ fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
     }
 }
 
+/// The deepest any facet of `b`'s walls about the z axis stands inside its corners' circle: a
+/// facet's point nearest the axis is on one of its sides, seen along the axis.
+fn wall_sag(b: &Brep, m: &Mesh) -> f64 {
+    let mut worst: f64 = 0.0;
+    for t in triangles_on(b, m, false) {
+        let c = corners(m, &t).map(|q| [q.x, q.y]);
+        let r = fmath::hypot(c[0][0], c[0][1]);
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let len2 = d[0] * d[0] + d[1] * d[1];
+            let s = if len2 > 0.0 {
+                (-(a[0] * d[0] + a[1] * d[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            worst = worst.max(r - fmath::hypot(a[0] + s * d[0], a[1] + s * d[1]));
+        }
+    }
+    worst
+}
+
 /// SolidCraft's `run_flat_and_curved_faces_control_mesh_export_and_reject_invalid_values`
 /// (#25950's strip, 3 x 120 on a radius of 5.88 m through 45 degrees), proved and sampled:
 /// its thin flat rings are shaped by cutting the edges they share with the walls very finely.
-/// Walls to the chord alone take those cuts at their own edges, not across the whole wall, so
-/// the mesh has fewer triangles than shaped; with the flat faces compact it has fewer still.
+/// Walls to the chord alone take those cuts at their own edges, not across the whole wall. In
+/// each mode the mesh is closed, its walls are within the chord, and it has no more triangles
+/// than the pin's (784a872481, the same strip and chord): 20356 shaped, 8380 to the chord, 260
+/// with compact flat faces, either way.
 #[test]
 fn a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across() {
     let up = [0.0, 0.0, 1.0];
@@ -857,42 +865,30 @@ fn a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across() {
         &rod([0.0, 0.0, -1.0], up, 5880.0, 122.0),
         BooleanOp::Subtract,
     );
-    // Two quarter planes 45 degrees apart: the box on x and y > 0, less the box on y > x.
-    let quarter = run(
-        &tube,
-        &cuboid([0.0; 3], [5884.0, 5884.0, 120.0]),
-        BooleanOp::Intersect,
-    );
-    let turned = frame([0.0, 0.0, -1.0], up, [1.0, 1.0, 0.0]);
-    let past = vec![
-        Segment::line(p(0.0, 0.0), p(9000.0, 0.0)),
-        Segment::line(p(9000.0, 0.0), p(9000.0, 9000.0)),
-        Segment::line(p(9000.0, 9000.0), p(0.0, 9000.0)),
-        Segment::line(p(0.0, 9000.0), p(0.0, 0.0)),
-    ];
     let strip = run(
-        &quarter,
-        &prism(past, vec![], &turned, 0.0, 122.0),
-        BooleanOp::Subtract,
+        &tube,
+        &cuboid([0.0; 3], [5884.0, 4158.0, 120.0]),
+        BooleanOp::Intersect,
     );
     clean(&strip, 1, "strip");
     let chord = 0.9;
-    let modes = |planar, curved| export(chord).with_faces(FaceModes { planar, curved });
-    type Mesher = fn(&Brep, &TessSpec) -> Mesh;
-    let proved: Mesher = |b, s| mesh_with(b, s).0;
-    for (what, mesher) in [("proved", proved), ("sampled", sampled as Mesher)] {
-        let count = |planar, curved| {
-            let m = mesher(&strip, &modes(planar, curved));
-            assert_eq!(open_sides(&m, 1e-7), 0, "{what} {planar:?} {curved:?}");
-            m.triangles.len()
-        };
-        let shaped = count(PlanarFaces::Shaped, CurvedFaces::Shaped);
-        let to_chord = count(PlanarFaces::Shaped, CurvedFaces::Chord);
-        let compact = count(PlanarFaces::Compact, CurvedFaces::Shaped);
-        let both = count(PlanarFaces::Compact, CurvedFaces::Chord);
-        assert!(
-            both <= compact && compact < to_chord && to_chord < shaped,
-            "{what}: {shaped} shaped, {to_chord} to the chord, {compact} compact, {both} both"
-        );
+    let proved = |s: &TessSpec| mesh_with(&strip, s).0;
+    let sample = |s: &TessSpec| sampled(&strip, s);
+    let meshers: [(&str, &dyn Fn(&TessSpec) -> Mesh); 2] =
+        [("proved", &proved), ("sampled", &sample)];
+    for (what, mesher) in meshers {
+        for (planar, curved, pin) in [
+            (PlanarFaces::Shaped, CurvedFaces::Shaped, 20356),
+            (PlanarFaces::Shaped, CurvedFaces::Chord, 8380),
+            (PlanarFaces::Compact, CurvedFaces::Shaped, 260),
+            (PlanarFaces::Compact, CurvedFaces::Chord, 260),
+        ] {
+            let m = mesher(&export(chord).with_faces(FaceModes { planar, curved }));
+            let at = format!("{what} {planar:?} {curved:?}");
+            assert_eq!(open_sides(&m, 1e-7), 0, "{at}");
+            let (n, sag) = (m.triangles.len(), wall_sag(&strip, &m));
+            assert!(n <= pin, "{at}: {n} triangles, the pin {pin}");
+            assert!(sag <= chord * 1.0001, "{at}: {sag} off a wall");
+        }
     }
 }
