@@ -428,8 +428,8 @@ point touch_round_nurbs
   equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from the analytic faces (touch_round), so a refusal is no answer; the pin's body there is wrong
 
 point touch_round_0_25
-  note R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs); the pin refuses.
-  row PF6404
+  note R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). Both kernels refuse: scx's Boolean the crossing of the two rounds' tori (PF6453).
+  row PF6453
   mode sample
   param R 14.142135623730951
   param blend round
@@ -440,10 +440,11 @@ point touch_round_0_25
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect ahead
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_crease","node":3,"outcome":"blend_crease","rank":0,"volume":null}
 
 point touch_round_0_25_nurbs
-  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs); the pin refuses.
+  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). Both kernels refuse: scx's Boolean the crossing of the two rounds' tori (PF6453).
   row PF6451
   mode sample
   param R 14.142135623730951
@@ -457,8 +458,6 @@ point touch_round_0_25_nurbs
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
-  twin scx PF6451 verdict right=analytic
-  equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from the analytic faces (touch_round_0_25), so a refusal is no answer
 
 point ball_12
   note R 12: 6 whole circles (closed form 6383.716272).

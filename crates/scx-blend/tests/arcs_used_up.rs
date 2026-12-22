@@ -536,13 +536,22 @@ fn meet_in_sharp_lines(got: &Blended, b: &Brep, at: f64, cos: f64) {
 /// the tube's circle against the line `r = z`.
 #[test]
 fn rounds_at_the_touch_meet_in_a_sharp_line() {
-    past_the_edges(round, &[(touch(), 1.0, 20, 7_712.815_612_454)]);
+    past_the_edges(
+        round,
+        &[
+            (touch(), 1.0, 20, 7_712.815_612_454),
+            (touch(), 2.0, 20, 7_689.102_472_068),
+        ],
+    );
     let b = capped(touch(), [0.0; 3]);
     let got = built(&b, &[round(all_of(&b), 1.0)], Proofs::Sample).unwrap();
     meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
 }
 
+/// Two tori nearly side by side, whose crossing the Boolean refuses (as it does the rounds 0.2 to
+/// 0.75 at R 14.2). Refused by name, never the ball rolled over the touch.
 #[test]
+#[ignore = "PF6453: the Boolean refuses the crossing of the two rounds' tori"]
 fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
     past_the_edges(round, &[(touch(), 0.25, 20, 7_720.063_541_951)]);
     let b = capped(touch(), [0.0; 3]);

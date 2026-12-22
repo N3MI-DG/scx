@@ -142491,8 +142491,9 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
 - The touch, R = `10 sqrt 2` (Brett's D97: a sharp line, continuous from the smaller sizes): the circles of two faces
   touch at the middle of each cube edge, four arcs meet at the vertex and no edge is there to pick. `touch` reads that
   vertex (two arcs of this circle, two of one other plane face's, all against the ball, the part convex there) and the
-  circles go the same way (`Overflow::Touches`): 7712.815612454 at round 1, 7720.063541951 at 0.25, 20 faces, 12 sharp
-  lines. Before it, scx rolled the ball over each touch as the pin does (74 faces, 7700.942481508). One circle picked
+  circles go the same way (`Overflow::Touches`): 7712.815612454 at round 1, 7689.102472068 at 2, 20 faces, 12 sharp
+  lines. `touching_faces` no longer rolls the ball there (`rims_touch`). Rounds 0.25 and 0.5 at the touch are refused by the
+  Boolean (row PF6453) where scx built the rolled body before. Before it, scx rolled the ball over each touch as the pin does (74 faces, 7700.942481508). One circle picked
   alone there is rounded whole too. Above the touch every cube edge that is picked is rounded, as before.
 - Not taken: rounds of separate circles that run into each other below the touch (R under `10 sqrt 2`, row PF6453);
   NURBS twins (no circle or ball to read); walls not square to the plane; mixed picks.
