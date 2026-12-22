@@ -1117,7 +1117,13 @@ fn a_flat_net_is_not_read_as_a_plane_where_that_is_off() {
     let mut round = lines(&[(39.0, 0.0), (39.0, 9.0)]);
     round.push(arc((38.0, 9.0), (39.0, 9.0), (38.0, 10.0), Sense::Forward));
     let (body, top) = sectioned(round);
-    let twin = nurbs_twin(&body, &[]).unwrap().body;
+    // every face a net but the round one: a net that can be level is refused by itself
+    let rounds: Vec<FaceId> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let twin = nurbs_twin(&body, &rounds).unwrap().body;
     let level = |f: &scx_brep::Face<'_>| {
         f.bounding_box()
             .is_some_and(|b| b.min().z > 9.99 && b.min().x < 1e-3)
