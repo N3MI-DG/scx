@@ -388,6 +388,8 @@ point chamfer_9_8_nurbs
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6115 verdict right=analytic
+  equivalence required the chamfer exists at its D59 truth 20852.627418 on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point chamfer_9_9
   note Chamfer 9.9 (report 4a7dfb07): expected to build, as at 9.8; scx builds it (PF6215; before, the same wrong leave at (0, 39.7, 0) refused blend_unrolled). The pin refuses NoRoom.
@@ -413,6 +415,8 @@ point chamfer_9_9_nurbs
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6115 verdict right=analytic
+  equivalence required the chamfer exists at its D59 truth 20801.185543 on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point chamfer_10_2
   note Chamfer 10.2 (report 4a7dfb07): expected to build at 20645.426405 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx builds it Full clean at that volume in both modes (PF6214: each held face carries its section from the bottom up only; before, the round link's surface folded below the bottom, outside the face); the pin refuses NoRoom.
