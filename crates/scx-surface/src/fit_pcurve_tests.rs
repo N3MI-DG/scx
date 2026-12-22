@@ -1468,8 +1468,8 @@ fn a_line_leaving_a_partly_collapsed_side_starts_where_the_side_leaves_its_point
 /// Row `PF6493`: a line of unit speed on a flat strip whose parameter along it runs out at
 /// `x = 1`: `x = t / (1 + t)`, so its pcurve is `s / (1 - s)`, a spike of 9999 at 0.9999 of the
 /// way. The search from one span swings past `t = -1`, where the net's weights vanish, and runs
-/// to the rounding about it at 0.999 and 0.9999; from spans chosen by how the parameter's rate
-/// changes ([`CurveFn::bend`]) it ends within the aim. Truth: the fit's image is the line.
+/// to the rounding about it at 0.999 and 0.9999; from spans chosen by how the net's weight
+/// changes ([`CurveFn::ln_weight`]) it ends within the aim. Truth: the fit's image is the line.
 #[test]
 fn a_pcurve_up_to_where_the_parameter_runs_out_is_fitted() {
     let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();

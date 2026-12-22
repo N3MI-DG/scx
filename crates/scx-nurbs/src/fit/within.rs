@@ -129,11 +129,12 @@ pub const CLOSE: f64 = 0.125;
 /// the rounding of the evaluation: no fit is proved closer.
 pub const FLOOR_UNITS: f64 = 4.0;
 
-/// The most a curve's rate may change over a span the search starts from, over the rate at either
-/// end ([`CurveFn::bend`]): a rate going as `1 / g^2`, `g` the length left to where it runs away,
-/// changes by `2 h / g` over a span of `h`, so the spans run up to it halving, the last at most
-/// twice as long as what is left past it.
-pub const BENDS: f64 = 4.0;
+/// The most the weight of the surface a curve is the uv on may change over a span the search
+/// starts from, either way, as a factor ([`CurveFn::ln_weight`]). Where a net's parameter runs out
+/// a length `g` ahead the uv goes as `1 / g`, and the weight as `1 / g^p` at degree `p`: the
+/// spans shorten in step with `g`, and only where the weight does change so. A plain quarter arc's weight changes by at most 1.18, and a ball's
+/// both ways by 1.38: no span is cut there, beside a pole or not.
+pub const WEIGHT_RATIO: f64 = 16.0;
 
 /// A curve a fit can follow: `D` coordinates of one parameter, evaluated over any scalar with
 /// sine and cosine ([`Trig`]): `f64` for samples, [`Ivl`] for enclosures at points, [`Jet2`]
@@ -163,12 +164,13 @@ pub trait CurveFn<const D: usize> {
         [None; D]
     }
 
-    /// How fast the curve's rate changes at `t`, over the rate: the search starts from spans
-    /// over which it changes by no more than [`BENDS`]. For a curve whose rate runs away towards
-    /// an end (a uv near where a net's parameter runs out), which one span's fit misses by so
-    /// much elsewhere that halving where it misses most never comes to that end. `None` where
-    /// it is not told: the search starts from one span.
-    fn bend(&self, _t: f64) -> Option<f64> {
+    /// The natural logarithm of the weight at `C(t)` of the surface the curve is the uv on: the
+    /// search starts from spans over which the weight changes by no more than [`WEIGHT_RATIO`].
+    /// Where a net's parameter runs out the uv runs off and the weight changes without bound; one
+    /// span's fit swings the other way, past where the weights vanish: the point there is at
+    /// infinity, and halving where the fit misses most stays about it and never comes to the end. `None` where there is no weight: the search
+    /// starts from one span.
+    fn ln_weight(&self, _t: f64) -> Option<f64> {
         None
     }
 }
@@ -775,7 +777,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     } else {
         vec![lo, hi]
     };
-    breaks = bent(source, &breaks, most.saturating_sub(p));
+    breaks = weighed(source, &breaks, most.saturating_sub(p));
     let mut params = samples(&breaks, p).ok_or(short)?;
     let mut fits = 0_usize;
     let mut memo = Memo::new();
@@ -908,12 +910,12 @@ fn kept_to<const D: usize>(
     )
 }
 
-/// `breaks` with every span over which the source's rate changes by more than [`BENDS`]
-/// ([`CurveFn::bend`]) halved until none is, or there are `most` spans: chosen from the curve
-/// before any fit, by the halvings the search itself makes.
-// perf: the source's bend at each break, two for a fit whose span is not halved.
-fn bent<S: CurveFn<D>, const D: usize>(source: &S, breaks: &[f64], most: usize) -> Vec<f64> {
-    let at = |t: f64| (t, source.bend(t).unwrap_or(0.0));
+/// `breaks` with every span over whose ends the source's weight differs by more than
+/// [`WEIGHT_RATIO`] ([`CurveFn::ln_weight`]) halved until none does, or there are `most` spans:
+/// chosen from the curve before any fit, by the halvings the search itself makes.
+// perf: the source's weight at each break, two for a fit whose span is not halved.
+fn weighed<S: CurveFn<D>, const D: usize>(source: &S, breaks: &[f64], most: usize) -> Vec<f64> {
+    let at = |t: f64| (t, source.ln_weight(t).unwrap_or(0.0));
     let mut ahead: Vec<(f64, f64)> = breaks.iter().rev().map(|&t| at(t)).collect();
     let Some(mut last) = ahead.pop() else {
         return breaks.to_vec();
@@ -922,7 +924,7 @@ fn bent<S: CurveFn<D>, const D: usize>(source: &S, breaks: &[f64], most: usize) 
     while let Some(&next) = ahead.last() {
         let room = out.len() + ahead.len() <= most;
         match middle(last.0, next.0) {
-            Some(m) if room && last.1.max(next.1) * (next.0 - last.0) > BENDS => ahead.push(at(m)),
+            Some(m) if room && (last.1 - next.1).abs() > WEIGHT_RATIO.ln() => ahead.push(at(m)),
             _ => {
                 out.push(next.0);
                 last = next;

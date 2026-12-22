@@ -147369,9 +147369,10 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   (`MAX_CUTS`) before the end is refused as `NotSettled`; the pin takes all that is left in one step there.
 - The pcurve of a curve that runs so near the limit is a spike (the uv runs to -418 at 0.999 on the ball below). Fitted from one
   span it swings past the uv where the net's weights vanish, and the search halved about that point to the rounding
-  (`Missed`). The search now starts from spans over which the parameter lines' own speed changes by at most 4 (`CurveFn::bend`, `BENDS` in
-  scx-nurbs `fit/within.rs`), chosen from the curve before any fit and by the halvings the search itself makes. Only an edge fitted on a
-  net is asked; any other source starts from one span as before.
+  (`Missed`). The search now starts from spans over which the net's weight changes by no more than a factor 16
+  (`CurveFn::ln_weight`, `WEIGHT_RATIO` in scx-nurbs `fit/within.rs`), chosen from the curve before any fit and by the halvings the search
+  itself makes. A ball of plain quarter arcs changes its weight by at most 1.38, so a pole starts from one span as before (a measure by the
+  parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):
   `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
   stations, to the geodesics' tolerance: less than it by more than that builds, tested at 0.999 of it (0.9999 is refused, so the last ten-thousandth is not all reached). It is measured, as the geodesics are. Where the moved edge has

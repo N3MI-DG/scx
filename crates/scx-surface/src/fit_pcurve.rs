@@ -750,8 +750,8 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
         self.source.keeps_to()
     }
 
-    fn bend(&self, t: f64) -> Option<f64> {
-        self.source.bend(t)
+    fn ln_weight(&self, t: f64) -> Option<f64> {
+        self.source.ln_weight(t)
     }
 }
 
@@ -2385,35 +2385,20 @@ impl CurveFn<2> for InverseSource<'_> {
         })
     }
 
-    /// How fast the parameter lines' own speed changes along the edge at `t`: the change of
-    /// `|S_u|` along its u line at the edge's `u'`, over `|S_u|`, or of `|S_v|` along its v line,
-    /// the larger. Near where a net's parameter runs out it is `2 / g`, `g` the length left, and
-    /// the uv runs away; a fit from one span there swings, all along, past the values where the
-    /// net's weights vanish, and the search ran to the rounding about one of those (row
-    /// `PF6493`). Beside a pole the uv turns fast too, but there `|S_u|` changes across its line,
-    /// not along it: not told here, so a fit there starts from one span. `None` where the surface
-    /// is singular.
-    fn bend(&self, t: f64) -> Option<f64> {
-        let [u, v] = self.eval(t);
-        if !(u.is_finite() && v.is_finite()) {
+    /// The net's own weight at the edge's uv, a procedural face's the net its feet are found on.
+    /// `None` for a net without weights, and where it does not stand above zero.
+    fn ln_weight(&self, t: f64) -> Option<f64> {
+        if !self.net.is_rational() {
             return None;
         }
+        let uv = self.eval(t);
         let side = if t < self.over.max() {
             Approach::Above
         } else {
             Approach::Below
         };
-        let c = self.curve.jet::<1>(t, side).d[0];
-        let jet = self.surface.jet::<2>(Point2::new(u, v), [side; 2]);
-        let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
-        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
-        let det = e * g - f * f;
-        // the edge's rates in u and v, by their normal equations
-        let (wu, wv) = (c.dot(su), c.dot(sv));
-        let (a, b) = ((g * wu - f * wv) / det, (e * wv - f * wu) / det);
-        let along_u = (jet.get(2, 0)?.dot(su) / e * a).abs();
-        let along_v = (jet.get(0, 2)?.dot(sv) / g * b).abs();
-        (along_u.is_finite() && along_v.is_finite()).then(|| along_u.max(along_v))
+        let w = self.net.weight(uv, [side; 2]).ok()?;
+        (w > 0.0 && w.is_finite()).then(|| w.ln())
     }
 
     /// At a parameter, the nearest point's uv. The inverse is a search taken at points: over
