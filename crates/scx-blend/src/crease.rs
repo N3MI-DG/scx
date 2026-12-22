@@ -824,20 +824,23 @@ fn walled_off(
             if r.turned.is_none_or(|t| t.whole) {
                 continue;
             }
-            let Some(walls) = fill_walls(body, &r, tol) else {
-                continue;
-            };
-            // the face the rail runs off: the plane whose rims the walls stand on
-            let face = r.faces.iter().copied().find(|f| {
-                walls.iter().any(|w| {
-                    body.face(w.face).is_some_and(|g| {
-                        g.uses().any(|u| {
-                            body.edge(u.record().edge)
-                                .is_some_and(|e| e.fins().any(|x| x.face == *f))
+            let face = match fill_walls(body, plan, &r, tol) {
+                // the face the rail runs off: the plane whose rims the walls stand on
+                Fill::Walls(walls) => r.faces.iter().copied().find(|f| {
+                    walls.iter().any(|w| {
+                        body.face(w.face).is_some_and(|g| {
+                            g.uses().any(|u| {
+                                body.edge(u.record().edge)
+                                    .is_some_and(|e| e.fins().any(|x| x.face == *f))
+                            })
                         })
                     })
-                })
-            });
+                }),
+                // a rim reached and not resolved: the trim's to refuse, naming the edge and face
+                // ([`prepare`]), never the insert's to build past
+                Fill::Crossed(f) => Some(f),
+                Fill::Unread => None,
+            };
             if let Some(face) = face {
                 return Ok(Some(Overflow::Off { chain, edge, face }));
             }
@@ -1410,9 +1413,9 @@ fn cut_rounds(
             // pin's #28050); otherwise not: its region's checks (`strayed`) read what a
             // Boolean took away
             let walls = if fill && r.turned.is_some() {
-                match fill_walls(body, &r, tol) {
-                    Some(w) => w,
-                    None => return Err(refuse(RollWhy::Concave)),
+                match fill_walls(body, plan, &r, tol) {
+                    Fill::Walls(w) => w,
+                    Fill::Unread | Fill::Crossed(_) => return Err(refuse(RollWhy::Concave)),
                 }
             } else if fill && let Some(w) = floor_wall(body, &r, zone, budget, cx.stop)? {
                 // row PF5114: a chamfer over the whole of a floor bounded by a cylinder's arc
@@ -7752,13 +7755,33 @@ impl Continued {
     }
 }
 
+/// What a concave turned round's faces say of its fill ([`fill_walls`]).
+enum Fill {
+    /// The walls it is kept behind; none where its rail stays on its faces.
+    Walls(Vec<FillWall>),
+    /// Not the trim's to read: a neighbour's surface, or an end, whose rims are not read, and no
+    /// rim of `Walls` or `Crossed` found.
+    Unread,
+    /// The round reaches a rim of this face, and what ends it there is not resolved.
+    Crossed(FaceId),
+}
+
+/// What an edge of the round's face says of the round ([`rim_wall`]).
+enum RimWall {
+    Clear,
+    Wall(FillWall),
+    Unread,
+    Crossed,
+}
+
 /// The walls that trim a concave turned round whose rail runs off its face (row PF2225, the
 /// pin's `concave_blend_walls_past`, #28050): on each of the round's faces that is a plane
 /// square to the axis, the other face across each edge the round reaches there. Reached is read
 /// from the edge itself, not from its neighbour's surface continued: some of the edge lies in
 /// the part of the face between the round's edge and its rail ([`Swath`]), whether the rail
 /// crosses it or passes wholly beyond it. A roof strip whose plane, continued, cuts the rail far
-/// from the strip ends nothing (row PF6346).
+/// from the strip ends nothing (row PF6346). Past an arc's end that part runs on to the end's
+/// own rim where that leans out ([`ends_run_out`]).
 ///
 /// Each such wall is a plane square to the face or a cylinder about a line along the axis (row
 /// PF3042, the pin's #31695: a boss's foot running out over a round disc's rim) or a cone about
@@ -7767,95 +7790,183 @@ impl Continued {
 /// the wall, continued, cuts off the round lies past a real rim all along ([`rim_ends`]). The
 /// round is then the whole ring less what lies past the walls, continued up into the void. As
 /// in the pin, the other foot may meet a wall continued (a cone leaning in over the face reaches
-/// the boss above it): what lies past the wall is taken off there too. `None` (refused as
-/// before) where an edge reached is not so, or a neighbour is not read.
+/// the boss above it): what lies past the wall is taken off there too. A rim reached that is
+/// not so is [`Fill::Crossed`]: no route builds the round as if it stayed on the face.
 ///
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
 /// round first, then (on any failure) the untrimmed one; here the walls are read from the
 /// face's own edges up front and the trimmed round is the only one taken (no retry).
-fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
-    let t = r.turned?;
-    // the circle about the axis through `q`: its centre and radius
-    let circle = |q: Point3| {
-        let c = t.centre + t.axis * (q - t.centre).dot(t.axis);
-        (c, (q - c).length())
-    };
-    // an arc's edge is read between the arc's ends only (row PF6346): turned through the sweep
-    // from its start
-    let behind = |w: &Continued, q: Point3| {
-        if t.whole {
-            let (c, rho) = circle(q);
-            w.behind(c, rho, t.axis, tol)
-        } else {
-            w.arc_behind(circle(q).0, q, t.axis, t.sweep, tol)
-        }
+fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
+    let Some(t) = r.turned else {
+        return Fill::Unread;
     };
     let mut walls: Vec<FillWall> = Vec::new();
-    for (k, f) in r.faces.iter().enumerate() {
-        let face = body.face(*f)?;
+    let mut unread = false;
+    let mut walled = None;
+    for (f, foot) in r.faces.iter().zip(&r.feet) {
+        let Some(face) = body.face(*f) else {
+            return Fill::Unread;
+        };
         let Surface::Plane(p) = face.surface() else {
             continue;
         };
         if Vec3::from(p.frame().z()).cross(t.axis).length() > crate::fill_past_rim::SQUARE {
             continue;
         }
-        let rail = r.start + r.feet.get(k).copied()?;
-        let swath = Swath::new(
-            circle(rail).0,
-            t.axis,
-            (r.start, rail),
-            (!t.whole).then_some(t.sweep),
-            tol,
-        )?;
+        let rail = r.start + *foot;
+        let centre = t.centre + t.axis * (rail - t.centre).dot(t.axis);
+        let sweep = (!t.whole).then_some(t.sweep);
+        let Some(swath) = Swath::new(centre, t.axis, (r.start, rail), sweep, tol) else {
+            unread = true;
+            continue;
+        };
+        let (swath, ends_read) = ends_run_out(body, plan, *f, r, &t, swath);
         for u in face.uses() {
             let e = u.record().edge;
-            if e == r.edge {
-                continue;
-            }
             // an arc's: an edge of the face at either of the arc's ends is that end's (the
             // turn or end face there cuts the region, [`end_cut`]), not a wall the rail
             // runs past (row PF6346: a box's upright edge where two foot rounds turn)
-            let edge = body.edge(e)?;
-            if !t.whole
-                && [edge.start().id(), edge.end().id()]
-                    .iter()
-                    .any(|v| r.ends.contains(v))
-            {
+            if e == r.edge || !t.whole && at_ends(body, r, e) {
                 continue;
             }
-            for g in edge.fins().map(|x| x.face) {
-                if g == *f {
-                    continue;
+            match rim_wall(body, *f, e, r, &t, &swath, tol) {
+                // an end not read: a rim anywhere in the ring may be reached past it
+                RimWall::Clear if !ends_read => {
+                    unread |= !matches!(
+                        rim_wall(body, *f, e, r, &t, &swath.ring(), tol),
+                        RimWall::Clear
+                    );
                 }
-                // a plane, or a cylinder or cone along the axis (the pin's #31695, #32764);
-                // any other face across is not read
-                let wall = Continued::of(body, g, t.axis)?;
-                let trace = wall.trace(edge, &swath, r.start, t.axis)?;
-                let met = match swath.met(&trace) {
-                    Rim::Clear => continue,
-                    Rim::Met(m) => m,
-                    Rim::Apart => return None,
-                };
-                if !wall.square(t.axis) || !behind(&wall, r.start) {
-                    return None;
-                }
-                for (end, past) in met.past.into_iter().enumerate() {
-                    let Some(past) = past else { continue };
-                    let v = if end == 0 { edge.start() } else { edge.end() };
-                    let leaving = swath.leaving(&trace, end);
-                    if !rim_ends(body, *f, e, v.id(), (leaving, past), t.axis, tol)? {
-                        return None;
+                RimWall::Clear => {}
+                RimWall::Unread => unread = true,
+                RimWall::Crossed => return Fill::Crossed(*f),
+                RimWall::Wall(w) => {
+                    walled = Some(*f);
+                    if walls.iter().all(|x| x.face != w.face) {
+                        walls.push(w);
                     }
-                }
-                if walls.iter().all(|w| w.face != g) {
-                    walls.push(FillWall { wall, face: g });
                 }
             }
         }
     }
-    // an arc whose rail stays on its face between its ends has no wall: its region is turned
-    // as any other's, beside a round of the plan that has (row PF6346)
-    (!walls.is_empty() || !t.whole).then_some(walls)
+    match walled {
+        // a wall it reaches beside a rim not read: what ends the round is not known
+        Some(f) if unread => Fill::Crossed(f),
+        _ if unread => Fill::Unread,
+        // an arc whose rail stays on its face between its ends has no wall: its region is turned
+        // as any other's, beside a round of the plan that has (row PF6346)
+        None if t.whole => Fill::Unread,
+        _ => Fill::Walls(walls),
+    }
+}
+
+/// Whether the edge `e` ends at either end of `r`'s edge.
+fn at_ends(body: &Brep, r: &Round, e: EdgeId) -> bool {
+    body.edge(e)
+        .is_some_and(|x| x.ends().iter().any(|v| r.ends.contains(v)))
+}
+
+/// `swath` on `f` run on past each end of the arc to the face's own rim there, continued
+/// ([`Swath::run_out`]): the end's cut leaves the round whole up to it, over a part of the face
+/// past the sweep where the rim leans out. A next edge that is blended too turns the round
+/// there, not past it. `false` where an end's rim is not a line read from its neighbour.
+fn ends_run_out(
+    body: &Brep,
+    plan: &Plan,
+    f: FaceId,
+    r: &Round,
+    t: &Turned,
+    mut swath: Swath,
+) -> (Swath, bool) {
+    if t.whole {
+        return (swath, true);
+    }
+    let blended = |e: EdgeId| {
+        plan.chains()
+            .iter()
+            .any(|p| p.chain().links().iter().any(|l| l.edge() == e))
+    };
+    let mut read = true;
+    let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
+    for edge in uses.filter_map(|u| body.edge(u.record().edge)) {
+        if edge.id() == r.edge || blended(edge.id()) {
+            continue;
+        }
+        for (k, v) in r.ends.iter().enumerate() {
+            let [a, b] = edge.ends();
+            let (at, to) = match (a == *v, b == *v) {
+                (true, false) => (edge.start(), edge.end()),
+                (false, true) => (edge.end(), edge.start()),
+                (true, true) => {
+                    read = false;
+                    continue;
+                }
+                (false, false) => continue,
+            };
+            let flat = edge.fins().filter(|x| x.face != f).all(|x| {
+                matches!(Continued::of(body, x.face, t.axis), Some(Continued::Plane { normal, .. })
+                    if normal.cross(t.axis).length() > crate::fill_past_rim::SQUARE)
+            });
+            let out = flat
+                .then(|| swath.line(at.point(), to.point()))
+                .flatten()
+                .and_then(|l| swath.run_out(k, &l));
+            match out {
+                Some(s) => swath = s,
+                None => read = false,
+            }
+        }
+    }
+    (swath, read)
+}
+
+/// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]).
+fn rim_wall(
+    body: &Brep,
+    f: FaceId,
+    e: EdgeId,
+    r: &Round,
+    t: &Turned,
+    swath: &Swath,
+    tol: f64,
+) -> RimWall {
+    let Some(edge) = body.edge(e) else {
+        return RimWall::Unread;
+    };
+    let mut found = RimWall::Clear;
+    for g in edge.fins().map(|x| x.face).filter(|&g| g != f) {
+        // a plane, or a cylinder or cone along the axis (the pin's #31695, #32764); any other
+        // face across is not read
+        let Some((wall, trace)) = Continued::of(body, g, t.axis)
+            .and_then(|w| Some((w, w.trace(edge, swath, r.start, t.axis)?)))
+        else {
+            return RimWall::Unread;
+        };
+        let met = match swath.met(&trace) {
+            Rim::Clear => continue,
+            Rim::Met(m) => m,
+            Rim::Apart => return RimWall::Crossed,
+        };
+        // the edge's circle, over an arc's sweep only (row PF6346)
+        let c = t.centre + t.axis * (r.start - t.centre).dot(t.axis);
+        let behind = if t.whole {
+            wall.behind(c, (r.start - c).length(), t.axis, tol)
+        } else {
+            wall.arc_behind(c, r.start, t.axis, t.sweep, tol)
+        };
+        let ended = met.past.into_iter().enumerate().all(|(end, past)| {
+            past.is_none_or(|past| {
+                let v = if end == 0 { edge.start() } else { edge.end() };
+                let leaving = swath.leaving(&trace, end);
+                rim_ends(body, f, e, v.id(), (leaving, past), t.axis, tol) == Some(true)
+            })
+        });
+        if !wall.square(t.axis) || !behind || !ended {
+            return RimWall::Crossed;
+        }
+        found = RimWall::Wall(FillWall { wall, face: g });
+    }
+    found
 }
 
 /// Whether the rim `e` of face `f` ends at its vertex `v` where the face does: the line or

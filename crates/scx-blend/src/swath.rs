@@ -104,6 +104,41 @@ impl Swath {
         })
     }
 
+    /// The swath run on past its end ray `k` (0 the start's, 1 the end's) as far as the line
+    /// `trace`, which leaves that end of the edge from its own start, runs in the ring: a round
+    /// cut there by the plane through that line passes over the face up to it, past the ray
+    /// where the line leans out. Along a line the angle only grows, so the farthest is where it
+    /// leaves the ring. `None` for a circle: not read.
+    pub(crate) fn run_out(mut self, k: usize, trace: &Trace) -> Option<Self> {
+        let Trace::Line { at, .. } = trace else {
+            return None;
+        };
+        let Some((from, to)) = self.span else {
+            return Some(self);
+        };
+        let out = self
+            .rings(trace)
+            .into_iter()
+            .filter(|&s| s > self.tol)
+            .fold(f64::INFINITY, f64::min);
+        if out.is_finite() {
+            let q = trace.at(out);
+            let turn = fmath::atan2(at.x * q.y - at.y * q.x, at.x * q.x + at.y * q.y);
+            self.span = Some(if k == 0 {
+                (from + turn.min(0.0), to)
+            } else {
+                (from, to + turn.max(0.0))
+            })
+            .filter(|(from, to)| to - from < TAU);
+        }
+        Some(self)
+    }
+
+    /// The whole ring the swath is part of.
+    pub(crate) fn ring(self) -> Self {
+        Self { span: None, ..self }
+    }
+
     fn flat(&self, p: Point3) -> Point2 {
         let w = p - self.centre;
         Point2::new(w.dot(self.ex), w.dot(self.ey))
@@ -169,56 +204,50 @@ impl Swath {
         }
     }
 
-    /// The parameters where `trace` meets the swath's circles and end rays (their whole lines).
-    fn crossings(&self, trace: &Trace) -> Vec<f64> {
-        let mut out = Vec::with_capacity(12);
-        let rays = self
-            .span
-            .iter()
-            .flat_map(|&(a, b)| [a, b])
-            .map(|a| (fmath::cos(a), fmath::sin(a)));
-        match *trace {
-            Trace::Line { at, dx, dy, .. } => {
-                let along = at.x * dx + at.y * dy;
-                let off = at.x * dy - at.y * dx;
-                for rho in [self.near, self.far] {
+    /// The parameters where `trace` meets the swath's two circles.
+    fn rings(&self, trace: &Trace) -> Vec<f64> {
+        let mut out = Vec::with_capacity(4);
+        for rho in [self.near, self.far] {
+            match *trace {
+                Trace::Line { at, dx, dy, .. } => {
+                    let along = at.x * dx + at.y * dy;
+                    let off = at.x * dy - at.y * dx;
                     let h = rho * rho - off * off;
                     if h > 0.0 {
                         let h = h.sqrt();
                         out.extend([-along - h, -along + h]);
                     }
                 }
-                for (c, s) in rays {
+                Trace::Circle {
+                    centre: q,
+                    radius: r,
+                    ..
+                } => {
+                    let q2 = q.x * q.x + q.y * q.y;
+                    out.extend(trace.angles(q.x, q.y, (rho * rho - q2 - r * r) / (2.0 * r)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The parameters where `trace` meets the lines of the swath's end rays.
+    fn rays(&self, trace: &Trace) -> Vec<f64> {
+        let mut out = Vec::with_capacity(4);
+        for a in self.span.iter().flat_map(|&(a, b)| [a, b]) {
+            let (c, s) = (fmath::cos(a), fmath::sin(a));
+            match *trace {
+                Trace::Line { at, dx, dy, .. } => {
                     let across = dx * s - dy * c;
                     if across != 0.0 {
                         out.push((at.y * c - at.x * s) / across);
                     }
                 }
-            }
-            Trace::Circle {
-                centre: q,
-                radius: r,
-                from,
-                turn,
-                ..
-            } => {
-                // `a cos t + b sin t = c` over a turn, as parameters from the edge's start
-                let mut solve = |a: f64, b: f64, c: f64| {
-                    let m = fmath::hypot(a, b);
-                    if m > 0.0 && c.abs() <= m {
-                        let (mid, half) = (fmath::atan2(b, a), fmath::acos(c / m));
-                        out.extend(
-                            [mid - half, mid + half].map(|t| ((t - from) * turn).rem_euclid(TAU)),
-                        );
-                    }
-                };
-                let q2 = q.x * q.x + q.y * q.y;
-                for rho in [self.near, self.far] {
-                    solve(q.x, q.y, (rho * rho - q2 - r * r) / (2.0 * r));
-                }
-                for (c, s) in rays {
-                    solve(-s * r, c * r, s * q.x - c * q.y);
-                }
+                Trace::Circle {
+                    centre: q,
+                    radius: r,
+                    ..
+                } => out.extend(trace.angles(-s * r, c * r, s * q.x - c * q.y)),
             }
         }
         out
@@ -231,7 +260,8 @@ impl Swath {
             Trace::Line { len, .. } => (len, self.tol, None),
             Trace::Circle { radius, len, .. } => (len, self.tol / radius, Some(TAU)),
         };
-        let mut cuts = self.crossings(trace);
+        let mut cuts = self.rings(trace);
+        cuts.extend(self.rays(trace));
         cuts.extend([0.0, len]);
         cuts.extend(whole);
         cuts.sort_unstable_by(f64::total_cmp);
@@ -295,6 +325,20 @@ impl Swath {
 }
 
 impl Trace {
+    /// Where `a cos t + b sin t = c` over a turn of a circle, as parameters from its start;
+    /// none on a line.
+    fn angles(&self, a: f64, b: f64, c: f64) -> impl Iterator<Item = f64> + use<> {
+        let m = fmath::hypot(a, b);
+        let found = match *self {
+            Self::Circle { from, turn, .. } if m > 0.0 && c.abs() <= m => {
+                let (mid, half) = (fmath::atan2(b, a), fmath::acos(c / m));
+                Some([mid - half, mid + half].map(|t| ((t - from) * turn).rem_euclid(TAU)))
+            }
+            _ => None,
+        };
+        found.into_iter().flatten()
+    }
+
     fn at(&self, s: f64) -> Point2 {
         match *self {
             Self::Line { at, dx, dy, .. } => Point2::new(at.x + dx * s, at.y + dy * s),
@@ -416,6 +460,42 @@ mod tests {
         let over = top + 2.0 * TOL;
         assert!(matches!(
             straight(&s, at(-4.0, over), at(4.0, over)),
+            Rim::Clear
+        ));
+    }
+
+    /// The arc from (10, 0) turned to +y, its rail at 11, its end rim leaning out along
+    /// y = 10 - x: the round cut there passes over the face past the start ray, so the rim
+    /// y = -0.4 from (10.4, -0.4) on, wholly outside the sweep, is met. Its mirror past the end
+    /// ray likewise. A rim leaning in runs nothing out.
+    #[test]
+    fn a_rim_past_the_end_ray_is_met_where_the_end_leans_out() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let s = Swath::new(
+            at(0.0, 0.0),
+            Vec3::X,
+            (at(10.0, 0.0), at(11.0, 0.0)),
+            Some(quarter),
+            TOL,
+        )
+        .unwrap();
+        let end = s.line(at(10.0, 0.0), at(10.4, -0.4)).unwrap();
+        let (a, b) = (at(10.4, -0.4), at(15.0, -0.4));
+        assert!(matches!(straight(&s, a, b), Rim::Clear));
+        assert!(matches!(
+            straight(&s.run_out(0, &end).unwrap(), a, b),
+            Rim::Met(_)
+        ));
+        let end = s.line(at(0.0, 10.0), at(-0.4, 10.4)).unwrap();
+        let (a, b) = (at(-0.4, 10.4), at(-0.4, 15.0));
+        assert!(matches!(straight(&s, a, b), Rim::Clear));
+        assert!(matches!(
+            straight(&s.run_out(1, &end).unwrap(), a, b),
+            Rim::Met(_)
+        ));
+        let inward = s.line(at(10.0, 0.0), at(10.4, 0.4)).unwrap();
+        assert!(matches!(
+            straight(&s.run_out(0, &inward).unwrap(), a, b),
             Rim::Clear
         ));
     }

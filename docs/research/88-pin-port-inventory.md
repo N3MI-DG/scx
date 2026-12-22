@@ -142599,5 +142599,11 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   runs on past the face across the next edge there (`rim_ends`). At a corner turned into the face (a roof's
   valley), or where the line enters the part again apart from the rim, the walls do not describe what ends the
   round, and it is not taken.
+- Past an arc's end the round runs on to the end's own rim, so where that leans out the part of the face read runs
+  on past the end ray to it (`ends_run_out`): a rim there, wholly outside the sweep, clips the round too. Where the
+  end's rim is not a line on a plane, any rim that a whole ring would reach leaves the round unread.
+- Three answers are kept apart (`Fill`): the walls (none: clear); unread, where the trim does not apply and the
+  insert answers as before; and crossed, a rim reached whose clipping is not resolved, refused by the crease trim
+  naming the edge and the face (`Unrolled`, `Off`, `Concave`), never handed to the insert.
 - The same reading serves the whole rings (rows PF2225, PF3042, PF4580). Line rounds (`line_fill_walls`) already ask
   for a rim along the whole edge.
