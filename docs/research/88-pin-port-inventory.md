@@ -141893,16 +141893,17 @@ or new external dependency; determinism by plain f64 and `fmath`.
   them. In (Z, X) and (Y, Z) all such strips were refused (`PoleBetweenFaces`, or `LooseSpan` at the seam).
 - Pcurve: a circle 9.9e-6 beside the pole is within `NEAR` of the ball's meridian and was given the meridian's form,
   which misses it by more than the tolerance; no other form was asked. `pcurve_standing` now bounds the circle less
-  the meridian over the whole interval (`beside_meridian`: the largest of its samples plus `h^2 / 8` of the second
-  derivative of `e + a cos t + b sin t`, so the centres' offset, the tilt and the radii all count) and takes the
-  chart's form up front where that is past the tolerance. Within it the meridian stands, refused across a pole and
-  ended on it, as before. Only a circle on a sphere is asked.
+  the meridian over the whole interval (`beside_meridian`) and takes the chart's form up front where that bound is not
+  within the tolerance. The bound: the largest sample of `e + a cos t + b sin t` (the centres' offset; what the tilt
+  and the radii leave), plus `h^2 / 8` of its second derivative, `h` the widest spacing of the samples; `e`, `a`, `b`
+  are differences taken near the sphere's centre, and every rounding is added. Within it the meridian stands, refused
+  across a pole and ended on it, as before; the gap a use records is certified apart. Only a circle on a sphere is asked.
 - Boolean: a seam crossing within the resolution of a pole that stands between two walls is a place of its own
   (`Contact::off_end`), not the pole. Read only for a ball's pole (`pole_of`) whose height off both walls is exact
   and past half the zone, the walls more than the reach apart. Nearer than that, or off a tilted wall, it is still
   refused at the pole.
-- A pole within the reach of one wall only is on that wall, as before; where the wall is over half the zone off it the
-  rim is written as the near meridian with its certified gap.
+- A pole within the reach of one wall only is on that wall, as before. Its rim is the chart's form, or the near
+  meridian with its certified gap on the use, up to the wall's distance from the pole.
 - Limits in zones, volume within 1e-9 of the closed form; the pin (784a872481) about z, it refuses or spoils all but
   [-0.5, 100] about y:
   | strip | about z | about y | pin about z |
@@ -141913,7 +141914,15 @@ or new external dependency; determinism by plain f64 and `fmath`.
   | [-3, 0.5], [-1.7, -0.2] | two caps | two caps | refused |
   | [-0.5, 100] | two caps | two caps | right |
   | [-0.3, 0.8], [-0.8, 0.3] | refused at the pole | refused at the pole | loses a cap |
-- The full check passes [-1, 1], [-0.5, 100] and [-1, 0.99] about z; on the narrower ones it reads the caps as touching
-  or undecided (PF6524, an ignored test).
+- The full check passes [-1, 1], [0, 1.5], [-0.5, 100], [-100, 0.5], [-0.7, 3] and [-0.99, 3] in both frames, and
+  [-1, 0.99] about z. On the narrower ones it reads the caps as touching or undecided (PF6524, an ignored test).
+  Before, [-0.7, 3], [-0.99, 3] and [-100, 0.5] were built with a rim reading `TrimShape::Sharp`.
+- [0.7, 2.2] is built, as before, and its full check leaves the ball's face and the near wall undecided
+  (`FacesCross`, `Exhausted`, depth at most 9.4e-4): the same finding, the same depth, as before this change, which
+  removes the `TrimShape::Sharp` it had beside it.
+- Volume: every strip is within the error its integral states. [-100, 0.5] about z moved from 1.7e-8 to 3.0e-7 off
+  the closed form (of 4188.8), with 1.4e-5 stated; its rims are exact chart forms that record no gap, so that is the
+  integral near the pole, where the rim's angle turns fast. Where a rim is the near meridian (gaps 2.0e-6 to 9.9e-6)
+  the volume is at most 6.2e-8 off, with 9.0e-8 or more stated.
 - sampled: none. retries: none. slow-downs: a ball cut through its poles 2.845M to 2.877M instructions (+1.1%), a ball
   less a corner +0.16%; blocks and drilled blocks within 0.3%. The strip at one zone about z 333M to 185M.

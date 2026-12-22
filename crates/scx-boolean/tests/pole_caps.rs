@@ -50,6 +50,10 @@ const FRAMES: [(&str, Vec3, Vec3, Point3); 2] = [
 const HALF: [f64; 3] = [1e-3, 1e-4, 2e-5];
 
 fn volume(b: &Brep) -> f64 {
+    estimate(b).value
+}
+
+fn estimate(b: &Brep) -> scx_mass::Estimate {
     scx_mass::volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
@@ -58,7 +62,6 @@ fn volume(b: &Brep) -> f64 {
         &Stop::new(),
     )
     .unwrap()
-    .value
 }
 
 fn cuboid(lo: [f64; 3], hi: [f64; 3], doc: Document) -> Brep {
@@ -230,7 +233,8 @@ fn caps_beyond(lo: f64, hi: f64) -> f64 {
 }
 
 /// The ball in frame `i` less the strip `lo <= x <= hi` (cutter `|y|, |z| <= b`): two caps,
-/// two solids of a sphere face and a plane face each, the volume in closed form.
+/// two solids of a sphere face and a plane face each, the volume in closed form, and off it
+/// by no more than the error it states.
 fn strip_leaves_two_caps(i: usize, lo: f64, hi: f64, b: f64) -> Brep {
     let tag = format!("{} x in [{lo:e}, {hi:e}] b {b}", FRAMES[i].0);
     let cut = ball_less_strip(i, lo, hi, b)
@@ -238,10 +242,11 @@ fn strip_leaves_two_caps(i: usize, lo: f64, hi: f64, b: f64) -> Brep {
         .unwrap_or_else(|e| panic!("{tag}: {e}"));
     assert_eq!(cut.faces().len(), 4, "{tag}");
     assert_two_solids(&cut, &tag);
-    let (got, want) = (volume(&cut), caps_beyond(lo, hi));
+    let (got, want) = (estimate(&cut), caps_beyond(lo, hi));
+    let off = (got.value - want).abs();
     assert!(
-        (got - want).abs() <= 1e-9 * want,
-        "{tag}: volume {got}, want {want}"
+        off <= (1e-9 * want).min(got.error),
+        "{tag}: volume {got:?}, want {want}"
     );
     cut
 }
@@ -319,7 +324,13 @@ fn a_ball_less_a_strip_nearer_one_wall_than_the_zone_is_two_caps() {
 fn a_ball_less_a_strip_with_one_wall_by_its_poles_is_two_caps() {
     let z = 1e-5;
     for i in [0, 1] {
-        for (lo, hi) in [(-0.5, 3.0), (-3.0, 0.5), (0.2, 1.7), (-1.7, -0.2)] {
+        for (lo, hi) in [
+            (-0.5, 3.0),
+            (-3.0, 0.5),
+            (0.2, 1.7),
+            (-1.7, -0.2),
+            (0.7, 2.2),
+        ] {
             strip_leaves_two_caps(i, lo * z, hi * z, 2.0 * R);
         }
         for (lo, hi) in [(-0.5, 100.0), (-100.0, 0.5), (-0.7, 3.0), (-3.0, 0.99)] {
