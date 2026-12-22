@@ -253,8 +253,9 @@ pub use measure::{
     material_sides_at,
 };
 pub use mid_joint::{
-    JointLine, Line3, Meeting, Moved, PlanesAngle, SheetOnPlane, SheetsMeeting, WallsMeet,
-    joint_lines, move_edge_onto_line, planes_angle, planes_meeting,
+    JointLine, Line3, Meeting, Moved, PlanesAngle, SheetOnPlane, SheetsMeeting, SideLine,
+    WallsMeet, joint_lines, move_edge_onto_line, planes_angle, planes_meeting, polygon_sides_along,
+    polygon_sides_on_line,
 };
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use offset_wall::{Revolution, mid_revolution, wall_mid_revolution};
