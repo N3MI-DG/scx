@@ -941,6 +941,34 @@ pub enum FaceEnd {
     },
 }
 
+impl FaceEnd {
+    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
+    /// for it ([`Rib::grown`]).
+    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d)> {
+        let cuts: Vec<(FaceId, &Rib)> = match self {
+            Self::Cut { face, rib, .. } => vec![(*face, rib)],
+            Self::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
+            Self::SideCut { face, ribs, .. } => vec![(*face, &ribs[1])],
+            Self::SideCuts { faces, ribs, .. } => vec![(faces[0], &ribs[0]), (faces[1], &ribs[2])],
+            Self::Crest { face, ribs, .. } => vec![(*face, &ribs[0])],
+            Self::Lens {
+                face, ribs, lens, ..
+            } => vec![(*face, &ribs[0]), (*face, &lens.cut), (*face, &ribs[2])],
+            Self::Join { .. }
+            | Self::Corner { .. }
+            | Self::Capped { .. }
+            | Self::Open { .. }
+            | Self::Seam { .. }
+            | Self::Rounded { .. }
+            | Self::Mitred { .. }
+            | Self::Valley { .. } => Vec::new(),
+        };
+        (cuts.into_iter())
+            .filter_map(|(f, rib)| rib.grown.map(|b| (f, b)))
+            .collect()
+    }
+}
+
 /// Row PF5338 s4e3 (review-pf5338-capvalley-1218-response.md, construction steps 1-3): the
 /// piece of a round split at a valley's change-over on the side of an end's cap on a plane
 /// that cuts the valley's lune in part, where the cap keeps the lune's apex `w`

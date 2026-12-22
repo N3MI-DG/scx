@@ -90,6 +90,7 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -13808,6 +13809,9 @@ impl Insert<'_> {
         let mut side_cuts = Vec::new();
         // the bevel gaps split off their side faces (row `PF4342`)
         let mut gap_patches: Vec<GapPatch> = Vec::new();
+        // the sides that keep their own surface beside a gap; every other face a cut runs past is
+        // grown here, once
+        let gap_faces = self.grow_ends(all, budget)?;
         // each side face whose bevel gap went (option A) and its cut
         let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
@@ -13902,7 +13906,6 @@ impl Insert<'_> {
                                 self.on_cliff(id, *face);
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, rib)?;
                             let cut = (id, on_face.clone(), rib.over());
                             match f.turned.get(k).copied().flatten() {
                                 Some(tb) => turned.push((*vertex, tb, cut)),
@@ -13948,7 +13951,6 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
-                                self.grow(*f, rib)?;
                                 // a spoke's piece beyond its edge bounds the new face (BL35s)
                                 match spoke {
                                     Some(s) if spoke_piece(s) == i => {
@@ -13984,14 +13986,15 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            // the pin's bevel-gap patch (row `PF4342`): `face` keeps its own
-                            // surface; the gap is its own face on the grown one, split off
-                            // `face` once the round's faces are in ([`Self::gap_patch`])
                             match (gap, cut.grown) {
-                                (Some(SideGap::Patch { at }), Some(grown)) => {
-                                    if !self.past.contains(face) {
-                                        self.past.push(*face);
-                                    }
+                                // a side whose continuation is one regular piece with it has run
+                                // on over the gap already ([`Self::grow_ends`], row `PF6495`);
+                                // else the pin's bevel-gap patch (row `PF4342`): `face` keeps
+                                // its own surface and the gap is its own face on the grown one,
+                                // split off once the round's faces are in ([`Self::gap_patch`])
+                                (Some(SideGap::Patch { at }), Some(grown))
+                                    if gap_faces.contains(face) =>
+                                {
                                     gap_patches.push(GapPatch {
                                         vertex: *vertex,
                                         face: *face,
@@ -14005,9 +14008,8 @@ impl Insert<'_> {
                                 (Some(SideGap::Gone { area }), _) => {
                                     self.gaps_gone.push((*face, *area));
                                     gaps_gone.push((*face, id));
-                                    self.grow(*face, cut)?;
                                 }
-                                _ => self.grow(*face, cut)?,
+                                _ => {}
                             }
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             side_cuts.push((id, *face, (c, r), *off));
@@ -14040,7 +14042,6 @@ impl Insert<'_> {
                                 let id = self.rib(*vertex, cut.curve(), cut.over())?;
                                 self.sampled(id, cut);
                                 let on_face = cut.on_face().ok_or(InsertError::Loop { face })?;
-                                self.grow(face, cut)?;
                                 cuts.push((face, id, on_face.clone(), cut.over()));
                                 side_cuts.push((id, face, (c, r), [None; 2]));
                                 if i == 1 {
@@ -14065,7 +14066,6 @@ impl Insert<'_> {
                             let [cut, section] = &**two;
                             let id = self.cut_rib(*vertex, cut, &[*face])?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, cut)?;
                             let met = facing
                                 .iter()
                                 .find(|(v, e, _)| v == vertex && *e == crest.edge)
@@ -14159,7 +14159,6 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, &[*face])?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                                self.grow(*face, rib)?;
                                 on.push((id, on_face.clone(), rib.over()));
                             }
                             let sec = self.rib(*vertex, section.curve(), section.over())?;
@@ -20207,16 +20206,107 @@ impl Insert<'_> {
         est
     }
 
-    /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
-    /// domain (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the
-    /// face's pcurves hold, as the pin's end face takes its extended surface.
-    fn grow(&mut self, face: FaceId, rib: &Rib) -> Result<(), InsertError> {
-        let Some(b) = rib.grown else {
-            return Ok(());
-        };
-        if !self.past.contains(&face) {
-            self.past.push(face);
+    /// Continues each end face's surface over every box the ends' cuts ran on to past its domain
+    /// (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the face's pcurves
+    /// hold, as the pin's end face takes its extended surface. The boxes of one face are taken
+    /// together and the face grown once, from its own surface: a cut at each of its ends keeps
+    /// what it was traced on (row `PF6495`).
+    ///
+    /// Returns the side faces that keep their own surface beside a bevel gap
+    /// ([`SideGap::Patch`], row `PF4342`), the gap a face of its own. A side is one of them only
+    /// where it cannot run on over the gap in one piece ([`Self::runs_on`]). Where it can, the
+    /// strip of material past the old end is part of the side, as it is on a plane or a
+    /// cylinder, which are their own continuation.
+    ///
+    /// The pin always splits the gap off a bounded surface (`bevel_gap_patch`, #31415): the same
+    /// solid, with one more face a user can pick for every corner whose sides happen to be nets.
+    fn grow_ends(
+        &mut self,
+        all: &[Vec<BlendFace>],
+        budget: &mut Budget,
+    ) -> Result<Vec<FaceId>, InsertError> {
+        // each face, the box of its plain cuts, and with the gaps' cuts
+        let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, bool)> = Vec::new();
+        for end in all.iter().flatten().flat_map(BlendFace::ends) {
+            let gap = matches!(
+                end,
+                FaceEnd::SideCut {
+                    gap: Some(SideGap::Patch { .. }),
+                    ..
+                }
+            );
+            for (face, b) in end.run_ons() {
+                let plain = (!gap).then_some(b);
+                match asked.iter_mut().find(|x| x.0 == face) {
+                    Some((_, own, whole, gaps)) => {
+                        *own = match (*own, plain) {
+                            (Some(x), Some(y)) => Some(x.union(y)),
+                            (x, y) => x.or(y),
+                        };
+                        *whole = whole.union(b);
+                        *gaps |= gap;
+                    }
+                    None => asked.push((face, plain, b, gap)),
+                }
+            }
         }
+        let mut keep = Vec::new();
+        for (face, plain, whole, gaps) in asked {
+            if !self.past.contains(&face) {
+                self.past.push(face);
+            }
+            let to = if gaps && !self.runs_on(face, whole, budget)? {
+                keep.push(face);
+                plain
+            } else {
+                Some(whole)
+            };
+            if let Some(to) = to {
+                self.grow(face, to)?;
+            }
+        }
+        Ok(keep)
+    }
+
+    /// Whether side face `face`'s surface continued over `to` is one regular piece with it: the
+    /// continuation exists over the box whole (a rational net's weights stay positive, a closed
+    /// direction is not passed twice) and its normal is proved nonzero at every point past the
+    /// old domain, so it neither folds nor comes to a point there.
+    // perf: one continuation and one normal search over its new spans, only at a bevel gap
+    fn runs_on(
+        &self,
+        face: FaceId,
+        to: Extent2d,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let bad = InsertError::Loop { face };
+        let own = &self.draft.face(face).ok_or(bad)?.record().surface;
+        let d = own.domain();
+        let once = |d: ParamDomain, e: Extent1d| match d {
+            ParamDomain::Periodic { period, .. } => e.length() <= period,
+            _ => true,
+        };
+        if !(once(d.u, to.x_interval()) && once(d.v, to.y_interval())) {
+            return Ok(false);
+        }
+        let Ok(wide) = scx_surface::extend(own, to) else {
+            return Ok(false);
+        };
+        let within = |d: ParamDomain, e: Extent1d| match d {
+            ParamDomain::Bounded(b) => b.min() <= e.min() && e.max() <= b.max(),
+            _ => true,
+        };
+        let mut old = |r: Extent2d| within(d.u, r.x_interval()) && within(d.v, r.y_interval());
+        match (wide.surface).normal_proved_over(to, &mut old, budget, self.stop) {
+            Ok(proved) => Ok(proved),
+            Err(SurfaceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Continues `face`'s own surface over `to` and every box it was grown to before.
+    fn grow(&mut self, face: FaceId, to: Extent2d) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
         if !matches!(rec.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
@@ -20224,37 +20314,20 @@ impl Insert<'_> {
             return Ok(());
         }
         // the pin keeps one extended surface per face, each made from the face's own surface
-        // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`): a
-        // later extension whose domain the earlier one holds, within the pin's `EFF_ZERO`, is
-        // dropped; any other replaces it. The two concave corners of a loft's bottom loop
-        // each grow the wall between them (row `PF4342`): the face is grown once, never a
-        // grown surface again by a sliver, a span the length of a rounding at its knot.
-        let own = match self.grown.iter().find(|g| g.0 == face) {
-            Some((_, own, had)) => {
-                let tol = scx_num::math::EFF_ZERO;
-                let (hu, hv, bu, bv) = (
-                    had.x_interval(),
-                    had.y_interval(),
-                    b.x_interval(),
-                    b.y_interval(),
-                );
-                if !(bu.min() < hu.min() - tol
-                    || bv.min() < hv.min() - tol
-                    || bu.max() > hu.max() + tol
-                    || bv.max() > hv.max() + tol)
-                {
-                    return Ok(());
-                }
-                own.clone()
-            }
-            None => rec.surface.clone(),
+        // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`),
+        // never a grown surface again by a sliver, a span the length of a rounding at its
+        // knot. It drops what an earlier growth held where a later one does not hold it; here
+        // the boxes are joined
+        let (own, to) = match self.grown.iter().find(|g| g.0 == face) {
+            Some((_, own, had)) => (own.clone(), had.union(to)),
+            None => (rec.surface.clone(), to),
         };
-        let wide = scx_surface::extend(&own, b)
+        let wide = scx_surface::extend(&own, to)
             .map_err(|_| bad.clone())?
             .surface;
         match self.grown.iter_mut().find(|g| g.0 == face) {
-            Some(g) => g.2 = b,
-            None => self.grown.push((face, own, b)),
+            Some(g) => g.2 = to,
+            None => self.grown.push((face, own, to)),
         }
         self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
     }
