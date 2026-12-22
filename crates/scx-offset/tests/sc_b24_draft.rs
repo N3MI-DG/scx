@@ -19,12 +19,13 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::closest_to_point;
-use scx_brep::op::Done;
+use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal};
 use scx_make::{Span, extrude_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
@@ -1195,7 +1196,8 @@ fn a_draft_on_every_wall_of_a_tangent_conic_outline_changes_the_volume_by_its_se
 }
 
 /// How far a drafted wall's net may stand from the wall it is fitted to, a tenth of the zone,
-/// over the two walls of a lens `20` long and `3` high (`46 x 3 = 138 mm2`, less than 140), mm3.
+/// over a nominal 140 mm2, about the area of the two walls of a lens `20` long and `3` high
+/// (`46 x 3` as extruded; a section drafted outward is a little longer), mm3.
 const LENS_FIT: f64 = 1.0e-6 * 140.0;
 
 /// SolidCraft #33787 (#7794, repin-c22), row `PF6187`: two drafted net walls crossing at sharp
@@ -1266,6 +1268,57 @@ fn a_draft_on_a_conic_wall_beside_a_kept_flat_runs_it_on_to_the_flat() {
             "{case}: {} vs {}",
             vol(&d),
             0.5 * want
+        );
+    }
+}
+
+/// The work of drafting a lens (row `PF6187`, t2's review 1222jR): the picks are checked before
+/// the feet at its creases are read, those feet are charged to the draft's one budget however it
+/// ends, and what is left of it is what the walls are built on.
+#[test]
+fn a_draft_reads_its_creases_after_its_picks_and_on_one_budget() {
+    let outline = vec![
+        parabola([-10.0, 0.0], [0.0, 10.0], [10.0, 0.0]),
+        parabola([10.0, 0.0], [0.0, -10.0], [-10.0, 0.0]),
+    ];
+    let part = extrude_xy(outline, 0.0, 3.0);
+    let faces = faces_at(&part, &[[0.0, 5.0, 1.5], [0.0, -5.0, 1.5]]);
+    let doc = scx_brep::Document::default();
+    let draft = |faces: &[FaceId], limit: Option<u64>| {
+        let mut own = limit.map_or_else(PlainCx::new, PlainCx::with_budget);
+        let mut cx = own.cx(&doc);
+        let made =
+            scx_local::draft_faces(&part, faces, &level(1.5), UnitVec3::Z, 5.0 * DEG, &mut cx);
+        (made, cx.scratch.charged(), cx.scratch.unreported())
+    };
+    let (whole, creases, lost) = draft(&faces, None);
+    let whole = whole.unwrap();
+    assert!(creases > 0 && whole.report.work >= creases);
+    assert_eq!(lost, 0);
+
+    // One pick twice: refused before a foot is read, whatever the budget.
+    let twice = [faces[0], faces[1], faces[0]];
+    let (refused, charged, _) = draft(&twice, Some(0));
+    assert!(
+        matches!(
+            refused,
+            Err(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::Repeated { face }
+            ))) if face == faces[0]
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(charged, 0);
+
+    // The creases' feet alone: nothing is left for the walls to be met on. One unit less: the
+    // feet themselves run out. Either way what they spent is accounted for.
+    for limit in [creases, creases - 1] {
+        let (spent, charged, lost) = draft(&faces, Some(limit));
+        let e = spent.expect_err("the budget covers the creases alone");
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+        assert!(
+            charged >= creases - 1 && lost == charged,
+            "{limit}: {charged}, {lost}"
         );
     }
 }
