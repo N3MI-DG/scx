@@ -1,0 +1,388 @@
+// Written for solidcorex. Apache-2.0.
+//! Two solids a known gap apart (PF6524): faces of shells apart that share no vertex touch
+//! where the distance between them, each closed and trimmed, is within the pair's
+//! coincidence allowance, and nowhere else. Every body is built directly, two made solids in
+//! one record, so no operation decides the gap; the gap of each is its construction's.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, Draft, EdgeId, FaceRecord, RegionId, ShellRecord, VertexId};
+use scx_check::{Finding, Findings, Scope, Undecided};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath::{cos, sin};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Sphere, Surface};
+use scx_testkit::bodies::made;
+
+/// The zone, and so the allowance (less the rounding of the copies).
+const A: f64 = 1e-5;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+fn upright(o: [f64; 3]) -> Frame {
+    frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+}
+
+/// How [`beside`] writes the solids' faces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Form {
+    /// On their own surfaces.
+    Own,
+    /// Each on its surface's exact net.
+    Net,
+}
+
+/// The solids as one body, each its own solid region with its own two shells; each spherical
+/// face on `sphere` where given (one surface for all of them, as an operation leaves it); a
+/// vertex of a later solid at a point of an earlier one's is that vertex where `share`.
+fn beside(solids: &[Brep], sphere: Option<&Surface>, form: Form, share: bool) -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let mut at: Vec<(Point3, VertexId)> = Vec::new();
+    for b in solids {
+        let front = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let region = d.add_region(true).unwrap();
+        let back = d.add_shell(ShellRecord::new(region)).unwrap();
+        let mut vs = BTreeMap::new();
+        for v in b.vertices() {
+            let held = at.iter().find(|x| share && x.0 == v.point()).map(|x| x.1);
+            let id = held.unwrap_or_else(|| d.add_vertex(v.record().clone()).unwrap());
+            at.push((v.point(), id));
+            vs.insert(v.id(), id);
+        }
+        let mut es = BTreeMap::new();
+        for e in b.edges() {
+            let mut g = e.geometry().clone();
+            g.ends = g.ends.map(|v| vs[&v]);
+            es.insert(e.id(), d.add_edge(g).unwrap());
+        }
+        for f in b.faces() {
+            let on = match (f.surface(), sphere) {
+                (Surface::Sphere(_), Some(s)) => s.clone(),
+                (s, _) if form == Form::Own => s.clone(),
+                (s, _) => Surface::Nurbs(Arc::new(s.to_nurbs(&f.uv_box().unwrap()).unwrap())),
+            };
+            let loops: Vec<Vec<(EdgeId, Sense)>> = f
+                .record()
+                .loops
+                .iter()
+                .map(|l| l.uses.iter().map(|u| (es[&u.edge], u.sense)).collect())
+                .collect();
+            let loops = d.exact_loops(&on, &loops, &doc).unwrap();
+            d.add_face(FaceRecord::new(on, [front, back], loops))
+                .unwrap();
+        }
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+fn full(b: &Brep, proofs: Proofs) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, Scope::Full).unwrap()
+}
+
+fn block_on(f: &Frame, size: [f64; 3]) -> Brep {
+    made::block(f, size.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn block(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    block_on(&upright(lo), size)
+}
+
+/// A 10 x 10 x 1 plate whose top is at height 0.
+fn base() -> Brep {
+    block([0.0, 0.0, -1.0], [10.0, 10.0, 1.0])
+}
+
+/// A block of side 2 whose corner over (5, 5) at height `z` is its lowest point: its diagonal
+/// upright.
+fn block_on_corner(z: f64) -> Brep {
+    let up = 1.0 / 3.0f64.sqrt();
+    // an orthonormal triad with every axis leaning up the same
+    let (a, b) = (1.0 / 2.0f64.sqrt(), 1.0 / 6.0f64.sqrt());
+    block_on(
+        &frame([5.0, 5.0, z], [0.0, -2.0 * b, up], [a, b, up]),
+        [2.0; 3],
+    )
+}
+
+fn ball(o: [f64; 3], r: f64) -> Brep {
+    made::sphere(&upright(o), mm(r), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn cylinder(f: &Frame, r: f64, len: f64) -> Brep {
+    made::cylinder(f, mm(r), mm(len), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// A cylinder lying along `y` with its axis at height `z`.
+fn rod(z: f64, r: f64) -> Brep {
+    cylinder(
+        &frame([5.0, 2.0, z], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        r,
+        5.0,
+    )
+}
+
+/// The plate of [`base`] raised by 1, with a hole of radius 2 through its middle.
+fn holed() -> Brep {
+    let hole = made::Hole {
+        centre: [5.0, 5.0],
+        radius: 2.0,
+    };
+    made::plate(
+        &upright([0.0; 3]),
+        [10.0, 10.0],
+        mm(1.0),
+        &[hole],
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// A pair of solids the distance `g` apart.
+type Pair = fn(f64) -> [Brep; 2];
+
+/// What the body says at each gap, against the truth: a touch where the gap is within the
+/// allowance, none past it, nothing left open. Both orders of the solids. The lines that
+/// are wrong.
+fn wrong(name: &str, make: Pair, form: Form) -> Vec<String> {
+    let mut out = Vec::new();
+    for k in [0.0, 0.5, 0.99, 1.5, 2.0, 3.0] {
+        for turned in [false, true] {
+            let mut two = make(k * A);
+            if turned {
+                two.reverse();
+            }
+            let b = beside(&two, None, form, false);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let f = full(&b, proofs);
+                let (touches, open) = read(&f);
+                if (touches > 0) != (k <= 1.0) || !open.is_empty() {
+                    out.push(format!(
+                        "{name} {form:?} at {k} (turned {turned}, {proofs:?}): {touches} touches, \
+                         open {open:?}, work {}",
+                        f.spent.work
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn read(f: &Findings) -> (usize, Vec<String>) {
+    let touches = |x: &&Finding| matches!(x, Finding::ShellsTouch { .. });
+    let open = f.undecided.iter().filter_map(|x| match x {
+        Undecided::ShellsTouch { a, b, why, .. } => Some(format!("{a:?} {b:?} {why:?}")),
+        _ => None,
+    });
+    (f.list.iter().filter(touches).count(), open.collect())
+}
+
+fn right(rows: &[(&str, Pair)], forms: &[Form]) {
+    let mut bad = Vec::new();
+    for &(name, make) in rows {
+        for &form in forms {
+            bad.extend(wrong(name, make, form));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+fn unit(lo: [f64; 3]) -> Brep {
+    block(lo, [1.0; 3])
+}
+
+/// Flat faces: each contact is an overlap, a corner, or an edge. Diagonal gaps are shared
+/// equally by the axes they cross.
+#[test]
+fn blocks_touch_by_their_distance() {
+    let rows: [(&str, Pair); 6] = [
+        ("block over block", |g| [base(), unit([4.0, 4.0, g])]),
+        ("flush sides", |g| {
+            [unit([0.0; 3]), unit([1.0 + g, 0.0, 0.0])]
+        }),
+        ("edges diagonal", |g| {
+            let s = 1.0 + g / 2.0f64.sqrt();
+            [unit([0.0; 3]), unit([s, s, 0.0])]
+        }),
+        ("corners diagonal", |g| {
+            let s = 1.0 + g / 3.0f64.sqrt();
+            [unit([0.0; 3]), unit([s, s, s])]
+        }),
+        ("corner over face", |g| [base(), block_on_corner(g)]),
+        ("tilted 1 degree, low edge over a face", |g| {
+            let t = 1.0f64.to_radians();
+            let (s, c) = (sin(t), cos(t));
+            [
+                base(),
+                block_on(&frame([3.0, 3.0, g], [-s, 0.0, c], [c, 0.0, s]), [2.0; 3]),
+            ]
+        }),
+    ];
+    right(&rows, &[Form::Own, Form::Net]);
+}
+
+/// Curved faces with a common normal at the gap inside both, or all along a line or band.
+#[test]
+fn round_faces_touch_by_their_distance() {
+    let rows: [(&str, Pair); 6] = [
+        ("two balls", |g| {
+            [ball([0.0; 3], 10.0), ball([20.0 + g, 0.0, 0.0], 10.0)]
+        }),
+        ("rod over a face", |g| [base(), rod(2.0 + g, 2.0)]),
+        ("rod beside a side face", |g| {
+            [
+                block([-5.0, 0.0, -1.0], [8.0 - g, 10.0, 5.0]),
+                rod(2.0, 2.0),
+            ]
+        }),
+        ("rods end to end", |g| {
+            [
+                cylinder(&upright([0.0; 3]), 2.0, 5.0),
+                cylinder(&upright([0.0, 0.0, 5.0 + g]), 2.0, 5.0),
+            ]
+        }),
+        ("rod in its bore, all round", |g| {
+            [holed(), cylinder(&upright([5.0, 5.0, -1.0]), 2.0 - g, 3.0)]
+        }),
+        ("rods crossed", |g| {
+            [
+                rod(0.0, 2.0),
+                cylinder(
+                    &frame([0.0, 5.0, 3.0 + g], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                    1.0,
+                    10.0,
+                ),
+            ]
+        }),
+    ];
+    right(&rows, &[Form::Own]);
+}
+
+/// A face against a hole's rim, a corner over an apex, and a hole wall with two near corners.
+#[test]
+fn rims_and_apexes_touch_by_their_distance() {
+    let rows: [(&str, Pair); 3] = [
+        // the ball of radius 3 rests on the rim of radius 2, all round it
+        ("ball on a hole's rim", |g| {
+            let up = ((3.0 + g) * (3.0 + g) - 4.0).sqrt();
+            [holed(), ball([5.0, 5.0, 1.0 + up], 3.0)]
+        }),
+        // every point round the apex is as near
+        ("corner over a cone's apex", |g| {
+            let cone = made::cone(
+                &upright([5.0, 5.0, -3.0]),
+                [mm(2.0), mm(0.0)],
+                mm(3.0),
+                &Document::default(),
+            )
+            .unwrap()
+            .body;
+            [cone, block_on_corner(g)]
+        }),
+        // a bar's side whose two edges are both near the wall, the second 3 A further off (a
+        // corner `e` less out to the side is `e / 4` nearer the axis)
+        ("two corners in a hole", |g| {
+            let near = ((2.0 - g) * (2.0 - g) - 0.25).sqrt();
+            let size = [2.0 * near - 0.1, 1.0 - 12.0 * A, 3.0];
+            [holed(), block([5.1 - near, 4.5, -1.0], size)]
+        }),
+    ];
+    right(&rows, &[Form::Own]);
+}
+
+/// The radius-10 ball less a strip through its middle, a pole of its surface inside each cap:
+/// the caps are apart by the strip's width, whatever the poles do (PF6524's own case, a strip
+/// of just under twice the allowance).
+#[test]
+fn caps_either_side_of_a_strip_touch_by_its_width() {
+    let doc = Document::default();
+    let mut bad = Vec::new();
+    for (k, touch) in [
+        (0.99, true),
+        (1.5, false),
+        (1.98, false),
+        (1.99, false),
+        (3.0, false),
+    ] {
+        let cap = |x: f64| {
+            made::sphere_cap(
+                &frame([0.0; 3], [0.0, 0.0, 1.0], [x, 0.0, 0.0]),
+                mm(10.0),
+                mm(k * A / 2.0),
+                &doc,
+            )
+            .unwrap()
+            .body
+        };
+        // the caps' own axis is y (`sphere_cap`): a frame whose poles are on it
+        let s = Surface::Sphere(
+            Sphere::new(
+                frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                mm(10.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let b = beside(&[cap(1.0), cap(-1.0)], Some(&s), Form::Own, false);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let f = full(&b, proofs);
+            let (touches, open) = read(&f);
+            if (touches > 0) != touch || !open.is_empty() {
+                bad.push(format!(
+                    "{k} {proofs:?}: {touches} touches, open {open:?}, work {}",
+                    f.spent.work
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Two blocks that share the vertex where their corners meet hold their contact there: no
+/// touch, as before PF6524. The same two with a vertex each do touch.
+#[test]
+fn a_shared_vertex_holds_its_contact() {
+    let two = || [unit([0.0; 3]), unit([1.0; 3])];
+    for (share, touch) in [(true, false), (false, true)] {
+        let f = full(&beside(&two(), None, Form::Own, share), Proofs::Prove);
+        let (touches, open) = read(&f);
+        assert_eq!(touches > 0, touch, "shared {share}: {:?}", f.list);
+        assert!(open.is_empty(), "shared {share}: {open:?}");
+    }
+}
