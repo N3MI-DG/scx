@@ -143517,11 +143517,10 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   a seam of both in the lens, are refused (`ThinnerThanResolution`, two pieces of the walls nowhere the resolution apart),
   some in one order alone. Main has none of them right.
 - sampled: none. retries: none. slow-downs: a plate with 64 holes against 64 pins, instructions of the operation alone:
-  where each hole's seam lies on a pin's wall +1.8% united (357.6M for 351.4M; the pin 3,714M) and +1.2% cut
-  (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
+  where each hole's seam lies on a pin's wall +1.5% united (357.8M for 352.6M; the pin 3,714M) and +1.4% cut
+  (452.5M for 446.0M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
   `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
   near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
-
 
 ## PF6537 as built (12-22): an `ARC` of a whole turn in the 2-D DXF reader
 
