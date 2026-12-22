@@ -55,6 +55,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-separate-ends-turned-fit-short`](#blend-separate-ends-turned-fit-short): two foot blends ending apart at an opening's corner fit a little short of the rim once the body is turned off the world axes.
 - [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump puts a lump nested inside it in the outside.
 - [`torus-block-boolean-volume`](#torus-block-boolean-volume): a box met with, or less, a large torus whose tube crosses it gives a body of the wrong volume.
+- [`closed-sweep-inner-corner-at-resolution-invalid`](#closed-sweep-inner-corner-at-resolution-invalid): a rectangle swept round a small closed rounded path, its inner corners left a radius of the resolution, comes out invalid or is refused.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
@@ -738,6 +739,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: reads every face in the sweep's own frame with the body's tolerances. Turned, it builds as square: chamfer 5 and round 2 at the closed form, and asked 6, it names 5 to 1e-9.
 - Evidence: `crates/scx-blend/tests/separate_ends.rs` (`a_turned_post_foot_blends_as_the_square_one`); research 88, "blend-corners3 port slice 2 as built".
 - Seen: current pin.
+
+### `closed-sweep-inner-corner-at-resolution-invalid`
+
+**A rectangle swept round a small closed rounded path, its inner corners left a radius of the resolution, comes out invalid or is refused.**
+
+- Input: the closed 40 x 20 rectangle with R2 corners, scaled by s, swept by a rectangle s high and w = 2 s - 0.00001 to either side of it, so the inner corners have a radius of 0.00001.
+- Truth: by Pappus, 2 w s (104 + 4 pi) s. An inner corner left sharp takes (1 - pi / 4) 1e-10 s off that.
+- solidcore: at s = 0.1 a body of 28 faces with its four inner corners sharp that fails its own check at `CheckLevel::All`; at 0.01 and 0.001 refused, `NotSolid` ("not a closed solid"). At 1 it builds clean, and at 0.001 with an inner radius of 0.00004.
+- scx: builds all four scales, Full check clean, each volume between the truth and the truth less four sharp corners.
+- Evidence: `crates/scx-make/tests/sc_smlib_ops_make.rs` `a_small_closed_rounded_sweep_keeps_its_volume`.
+- Seen: 784a872481.
 
 ### `near-tangent-boolean-wrong-solid`
 
