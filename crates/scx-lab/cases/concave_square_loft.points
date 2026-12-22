@@ -574,7 +574,7 @@ point seams_base_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base
-  note The design with the base outline r1: scx refuses (trace_join_uncrossed), the pin builds 5022.586729.
+  note The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586729.
   row PF6129
   mode sample
   param a0 15.0
@@ -592,10 +592,10 @@ point design_base
   param top 0.0
   pin {"area":1616.7372669475312,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852248}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base_nurbs
-  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_join_uncrossed), the pin builds 5022.586729.
+  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586729.
   row PF6129
   mode sample
   param a0 15.0
@@ -613,7 +613,7 @@ point design_base_nurbs
   param top 0.0
   pin {"area":1616.7372083476664,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852249}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point limited_sag2
   note The swell limited at sag 2: the limit asks nothing, so the loft is the default one, 5278.116014 on both kernels (PF6128).
