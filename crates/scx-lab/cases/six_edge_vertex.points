@@ -247,6 +247,22 @@ point tower_in_10
   expect known
   scx {"area":1617.0203932273178,"edges":60,"faces":26,"outcome":"warned","rank":3,"vertices":36,"volume":3674.1996217310384}
 
+point tower_9_wing_10_in
+  note Brett's report 36279402 (row PF7168): the tower drafted in 9 degrees, wing x 10 in and wing y 10 out, all six rounded. The round between the tower and wing x ends between two walls that both lean in over it, on the plane through its side edges, as at 8 and at 10. The pin refuses.
+  row PF7168
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  param taper_tower 9.0
+  param taper_wing_x 10.0
+  param taper_wing_y -10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
 point tower_in_10_nurbs
   note NURBS twin of tower_in_10: scx refuses blend_setback_fill where it builds the analytic form; the pin builds 3675.101390 from either (PF6552).
   row PF6552
