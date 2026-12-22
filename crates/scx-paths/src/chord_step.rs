@@ -24,10 +24,12 @@ use crate::Caused;
 pub const MAX_REACH_STEPS: usize = 64;
 
 /// Probes per step [`next_station`] takes along the path (the pin's figure): a bend that brings
-/// the path back within the spacing between two probes a whole step apart is not stepped over.
+/// the path back within the spacing between two probes a whole step apart is found, and one that
+/// does so between two of these is not.
 pub const PROBES_PER_STEP: usize = 8;
 
-/// Halvings [`next_station`] narrows the station down by (the pin's figure).
+/// Most halvings [`next_station`] narrows the station down by (the pin's figure). It bounds the
+/// iterations, not the width: two doubles with none between them are halved no further.
 pub const BISECTIONS: usize = 64;
 
 /// The most copies [`chord_copies`] reserves room for up front; more still come, the lists
@@ -98,11 +100,12 @@ fn point_at(point: &impl Fn(f64) -> Option<Point3>, d: f64) -> Result<Point3, Ch
         .ok_or(ChordStepError::Path)
 }
 
-/// The first distance past `s` found whose point is `step` from `s`'s in a straight line, to
-/// `1 / 2^`[`BISECTIONS`] of a step. A straight line is never longer than the path, so it is at
+/// The first distance past `s` found whose point is `step` from `s`'s in a straight line, narrowed
+/// down by up to [`BISECTIONS`] halvings. A straight line is never longer than the path, so it is at
 /// least `step` further on; from there the path is probed every `step / `[`PROBES_PER_STEP`] up
 /// to the first probe that far away, then bisected. `end` is the furthest an open path's points
-/// go, and its last probe.
+/// go and its last probe: `point` is never asked past it. An end that falls short of `step` by no
+/// more than the pin's allowance for rounding is the station.
 ///
 /// A path that comes `step` away and back within one probe is stepped over: the probes are the
 /// pin's sampling, not a proof that the station is the first.
@@ -121,18 +124,32 @@ pub fn next_station(
     if !(step.is_finite() && step > 0.0 && s.is_finite()) {
         return Err(ChordStepError::Spacing);
     }
+    if end.is_some_and(|end| s > end) {
+        return Err(ChordStepError::PastEnd);
+    }
     let at = point_at(point, s)?;
-    let near = |d: f64| Ok(point_at(point, d)?.distance(at) < step);
+    let away = |d: f64| -> Result<f64, ChordStepError> { Ok(point_at(point, d)?.distance(at)) };
+    let up_to_end = |d: f64| end.map_or(d, |end| d.min(end));
     let probe = step / PROBES_PER_STEP as f64;
-    let (mut lo, mut hi) = (s, s + step);
+    let (mut lo, mut hi) = (s, up_to_end(s + step));
     let mut tries = 0;
-    while near(hi)? {
+    loop {
+        let reached = away(hi)?;
+        if reached >= step {
+            break;
+        }
         // An open path's points stop at its end, so none past it is any further away.
-        if end.is_some_and(|end| hi >= end) {
-            return Err(ChordStepError::PastEnd);
+        if let Some(end) = end
+            && hi >= end
+        {
+            return if hi > s && step - reached <= end_allowance(end) {
+                Ok(end)
+            } else {
+                Err(ChordStepError::PastEnd)
+            };
         }
         lo = hi;
-        hi = end.map_or(hi + probe, |end| (hi + probe).min(end));
+        hi = up_to_end(hi + probe);
         tries += 1;
         if tries > MAX_REACH_STEPS * PROBES_PER_STEP {
             return Err(ChordStepError::TooTight);
@@ -140,7 +157,7 @@ pub fn next_station(
     }
     for _ in 0..BISECTIONS {
         let mid = 0.5 * (lo + hi);
-        if near(mid)? {
+        if away(mid)? < step {
             lo = mid;
         } else {
             hi = mid;
@@ -149,9 +166,9 @@ pub fn next_station(
     Ok(hi)
 }
 
-/// Whether station `s` is past an open path's `end`, beyond the pin's allowance for rounding.
-fn beyond(s: f64, end: Option<f64>) -> bool {
-    end.is_some_and(|end| s > end * (1.0 + 1e-5) + 1e-6)
+/// How far past an open path's `end` a station may come out by rounding (the pin's figures).
+fn end_allowance(end: f64) -> f64 {
+    end * 1e-5 + 1e-6
 }
 
 /// The copies of an original laid along the path by `run`, the original left out.
@@ -160,9 +177,14 @@ fn beyond(s: f64, end: Option<f64>) -> bool {
 /// the line to its own next, so every copy's far end is the next one's start. The last one, with
 /// no start after it on the path, turns with the path (`tangent`) instead.
 ///
+/// Each start is found by [`next_station`]'s probes, [`PROBES_PER_STEP`] a step, so where the path
+/// comes the spacing away and back between two probes that start is stepped over, and the copy and
+/// all after it lie further on. An open path is never asked for anything past its end; a first
+/// station past it by no more than the allowance for rounding is taken as the end.
+///
 /// # Errors
 ///
-/// Those of [`next_station`], and [`ChordStepError::PastEnd`] when the last copy starts past
+/// Those of [`next_station`], and [`ChordStepError::PastEnd`] when the original starts past
 /// [`ChordRun::end`].
 pub fn chord_copies(
     point: impl Fn(f64) -> Option<Point3>,
@@ -176,6 +198,11 @@ pub fn chord_copies(
         end,
         turned_about,
     } = *run;
+    let from = match end {
+        Some(end) if from > end + end_allowance(end) => return Err(ChordStepError::PastEnd),
+        Some(end) if from > end => end,
+        _ => from,
+    };
     let mut starts = Vec::with_capacity(count.saturating_add(1).min(MAX_PREALLOCATED));
     let mut s = from;
     starts.push(s);
@@ -183,13 +210,9 @@ pub fn chord_copies(
         s = next_station(&point, s, step, end)?;
         starts.push(s);
     }
-    if beyond(s, end) {
-        return Err(ChordStepError::PastEnd);
-    }
     // The start after the last copy, which the last one lies toward, when the path has one.
     if turned_about.is_some()
         && let Ok(after) = next_station(&point, s, step, end)
-        && !beyond(after, end)
     {
         starts.push(after);
     }

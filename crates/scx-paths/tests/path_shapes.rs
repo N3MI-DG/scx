@@ -67,6 +67,40 @@ fn an_arc_of_negative_angle_has_its_tangents_the_way_it_runs() {
     assert!(near(arc.along(1.0).unwrap().1, [0.0, -1.0, 0.0], 1e-12));
 }
 
+/// A turn of 0, of either sign, runs neither way round, so it has no direction, and an arc of
+/// sweep 0 is no path segment.
+#[test]
+fn a_turn_of_zero_has_no_direction() {
+    for angle in [0.0, -0.0] {
+        let (a, centre) = (p(2.0, 0.0, 0.0), Point3::ORIGIN);
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let arc = PathSeg::Arc {
+            a,
+            centre,
+            axis,
+            angle,
+        };
+        let helix = PathSeg::Helix {
+            a,
+            centre,
+            axis,
+            angle,
+            rise: 1.0,
+        };
+        for seg in [arc, helix] {
+            assert_eq!(seg.tangents(), None);
+            assert_eq!(seg.along(0.5), None);
+        }
+        let drawn = Seg2::Arc {
+            centre: q(0.0, 0.0),
+            radius: 2.0,
+            start: 0.0,
+            sweep: angle,
+        };
+        assert_eq!(PathSeg::of_sketch(&tilted(), &drawn), None);
+    }
+}
+
 /// Every kind of loose sketch segment on a tilted plane is the path segment through the same
 /// points: its ends, its length (a line's and an arc's in closed form) and a point inside.
 #[test]
@@ -316,6 +350,49 @@ fn an_open_path_refuses_copies_past_its_end() {
     let copies = chord_copies(path, turned, &open(3)).unwrap();
     let turns: Vec<f64> = copies.iter().map(|c| c.turn).collect();
     assert_eq!(turns, [0.0, FRAC_PI_2]);
+}
+
+/// A path along X that has points only from 0 to `end`.
+fn only_to(end: f64) -> impl Fn(f64) -> Option<Point3> {
+    move |d: f64| (0.0..=end).contains(&d).then(|| p(d, 0.0, 0.0))
+}
+
+/// The path is never asked for a point past its end: not by the first probe, a whole step on, nor
+/// for a start already past it.
+#[test]
+fn an_open_path_is_not_read_past_its_end() {
+    let next = |s, step| next_station(&only_to(1.0), s, step, Some(1.0));
+    assert_eq!(next(0.0, 2.0), Err(ChordStepError::PastEnd));
+    assert_eq!(next(2.0, 0.5), Err(ChordStepError::PastEnd));
+    assert_eq!(next(1.0, 0.5), Err(ChordStepError::PastEnd));
+    assert_eq!(next(0.25, 0.75), Ok(1.0));
+    let open = |from, count| ChordRun {
+        from,
+        end: Some(1.0),
+        ..run(0.75, count)
+    };
+    let lay = |r: &ChordRun| chord_copies(only_to(1.0), along_x(), r);
+    assert_eq!(lay(&open(0.0, 3)), Err(ChordStepError::PastEnd));
+    assert_eq!(lay(&open(2.0, 1)), Err(ChordStepError::PastEnd));
+    // past the end by a rounding is the end
+    assert_eq!(lay(&open(1.0 + 1e-9, 1)), Ok(Vec::new()));
+}
+
+/// Three steps of 0.1 come to 0.30000000000000004, past an end at 0.3 by the rounding: the last
+/// copy still fits, and starts at the end.
+#[test]
+fn a_copy_that_meets_the_end_but_for_rounding_starts_there() {
+    let open = |count| ChordRun {
+        end: Some(0.3),
+        ..run(0.1, count)
+    };
+    let copies = chord_copies(only_to(0.3), along_x(), &open(4)).unwrap();
+    assert_eq!(copies.len(), 3);
+    assert_eq!(copies.last().map(|c| c.station), Some(0.3));
+    assert_eq!(
+        chord_copies(only_to(0.3), along_x(), &open(5)),
+        Err(ChordStepError::PastEnd)
+    );
 }
 
 /// (0,0) to (8,0) to (8,8) to (4,8), 20 long: the point 14 along, (8,6), is 10 from the start,

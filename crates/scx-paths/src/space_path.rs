@@ -534,7 +534,8 @@ pub enum PathSeg {
         centre: Point3,
         /// The axis (not necessarily unit).
         axis: Vec3,
-        /// The turn, signed.
+        /// The turn, signed. An arc that turns by 0 runs no way: it has no direction
+        /// ([`PathSeg::tangents`], [`PathSeg::along`]).
         angle: f64,
     },
     /// A helix: as an arc, turning `angle` about `axis` (right hand) from `a`, rising `rise`
@@ -547,7 +548,7 @@ pub enum PathSeg {
         centre: Point3,
         /// The axis (not necessarily unit).
         axis: Vec3,
-        /// The turn, signed.
+        /// The turn, signed; 0 as for an arc.
         angle: f64,
         /// The rise along the unit axis per radian turned.
         rise: f64,
@@ -598,11 +599,17 @@ fn helix_point(a: Point3, centre: Point3, k: Vec3, rise: f64, phi: f64) -> (Poin
     (foot + r + k * (rise * phi), r)
 }
 
+/// The way a turn of `angle` runs round its axis, 1 or -1; `None` for a turn of 0, which runs
+/// neither way (`signum` alone gives a zero the sign it is written with).
+fn way_round(angle: f64) -> Option<f64> {
+    (angle != 0.0).then(|| angle.signum())
+}
+
 /// A helix's unit direction of travel where its radial vector is `radial`: the turn's
 /// derivative `k x radial + k rise`, against it where the turn is negative.
 fn helix_tangent(k: Vec3, radial: Vec3, rise: f64, angle: f64) -> Option<Vec3> {
     Some(
-        ((k.cross(radial) + k * rise) * angle.signum())
+        ((k.cross(radial) + k * rise) * way_round(angle)?)
             .normalized()?
             .as_vec(),
     )
@@ -644,7 +651,8 @@ impl PathSeg {
         }
     }
 
-    /// Unit directions of the path where the segment starts and ends.
+    /// Unit directions of the path where the segment starts and ends. `None` for a segment that
+    /// has none: a line between equal points, an arc or a helix that turns by 0.
     #[must_use]
     pub fn tangents(&self) -> Option<(Vec3, Vec3)> {
         match *self {
@@ -661,7 +669,7 @@ impl PathSeg {
                 let k = axis.normalized()?.as_vec();
                 let end = rotate_about(a, centre, k, angle);
                 // a negative angle runs the other way round the axis
-                let way = angle.signum();
+                let way = way_round(angle)?;
                 Some((
                     (k.cross(a - centre) * way).normalized()?.as_vec(),
                     (k.cross(end - centre) * way).normalized()?.as_vec(),
@@ -767,7 +775,7 @@ impl PathSeg {
                 let p = rotate_about(a, centre, k, angle * f);
                 Some((
                     p,
-                    (k.cross(p - centre) * angle.signum())
+                    (k.cross(p - centre) * way_round(angle)?)
                         .normalized()?
                         .as_vec(),
                 ))
@@ -989,7 +997,8 @@ impl PathSeg {
     /// A loose sketch segment of `frame`'s plane as the path segment that is the same curve: a
     /// line, an arc about the plane's normal, or the rational Bezier span of a cubic, conic or
     /// Bezier on the same parameter (an affine image keeps the weights). `None` for a span that
-    /// does not evaluate (a control not finite, a conic's weight not above zero).
+    /// does not evaluate (a control not finite, a conic's weight not above zero) and for an arc of
+    /// sweep 0.
     ///
     /// [`PathSeg::of_segment`] is the same of a checked segment, which holds an ellipse's arc by
     /// its axes and so gives no span for it.
@@ -1005,7 +1014,7 @@ impl PathSeg {
             Seg2::Arc { centre, sweep, .. } => Some(Self::Arc {
                 a: w(s.start()?),
                 centre: w(centre),
-                axis: frame.z().as_vec() * sweep.signum(),
+                axis: frame.z().as_vec() * way_round(sweep)?,
                 angle: sweep.abs(),
             }),
             Seg2::Cubic { p0, p1, p2, p3 } => span(&[p0, p1, p2, p3].map(|p| (p, 1.0))),

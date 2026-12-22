@@ -17,8 +17,8 @@
 //! (tangency-labs/smlib@11ea2d9); see [`super`] for the table.
 //!
 //! Deviations: the widening and the products whose result is subnormal are computed
-//! without a subnormal operation (the widening in floating point scaled into the normal
-//! range, the products in integers), bit for bit the same values (an Intel core's microcode
+//! without a subnormal operation (both in floating point scaled into the normal
+//! range), bit for bit the same values (an Intel core's microcode
 //! assist on every subnormal result made them 17 to 25 times slower; [`round_up`],
 //! `product`).
 
@@ -67,7 +67,7 @@ const WIDEN_TINY: f64 = 9.0e-293;
 /// For `0 < |x| <` [`WIDEN_TINY`] (every end of an interval that holds 0 is about 1e-300
 /// from it) the product `|x| * 2.3e-16` is subnormal, and an Intel core takes a microcode
 /// assist for every subnormal result: 28 ns against 1.6 ns for a normal one, which was
-/// most of a G^n certificate's time. There it is computed in integers as the floating
+/// most of a G^n certificate's time. There it is computed as the floating
 /// operations round it: the product rounded once to the subnormal grid (`2^-1074`, ties
 /// to even), then the sum with 1e-300 rounded to 1e-300's grid (ties to an even
 /// significand). Every other `x` (0, a normal product, infinities, NaN) takes the

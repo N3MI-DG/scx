@@ -924,6 +924,9 @@ impl Extent3d {
     /// `true` where `origin` or `dir` is not finite.
     #[must_use]
     pub fn can_meet_ray(&self, origin: Point3, dir: Vec3) -> bool {
+        if !origin.is_finite() || !dir.is_finite() {
+            return true;
+        }
         let (mut t_lo, mut t_hi) = (0.0_f64, f64::INFINITY);
         for (oo, dd, min, max) in [
             (origin.x, dir.x, self.min.x, self.max.x),
@@ -936,7 +939,6 @@ impl Extent3d {
                 }
                 continue;
             }
-            // (the whole line for a number that is not finite)
             let t = Ivl::new(min, max).sub_ulp(oo.into()).div_ulp(dd.into());
             t_lo = t_lo.max(t.lo);
             t_hi = t_hi.min(t.hi);
@@ -1243,6 +1245,15 @@ mod tests {
         assert!(b.can_meet_ray(p(f64::NAN, 0.0, 0.0), up));
         assert!(b.can_meet_ray(p(0.0, 0.0, 0.0), v(f64::INFINITY, 0.0, 1.0)));
         assert!(b.can_meet_ray(p(0.0, 0.0, 0.0), v(0.0, f64::NAN, 1.0)));
+        // a number that is not finite wins over a slab that alone refuses the ray
+        let unit = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        let along_yz = v(0.0, 1.0, 1.0);
+        assert!(!unit.can_meet_ray(p(2.0, 0.0, 0.0), along_yz));
+        assert!(unit.can_meet_ray(p(2.0, f64::NAN, 0.0), along_yz));
+        assert!(unit.can_meet_ray(p(2.0, 0.0, 0.0), v(0.0, 1.0, f64::NAN)));
+        for far in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(unit.can_meet_ray(p(far, 0.0, 0.0), along_yz));
+        }
     }
 
     /// The entry is the distance along the ray to the padded box (the pad here is 1e-4, the

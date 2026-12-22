@@ -141805,6 +141805,11 @@ SolidCraft's `cad_geom::{path, chord_step, lean_geom}` at the pin 784a872481 ont
   its joints, so a path mixing such an arc with a free span was read as turning back there.
 - `scx_paths::chord_step` (new): `next_station`, `chord_copies`. The pin's eight parameters are a
   `ChordRun`; `orient` and its normal are one `turned_about`; its `Invalid` is `Spacing` or `Path`.
+  Unlike the pin's, the path is never asked for a point past its `end` (the pin's first probe, a whole
+  step on, was); an end short of the step by the pin's allowance for rounding is the station. The
+  probes can step over a point the spacing away, in `chord_copies` as in `next_station`.
+- An arc or helix that turns by 0 has no direction (`tangents`, `along`: `None`), and `of_sketch` gives
+  no segment for an arc of sweep 0: `signum` had read a way from the zero's sign.
 - `scx_paths::lean_wall` (new): `LeanWall`, `turn_share`, `slid_off`, with `UnitVec3` directions.
 - `scx_drawing::dash_phase` (new): `DashPhase`, a piece given as a `DashPiece`.
 - Replaced by what scx had: `PathSpan`'s ends, length, `along`, reversal, placement and points
@@ -141855,7 +141860,8 @@ SolidCraft's `cad_geom::interval` at the pin 784a872481. scx already held its ar
   form keeps a finite lower one, so it is the tighter there, and difftest `v_ops` records its bits.
 - `Extent3d::can_meet_ray`: the pin's `ray_bounds` and `ray_meets_triangle_bounds`, a certified slab test
   with no margin. `meets_ray` pads by 1e-4 at least, so it cannot stand in for it: the app asks it
-  before a triangle's signed volumes, which cancel far from a tiny triangle.
+  before a triangle's signed volumes, which cancel far from a tiny triangle. `true` for any number
+  that is not finite, whichever slab holds it.
 - Replaced by what scx had: the pin's second interval, `Interval` (`Ivl`'s `*_ulp` operations);
   `box3` (`Vec3<Ivl>`); `gamma`, `UNIT` (`scx_num::certified`); `next_up`, `next_down` (`f64`'s own).
 - Left: `tan_certified` (row PF4931).

@@ -23,7 +23,9 @@
 //! the arc's one end to its other, each point of the arc has a point of the span near it.
 //! The bounds hold over the whole stretch, with no sampling; the coefficients are plain doubles,
 //! their rounding allowed for by a share of the size of the terms (`SLACK`, the pin's figure:
-//! 2^-40, against a few hundred roundings of 2^-53 in a product of degree 18).
+//! 2^-40, against a few hundred roundings of 2^-53 in a product of degree 18). That share is an
+//! allowance, not outward rounding: a turn back smaller than it passes, so that the span never
+//! turns back is not certified.
 //!
 //! | pin (`cad_geom::arc_fit`) | here |
 //! |---|---|
@@ -409,8 +411,8 @@ impl Track {
         }
     }
 
-    /// Whether `cell` is proved to lie within `room` of the piece and to run along it without
-    /// turning back, halved as often as it takes; not once a point of it lies further off.
+    /// Whether `cell` is held within `room` of the piece and to running along it without
+    /// turning back, but for [`SLACK`], halved as often as it takes; not once a point of it lies further off.
     fn holds(&self, cell: &Cell, room: f64, depth: u32) -> bool {
         if self.bound(cell) <= room && self.advances(cell) {
             return true;
