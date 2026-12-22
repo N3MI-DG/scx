@@ -393,7 +393,9 @@ fn fill(
     let tol = tolerance.mm();
     let res = some(Resolution::new(tolerance * 2.0))?;
     let proofs = cx.settings.proofs;
-    let top = match crate::flat::proved_plane(body, foot.top, Accuracy::ZERO, budget, cx.stop) {
+    // the top as a net is the plane it is proved within the resolution of
+    let flat = some(Accuracy::new(tolerance))?;
+    let top = match crate::flat::proved_plane(body, foot.top, flat, budget, cx.stop) {
         Ok(p) => some(p)?,
         Err(crate::flat::Halt::Exhausted(x)) => return Err(x.into()),
         Err(crate::flat::Halt::Stopped) => return Err(Halt::End(InsertError::Stopped)),

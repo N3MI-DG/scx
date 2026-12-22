@@ -2,6 +2,8 @@
 //! Row `PF6388`: the foot of a low box on a ball, as nets, rounded past the box's own height:
 //! the rounds stop at the top's plane, as on the analytic body.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -55,7 +57,7 @@ fn twin(w: f64, d: f64, proofs: Proofs) -> (Brep, Vec<EdgeId>) {
             let on: Vec<bool> = e.fins().map(|f| on_ball(f.face)).collect();
             on.len() == 2 && on[0] != on[1]
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     (scx_bodyq::nurbs_twin(&solid, &[]).unwrap().body, edges)
 }
@@ -102,11 +104,11 @@ fn capped(w: f64, d: f64, r: f64, truth: f64, proofs: Proofs) {
 /// quadrature (as the analytic body's rows `PF6346` and `PF5763` take it).
 #[test]
 fn a_foot_round_on_nets_past_a_low_box_s_top_is_capped_by_it() {
-    capped(2.0, 8.0, 1.0, 4204.226_831_932_7, Proofs::Sample);
+    capped(2.0, 8.0, 1.0, 4_204.226_831_932_7, Proofs::Sample);
 }
 
 /// The same under Prove.
 #[test]
 fn a_foot_round_on_nets_past_a_low_box_s_top_is_capped_by_it_in_prove() {
-    capped(2.0, 8.0, 1.0, 4204.226_831_932_7, Proofs::Prove);
+    capped(2.0, 8.0, 1.0, 4_204.226_831_932_7, Proofs::Prove);
 }
