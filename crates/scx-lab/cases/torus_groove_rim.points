@@ -288,7 +288,7 @@ point after_rim_chamfer_0_1
   scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25.
+  note The lower rim chamfered 1, then the lower junction rounded 0.25: both refuse. scx names the largest size its contacts allow.
   row PF6364
   mode sample
   param blend chamfer
@@ -306,7 +306,7 @@ point after_rim_chamfer_0_25
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point junction_chamfer_1
   note The upper junction circle chamfered 1, each foot 1 along its face's arc (D59). truth=6575.787464 tol=1e-4: the base 6545.677824 + 30.109640 (Green's theorem in the (rho, z) half plane; the groove's 5626.283253 by shells). The pin's chord law adds 30.178212.
