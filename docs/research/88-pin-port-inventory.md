@@ -143824,7 +143824,17 @@ kinds: `seam::cut_of` takes the surface's `seam_frame`, proves the face's own cu
 starts the surface at the cut by the rigid turn about its axis (`Rotation::surface`, the map `turned_surface` already
 used for this kind). A cut not proved on one half-plane is refused with `CutShape`: the frame of such a revolution has
 no one angle for its seam. `spread_on` now reads every curve kind: an ellipse as a circle, by the exact ranges of
-its two coordinates, an arc of a parabola or a hyperbola by the triangle of its ends' tangents.
+its two coordinates, an arc of a parabola or a hyperbola by its three controls as a rational quadratic.
+
+The middle control is read from the conic's own form (`seam::Controls`): `F a b` and `F (a + b)` along a parabola's axes over
+`[a, b]`; a hyperbola's or an ellipse's own functions at the middle of the span over the even one at half of it. Each
+control's coordinate is enclosed term by term along the direction asked for, and a cut not proved within its reach by
+those enclosures is refused. It replaces the meeting point of the end tangents solved in space, where the rounding of
+one large coordinate reached the others: a parabola's arc 2^42 up the axis, 1.197e-5 off its half-plane, passed for
+5e-6. `Hull` took the same solved point for every conic and now takes the same controls, its reach widened by their
+enclosures' width; an arc too straight for its tangents to be crossed no longer counts as the whole turn.
+Tests: `seam::tests::an_open_conic_s_low_arc_is_bounded_whatever_its_height`, `a_hull_holds_an_arc_far_from_its_conic_s_vertex`,
+`a_conic_s_hull_holds_its_points`.
 
 `CutShape` never reaches a user as an operation's error. Every caller (the offset's and the replacement's turns clear
 of the loops, the Boolean's seam lift, the blend's turns off a seam) leaves a seam it cannot turn where it is and goes
