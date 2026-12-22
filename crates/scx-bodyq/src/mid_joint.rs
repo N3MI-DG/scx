@@ -10,14 +10,15 @@
 //! plane of a face that closes its wall at a slant (a bevelled top, a cut end): an edge's target
 //! is a line, whatever the angle the walls meet at (#32890). Which edges lie along a wall's edge
 //! seen on the halfway plane is [`polygon_sides_along`]; which already lie on a line is
-//! [`polygon_sides_on_line`]; what a move did, or why it was not made, is [`Moved`].
+//! [`polygon_sides_on_line`]; what a move did, or why it was not made, is [`Moved`]. An edge that drifts from the line past
+//! coincidence is moved only for a caller that says by how much ([`move_edge_onto_line_within`]).
 //!
 //! A sheet is a polygon of straight edges in one plane, as a list of 3-D corners in order.
 //!
 //! | pin (`surface::mid_joint`) | here |
 //! |---|---|
 //! | planes parallel within the kernel's half degree | parallel when the planes stay within coincidence over the [`Near`]'s reach |
-//! | edge and neighbours "parallel" within the same angle | each over its own edge's length, with the caller's coincidence |
+//! | edge and neighbours "parallel" within the same angle | each over its own edge's length, with the caller's coincidence; the edge moved also within a drift the caller allows, its corners then going no farther than the travel the caller allows ([`MoveLimits`]), where the pin has no such limit |
 //! | `sides_along`: a side parallel to the line within the half degree, both its ends within the slack | both ends within the slack, and the side's drift from the line over its own length too; named [`polygon_sides_along`] ([`sides_along`](crate::sides_along) reads a wall's curve) |
 //! | `EdgeMove::NotParallel` for the edge or one beside it | [`Moved::EdgeNotParallel`], [`Moved::NeighbourParallel`] |
 //! | `planes_angle`'s `parallel`: the angle effectively zero, not a kink inside the half degree that places no line | parallel over the reach, exactly when [`planes_meeting`] says so: a slight kink meets in a line here |
@@ -137,6 +138,40 @@ pub enum Moved {
         /// The edge that would be crossed.
         edge: usize,
     },
+    /// The move would leave a simple outline, but takes a corner farther (by more than
+    /// coincidence) than the caller's [`MoveLimits::travel`]. Not moved. Never the answer without such a limit.
+    TooFar,
+}
+
+/// What a caller allows a move onto a line, past an edge along the line within coincidence.
+/// Both are distances for this one move: a caller that reads "parallel" as an angle gives the
+/// edge's length times the angle's sine as its `drift`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveLimits {
+    /// How far the edge may drift from the line's direction over its own length (transversely)
+    /// and still be moved. One within the coincidence is always along the line.
+    pub drift: Length,
+    /// How far either corner may slide along the edge beside it, however small the drift: a
+    /// neighbour at a shallow angle to the line carries a corner far for a short way across. It
+    /// counts against every move, one whose edge is exactly parallel to the line too, so it
+    /// must cover the extension or trim the caller means to make.
+    pub travel: Length,
+}
+
+/// A move onto a line under a caller's limits ([`move_edge_onto_line_within`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveWithin {
+    /// The polygon moved, or why it was not.
+    pub moved: Moved,
+    /// How far the edge's first and second corner each slide to the line (moved, or not made
+    /// for where they would come to lie); none when a corner's place on the line was not found.
+    pub travel: Option<[Length; 2]>,
+    /// The corner (its index) that keeps the move from being made: the edge's corner that slides
+    /// along the edge named, or, where that is the moved edge itself or the travel is too far,
+    /// the one that slides farther (the first when they slide alike). None for a move made and
+    /// for an edge that does not run along the line, or that has no length, where no one corner
+    /// is at fault.
+    pub limiting: Option<usize>,
 }
 
 /// What [`polygon_sides_along`] looks for a polygon's sides along.
@@ -234,8 +269,8 @@ pub fn polygon_sides_on_line(
     polygon_sides_along(polygon, &SideLine::Line(*line), coincidence)
 }
 
-/// The first edge of `polygon` (planar, `u` and `w` unit vectors spanning its plane from
-/// `origin`) that one of the edges `changed` crosses, other than the edges beside that one. Only
+/// The first of the edges `changed` that crosses an edge of `polygon` (planar, `u` and `w` unit
+/// vectors spanning its plane from `origin`) other than those beside it, and the edge it crosses. Only
 /// a proper crossing counts: each edge's ends lie more than `coin` either side of the other's
 /// line, so an edge touching another, or one of no length, crosses nothing.
 // perf: every edge against the three a move changed, once per move (the pin's own scan).
@@ -244,7 +279,7 @@ fn crossed(
     changed: [usize; 3],
     (origin, u, w): (Point3, Vec3, Vec3),
     coin: f64,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     type Flat = [f64; 2];
     let n = polygon.len();
     let flat = |i: usize| -> Option<Flat> {
@@ -270,6 +305,7 @@ fn crossed(
         (0..n)
             .filter(|j| *j != c && *j != before(c, n) && *j != next(c, n))
             .find(|j| side(*j).is_some_and(|other| parts(mine, other) && parts(other, mine)))
+            .map(|j| (c, j))
     })
 }
 
@@ -319,6 +355,52 @@ pub fn move_edge_onto_line(
     line: &Line3,
     coincidence: Length,
 ) -> Result<Moved, BodyqError> {
+    move_edge(polygon, edge, line, coincidence, None).map(|m| m.moved)
+}
+
+/// [`move_edge_onto_line`] for an edge the caller lets drift from the line, and no farther than
+/// the caller lets its corners go: how far each corner slides, and which one keeps a move from
+/// being made. The coincidence still decides everything else, the plane the line lies in and
+/// whether an edge beside it reaches the line among them. A move that fails for more than one
+/// reason is said to fold or to cross before it is said to go too far.
+///
+/// # Errors
+///
+/// As [`move_edge_onto_line`], and for a limit that is not finite
+/// ([`NotFinite`](BodyqRefusal::NotFinite)) or is negative
+/// ([`NotPositive`](BodyqRefusal::NotPositive)).
+pub fn move_edge_onto_line_within(
+    polygon: &[Point3],
+    edge: usize,
+    line: &Line3,
+    coincidence: Length,
+    limits: &MoveLimits,
+) -> Result<MoveWithin, BodyqError> {
+    for limit in [limits.drift, limits.travel] {
+        if finite(limit.mm())? < 0.0 {
+            return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
+        }
+    }
+    move_edge(polygon, edge, line, coincidence, Some(limits))
+}
+
+/// The one move of [`move_edge_onto_line`] (no `limits`: the edge along the line within
+/// coincidence, its corners going as far as the line is) and [`move_edge_onto_line_within`].
+fn move_edge(
+    polygon: &[Point3],
+    edge: usize,
+    line: &Line3,
+    coincidence: Length,
+    limits: Option<&MoveLimits>,
+) -> Result<MoveWithin, BodyqError> {
+    // Not made before both corners' places on the line are known.
+    let not_made = |moved: Moved, limiting: Option<usize>| {
+        Ok(MoveWithin {
+            moved,
+            travel: None,
+            limiting,
+        })
+    };
     let n = polygon.len();
     if n < 3 || edge >= n {
         return Err(BodyqError::Refused(BodyqRefusal::Corners));
@@ -338,26 +420,41 @@ pub fn move_edge_onto_line(
     let (k, k1) = (edge, next(edge, n));
     let (a, b) = (corner(k)?, corner(k1)?);
     if a.distance(b) <= coin {
-        return Ok(Moved::Collapsed { edge: k });
+        return not_made(Moved::Collapsed { edge: k }, None);
     }
-    if unit3(b - a)?.cross(along).length() * a.distance(b) > coin {
-        return Ok(Moved::EdgeNotParallel);
+    let drift = limits.map_or(coin, |l| l.drift.mm().max(coin));
+    if unit3(b - a)?.cross(along).length() * a.distance(b) > drift {
+        return not_made(Moved::EdgeNotParallel, None);
     }
     let (kp, kq) = (before(k, n), next(k1, n));
     let (p, q) = (corner(kp)?, corner(kq)?);
-    for (from, to, edge) in [(p, a, kp), (b, q, k1)] {
+    for (from, to, edge, slides) in [(p, a, kp, k), (b, q, k1, k1)] {
         if from.distance(to) <= coin {
-            return Ok(Moved::Collapsed { edge });
+            return not_made(Moved::Collapsed { edge }, Some(slides));
         }
     }
     let target = (line.point, along);
     let new_a = match cross((p, a), target, coin, kp)? {
         Ok(x) => x,
-        Err(m) => return Ok(m),
+        Err(m) => return not_made(m, Some(k)),
     };
     let new_b = match cross((q, b), target, coin, k1)? {
         Ok(x) => x,
-        Err(m) => return Ok(m),
+        Err(m) => return not_made(m, Some(k1)),
+    };
+    let (slid_a, slid_b) = (a.distance(new_a), b.distance(new_b));
+    let farther = if slid_b > slid_a { k1 } else { k };
+    // The answer once both places are known; `on` is the changed edge at fault.
+    let answer = |moved: Moved, on: Option<usize>| {
+        Ok(MoveWithin {
+            moved,
+            travel: Some([slid_a, slid_b].map(Length::from_mm)),
+            limiting: on.map(|on| match on {
+                on if on == kp => k,
+                on if on == k1 => k1,
+                _ => farther,
+            }),
+        })
     };
     // A corner slid back past the far corner of its edge turns that edge round, and one slid
     // past the other moved corner turns the moved edge round; one slid onto it (an edge that
@@ -369,7 +466,7 @@ pub fn move_edge_onto_line(
         (new_b - new_a, unit3(b - a)?, k),
     ] {
         if kept.dot(way) < -coin {
-            return Ok(Moved::Folds { edge });
+            return answer(Moved::Folds { edge }, Some(edge));
         }
     }
     let moved: Vec<Point3> = polygon
@@ -387,10 +484,14 @@ pub fn move_edge_onto_line(
         .collect();
     // The polygon's plane holds the line and the edge before the moved one, which cross.
     let across = unit3(before_a.cross(along))?.cross(along);
-    if let Some(edge) = crossed(&moved, [kp, k, k1], (new_a, along, across), coin) {
-        return Ok(Moved::Crosses { edge });
+    if let Some((on, edge)) = crossed(&moved, [kp, k, k1], (new_a, along, across), coin) {
+        return answer(Moved::Crosses { edge }, Some(on));
     }
-    Ok(Moved::Polygon(moved))
+    // Two distances within coincidence are one: a travel given as the distance moved is enough.
+    if limits.is_some_and(|l| slid_a.max(slid_b) > l.travel.mm() + coin) {
+        return answer(Moved::TooFar, Some(k));
+    }
+    answer(Moved::Polygon(moved), None)
 }
 
 /// The angle between two planes ([`planes_angle`]).

@@ -142569,3 +142569,20 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   the kernel's; tests/mid_walls.rs drives the helpers in that order.
 - No proof modes: plain arithmetic on corners, the same under Prove and Sample. sampled: none. retries: none.
 - Tests: tests/mid_walls.rs (the pin's unit tests, and SolidCraft's walls to closed forms).
+
+### PF6522 as built (12-22): an edge drafted off the joint line is moved within the caller's limits (#32890)
+
+- `scx_bodyq::move_edge_onto_line_within` with `MoveLimits { drift, travel }`, answering `MoveWithin { moved, travel,
+  limiting }`. `move_edge_onto_line` is the same move with no limits: its answers are unchanged.
+- `drift`: the transverse change the edge may have over its own length. A caller gives the pin's half degree as
+  `L sin(0.5 deg)`; the kernel holds no angle tolerance. `travel`: how far either corner may slide along its neighbour,
+  checked against where the corners really come to lie.
+- Travel does not decide which edges are eligible: 3 degrees off over 1 mm moves each end only 0.026 mm, and 0.4 degrees
+  over 100 mm moves each 0.35 mm.
+- Unchanged: coincidence for the plane check and for whether a neighbour reaches the line; folds, edges already closed up
+  and crossings are not made. An edge that a move shrinks to nothing is still made, as before (a rib as tall as its plate
+  is absorbed).
+- Differs from the pin on purpose where the travel limit binds: the pin has none and makes the move; here it is `TooFar`,
+  with both distances and the corner that goes farther. An edge shorter than `coincidence / sin(0.5 deg)` counts as along
+  the line up to coincidence, where the pin reads its angle.
+- sampled: none. retries: none. Tests: tests/mid_move_limits.rs.

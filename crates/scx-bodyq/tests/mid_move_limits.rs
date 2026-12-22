@@ -1,0 +1,229 @@
+// Written for solidcorex. Apache-2.0.
+//! Moving a sheet's edge onto a line under the caller's limits (PF6522): an edge drafted by a
+//! fraction of a degree along the joint is moved for a caller that allows the drift, one 3
+//! degrees off is not, no corner goes farther than the caller lets it, and a move that is not
+//! made names the corner that keeps it from being made. Every expected place and distance is
+//! worked out beside its case.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use crate::along_common::doc;
+use scx_bodyq::{
+    BodyqError, BodyqRefusal, Line3, MoveLimits, MoveWithin, Moved, Near, move_edge_onto_line,
+    move_edge_onto_line_within,
+};
+use scx_num::fmath;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::{Point3, Vec3};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p(x: f64, y: f64) -> Point3 {
+    Point3::new(x, y, 0.0)
+}
+
+fn coin() -> Length {
+    let none = Accuracy::ZERO;
+    Near::of(doc().resolution(), none, none, mm(1.0))
+        .unwrap()
+        .coincidence()
+}
+
+/// The line along x at `y`.
+fn at(y: f64) -> Line3 {
+    Line3 {
+        point: p(0.0, y),
+        direction: Vec3::new(1.0, 0.0, 0.0),
+    }
+}
+
+fn limits(drift: f64, travel: f64) -> MoveLimits {
+    MoveLimits {
+        drift: mm(drift),
+        travel: mm(travel),
+    }
+}
+
+fn within(sheet: &[Point3], edge: usize, line: &Line3, l: MoveLimits) -> MoveWithin {
+    move_edge_onto_line_within(sheet, edge, line, coin(), &l).unwrap()
+}
+
+fn strict(sheet: &[Point3], edge: usize, line: &Line3) -> Moved {
+    move_edge_onto_line(sheet, edge, line, coin()).unwrap()
+}
+
+/// How far the two corners slide, to 1e-12 of `want`.
+fn slides(got: &MoveWithin, want: [f64; 2]) {
+    let [a, b] = got.travel.expect("both corners meet the line");
+    assert!((a.mm() - want[0]).abs() < 1e-12, "{a:?} {want:?}");
+    assert!((b.mm() - want[1]).abs() < 1e-12, "{b:?} {want:?}");
+}
+
+/// A sheet `size` square whose bottom is turned by `deg` about its middle, on y = 0; its sides
+/// stand square to that line. Each end lies `size / 2 tan(deg)` off it, given second.
+fn drafted(size: f64, deg: f64) -> ([Point3; 4], f64) {
+    let off = size / 2.0 * fmath::tan(deg.to_radians());
+    (
+        [p(0.0, -off), p(size, off), p(size, size), p(0.0, size)],
+        off,
+    )
+}
+
+/// The drift half a degree makes over the first edge of `sheet` (the pin's angular tolerance).
+fn half_degree(sheet: &[Point3]) -> f64 {
+    sheet[0].distance(sheet[1]) * fmath::sin(0.5_f64.to_radians())
+}
+
+#[test]
+fn an_edge_drafted_by_less_than_the_drift_allowed_is_moved_at_either_size() {
+    for size in [1.0, 100.0] {
+        let (sheet, off) = drafted(size, 0.4);
+        assert_eq!(strict(&sheet, 0, &at(0.0)), Moved::EdgeNotParallel);
+        let drift = half_degree(&sheet);
+        let got = within(&sheet, 0, &at(0.0), limits(drift, off));
+        let Moved::Polygon(moved) = &got.moved else {
+            panic!("{size}: {got:?}")
+        };
+        assert!(moved[0].distance(p(0.0, 0.0)) < 1e-12);
+        assert!(moved[1].distance(p(size, 0.0)) < 1e-12);
+        assert_eq!(moved[2..], sheet[2..]);
+        slides(&got, [off, off]);
+        assert_eq!(got.limiting, None);
+        // Allowed half that travel, it stays: the drift alone does not let it go.
+        let short = within(&sheet, 0, &at(0.0), limits(drift, off / 2.0));
+        assert_eq!(short.moved, Moved::TooFar);
+        slides(&short, [off, off]);
+        assert!(short.limiting.is_some());
+    }
+}
+
+/// SolidCraft's drafted isogrid keeps an edge 3 degrees off its joint line unjoined.
+#[test]
+fn an_edge_three_degrees_off_is_not_moved_however_far_it_may_travel() {
+    for size in [1.0, 100.0] {
+        let (sheet, off) = drafted(size, 3.0);
+        let got = within(&sheet, 0, &at(0.0), limits(half_degree(&sheet), 1e3));
+        let want = MoveWithin {
+            moved: Moved::EdgeNotParallel,
+            travel: None,
+            limiting: None,
+        };
+        assert_eq!(got, want);
+        // It is the drift that keeps it: the ends are only `off` from the line (0.026 at 1).
+        let drift = sheet[0].distance(sheet[1]) * fmath::sin(3.1_f64.to_radians());
+        let got = within(&sheet, 0, &at(0.0), limits(drift, off));
+        assert!(matches!(got.moved, Moved::Polygon(_)), "{got:?}");
+    }
+}
+
+#[test]
+fn an_edge_parallel_to_the_line_goes_as_far_as_it_may_and_no_farther() {
+    let sheet = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
+    let got = within(&sheet, 0, &at(-5.0), limits(0.0, 5.0));
+    // The same polygon as the caller who gives no limits has.
+    assert_eq!(got.moved, strict(&sheet, 0, &at(-5.0)));
+    assert!(matches!(got.moved, Moved::Polygon(_)));
+    slides(&got, [5.0, 5.0]);
+    let short = within(&sheet, 0, &at(-5.0), limits(0.0, 4.9));
+    assert_eq!(short.moved, Moved::TooFar);
+    slides(&short, [5.0, 5.0]);
+    assert_eq!(short.limiting, Some(0));
+}
+
+#[test]
+fn a_shallow_edge_beside_it_carries_its_corner_far_and_is_named() {
+    // The edge after the bottom rises 1 in 100, so the bottom moved down by 0.01 takes its
+    // second corner back to (9, -0.01): sqrt(1 + 0.01^2) along that edge.
+    let sheet = [p(0.0, 0.0), p(10.0, 0.0), p(110.0, 1.0), p(0.0, 10.0)];
+    let far = fmath::hypot(1.0, 0.01);
+    let got = within(&sheet, 0, &at(-0.01), limits(0.0, 1.1));
+    let Moved::Polygon(moved) = &got.moved else {
+        panic!("{got:?}")
+    };
+    assert!(moved[1].distance(p(9.0, -0.01)) < 1e-9);
+    let [a, b] = got.travel.unwrap();
+    assert!((a.mm() - 0.01).abs() < 1e-12 && (b.mm() - far).abs() < 1e-9);
+    let short = within(&sheet, 0, &at(-0.01), limits(0.0, 0.5));
+    assert_eq!((short.moved, short.limiting), (Moved::TooFar, Some(1)));
+    // Beside an edge along the line itself the corner meets the line nowhere.
+    let flat = [p(0.0, 0.0), p(10.0, 0.0), p(20.0, 0.0), p(0.0, 10.0)];
+    let got = within(&flat, 0, &at(-0.01), limits(0.0, 1e3));
+    assert_eq!(got.moved, Moved::NeighbourParallel { edge: 1 });
+    assert_eq!((got.travel, got.limiting), (None, Some(1)));
+}
+
+#[test]
+fn a_move_that_folds_crosses_or_starts_closed_up_names_its_corner() {
+    // The right side is 2 high and the left 10: the bottom moved up 5 turns the right one round.
+    // Said so with no travel allowed too, as no travel would make it.
+    let sheet = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 2.0), p(0.0, 10.0)];
+    for travel in [0.0, 1e3] {
+        let got = within(&sheet, 0, &at(5.0), limits(0.0, travel));
+        assert_eq!(
+            (&got.moved, got.limiting),
+            (&Moved::Folds { edge: 1 }, Some(1))
+        );
+        slides(&got, [5.0, 5.0]);
+    }
+    // The sides beside the top (4, 10) to (5, 10) meet over it at (40/9, 100/9): moved up past
+    // there the top itself turns round. The side at 1 in 2 carries its corner the farther.
+    let peak = [p(0.0, 0.0), p(4.0, 10.0), p(5.0, 10.0), p(10.0, 0.0)];
+    let got = within(&peak, 1, &at(12.0), limits(0.0, 1e3));
+    assert_eq!(
+        (got.moved, got.limiting),
+        (Moved::Folds { edge: 1 }, Some(2))
+    );
+    // A notch from the top down to y = 3: the bottom moved to y = 5 crosses its side.
+    let notched = [
+        p(0.0, 0.0),
+        p(10.0, 0.0),
+        p(10.0, 10.0),
+        p(7.0, 10.0),
+        p(7.0, 3.0),
+        p(3.0, 3.0),
+        p(3.0, 10.0),
+        p(0.0, 10.0),
+    ];
+    let got = within(&notched, 0, &at(5.0), limits(0.0, 1e3));
+    assert_eq!(
+        (got.moved, got.limiting),
+        (Moved::Crosses { edge: 3 }, Some(0))
+    );
+    // The left side closed up at (0, 20): the top's second corner has nothing to slide along,
+    // and that side has no one corner at fault.
+    let c = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
+    let closed = [c[0], c[1], c[2], c[3], c[3]];
+    let got = within(&closed, 2, &at(25.0), limits(0.0, 1e3));
+    assert_eq!(
+        (got.moved, got.travel, got.limiting),
+        (Moved::Collapsed { edge: 3 }, None, Some(3))
+    );
+    let got = within(&closed, 3, &at(25.0), limits(0.0, 1e3));
+    assert_eq!(
+        (got.moved, got.limiting),
+        (Moved::Collapsed { edge: 3 }, None)
+    );
+}
+
+#[test]
+fn a_limit_below_zero_or_not_finite_is_refused() {
+    let sheet = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
+    for (l, why) in [
+        (limits(-1.0, 1.0), BodyqRefusal::NotPositive),
+        (limits(1.0, -1.0), BodyqRefusal::NotPositive),
+        (limits(f64::NAN, 1.0), BodyqRefusal::NotFinite),
+        (limits(1.0, f64::INFINITY), BodyqRefusal::NotFinite),
+    ] {
+        match move_edge_onto_line_within(&sheet, 0, &at(-5.0), coin(), &l) {
+            Err(BodyqError::Refused(got)) => assert_eq!(got, why),
+            other => panic!("{other:?}"),
+        }
+    }
+}
