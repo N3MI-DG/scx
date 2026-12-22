@@ -401,7 +401,9 @@ fn a_short_piece_is_walked_the_way_that_meets_both_its_neighbours() {
                 // The path runs the way its first piece does: the short one runs against it.
                 if walk[0].0 == 2 {
                     walk.reverse();
-                    walk.iter_mut().for_each(|w| w.1 = !w.1);
+                    for w in &mut walk {
+                        w.1 = !w.1;
+                    }
                 }
                 let want = [(0, false), (1, true), (2, false)];
                 assert_eq!(walk, want, "{list:?} at {scale}");
