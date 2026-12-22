@@ -20,9 +20,9 @@ out of the queue even when every CI check passes.
 4. Confirm the handoff with `gh pr view <number> --json state,isDraft,url`.
    Expect `OPEN` and `isDraft: false` for a PR awaiting review.
 
-The maintainers rebase onto their current main on a landing branch and run
-their gates there. You can submit without waiting for GitHub's `main` to
-catch up. If an earlier change already landed, identify overlapping commits
+Maintainers integrate your change with their current main on a landing branch
+and run CI there. They gate the combined main before publishing it. You can
+submit without waiting for GitHub's `main` to catch up. If an earlier change already landed, identify overlapping commits
 and any regression tests worth retaining in the PR description.
 
 See the [maintainer's explanation of the workflow](https://github.com/tangency-labs/scx/pull/234#issuecomment-7923399810).
