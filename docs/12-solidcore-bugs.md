@@ -277,6 +277,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
 - [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
 - [`chamfer-under-a-narrowing-ledge-refused`](#chamfer-under-a-narrowing-ledge-refused): a chamfer along a ledge that thins to a point is refused, though it cuts only what is under the ledge.
+- [`round-never-rolls-down-past-its-foot`](#round-never-rolls-down-past-its-foot): a column's round beside an earlier round stops on a flat shelf, or is refused, where it should run on down to that round.
 - [`step-round-past-its-face-at-a-reflex-corner-refused`](#step-round-past-its-face-at-a-reflex-corner-refused): a round wider than the face it rolls on, meeting a smaller round at a reflex corner, is refused, though the body has a closed form.
 - [`fin-top-round-refused-at-seam-section`](#fin-top-round-refused-at-seam-section): a fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.
 - [`pin-extension-from-stored-extent`](#pin-extension-from-stored-extent): the feature executive refuses an extension distance of 0 or 0.001, though the distance only sizes its working extension.
@@ -2739,6 +2740,10 @@ Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright
 - scx: builds it, Full check clean, 3.52397047184 removed. Two faces more: the chamfer, and the upper wall's run down to it, which lies on that wall's surface and should be part of it (row PF6577).
 - Evidence: `crates/scx-blend/tests/sc_smlib_ops_blend.rs` `a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge`.
 - Seen: 784a872481.
+
+### `round-never-rolls-down-past-its-foot`
+
+**A column's round beside an earlier round stops on a flat shelf, or is refused, where its face runs on past the edge's foot.** The part is a 20 mm cube, its top front edge rounded 9, with a 10 x 10 column standing at the front corner from z 10 to 30. The column's upright edge at (10, 10) is rounded `r`. The column's side face runs on below the cube's top down to the round of 9, so the ball rolls on down it. The truth is the corner region above the top less the same region in front of that round, by quadrature: 8648.498542 at r 9, 8605.174290 at r 10, the face's whole depth. solidcore ends the round flat on the cube's top up to r 9.9999, fails in its trim at 9.99995 and refuses from 9.99998 (measured from SolidCraft, not run again for this entry). scx rolls down through 10 inclusive and ends on the top only past 10, where the rail is off the face (row `PF6353`, `scx-blend/tests/runon_inclusive.rs`).
 
 ### `step-round-past-its-face-at-a-reflex-corner-refused`
 

@@ -23375,11 +23375,22 @@ impl Insert<'_> {
         surface: &Surface,
         budget: &mut Budget,
     ) -> Result<f64, InsertError> {
-        let Some(net) = surface_net(surface) else {
-            return Ok(0.0);
-        };
+        match surface_net(surface) {
+            Some(net) => self.off_surface(curve, over, &net, budget),
+            None => Ok(0.0),
+        }
+    }
+
+    /// [`Insert::off_net`] from `surface` itself.
+    fn off_surface(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        surface: &Surface,
+        budget: &mut Budget,
+    ) -> Result<f64, InsertError> {
         let aim = Aim::Width(scx_surface::NEAR * self.res.approx().mm());
-        match scx_surface::curve_surface_gap(curve, &over, &net, aim, budget, self.stop) {
+        match scx_surface::curve_surface_gap(curve, &over, surface, aim, budget, self.stop) {
             Ok(g) => Ok(g.upper()),
             Err(GapError::Undecided {
                 why: Short::Exhausted(e),
@@ -24248,6 +24259,10 @@ impl Insert<'_> {
                 },
                 _ => None,
             };
+            // row PF6353: a strip whose far side is a chain of edges
+            if self.take_strip(face, &rec, touched, new_edges, budget)? {
+                continue;
+            }
             let one = || InsertError::OneCurve { face };
             let pair = match pair {
                 Some(p) if self.coincident(p, budget)?.ok_or_else(one)? => Some(p),
@@ -24302,6 +24317,124 @@ impl Insert<'_> {
             self.cover_ends(v);
         }
         Ok(())
+    }
+
+    /// Row `PF6353`: the strip `face` (record `rec`), one loop of three uses or more, every edge of it
+    /// within the reach of one of them ([`Insert::on_one_curve`]), so the face has no width,
+    /// given to the blend across its new edge `p` (the rail): `p` and the face go, and the rest
+    /// of the loop takes `p`'s place in the blend's. Where a strip's far side is one edge the
+    /// two are made one ([`Insert::one_edge`]); a chain of several bounds several faces, so its
+    /// edges stay as they are. A column's side face run on past its edge's foot down to a
+    /// round, rounded within the reach of its depth, leaves such a strip: the rail, the far
+    /// edge, and the piece of the round's arc between them, long beside the strip's width `w`
+    /// where the arc meets the far edge tangent (`sqrt(2 R w)`), so its two ends are not one
+    /// vertex and the far edge runs on past the rail by as much. The round is tangent to the
+    /// face along the rail, so carried on across the strip it stands off the chain by
+    /// `w^2 / 2r` only; each fitted use's certified bound is recorded.
+    fn take_strip(
+        &mut self,
+        face: FaceId,
+        rec: &FaceRecord,
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let [l] = rec.loops.as_slice() else {
+            return Ok(false);
+        };
+        if l.uses.len() < 3 {
+            return Ok(false);
+        }
+        let bad = InsertError::Loop { face };
+        if !l.uses.iter().any(|u| new_edges.contains(&u.edge)) {
+            return Ok(false);
+        }
+        // no width: every edge along one of them, the longest where one runs past the others
+        let mut along_one = false;
+        for x in &l.uses {
+            let mut all = true;
+            for q in l.uses.iter().filter(|q| q.edge != x.edge) {
+                budget.charge(1)?;
+                if self.on_one_curve([x.edge, q.edge], budget)? != Some(true) {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                along_one = true;
+                break;
+            }
+        }
+        if !along_one {
+            return Ok(false);
+        }
+        for u in &l.uses {
+            let p = u.edge;
+            if !new_edges.contains(&p) {
+                continue;
+            }
+            // the blend across the rail
+            let Some(blend) = self.draft.edge(p).and_then(|e| {
+                let mut across = e.fins().map(|f| f.face).filter(|&g| g != face);
+                across.next().filter(|_| across.next().is_none())
+            }) else {
+                continue;
+            };
+            let chain: Vec<EdgeId> = l.uses.iter().map(|w| w.edge).filter(|&w| w != p).collect();
+            if chain.len() + 1 != l.uses.len() {
+                continue;
+            }
+            let surface = self
+                .draft
+                .face(blend)
+                .ok_or_else(|| bad.clone())?
+                .record()
+                .surface
+                .clone();
+            let approx = self.res.approx().mm();
+            let mut pieces = Vec::with_capacity(chain.len());
+            let mut bounds = Vec::new();
+            for &q in &chain {
+                let Some(EdgeShape::Curve { curve, interval }) =
+                    self.draft.edge(q).map(|e| e.geometry().shape.clone())
+                else {
+                    return Err(bad);
+                };
+                let pc = match pcurve_of(&curve, &surface, interval, self.res) {
+                    Ok(pc) => pc,
+                    Err(PcurveError::NoClosedForm { .. }) => {
+                        let off = self.off_surface(&curve, interval, &surface, budget)?;
+                        let aim = PcurveAim::within(approx + off);
+                        match spline_pcurve(
+                            &curve, &surface, interval, aim, self.res, budget, self.stop,
+                        ) {
+                            Ok(fit) => {
+                                bounds.push((q, fit.bound));
+                                PcurveFit::Fitted(fit).curve()
+                            }
+                            Err(PcurveFitError::Exhausted(x)) => {
+                                return Err(InsertError::Exhausted(x));
+                            }
+                            Err(PcurveFitError::Stopped) => return Err(InsertError::Stopped),
+                            Err(_) => return Err(bad),
+                        }
+                    }
+                    Err(_) => return Err(bad),
+                };
+                pieces.push((q, pc, interval));
+            }
+            self.draft.remove_face(face).ok_or_else(|| bad.clone())?;
+            self.gone.push(face);
+            self.splice_rib(blend, p, &pieces)?;
+            self.draft.remove_edge(p);
+            for (q, bound) in bounds {
+                self.stands_off(blend, q, bound)?;
+            }
+            touched.push(blend);
+            new_edges.extend(chain);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether edge `x` starts and ends at one vertex and its curve, over its interval, lies

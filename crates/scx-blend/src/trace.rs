@@ -4285,6 +4285,12 @@ struct Tracer<'a> {
     /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
     /// out kept for the next ([`Sides`]).
     sides: Sides<'a>,
+    /// Per support, how a foot is moved in its face's parameters before the face's region is
+    /// asked for its side: nothing, but for a rail read to be on a face the round takes whole
+    /// ([`rest::Rest::inward`], row PF6353), whose feet lie on the face's far edge or a
+    /// rounding either side of it. Moved in by more than that rounding they are on the face, as
+    /// that reading has it, at every station.
+    inward: [Vec2; 2],
 }
 
 /// The boundary queries of a march and of the tracers made from it (`..tracer`), each
@@ -5547,8 +5553,9 @@ fn run<R: Reach>(
             }
         }
     }
-    let tracer = Tracer {
+    let mut tracer = Tracer {
         sides: Sides::default(),
+        inward: [Vec2::default(); 2],
         body,
         edge: e,
         faces: reading.faces,
@@ -5684,14 +5691,15 @@ fn run<R: Reach>(
     // the trace's run past each end, as far as `lims` take it: how far the round, cut by an
     // end face, may take a face past the edge's vertex there (row `PF3272`, [`rest::rests`])
     let runs_to = lims.map(|t| spine.jet::<0>(t, Approach::Above).point);
-    if law.is_none()
-        && let Some(k) = rest::rests(&tracer, &reading, nears, rims, runs_to, budget, stop)?
-        && let Some(face) = reading.faces.get(k)
-    {
-        return Err(TraceError::StartsOutside {
-            edge: e,
-            face: *face,
-        });
+    if law.is_none() {
+        let rest = rest::rests(&tracer, &reading, nears, rims, runs_to, budget, stop)?;
+        if let Some(face) = rest.off.and_then(|k| reading.faces.get(k)) {
+            return Err(TraceError::StartsOutside {
+                edge: e,
+                face: *face,
+            });
+        }
+        tracer.inward = rest.inward;
     }
     // the joined end the run starts at, where it does ([`starts`])
     let from = [(ta, start_join), (tb, end_join)]
@@ -10149,7 +10157,7 @@ impl<'a> Tracer<'a> {
         }
         // a face whose region cannot tell the point is near its boundary there
         let face = self.face(j)?;
-        let cell = Extent2d::from_point(uv)
+        let cell = Extent2d::from_point(uv + self.inward.get(j).copied().unwrap_or_default())
             .ok_or_else(|| TraceError::RegionUnproved { face: face.id() })?;
         let p = wrapped(face, cell, self.unrolled.get(j).copied().flatten()).mid();
         Ok(self
@@ -10163,6 +10171,8 @@ impl<'a> Tracer<'a> {
             return Ok(UvSide::Inside);
         }
         let c = self.wrap(j, cell)?;
+        let by = self.inward.get(j).copied().unwrap_or_default();
+        let c = Extent2d::from_corners(c.min() + by, c.max() + by).unwrap_or(c);
         let face = self.face(j)?;
         // a cell across an unrolled support's seam is its two halves, each named on the
         // face: inside (or outside) where both are
@@ -14901,6 +14911,7 @@ mod tests {
     fn bare(body: &Brep, face: FaceId, blend: Blend) -> Tracer<'_> {
         Tracer {
             sides: Sides::default(),
+            inward: [Vec2::default(); 2],
             body,
             edge: body.edges().next().unwrap().id(),
             faces: [face; 2],
@@ -16236,6 +16247,7 @@ mod tests {
         let (_, edge_t) = curve_of(&body, e).unwrap();
         let t = Tracer {
             sides: Sides::default(),
+            inward: [Vec2::default(); 2],
             body: &body,
             edge: e,
             faces: run.faces(),
@@ -16317,6 +16329,7 @@ mod tests {
                 body: &body,
                 blend: t.blend.clone(),
                 sides: Sides::default(),
+                inward: [Vec2::default(); 2],
                 ..t
             };
             t.close(from, 1.0, leg, back, refused(), &mut budget, &stop)

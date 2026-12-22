@@ -74,6 +74,7 @@ use scx_surface::blend::{Blend, RailError, RailKnot, RailSpan, RailSweep, Statio
 use scx_surface::patch::Patch;
 
 use crate::chain::{accuracy, curve_of};
+use crate::far_edge::Wedge;
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
@@ -112,18 +113,37 @@ pub struct Leave {
     /// whose faces meet at a kink, not smooth.
     pub(crate) slight: bool,
     /// The proof owed where the crossing is found at samples, not certified (row `PF1144`'s
-    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]); `None` for a certified crossing.
+    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]); `None` where nothing sampled was
+    /// used, a certified crossing or a [`Leave::contact`].
     pub(crate) owed: Option<scx_num::cert::Owed>,
+    /// How far outside the surface across the rail passes at its nearest, where the two are not
+    /// proved to meet (row `PF6353`, [`Leave::contact`]).
+    pub(crate) contact: Option<[f64; 2]>,
 }
 
 impl Leave {
     /// The proof the crossing owes where it was found at samples, not certified: the side
     /// edge's meeting ([`scx_num::cert::Owed::RailEnd`]), or the decision site `LeaveCross`'s
-    /// Sample arm ([`scx_num::cert::Owed::LeaveCross`], row PF3955); `None` for a certified
-    /// crossing.
+    /// Sample arm ([`scx_num::cert::Owed::LeaveCross`], row PF3955). `None` where no sampled method
+    /// was used. That alone does not make the leave a certified crossing: a contact within the
+    /// stored rounding owes nothing either, and is no crossing. The crossing is certified where both
+    /// this and [`Leave::contact`] are `None`.
     #[must_use]
     pub const fn owed(&self) -> Option<scx_num::cert::Owed> {
         self.owed
+    }
+
+    /// `None` for a crossing, certified where [`Leave::owed`] is `None` too. Else the leave is a contact within the rounding of the stored
+    /// coordinates (row `PF6353`): the rail of a round as wide as its face runs along a line that
+    /// touches the surface across, and as stored the two are not proved to meet. Holds how far
+    /// outside that surface the rail passes at its nearest, low and high: a low above zero
+    /// proves that they miss, by that much at least; a low not above zero leaves it unsettled.
+    /// The leave is then a choice, the round read as wide as the face, not a proof that the
+    /// stored rail crosses: [`Leave::t`], [`Leave::point`] and [`Leave::bound`] hold the rail's
+    /// nearest pass, and the crossing too if there is one.
+    #[must_use]
+    pub const fn contact(&self) -> Option<[f64; 2]> {
+        self.contact
     }
 
     /// Whether the rail crosses a smooth (G1) seam here, certified across the edge's fence
@@ -149,7 +169,8 @@ impl Leave {
     /// The spine parameters holding the crossing, low and high: the exact rail meets the
     /// exact surface across the edge at one `t` between, and only there in the window (for
     /// a NURBS face across, only there with the surface's parameters in the box Krawczyk's
-    /// test proved uniqueness on, about the edge).
+    /// test proved uniqueness on, about the edge). With a [`Leave::contact`], the rail's
+    /// nearest pass instead.
     #[must_use]
     pub const fn t(&self) -> [f64; 2] {
         self.t
@@ -161,7 +182,8 @@ impl Leave {
         self.point
     }
 
-    /// A certified upper bound on the distance from [`Leave::point`] to the exact crossing.
+    /// A certified upper bound on the distance from [`Leave::point`] to the exact crossing,
+    /// or with a [`Leave::contact`] to the rail's nearest pass.
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
@@ -301,6 +323,11 @@ pub(crate) fn leaves_read(
                     continue;
                 }
                 stop.check()?;
+                // a round's rail along its face's far edge leaves the face where that edge ends
+                if let Some(l) = at_far_end(body, run, j, end, *bracket, budget, stop)? {
+                    out.read.push(l);
+                    continue;
+                }
                 match leave(body, run, j, end, *bracket, seams, budget, stop) {
                     Ok(l) => out.read.push(l),
                     Err(cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. })) => {
@@ -340,9 +367,148 @@ pub(crate) fn leaves_read(
             smooth: true,
             slight: false,
             owed: None,
+            contact: None,
         });
     }
     Ok(out)
+}
+
+/// Row `PF6353`: the leave of rail `j` at end `end` where the rail runs beside an edge `x` of its
+/// plane face, a line, all the way to `x`'s end `w`: the round is as wide as the face there
+/// ([`crate::trace`]'s `rests`), and the rail leaves the face at `w` or just beside it, across
+/// the face's next edge there. No sign settles this crossing: along `x` the rail is on two faces
+/// at once, and where the next face is tangent to the one across `x` (a column's side face run
+/// down onto a round of the front) the rail meets it twice, either side of `w`, the two one
+/// double root where the round is exactly as wide as the face.
+///
+/// Read only where the rail is proved a line ([`Wedge::of`]: a round of one radius between two
+/// planes along a line; a chamfer's rail and any other are crossed as every rail is), on the
+/// face at `w` as the trace read it ([`crate::far_edge::Left::on_face`]), and the surface across
+/// a plane or a cylinder. The crossing is then closed form ([`Wedge::crossing`]) and
+/// [`Leave::t`] and [`Leave::bound`] enclose it, or where the stored rail is not proved to meet
+/// the surface, its nearest pass, said so ([`Leave::contact`]); which vertex it is at is read from it as for
+/// any crossing ([`Leaver::offer`]). `None` where any of this fails, or the crossing lies
+/// outside the trace's bracket by more than the bracket's own width and the zone.
+#[allow(clippy::too_many_arguments)]
+fn at_far_end(
+    body: &Brep,
+    run: &Run,
+    j: usize,
+    end: usize,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Leave>, TraceError> {
+    let (Some(&face), Some(s), Some(&[p0, p1])) = (
+        run.faces().get(j),
+        run.blend().supports().get(j),
+        run.rails().get(j),
+    ) else {
+        return Ok(None);
+    };
+    let (Surface::Plane(_), Some(scx_curve::Curve::Line(line))) =
+        (s.surface(), run.blend().spine().single())
+    else {
+        return Ok(None);
+    };
+    let inner = if end == 0 { p1 } else { p0 };
+    let p = s.surface().point(s.rail().point(inner));
+    let over = p - line.point(inner);
+    let (Some(d), Some(u)) = (
+        (line.direction() * (b - inner)).normalized(),
+        over.normalized(),
+    ) else {
+        return Ok(None);
+    };
+    let zone = body.resolution().zone().mm();
+    let candidates = candidates(body, run.edge(), face)?;
+    // the edge beside the rail, both ends of it, and its end the rail runs on to
+    let far_end = candidates.iter().find_map(|c| {
+        c.curve
+            .line_within(Extent1d::new(c.interval[0], c.interval[1])?, zone)?;
+        let [v, w] = c.ends;
+        let beside = |q: Point3| (q - p).dot(*u).abs() <= zone;
+        let on = (w.1 - v.1).dot(*d);
+        (beside(v.1) && beside(w.1) && on.abs() > zone)
+            .then_some((c.edge, if on > 0.0 { w } else { v }))
+    });
+    let Some((x, (w, at_w))) = far_end else {
+        return Ok(None);
+    };
+    let Some((k, c)) = candidates
+        .iter()
+        .enumerate()
+        .find(|(_, c)| c.edge != x && c.ends.iter().any(|(v, _)| *v == w))
+    else {
+        return Ok(None);
+    };
+    let Across::Analytic(across) = c.across else {
+        return Ok(None);
+    };
+    let Some(wedge) = Wedge::of(run.blend(), j, over) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    let left = wedge.left(at_w);
+    if !left.on_face() {
+        return Ok(None);
+    }
+    // a little way along the next edge from `w`
+    let [lo, hi] = c.interval;
+    let step = if c.ends[0].0 == w { 0.125 } else { 0.875 };
+    let next = c.curve.point(lo + (hi - lo) * step);
+    let Some(found) = wedge.crossing(across, at_w, left, next) else {
+        return Ok(None);
+    };
+    // the bracket is told by the face's region, to the tolerance the trace reads it by
+    let width = (b - a).abs() + zone / line.direction().length();
+    if found.t.hi < a.min(b) - width || found.t.lo > a.max(b) + width {
+        return Ok(None);
+    }
+    // the vertex and the edges made here record the zone at least ([`scx_brep::need::reach`]), and
+    // the rail's miss has to lie within that
+    if found.contact.is_some_and(|c| !(c.hi <= zone)) {
+        return Err(TraceError::Undecided {
+            edge: run.edge(),
+            boundary: c.edge,
+        });
+    }
+    let lv = Leaver {
+        body,
+        end_vertex: body
+            .edge(run.edge())
+            .and_then(|x| [x.start().id(), x.end().id()].get(end).copied()),
+        run,
+        blend: run.blend(),
+        j,
+        face,
+        surface: s.surface(),
+        licence: None,
+    };
+    let root = Root {
+        t: found.t,
+        point: found.point,
+        bound: found.bound,
+    };
+    let mut best = None;
+    lv.offer(&mut best, k, c, root, end, budget, stop)?;
+    Ok(best.map(|best| Leave {
+        rail: j,
+        end,
+        t: [root.t.lo, root.t.hi],
+        point: root.point,
+        bound: root.bound,
+        edge: c.edge,
+        at: best.at,
+        on_edge: best.on_edge,
+        gap: best.gap,
+        onto: c.onto,
+        vertex: best.vertex,
+        smooth: false,
+        slight: false,
+        owed: None,
+        contact: found.contact.map(|c| [c.lo, c.hi]),
+    }))
 }
 
 /// The surface across a boundary edge, as its crossing is certified.
@@ -1178,6 +1344,7 @@ fn leave_read(
         smooth: fenced.contains(&k),
         slight: kinked.contains(&k),
         owed: None,
+        contact: None,
     })
 }
 

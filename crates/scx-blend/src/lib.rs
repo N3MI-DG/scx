@@ -103,6 +103,7 @@ mod edge_reach;
 mod end_face;
 mod end_fits;
 mod error;
+mod far_edge;
 mod fill;
 mod fill_past_rim;
 mod fit;
