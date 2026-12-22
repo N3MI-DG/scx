@@ -31,7 +31,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, Procedural, Surface};
 
 use crate::comb::Running;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -394,12 +394,14 @@ fn iso_curve(
             }
         }
         Surface::Nurbs(n) => row(n, running, fixed, span, id),
-        Surface::Procedural(_) => match exact_image(face)? {
-            Some(net) => row(&net, running, fixed, span, id),
-            None => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                at: Entity::Face(id),
-            })),
-        },
+        Surface::Procedural(_) => {
+            match image_over(face, |p, bx| line_box(p, bx, running, fixed, span))? {
+                Some(net) => row(&net, running, fixed, span, id),
+                None => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                    at: Entity::Face(id),
+                })),
+            }
+        }
         _ => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
             at: Entity::Face(id),
         })),
@@ -412,10 +414,69 @@ fn iso_curve(
 /// definitions (a sweep, a fitted offset or in-volume image, a draft wall), whose net is a fit,
 /// and for a face of another kind. Chosen by the definition up front.
 ///
+/// No image holds more than a period, and the box of a face that runs a whole turn passes one by
+/// the rounding of its loops' enclosures. A direction whose box is longer than its period is
+/// read over the surface's own whole period instead, which holds every point of the box; the
+/// image's domain says so. An iso line of such a face is read over [`line_box`].
+///
 /// # Errors
 ///
 /// A [`Defect`](BodyqDefect::NoUvBox) for a face with no uv box; the image's errors.
 pub(crate) fn exact_image(face: Face<'_>) -> Result<Option<NurbsSurface<3>>, BodyqError> {
+    image_over(face, |p, bx| Some(whole_box(p, bx)))
+}
+
+/// `bx`, each direction longer than its period put as the surface's own whole period.
+fn whole_box(p: &Procedural, bx: Extent2d) -> Extent2d {
+    let (d, own) = (p.domain(), p.net().domain());
+    let whole = |d: ParamDomain, range: Extent1d, own: Extent1d| {
+        if over_a_period(d, range) { own } else { range }
+    };
+    Extent2d::from_intervals(
+        whole(d.u, bx.x_interval(), own.x_interval()),
+        whole(d.v, bx.y_interval(), own.y_interval()),
+    )
+}
+
+/// The box to image for the line at `fixed` over `span` of the running parameter, both inside
+/// `bx`: it holds both at the values given, never at a copy a period on, so the line's row over
+/// `span` is the surface's there. A direction in which `bx` is longer than its period is cut
+/// down to what the line needs: the running one to `span`, the held one to a stretch about
+/// `fixed`. A `span` longer than the period stays so, and the image refuses it.
+fn line_box(
+    p: &Procedural,
+    bx: Extent2d,
+    running: Running,
+    fixed: f64,
+    span: Extent1d,
+) -> Option<Extent2d> {
+    let d = p.domain();
+    let about = |d: ParamDomain, range: Extent1d| match d.period() {
+        Some(period) if over_a_period(d, range) => {
+            range.intersect(Extent1d::point(fixed)?.expanded(0.25 * period)?)
+        }
+        _ => Some(range),
+    };
+    let along = |d, range| if over_a_period(d, range) { span } else { range };
+    let (u, v) = (bx.x_interval(), bx.y_interval());
+    Some(match running {
+        Running::U => Extent2d::from_intervals(along(d.u, u), about(d.v, v)?),
+        Running::V => Extent2d::from_intervals(about(d.u, u)?, along(d.v, v)),
+    })
+}
+
+/// Whether `range` of a direction is longer than the direction's period: more than one NURBS
+/// image holds ([`Procedural::to_nurbs`](scx_surface::Procedural::to_nurbs) reads it so).
+fn over_a_period(d: ParamDomain, range: Extent1d) -> bool {
+    d.period().is_some_and(|p| range.max() - range.min() > p)
+}
+
+/// The exact image of a procedural face's surface over what `cut` makes of the face's uv box;
+/// `None` where its definition has none ([`exact_image`]).
+fn image_over(
+    face: Face<'_>,
+    cut: impl FnOnce(&Procedural, Extent2d) -> Option<Extent2d>,
+) -> Result<Option<NurbsSurface<3>>, BodyqError> {
     let Surface::Procedural(p) = face.surface() else {
         return Ok(None);
     };
@@ -426,15 +487,9 @@ pub(crate) fn exact_image(face: Face<'_>) -> Result<Option<NurbsSurface<3>>, Bod
         return Ok(None);
     }
     let id = face.id();
-    let bx = face
+    let over = face
         .uv_box()
-        .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: id }))?;
-    // The image is a net cut at each periodic direction's base: the loops' enclosures of a
-    // face that runs the whole turn pass that cut by a rounding, which the image does not hold.
-    let d = p.domain();
-    let (u0, u1) = d.u.up_to_cut(bx.min().x, bx.max().x);
-    let (v0, v1) = d.v.up_to_cut(bx.min().y, bx.max().y);
-    let over = Extent2d::from_bounds(u0, v0, u1, v1)
+        .and_then(|bx| cut(p, bx))
         .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: id }))?;
     p.to_nurbs(&over)
         .map(Some)
@@ -466,4 +521,73 @@ fn row(
 
 const fn singular(face: FaceId) -> BodyqError {
     BodyqError::Refused(BodyqRefusal::Singular { face })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use scx_surface::Revolution;
+
+    /// Boxes longer than a turn by a rounding, by the cut and ten million turns from it: a line's
+    /// image holds the span asked for whole, its ends the surface's points there, and so does a
+    /// line held at any value of the box; the flat test's image holds a whole turn.
+    #[test]
+    fn a_box_over_a_turn_images_each_line_where_it_is_asked() {
+        let (a, b) = (Point3::new(3.0, 0.0, 0.0), Point3::new(5.0, 0.0, 2.0));
+        let g = Curve::Line(Line::through(a, b).unwrap());
+        let along = Extent1d::new(0.0, 1.0).unwrap();
+        let r = Revolution::new(&g, along, Point3::ORIGIN, Vec3::Z).unwrap();
+        let p = Procedural::new(r).unwrap();
+        let id = FaceId::from_raw(0);
+        // A parameter's rounding far from the cut moves the point by its step times the turn.
+        let far = 1e7;
+        for (lo, hi, spans) in [
+            (-1e-12, 1.0 + 1e-14, [[-1e-12, 0.25], [0.75, 1.0 + 1e-14]]),
+            (
+                far,
+                far + 1.000_005,
+                [[far + 0.999_999, far + 1.000_005], [far, far + 0.25]],
+            ),
+        ] {
+            let bx = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+            assert!(p.to_nurbs(&bx).is_err(), "{lo}..{hi} is over a turn");
+            let near = 1e-12 + 64.0 * f64::EPSILON * hi;
+            for [s0, s1] in spans {
+                let span = Extent1d::new(s0, s1).unwrap();
+                let over = line_box(&p, bx, Running::U, 0.5, span).unwrap();
+                let net = p.to_nurbs(&over).unwrap();
+                let piece = row(&net, Running::U, 0.5, span, id).unwrap();
+                assert_eq!((piece.span, piece.interval), (span, span));
+                for t in [s0, span.mid(), s1] {
+                    let gap = piece.curve.point(t).distance(p.point(Point2::new(t, 0.5)));
+                    assert!(gap <= near, "{lo}..{hi} at {t}: {gap}");
+                }
+            }
+            for fixed in [lo, 0.5 * lo + 0.5 * hi, hi] {
+                let over = line_box(&p, bx, Running::V, fixed, along).unwrap();
+                let net = p.to_nurbs(&over).unwrap();
+                let piece = row(&net, Running::V, fixed, along, id).unwrap();
+                for t in [0.0, 1.0] {
+                    let gap = piece
+                        .curve
+                        .point(t)
+                        .distance(p.point(Point2::new(fixed, t)));
+                    assert!(gap <= near, "{lo}..{hi} held at {fixed}: {gap}");
+                }
+            }
+            let turn = p.to_nurbs(&whole_box(&p, bx)).unwrap().domain();
+            assert_eq!((turn.min().x, turn.max().x), (0.0, 1.0));
+        }
+        // A box of a turn or less is taken as it is, also across the cut.
+        for (lo, hi) in [(-1e-12, 0.25), (0.75, 1.0 + 1e-12), (0.0, 1.0)] {
+            let bx = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+            assert_eq!(whole_box(&p, bx), bx);
+            assert_eq!(line_box(&p, bx, Running::U, 0.5, bx.x_interval()), Some(bx));
+        }
+        // More than a turn asked for in one line is refused, not cut.
+        let bx = Extent2d::from_bounds(-1e-12, 0.0, 1.0 + 1e-14, 1.0).unwrap();
+        let over = line_box(&p, bx, Running::U, 0.5, bx.x_interval()).unwrap();
+        assert!(p.to_nurbs(&over).is_err());
+    }
 }

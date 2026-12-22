@@ -532,7 +532,8 @@ pub fn face_plane_normal(
         // A procedural surface whose net is a fit (a sweep, an offset or in-volume image) is
         // not planar.
         Surface::Procedural(_) => match crate::iso_line::exact_image(f)? {
-            // Read over the box the image holds (its knots, as rounded from the face's).
+            // Read over the box the image holds: the face's, or the surface's whole period
+            // where the face's is longer than one.
             Some(net) => {
                 let over = net.domain();
                 flat_over(body, f, &Surface::Nurbs(Arc::new(net)), &over, budget, stop)?
