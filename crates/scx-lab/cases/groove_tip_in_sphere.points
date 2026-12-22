@@ -359,8 +359,8 @@ point torus_groove_only_nurbs
   expect match
 
 point torus_tilt_chamfer
-  note Torus, the slit turned 15 degrees about z (off the symmetry plane), rims chamfered 0.3: truth open: the equal-q trim of option F is not established off the mirror plane (t2 zzQK), its sweep's 69058.92194 is exploratory. The pin (69058.679587) and scx (69058.679573) agree (PF6268).
-  row PF6268
+  note Torus, the slit turned 15 degrees about z, rims chamfered 0.3: truth 69058.922889 (tests/data/chamfer_wrap/exposed.py: the two bevels trimmed on their own intersection, the bisector being no mirror plane). scx (69058.679573) and the pin (69058.679587) both remove 0.243 too much.
+  row PF1992
   mode sample
   param blend chamfer
   param cut groove
@@ -375,7 +375,8 @@ point torus_tilt_chamfer
   expect match
 
 point torus_tilt_chamfer_nurbs
-  note NURBS twin of torus_tilt_chamfer: Torus, the slit turned 15 degrees about z (off the symmetry plane), rims chamfered 0.3: truth open: the equal-q trim of option F is not established off the mirror plane (t2 zzQK), its sweep's 69058.92194 is exploratory. The pin (69058.679587) and scx (69058.679573) agree (PF6268).
+  note NURBS twin of torus_tilt_chamfer: Torus, the slit turned 15 degrees about z, rims chamfered 0.3: truth 69058.922889 (tests/data/chamfer_wrap/exposed.py: the two bevels trimmed on their own intersection, the bisector being no mirror plane). scx (69058.679573) and the pin (69058.679587) both remove 0.243 too much.
+  row PF1992
   mode sample
   param blend chamfer
   param cut groove

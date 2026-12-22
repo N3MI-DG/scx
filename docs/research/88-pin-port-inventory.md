@@ -143494,7 +143494,7 @@ Retries: none.
   kind (a torus only for now; the sphere keeps its revolved-cone construction): with `T_w` the host cut by wall `w`
   alone, `C_w` the blend's equal chamfer of `T_w`'s whole rim loop (held at every station, PF6269) and `K_w`
   wall `w`'s side of the walls' bisector, `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`. Mirror geometry
-  only (the tilted torus stays on the blend; its truth is open).
+  only (the tilted torus stays on the blend: row PF1992, truth 69058.922889 at s 0.3 by `chamfer_wrap/exposed.py`).
 - Pin route: none to port. The pin's chamfer never wraps and removes 20 to 40 less than F from s 1.2 (docs/12
   `pin-groove-rim-chamfer-short-of-option-f`, re-checked at pin 784a872481: rod s 1.2 25102.076770, torus
   69056.385691). The arm is the one law (option F) built from the blend's own whole-rim chamfers.
@@ -143513,6 +143513,15 @@ Retries: none.
   `the_rim_chamfer_on_a_rod_is_option_f` is ignored on PF1992. Lab points: `torus_chamfer`, `torus_tip_1_2` and
   `torus_wrap` are `expect truth` (bug `pin-groove-rim-chamfer-short-of-option-f`); the rod's `cyl_*` chamfer points
   are known on PF1992.
+- The slit cut under Prove (12-22): at s 1.2 the clip of the two chamfers stopped at faces "neither proved apart nor
+  loop-free" at x = 0. No shared boundary was being traced: the chamfer's own net was folded. The Prove rim ends in a
+  0.003 mm span, and `scx_surface::blend::spine`'s `tangent_end` put the whole move that makes a piece tangent to its
+  neighbour (1.3e-6 mm along the rim) on that span's two controls: 0.9 per mm of curvature, and a rail speed of 0.16 and
+  1.92 at the two ends where 0.879 is right. The move now fades over whole spans, as far as the derivative's share of
+  it stays within the point's. Our own step: the pin's `create_smooth_edge_sequence` only rescales and appends. A slit
+  cut under Prove and chamfered in Sample now builds as one cut in Sample does, to 1.1e-4 in volume, at twelve of
+  thirteen sizes from 0.1 to 2; at 1.41, just under s* 1.412942, it still refuses (the closing groove's cut does not
+  finish).
 - Cost (release; build wall s from `scx-lab-pin --timing`, best of 3; scx-lab whole run instructions:u
   best of 3, cpu_atom + cpu_core, main 34cefa5645 vs branch):
 
@@ -143535,18 +143544,13 @@ Retries: none.
   whole-rim chamfer (a rib ends at no rail's end; an edge ends 0.13 off its vertex), where Sample builds both. Main
   refuses both in both modes (`blend_mitre`). Row PF6332 owns it, with the ignored
   `a_slit_torus_is_chamfered_at_option_f_under_prove`; the passing torus test asserts 1.2 and 1.5 in Sample.
-- The slit's own mode (12-22, PF6270): the torus slit cut under Prove was refused from s 1.2 in Sample (`a span could not
-  be certified`), the same slit cut under Sample built F. The wall was traced against its own chamfer's face along the
-  rail, which lies in the wall's plane to 1e-12, on the last row of that face's net: the surfaces met at the end of the
-  face's domain, or did not, by the sign of the rounding (some 80 changes round the rim). `tangent_along::stands_on` now
-  proves such a pair to meet along the rim alone (the net the face is read through, its gap counted; `stands_clear`
-  took NURBS faces only and not a leaning plane), and stage 2 answers the rail. The torus test cuts the slit both ways.
 - Tilted slits are the blend's: `host::mirrors` takes only a bisector that mirrors the host (test
   `a_tilted_slit_is_not_option_f`; off it the trim leaves a step, t2 zzQK).
 - `torus_tilt_chamfer`'s truth (12-22): 69058.922889, the bevels trimmed on their own meeting
   (`chamfer_wrap/exposed.py`). Checked another way: the bisector sweep's 69058.92194 plus the two slivers by the tips where
   a wall's cut is not yet over the other's bevel, 0.000948 by counting points against each one's own rim station
-  (zero at no tilt). scx and the pin both remove 0.243 too much: known on PF1992, no longer a match.
+  (zero at no tilt). scx and the pin both remove 0.243 too much: owned by PF1992. The two
+  points stay `expect match` (the points file's `known` is for an answer the pin does not share); PF1992 makes them truths.
 - PF6341 (12-22, open): building F as the union over both walls of `(C_w ∩ K_w) ∪ (P ∩ H_w ∩ K_w)`, to drop the
   Boolean of two bodies sharing every face but the chamfer, was tried and dropped: at s 0.3 the volume and area are the
   same to 1e-9, but the torus face is split and made anew (20 edges against 19) where this route keeps it. In a
