@@ -2491,7 +2491,7 @@ mod rim_touch_tests {
         let touch = face_touch_of_vertex(
             ops,
             &touched,
-            &Given::NONE,
+            &crate::given::Given::NONE,
             &contacts,
             &held,
             c,
