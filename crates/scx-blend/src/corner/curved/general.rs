@@ -46,8 +46,9 @@
 //! four parameters, from the faces' certified nearest points to the centre their tangent
 //! planes at the edge's point give. Checked as a crossing, and the ball's path there
 //! (`n_0 x n_1`, refused where the normals are the same or opposed and it has no direction)
-//! along the edge to `tol` over the radius: where it is not, the ball's contact circle is not in the edge's square plane
-//! (an oblique end, `CrossingMiss::Oblique`), which is refused, not built. A far corner on a
+//! known to `tol` over the radius: the round ends on the ball's contact circle, square to that
+//! path, which may lean off the edge as beside quadrics (row `PF6529`), short of square to it
+//! (`CrossingMiss::Oblique`). A far corner on a
 //! face that is no quadric claims its own least along the edge, solved here too. The hole's
 //! springs on these faces are not built yet: its builders refuse them (`SpringWhy::General`)
 //! up front, before any setback is solved, and the blend refuses such a corner as its route
@@ -379,15 +380,15 @@ impl Side {
     }
 }
 
-/// Checks that the path of a ball of radius `r` with the unit contact normals `n`, square to
-/// both, runs along the unit `along` to `tol` over `r`; `stray` is about how far the two
-/// normals may be out together, charged inside `tol`.
+/// Checks that a ball of radius `r` with the unit contact normals `n` has a path, square to
+/// both, whose direction is known to `tol` over `r` and runs one way along the unit `along`;
+/// `stray` is about how far the two normals may be out together.
 ///
 /// # Errors
 ///
 /// [`CrossingMiss::NoPath`] where the normals are the same or opposed, as near as they are
 /// known; [`CrossingMiss::Unresolved`] where the path's direction is not known to `tol` over
-/// `r`; [`CrossingMiss::Oblique`] where it leaves `along`.
+/// `r`; [`CrossingMiss::Oblique`] where it runs square to `along`, as near as it is known.
 fn runs_along(n: [Vec3; 2], stray: f64, along: Vec3, r: f64, tol: f64) -> Result<(), CrossingMiss> {
     let [n0, n1] = n;
     let path = n0.cross(n1);
@@ -395,11 +396,10 @@ fn runs_along(n: [Vec3; 2], stray: f64, along: Vec3, r: f64, tol: f64) -> Result
     if !(len > stray && len > 0.0) {
         return Err(CrossingMiss::NoPath);
     }
-    let left = tol - r * stray / len;
-    if !(left > 0.0) {
+    if !(r * stray < tol * len) {
         return Err(CrossingMiss::Unresolved);
     }
-    if !(r * path.cross(along).length() <= left * len) {
+    if !(path.dot(along).abs() > stray) {
         return Err(CrossingMiss::Oblique);
     }
     Ok(())
@@ -921,9 +921,8 @@ impl Net<'_> {
     /// along it. Newton in the feet's four parameters on the centre's three equations and the
     /// plane's, from the faces' certified nearest points to the centre the faces' tangent
     /// planes at the edge's point give, at most [`STEPS`] steps; then checked as a crossing
-    /// (module docs, **What is checked**), and the ball's path (square to both feet's
-    /// normals) along the edge ([`runs_along`]): elsewhere the ball's contact circle is not
-    /// in the edge's square plane (an oblique end), which is not built here.
+    /// (module docs, **What is checked**), and for the ball's path, square to both feet's
+    /// normals ([`runs_along`]).
     fn section(
         &self,
         k: usize,
@@ -1034,8 +1033,7 @@ impl Net<'_> {
             let [_, normal] = side.strays(*foot, p);
             stray += normal;
         }
-        // the ball's path is square to both contact normals; its contact circle lies in the
-        // edge's square plane only where the path runs along the edge
+        // the ball's path, which its contact circle is square to
         let [n, feet] = [
             feet.each_ref().map(|(_, _, p)| p.n),
             feet.each_ref().map(|(_, _, p)| p.p),
