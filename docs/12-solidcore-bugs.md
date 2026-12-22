@@ -5629,3 +5629,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5073): `fmath::log` rounds the quotient once; every power of 2, 3, 5, 7, 10 and 12 below `2^53` has its whole logarithm.
 - Evidence: scx-num `tests/fmath.rs::the_logarithm_of_a_power_of_the_base_is_whole`.
 - Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-delete-extension-distance-passed`
+
+**solidcore closes a deleted face by extending its neighbours farther than the distance it is given, without saying so.**
+- Input (`remove_extending_neighbours_by`, the face deleted with the distance as the farthest a neighbour may be extended):
+  - half cube: the cube of 40 cut by the plane `x + y + z = 60`, its cut face deleted;
+  - cut ball: the ball of radius 25 cut flat at `z = 20`, its flat deleted.
+- Truth (closed form): the half cube closes to the whole cube, 64000, and a neighbour's far corner is `30 sqrt(2) = 42.43` past its old edges. The ball closes to the whole ball, whose pole is `sqrt(15^2 + 5^2) = 15.81` past the flat's rim. A shorter distance cannot close either.
+- solidcore (pin 784a872481, fixes on): the whole cube at every distance tried from 0.1 to 60, and the whole ball at every distance tried from 0.1 to 40. On the half cube's three neighbours whose own deletion builds, it does hold the distance: refused up to 15, built from 28.
+- scx (PR #252, PF6441): holds the reach over every point a neighbour gains, not only over its new edges. On these two bodies a reach short of the growth is refused with `InsufficientReach`, one that covers it builds the closed form, and the reach the refusal names builds when it is given back. The same where the farthest point is away from every new edge: a pocket behind a narrow mouth (10), a keyhole through a plate (8), the ball cut flat on a slant (`sqrt(500) = 22.36`), a groove with leaning sides round a shaft (8). Where the search is cut off it refuses and names a larger reach than is needed; two walls that become one, both with a reach, are held to the smaller of the two unless the gap is a coaxial ring or a pierced bore, where the two reaches add up.
+- Not compared: a pocket with its four floor chamfers (no set of four faces the pin takes off in one call was found).
+- Row: PF6441. Evidence: `crates/scx-local/tests/delete_off_a_cube.rs`. Seen: pin 784a872481.
