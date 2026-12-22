@@ -146615,12 +146615,16 @@ as the analytic body does (PF6346), in Sample and Prove.
   that passes one place twice has near ends and a 3 mm lobe between its two trims). A
   body's face and an edge that does not bound it meet at shared vertices alone, so the touch is the rail's end's, unless
   both of the edge's ends are on the face or the edge leaves the face between. Every other Boolean reads a touch as before.
-- Cost, op alone, G instructions, release, Sample / Prove, on 181a1b5e2e (this route, cut by a plane and with the wider touch
-  rule), main before and the pin 4ea5c83307 beside it: 2 x 8 r 1 49.6 / 106.9 (main refused at 0.99 / 1.39, pin 3.41 / 16.5);
-  2 x 2 r 1.5 30.5 / 133.7 (1.38 / 1.37, pin refuses); 2 x 3 r 1.5 35.3 / 132.5 (1.29 / 1.29, pin refuses); 2 x 8 r 0.3, not
-  capped, 2.33 / 13.4 as before (pin 2.57 / 17.0). The cause: in the union the ball's net against the four rounds takes two
-  thirds of the time (Sample), pairs that meet along the rails the fill already holds; under Prove the mitres are 40 % of
-  2 x 2. Row PF6957. A foot refused for a hole or a post in the fill costs 6.4 / 23.7 against main's 1.1 / 1.6 (the first
-  draft's figures): the second trace, the rounds and the mitres come before the fill is known to be occupied.
+- Cost, op alone, G instructions, release, Sample / Prove, on 1c32c57afb, its main 05654ba00b before and the pin 4ea5c83307
+  beside it: 2 x 8 r 1 54.9 / 166.7 (main refused at 1.02 / 1.42, pin 3.41 / 16.5: 16.1 and 10.1 times it); 2 x 2 r 1.5
+  30.7 / 156.2 (1.41 / 1.40, pin refuses); 2 x 3 r 1.5 35.5 / 133.5 (1.32 / 1.32, pin refuses). What built before costs the
+  same: 2 x 8 r 0.3 3.21 / 19.2 (pin 2.57 / 17.0), 6 x 4 r 1 3.88 / 31.6 (pin 2.71 / 22.3), both through `net_side_turn`, and
+  nine ordinary Booleans.
+  The cause on 2 x 8 r 1, Sample: 79 % is the Booleans' face pairs. In the union each round's net is searched against the
+  ball's net, which it only touches along the rail the fill already holds. The rails are not stated as `TangentAlong`:
+  stage 2 cannot decide a fitted rail on the ball's net, and stage 4 has no proof of net against net. Row PF6957.
+- A foot refused for a hole or a post in the fill costs 6.55 / 24.3 against main's 1.2 / 1.7: the second trace, the rounds
+  and the mitres come before the fill is known to be occupied. The pin refuses the hole (11.0 / 25.7) and builds the post
+  (3.86 / 17.0), so the post stays behind the pin.
 - Tests: `capped_foot_twin.rs` (nine), scx-boolean `src/tests/touch_beside_corner.rs` (six: the corner's touch, both ends
   on the face, a real return, false facts, the cubic's two trims, the split seam; both orders) and `tests/touch_beside_corner.rs`.
