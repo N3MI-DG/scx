@@ -948,12 +948,24 @@ impl FaceEnd {
         let cuts: Vec<(FaceId, &Rib)> = match self {
             Self::Cut { face, rib, .. } => vec![(*face, rib)],
             Self::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
-            Self::SideCut { face, ribs, .. } => vec![(*face, &ribs[1])],
-            Self::SideCuts { faces, ribs, .. } => vec![(faces[0], &ribs[0]), (faces[1], &ribs[2])],
-            Self::Crest { face, ribs, .. } => vec![(*face, &ribs[0])],
+            Self::SideCut { face, ribs, .. } => {
+                let [_, cut] = &**ribs;
+                vec![(*face, cut)]
+            }
+            Self::SideCuts { faces, ribs, .. } => {
+                let ([f, g], [first, _, last]) = (*faces, &**ribs);
+                vec![(f, first), (g, last)]
+            }
+            Self::Crest { face, ribs, .. } => {
+                let [cut, _] = &**ribs;
+                vec![(*face, cut)]
+            }
             Self::Lens {
                 face, ribs, lens, ..
-            } => vec![(*face, &ribs[0]), (*face, &lens.cut), (*face, &ribs[2])],
+            } => {
+                let [first, _, last] = &**ribs;
+                vec![(*face, first), (*face, &lens.cut), (*face, last)]
+            }
             Self::Join { .. }
             | Self::Corner { .. }
             | Self::Capped { .. }

@@ -1955,8 +1955,7 @@ fn cut_off_flat_corners(
         else {
             continue;
         };
-        let Some(within) = enclosure.intersect(scx_num::extent2d::Extent2d::from_intervals(u, v))
-        else {
+        let Some(within) = enclosure.intersect(Extent2d::from_intervals(u, v)) else {
             continue;
         };
         let held = corners.iter().any(|&c| before.contains_point(c, 0.0));
@@ -2026,7 +2025,7 @@ fn cut_off_flat_corners(
 /// `Surface::restrict`'s complementary factors had shifted a point by 0.0799 mm) does not.
 fn restricted_within(
     net: &scx_nurbs_surface::NurbsSurface<3>,
-    within: &scx_num::extent2d::Extent2d,
+    within: &Extent2d,
     allow: f64,
 ) -> Option<scx_nurbs_surface::NurbsSurface<3>> {
     use scx_nurbs_surface::ParamAxis;
@@ -13020,7 +13019,7 @@ struct GapPatch {
     /// The small side rail's end on the sharp edge.
     at: Point3,
     /// The side surface's box grown, which the gap face lies on.
-    grown: scx_num::extent2d::Extent2d,
+    grown: Extent2d,
 }
 
 /// A crest end as made (row `NG4`, [`FaceEnd::Crest`]): its vertex, end face, the cut's
@@ -13210,7 +13209,7 @@ struct Insert<'a> {
     /// Each end face grown past its box, with its own surface and the box it was grown to
     /// (the pin's extended-surface map, `add_extended_original_surface_with_map`, row
     /// `PF4391`): every growth is of the face's own surface.
-    grown: Vec<(FaceId, Surface, scx_num::extent2d::Extent2d)>,
+    grown: Vec<(FaceId, Surface, Extent2d)>,
     /// Each side face whose bevel gap was thinner than the resolution and went
     /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
     /// result and named by a warning.
