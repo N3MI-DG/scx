@@ -386,6 +386,49 @@ mod tests {
         assert!(leaning(&on(0.0)).hi < 1e-14);
     }
 
+    /// A support that is the cone is read; one that is the cone's image and stands for it, proved,
+    /// is not, by the contact or by its line: its rail is in the image's own parameters.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_support_that_only_stands_for_the_cone_is_not_read() {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::extent2d::Extent2d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::{Accuracy, Length};
+        use scx_num::vector2d::Vec2;
+        use scx_surface::StandIn;
+        use scx_surface::blend::Side;
+        use std::sync::Arc;
+
+        let Ok(cone) = Cone::new(Frame::WORLD, Length::from_mm(100.0), -0.5, Sense::Forward) else {
+            unreachable!("a cone")
+        };
+        let over = Extent2d::from_bounds(0.2, 10.0, 1.2, 90.0).unwrap();
+        let of = Surface::Cone(cone);
+        let net = of.to_nurbs(&over).unwrap();
+        let image = Surface::Nurbs(Arc::new(net.clone()));
+        let within = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let claim = StandIn::proved(
+            &image,
+            of.clone(),
+            net.domain(),
+            within,
+            within,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        // up the middle of the cone, in the parameters of either
+        let rail = |e: Extent2d| Curve2::Line(Line2::new(e.mid(), Vec2::new(0.0, 1.0)).unwrap());
+        let (own, others) = (rail(over), rail(net.domain()));
+        let real = Support::new(Arc::new(of), Side::Back, own);
+        let stands = Support::standing_for(Arc::new(image), Side::Back, others, claim);
+        assert!(stands.analytic().is_some());
+        assert!(stands_inside(&cone, &real, 0.0, &net).is_some());
+        assert_eq!(stands_inside(&cone, &stands, 0.0, &net), None);
+    }
+
     /// The depth inside the cone grows along every section from the rail, as the module's proof
     /// has it for `P >= 2 r`: a cone of slope -1/2 at 50 from its axis, `r` just under `P / 2`.
     #[test]
