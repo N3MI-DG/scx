@@ -91,6 +91,223 @@ fn a_torus_box_corner_rounded_one_has_no_crease() {
     corner(1.0, 7_566.045_733);
 }
 
+/// A point on each of the sixteen cut curves, and one on each of the four upright edges.
+fn every_pick() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let (a, z) = (13.508_954_444_559_343, 4.910_748_522_530_022);
+    let (mut curves, mut uprights) = (Vec::new(), Vec::new());
+    for s in [-1.0, 1.0] {
+        for t in [-1.0, 1.0] {
+            uprights.push([16.0 * s, 16.0 * t, 0.0]);
+            for sz in [-1.0, 1.0] {
+                curves.push([16.0 * s, a * t, z * sz]);
+                curves.push([a * t, 16.0 * s, z * sz]);
+            }
+        }
+    }
+    (curves, uprights)
+}
+
+/// Every cut curve rounded `r` and every upright edge `k` in one blend, against the rolling
+/// ball's volume `truth`: row `PF6158`. The ball of `r` inside the torus rolls along the flat
+/// walls and round the upright rounds' cylinders, its centre on the torus of tube `5 - r` and
+/// `r` off the walls (at a corner on the cylinder of radius `k + r` about the upright round's
+/// axis); the volume is `2 z dx^dy` integrated over the torus outside its contact and over
+/// the band of arcs between its two contacts (Gauss-Legendre, 24 to 96 points agreeing to
+/// 1e-9). The corner's face before that row cut the upright round at a constant height,
+/// 1.2 mm3 above the ball's at `r` 1.
+fn every_edge(proofs: Proofs, r: f64, k: f64, truth: f64) {
+    let b = body();
+    let (curves, uprights) = every_pick();
+    let ask = |pts: &[[f64; 3]], size: f64| scx_blend::BlendAsk {
+        edges: edges_at(&b, pts),
+        size: scx_blend::Size::Radius(mm(size)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let asks = [ask(&curves, r), ask(&uprights, k)];
+    assert_eq!((asks[0].edges.len(), asks[1].edges.len()), (16, 4));
+    let done = with_proofs(proofs, |cx| {
+        scx_blend::blend_with(&b, &asks, &scx_blend::BlendOptions::default(), cx)
+    })
+    .unwrap();
+    let body = done.done.body;
+    let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.class, Class::Solid);
+    let v = vol(&body);
+    assert!(
+        (v - truth).abs() < 1e-8 * truth,
+        "{v} against the ball's {truth}, {} faces",
+        body.faces().count()
+    );
+}
+
+/// The pin gives 7545.050634 (case lab point `corner_1`).
+#[test]
+fn every_edge_of_a_torus_box_rounded_one_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 1.0, 1.0, 7_545.050_625_303);
+}
+
+/// The pin gives 7579.967353 (case lab point `corner_half`).
+#[test]
+fn every_edge_of_a_torus_box_rounded_half_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 0.5, 0.5, 7_579.967_341_953);
+}
+
+/// The proving mode builds the same body.
+#[test]
+fn every_edge_of_a_torus_box_rounded_one_is_the_rolling_ball_s_proving() {
+    every_edge(Proofs::Prove, 1.0, 1.0, 7_545.050_625_303);
+}
+
+/// The upright rounds of another radius than the curves': the ball rolls round them all the
+/// same. The pin gives 7556.377992 and 7585.899937 for the larger uprights and refuses the
+/// smaller (`NotSolidBecause`), where the ball still fits.
+#[test]
+fn every_edge_of_a_torus_box_with_other_uprights_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 1.0, 1.5, 7_556.378_010_283);
+    every_edge(Proofs::Sample, 0.5, 1.0, 7_585.899_909_972);
+    every_edge(Proofs::Sample, 1.0, 0.9, 7_543.340_989_579);
+}
+
+/// The upright rounds half the ball's radius: a ball standing on the torus at the edge has its
+/// centre past the axis of the upright's cylinder, and the band check read the ball across
+/// that cylinder, which takes all of the part there, as the band's: refused `TooLarge` at
+/// 0.4898, though the ball fits (its centre curve is defined all round the corner and bends
+/// less than `1 / r`). The pin refuses it too.
+#[test]
+fn a_ball_twice_the_upright_round_is_the_rolling_ball_s() {
+    every_edge(Proofs::Sample, 0.5, 0.25, 7_578.508_844_199);
+}
+
+/// The proving mode builds the other sizes too.
+#[test]
+fn every_edge_of_a_torus_box_at_the_plain_sizes_is_the_rolling_ball_s_proving() {
+    every_edge(Proofs::Prove, 0.5, 0.5, 7_579.967_341_953);
+    every_edge(Proofs::Prove, 1.0, 1.5, 7_556.378_010_283);
+    every_edge(Proofs::Prove, 1.0, 0.9, 7_543.340_989_579);
+}
+
+/// The proving mode's bodies at the sizes whose sections or whose shared arc's speed the
+/// sampled mode misread.
+#[test]
+fn every_edge_of_a_torus_box_with_other_uprights_is_the_rolling_ball_s_proving() {
+    every_edge(Proofs::Prove, 0.5, 1.0, 7_585.899_909_972);
+    every_edge(Proofs::Prove, 0.5, 0.25, 7_578.508_844_199);
+}
+
+/// A ball of 1.5 cannot pass the corner at all: it touches the torus from inside, so its centre
+/// is at most `20 + 5 - r` from the torus's axis, and rolling round an upright of `k` its
+/// centre passes `sqrt(2) (16 - k) + k + r` from it on the diagonal. That needs
+/// `2 r <= 25 - 16 sqrt(2) + k (sqrt(2) - 1)`: `r` 1.4970 at `k` 1.5, 1.3934 at `k` 1. Its
+/// round folds before that ([`largest_that_rolls`]: 1.3245 and 1.1390). At uprights 1 the
+/// refusal names that size, and it builds. So it does at uprights 1.5, where every pick has
+/// the one size asked: the size named is the curves' own, beside uprights as asked (taken
+/// down with them, the ball's limit falls too and it folds again). The pin refuses both.
+#[test]
+fn a_ball_with_no_room_at_the_corner_is_refused_with_one_that_builds() {
+    let b = body();
+    let (curves, uprights) = every_pick();
+    let ask = |pts: &[[f64; 3]], size: f64| scx_blend::BlendAsk {
+        edges: edges_at(&b, pts),
+        size: scx_blend::Size::Radius(mm(size)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    // the asks in either order: the passes round the uprights first whatever the order, so the
+    // curves are ask 0 of their pass and, asked last, ask 1 of the request
+    let blend = |r: f64, k: f64, curves_first: bool| {
+        let (c, u) = (ask(&curves, r), ask(&uprights, k));
+        let asks = if curves_first { [c, u] } else { [u, c] };
+        with_proofs(Proofs::Sample, |cx| {
+            scx_blend::blend_with(&b, &asks, &scx_blend::BlendOptions::default(), cx)
+        })
+    };
+    for (k, curves_first) in [(1.5, true), (1.0, true), (1.0, false)] {
+        let at = format!("{k}, curves first {curves_first}");
+        let (named, radius, fits) = match blend(1.5, k, curves_first).unwrap_err() {
+            scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
+                ask,
+                cause: scx_blend::TraceError::BallFolds { radius, fits, .. },
+            }) => (ask, radius, fits),
+            other => panic!("{at}: {other:?}"),
+        };
+        // the curves' ask, at the size it was asked
+        assert_eq!(named, usize::from(!curves_first), "{at}");
+        assert!((radius - 1.5).abs() < 1e-12, "{at}: {radius}");
+        let fits = fits.unwrap_or_else(|| panic!("{at}: no size named"));
+        let truth = largest_that_rolls(k);
+        assert!(
+            fits <= truth && truth - fits < 2e-2,
+            "{at}: {fits} against {truth}"
+        );
+        // that ask alone at the size named, the other as asked
+        let built = blend(fits, k, curves_first).unwrap_or_else(|e| panic!("{at}: {fits}: {e:?}"));
+        let report = with_cx(|cx| scx_check::check(&built.done.body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{at}: {fits}: {report:?}");
+    }
+}
+
+/// The largest ball that rolls round the corner past an upright of `k` without its round
+/// folding, in closed form on the corner's diagonal. There the centre is `rho = D + q` from
+/// the torus's axis (`D = sqrt(2) (16 - k)`, `q = k + r`), `h = rho - 20` out and
+/// `z = sqrt((5 - r)^2 - h^2)` up, its path level, and its curvature vector is `1 / q` toward
+/// the upright's axis and `h D / (q rho z)` up: a direction inside the round's own arc, which
+/// runs from the upright's foot up to the torus's. The rolling ball's envelope is a surface
+/// only where `r` times that curvature is under 1.
+fn largest_that_rolls(k: f64) -> f64 {
+    let bends = |r: f64| {
+        let (d, q) = (2f64.sqrt() * (16.0 - k), k + r);
+        let h = d + q - 20.0;
+        let z = ((5.0 - r) * (5.0 - r) - h * h).sqrt();
+        let (across, up) = (1.0 / q, h * d / (q * (d + q) * z));
+        r * (across * across + up * up).sqrt()
+    };
+    let (mut lo, mut hi) = (0.01, 2.0);
+    for _ in 0..60 {
+        let r = 0.5 * (lo + hi);
+        // no height at all (not a number) is no room for the centre
+        if bends(r) < 1.0 { lo = r } else { hi = r }
+    }
+    lo
+}
+
+/// Round a small upright the ball's centre turns tighter than the ball
+/// ([`largest_that_rolls`]: 0.8608 at uprights 0.5), so a ball of 1 folds there and is refused
+/// by name, with the radius that fits. The pin refuses it too.
+#[test]
+fn a_ball_too_large_to_turn_round_the_upright_is_refused_with_the_one_that_fits() {
+    let b = body();
+    let (curves, uprights) = every_pick();
+    let ask = |pts: &[[f64; 3]], size: f64| scx_blend::BlendAsk {
+        edges: edges_at(&b, pts),
+        size: scx_blend::Size::Radius(mm(size)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let refused = with_proofs(Proofs::Sample, |cx| {
+        scx_blend::blend_with(
+            &b,
+            &[ask(&curves, 1.0), ask(&uprights, 0.5)],
+            &scx_blend::BlendOptions::default(),
+            cx,
+        )
+    })
+    .unwrap_err();
+    let scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
+        cause:
+            scx_blend::TraceError::BallFolds {
+                radius,
+                fits: Some(fits),
+                ..
+            },
+        ..
+    }) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert!((radius - 1.0).abs() < 1e-12, "{radius}");
+    let truth = largest_that_rolls(0.5);
+    assert!((fits - truth).abs() < 2e-3, "{fits} against {truth}");
+}
+
 /// The sixteen cut curves of [`body`] `b`.
 fn cut_curves(b: &Brep) -> Vec<EdgeId> {
     let (a, z) = (13.508_954_444_559_343, 4.910_748_522_530_022);

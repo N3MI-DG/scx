@@ -13,7 +13,7 @@ point curves
   expect match
 
 point corner_1
-  note The corner of three rounds, r 1: both build valid bodies (the crease fixed, row PF5935), but scx's is 1.2 mm3 (1.6e-4) above the pin's: scx's corner fill cuts the upright round at constant height, the pin's follows the rolling ball (7545.051 integrated; edges 0.59 apart).
+  note The corner of three rounds, r 1: both follow the rolling ball round the upright rounds (truth 7545.050625303, integrated; row PF6158, before it scx cut the upright round at constant height, 1.2 mm3 above).
   row PF6158
   mode sample
   param edges corner
@@ -21,11 +21,10 @@ point corner_1
   param nurbs off
   param r 1.0
   pin {"area":3784.1322795635824,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7545.0506341699975}
-  expect known
-  scx {"area":3784.1697054962065,"edges":63,"faces":27,"outcome":"warned","rank":3,"vertices":36,"volume":7546.250212322601}
+  expect match
 
 point corner_half
-  note The corner, r 0.5: measures match, corner setback differs (PF6158); scx's crease fixed (row PF5935).
+  note The corner, r 0.5: both follow the rolling ball (truth 7579.967341953, integrated; row PF6158); scx's crease fixed (row PF5935).
   row PF5935
   mode sample
   param edges corner
