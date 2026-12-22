@@ -142234,7 +142234,11 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   cuts lie on no one ruling exactly, what they stand off by (`cut_spread_of`) widens every hull a seam is placed or tested by:
   the room, the crossing test of a turn (plain, slid, split, lifted), the turn back, the pieces on the axis and the hulls the
   blend and the local operations build (`cut_frame` gives it). A turn through a vertex is refused (`CutShape`), and a seam
-  cut across holes is left, where it is not nought.
+  cut across holes is left, where it is off `u = 0` by more than rounding.
+- What a cut stands off by is never taken as nought: a cut on `u = 0` to rounding carries that rounding into the hulls too
+  (`Spread::most`). Whether it is on it (`Spread::on`, which decides only if a better ruling is looked for, and the two
+  refusals above) is read point by point against the rounding of that point's own terms, a line where it passes nearest the
+  frame's origin as well as at its ends, so the size of a far end hides nothing beside the near one.
 - Read for a cylinder, a cone, a sphere and a torus. A surface of revolution kept as a procedure is still taken from its own
   `u = 0`, unproved, as before.
 - `seam::lift`: an arc of the rim the seam's kept end slides on is no landing place for the end that leaves its feature; it

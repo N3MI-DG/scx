@@ -329,7 +329,7 @@ pub(super) fn plan(
         return None;
     }
     // The crossings are decided on that plane, so the seam must run on it.
-    if super::spread_on(seam_curve, *interval, &frame, seam_reach) != Some(0.0) {
+    if !super::spread_on(seam_curve, *interval, &frame, seam_reach).is_some_and(|s| s.on) {
         return None;
     }
     // The side of the forward seam use the face lies on, along `y`: the left of the use, the

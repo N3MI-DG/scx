@@ -252,7 +252,8 @@ fn through(
         };
     }
     // An edge is proved to meet the new seam only at `to` against the seam's one angle.
-    if super::cut_spread_of(&grown, &frame, &[seam], face)? > 0.0 {
+    let spread = super::cut_spread_of(&grown, &frame, &[seam], face)?;
+    if !spread.on {
         return Err(SeamError::CutShape { face, edge: e.id });
     }
     // The edges ending at `to` meet the new seam there: each proved to reach its angle
@@ -261,7 +262,7 @@ fn through(
     for &i in &lay.rest {
         let Some(g) = read.edges.get(i) else { continue };
         if g.ends.contains(&to) {
-            if !clear_but_at(g, &frame, by, to) {
+            if !clear_but_at(g, &frame, (by, spread.most), to) {
                 return Err(SeamError::Crossing { face, edge: g.id });
             }
             at_to.push(i);
@@ -331,11 +332,16 @@ fn loop_of(draft: &Draft, face: FaceId, seam: crate::id::EdgeId) -> Option<usize
 }
 
 /// Whether edge `g`, ending at `to` (and not closed there), reaches the angle `by` (turns)
-/// about `frame`'s axis only at `to`: for some halving of the stretch next to `to`, the hull
+/// about `frame`'s axis, where a seam stands within `spread` of it, only at `to`: for some halving of the stretch next to `to`, the hull
 /// of the rest of the edge is clear of `by`, and on the stretch the angle is strictly
 /// monotone (the cross term `x y' - y x'` of the enclosed point and derivative, in the
 /// frame's coordinates, keeps one sign).
-fn clear_but_at(g: &super::FaceEdge, frame: &Frame, by: f64, to: VertexId) -> bool {
+fn clear_but_at(
+    g: &super::FaceEdge,
+    frame: &Frame,
+    (by, spread): (f64, f64),
+    to: VertexId,
+) -> bool {
     let EdgeShape::Curve { curve, interval } = &g.shape else {
         return false;
     };
@@ -370,7 +376,7 @@ fn clear_but_at(g: &super::FaceEdge, frame: &Frame, by: f64, to: VertexId) -> bo
         };
         let Some(far) = far else { return false };
         let mut hull = Hull::new();
-        hull.add_curve(frame, curve, far, g.reach);
+        hull.add_curve(frame, curve, far, g.reach + spread);
         if !hull.holds(by) && turning(near.0, near.1) {
             return true;
         }

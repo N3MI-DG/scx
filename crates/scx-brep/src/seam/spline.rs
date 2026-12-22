@@ -1081,6 +1081,7 @@ pub(super) fn through(
             face,
             by: 0.0,
             was: read.surface.clone(),
+            from: read.surface.clone(),
             now: read.surface.clone(),
             edges: Vec::new(),
             vertices: Vec::new(),
