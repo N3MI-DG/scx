@@ -143601,3 +143601,22 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - slow-downs: up to 128 more units and 32 rounds from a core for each pair of features with one (by work: a ring beside
   a stored plate as NURBS, 6 079 to 6 362; a NURBS shaft in a stored bore, 21 724 to 34 054, the most, for nothing).
 - sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.
+
+### PF5084 as built (12-22): a Gⁿ section's ball shrinks in the section's own plane
+
+- **Was.** The feet's jets of a Gⁿ section (each foot's curve as the ball shrinks) were taken in the plane square to
+  the blend's spine, the edge. Where the edge and the line of the ball's centres are not parallel (a pipe's root on a
+  tilted plate, any edge whose wedge changes along it) that is another plane than the one of the ball's centre and its
+  two feet, so the section was another surface: `wr698`'s root rounded 2 to curvature came out 4.9e-3 mm³ low, its
+  enclosure sound for that surface.
+- **Now.** Both forms (`blend/section/feet.rs` at a station, `blend/net/smooth.rs` over a span) take the plane whose
+  normal is `m_1 x m_2`, the supports' unit normals at the feet. For a ball of one radius it is the tangent of the
+  centre line, the pin's leader (`fillet_section/station.rs` `gn_solve_station_with`, `leader_series`). The station
+  itself is still solved in the spine's normal plane: at the station the feet are the ball's in either.
+- **A radius that varies.** A Gⁿ section takes a cross-section law or a chord width, whose section lies by definition in
+  the plane of the centre and the feet (`blend/law.rs`): the same normal. Two offsets are refused for a Gⁿ section. The
+  pin builds a Gⁿ section for a ball of one radius only.
+- **Truth.** The section integrated outside the kernel: 38083.0255878854 for `wr698` (the pin 38083.0255878851; before
+  38083.0206922), and 47.7783379134 mm³ added on a pipe tilted 20°
+  (before 47.7056420189).
+- **Unmoved.** Two planes on their straight edge, a straight pipe, coaxial kinds: there the two planes are one.

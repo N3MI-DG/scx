@@ -1574,7 +1574,6 @@ fn exact_controls(
 struct Solved {
     x: [Ser; 4],
     feet: Feet<Ser>,
-    spine: SpineSer,
     homes: [Point2; 2],
 }
 
@@ -1611,7 +1610,6 @@ fn station_solved_on(
         .map(|(_, feet)| Solved {
             x,
             feet,
-            spine,
             homes: on.map(|h| h.at),
         })
 }
