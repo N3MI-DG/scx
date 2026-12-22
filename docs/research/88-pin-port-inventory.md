@@ -142214,6 +142214,8 @@ read as lines in space. No solidcore or new external dependency; trigonometry by
     as written, for the import report and for the caller to see whether another entity met one.
   - Any other is one arc where three points hold its centre and plane to 1e-6 mm: the points' rounding times the
     diameter over the gap. Else two halves of one entity. `ends_lost` tells of ends one point to the sketch there.
+    The rounding counts the frame's origin, added to a point last, as the centre; and ends that round to one point
+    are never one arc, whatever the estimate says.
 - `scx_dxf::bulge_middle`: the chord's length cancels, so there is no root and no shortest chord.
 - `scx_dxf::WirePlacement`: pivot, turn, scale, move. The turn is in degrees (the caller has them), exact
   at a quarter turn. Each point is measured from the pivot first, as in the pin.

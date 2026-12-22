@@ -377,6 +377,101 @@ fn an_open_arc_keeps_its_centre_and_plane() {
     );
 }
 
+/// The frame's origin places an arc as its centre does: at 1e14 the ends of a unit arc 0.0017 mm
+/// short of its circle are one point, which three points would hold as no circle at all.
+#[test]
+fn an_arc_s_ends_lost_to_the_frame_s_origin_are_told() {
+    let frame = Frame::new(p3(1e14, 1e14, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let got = arc_pieces(Point3::ORIGIN, 1.0, [0.0, 359.9], &frame, 1.0).unwrap();
+    let ArcPieces::Halves {
+        halves: [[start, _, middle], [again, _, end]],
+        ends_lost: true,
+    } = got
+    else {
+        panic!("{got:?}")
+    };
+    assert_eq!((start, middle), (end, again));
+    // Closing is told from the radius and the angles alone: the same gap under 0.001 mm closes there.
+    let turn = [0.0, 360.0 - left_out(0.000_99, 1.0)];
+    let near = arc_pieces(Point3::ORIGIN, 1.0, turn, &UP, 1.0).unwrap();
+    let far = arc_pieces(Point3::ORIGIN, 1.0, turn, &frame, 1.0).unwrap();
+    let gap = |pieces| match pieces {
+        ArcPieces::Whole { closed, .. } => closed.map(|c| c.gap),
+        _ => None,
+    };
+    assert!(gap(near).is_some(), "{near:?}");
+    assert_eq!(gap(near), gap(far));
+}
+
+/// At 1e8 an f64 steps by 1.5e-8: ends 0.0017 mm apart stay two points, but the chord between them
+/// is turned, and one triple's circle with it. The two halves keep the centre.
+#[test]
+fn an_arc_s_chord_turned_by_the_frame_s_origin_is_not_trusted() {
+    let origin = p3(1e8, 0.93e8, 0.95e8);
+    for z in [Vec3::Z, Vec3::new(0.3, 0.4, 0.8)] {
+        let frame = Frame::new(origin, z, Vec3::X).unwrap();
+        let mut worst = 0.0_f64;
+        for k in 0..40 {
+            let from = 0.0137 + 9.0 * f64::from(k);
+            let got = arc_pieces(Point3::ORIGIN, 1.0, [from, from + 359.9], &frame, 1.0);
+            let Ok(ArcPieces::Halves {
+                halves,
+                ends_lost: false,
+            }) = got
+            else {
+                panic!("from {from}: {got:?}")
+            };
+            let [[start, _, middle], [_, _, end]] = halves;
+            assert_ne!(start, end);
+            for [a, m, b] in halves {
+                let arc = arc_from_3_points(a, m, b).unwrap();
+                assert!(arc.centre.distance(origin) < 1e-6, "from {from}: {arc:?}");
+            }
+            if let Some(arc) = arc_from_3_points(start, middle, end) {
+                worst = worst.max(arc.centre.distance(origin));
+            }
+        }
+        assert!(worst > 1e-6, "one triple would have done: {worst}");
+    }
+}
+
+/// A gap of 0.001 mm exactly stays open, and so does the next `f64` above; the next below closes.
+#[test]
+fn a_gap_of_a_thousandth_is_open_and_the_next_number_below_is_closed() {
+    let (from, to) = (0.0, 359.9);
+    let half = scx_num::fmath::sincosd((360.0 - to) * 0.5).0;
+    let limit = 1e-3_f64;
+    for (want, closes) in [
+        (limit.next_down(), true),
+        (limit, false),
+        (limit.next_up(), false),
+    ] {
+        // A radius and a scale whose gap is `want` to the last bit.
+        let (radius, scale) = (1..1000)
+            .find_map(|k| {
+                let radius = 1.0 + f64::from(k) / 1024.0;
+                let chord = 2.0 * radius * half;
+                let near = want / chord;
+                [near.next_down(), near, near.next_up()]
+                    .into_iter()
+                    .find(|scale| chord * scale == want)
+                    .map(|scale| (radius, scale))
+            })
+            .unwrap();
+        let got = arc_pieces(Point3::ORIGIN, radius, [from, to], &UP, scale).unwrap();
+        match got {
+            ArcPieces::Whole {
+                closed: Some(closed),
+                ..
+            } => assert!(
+                closes && closed.gap == want && closed.limit == limit,
+                "{got:?}"
+            ),
+            _ => assert!(!closes && matches!(got, ArcPieces::One(_)), "{got:?}"),
+        }
+    }
+}
+
 /// Angles are directions: any whole number of turns more or less is the same arc. SolidCraft's
 /// turns 0 to 810 into a circle, and runs 0 to -450 the short way round, clockwise.
 #[test]

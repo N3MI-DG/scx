@@ -35,7 +35,8 @@ const CLOSED_GAP: f64 = 1e-3;
 const HELD: f64 = 1e-6;
 
 /// The rounding of an arc's point in the world, in steps of the largest number that made it
-/// (`f64::EPSILON`): the point on the circle, then the frame's three products and two sums.
+/// (`f64::EPSILON`): the point on the circle, then the frame's three products and three sums, its
+/// origin the last.
 const POINT_ROUNDING: f64 = 2.0;
 
 /// The object coordinate system of an entity with this extrusion direction (groups 210, 220, 230),
@@ -165,8 +166,9 @@ impl<'a> Round<'a> {
     /// circle about its middle point with it: by twice the rounding over the chord, at the
     /// diameter's distance.
     fn held_by_three(&self, chord: f64, tol: f64) -> bool {
-        let c = self.centre;
-        let size = c.x.abs().max(c.y.abs()).max(c.z.abs()) + self.radius;
+        let largest = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+        // The frame's origin is added to a point last, so its size counts as the centre's does.
+        let size = largest(self.centre) + self.radius + largest(self.frame.origin());
         let rounding = POINT_ROUNDING * f64::EPSILON * size;
         rounding * 2.0 * self.radius <= tol * chord
     }
@@ -233,9 +235,10 @@ pub fn arc_pieces(
         if gap < limit {
             return whole(Some(ClosedGap { gap, limit, ends }));
         }
-        if !round.held_by_three(chord, HELD / scale) {
+        // Asked of the points as rounded: three with their ends in one place hold no circle.
+        let ends_lost = start.distance(end) * scale < MEET;
+        if ends_lost || !round.held_by_three(chord, HELD / scale) {
             let halves = round.halves(from, sweep, ends).ok_or(NoArc::BadValue)?;
-            let ends_lost = start.distance(end) * scale < MEET;
             return Ok(ArcPieces::Halves { halves, ends_lost });
         }
     } else if start == end {
