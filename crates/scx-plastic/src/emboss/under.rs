@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Convexity, convex_mid, face_range_along};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceSide, Region, RegionId};
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -389,16 +389,8 @@ pub(super) fn on_top(
         .filter(|(_, from)| **from == From::Wall)
         .map(|(&f, _)| f)
         .collect();
-    patches.extend(
-        met.changes
-            .faces
-            .coincident
-            .iter()
-            .filter_map(|c| match c.entity {
-                Entity::Face(f) if top.contains(&f) => Some(c.onto),
-                _ => None,
-            }),
-    );
+    let on = met.changes.faces.coincident.iter();
+    patches.extend(on.filter(|c| top.contains(&c.entity)).map(|c| c.onto));
     let kept: BTreeSet<RegionId> = patches
         .into_iter()
         .filter_map(|f| met.body.face(f))

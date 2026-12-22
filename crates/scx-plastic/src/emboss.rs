@@ -650,7 +650,9 @@ pub fn emboss(
             } else {
                 if !leaning.is_empty() {
                     let part = moved.under(prism, body, &wall, d, cx)?;
-                    more = (part.faces().len() > 0).then_some(part);
+                    if part.faces().len() > 0 {
+                        more = Some(part);
+                    }
                 }
                 piece = under::on_top(piece, body, &top, cx)?;
             }
