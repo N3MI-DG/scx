@@ -13,10 +13,10 @@
 use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, Convexity, convex_mid, face_range_along};
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along, face_range_along};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -152,19 +152,24 @@ fn heights(face: Face<'_>, n: Vec3) -> Result<Ivl, EmbossError> {
     face_range_along(face, n).map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))
 }
 
-/// The heights along `n` of an edge's ends and quarter points: a line's and a level circle's range.
+/// The least and greatest height of an edge along `n`, each at a point proved extreme to rounding
+/// ([`scx_curve::Curve::ends_along`]). `None` where that is not proved, or for a collapsed edge.
 fn edge_heights(edge: Edge<'_>, n: Vec3) -> Option<(f64, f64)> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let size = interval.max() - interval.min();
-    let h = (0..=4).map(|k| {
-        let t = interval.min() + size * f64::from(k) / 4.0;
-        curve.point(t).to_vec().dot(n)
-    });
-    Some(h.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| {
-        (a.min(h), b.max(h))
-    }))
+    let [least, farthest] = curve.ends_along(interval.min(), interval.max(), n)?;
+    Some((least.to_vec().dot(n), farthest.to_vec().dot(n)))
+}
+
+/// Whether `edge` is proved convex along all of it. A side that changes along it, or is not told, is not.
+fn convex(body: &Brep, edge: EdgeId, slack: f64, cx: &Cx<'_>) -> Result<bool, EmbossError> {
+    match convex_along(body, edge, slack, &mut cx.budget(), cx.stop) {
+        Ok(along) => Ok(along == ConvexAlong::Convex),
+        // The heights decide.
+        Err(BodyqError::Unsupported(_)) => Ok(false),
+        Err(e) => Err(fail(Stage::Params, EmbossCause::Fit(e))),
+    }
 }
 
 /// The body with each of its round faces near the profile parted where it turns: along its lowest and
@@ -305,10 +310,7 @@ pub(super) fn falling(
             let falls = if from_wall || h.lo >= top - tol {
                 // in the wall's plane, or down from it
                 h.hi <= top + tol
-            } else if convex_mid(&body, edge.id(), slack)
-                .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?
-                == Convexity::Convex
-            {
+            } else if convex(&body, edge.id(), slack, cx)? {
                 true
             } else {
                 let (lo, hi) = edge_heights(edge, n).ok_or_else(turns)?;
@@ -443,5 +445,47 @@ impl Moved {
             .body;
         self.0 = Some(lost);
         Ok(part)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::op::PlainCx;
+
+    #[test]
+    fn an_edge_is_read_to_its_highest_point_wherever_that_lies() {
+        let doc = scx_brep::Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let made = scx_make::cylinder(
+            &Frame::WORLD,
+            Length::from_mm(2.0),
+            Length::from_mm(5.0),
+            &mut cx,
+        )
+        .unwrap();
+        // Its rims reach 2 along any direction across the axis; none of their quarter points does along
+        // this one.
+        let (s, c) = fmath::sin_cos(0.4);
+        let mut rims = 0;
+        for e in made.body.edges() {
+            let round = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            );
+            if round {
+                let (lo, hi) = edge_heights(e, Vec3::new(c, s, 0.0)).unwrap();
+                assert!(
+                    (lo + 2.0).abs() < 1e-12 && (hi - 2.0).abs() < 1e-12,
+                    "{lo} {hi}"
+                );
+                rims += 1;
+            }
+        }
+        assert!(rims >= 2, "{rims}");
     }
 }
