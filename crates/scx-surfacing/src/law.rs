@@ -390,16 +390,22 @@ fn sewn_to(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, LawError> {
-    let mut done = step(
+    let sewn = step(
         budget,
         cx,
         |cx| stitch(&[body, strip], Want::Sheets, cx),
         |made| made.done.report.work,
-    )?
-    .done;
+    )?;
+    let short = sewn.report.spent();
+    let mut done = sewn.done;
     let faces = body.faces().len() + strip.faces().len();
     let joined = done.body.edges().len() + count == body.edges().len() + strip.edges().len();
     if done.body.faces().len() != faces || !joined {
+        if short.is_some() {
+            // An edge pair the stitch had too little left to decide, not a gap.
+            let limit = budget.limit();
+            return Err(LawError::Exhausted(Exhausted { limit }));
+        }
         return refused(LawRefusal::NotSewn);
     }
     settled(&mut done, mark, budget, cx);
@@ -1161,16 +1167,57 @@ impl scx_brep::Located for LawRefusal {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use scx_boolean::stop::{Phase, StopCause};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
     use scx_make::RuledError;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
 
     fn stop(cause: StopCause) -> LawError {
         LawError::Stop(StopError {
             phase: Phase::Select,
             cause,
         })
+    }
+
+    /// The plate over x in `x`, y in [0, 10], in z = 0.
+    fn plate(x: [f64; 2], cx: &mut Cx<'_>) -> Brep {
+        let at = [(x[0], 0.0), (x[1], 0.0), (x[1], 10.0), (x[0], 10.0)];
+        let sides = (0..4)
+            .map(|i| {
+                let ((a, b), (c, d)) = (at[i], at[(i + 1) % 4]);
+                scx_planar::Segment::Line {
+                    start: Point2::new(a, b),
+                    end: Point2::new(c, d),
+                }
+            })
+            .collect();
+        let region = scx_planar::Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        scx_make::sheet(&[region], &frame, cx).unwrap().body
+    }
+
+    /// A strip that stands a millimetre off the surface is not sewn, whether the budget has an
+    /// end or not: only a pair of edges left undecided for want of work is told as that.
+    #[test]
+    fn a_strip_clear_of_the_surface_is_not_sewn_on_any_budget_that_decides_it() {
+        let (doc, mut plain) = (Document::default(), PlainCx::new());
+        let cx = &mut plain.cx(&doc);
+        let (body, strip) = (plate([0.0, 10.0], cx), plate([11.0, 15.0], cx));
+        for limit in [u64::MAX, 1 << 30, 1 << 20] {
+            let mark = cx.scratch.owed_mark();
+            let sewn = sewn_to(&body, &strip, 1, mark, &mut Budget::new(limit), cx);
+            assert_eq!(sewn.err(), Some(LawError::Refused(LawRefusal::NotSewn)));
+        }
     }
 
     /// The pin's `a_law_extension_up_to_a_body_tells_the_stops_refusal`: a law extension up to

@@ -1284,18 +1284,32 @@ fn least_limit<T>(f: impl Fn(&mut Cx<'_>) -> Result<T, LawError>) -> (u64, Resul
     (hi, limited(hi, &f))
 }
 
-/// `f` reports all it spent, over every strip it tried: run on just that it builds the same
-/// body, and on one unit less it runs out. Returns that work.
+/// `f` reports all it spent, over every strip it tried, and on too little it runs out rather than
+/// answer otherwise: at the least limit it builds at it makes the same body for the same work, and
+/// at limits below that it is [`ErrorKind::Exhausted`]. That limit is no less than the work, and
+/// may be more: the stitch gives each edge a share of what is left, and a pair of edges needs its
+/// own share to be decided, not the whole. Returns the work.
 fn reports_its_whole_work(
     f: impl Fn(&mut Cx<'_>) -> Result<scx_brep::op::Done<scx_stitch::NoItems>, LawError>,
 ) -> u64 {
     let made = with_cx(&f).unwrap();
     let work = made.report.work;
-    let again = limited(work, &f).unwrap();
+    let (least, again) = least_limit(&f);
+    let again = again.unwrap();
+    assert!(least >= work, "{least} {work}");
     assert_eq!(again.report.work, work);
     assert_eq!(format!("{:?}", again.body), format!("{:?}", made.body));
-    let short = limited(work - 1, &f).unwrap_err();
-    assert_eq!(short.kind(), ErrorKind::Exhausted, "{short}");
+    let below = (0..32).map(|i| least / 32 * i + 1);
+    for limit in below.chain([work / 2, work - 1, least - 1]) {
+        if limit < least {
+            let short = limited(limit, &f).unwrap_err();
+            assert_eq!(
+                short.kind(),
+                ErrorKind::Exhausted,
+                "{limit} of {least}: {short}"
+            );
+        }
+    }
     work
 }
 

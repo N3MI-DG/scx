@@ -2336,7 +2336,13 @@ fn built(
         }
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let mut done = stitch(&refs, Want::Sheets, cx)?.done;
+    let sewn = stitch(&refs, Want::Sheets, cx)?;
+    if let Some(spent) = sewn.report.spent() {
+        // Two faces may meet there: the work ran out before that was known.
+        cx.scratch.note_unreported(sewn.done.report.work);
+        return Err(StripError::Stitch(spent.into()));
+    }
+    let mut done = sewn.done;
     done.settle(cx.scratch, mark);
     Ok(Ruled { done, pieces, free })
 }

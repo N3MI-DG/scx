@@ -142574,6 +142574,9 @@ strip tried was 50 body sizes long, and halved while it folded.
   stop, the stitch and the strip note what no report carries in the scratch (`Scratch::unreported`), and the extension
   takes it into its own count, so nothing is counted twice. A budget that sufficed for one strip can now run out on a
   search (`LawError::Exhausted`); the default is unlimited. The pin has no such count.
+- The stitch gives each edge a share of the budget left, so the least limit a result builds at can be more than the work
+  it reports. An edge pair left undecided because its share ran out says so (`Left::Undecided`'s `spent`,
+  `StitchReport::spent`), and the strip and the last sew are then `Exhausted`, not `NotSewn`; a real gap is `NotSewn`.
 - retries: the pin's own search, `Owed::PinRetry` (RD62) where more than one strip was built: now also after a miss.
 - slow-downs: a target missed, or met only in part, is tried at each doubling up to the longest (about 9 strips from a
   tenth of the size, was 1); a target reached is cut from a strip a little longer than it needs. Medians of 41 runs on
