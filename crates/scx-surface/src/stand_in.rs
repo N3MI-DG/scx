@@ -23,7 +23,9 @@
 //!   support at one station, or at every station of a rail, does not pass. The box may run past
 //!   the surface's domain, where a ball rolled past the face's end does: there the surface is its
 //!   end pieces' polynomials continued, as [`Surface::point`] reads it, and those are proved
-//!   ([`NurbsSurface::extended_even_bounded`], whose rounding is taken off the accuracy). A quadric's
+//!   ([`NurbsSurface::extended_bounded`]). The distance is proved on a net cut and continued to the
+//!   box, whose rounding is taken off the accuracy; the side is proved of the support itself, its
+//!   own pieces' partials enclosed over the box, since a distance says nothing of a normal. A quadric's
 //!   exact net goes on round the quadric; a net only near one leaves it, and is refused.
 //! - **Offset** of an analytic or NURBS base, not placed by a map and no direction flipped (the
 //!   offset keeps its base's uv). An offset of a quadric by `d` is exactly a quadric, so the
@@ -37,7 +39,7 @@
 //!   Its bound is of the whole generator turned the whole way round, whatever the box, so it
 //!   holds everywhere on the surface; only the normals' side is proved over the box alone.
 //!
-//! [`NurbsSurface::extended_even_bounded`]: scx_nurbs_surface::NurbsSurface::extended_even_bounded
+//! [`NurbsSurface::extended_bounded`]: scx_nurbs_surface::NurbsSurface::extended_bounded
 //!
 //! Any other support (an analytic one, which is its own quadric, or another procedural kind)
 //! has no stand-in.
@@ -55,7 +57,7 @@ use scx_nurbs_surface::ParamAxis;
 
 use crate::error::SurfaceError;
 use crate::procedural::{Definition, Offset};
-use crate::recognize::{on_quadric, recognize, recognize_revolution};
+use crate::recognize::{left_over, on_quadric, on_side, recognize, recognize_revolution};
 use crate::surface::Surface;
 
 /// An analytic surface another surface stands for, and the scope the claim was proved over
@@ -157,10 +159,20 @@ impl StandIn {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, SurfaceError> {
+        // found within what the proof of the claim has left of the accuracy, and its side proved
+        // of the surface itself, so the claim is the one a reader proves again
         let mut recognised = |s: &Surface| -> Result<Option<Surface>, SurfaceError> {
-            Ok(recognize(s, over, within, budget, stop)?
-                .filter(|r| r.deviation <= within.length() && is_analytic(&r.surface))
-                .map(|r| r.surface))
+            let Some(left) = left_over(s, over, within) else {
+                return Ok(None);
+            };
+            let found = recognize(s, over, left, budget, stop)?
+                .filter(|r| r.deviation <= left.length() && is_analytic(&r.surface));
+            let Some(r) = found else { return Ok(None) };
+            match on_side(s, &r.surface, over, budget, stop) {
+                Ok(()) => Ok(Some(r.surface)),
+                Err(StandInError::Surface(e)) => Err(*e),
+                Err(_) => Ok(None),
+            }
         };
         let found = match support {
             Surface::Nurbs(_) => recognised(support)?,
@@ -486,8 +498,8 @@ mod tests {
     }
 
     /// Row `PF6347`: a rail that ends where the surface does may pass its end by its own fit's
-    /// rounding, more than its extent is read to. The claim is proved there too: the end piece and
-    /// so short a continuation are not read as a span of their own, whose normals are only rounding.
+    /// rounding, more than its extent is read to. The claim is proved there too: the normals are
+    /// read off the end piece's own polynomial, not off a net whose last span is so short.
     #[test]
     fn a_claim_is_proved_a_rounding_past_the_end() {
         let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
@@ -503,7 +515,7 @@ mod tests {
         let claim = StandIn::of(&s, &own, acc, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .unwrap();
-        for past in [5e-12, 1e-9, 1e-3] {
+        for past in [5e-12, 8e-12, 1e-9, 1e-3] {
             for rail in [[0.5, 1.0, q + past, 1.0], [-past, 1.0, 1.0, 1.0]] {
                 let [a, b, c, d] = rail;
                 let rail = Extent2d::from_bounds(a, b, c, d).unwrap();
@@ -558,5 +570,122 @@ mod tests {
             of(&far).over_too(&far, &[rail], 1e-8),
             Err(StandInError::NotWithin { .. })
         ));
+    }
+
+    /// The plane `z = 0` as the strip `x = 2 u - (1 - rise) u^2 + from`, `y = v`: its tangent along
+    /// `u` is `2 rise` at the domain's end `u = 1`, nothing at `1 / (1 - rise)` and turned back
+    /// past it, while every point stays on the plane.
+    fn turning(from: f64, rise: f64) -> Surface {
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 5.0, 5.0]).unwrap();
+        let pts = [0.0, 1.0, 1.0 + rise]
+            .iter()
+            .flat_map(|&x| [[from + x, 0.0, 0.0], [from + x, 5.0, 0.0]])
+            .collect();
+        let n = NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// Row `PF6347`: the distance does not carry the side. A strip of the plane whose tangent
+    /// runs out near its end and turns back lies on the plane exactly wherever it is read; its claim
+    /// holds only as far as its own normal is proved, in the plan and in a record's reader, and
+    /// is refused for its side past the turn, however little past.
+    #[test]
+    fn a_claim_stops_where_the_end_piece_turns_back() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let to = |x: f64| Extent2d::from_bounds(0.0, 0.0, x, 5.0).unwrap();
+        let of = |s: &Surface, over: &Extent2d| {
+            StandIn::of(s, over, acc, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        // the strip's start, the rise, the ends proved, the ends refused
+        let cases: [(f64, f64, &[f64], &[f64]); 4] = [
+            // it turns at the end itself
+            (0.0, 0.0, &[0.5, 0.99], &[1.0, 1.0 + 5e-12, 1.1, 1.5]),
+            // regular at the end, turned 1e-3 past it
+            (0.0, 1e-3, &[1.0, 1.0 + 5e-12, 1.0009], &[1.0011, 1.5]),
+            // the tangent at the end is 2e-12, and turned 1e-12 past it
+            (0.0, 1e-12, &[0.99, 1.0], &[1.0 + 5e-12, 1.0 + 8e-12, 1.1]),
+            // the same on coordinates whose rounding is near the tangent's
+            (100.0, 1e-12, &[0.99], &[1.0 + 5e-12, 1.0 + 8e-12, 1.1]),
+        ];
+        for (from, rise, good, bad) in cases {
+            let s = turning(from, rise);
+            let claim = of(&s, &to(0.5)).unwrap();
+            assert!(matches!(claim.surface(), Surface::Plane(_)));
+            let again = |x: f64| {
+                StandIn::proved(
+                    &s,
+                    claim.surface().clone(),
+                    to(x),
+                    acc,
+                    acc,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .map(|c| c.over())
+            };
+            for &x in good {
+                assert_eq!(again(x), Ok(to(x)), "{from} {rise} {x}");
+                assert!(of(&s, &to(x)).is_some(), "{from} {rise} {x}");
+            }
+            if bad.contains(&1.0) {
+                assert_eq!(of(&s, &to(1.0)), None);
+            }
+            for &x in bad {
+                assert_eq!(again(x), Err(StandInError::Side), "{from} {rise} {x}");
+                let rail = Extent2d::from_bounds(0.2, 1.0, x, 1.0).unwrap();
+                assert_eq!(
+                    claim.over_too(&s, &[rail], 1e-12).map(|c| c.over()),
+                    Err(StandInError::Side),
+                    "{from} {rise} {x}"
+                );
+            }
+        }
+    }
+
+    /// Row `PF6347`: a box across the cut of a closed net, or on another copy of it, is proved on the
+    /// net's own copy.
+    #[test]
+    fn a_closed_nets_claim_is_proved_across_its_cut() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let k = crate::Cylinder::new(
+            scx_num::frame::Frame::WORLD,
+            Length::from_mm(4.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let turn = 8.0 * std::f64::consts::PI;
+        let own = Extent2d::from_bounds(0.0, 0.0, turn, 3.0).unwrap();
+        let n = k.to_nurbs(&own).unwrap().with_period(ParamAxis::U).unwrap();
+        assert!(n.period(ParamAxis::U).is_some());
+        let s = Surface::Nurbs(Arc::new(n));
+        let near = Extent2d::from_bounds(1.0, 0.5, 5.0, 2.0).unwrap();
+        let claim = StandIn::of(&s, &near, acc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        for [a, b] in [
+            [-2.0, 3.0],
+            [turn - 1.0, turn + 1.0],
+            [turn + 1.0, turn + 4.0],
+            [0.0, turn],
+            [-1.0, turn + 1.0],
+        ] {
+            let over = Extent2d::from_bounds(a, 0.5, b, 2.0).unwrap();
+            let on = |surface: Surface| {
+                StandIn::proved(
+                    &s,
+                    surface,
+                    over,
+                    acc,
+                    acc,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .map(|c| c.over())
+            };
+            assert_eq!(on(claim.surface().clone()), Ok(over), "{a} {b}");
+            let (turned, _) = claim.surface().reversed(ParamAxis::V);
+            assert_eq!(on(turned), Err(StandInError::Side), "{a} {b}");
+        }
     }
 }

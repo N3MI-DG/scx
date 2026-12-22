@@ -41,8 +41,9 @@
 //! Such a piece is `1 / 4^8` of its knot span at most and never arises for a plane, whose
 //! normal is one vector. The second is [`Owed::UnreadSpan`]: a knot span no wider than the
 //! rounding of its parameter range (a face's box rounded outward past a net's end) is a line
-//! of the parameter plane, not a piece, and is not read while a wider span exists on its
-//! axis: its enclosures are not finite.
+//! of the parameter plane, not a piece, and does not settle the side while a wider span exists
+//! on its axis: in a net cut there its enclosures are not finite. It is read last, and owes nothing
+//! where its sign is the others'.
 //!
 //! On a piece along a side of the extent that is one point exactly ([`Surface::collapse`] at
 //! reach 0: a pole, where `S_u x S_v` vanishes), the normal's direction is read from the
@@ -53,6 +54,7 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -237,20 +239,23 @@ pub(super) fn opposed(
     let mut stack: Vec<(Extent2d, [usize; 2], Option<[f64; 2]>)> = Vec::new();
     let us = cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U)));
     let vs = cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V)));
-    let mut unread = false;
-    let mut keep = |cs: Vec<[f64; 2]>, lo: f64, hi: f64| {
-        let wides: Vec<[f64; 2]> = cs.iter().copied().filter(|c| wide(c, lo, hi)).collect();
-        if wides.is_empty() {
-            return cs;
-        }
-        unread |= wides.len() < cs.len();
-        wides
+    // each span with whether it is a piece, all of them where none is wide
+    let keep = |cs: Vec<[f64; 2]>, lo: f64, hi: f64| -> Vec<([f64; 2], bool)> {
+        let any = cs.iter().any(|c| wide(c, lo, hi));
+        cs.into_iter()
+            .map(|c| (c, !any || wide(&c, lo, hi)))
+            .collect()
     };
     let (xs, ys) = (keep(us, lo.x, hi.x), keep(vs, lo.y, hi.y));
-    for x in xs {
-        for y in &ys {
+    let mut thin = Vec::new();
+    for &(x, across) in &xs {
+        for &(y, along) in &ys {
             if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
-                stack.push((r, [0, 0], lengths(&r)));
+                if across && along {
+                    stack.push((r, [0, 0], lengths(&r)));
+                } else {
+                    thin.push(r);
+                }
             }
         }
     }
@@ -273,6 +278,11 @@ pub(super) fn opposed(
             Piece::Singular | Piece::Undecided => stack.extend(split(r, splits, len)),
         }
     }
+    let unread = side.is_some_and(|neg| {
+        !thin
+            .iter()
+            .all(|r| matches!(piece_sign(given, r, forward, &poles), Piece::Sign(s) if s == neg))
+    });
     let owed = [(unread, Owed::UnreadSpan), (singular, Owed::SingularPiece)]
         .into_iter()
         .filter_map(|(applied, kind)| applied.then_some(kind))
@@ -290,7 +300,15 @@ struct Poles {
 
 impl Poles {
     fn of(given: &Surface, over: &Extent2d) -> Self {
-        let (lo, hi, m) = (over.min(), over.max(), over.mid());
+        let (lo, hi) = (over.min(), over.max());
+        // a side is one point past the domain where it is in it (its row of control points is
+        // one point), but is only asked for there
+        let within = |t: f64, d: ParamDomain| match d {
+            ParamDomain::Bounded(e) => t.clamp(e.min(), e.max()),
+            _ => t,
+        };
+        let (d, m) = (given.domain(), over.mid());
+        let m = Point2::new(within(m.x, d.u), within(m.y, d.v));
         let at = |uv: Point2| given.collapse(uv, 0.0).ok();
         let along_u = |c: Option<Collapse>| matches!(c, Some(Collapse::U | Collapse::Both));
         let along_v = |c: Option<Collapse>| matches!(c, Some(Collapse::V | Collapse::Both));

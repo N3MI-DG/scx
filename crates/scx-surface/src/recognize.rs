@@ -75,12 +75,13 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::domain::ParamDomain;
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::matrix::Matrix;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -1466,52 +1467,178 @@ pub fn normals_oppose(
     )
 }
 
-/// `n` over a domain that holds `over`, its end pieces continued past the bounded ends `over`
-/// passes, with a bound of how far a point of it lies from the exact continuation's; `n` itself
-/// and 0 where `over` passes none.
-///
-/// Each homogeneous coordinate of a point is a mean of the net's, so it is within the net's own
-/// bound `e` of the exact one, and for `p = X / w` the point built and `p0 = X0 / w0` the exact
-/// one, `p0 - p = ((X0 - X) - p (w0 - w)) / w0`, no longer than `e (sqrt 3 + |p|) / (w - e)`.
-fn continued_to(n: &Arc<NurbsSurface<3>>, over: &Extent2d) -> Result<(Surface, f64), StandInError> {
+/// The boxes of `n`'s own copy that hold its points over `over`: along a periodic direction a box
+/// past the domain is taken back by whole periods, each end rounded outward, and is two where it
+/// runs across the cut or the whole copy where it is a period long; along a bounded one it is as
+/// given, past the domain or not.
+fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
     let d = n.domain();
-    let to = |axis, want: Extent1d, have: Extent1d| match n.param_domain(axis) {
-        ParamDomain::Bounded(_) => (want.min().min(have.min()), want.max().max(have.max())),
-        _ => (have.min(), have.max()),
+    let windows = |axis, want: Extent1d, have: Extent1d| -> Vec<Extent1d> {
+        let (lo, hi, a, b) = (want.min(), want.max(), have.min(), have.max());
+        let period = match n.period(axis) {
+            Some(p) if p > 0.0 && !(a <= lo && hi <= b) => p,
+            _ => return vec![want],
+        };
+        let m = Ivl::from(((lo - a) / period).floor()) * Ivl::from(period);
+        let (lo, hi) = ((Ivl::from(lo) - m).lo.max(a), (Ivl::from(hi) - m).hi);
+        if !(hi - lo < period) {
+            return vec![have];
+        }
+        let next = (Ivl::from(hi) - Ivl::from(period)).hi;
+        [Extent1d::new(lo, hi.min(b)), Extent1d::new(a, next)]
+            .into_iter()
+            .flatten()
+            .filter(|w| w.min() < w.max())
+            .collect()
     };
-    let (u0, u1) = to(ParamAxis::U, over.x_interval(), d.x_interval());
-    let (v0, v1) = to(ParamAxis::V, over.y_interval(), d.y_interval());
-    let to = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(StandInError::OutsideDomain)?;
-    if to == d {
-        return Ok((Surface::Nurbs(n.clone()), 0.0));
-    }
-    let (whole, e) = n.extended_even_bounded(to).map_err(SurfaceError::Nurbs)?;
-    let reach = whole
-        .points()
-        .points()
+    let us = windows(ParamAxis::U, over.x_interval(), d.x_interval());
+    let vs = windows(ParamAxis::V, over.y_interval(), d.y_interval());
+    us.iter()
+        .flat_map(|&u| vs.iter().map(move |&v| Extent2d::from_intervals(u, v)))
+        .collect()
+}
+
+/// `n` cut to `over`, its end pieces continued past the bounded ends `over` passes, with a bound
+/// of how far a point of the net built lies from the same point of the exact surface.
+///
+/// The bound `e` is carried on the homogeneous coordinates: the continuation's
+/// ([`NurbsSurface::extended_bounded`]), then through each cut, a knot inserted at most `degree`
+/// times by means `a x + (1 - a) y`, `0 <= a <= 1` (a de Boor level's rounding,
+/// `scx_nurbs::extend`'s), then the quotient and the product by a weight a rational net is written
+/// again with ([`level`], whose weights are exact scalings). A coordinate of a point is a mean of the
+/// net's, so within `e` too, and for `p = X / w` the point built and `p0 = X0 / w0` the exact one
+/// `p0 - p = ((X0 - X) - p (w0 - w)) / w0`, no longer than `e sqrt 3 (1 + c) / (w - e)` for `c` the
+/// largest coordinate of `p`. Rounded outward.
+fn cut_to(
+    n: &Arc<NurbsSurface<3>>,
+    over: &Extent2d,
+) -> Result<(Arc<NurbsSurface<3>>, f64), StandInError> {
+    let d = n.domain();
+    let to = d.union(*over);
+    let (whole, mut e) = if to == d {
+        (Arc::clone(n), 0.0)
+    } else {
+        let (whole, e) = n.extended_bounded(to).map_err(SurfaceError::Nurbs)?;
+        (Arc::new(whole), e)
+    };
+    let largest = |net: &Net<[f64; 3]>| {
+        net.points()
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, x| m.max(x.abs()))
+    };
+    let mut size = whole.weights().map_or(1.0, |w| {
+        w.points().iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+    });
+    size = size.max(largest(
+        whole.weighted_points().unwrap_or_else(|| whole.points()),
+    ));
+    let ends = [
+        (ParamAxis::U, to.min().x < over.min().x),
+        (ParamAxis::U, over.max().x < to.max().x),
+        (ParamAxis::V, to.min().y < over.min().y),
+        (ParamAxis::V, over.max().y < to.max().y),
+    ];
+    let levels = ends
         .iter()
-        .map(|p| Vec3::from(*p).length())
-        .fold(0.0, f64::max);
-    let least = whole.weights().map_or(1.0, |w| {
+        .filter(|(_, cut)| *cut)
+        .map(|&(axis, _)| whole.degree(axis))
+        .sum();
+    for _ in 0..levels {
+        size = up(size + e);
+        let grown = 1.0 + gamma(4);
+        e = up((grown * e + gamma(12) * (grown + 1.0) * size) * grown);
+    }
+    if whole.weights().is_some() {
+        e = up(e + gamma(4) * up(size + e));
+    }
+    let Surface::Nurbs(cut) = Surface::Nurbs(whole).restrict(*over)? else {
+        return Err(StandInError::NoStandIn);
+    };
+    let least = cut.weights().map_or(1.0, |w| {
         w.points().iter().copied().fold(f64::INFINITY, f64::min)
     });
-    let moved = if e > 0.0 {
-        up(e * (3.0_f64.sqrt() + reach) / (least - e))
-    } else {
-        0.0
-    };
-    if !(least > e && moved.is_finite()) {
+    if !(least > e) {
         return Err(StandInError::OutsideDomain);
     }
-    Ok((Surface::Nurbs(Arc::new(whole)), moved))
+    let one = Ivl::from(1.0);
+    let moved = (Ivl::from(e) * Ivl::from(3.0).sqrt() * (one + Ivl::from(largest(cut.points())))
+        / (Ivl::from(least) - Ivl::from(e)))
+    .hi;
+    if moved.is_finite() {
+        Ok((cut, moved))
+    } else {
+        Err(StandInError::OutsideDomain)
+    }
+}
+
+/// What is left of `accuracy` for a proof on a net within `moved` of its surface: rounded down,
+/// `None` where nothing is.
+fn less(accuracy: Accuracy, moved: f64) -> Option<Accuracy> {
+    let left = (Ivl::from(accuracy.length().mm()) - Ivl::from(moved)).lo;
+    Accuracy::new(Length::from_mm(if moved > 0.0 {
+        left
+    } else {
+        accuracy.length().mm()
+    }))
+}
+
+/// `accuracy` less the rounding of the nets a claim of `surface` over `over` is proved on
+/// ([`on_quadric`]): what a surface found for such a claim is to be found within. `None` where
+/// nothing is left or a net does not build.
+pub(crate) fn left_over(
+    surface: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+) -> Option<Accuracy> {
+    let Surface::Nurbs(own) = surface else {
+        return Some(accuracy);
+    };
+    let mut most = 0.0_f64;
+    for w in on_own_copy(own, over) {
+        most = most.max(cut_to(own, &w).ok()?.1);
+    }
+    less(accuracy, most)
+}
+
+/// Whether the normals of the NURBS `surface` are proved to take `exact`'s own side over the
+/// whole of `over` ([`normals_oppose`]). Read off `surface` itself, not a net cut or continued from
+/// it: the enclosures of its two partials and of its points ([`Surface::normal_over`],
+/// [`Surface::box_over`]) are outward interval forms of its own pieces' polynomials, past the domain
+/// its end pieces' (the polynomials [`Surface::point`] reads there), so the signed product clears
+/// zero for the surface a claim is of. A distance alone does not carry the side over: a net a
+/// rounding away may turn where the surface's tangent is nearly nothing (row `PF6347`). What is
+/// left unread ([`NormalSide::owed`]) is no more than the points where the kind itself has no
+/// normal ([`Owed::SingularPiece`]: a cone's apex).
+///
+/// # Errors
+///
+/// [`StandInError::Side`] where it is not proved, and [`normals_oppose`]'s.
+pub(crate) fn on_side(
+    surface: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StandInError> {
+    let Surface::Nurbs(own) = surface else {
+        return Err(StandInError::NoStandIn);
+    };
+    for w in on_own_copy(own, over) {
+        match normals_oppose(exact, surface, &w, budget, stop)? {
+            Some(side) if !side.opposed && !side.owed.contains(&Owed::UnreadSpan) => {}
+            _ => return Err(StandInError::Side),
+        }
+    }
+    Ok(())
 }
 
 /// Whether the NURBS `surface` over `over` is proved to be the analytic `exact` within
-/// `accuracy`: every point within it ([`crate::certificate::on_analytic`], on the net
-/// [`recognize`] reads, its weights levelled) and the normals on `exact`'s own side over the
-/// whole box ([`normals_oppose`], read off the net as it is cut and continued). Past its domain the
-/// surface is its end pieces continued ([`continued_to`]). What [`recognize`] proves of a candidate it found, of one it
-/// is given ([`crate::StandIn::proved`]).
+/// `accuracy`: every point within it ([`crate::certificate::on_analytic`], on the net [`recognize`]
+/// reads, its weights levelled, whose rounding is taken off the accuracy: [`cut_to`]) and the normals
+/// on `exact`'s own side over the whole box ([`on_side`]). Past its domain the surface is its
+/// end pieces continued. What [`recognize`] proves of a candidate it found, of one it is given
+/// ([`crate::StandIn::proved`]).
 ///
 /// # Errors
 ///
@@ -1532,28 +1659,18 @@ pub(crate) fn on_quadric(
     let off = StandInError::NotWithin {
         accuracy: accuracy.length(),
     };
-    let (whole, moved) = continued_to(own, over)?;
-    // the rounding of what is continued is part of the distance
-    let left = accuracy.length().mm() - moved;
-    if !(left > 0.0) {
-        return Err(off);
+    for w in on_own_copy(own, over) {
+        let (n, moved) = cut_to(own, &w)?;
+        let left = less(accuracy, moved).ok_or_else(|| off.clone())?;
+        let n = level(&n).unwrap_or(n);
+        if !matches!(
+            on_analytic(&n, &kind, left, budget, stop)?,
+            Proof::Proved { .. }
+        ) {
+            return Err(off);
+        }
     }
-    let left = Accuracy::new(Length::from_mm(left)).ok_or_else(|| off.clone())?;
-    let restricted = whole.restrict(*over)?;
-    let Surface::Nurbs(n) = &restricted else {
-        return Err(StandInError::NoStandIn);
-    };
-    let n = level(n).unwrap_or_else(|| n.clone());
-    if !matches!(
-        on_analytic(&n, &kind, left, budget, stop)?,
-        Proof::Proved { .. }
-    ) {
-        return Err(off);
-    }
-    match normals_oppose(exact, &Surface::Nurbs(n), over, budget, stop)? {
-        Some(NormalSide { opposed: false, .. }) => Ok(()),
-        _ => Err(StandInError::Side),
-    }
+    on_side(surface, exact, over, budget, stop)
 }
 
 /// `built`'s surface (with what the proof left unread), reversed where the given surface's
