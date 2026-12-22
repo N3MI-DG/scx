@@ -4035,7 +4035,7 @@ impl scx_brep::Located for ExtendRefusal {
             | Self::CrossesAtCorner(c0)
             | Self::PastEnd(c0) => c0.loci(),
             Self::WallsDisagree(c0) => c0.loci(),
-            Self::Crosses(c0) | Self::CrossesFace(c0) => c0.loci(),
+            Self::Crosses(c0) | Self::Laps(c0) | Self::CrossesFace(c0) => c0.loci(),
             Self::NoEdges | Self::NotPositive | Self::BelowResolution => Vec::new(),
         }
     }

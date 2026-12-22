@@ -1171,8 +1171,7 @@ fn analytic_probe(
 fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d> {
     use crate::delete::extended::{arc_left, grown, tube_left};
     let (arc, tube_arc) = (arc_left(s, from), tube_left(s, from));
-    let (round, tube) = (arc <= gap, tube_arc <= gap);
-    let g = grown(s, from, ext, round)?;
+    let g = grown(s, from, ext, arc <= gap)?;
     let dom = s.domain();
     let turn = |left: f64, kind: ParamDomain, side: Extent1d, open: (f64, f64)| match kind {
         ParamDomain::Periodic { period, .. } if left > gap => {
@@ -1231,10 +1230,14 @@ fn run_out(s: &Surface, dom: &Extent2d, face: FaceId, err: LocalError) -> LocalE
 
 /// Refuses ([`ExtendRefusal::Laps`]) a face of `made` among `faces` grown to a whole turn round
 /// its surface's axis or tube, within the resolution, that `sheet`'s was short of.
-pub(super) fn laps(sheet: &Brep, made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+pub(super) fn laps(
+    sheet: &scx_brep::Brep,
+    made: &scx_brep::Brep,
+    faces: &BTreeSet<FaceId>,
+) -> Result<(), LocalError> {
     use crate::delete::extended::whole_turn;
     let gap = made.resolution().xsect().mm();
-    let closed = |b: &Brep, f: FaceId| {
+    let closed = |b: &scx_brep::Brep, f: FaceId| {
         let face = b.face(f)?;
         Some(whole_turn(face.surface(), face.uv_extent()?, gap))
     };
