@@ -91,6 +91,7 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -12984,6 +12985,7 @@ fn once_routed(
         past: Vec::new(),
         grown: Vec::new(),
         grown_ribs: Vec::new(),
+        on_grown: Vec::new(),
         gaps_gone: Vec::new(),
         feet_shared: Vec::new(),
         capped: Vec::new(),
@@ -13801,6 +13803,18 @@ fn spoke_piece(s: &crate::Spoke) -> usize {
     usize::from(s.0.rail != 0)
 }
 
+/// A rib cut on an end face's surface continued past the face ([`Rib::grown`]).
+struct OnGrown {
+    /// The chain it ends.
+    chain: usize,
+    face: FaceId,
+    edge: EdgeId,
+    /// Its box on the face.
+    used: scx_num::extent2d::Extent2d,
+    /// [`crate::geom::Grown::run_on`].
+    run_on: bool,
+}
+
 /// A spoke end to build ([`Insert::add_spoke`]): the old vertex, the end face, the shape,
 /// the cut beyond the end face's edge and its pcurve on that face's surface.
 /// A free rail piece to splice: the support, the rail's uses, its end vertices and the old
@@ -14018,6 +14032,8 @@ struct Insert<'a> {
     /// growth is known its bounds take the rest of its distance from the face's surface
     /// ([`Insert::charge_grown`]).
     grown_ribs: Vec<(EdgeId, FaceId, crate::geom::Grown)>,
+    /// Each rib cut on an end face grown past its box, for [`Self::one_sheets`].
+    on_grown: Vec<OnGrown>,
     /// Each side face whose bevel gap was thinner than the resolution and went
     /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
     /// result and named by a warning.
@@ -14712,7 +14728,7 @@ impl Insert<'_> {
                                 self.on_cliff(id, *face);
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, id, rib)?;
+                            self.grow(c, *face, id, rib)?;
                             let cut = (id, on_face.clone(), rib.over());
                             if let Some(tb) = f.turned.get(k).copied().flatten() {
                                 turned.push((*vertex, tb, cut));
@@ -14760,7 +14776,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
-                                self.grow(*f, id, rib)?;
+                                self.grow(c, *f, id, rib)?;
                                 // a spoke's piece beyond its edge bounds the new face (BL35s)
                                 match spoke {
                                     Some(s) if spoke_piece(s) == i => {
@@ -14823,9 +14839,9 @@ impl Insert<'_> {
                                 (Some(SideGap::Gone { area }), _) => {
                                     self.gaps_gone.push((*face, *area));
                                     gaps_gone.push((*face, id));
-                                    self.grow(*face, id, cut)?;
+                                    self.grow(c, *face, id, cut)?;
                                 }
-                                _ => self.grow(*face, id, cut)?,
+                                _ => self.grow(c, *face, id, cut)?,
                             }
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             side_cuts.push((id, *face, (c, r), *off));
@@ -14858,7 +14874,7 @@ impl Insert<'_> {
                                 let id = self.rib(*vertex, cut.curve(), cut.over())?;
                                 self.sampled(id, cut);
                                 let on_face = cut.on_face().ok_or(InsertError::Loop { face })?;
-                                self.grow(face, id, cut)?;
+                                self.grow(c, face, id, cut)?;
                                 cuts.push((face, id, on_face.clone(), cut.over()));
                                 side_cuts.push((id, face, (c, r), [None; 2]));
                                 if i == 1 {
@@ -14883,7 +14899,7 @@ impl Insert<'_> {
                             let [cut, section] = &**two;
                             let id = self.cut_rib(*vertex, cut, &[*face])?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, id, cut)?;
+                            self.grow(c, *face, id, cut)?;
                             let met = facing
                                 .iter()
                                 .find(|(v, e, _)| v == vertex && *e == crest.edge)
@@ -14977,7 +14993,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, &[*face])?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                                self.grow(*face, id, rib)?;
+                                self.grow(c, *face, id, rib)?;
                                 on.push((id, on_face.clone(), rib.over()));
                             }
                             let sec = self.rib(*vertex, section.curve(), section.over())?;
@@ -15039,6 +15055,7 @@ impl Insert<'_> {
             ribs.push(chain_ribs);
         }
         self.charge_grown()?;
+        self.one_sheets(budget)?;
         // row PF4403: each rail end moved onto another link's Join section records its gap
         for v in std::mem::take(&mut self.joined_ends) {
             budget.charge(1)?;
@@ -21067,7 +21084,13 @@ impl Insert<'_> {
     /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
     /// domain (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the
     /// face's pcurves hold, as the pin's end face takes its extended surface.
-    fn grow(&mut self, face: FaceId, id: EdgeId, rib: &Rib) -> Result<(), InsertError> {
+    fn grow(
+        &mut self,
+        chain: usize,
+        face: FaceId,
+        id: EdgeId,
+        rib: &Rib,
+    ) -> Result<(), InsertError> {
         let Some(made) = rib.grown else {
             return Ok(());
         };
@@ -21082,6 +21105,20 @@ impl Insert<'_> {
             return Ok(());
         }
         self.grown_ribs.push((id, face, made));
+        let used = rib
+            .on_face()
+            .and_then(|c| {
+                let b = c.enclose_boxed_over(rib.over().min(), rib.over().max());
+                scx_num::extent2d::Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
+            })
+            .ok_or_else(|| bad.clone())?;
+        self.on_grown.push(OnGrown {
+            chain,
+            face,
+            edge: id,
+            used,
+            run_on: made.run_on,
+        });
         // the pin keeps one extended surface per face, each made from the face's own surface
         // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`): a
         // later extension whose domain the earlier one holds, within the pin's `EFF_ZERO`, is
@@ -21121,7 +21158,7 @@ impl Insert<'_> {
             }
             let unbounded = InsertError::Unbounded { edge: id, face };
             let further = |rec: &Recorded| {
-                let bound = Length::from_mm(rec.acc.length().mm() + more);
+                let bound = Length::from_mm(round_up(rec.acc.length().mm() + more));
                 let basis = match rec.basis {
                     // a crossing moves by more than its surfaces do where they are near
                     // tangent: only the distance to the surfaces is claimed
@@ -21143,7 +21180,7 @@ impl Insert<'_> {
             let mut traced = false;
             for (_, off) in self.stood.iter_mut().filter(|s| s.0 == id) {
                 traced = true;
-                *off += more;
+                *off = round_up(*off + more);
             }
             for (_, rec) in self.held.iter_mut().filter(|h| h.0 == id) {
                 *rec = further(rec).ok_or_else(|| unbounded.clone())?;
@@ -21162,6 +21199,58 @@ impl Insert<'_> {
                 // resolution
                 self.stood.push((id, more));
             }
+        }
+        Ok(())
+    }
+
+    /// Holds each end face whose net was run on for a rib ([`crate::run_on`], row `PF6102`) to
+    /// one sheet, on the net it now has and over every rib cut on it, those a rail end took
+    /// past the face too: that net was built for the ribs together, over a box none of them was
+    /// cut in. Each rib stays within the body's resolution of it, read on the records
+    /// [`Self::charge_grown`] has carried to it. A face grown only to its rail ends (row
+    /// `PT10c`) is not read.
+    // perf: PF6102: on such a face only, at most 512 boxes to each question about a rib, and as
+    // many cones of the continued net's normals
+    fn one_sheets(&self, budget: &mut Budget) -> Result<(), InsertError> {
+        let zone = self.res.zone().mm();
+        for (face, own, _) in &self.grown {
+            let on = || self.on_grown.iter().filter(|r| r.face == *face);
+            let Some(first) = on().find(|r| r.run_on) else {
+                continue;
+            };
+            let near = |id: EdgeId| {
+                let edge = self.draft.edge(id);
+                edge.and_then(scx_brep::Edge::accuracy)
+                    .is_none_or(|r| r.acc.length().mm() <= zone)
+                    && self.stood.iter().all(|&(e, off)| e != id || off <= zone)
+            };
+            let installed = self.draft.face(*face).map(|f| &f.record().surface);
+            let held = match (own, installed) {
+                (Surface::Nurbs(own), Some(on_it @ Surface::Nurbs(_)))
+                    if on().all(|r| near(r.edge)) =>
+                {
+                    let used: Vec<_> = on().map(|r| r.used).collect();
+                    crate::run_on::one_sheet(own, on_it, &used, budget, self.stop)
+                }
+                _ => Ok(false),
+            };
+            let cause = match held {
+                Ok(true) => continue,
+                Ok(false) => GeomError::RibNeedsGeneral {
+                    edge: self
+                        .plan
+                        .chains()
+                        .get(first.chain)
+                        .and_then(|c| c.chain().links().first().map(crate::chain::Link::edge))
+                        .ok_or(InsertError::Loop { face: *face })?,
+                    face: *face,
+                },
+                Err(cause) => cause,
+            };
+            return Err(InsertError::Geom {
+                chain: first.chain,
+                cause,
+            });
         }
         Ok(())
     }

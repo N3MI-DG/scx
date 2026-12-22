@@ -1886,6 +1886,7 @@ pub(crate) fn net_side_turn(
         let grown = crate::geom::Grown {
             over: to,
             on_own: false,
+            run_on: false,
         };
         (wide.surface, to, Some(grown))
     } else {
