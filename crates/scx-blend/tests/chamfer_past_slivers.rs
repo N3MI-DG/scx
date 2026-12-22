@@ -1,15 +1,24 @@
 // Written for solidcorex. Apache-2.0.
-//! A window's edge blended deeper than the wall is thick (row `PF6539`), against closed forms.
-//! The window's sides are walls the edge runs into: the blend is cut on their planes carried on
-//! up, whatever the size, never run on past them (`narrow_end.rs`).
+//! Blends past the end of a face, against closed forms.
+//!
+//! - A window's edge blended deeper than the wall is thick (row `PF6539`). The window's sides
+//!   are walls the edge runs into: the blend is cut on their planes carried on up, whatever the
+//!   size, never run on past them (`narrow_end.rs`).
+//! - An edge ending on a flat face shorter than the chamfer, which turns tangentially into a
+//!   curved wall. The chamfer runs on into that wall (row `PF4912`, the pin's `tests/blend.rs`,
+//!   #29664; `carry_on.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use core::f64::consts::PI;
+
 use scx_blend::InsertError;
 use scx_brep::Brep;
+use scx_num::fmath;
 
 use crate::sc::{
-    block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, polygon, refused, sound, vol,
+    block, chamfer, chamfer_cut_under, common, cut, cylinder, edge_at, extrude_xy, polygon,
+    refused, sound, union, vol,
 };
 
 /// The wall's thickness, the depth its filled corners start at, and the window's ceiling in
@@ -92,5 +101,55 @@ fn a_window_chamfer_over_the_wall_s_top_takes_the_wedge_between_the_sides() {
             assert!((took - want).abs() < 1e-6, "m {m}: {took} against {want}");
             assert_eq!(done.faces().len(), 10, "m {m}: faces");
         }
+    }
+}
+
+/// Half a ring (radii 6 and 11, 12 high, x <= 0) with a 3 x 5 tab on its end (x 0..3, y 6..11),
+/// the tab's end face turned `skew` about its corner on the inner wall.
+fn half_ring_with_tab(skew: f64) -> Brep {
+    let up = [0.0, 0.0, 1.0];
+    let ring = cut(
+        &cylinder([0.0; 3], up, 11.0, 12.0),
+        &cylinder([0.0; 3], up, 6.0, 12.0),
+    );
+    let half = cut(&ring, &block([0.0, -12.0, 0.0], [12.0, 24.0, 12.0]));
+    let (s, c) = (fmath::sin(skew), fmath::cos(skew));
+    let end = [[-20.0, -20.0], [3.0, -20.0], [3.0, 30.0], [-20.0, 30.0]].map(|[x, y]| {
+        let (u, w) = (x - 3.0, y - 6.0);
+        [3.0 + c * u - s * w, 6.0 + s * u + c * w]
+    });
+    let tab = common(
+        &block([0.0, 6.0, 0.0], [4.0, 5.0, 12.0]),
+        &extrude_xy(polygon(&end), Vec::new(), -1.0, 13.0),
+    );
+    union(&half, &tab)
+}
+
+/// The pin's `a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it`:
+/// the tab's top outer edge at x = 3 chamfered 4. The tab's face y = 6 is tangent to the inner
+/// wall at (0, 6). The chamfer takes the 4 x 4 triangle along the tab's 5 (40) less what of it
+/// is air past the outer wall, and of the inner wall's rim past y = 6 the sliver
+/// `int_-1^0 (1 + x)(6 - sqrt(36 - x^2)) dx`.
+#[test]
+fn a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it() {
+    // int_-1^0 (1 + x)(r - sqrt(r^2 - x^2)) dx
+    let lune = |r: f64| {
+        let q = r * r - 1.0;
+        r / 2.0
+            - (q.sqrt() / 2.0 + r * r / 2.0 * fmath::asin(1.0 / r))
+            - (q * q.sqrt() - r * r * r) / 3.0
+    };
+    for skew in [0.0, 7.6e-6] {
+        let b = half_ring_with_tab(skew);
+        let before = PI * 85.0 / 2.0 * 12.0 + 180.0 - 150.0 * fmath::tan(skew);
+        assert!((vol(&b) - before).abs() < 1e-6, "{}", vol(&b));
+        let want = before - 40.0 + lune(11.0) - lune(6.0);
+        let done = chamfer(&b, &[edge_at(&b, [3.0, 8.5, 12.0])], 4.0)
+            .unwrap_or_else(|e| panic!("skew {skew}: {e:?}"));
+        sound(&format!("skew {skew}"), &done);
+        // turned, the chamfer's own volume moves by far less than the 0.007 of the sliver
+        let near = if skew == 0.0 { 1e-6 } else { 5e-4 };
+        let v = vol(&done);
+        assert!((v - want).abs() < near, "skew {skew}: {v} against {want}");
     }
 }

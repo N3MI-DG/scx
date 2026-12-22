@@ -12,7 +12,7 @@
 //! contact lines (the radius over the tangent of half the faces' angle in along each face) and
 //! the round's arc, with a strip a tenth of the reach deep behind both faces so that the
 //! section does not close in a knife edge where the arc touches each face. Only an edge one of
-//! whose ends meets a curved face, along whose own faces the band fits ([`fits`]), is planned.
+//! whose ends meets a curved face, along whose own faces the band fits ([`band_fits`]), is planned.
 //! Two edges whose lines come within their sections' reaches of each other are planned only
 //! where they lie on one line between faces in the same two planes at one size
 //! ([`one_prism`]).
@@ -34,7 +34,9 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{PointClass, classify_point, face_contains, face_straying, tight_box};
+use scx_bodyq::{
+    PointClass, classify_point, face_contains, face_straying, face_uv, outward_normal, tight_box,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
@@ -68,6 +70,19 @@ pub(crate) enum Kind {
     Chamfer,
     /// A constant round: its radius.
     Round,
+}
+
+/// How a run-out is reached (the pin's `RunOutPlan`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// The pin's own retry after the blend's refusal: each face made owes
+    /// [`Owed::PinRetry`] (RD47, PF1234).
+    PinRetry,
+    /// Chosen from the geometry before the blend is built (the pin's `PastNarrowEnds`,
+    /// #29664, #30526): an equal chamfer one of whose edges ends on a flat face narrower than
+    /// the chamfer that turns tangentially into a curved wall ([`narrow_into_curve`]). Capped
+    /// in that face's plane, the chamfer would leave a sliver of the wall standing.
+    NarrowEnd,
 }
 
 /// A blend's section square to its edge, in the plan's frame (x along [`RunOut::x`], y along
@@ -160,8 +175,12 @@ const SQUARE: f64 = 1e-9;
 const ONE_PRISM_ANGLE: f64 = 1e-9;
 
 /// The pin's `run_out::TANGENT`: the least cosine between the edge's line and another edge
-/// leaving its end for [`fits`] to take it as going on tangentially (about half a degree).
+/// leaving its end for [`band_fits`] to take it as going on tangentially (about half a degree).
 const TANGENT: f64 = 0.999_96;
+
+/// The pin's `run_out::IN_PLANE`: the greatest sine between a direction and a face's plane for
+/// [`narrow_into_curve`] to read the direction in the plane (about a twentieth of a degree).
+const IN_PLANE: f64 = 1e-3;
 
 /// A straight edge between two flat faces and the directions into each face square to it
 /// (the pin's `StraightWedge`).
@@ -314,7 +333,7 @@ pub(crate) fn concave_edge(
 /// The run-outs of the asked edges `each` (edge and size) of `body` (the pin's
 /// `run_out::plan`): `None` where an edge has no [`wedge`], a size is not positive and finite,
 /// the faces are too close to flat or folded for the section, no face at an edge's ends is
-/// curved or a face of the edge is too narrow for the band ([`fits`]), or two edges' lines
+/// curved or a face of the edge is too narrow for the band ([`band_fits`]), or two edges' lines
 /// come within their sections' reaches of each other and they do not carry one prism.
 ///
 /// # Errors
@@ -324,6 +343,7 @@ pub(crate) fn plan(
     body: &Brep,
     kind: Kind,
     each: &[(EdgeId, f64)],
+    route: Route,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<RunOut>>, InsertError> {
@@ -338,14 +358,20 @@ pub(crate) fn plan(
         }
     }
     let mut plans = Vec::with_capacity(each.len());
+    let mut narrow = false;
     for (w, &(_, d)) in wedges.iter().zip(each) {
         let Some(p) = one(w, kind, d) else {
             return Ok(None);
         };
-        if !fits(body, w, p.reach, budget, cx)? {
+        let narrow_here = route == Route::NarrowEnd && narrow_end(body, w, p.reach, budget, cx)?;
+        narrow |= narrow_here;
+        if !(narrow_here || curved_end(body, w)) || !band_fits(body, w, p.reach, budget, cx)? {
             return Ok(None);
         }
         plans.push(p);
+    }
+    if route == Route::NarrowEnd && !narrow {
+        return Ok(None);
     }
     // the part's size, read only now: its box is the dearest read before the wedges fit
     let Some(bounds) = body.bounding_box() else {
@@ -506,39 +532,134 @@ fn one(w: &Wedge, kind: Kind, d: f64) -> Option<RunOut> {
     })
 }
 
-/// Whether the run-out is the blend `w` asks for (the pin's `run_out::fits`): a face at one
-/// of the edge's ends that is not one of its two faces is curved, no other edge goes on from
-/// it tangentially, and each of its faces holds the band's contact line, `reach` in from the
-/// edge, along the edge from `reach` past its start to `reach` before its end (from its
-/// middle on an edge shorter than twice that): exactly ([`band_inside`]), where the pin
-/// tries it at 17 points (its `run_out::SAMPLES` steps).
-fn fits(
+/// Whether a face at one of `w`'s ends that is not one of its two faces is curved (the pin's
+/// `run_out::ends_curved` without its narrow ends).
+fn curved_end(body: &Brep, w: &Wedge) -> bool {
+    end_faces(body, w)
+        .iter()
+        .any(|&(f, _)| body.face(f).is_some_and(|f| !is_plane(f.surface())))
+}
+
+fn is_plane(s: &Surface) -> bool {
+    matches!(s, Surface::Plane(_))
+}
+
+/// The faces at `w`'s ends other than its own two, each with the end's point.
+fn end_faces(body: &Brep, w: &Wedge) -> Vec<(FaceId, Point3)> {
+    let mut out: Vec<(FaceId, Point3)> = Vec::new();
+    for (v, at) in w.vertices.into_iter().zip([w.start, w.end]) {
+        let faces = body.vertex(v).into_iter().flat_map(|v| {
+            v.edges()
+                .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        });
+        for f in faces {
+            if !w.faces.contains(&f) && !out.contains(&(f, at)) {
+                out.push((f, at));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a flat face at an end of `w` is narrower than its band of `reach` and turns
+/// tangentially into a curved wall (the pin's `run_out::narrow_end`).
+fn narrow_end(
     body: &Brep,
     w: &Wedge,
     reach: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let mut curved_end = false;
-    for v in w.vertices {
-        let Some(vertex) = body.vertex(v) else {
-            return Ok(false);
+    for (f, at) in end_faces(body, w) {
+        if narrow_into_curve(body, w, f, at, reach, budget, cx)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the flat face `f` at the end `at` of `w` is narrower than the blend's band and turns
+/// tangentially into a curved face (the pin's `run_out::narrow_end_into_curve`): a contact
+/// point, `reach` in from `at` along one of the edge's faces, lies in `f`'s plane (within
+/// [`IN_PLANE`], an end drawn square to its sides only to a sketch's precision) but off `f`,
+/// and a curved face sharing an edge with `f` continues it there, their outward normals within
+/// [`TANGENT`] at the edge's middle: a tab's side running on into the wall it stands out of,
+/// not a sharp crease into a boss over it (#30526). A face as wide as the band holds the
+/// contact point on its edge and is the blend's own. A point or a normal that is not read is
+/// no narrow end.
+fn narrow_into_curve(
+    body: &Brep,
+    w: &Wedge,
+    f: FaceId,
+    at: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(face) = body.face(f).filter(|f| is_plane(f.surface())) else {
+        return Ok(false);
+    };
+    // the walls first: a read of the topology and the faces' kinds, which settles most ends
+    let mut walls: Vec<(FaceId, Point3)> = Vec::new();
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
         };
-        for e in vertex.edges() {
-            for fin in e.fins() {
-                if !w.faces.contains(&fin.face)
-                    && body
-                        .face(fin.face)
-                        .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
-                {
-                    curved_end = true;
-                }
+        for g in e.fins().map(|x| x.face).filter(|&g| g != f) {
+            if body.face(g).is_some_and(|g| !is_plane(g.surface())) {
+                walls.push((g, curve.point(interval.mid())));
             }
         }
     }
-    if !curved_end {
+    if walls.is_empty() {
         return Ok(false);
     }
+    let Some(n) = crate::runout::outward(body, f) else {
+        return Ok(false);
+    };
+    let mut narrow = false;
+    for into in w.into {
+        let off = into.dot(n);
+        if off.abs() > IN_PLANE {
+            continue;
+        }
+        let p = at + (into - n * off) * reach;
+        match face_contains(body, f, p, budget, cx.stop) {
+            Ok(on) => narrow |= !on,
+            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+            Err(_) => return Ok(false),
+        }
+    }
+    if !narrow {
+        return Ok(false);
+    }
+    for (g, mid) in walls {
+        let uv = match face_uv(body, g, mid, budget, cx.stop) {
+            Ok(foot) => foot.uv,
+            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+            Err(_) => continue,
+        };
+        if let Ok(Some(m)) = outward_normal(body, g, uv)
+            && m.dot(n) >= TANGENT
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the band lies on `w`'s own faces (the pin's `run_out::band_on_its_faces`): no other
+/// edge goes on from it tangentially, and each of its faces holds the band's contact line,
+/// `reach` in from the edge, along the edge from `reach` past its start to `reach` before its
+/// end (from its middle on an edge shorter than twice that): exactly ([`band_inside`]).
+fn band_fits(
+    body: &Brep,
+    w: &Wedge,
+    reach: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
     // an edge another edge goes on from tangentially (an earlier round's section running out
     // along a face of it) is not one a narrow round or cove cuts across
     for (v, on) in w.vertices.into_iter().zip([-w.along, w.along]) {
@@ -1102,7 +1223,8 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
 /// gives nothing. The changes are the Booleans' composed, the faces the blends made (those
 /// holding the middle of a blend's face at its edge's middle) made from their edges.
 ///
-/// It runs only as the pin's own retry: the blend refused, its blend is tried again as a
+/// Under [`Route::NarrowEnd`] it is chosen before the blend is built, and its answer is the
+/// blend's. Under [`Route::PinRetry`] it is the pin's own retry: the blend refused, its blend is tried again as a
 /// run-out (insert's `blend`, as the pin's ops `blend` calls `blend_running_out` on the
 /// kernel's refusal). Each face it makes is therefore recorded owing [`Owed::PinRetry`] (RD47, PF1234),
 /// on one of its edges that owes nothing else ([`settle`]).
@@ -1114,9 +1236,13 @@ pub(crate) fn carry_on(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    if asked(asks, opts).is_none() {
+    let Some((kind, _)) = asked(asks, opts) else {
+        return Ok(None);
+    };
+    if route == Route::NarrowEnd && (kind != Kind::Chamfer || !beside_a_curve(body, asks)) {
         return Ok(None);
     }
     // row PF1926: the pin reads each face of the edges, and each at their ends, as a plane
@@ -1131,7 +1257,7 @@ pub(crate) fn carry_on(
     let with = crate::flat::run_on_flats(body, &edges, &mut budget, cx)?;
     cx.scratch.note_charged(budget.used());
     if with.is_empty() {
-        return run_on(body, asks, opts, cx);
+        return run_on(body, asks, opts, route, cx);
     }
     // the first edge's start names a failed replacement, as an edge's end does at a run-out
     let Some(vertex) = edges
@@ -1152,7 +1278,7 @@ pub(crate) fn carry_on(
         }
         Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
     };
-    let Some(made) = run_on(&flat, asks, opts, cx)? else {
+    let Some(made) = run_on(&flat, asks, opts, route, cx)? else {
         return Ok(None);
     };
     let Blended { done, made, fills } = made;
@@ -1164,21 +1290,67 @@ pub(crate) fn carry_on(
     )))
 }
 
+/// Whether a face at an end of an asked edge, not a face of that edge, shares an edge with a
+/// face that is no plane: without one there is no [`narrow_end`]. A read of the topology and
+/// the faces' kinds alone.
+fn beside_a_curve(body: &Brep, asks: &[BlendAsk]) -> bool {
+    let faces_of = |e: scx_brep::Edge<'_>| e.fins().map(|f| f.face).collect::<Vec<_>>();
+    asks.iter()
+        .flat_map(|a| &a.edges)
+        .filter_map(|&e| body.edge(e))
+        .any(|e| {
+            let own = faces_of(e);
+            [e.start(), e.end()]
+                .into_iter()
+                .flat_map(|v| v.edges().flat_map(faces_of).collect::<Vec<_>>())
+                .filter(|f| !own.contains(f))
+                .filter_map(|f| body.face(f))
+                .any(|f| {
+                    f.loops()
+                        .flat_map(scx_brep::Loop::uses)
+                        .flat_map(|u| faces_of(u.edge()))
+                        .filter(|&g| g != f.id())
+                        .filter_map(|g| body.face(g))
+                        .any(|g| !is_plane(g.surface()))
+                })
+        })
+}
+
 /// [`carry_on`] on a body whose faces about the edges are read as they are.
 fn run_on(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let mark = cx.scratch.owed_mark();
     let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
     let mut budget = cx.budget();
-    let Some(plans) = plan(body, kind, &each, &mut budget, cx)? else {
+    let Some(plans) = plan(body, kind, &each, route, &mut budget, cx)? else {
         return Ok(None);
     };
+    let made = build(body, asks, &plans, route, budget, cx)?;
+    match (made, route, each.first()) {
+        // the chosen route's answer: never the blend capped in the narrow face's plane, which
+        // leaves the wall's sliver (the pin goes on to that blend)
+        (None, Route::NarrowEnd, Some(&(edge, _))) => Err(InsertError::RunOut { edge }),
+        (made, ..) => Ok(made),
+    }
+}
+
+/// `body` with each of `plans` cut or filled in turn ([`run_on`]); `None` where a step gives
+/// nothing.
+fn build(
+    body: &Brep,
+    asks: &[BlendAsk],
+    plans: &[RunOut],
+    route: Route,
+    mut budget: Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
     // each edge's blend definition, as the blend traces it, for the faces it makes
     let tolerance = cx.doc.resolution().approx();
     let mut blends = Vec::with_capacity(plans.len());
@@ -1208,7 +1380,7 @@ fn run_on(
     }
     let mut out = body.clone();
     let mut changes: Option<Changes> = None;
-    for p in &plans {
+    for p in plans {
         let step = if p.concave {
             fill(&out, p, cx)?
         } else {
@@ -1230,7 +1402,7 @@ fn run_on(
     let mut made = Vec::new();
     let faces: Vec<FaceId> = out.faces().map(scx_brep::Face::id).collect();
     for f in faces {
-        for p in &plans {
+        for p in plans {
             match face_contains(&out, f, p.face_point, &mut budget, cx.stop) {
                 Ok(true) => {}
                 Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
@@ -1253,9 +1425,12 @@ fn run_on(
         return Ok(None);
     }
     let changes = own(changes, &made);
-    // the pin's run-out, tried after the blend's refusal (RD47, PF1234)
-    for m in &made {
-        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    // the pin's run-out, tried after the blend's refusal (RD47, PF1234); chosen up front it
+    // owes nothing
+    if route == Route::PinRetry {
+        for m in &made {
+            cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+        }
     }
     let warnings = settle(&mut out, cx.scratch, mark);
     let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
@@ -1466,7 +1641,7 @@ mod tests {
                 .collect();
             with_cx(|cx| {
                 let mut budget = cx.budget();
-                plan(b, Kind::Chamfer, &asked, &mut budget, cx)
+                plan(b, Kind::Chamfer, &asked, Route::PinRetry, &mut budget, cx)
                     .unwrap()
                     .map(|p| p.len())
             })
