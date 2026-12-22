@@ -144887,5 +144887,5 @@ rounded onto the knot was read from the span past it. The integrand jumped there
   search for the cut, on the finished geometry. slow-downs
   (instructions, before -> after): the blend 0.1 to 1.1% more (14.41e9 -> 14.51e9 at 29.86944632 under Prove), but 13.75e9 ->
   14.67e9 at 29.869 under Sample, whose cause is not found; the Full check at 29.8694463 under Prove 56.3e9 -> 78.5e9, the
-  turns' faces asked; at 29.86944632 1.7 million units of work for 0.72 million, instructions not measured. The pin refuses
+  turns' faces asked; at 29.86944632 56.3e9 -> 136.1e9 under Prove, 61.3e9 -> 146.5e9 under Sample. The pin refuses
   these blends (`TooLarge`) at 83e9 (29.869).
