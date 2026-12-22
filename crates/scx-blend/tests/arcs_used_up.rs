@@ -320,19 +320,19 @@ fn at_the_touch_each_arcs_face_answers_its_own_ask() {
     }
 }
 
-/// Three rounds at each corner of the ball, those of the x and y circles (9) taking the whole
-/// of the z circles' (0.5): the body is the four large rounds' alone (truth: one integral in
-/// polar coordinates about an axis, no point of a z round left inside the others), and each of
-/// the 8 z arcs is named as taken, never left out in silence.
+/// Three blends at each corner of the ball, the x and y circles' chamfers (4) taking the whole
+/// of the z circles' rounds (0.5): the body is the four chamfers' alone (truth: an integral over
+/// x and y of the height all four leave, no point of a z round nearer than 0.08 to being left),
+/// and each of the 8 z arcs is named as taken, never left out in silence.
 #[test]
 fn a_round_the_two_others_take_whole_is_named() {
     let b = capped(14.2, [0.0; 3]);
     let (z, xy): (Vec<_>, Vec<_>) = arcs(&b).into_iter().partition(|x| x.1[2] != 0);
     let [z, xy] = [z, xy].map(|v| v.into_iter().map(|x| x.0).collect::<Vec<_>>());
     assert_eq!((z.len(), xy.len()), (8, 16));
-    let asks = [round(xy.clone(), 9.0), round(z.clone(), 0.5)];
+    let asks = [chamfer(xy.clone(), 4.0), round(z.clone(), 0.5)];
     let got = built(&b, &asks, Proofs::Sample).unwrap();
-    holds(&got, 7_048.962_717_497, WITHIN, &xy, "z taken");
+    holds(&got, 6_707.540_470_664, WITHIN, &xy, "z taken");
     assert!(got.made.iter().all(|m| xy.contains(&m.edge())));
     let named: BTreeSet<EdgeId> = got
         .done
@@ -353,6 +353,18 @@ fn a_round_the_two_others_take_whole_is_named() {
         })
         .collect();
     assert_eq!(named, z.into_iter().collect());
+}
+
+/// A round of 9 at R 14.2 has its ball's centre on a circle of 5.1: refused by name.
+#[test]
+fn a_ball_wider_than_its_centres_circle_is_refused_by_name() {
+    let b = capped(14.2, [0.0; 3]);
+    match built(&b, &[round(all_of(&b), 9.0)], Proofs::Sample) {
+        Err(InsertError::Unrolled { why, .. }) => {
+            assert!(matches!(why, RollWhy::PastAxis { .. }), "{why:?}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// One face's four arcs: its circle rounded alone, cut by the four walls (truth: the cube and

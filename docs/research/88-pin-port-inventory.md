@@ -142569,8 +142569,8 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   leaves 1.35e-4, 13 zones, where `m` rounds to `d`. Normals off a unit, and a wall's lean over the heights the round
   reaches, are bounded; a sign they can change is refused by name (`RollWhy::ReachUndecided`). A chord's width, or an
   angle measured from the ball, has its rail only to the tolerance it is read to.
-- A picked arc whose round the others take whole (R 14.2, x and y circles 9, z circles 0.5: 7048.962717497, the four
-  large rounds' own integral) is built and named, `NotHonoured::TakenByRound`, as any picked edge another round takes.
+- A picked arc whose round the others take whole (R 14.2, x and y circles chamfered 4, z circles rounded 0.5:
+  6707.540470664, the four chamfers' own integral) is built and named, `NotHonoured::TakenByRound`, as any picked edge another round takes.
 - A round that would run on into an arc not picked is refused there: `Overflow::UsesUp { edge }` with
   `RollWhy::RunsInto { edge }`, naming the arc.
 - The size at which the ball's triangles vanish is no limit (R 15 chamfer 2, past 1.713719).
