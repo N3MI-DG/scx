@@ -144315,3 +144315,14 @@ chosen from the input kinds before any conversion, the same in either order and 
   the other patch's inside is searched for a crossing, whatever its other points read.
 - Undecided reads as not one place, never as coincident. What is still sampled (the lattice walk,
   the flat pieces' five sites, the rims' ranges) stays under `Owed::CoincidentPatches`.
+- An edge along a read face (`contact.rs::lying_through`, ruled 12-22). A NURBS edge that lies along a NURBS face
+  read as a plane, cylinder or torus meets the reading where the face's own bend crosses it, and the solve on the
+  net has no root there. From such a hit the edge is followed both ways to its own end or off the face's side; where
+  all of that run is proved within the reach less the reading's bound (`curve_on_surface`, closed form), the run is
+  one overlap and its hits are part of it. The pin reaches the same answer from samples: the first root classes
+  `Coincident` (`classify_curve_surface_xsect_point_with`, printed at the bends of five seams, both sides of each),
+  and `global_curve_intersect_combine_solutions` replaces the roots by the edge's drop onto the surface.
+  Its whole-edge check (`simple_coincidence_checker`) does not find the run and clears none of the seams.
+- What the pin's drop takes and `lying_through` does not (by reading, no case made): a run that leaves the surface
+  part-way across the face; a run between the reach less the reading's bound and the reach; a line, circle or
+  ellipse edge on such a face. Each keeps its point hit, and the cut goes on to build or to refuse by name.
