@@ -108,16 +108,60 @@ fn a_cross_axis_nobody_chose_is_square_to_x_or_else_to_y() {
     assert!(v.any_perp().dot(v).abs() < 1e-15);
 }
 
-/// A direction along a panel's normal, against it or square to it is aligned; one in between is
-/// not, nor one a little past the tolerance, nor one with no length.
+/// A side too short to tell its ends apart at the centre is no side: at 2^53 the corners half a
+/// millimetre away round back onto the centre.
+#[test]
+fn a_centred_box_lost_in_its_centres_rounding_is_no_box() {
+    let far = Point2::new(9_007_199_254_740_992.0, 0.0);
+    let two = Vec2::new(2.0, 2.0);
+    assert!(Extent2d::centred_within(far, Vec2::new(1.0, 1.0), two).is_none());
+    let b = Extent2d::centred_within(far, Vec2::new(4.0, 1.0), Vec2::new(4.0, 4.0)).unwrap();
+    assert_eq!((b.x_length(), b.y_length()), (4.0, 1.0));
+}
+
+/// The pin's own cases: a direction along a panel's normal, against it or square to it is
+/// aligned; one in between is not, nor one with no length, nor any with no normals.
 #[test]
 fn a_direction_is_parallel_or_square_to_a_normal_and_not_when_slanted() {
-    let aligned = |x, y, z| {
-        let d = Vec3::new(x, y, z);
-        d.is_parallel_to(Vec3::Z, 1e-4) || d.is_perpendicular_to(Vec3::Z, 1e-4)
-    };
-    assert!(aligned(0.0, 0.0, 3.0) && aligned(0.0, 0.0, -3.0));
-    assert!(aligned(2.0, -5.0, 0.0) && aligned(1.0, 0.0, 5e-5));
-    assert!(!aligned(1.0, 0.0, 2e-4) && !aligned(1.0, 0.0, 1.0));
-    assert!(!aligned(0.0, 0.0, 0.0));
+    let aligned = |x, y, z, n: &[Vec3]| Vec3::new(x, y, z).square_or_parallel_to_any(n, 1e-4);
+    let z = &[Vec3::Z][..];
+    let zx = &[Vec3::Z, Vec3::X][..];
+    assert!(aligned(0.0, 0.0, 3.0, z) && aligned(0.0, 0.0, -3.0, z));
+    assert!(aligned(2.0, -5.0, 0.0, z) && aligned(1.0, 0.0, 5e-5, z));
+    assert!(!aligned(1.0, 0.0, 2e-4, z) && !aligned(1.0, 0.0, 1.0, z));
+    assert!(!aligned(1.0, 1.0, 1.0, zx) && aligned(1.0, 0.0, 0.0, zx));
+    assert!(!aligned(0.0, 0.0, 1.0, &[]) && !aligned(0.0, 0.0, 0.0, z));
+    assert!(!aligned(f64::NAN, 0.0, 1.0, z) && !aligned(f64::INFINITY, 0.0, 1.0, z));
+}
+
+/// An angle of exactly the tolerance is within it, along the normal, against it and square to
+/// it, and the next number below is not. The kernel's own tests leave the equal angle out.
+#[test]
+fn an_angle_equal_to_the_tolerance_is_within_it() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let (sin, cos) = scx_num::fmath::sin_cos(1e-4);
+    let z = Vec3::Z;
+    let angle = |d: Vec3| d.angle_between(z).unwrap();
+    let (with, against, square) = (
+        Vec3::new(sin, 0.0, cos),
+        Vec3::new(sin, 0.0, -cos),
+        Vec3::new(cos, 0.0, sin),
+    );
+    for (d, off, parallel) in [
+        (with, angle(with), true),
+        (against, PI - angle(against), true),
+        (square, (angle(square) - FRAC_PI_2).abs(), false),
+    ] {
+        assert!((off - 1e-4).abs() < 1e-15, "{d:?}: {off}");
+        let wide = off * (1.0 + 1e-9);
+        let tight = off * (1.0 - 1e-9);
+        assert!(d.square_or_parallel_to_any(&[z], off), "{d:?} at {off}");
+        assert!(d.square_or_parallel_to_any(&[z], wide), "{d:?}");
+        assert!(!d.square_or_parallel_to_any(&[z], tight), "{d:?}");
+        assert_eq!(d.is_parallel_within(z, off), parallel, "{d:?}");
+        assert_eq!(d.is_parallel_within(z, wide), parallel, "{d:?}");
+        assert!(!d.is_parallel_within(z, tight), "{d:?}");
+    }
+    let t = angle(with);
+    assert!(!with.is_parallel_to(z, t), "the kernel's test is strict");
 }

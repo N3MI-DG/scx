@@ -14,11 +14,16 @@ use crate::vector3d::{Point3, Vec3};
 const NEARLY_EQUAL: f64 = 0.9995;
 
 impl Affine {
-    /// Whether `to` places a body as this map does but for a turn about the line through `on`
-    /// along `dir` (any length), both in the body's own frame: two points of that line `reach`
-    /// apart stay within `tol` of where this map put them, and a point `reach` off it stays as
-    /// far from each of them, within `tol`. A solid of revolution about that line fills the
-    /// same space under both. `false` for a `dir` with no length, or a number not finite.
+    /// Whether the rigid placement `to` places a body as this rigid placement does but for a turn
+    /// about the line through `on` along `dir` (any length above zero), both in the body's own
+    /// frame: two points of that line `reach` apart stay within `tol` of where this map put
+    /// them, and a point `reach` off it stays as far from each of them, within `tol`. A solid of
+    /// revolution about that line, no larger than `reach`, fills the same space under both, to
+    /// that tolerance.
+    ///
+    /// Neither map is checked to be rigid; the answer means nothing for one that is not. `false`
+    /// where the question cannot be put: a number not finite (`tol` included), a `dir` with no
+    /// length, or a `reach` not above zero or too short to move `on` by its rounding.
     #[must_use]
     pub fn turned_about_line(
         &self,
@@ -28,10 +33,19 @@ impl Affine {
         reach: f64,
         tol: f64,
     ) -> bool {
+        let Some((_, dir)) = dir.length_and_unit() else {
+            return false;
+        };
         let Ok([along, side, _]) = dir.make_unit_ortho_vectors(None) else {
             return false;
         };
         let (far, off) = (on + *along * reach, on + *side * reach);
+        if !(tol.is_finite() && reach > 0.0 && far.is_finite() && off.is_finite())
+            || far == on
+            || off == on
+        {
+            return false;
+        }
         let still = |p: Point3| self.apply(p).distance(to.apply(p)) <= tol;
         let (off_from, off_to) = (self.apply(off), to.apply(off));
         let as_far = |p: Point3| {
@@ -212,6 +226,33 @@ mod tests {
         let shifted = Affine::translation(Vec3::new(0.01, 0.0, 0.0));
         assert!(!kept(&shifted, dir, 1e-3));
         assert!(!kept(&Affine::IDENTITY, Vec3::ZERO, 1e-3));
+    }
+
+    /// A direction of any length above zero names the line; a question that cannot be put is not
+    /// answered yes, even of a map against itself.
+    #[test]
+    fn a_line_and_reach_that_name_no_turn_are_refused() {
+        let (id, on, z) = (Affine::IDENTITY, Point3::new(5.0, 0.0, 0.0), Vec3::Z);
+        let kept = |m: &Affine, on, dir, reach, tol| id.turned_about_line(m, on, dir, reach, tol);
+        for length in [1e-300, 1e-14, 1.0, 1e300] {
+            let dir = z * length;
+            assert!(kept(&id, on, dir, 50.0, 0.0), "{length}");
+            let turn = Affine::rotation(on, z, 1.0).unwrap();
+            assert!(kept(&turn, on, dir, 50.0, 1e-9), "{length}");
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert!(!kept(&id, on, z, 50.0, bad), "tolerance {bad}");
+            assert!(!kept(&id, on, z, bad, 1e-9), "reach {bad}");
+            assert!(!kept(&id, on, z * bad, 50.0, 1e-9), "direction {bad}");
+            let off = Point3::new(bad, 0.0, 0.0);
+            assert!(!kept(&id, off, z, 50.0, 1e-9), "point {bad}");
+        }
+        for reach in [0.0, -50.0] {
+            assert!(!kept(&id, on, z, reach, 1e-9), "reach {reach}");
+        }
+        // At 2^53 along the line a tenth is lost in rounding.
+        let far = Point3::new(0.0, 0.0, 9_007_199_254_740_992.0);
+        assert!(!kept(&id, far, z, 0.1, 1e-9));
     }
 
     /// Both placements may move the body: only how the second differs from the first counts.

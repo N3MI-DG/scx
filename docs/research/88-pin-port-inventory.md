@@ -141827,12 +141827,25 @@ SolidCraft's `cad_geom` vocabulary (107 slice S7, pin 54472e42f5), the part with
 - `scx_algo::geom::paper_line`: `nearest_on_polylines`, `polyline_outside_rect`, `span_through`,
   `reach_from_middle`, `reading_way`, `end_directions`, `off_unrolled_chord`.
 
+- `Vec3::square_or_parallel_to_any` and `Vec3::is_parallel_within` (the pin's `directions_parallel`): an
+  angle equal to the tolerance is within it, as in the pin. The kernel's `is_parallel_to` and
+  `is_perpendicular_to` leave it out, so they do not stand in for these. `directions_parallel` compared
+  cosines, which cannot tell angles below about 1e-8 apart; here the angle itself is compared.
+
 Not carried, because scx answers it already: `arc_reach_along` and `reach_along`, which rebuild an arc from
-its ends and middle and sample every other edge, are `Curve::ends_along` on the edge's own curve;
-`directions_parallel` compared cosines, which cannot tell angles below about 1e-8 apart, and is
-`Vec3::is_parallel_to`; the boxes are `Extent2d` and `Extent3d`, whose empty box is no box; `Rigid3` is
+its ends and middle and sample every other edge, are `Curve::ends_along` on the edge's own curve and range.
+That is not exact for every kind. A line gives its ends; a circle or an ellipse its stationary angles, each
+to the spacing of numbers at that parameter (the unit circle over `[2^48, 2^48 + 4]` misses its least x by
+6.9e-5, a limit of the existing helper); any other curve is searched, and `None` past 4096 cells a side is
+no answer, not an empty edge. A caller that ranks edges handles `None` and keeps an allowance for the
+searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no box; `Rigid3` is
 `scx_sheetmetal`'s. `Aabb3::{may_penetrate, inflated_outward}` go with PF5754, their only use.
 
+- differs on purpose: `turned_about_line` is false for a tolerance that is not finite and for a reach not
+  above zero or lost in rounding; `centred_within` is `None` where a side is lost in the rounding of the
+  centre; `min_distance_to_point` is NaN for a point with a NaN coordinate, which the pin's `distance_to`
+  drops (0 from the unit box to `(NaN, 0, 0)`; its infinity is for an empty box). `Similarity2::preimage`
+  holds at scales whose square leaves `f64`'s range.
 - same: the pin's own expected values, in its tests ported here. Unit directions are correctly rounded, so
   a last bit can differ from the pin's quotient.
 - tests: `scx-num` `motion2`, `motion3`, `tests/app_vocabulary.rs`; `scx-algo` `paper_line`.

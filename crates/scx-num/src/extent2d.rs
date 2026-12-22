@@ -314,8 +314,10 @@ impl Extent2d {
     }
 
     /// The box of `size` centred on `centre`, shrunk evenly (never grown) until it fits inside
-    /// `limit`, as a picture is placed on a sheet (not upstream). `None` unless `centre` is
-    /// finite and `size`, `limit` and the box are finite and above zero on both axes.
+    /// `limit`, as a picture is placed on a sheet (not upstream). Each side of the box is above
+    /// zero, and as long as asked but for the rounding of its two ends. `None` unless `centre` is
+    /// finite and `size` and `limit` are finite and above zero on both axes, and where the box
+    /// has no such sides: past `f64`'s range, or too small to tell its ends apart at `centre`.
     #[must_use]
     pub fn centred_within(centre: Point2, size: Vec2, limit: Vec2) -> Option<Self> {
         let positive = |v: Vec2| v.is_finite() && v.x > 0.0 && v.y > 0.0;
@@ -324,10 +326,8 @@ impl Extent2d {
         }
         let fit = (limit.x / size.x).min(limit.y / size.y).min(1.0);
         let half = size * (fit * 0.5);
-        if !positive(half) {
-            return None;
-        }
         Self::from_corners(centre - half, centre + half)
+            .filter(|b| b.min.x < b.max.x && b.min.y < b.max.y)
     }
 
     /// Where `p` sits in the box: `(0, 0)` at its least corner, `(1, 1)` at its greatest, and

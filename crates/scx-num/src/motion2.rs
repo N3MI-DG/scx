@@ -200,15 +200,20 @@ impl Similarity2 {
     }
 
     /// The point that [`Similarity2::point`] takes to `p`: moved back, turned back, scaled back
-    /// and mirrored back. Not finite where a scale near the ends of `f64`'s range has a square
-    /// that is not a normal number.
+    /// and mirrored back, at every scale. Not finite, never a wrong finite point, where the answer
+    /// or `p` less the shift is past `f64`'s range (or within a quarter of its end).
     #[must_use]
     pub fn preimage(&self, p: Point2) -> Point2 {
         let d = p.to_vec() - self.shift;
-        let inverse = 1.0 / (self.cos * self.cos + self.sin * self.sin);
-        let y = (self.cos * d.y - self.sin * d.x) * inverse;
+        // The square of a scale past 1e154 or below 1e-154 leaves `f64`'s range, so the scale is
+        // divided out in two steps: `(c, s)` over its larger part, then that part.
+        let large = self.cos.abs().max(self.sin.abs());
+        let (c, s) = (self.cos / large, self.sin / large);
+        let square = c * c + s * s;
+        let (c, s) = (c / square, s / square);
+        let y = (c * d.y - s * d.x) / large;
         Point2::new(
-            (self.cos * d.x + self.sin * d.y) * inverse,
+            (c * d.x + s * d.y) / large,
             if self.mirrored { -y } else { y },
         )
     }
@@ -340,6 +345,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A scale whose square is past `f64`'s range at either end has its preimage all the same; an
+    /// answer past the range is not finite.
+    #[test]
+    fn a_preimage_is_right_at_scales_whose_square_is_not() {
+        let at = |scale: f64, angle: f64, p: Point2| {
+            Similarity2::new(scale, angle, false, Vec2::ZERO)
+                .unwrap()
+                .preimage(p)
+        };
+        let near = |a: f64, b: f64| (a - b).abs() <= 4.0 * f64::EPSILON * b.abs();
+        let big = at(1e200, 0.0, Point2::new(1.0, 0.0));
+        assert!(near(big.x, 1e-200) && big.y == 0.0, "{big:?}");
+        let small = at(1e-200, 0.0, Point2::new(1.0, 0.0));
+        assert!(near(small.x, 1e200) && small.y == 0.0, "{small:?}");
+        for scale in [1e-300, 1e-200, 1e200, 1e300] {
+            // (3, 4) scaled and turned a radian.
+            let (sin, cos) = fmath::sin_cos(1.0);
+            let p = Point2::new(
+                scale * (3.0 * cos - 4.0 * sin),
+                scale * (3.0 * sin + 4.0 * cos),
+            );
+            let q = at(scale, 1.0, p);
+            assert!(q.distance(Point2::new(3.0, 4.0)) < 1e-13, "{scale}: {q:?}");
+        }
+        assert!(!at(1e-200, 0.0, Point2::new(1e200, 0.0)).is_finite());
     }
 
     #[test]

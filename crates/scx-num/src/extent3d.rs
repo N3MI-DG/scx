@@ -537,7 +537,7 @@ impl Extent3d {
     }
 
     /// (not upstream) The distance from `p` to the nearest point of the box: 0 in it or on its
-    /// sides. NaN for a point with a NaN coordinate.
+    /// sides. NaN for a point with a NaN coordinate, wherever its other coordinates lie.
     #[must_use]
     pub fn min_distance_to_point(&self, p: Point3) -> f64 {
         let out = |lo: f64, hi: f64, x: f64| x - x.clamp(lo, hi);
