@@ -5405,8 +5405,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (row PF6403, case lab `box_sphere_cap`, centred): the cube `[-10, 10]^3` met with the ball of radius R about the origin. At R = 10 sqrt 2 the six faces' circles touch at the middles of the cube's edges (24 arcs, 14 faces, 12 vertices). (a) Its 24 arcs rounded 0.25. (b) The same rounded 1. (c) R 5e-7 above 10 sqrt 2, where 12 cube edges 0.0075 long are left, all 36 edges rounded 1.
 - Wanted at the touch, (a) and (b): the rounds cut where they meet, a sharp line, continuous from the smaller sizes (Brett's decision D97, 12-22): 7720.063541951 and 7712.815612454 (`crates/scx-lab/tests/ext.rs` `box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line`). Truth of (c), whose cube edges are picked and so rounded: 7700.942621552 by Steiner's formula (the cube of half side 10 - s and the ball of radius R - s in common, grown by s; `box_sphere_cap_with_every_edge_rounded_is_the_rolling_balls_body`).
 - solidcore (pin 784a872481, every upstream fix on, `scx-lab-pin run`, Sample): (a) refused, `NotSolidBecause`; (b) 7700.942481508, 74 faces, the rolling ball's body, 11.87 mm3 under the one wanted; (c) refused, `FaceClosesToPoint`. 5e-7 below the touch, round 1, `CornerUnsupported`.
-- scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) at the wanted body, 20 faces, the rounds meeting in 12 sharp lines (row PF6404; `crates/scx-blend/tests/arcs_used_up.rs` `rounds_at_the_touch_meet_in_a_sharp_line`).
-- Row: none, scx right. Seen: pin 784a872481.
+- scx: (c) at the truth to 1e-6, 74 faces. (b) at the wanted body, 20 faces, the rounds meeting in 12 sharp lines; (a) refused, its Boolean not crossing the two tori (row PF6453; `crates/scx-blend/tests/arcs_used_up.rs` `rounds_at_the_touch_meet_in_a_sharp_line`).
+- Row: PF6453 for (a); none for (b) and (c), scx right. Seen: pin 784a872481.
 
 ### `pin-round-area-high-on-box-sphere-cap`
 
