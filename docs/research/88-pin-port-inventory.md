@@ -142233,8 +142233,7 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
     level and the subtraction are outward intervals.
   - Which side of a cell is halved: where its distance from `P` straddles a level of the resolution and varies by more
     than that, the side it varies more along; else the side longer against the box's own. Beside a tangent edge only the
-    side across it matters. By the box's ratio alone the nose of radius 10000 with a 100000 long edge (PF6378's
-    `wide_nosed`) needs some 16 halvings each way, past the 24, and would be Open.
+    side across it matters.
   - Work: one unit of the plan's budget and one poll of the stop per cell, and at most `PIECES` (2^16) cells a read, past
     which it is Open (a reach of nothing, or cells the region never decides, under an unlimited budget). Exhausted and
     Stopped propagate apart from it.
@@ -142266,4 +142265,15 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   Measured on the NURBS nose (release, instructions:u, the class read 200 extra times per plan): r2 3, 270 pieces and
   cells, 5.6M a read; r2 12, 824, 16.2M. Each is under 0.3% of the lab's whole run of the point (6.98G and 11.67G, both
   modes, input build and checks included). Not measured: the share of the blend alone, and the analytic nose.
+  Cells read by one `past_plane` (one unit of budget each), before the witness rule | after, `near` = the box's border is
+  the face's boundary; a face read whole gives the same or a neighbouring count:
+  - boss r 12, reach 0.5, seam at 0 / 0.25 / 0.651 of a turn: 99 / 37 / 2249 | 89 / 77 / 115; r 60: 93 / 53 / 4635 |
+    107 / 93 / 139; r 2000: 3227 / 2575 / 23207 | 2055 / 1181 / 2721;
+  - `z = v^2`, 1 by 1: 1537 | 73; 1000 by 1: 103 | 97; 1000 by 0.01: 89 | 87;
+  - a sphere of radius 10 read at its pole over a uv box wound over many turns (a cover far larger than the face, the
+    loosest read tried), reach 1: 173 | 393, 0.02: 173 | 3311 (more), 0.01: 158421 and Open | 6697 and Fails, 0: 158421
+    and Open | 211 and Fails (nothing in the reach stands off `P` by the resolution, which is proved);
+  - t2's patch, reach 0.675: 25 and a false Holds | 293 and Fails; at 0.678, where its height at the ball is within
+    2e-9 of the resolution: 25, Holds | 2037, Open.
+  A finite budget of 10 is Exhausted and a set stop is Stopped on both reads (unit test).
 - pin-shape: none (scx's own PF6133 class). splits: none.
