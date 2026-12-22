@@ -1,0 +1,499 @@
+// Written for solidcorex. Apache-2.0.
+//! The cylinder seams that stand near another cylinder's wall without touching it (PF6253).
+//!
+//! Two parallel cylinders sunk a hair into each other cross in two lines, and between those
+//! lines each wall is as near the other as the lens is deep: two rods of radius 5 sunk 1e-5
+//! cross 1.4e-2 apart with the walls nowhere past 1e-5. A chart seam of one wall there is
+//! within the resolution of the other wall all along, and was read as an edge lying on it, a
+//! third contact between the two crossings, though turning the cylinder about its own axis
+//! moves it anywhere else and changes nothing of the solid.
+//!
+//! A seam, or a line that parts one cylinder into two faces, is no place of the shape: the wall
+//! is smooth across it. It meets another wall only where the two walls meet, and that is their
+//! section. The same goes for the walls' rims at one level: two circles cross where the walls
+//! do and run along each other nowhere, however near they stand between.
+//!
+//! [`OwnCrossings`] holds the pairs of walls that cross in two lines, and the seams of each near the
+//! other and farther than the merge's reach from both lines. It is decided once, before any
+//! contact is made, and read by stage 2 (no contact), stage 3 (so no merged point) and stage 4
+//! (no piece running along the other wall's rim), each for that seam or rim against that wall
+//! alone.
+//!
+//! Only a pair whose answer is two lines over the whole height both walls share is decided:
+//! axes parallel to rounding, each wall's faces whole rectangles of its chart, and the section
+//! builder's own closed form giving two transversal lines and nothing else. A touch, a band
+//! (PF670), a lens thinner than the walls' own records, a coincident or leaning pair, a wall that
+//! ends at a chamfer or a round, a line a trim cuts short, or a pair with a seam
+//! within the reach of one of its lines, is read as before.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_curve::{Circle, Curve, Line};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::tol::rounding_of_copies;
+use scx_num::units::Accuracy;
+use scx_num::vector3d::Point3;
+use scx_ssi::analytic::{Contact, Intersection, Rims};
+use scx_surface::{Closed, Cylinder, Surface};
+
+use crate::contact::size_of;
+use crate::error::BooleanError;
+use crate::geom::{Operands, Side, recorded};
+
+/// The pairs of walls decided to cross in two lines, and the seams and their end vertices apart
+/// from walls of the other operand, each with those walls' faces (module docs).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct OwnCrossings {
+    /// A face of `a`'s wall and one of `b`'s, with the two lines.
+    crossed: BTreeMap<(FaceId, FaceId), [Line; 2]>,
+    edges: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
+    vertices: BTreeMap<(Side, VertexId), Vec<FaceId>>,
+}
+
+impl OwnCrossings {
+    /// Decides every pair of walls with a pair of cylinder faces in `pairs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Operands::closed_form`]'s.
+    // perf: one pass over the pairs; where some pair of cylinder walls is past a touch, one over
+    // both operands' records; the distance of each seam from the other wall for a
+    // pair of parallel cylinders; for walls with a seam within reach of the other, or a lens no
+    // thicker than it, a pass over both operands' faces and one closed form per pair of the two
+    // walls' faces.
+    pub(crate) fn of(ops: Operands<'_>, pairs: &[(FaceId, FaceId)]) -> Result<Self, BooleanError> {
+        let mut out = Self::default();
+        let mut asked: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
+        let mut widest: Option<f64> = None;
+        for &(fa, fb) in pairs {
+            let (Some(a), Some(b)) = (ops.a.face(fa), ops.b.face(fb)) else {
+                continue;
+            };
+            let (Surface::Cylinder(ca), Surface::Cylinder(cb)) = (a.surface(), b.surface()) else {
+                continue;
+            };
+            if asked.contains(&(fa, fb)) {
+                continue;
+            }
+            if thickness(ca, cb) <= 0.0 {
+                continue;
+            }
+            // The widest reach any entity of the operands is read at: most pairs are past it.
+            let widest = *widest.get_or_insert_with(|| {
+                let [p, q] = [ops.a, ops.b].map(|b| worst(b, b.faces()));
+                ops.coincidence(p, q)
+            });
+            let Some(met) = Walls::of(ops, [ca, cb], [a, b], widest) else {
+                continue;
+            };
+            for f in &met.faces[0] {
+                asked.extend(met.faces[1].iter().map(|g| (f.id(), g.id())));
+            }
+            let Some(lines) = met.lines(ops)? else {
+                continue;
+            };
+            let Some(seams) = met.seams(ops, &lines) else {
+                continue;
+            };
+            for f in &met.faces[0] {
+                for g in &met.faces[1] {
+                    out.crossed.insert((f.id(), g.id()), lines);
+                }
+            }
+            for (side, e, ends) in seams {
+                let [fa, fb] = &met.faces;
+                let theirs = match side {
+                    Side::A => fb,
+                    Side::B => fa,
+                };
+                let ids = || theirs.iter().map(|f| f.id());
+                out.edges.entry((side, e)).or_default().extend(ids());
+                for v in ends {
+                    out.vertices.entry((side, v)).or_default().extend(ids());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The lines the walls of `f` of `side` and of `g` of the other side cross in, where they
+    /// were decided to cross in two.
+    pub(crate) fn lines(&self, side: Side, f: FaceId, g: FaceId) -> Option<&[Line; 2]> {
+        let key = match side {
+            Side::A => (f, g),
+            Side::B => (g, f),
+        };
+        self.crossed.get(&key)
+    }
+
+    /// Where the circle `c` over `ivl`, a rim of the face `f` of `side`, meets the wall of `g`
+    /// of the other side: the parameters of its points on the walls' two lines
+    /// ([`Self::lines`]) inside the edge.
+    pub(crate) fn on_rim(
+        &self,
+        side: Side,
+        [f, g]: [FaceId; 2],
+        (c, ivl): (&Circle, Extent1d),
+    ) -> Option<Vec<f64>> {
+        let lines = self.lines(side, f, g)?;
+        let frame = c.frame();
+        let (o, z) = (frame.origin(), frame.z().as_vec());
+        let mut out = Vec::with_capacity(2);
+        for l in lines {
+            let d = l.direction();
+            let p = l.origin() + d * ((o - l.origin()).dot(z) / d.dot(z));
+            let w = p - o;
+            let t = fmath::atan2(
+                w.dot(frame.y().as_vec()) * c.sense().sign(),
+                w.dot(frame.x().as_vec()),
+            );
+            let t = ivl.min() + (t - ivl.min()).rem_euclid(core::f64::consts::TAU);
+            if t <= ivl.max() {
+                out.push(t);
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether no seam is apart from any wall.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.edges.is_empty()
+    }
+
+    /// Whether the seam `e` of `side` is apart from one of `faces`, faces of the other side:
+    /// from a wall, so from what bounds it.
+    pub(crate) fn edge(
+        &self,
+        side: Side,
+        e: EdgeId,
+        faces: impl IntoIterator<Item = FaceId>,
+    ) -> bool {
+        meets(self.edges.get(&(side, e)), faces)
+    }
+
+    /// Whether the vertex `v` of `side`, an end of a seam, is apart from one of `faces`
+    /// ([`Self::edge`]).
+    pub(crate) fn vertex(
+        &self,
+        side: Side,
+        v: VertexId,
+        faces: impl IntoIterator<Item = FaceId>,
+    ) -> bool {
+        meets(self.vertices.get(&(side, v)), faces)
+    }
+}
+
+fn meets(walls: Option<&Vec<FaceId>>, faces: impl IntoIterator<Item = FaceId>) -> bool {
+    walls.is_some_and(|w| faces.into_iter().any(|f| w.contains(&f)))
+}
+
+/// The rounding of copies of the frames of `x` and `y` and of `at`.
+fn rounding(x: &Cylinder, y: &Cylinder, at: Point3) -> f64 {
+    rounding_of_copies(size_of(&[at, x.frame().origin(), y.frame().origin()])).mm()
+}
+
+/// How far apart the axes of `x` and `y` lean over the height from `x`'s origin to `at`.
+fn lean(x: &Cylinder, y: &Cylinder, at: Point3) -> f64 {
+    let (zx, zy) = (x.frame().z().as_vec(), y.frame().z().as_vec());
+    let far = (at - x.frame().origin())
+        .length()
+        .max((at - y.frame().origin()).length());
+    zx.cross(zy).length() * far
+}
+
+/// How far `p` stands from the line through `o` along the unit-length direction of `c`'s axis.
+fn off(c: &Cylinder, o: Point3, p: Point3) -> f64 {
+    let z = c.frame().z().as_vec();
+    let d = p - o;
+    (d - z * d.dot(z)).length()
+}
+
+/// How thick the lens or the crescent of two parallel walls is at its widest: not positive where
+/// they are apart, one inside the other, touching or one wall, and cross nowhere.
+fn thickness(x: &Cylinder, y: &Cylinder) -> f64 {
+    let (r, q) = (x.radius().mm(), y.radius().mm());
+    let d = off(x, x.frame().origin(), y.frame().origin());
+    (r + q - d).min(d - (r - q).abs())
+}
+
+/// Whether `x` and `y` are one cylinder, to the rounding of copies at the coordinates of `at`.
+fn one_wall(x: &Cylinder, y: &Cylinder, at: Point3) -> bool {
+    let r = rounding(x, y, at);
+    x == y
+        || ((x.radius().mm() - y.radius().mm()).abs() <= r
+            && off(x, x.frame().origin(), y.frame().origin()) <= r
+            && lean(x, y, at) <= r)
+}
+
+/// Whether the rim `e` of the wall face `f` ends it at a flat face, or at more of the wall.
+/// Past a rim where a chamfer or a round starts, that face runs within the resolution of the
+/// other wall too, and its own contacts there are not decided here.
+fn capped(body: &Brep, e: Edge<'_>, f: Face<'_>) -> bool {
+    e.fins()
+        .filter(|fin| fin.face != f.id())
+        .filter_map(|fin| body.face(fin.face))
+        .all(|g| matches!(g.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+}
+
+/// The faces of `body` on the cylinder `wall`, where each is a whole rectangle of its chart
+/// (bounded by lines along the axis and by circles about it at the ends of its height) and all
+/// have one height, with that height along `wall`'s axis from its origin; `None` otherwise.
+fn wall_faces<'a>(
+    body: &'a Brep,
+    wall: &Cylinder,
+    at: Point3,
+) -> Option<(Vec<Face<'a>>, [f64; 2])> {
+    let (o, z) = (wall.frame().origin(), wall.frame().z().as_vec());
+    let mut faces = Vec::new();
+    let mut height: Option<[f64; 2]> = None;
+    for f in body.faces() {
+        let Surface::Cylinder(c) = f.surface() else {
+            continue;
+        };
+        if !one_wall(wall, c, at) {
+            continue;
+        }
+        let r = rounding(wall, c, at);
+        let mut own = [f64::INFINITY, f64::NEG_INFINITY];
+        let mut rims = Vec::new();
+        for u in f.uses() {
+            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                return None;
+            };
+            let ends = [interval.min(), interval.max()].map(|t| (curve.point(t) - o).dot(z));
+            own = [
+                own[0].min(ends[0].min(ends[1])),
+                own[1].max(ends[0].max(ends[1])),
+            ];
+            match curve {
+                Curve::Line(_) => {}
+                Curve::Circle(k)
+                    if k.frame().z().as_vec().cross(z).length() * k.radius().mm() <= r
+                        && capped(body, u.edge(), f) =>
+                {
+                    rims.push(ends[0]);
+                }
+                _ => return None,
+            }
+        }
+        let level = |h: f64| own.iter().any(|x| (x - h).abs() <= r);
+        if !rims.into_iter().all(level)
+            || height.is_some_and(|h| h.iter().zip(own).any(|(x, y)| (x - y).abs() > r))
+        {
+            return None;
+        }
+        height = height.or(Some(own));
+        faces.push(f);
+    }
+    Some((faces, height?))
+}
+
+/// The least accurate record of `faces` of `body`, their edges and those edges' ends.
+fn worst<'a>(body: &Brep, faces: impl Iterator<Item = Face<'a>>) -> Option<Accuracy> {
+    let mut out: Option<Accuracy> = None;
+    let mut take = |a: Option<Accuracy>| {
+        if a > out {
+            out = a;
+        }
+    };
+    for f in faces {
+        take(f.accuracy());
+        for u in f.uses() {
+            let e = u.edge();
+            take(recorded(e.accuracy()));
+            for v in e.ends().into_iter().filter_map(|v| body.vertex(v)) {
+                take(recorded(v.accuracy()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `ed` is no corner of `body`: both its sides on the faces `own` of one wall, and
+/// every edge at its ends a boundary of that wall (its rims).
+fn smooth(body: &Brep, ed: Edge<'_>, own: &[Face<'_>]) -> bool {
+    let on_wall = |e: Edge<'_>| {
+        e.fins()
+            .filter(|fin| own.iter().any(|f| f.id() == fin.face))
+            .count()
+    };
+    ed.fins().count() == 2
+        && on_wall(ed) == 2
+        && ed.ends().into_iter().all(|v| {
+            body.vertex(v)
+                .is_some_and(|v| v.edges().all(|e| on_wall(e) > 0))
+        })
+}
+
+/// Two walls of the operands, `a`'s then `b`'s, near enough each other to be asked.
+struct Walls<'a> {
+    cylinders: [&'a Cylinder; 2],
+    faces: [Vec<Face<'a>>; 2],
+    /// The heights both share, along `a`'s axis from its origin.
+    over: [f64; 2],
+    /// The largest reach any contact of the walls' faces, edges and vertices is read at.
+    reach: f64,
+    /// The rounding of the comparisons.
+    slack: f64,
+}
+
+impl<'a> Walls<'a> {
+    /// The walls of the faces `f`, where their axes are parallel to rounding, and a seam of one
+    /// stands within `widest` of the other or their lens is no thicker than it.
+    fn of(
+        ops: Operands<'a>,
+        walls: [&'a Cylinder; 2],
+        f: [Face<'a>; 2],
+        widest: f64,
+    ) -> Option<Self> {
+        let [ca, cb] = walls;
+        let mut at = Point3::new(0.0, 0.0, 0.0);
+        let ends = f.iter().zip([ops.a, ops.b]).flat_map(|(f, b)| {
+            f.uses()
+                .flat_map(|u| u.edge().ends())
+                .filter_map(|v| b.vertex(v))
+                .map(scx_brep::Vertex::point)
+        });
+        for p in ends.chain(walls.iter().map(|c| c.frame().origin())) {
+            if size_of(&[p]) > size_of(&[at]) {
+                at = p;
+            }
+        }
+        let slack = rounding(ca, cb, at);
+        if lean(ca, cb, at) > slack {
+            return None;
+        }
+        let thin = thickness(ca, cb);
+        let near = |f: &Face<'_>, across: &Cylinder| {
+            f.uses()
+                .any(|u| seam_gap(u.edge(), across).is_some_and(|g| g <= widest + slack))
+        };
+        if thin > widest + slack && !near(&f[0], cb) && !near(&f[1], ca) {
+            return None;
+        }
+        let (fa, h) = wall_faces(ops.a, ca, at)?;
+        let (fb, k) = wall_faces(ops.b, cb, at)?;
+        let (o, z) = (ca.frame().origin(), ca.frame().z().as_vec());
+        let (oc, zc) = (cb.frame().origin(), cb.frame().z().as_vec());
+        let k = k.map(|h| (oc + zc * h - o).dot(z));
+        let over = [h[0].max(k[0].min(k[1])), h[1].min(k[0].max(k[1]))];
+        let reach = ops.coincidence(
+            worst(ops.a, fa.iter().copied()),
+            worst(ops.b, fb.iter().copied()),
+        );
+        // Edges recorded wider than the resolution, and no closer than the lens is thick, do not
+        // say on which side of it they lie.
+        let told = reach <= ops.coincidence(None, None) || thin + slack >= reach;
+        (over[1] - over[0] > reach && told).then_some(Self {
+            cylinders: walls,
+            faces: [fa, fb],
+            over,
+            reach,
+            slack,
+        })
+    }
+
+    /// The seams of either wall within reach of the other, each with its ends, every one
+    /// farther than the reach (the straight distance the merge compares) from both `lines`;
+    /// `None` where one is within it.
+    fn seams(
+        &self,
+        ops: Operands<'_>,
+        lines: &[Line; 2],
+    ) -> Option<Vec<(Side, EdgeId, [VertexId; 2])>> {
+        let [fa, fb] = &self.faces;
+        let [ca, cb] = self.cylinders;
+        let mut out = Vec::new();
+        for (side, own, across) in [(Side::A, fa, cb), (Side::B, fb, ca)] {
+            let mut seen = BTreeSet::new();
+            for ed in own.iter().flat_map(|f| f.uses()).map(scx_brep::Use::edge) {
+                let Some(gap) = seam_gap(ed, across) else {
+                    continue;
+                };
+                if !seen.insert(ed.id()) || gap > self.reach + self.slack {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                    continue;
+                };
+                let p = curve.point(interval.min());
+                if lines
+                    .iter()
+                    .any(|l| off(ca, l.origin(), p) <= self.reach + self.slack)
+                {
+                    return None;
+                }
+                if smooth(ops.of(side), ed, own) {
+                    out.push((side, ed.id(), ed.ends()));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The two lines the walls cross in, where that is their whole answer and each runs over
+    /// the whole height they share; `None` for any other.
+    ///
+    /// # Errors
+    ///
+    /// [`Operands::closed_form`]'s.
+    fn lines(&self, ops: Operands<'_>) -> Result<Option<[Line; 2]>, BooleanError> {
+        let (o, z) = (
+            self.cylinders[0].frame().origin(),
+            self.cylinders[0].frame().z().as_vec(),
+        );
+        let (lo, hi) = (self.over[0] + self.slack, self.over[1] - self.slack);
+        let mut lines = Vec::with_capacity(2);
+        for f in &self.faces[0] {
+            for g in &self.faces[1] {
+                let (Some(fe), Some(ge)) = (f.uv_box(), g.uv_box()) else {
+                    return Ok(None);
+                };
+                let found = ops.closed_form(
+                    [f.surface(), g.surface()],
+                    [&fe, &ge],
+                    f.accuracy(),
+                    g.accuracy(),
+                    Rims::default(),
+                )?;
+                let curves = match found {
+                    Closed::Solved(Intersection::Pieces { curves, points })
+                        if points.is_empty() =>
+                    {
+                        curves
+                    }
+                    Closed::Solved(Intersection::Empty) => continue,
+                    _ => return Ok(None),
+                };
+                for c in curves {
+                    let Curve::Line(l) = c.curve else {
+                        return Ok(None);
+                    };
+                    let tips = [c.span.min(), c.span.max()].map(|t| (l.point(t) - o).dot(z));
+                    let whole = tips[0].min(tips[1]) <= lo && tips[0].max(tips[1]) >= hi;
+                    if c.contact != Contact::Transversal || !whole {
+                        return Ok(None);
+                    }
+                    lines.push(l);
+                }
+            }
+        }
+        Ok(<[Line; 2]>::try_from(lines).ok())
+    }
+}
+
+/// How far the straight edge `ed`, a line along a wall parallel to `across`, stands from the
+/// wall `across`; `None` for any other edge.
+fn seam_gap(ed: Edge<'_>, across: &Cylinder) -> Option<f64> {
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Line(_),
+        interval,
+    } = ed.shape()
+    else {
+        return None;
+    };
+    let p = curve.point(interval.min());
+    Some((off(across, across.frame().origin(), p) - across.radius().mm()).abs())
+}
