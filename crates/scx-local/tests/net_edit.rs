@@ -1204,7 +1204,13 @@ fn a_box_top_pushed_out_through_its_wall_is_refused() {
     each_box(|b, top, cx| {
         let (b, [x, y, _], out) = cubic_top(b, top, cx);
         let volume = |z: f64| 6.0 + 6.0 * (z - 1.0) / 16.0;
-        for (z, s) in [(0.5, 1.4), (-1.0, 1.4), (1.0, 1.4), (2.0, 1.4), (2.0, 14.0 / 3.0)] {
+        for (z, s) in [
+            (0.5, 1.4),
+            (-1.0, 1.4),
+            (1.0, 1.4),
+            (2.0, 1.4),
+            (2.0, 14.0 / 3.0),
+        ] {
             let kept = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, z])], cx).unwrap();
             clean_solid(&kept.body, volume(z), cx);
         }

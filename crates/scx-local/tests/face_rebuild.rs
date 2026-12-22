@@ -1391,7 +1391,7 @@ fn a_rebuild_s_fits_and_its_check_share_one_limit() {
         let asked = FaceRebuild {
             face: wall,
             degree: [3, 1],
-            spans: [96, 1],
+            spans: [256, 1],
         };
         let limits = EditLimits {
             tolerance: 1e-4,
