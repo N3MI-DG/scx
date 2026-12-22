@@ -6227,6 +6227,11 @@ mod tests {
                 .1
         };
         let over = span(-PAST, 1.0);
+        // the samples show nothing of it, nor does the part inside the generator
+        let row = Line2::new(Point2::ORIGIN, Vec2::new(0.0, 1.0)).unwrap();
+        let seen = standing_of(&Curve2::Line(row), &c, &revolved(&bent), over);
+        assert_eq!(seen, Standing::Exact);
+        assert_eq!(standing(&c, &bent, span(0.0, 1.0)), Standing::Exact);
         assert_eq!(standing(&c, &bent, over), Standing::Near);
         assert_eq!(standing(&c, &plain, over), Standing::Near);
         // the same solid read from the other end: `t -> -t` on the curve and on the generator
