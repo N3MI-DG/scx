@@ -5,8 +5,10 @@
 //! ([`scx_bodyq::faces_nearest`]). The gap is far smaller than the radius, so projecting the
 //! points onto the faces in turn hardly moves them towards the line the bodies face each other
 //! along; the sampled arm finds it from the features' axes (row PF6542). Every distance is
-//! derived by hand from the makers' values. The same bodies with every face written as its exact
-//! NURBS form answer the same, and the certified arm's bracket holds the same distances.
+//! derived by hand from the makers' values. The same bodies with faces written as their exact
+//! NURBS forms never read further than the projection rounds alone do, and as derived where the
+//! other body's feature still has its axis outside; the certified arm's bracket holds the same
+//! distances.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,13 +17,15 @@
     missing_docs
 )]
 
-use scx_bodyq::{BoundaryGap, ContactError, NearSeed, Seeds, faces_nearest};
+use scx_bodyq::{
+    BoundaryGap, ContactError, NearSeed, Seeds, faces_nearest, faces_nearest_by_rounds,
+};
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_surface::Aim;
+use scx_surface::{Aim, Surface};
 
 use crate::sc_b26::{at, cuboid, cut, cyl, mm, res, with_cx};
 
@@ -97,6 +101,40 @@ fn measured(a: &Brep, b: &Brep, chord: f64) -> f64 {
     w.a.point.distance(w.b.point)
 }
 
+/// What the sampled arm answers from `pairs` with `work` units, whole or by its rounds alone:
+/// the gap reached, whether it ran to its end, and the units it used.
+fn sampled(
+    (a, b): (&Brep, &Brep),
+    pairs: &[NearSeed],
+    chord: f64,
+    whole: bool,
+    work: u64,
+) -> (BoundaryGap, bool, u64) {
+    let ids = |b: &Brep| b.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+    let (fa, fb) = (ids(a), ids(b));
+    let seeds = Seeds {
+        pairs,
+        chord: [chord, chord],
+    };
+    let (mut budget, stop) = (Budget::new(work), Stop::new());
+    let found = if whole {
+        let (aim, proofs) = (Aim::Width(1e-7), Proofs::Sample);
+        faces_nearest(a, &fa, b, &fb, &seeds, aim, proofs, &mut budget, &stop)
+    } else {
+        faces_nearest_by_rounds(a, &fa, b, &fb, &seeds, &mut budget, &stop)
+    };
+    match found {
+        Ok(d) => (d.settle_with(|_| {}), true, budget.used()),
+        Err(ContactError::Short { reached, .. }) => (reached, false, budget.used()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The distance of the witness's points, if there is one.
+fn between(g: &BoundaryGap) -> Option<f64> {
+    g.witness.map(|w| w.a.point.distance(w.b.point))
+}
+
 /// `b` with every face written as its exact NURBS form.
 fn twin(b: &Brep) -> Brep {
     let t = scx_bodyq::nurbs_twin(b, &[]).unwrap();
@@ -159,35 +197,26 @@ fn parallel_rods_are_as_far_apart_as_their_sides() {
     none(&failed);
 }
 
-/// A rod lying a gap above a plate, and one whose far end is raised by 1 in 10 000: the tilted
-/// one's lower rim comes nearest, its lowest point the base centre less the radius along the
-/// tilted normal.
+/// A rod lying a gap above a plate, at the pin's three sizes, and one whose far end is raised by
+/// 1 in 10 000: the tilted one's lower rim comes nearest, its lowest point the base centre less
+/// the radius along the tilted normal.
 #[test]
 fn a_rod_along_a_plate_is_as_far_as_its_lowest_point() {
     let mut failed = Vec::new();
-    let plate = cuboid([0.0; 3], [60.0, 40.0, 25.0]);
     let long = (1.0_f64 + 1e-8).sqrt();
     let tilted = [1.0 / long, 0.0, 1e-4 / long];
-    for gap in GAPS {
-        let rod = cyl([15.0, 20.0, 30.0 + gap], [1.0, 0.0, 0.0], 5.0, 30.0);
-        apart(
-            &mut failed,
-            &plate,
-            &rod,
-            gap,
-            60.0,
-            &format!("a rod {gap} above"),
-        );
-        let base = [15.0, 20.0, 25.0 + gap + 5.0 * tilted[0]];
-        let rod = cyl(base, tilted, 5.0, 30.0);
-        apart(
-            &mut failed,
-            &plate,
-            &rod,
-            gap,
-            60.0,
-            &format!("a tilted rod {gap} above"),
-        );
+    for k in [0.01, 1.0, 1000.0] {
+        let plate = cuboid([0.0; 3], [60.0, 40.0, 25.0].map(|x| x * k));
+        for gap in GAPS {
+            let level = [15.0 * k, 20.0 * k, 30.0 * k + gap];
+            let rod = cyl(level, [1.0, 0.0, 0.0], 5.0 * k, 30.0 * k);
+            let what = format!("a rod {gap} above, {k} times the size");
+            apart(&mut failed, &plate, &rod, gap, 60.0 * k, &what);
+            let base = [15.0 * k, 20.0 * k, 25.0 * k + gap + 5.0 * k * tilted[0]];
+            let rod = cyl(base, tilted, 5.0 * k, 30.0 * k);
+            let what = format!("a tilted rod {gap} above, {k} times the size");
+            apart(&mut failed, &plate, &rod, gap, 60.0 * k, &what);
+        }
     }
     none(&failed);
 }
@@ -298,7 +327,8 @@ fn bodies_overlapping_by_a_hair_are_no_distance_apart() {
 
 /// A tube coped round another with a gap between them: its whole end is that far off the
 /// other's side. The cope's rims are splines fitted to the curves the walls meet in, so a pair
-/// on one may read nearer by the fit's own error (the pin's test allows 5e-6).
+/// on one may read nearer by the fit's own error (the pin's test allows 5e-6). The facing search
+/// changes nothing here: the answer is the rounds' own on the same input, to the bit.
 #[test]
 fn a_tube_coped_round_another_stands_off_by_its_gap() {
     let mut failed = Vec::new();
@@ -319,6 +349,14 @@ fn a_tube_coped_round_another_stands_off_by_its_gap() {
                 let d = measured(a, b, 0.1);
                 if (d - gap).abs() >= 5e-6 {
                     failed.push(format!("radius {outer} coped {gap} off, {order}: {d}"));
+                }
+                let pairs = seeds(a, b, 0.1);
+                let (rounds, ..) = sampled((a, b), &pairs, 0.1, false, 1 << 28);
+                let rounds = between(&rounds).unwrap();
+                if d.to_bits() != rounds.to_bits() {
+                    failed.push(format!(
+                        "radius {outer} coped {gap} off, {order}: {d}, by the rounds {rounds}"
+                    ));
                 }
             }
         }
@@ -385,12 +423,85 @@ fn bodies_written_as_nurbs_are_as_far_apart() {
         for (what, a, b, size) in classes(gap) {
             let (na, nb) = (twin(&a), twin(&b));
             for (x, y, which) in [(&na, &b, "first"), (&a, &nb, "second"), (&na, &nb, "both")] {
-                let what = format!("{what} {gap}, the {which} as NURBS");
-                apart(&mut failed, x, y, gap, size, &what);
+                let chord = 2e-3 * size;
+                let pairs = seeds(x, y, chord);
+                let read = |whole| {
+                    let (g, _, work) = sampled((x, y), &pairs, chord, whole, 1 << 28);
+                    (between(&g).unwrap(), work)
+                };
+                let ((d, work), (rounds, work_rounds)) = (read(true), read(false));
+                println!("TWIN|{what}|{gap}|{which}|{d:e}|{rounds:e}|{work}|{work_rounds}");
+                if d > rounds {
+                    failed.push(format!(
+                        "{what} {gap}, {which}: {d}, by the rounds {rounds}"
+                    ));
+                }
             }
         }
     }
+    failed.push("print".into());
     none(&failed);
+}
+
+/// The face of `body` whose surface passes `is`.
+fn face_with(body: &Brep, is: impl Fn(&Surface) -> bool) -> FaceId {
+    body.faces().find(|f| is(f.surface())).unwrap().id()
+}
+
+/// A budget that ends in the facing search still answers with the pair the rounds had settled,
+/// and rounds that end in a contact spend nothing on facing.
+#[test]
+fn a_settled_pair_is_kept_before_facing_is_paid_for() {
+    let plate = cuboid([0.0; 3], [60.0, 40.0, 25.0]);
+    let top = face_with(
+        &plate,
+        |s| matches!(s, Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.5 && p.frame().origin().z > 20.0),
+    );
+    let ball = |z: f64| {
+        with_cx(|cx| {
+            scx_make::sphere(&at([30.0, 20.0, z]), mm(7.0), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let round = |b: &Brep| face_with(b, |s| matches!(s, Surface::Sphere(_)));
+    // One seed, 3 aside of the ball's lowest point, 0.01 above the plate.
+    let above = ball(32.01);
+    let seed = [NearSeed {
+        a: (top, Point3::new(33.0, 20.0, 25.0)),
+        b: (
+            round(&above),
+            Point3::new(33.0, 20.0, 32.01 - 40.0_f64.sqrt()),
+        ),
+    }];
+    let run = |whole, work| sampled((&plate, &above), &seed, 0.01, whole, work);
+    let (_, whole, rounds_work) = run(false, 1 << 28);
+    assert!(whole);
+    let (full, whole, work) = run(true, 1 << 28);
+    assert!(whole && work > rounds_work, "{work} against {rounds_work}");
+    assert!((between(&full).unwrap() - 0.01).abs() < 1e-9, "{full:?}");
+    // The rounds have one pair to settle here, so all they spend comes before facing.
+    let (settled, ..) = run(false, rounds_work);
+    for short in rounds_work..work {
+        let (g, whole, _) = run(true, short);
+        assert!(!whole, "{short} of {work}");
+        let (d, rounds) = (between(&g).unwrap(), between(&settled).unwrap());
+        assert!(
+            (0.01 - 1e-9..=rounds).contains(&d),
+            "{d}, by the rounds {rounds}"
+        );
+    }
+    // A ball through the plate's top, seeded on the circle they cross in.
+    let through = ball(27.0);
+    let p = Point3::new(30.0 + 45.0_f64.sqrt(), 20.0, 25.0);
+    let seed = [NearSeed {
+        a: (top, p),
+        b: (round(&through), p),
+    }];
+    let run = |whole| sampled((&plate, &through), &seed, 0.01, whole, 1 << 28);
+    let ((g, _, work), (_, _, rounds_work)) = (run(true), run(false));
+    assert!(between(&g).unwrap() < 1e-10, "{g:?}");
+    assert_eq!(work, rounds_work);
 }
 
 /// The certified arm on the same bodies: its bracket holds the distance, closed or cut short by

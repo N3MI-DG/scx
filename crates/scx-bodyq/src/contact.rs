@@ -381,12 +381,62 @@ pub fn faces_nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Decision<BoundaryGap>, ContactError> {
+    let how = sampled::Search::Whole;
+    nearest_by(
+        a,
+        faces_a,
+        b,
+        faces_b,
+        seeds,
+        aim,
+        (proofs, how),
+        budget,
+        stop,
+    )
+}
+
+/// [`faces_nearest`]'s sampled arm by its projection rounds alone, without the pairs the
+/// features face each other at: the control its tests compare the whole search with, on the
+/// same input (as the pin's `Search::RoundsOnly`). No operation calls it.
+///
+/// # Errors
+///
+/// As [`faces_nearest`] under its sampled arm.
+#[doc(hidden)]
+pub fn faces_nearest_by_rounds(
+    a: &Brep,
+    faces_a: &[FaceId],
+    b: &Brep,
+    faces_b: &[FaceId],
+    seeds: &Seeds<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<BoundaryGap>, ContactError> {
+    let by = (Proofs::Sample, sampled::Search::RoundsOnly);
+    // The sampled arm reads no aim.
+    let aim = Aim::Against(0.0);
+    nearest_by(a, faces_a, b, faces_b, seeds, aim, by, budget, stop)
+}
+
+/// The one fork of `DecisionSite::SeededNearest`; `how` is read by its sampled arm.
+#[allow(clippy::too_many_arguments)]
+fn nearest_by(
+    a: &Brep,
+    faces_a: &[FaceId],
+    b: &Brep,
+    faces_b: &[FaceId],
+    seeds: &Seeds<'_>,
+    aim: Aim,
+    (proofs, how): (Proofs, sampled::Search),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<BoundaryGap>, ContactError> {
     proofs.fork_decision(
         DecisionSite::SeededNearest,
         budget,
         (a, faces_a, b, faces_b, seeds),
         |budget, (a, fa, b, fb, _)| faces_contact(a, fa, b, fb, aim, budget, stop),
-        |budget, licence, asked| sampled::nearest(licence, asked, budget, stop),
+        |budget, licence, asked| sampled::nearest(licence, asked, how, budget, stop),
     )
 }
 

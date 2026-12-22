@@ -10,32 +10,35 @@
 //! turn towards the nearest pair by about `g / r` of what is left each round, so for a rod
 //! beside a rod or along a plate they stop far short of it. Seen from the other feature's
 //! core the gap is no longer small, and the same search is there in a round or two. Which
-//! search runs is read from the two features' kinds alone ([`facing`]):
+//! searches run is read from the two features' stored kinds alone ([`looks`]):
 //!
 //! - against a plane, a cylinder, sphere, torus or circle has its point of least height in
 //!   closed form ([`lowest`]); any other feature is searched from a plane far behind
 //!   ([`BEHIND`], the pin's `PLANE_CORE_SIZES`);
 //! - two cylinders face each other along the common perpendicular of their axes ([`beside`]);
-//! - any other pair is searched from each feature's core that has one ([`from_core`]); a
-//!   circular edge's is its centre.
+//! - any other pair is searched from each feature's core that has one ([`Core`]); a circular
+//!   edge's is its centre.
 //!
 //! A pair with a fitted (NURBS) edge has no such search, as at the pin: the edge lies off both
 //! its faces within its record, and its nearest point is the deepest place of the fit. A NURBS
-//! face is the body's own surface, so unlike the pin it takes part, as the cylinder, sphere,
-//! plane or torus it is recognised as where it is one.
+//! or procedural face is the body's own surface, so unlike the pin it takes part, as a face
+//! with no core: it is searched from the other feature's core or plane. Its kind is not
+//! recognised here (row PF6194: a query promotes nothing its caller has not asked for), so two
+//! such faces, or two cones, have no facing pair and only the projections' answer.
 //!
 //! Every pair is of points projected onto both features, so none can read nearer than the
 //! features are. Where a facing pair lies the other way round from the settled one, the
 //! features cross between the two and [`crossing`] gives the place.
 
-use scx_brep::{EdgeShape, Face};
+use core::ops::ControlFlow;
+
+use scx_brep::EdgeShape;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
 use scx_num::frame::Frame;
-use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{RecognizeKinds, Surface};
+use scx_surface::Surface;
 
 use super::{Feature, Hint, Near, SETTLED, project};
 use crate::error::BodyqError;
@@ -56,7 +59,7 @@ const HALVINGS: usize = 64;
 
 /// What a feature is, as far as facing another goes.
 #[derive(Clone, Copy)]
-pub(super) enum Shape {
+enum Shape {
     Plane {
         at: Point3,
         normal: Vec3,
@@ -75,7 +78,8 @@ pub(super) enum Shape {
         minor: f64,
     },
     Circle(Ring),
-    /// A feature with no core: a cone, a straight or other conic edge, a free-form face.
+    /// A feature with no core: a cone, a straight or other conic edge, a NURBS or procedural
+    /// face whatever its shape.
     Other,
     /// A fitted or collapsed edge: takes no part.
     Fitted,
@@ -83,7 +87,7 @@ pub(super) enum Shape {
 
 /// A circle in space.
 #[derive(Clone, Copy)]
-pub(super) struct Ring {
+struct Ring {
     centre: Point3,
     axis: Vec3,
     /// A direction square to the axis, for a point on it.
@@ -110,86 +114,117 @@ impl Ring {
     }
 }
 
-/// The shape of feature `f`. A NURBS or procedural face is read as the plane, sphere, cylinder
-/// or torus it is within its own accuracy (the body's resolution where none is recorded).
-pub(super) fn shape_of(
-    _: &Licence<'_>,
-    f: Feature<'_>,
-    resolution: Accuracy,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Shape, BodyqError> {
-    let face: Face<'_> = match f {
-        Feature::Face(face) => face,
-        Feature::Edge(edge) => {
-            return Ok(match edge.shape() {
-                EdgeShape::Curve { curve, .. } => match curve {
-                    Curve::Circle(c) => Shape::Circle(Ring::new(c.frame(), c.radius().mm())),
-                    Curve::Nurbs(_) => Shape::Fitted,
-                    _ => Shape::Other,
-                },
-                EdgeShape::Collapsed => Shape::Fitted,
-            });
-        }
-    };
-    let analytic = |s: &Surface| match s {
-        Surface::Plane(p) => Shape::Plane {
-            at: p.frame().origin(),
-            normal: p.frame().z().as_vec(),
+/// The shape of feature `f`, as stored.
+fn shape_of(_: &Licence<'_>, f: Feature<'_>) -> Shape {
+    match f {
+        Feature::Face(face) => match face.surface() {
+            Surface::Plane(p) => Shape::Plane {
+                at: p.frame().origin(),
+                normal: p.frame().z().as_vec(),
+            },
+            Surface::Cylinder(c) => Shape::Cylinder {
+                at: c.frame().origin(),
+                along: c.frame().z().as_vec(),
+                radius: c.radius().mm(),
+            },
+            Surface::Sphere(s) => Shape::Sphere {
+                centre: s.frame().origin(),
+                radius: s.radius().mm(),
+            },
+            Surface::Torus(t) => Shape::Torus {
+                ring: Ring::new(t.frame(), t.major().mm()),
+                minor: t.minor().mm(),
+            },
+            _ => Shape::Other,
         },
-        Surface::Cylinder(c) => Shape::Cylinder {
-            at: c.frame().origin(),
-            along: c.frame().z().as_vec(),
-            radius: c.radius().mm(),
+        Feature::Edge(edge) => match edge.shape() {
+            EdgeShape::Curve { curve, .. } => match curve {
+                Curve::Circle(c) => Shape::Circle(Ring::new(c.frame(), c.radius().mm())),
+                Curve::Nurbs(_) => Shape::Fitted,
+                _ => Shape::Other,
+            },
+            EdgeShape::Collapsed => Shape::Fitted,
         },
-        Surface::Sphere(s) => Shape::Sphere {
-            centre: s.frame().origin(),
-            radius: s.radius().mm(),
-        },
-        Surface::Torus(t) => Shape::Torus {
-            ring: Ring::new(t.frame(), t.major().mm()),
-            minor: t.minor().mm(),
-        },
-        _ => Shape::Other,
-    };
-    if !matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-        return Ok(analytic(face.surface()));
     }
-    // perf: recognising the kind is paid once a face and search, whole torus nets the most
-    // (row PF6542: a ring over a plate, both NURBS, 44M to 201M instructions; a ball, 27M to
-    // 44M). The rounds alone were cheaper there and read up to 0.0087 too far.
-    let read = crate::face_surface::of_face(face)?.recognized_kinds(
-        face.accuracy().unwrap_or(resolution),
-        RecognizeKinds::AllButCone,
-        budget,
-        stop,
-    )?;
-    Ok(read.map_or(Shape::Other, |r| analytic(&r.surface)))
 }
 
-/// The pairs of points at which features `a` and `b` face each other (see the module note),
-/// looked for from the pair the projections settled to, each with the place the features
-/// cross between it and that pair, where they do. `size` is the larger body's.
-pub(super) fn facing(
+/// What a feature keeps one distance from (the pin's `Core`).
+#[derive(Clone, Copy)]
+enum Core {
+    /// The plane through `at` square to `normal`.
+    Plane { at: Point3, normal: Vec3 },
+    /// The line through `at` along `along`.
+    Line { at: Point3, along: Vec3 },
+    /// A point.
+    Centre(Point3),
+    /// A circle.
+    Circle(Ring),
+}
+
+impl Core {
+    /// The core of a feature of shape `s`, if it has one. A plane's is [`looks`]' to place.
+    fn of(s: Shape) -> Option<Self> {
+        match s {
+            Shape::Cylinder { at, along, .. } => Some(Self::Line { at, along }),
+            Shape::Sphere { centre, .. } => Some(Self::Centre(centre)),
+            Shape::Torus { ring, .. } => Some(Self::Circle(ring)),
+            Shape::Circle(ring) => Some(Self::Centre(ring.centre)),
+            Shape::Plane { .. } | Shape::Other | Shape::Fitted => None,
+        }
+    }
+
+    /// The core's point nearest `p`.
+    fn nearest(self, p: Point3) -> Point3 {
+        match self {
+            Self::Plane { at, normal } => p - normal * (p - at).dot(normal),
+            Self::Line { at, along } => at + along * (p - at).dot(along),
+            Self::Centre(c) => c,
+            Self::Circle(ring) => ring.centre + ring.out(p) * ring.radius,
+        }
+    }
+}
+
+/// One way to look for a facing pair of a feature `x` and the other, `y`.
+#[derive(Clone, Copy)]
+enum Look {
+    /// The point of `x` nearest this one, and the point of `y` nearest that.
+    At(Point3),
+    /// The point of `x` nearest the core of `y`, searched from a start.
+    From(Core, Point3),
+}
+
+/// Every way features of shapes `a` and `b` are looked at for a facing pair (see the module
+/// note), from the settled points `sa` and `sb`; each with whether its `x` is the first.
+fn looks(
     licence: &Licence<'_>,
-    a: (Feature<'_>, Shape),
-    b: (Feature<'_>, Shape),
-    settled: (Near, Near),
+    a: Shape,
+    b: Shape,
+    (sa, sb): (Point3, Point3),
     size: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<(Near, Near)>, BodyqError> {
-    let (sa, sb) = (settled.0.point, settled.1.point);
-    let swap = |(q, p): (Near, Near)| (p, q);
-    let mut pairs: Vec<(Near, Near)> = Vec::new();
-    match (a.1, b.1) {
-        (Shape::Fitted, _) | (_, Shape::Fitted) | (Shape::Plane { .. }, Shape::Plane { .. }) => {}
+) -> Vec<(bool, Look)> {
+    let over = |x: Shape, start: Point3, at: Point3, normal: Vec3| {
+        if matches!(x, Shape::Other) {
+            return [-1.0, 1.0]
+                .map(|side| {
+                    let at = at + normal * (side * BEHIND * size);
+                    Look::From(Core::Plane { at, normal }, start)
+                })
+                .to_vec();
+        }
+        let low = lowest(licence, x, at, normal, start, size);
+        low.map(Look::At).into_iter().collect()
+    };
+    match (a, b) {
+        (Shape::Fitted, _) | (_, Shape::Fitted) | (Shape::Plane { .. }, Shape::Plane { .. }) => {
+            Vec::new()
+        }
         (_, Shape::Plane { at, normal }) => {
-            pairs = over_plane(licence, a, (b.0, at, normal), sa, size, budget, stop)?;
+            let ways = over(a, sa, at, normal);
+            ways.into_iter().map(|l| (true, l)).collect()
         }
         (Shape::Plane { at, normal }, _) => {
-            let found = over_plane(licence, b, (a.0, at, normal), sb, size, budget, stop)?;
-            pairs.extend(found.into_iter().map(swap));
+            let ways = over(b, sb, at, normal);
+            ways.into_iter().map(|l| (false, l)).collect()
         }
         (
             Shape::Cylinder { at, along, radius },
@@ -199,28 +234,56 @@ pub(super) fn facing(
                 radius: radius_b,
             },
         ) => {
-            for p in beside(
-                licence,
-                (at, along, radius),
-                (at_b, along_b, radius_b),
-                sa,
-                size,
-            ) {
-                pairs.extend(onto_both(licence, a.0, b.0, p, budget, stop)?);
-            }
+            let (a, b) = ((at, along, radius), (at_b, along_b, radius_b));
+            let points = beside(licence, a, b, sa, size);
+            points.into_iter().map(|p| (true, Look::At(p))).collect()
         }
         _ => {
-            pairs.extend(from_core(licence, a.0, b, sb, size, budget, stop)?);
-            let found = from_core(licence, b.0, a, sa, size, budget, stop)?;
-            pairs.extend(found.map(swap));
+            let of_b = Core::of(b).map(|c| (true, Look::From(c, sb)));
+            let of_a = Core::of(a).map(|c| (false, Look::From(c, sa)));
+            of_b.into_iter().chain(of_a).collect()
         }
     }
-    let mut out = Vec::new();
-    for pair in pairs {
-        out.extend(crossing(licence, a.0, b.0, settled, pair, budget, stop)?);
-        out.push(pair);
+}
+
+/// Gives `take` each pair of points at which features `a` and `b` face each other (see the
+/// module note), looked for from the pair the projections settled to, and the place the
+/// features cross between it and that pair, where they do, until `take` breaks off. A pair is
+/// given as soon as it is found, so a budget that ends here loses none. `size` is the larger
+/// body's.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn facing(
+    licence: &Licence<'_>,
+    a: Feature<'_>,
+    b: Feature<'_>,
+    settled: (Near, Near),
+    size: f64,
+    take: &mut dyn FnMut(Near, Near) -> ControlFlow<()>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ControlFlow<()>, BodyqError> {
+    let from = (settled.0.point, settled.1.point);
+    let (sa, sb) = (shape_of(licence, a), shape_of(licence, b));
+    for (first, look) in looks(licence, sa, sb, from, size) {
+        let (x, y) = if first { (a, b) } else { (b, a) };
+        let found = match look {
+            Look::At(p) => onto_both(licence, x, y, p, budget, stop)?,
+            Look::From(core, start) => search(licence, x, y, core, start, size, budget, stop)?,
+        };
+        let Some((p, q)) = found else {
+            continue;
+        };
+        let pair = if first { (p, q) } else { (q, p) };
+        if take(pair.0, pair.1).is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+        if let Some((p, q)) = crossing(licence, a, b, settled, pair, budget, stop)?
+            && take(p, q).is_break()
+        {
+            return Ok(ControlFlow::Break(()));
+        }
     }
-    Ok(out)
+    Ok(ControlFlow::Continue(()))
 }
 
 /// The point of `x` nearest `p`, and the point of `y` nearest that.
@@ -237,35 +300,6 @@ fn onto_both(
     };
     let on_y = project(licence, y, on_x.point, &mut Hint::default(), budget, stop)?;
     Ok(on_y.map(|q| (on_x, q)))
-}
-
-/// Where `x` faces the plane `y` through `at` square to `normal`: its lowest point over it in
-/// closed form where it has one, else searched from a plane far behind on each side.
-fn over_plane(
-    licence: &Licence<'_>,
-    x: (Feature<'_>, Shape),
-    (y, at, normal): (Feature<'_>, Point3, Vec3),
-    start: Point3,
-    size: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<(Near, Near)>, BodyqError> {
-    if !matches!(x.1, Shape::Other) {
-        let low = lowest(licence, x.1, at, normal, start, size);
-        return Ok(match low {
-            Some(p) => onto_both(licence, x.0, y, p, budget, stop)?,
-            None => None,
-        }
-        .into_iter()
-        .collect());
-    }
-    let mut out = Vec::new();
-    for side in [-1.0, 1.0] {
-        let behind = at + normal * (side * BEHIND * size);
-        let near = |p: Point3| Some(p - normal * (p - behind).dot(normal));
-        out.extend(search(licence, x.0, y, &near, start, size, budget, stop)?);
-    }
-    Ok(out)
 }
 
 /// The point of a cylinder (at the height of `start` along it), sphere, torus or circle whose
@@ -365,35 +399,13 @@ fn beside(
     out
 }
 
-/// The pair whose point on `x` is the one nearest the core of `y`, looked for from `start` on
-/// `y`; `None` where `y` has no core.
-fn from_core(
-    licence: &Licence<'_>,
-    x: Feature<'_>,
-    y: (Feature<'_>, Shape),
-    start: Point3,
-    size: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<(Near, Near)>, BodyqError> {
-    let near = |p: Point3| match y.1 {
-        Shape::Cylinder { at, along, .. } => Some(at + along * (p - at).dot(along)),
-        Shape::Sphere { centre, .. } => Some(centre),
-        Shape::Torus { ring, .. } => Some(ring.centre + ring.out(p) * ring.radius),
-        Shape::Circle(ring) => Some(ring.centre),
-        Shape::Plane { .. } | Shape::Other | Shape::Fitted => None,
-    };
-    search(licence, x, y.0, &near, start, size, budget, stop)
-}
-
-/// Alternating projections between `x` and the core of `y` whose nearest point to a point is
-/// `near`, then onto `y`.
+/// Alternating projections between `x` and the core of `y`, then onto `y`.
 #[allow(clippy::too_many_arguments)]
 fn search(
     licence: &Licence<'_>,
     x: Feature<'_>,
     y: Feature<'_>,
-    near: &dyn Fn(Point3) -> Option<Point3>,
+    core: Core,
     start: Point3,
     size: f64,
     budget: &mut Budget,
@@ -404,10 +416,7 @@ fn search(
     let mut last: Option<Near> = None;
     for _ in 0..=CORE_ROUNDS {
         stop.check()?;
-        let Some(core) = near(from) else {
-            return Ok(None);
-        };
-        let Some(p) = project(licence, x, core, &mut hint, budget, stop)? else {
+        let Some(p) = project(licence, x, core.nearest(from), &mut hint, budget, stop)? else {
             return Ok(None);
         };
         let rested = last.is_some_and(|l| l.point.distance(p.point) <= CORE_SETTLED * size);

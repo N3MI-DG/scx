@@ -15,8 +15,10 @@
 //! a plate, a shaft in its bore) those rounds hardly turn towards the nearest pair, so the pairs
 //! of points at which the two features face each other are taken too, from their axes and
 //! centres ([`facing`]; the pin's #33138, row PF6542). Which of those searches runs is read
-//! from the two features' kinds, never from how the rounds ended: both kinds of pair stand
-//! beside each other and the nearest on both faces wins. A face's nearest point is its surface's: a closed form on an
+//! from the two features' stored kinds, never from how the rounds ended: both kinds of pair
+//! stand beside each other and the nearest on both faces wins. Two free-form faces, or two
+//! cones, have no such search: the rounds alone answer there, slowly near a contact (they read
+//! too far, inside the bracket). A face's nearest point is its surface's: a closed form on an
 //! analytic surface ([`surface_foot`]), Newton from the last round's uv on a NURBS or procedural
 //! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
 //! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
@@ -29,6 +31,8 @@
 //! their distance bounds the gap above; the bracket's lower end is 0. Owed: a certified lower
 //! bound to the witness's distance (the Prove arm's search, which on a continuum of equal
 //! distances, a cope face coaxial with a tube, does not close in its budget).
+
+use core::ops::ControlFlow;
 
 use scx_brep::{Brep, Edge, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -86,16 +90,36 @@ struct Near {
     uv: Option<Point2>,
 }
 
+/// Which pairs of points the sampled arm takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Search {
+    /// The settled pairs and those the features face each other at.
+    Whole,
+    /// The settled pairs alone: a test's control ([`super::faces_nearest_by_rounds`]), as the
+    /// pin's `Search::RoundsOnly`.
+    RoundsOnly,
+}
+
 /// The sampled arm (see the module note): the nearest pair the seeds settle to, between the
 /// faces `fa` of `a` and `fb` of `b` (seeds on other faces are not read).
 pub(super) fn nearest(
     licence: &Licence<'_>,
     (a, fa, b, fb, seeds): (&Brep, &[FaceId], &Brep, &[FaceId], &Seeds<'_>),
+    how: Search,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<BoundaryGap>, ContactError> {
     let mut best: Option<(f64, Witness)> = None;
-    let run = search(licence, (a, fa), (b, fb), seeds, &mut best, budget, stop);
+    let run = search(
+        licence,
+        (a, fa),
+        (b, fb),
+        seeds,
+        how,
+        &mut best,
+        budget,
+        stop,
+    );
     let reached = found(licence, best)?;
     match run {
         Ok(()) => Ok(licence.unproved(reached)),
@@ -123,12 +147,14 @@ fn found(_: &Licence<'_>, best: Option<(f64, Witness)>) -> Result<BoundaryGap, C
     })
 }
 
-/// The search over the seeds, keeping the nearest settled pair in `best`.
+/// The search over the seeds, keeping the nearest pair in `best`.
+#[allow(clippy::too_many_arguments)]
 fn search(
     licence: &Licence<'_>,
     (a, fa): (&Brep, &[FaceId]),
     (b, fb): (&Brep, &[FaceId]),
     seeds: &Seeds<'_>,
+    how: Search,
     best: &mut Option<(f64, Witness)>,
     budget: &mut Budget,
     stop: &Stop,
@@ -165,7 +191,6 @@ fn search(
     let reach = |chord: f64, size: f64| 2.0 * chord + 1e-9 * size.max(1.0);
     let (reach_a, reach_b) = (reach(seeds.chord[0], size_a), reach(seeds.chord[1], size_b));
     let mut tried = std::collections::BTreeSet::new();
-    let mut shapes = [const { Vec::new() }; 2];
     for (_, s) in pairs {
         let (Some(face_a), Some(face_b)) = (a.face(s.a.0), b.face(s.b.0)) else {
             continue;
@@ -182,37 +207,19 @@ fn search(
                 let Some((p, q)) = settle(licence, ka, kb, s.b.1, scale, budget, stop)? else {
                     continue;
                 };
-                let sa = shape(licence, a, ka, &mut shapes[0], budget, stop)?;
-                let sb = shape(licence, b, kb, &mut shapes[1], budget, stop)?;
-                let more = facing::facing(
-                    licence,
-                    (ka, sa),
-                    (kb, sb),
-                    (p, q),
-                    body_scale,
-                    budget,
-                    stop,
-                )?;
-                for (p, q) in core::iter::once((p, q)).chain(more) {
-                    let d = up(licence, p.point, q.point);
-                    // Whether a point is on its face is the dear part: asked only of a nearer
-                    // pair, as the pin does.
-                    if best.is_none_or(|(e, _)| d < e) && on(licence, ka, p) && on(licence, kb, q) {
-                        let foot = |n: Near| Foot {
-                            entity: n.entity,
-                            point: n.point,
-                        };
-                        *best = Some((
-                            d,
-                            Witness {
-                                a: foot(p),
-                                b: foot(q),
-                            },
-                        ));
-                        if p.point.distance(q.point) <= contact {
-                            return Ok(());
-                        }
-                    }
+                // The settled pair is kept before anything is spent on facing: a budget that
+                // ends there still has it, and a contact needs no more.
+                let mut take = |p, q| keep(licence, (ka, p), (kb, q), contact, best);
+                if take(p, q).is_break() {
+                    return Ok(());
+                }
+                if how == Search::RoundsOnly {
+                    continue;
+                }
+                let faced =
+                    facing::facing(licence, ka, kb, (p, q), body_scale, &mut take, budget, stop)?;
+                if faced.is_break() {
+                    return Ok(());
                 }
             }
         }
@@ -220,22 +227,37 @@ fn search(
     Ok(())
 }
 
-/// The shape of feature `f` of `body` ([`facing::shape_of`]), read once a search.
-fn shape(
+/// Makes the pair `p` on `fa`, `q` on `fb` the best if it is nearer than the best and both lie
+/// on their features; breaks off at one within `contact`.
+fn keep(
     licence: &Licence<'_>,
-    body: &Brep,
-    f: Feature<'_>,
-    known: &mut Vec<(Entity, facing::Shape)>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<facing::Shape, BodyqError> {
-    let id = entity(licence, f);
-    if let Some((_, s)) = known.iter().find(|(e, _)| *e == id) {
-        return Ok(*s);
+    (fa, p): (Feature<'_>, Near),
+    (fb, q): (Feature<'_>, Near),
+    contact: f64,
+    best: &mut Option<(f64, Witness)>,
+) -> ControlFlow<()> {
+    let d = up(licence, p.point, q.point);
+    // Whether a point is on its face is the dear part: asked only of a nearer pair, as the pin
+    // does.
+    if best.is_some_and(|(e, _)| d >= e) || !on(licence, fa, p) || !on(licence, fb, q) {
+        return ControlFlow::Continue(());
     }
-    let s = facing::shape_of(licence, f, body.resolution().zone_accuracy(), budget, stop)?;
-    known.push((id, s));
-    Ok(s)
+    let foot = |n: Near| Foot {
+        entity: n.entity,
+        point: n.point,
+    };
+    *best = Some((
+        d,
+        Witness {
+            a: foot(p),
+            b: foot(q),
+        },
+    ));
+    if p.point.distance(q.point) <= contact {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
 }
 
 /// The distance between two points rounded up, as the certified search's witnesses are.

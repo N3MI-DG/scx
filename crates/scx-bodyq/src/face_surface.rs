@@ -60,15 +60,10 @@ pub fn face_surface(body: &Brep, face: FaceId) -> Result<FaceSurface<'_>, BodyqE
         .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
             entity: Entity::Face(face),
         }))?;
-    of_face(f)
-}
-
-/// [`face_surface`] of a face already looked up.
-pub(crate) fn of_face(face: Face<'_>) -> Result<FaceSurface<'_>, BodyqError> {
-    let domain = face
+    let domain = f
         .uv_box()
-        .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    Ok(FaceSurface { face, domain })
+        .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face }))?;
+    Ok(FaceSurface { face: f, domain })
 }
 
 impl<'a> FaceSurface<'a> {
