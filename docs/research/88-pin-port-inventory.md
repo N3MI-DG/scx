@@ -144763,9 +144763,10 @@ Slow-downs: none.
   and net (8492.381819, 8492.400090), a sphere's net (7631.057467, 7631.101429) and a cylinder's net (13961.676239, 13961.712804);
   the half disc's net under Sample (1668.453554 for 1668.069744; its second pass finds a rib that ends at no rail's end). No build that
   was right is among them.
-- Refused under `Prove` on nets, main read on the same bodies. The 6 mm post on a sphere of 10, all equal (the stations' planes fold,
+- Refused under `Prove` on nets, main read on the same bodies. The 6 mm post on a sphere of 10, all equal (the march stalls,
   row PF6099): main 4306.552206120, clean, for 4306.534891833, its ball 0.031 off. The same post with one junction side 0.8: main
-  4306.417044480, clean; no true volume, but its two equal corners are 0.031 off, so they are not the ball either. The post with one flat
+  4306.417044480, clean; no true volume, but its two equal corners are 0.031 off, so they are not the ball either. It was refused the
+  same way on 00c5a633dd; on dfe4b5d266 it builds 4306.408387367, its equal corners the ball (`Sample` 4306.408377064). The post with one flat
   (a knot line crossed): main refuses it the same way, and under `Sample` too, where it now builds 4326.664770869 for 4326.664771673. No
   right body is lost.
 - The cylinder's nets under `Prove` leave 2 pairs undecided in the full check (nothing found wrong; the volume is 3e-7 from the analytic
@@ -144775,8 +144776,9 @@ Slow-downs: none.
   decided. Main's patch is another surface, not rolled along that rail. Same kind as `sphere_box_every_edge`'s pairs (row PF6275).
   `rolled_corner_on_cylinder.rs` pins them by faces, rail and cause, at most one a corner; a later proof may clear them. Its truths are
   an independent integral, 13966.137602517 and, leaning, 13964.781877670.
-- PF6099 depends on the post's height, not on where the body stands. The net of the 6 mm post on a sphere of 10, its top at 13, folds
-  at the start of a side of the junction, there and moved by 7, 10, 20 or 50 mm; with its top at 14, 16 or 21 the same corner builds,
+- PF6099 depends on the post's height, not on where the body stands. The net of the 6 mm post on a sphere of 10, its top at 13, is
+  refused on a side of the junction, there and moved by 7, 10, 20 or 50 mm (measured on 00c5a633dd: the stations' planes folded at the
+  side's start; on dfe4b5d266, there and 7 mm down, the march stalls at t 1.5839 on the side facing +y); with its top at 14, 16 or 21 the same corner builds,
   right to 3e-6 mm3. (An earlier note here had the body moved 7 mm down build: that post was also taller.) Both are pinned
   (`mixed_corner_alone.rs`), the refusal by the edge the caller picked: the second pass's trace refusals named an edge and an ask of its
   own, which the caller does not have (`TraceError::on`).
