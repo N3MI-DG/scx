@@ -2234,6 +2234,102 @@ fn a_claim_s_scope_and_accuracy_are_checked() {
     }
 }
 
+/// A blend whose first support is the net `s` standing for the plane `z = 0` of normal `(0, 0, up)`
+/// over `over`, on `rail`.
+fn on_sheet(s: &Surface, up: f64, over: [f64; 4], rail: Curve2) -> Blend {
+    let o = Point3::ORIGIN;
+    let flat = plane(o, Vec3::new(0.0, 0.0, up));
+    let over = Extent2d::from_bounds(over[0], over[1], over[2], over[3]).unwrap();
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let claim = StandIn::proved(s, flat, over, approx(), approx(), budget, stop).unwrap();
+    let other = line_rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    Blend::new(
+        [
+            Support::standing_for(Arc::new(s.clone()), Side::Front, rail, claim),
+            support(plane(o, Vec3::new(0.0, 1.0, 0.0)), Side::Front, other),
+        ],
+        x_line(o),
+        Size::Constant(mm(0.3)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Row `PF6347`: a rail on another turn of a closed support is in the claim's scope only where
+/// the period's rounding cannot put it outside. The fan in the plane `z = 0` closed with period
+/// 0.1 runs back on its last fifth; the claim is over `[0, 0.02]`. The rail `u = 1` is a rounding
+/// before the cut (`1` is not ten times the number `0.1`), on the part that runs back: refused
+/// where it is used, on write, and on read. The rail `u = 1.005` is in the scope. A curved rail
+/// is held to a box that holds all of it: a circle whose extent is the scope to the bit is
+/// refused, as that extent may fall short of the circle by a rounding; a scope a little wider
+/// is not.
+#[test]
+fn a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there() {
+    let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.1]).unwrap();
+    let points = [0.0_f64, 100.0, 200.0, 300.0, 380.0, 0.0]
+        .iter()
+        .flat_map(|t| {
+            let (s, c) = scx_num::fmath::sin_cos(t.to_radians());
+            [[c, s, 0.0], [2.0 * c, 2.0 * s, 0.0]]
+        })
+        .collect();
+    let fan = NurbsSurface::new(ku, kv(), Net::new(6, 2, points).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let fan = Surface::Nurbs(Arc::new(fan));
+    let at = |u: f64| {
+        let rail = line_rail(Point2::new(u, 0.0), Vec2::new(0.0, 1.0));
+        on_sheet(&fan, -1.0, [0.0, 0.0, 0.02, 1.0], rail)
+    };
+    let (kept, off) = (at(1.005), at(1.0));
+    let range = Extent1d::new(0.0, 1.0);
+    assert_eq!(kept.stand_ins_hold(range), Ok(()));
+    assert_eq!(off.stand_ins_hold(range), Err(StandInError::OffScope));
+    assert_eq!(off.stand_ins_hold(None), Err(StandInError::OffScope));
+    assert!(off.put(&mut Writer::new()).is_err() && off.put(&mut TextWriter::new()).is_err());
+    let (bytes, text) = (bin(&kept), txt(&kept));
+    assert_eq!(from_bin::<Blend>(&bytes).unwrap(), kept);
+    assert_eq!(from_txt::<Blend>(&text).unwrap(), kept);
+    let [own, moved] = [&kept, &off].map(|b| &b.supports()[0]);
+    let rest = &bytes[bin(own).len()..];
+    for e in [
+        from_bin::<Blend>(&[&bin(moved), rest].concat()).unwrap_err(),
+        from_txt::<Blend>(&text.replacen(&words(own), &words(moved), 1)).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&e.cause, ReadCause::StandIn(c) if **c == StandInError::OffScope),
+            "{e:?}"
+        );
+    }
+
+    let points = vec![
+        [-9.0, -9.0, 0.0],
+        [-9.0, 9.0, 0.0],
+        [9.0, -9.0, 0.0],
+        [9.0, 9.0, 0.0],
+    ];
+    let k = || KnotVector::new(1, vec![-9.0, -9.0, 9.0, 9.0]).unwrap();
+    let sheet = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let sheet = Surface::Nurbs(Arc::new(sheet));
+    let half = [0.0, std::f64::consts::PI];
+    let e = circle_rail(5.0)
+        .extent_over(half[0], half[1], 1e-12)
+        .unwrap();
+    for (by, holds) in [(0.0, false), (1e-10, true)] {
+        let over = [
+            e.min().x - by,
+            e.min().y - by,
+            e.max().x + by,
+            e.max().y + by,
+        ];
+        let blend = on_sheet(&sheet, 1.0, over, circle_rail(5.0));
+        let got = blend.stand_ins_hold(Extent1d::new(half[0], half[1]));
+        assert_eq!(got.is_ok(), holds, "{got:?}");
+    }
+}
+
 /// Row `PF6347`: a claim made in a coarser model holds in a finer one only where the support is
 /// that close. The bore's net claimed to be the cylinder wider by twice the default model's
 /// approximation tolerance, proved within four times it: read into the coarse model it is

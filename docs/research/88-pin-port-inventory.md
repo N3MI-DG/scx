@@ -144949,6 +144949,17 @@ one (found by PF6336's audit).
   allows a rounding, and the bilinear patch `(u (v - 2^-52), v, 1)` lies on its plane with its normal turned over on a
   strip that wide. Beside a row collapsed by rounding alone the partial left on it is enclosed and kept, over the
   distance from it; on it nothing is claimed (`Recognized::rounded_pole`), and a plan stops short of it by `4^-8`.
+- **The row the surface is drawn from** (12-22, third review). With one more knot before a clamped start,
+  `[-1, 0, 0, 1, 1]`, the first knots that fill a row's inner ones belong to a row no point is drawn from.
+  `one_point_exactly` took that row; it now takes the row of the domain's own nonempty span that ends there, and
+  answers no where the spans on the two sides read two rows
+  (`one_point_exactly_reads_the_row_the_surface_is_drawn_from`, `a_row_no_point_is_drawn_from_makes_no_pole`).
+- **Used on another turn** (12-22, third review). `Blend::stand_ins_hold` and `StandIn::over_too` moved a rail to the
+  scope's turn by a rounded multiple of the period, so on the fan of period 0.1 the rail `u = 1`, which is
+  a rounding before the cut and on the part that runs back, was taken as `u = 0`. Both now move the box by an enclosed
+  multiple, its ends rounded outward (`StandIn::holds`): in doubt it is not in the scope, and a claim grown to such a
+  box is proved over what lies on both sides of the cut. A curved rail's extent is grown by more than it can miss
+  (`a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there`, through the use, the writer and both readers).
   Many spheres written as NURBS have such rows, their weighted points being rounded products.
 - `recognize`'s other callers take a surface with such a row as they did: `rounded_pole` says so, and owes no tag yet.
 - **A closed net's cut.** The copy a box starts on is read from an enclosed quotient, its low end: `1` is not ten times

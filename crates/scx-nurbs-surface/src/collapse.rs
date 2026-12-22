@@ -449,7 +449,10 @@ impl<const D: usize> NurbsSurface<D> {
     /// partials along the line are exactly zero on it.
     ///
     /// Proved where the line's control points are a row of the net itself: at a clamped end, or
-    /// at a knot across `axis` as often repeated as the degree. The row is one point if and only
+    /// at a knot across `axis` as often repeated as the degree. That row is the one of the
+    /// domain's own spans that end at `at`, the spans the line is evaluated on: knots repeated
+    /// before the first of them (or past the last) belong to rows the line does not read. `false`
+    /// where the spans on the two sides of `at` read two rows. The row is one point if and only
     /// if its homogeneous points `(w P, w)` are proportional, `w_0 X_i = w_i X_0`, which the exact
     /// products settle (the weights are positive). `false` for any other line, and where a
     /// product leaves the range its error is exact in.
@@ -457,17 +460,26 @@ impl<const D: usize> NurbsSurface<D> {
     pub fn one_point_exactly(&self, axis: ParamAxis, at: f64) -> bool {
         let across = self.knot_vector(other(axis));
         let (p, n) = (across.degree(), across.point_count());
-        // the row whose basis function is one at `at`, every other zero
+        let k = across.knots();
+        // the row whose basis function is one at `at`, every other zero, on each nonempty span
+        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
         #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
-        let on = |i: usize| {
-            across
-                .knots()
-                .get(i + 1..=i + p)
-                .is_some_and(|k| !k.is_empty() && k.iter().all(|&x| x == at))
+        let row_of = |span: usize| -> Option<Option<usize>> {
+            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
+            if !(lo < hi && (lo == at || hi == at)) {
+                return None;
+            }
+            let row = if lo == at { span - p } else { span };
+            let inner = k.get(row + 1..=row + p)?;
+            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
         };
-        let Some(row) = (0..n).find(|&i| on(i)) else {
+        let mut rows = (p..n).filter_map(row_of);
+        let Some(Some(row)) = rows.next() else {
             return false;
         };
+        if rows.any(|r| r != Some(row)) {
+            return false;
+        }
         let homogeneous = |j: usize| -> Option<([f64; D], f64)> {
             let (i, j) = match axis {
                 ParamAxis::U => (j, row),

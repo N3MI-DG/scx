@@ -53,8 +53,10 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_nurbs_surface::ParamAxis;
@@ -288,7 +290,8 @@ impl StandIn {
 
     /// The same claim of `support` over its scope joined with the boxes `more`, proved
     /// ([`StandIn::proved`]) within the same accuracy. In a closed direction a box is taken on the
-    /// turn nearest the scope. One past the end of a bounded direction by no more than `slack`
+    /// turn nearest the scope, its ends rounded outward ([`on_turn`]), so the scope that is proved
+    /// is one [`StandIn::holds`] finds the box in. One past the end of a bounded direction by no more than `slack`
     /// (its own rounding) is read to that end; further past, a NURBS surface is read as its end
     /// piece continued, and any other to its end.
     ///
@@ -307,11 +310,12 @@ impl StandIn {
         } else {
             f64::INFINITY
         };
-        let join = |d: ParamDomain, [a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
-            let turns = d
-                .period()
-                .map_or(0.0, |q| (((a + b) - (lo + hi)) / (2.0 * q)).round() * q);
-            let (a, b) = (a.min(lo + turns), b.max(hi + turns));
+        let join = |d: ParamDomain, [a, b]: [f64; 2], used: [f64; 2]| {
+            let [lo, hi] = match d.period() {
+                Some(q) => on_turn(used, turns_to([a, b], used, q), q),
+                None => used,
+            };
+            let (a, b) = (a.min(lo), b.max(hi));
             match d {
                 ParamDomain::Bounded(e) => [
                     if e.min() - a <= past {
@@ -346,6 +350,37 @@ impl StandIn {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
+    }
+
+    /// Whether the claim was proved over the whole of `used`, a box of the uv of `support`, the
+    /// surface it is a claim of. In a closed direction `used` may be on another turn than the
+    /// scope: it is laid on the scope's by whole periods, each end rounded outward
+    /// ([`on_turn`]), so a box that rounding cannot tell from one that starts before the scope is
+    /// not in it; a scope a whole period long holds every box. At an end the scope shares with
+    /// a bounded direction, `used` may pass it by `slack`, its own rounding.
+    #[allow(clippy::float_cmp)] // a scope's end that is the surface's is that number itself
+    pub(crate) fn holds(&self, support: &Surface, used: &Extent2d, slack: f64) -> bool {
+        let d = support.domain();
+        let along = |d: ParamDomain, [a, b]: [f64; 2], used: [f64; 2]| {
+            let within = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| a <= lo && hi <= b;
+            match (d, d.period()) {
+                (_, Some(q)) => {
+                    let near = turns_to([a, b], used, q);
+                    at_least([a, b], q)
+                        || [near, near - 1.0, near + 1.0]
+                            .iter()
+                            .any(|&k| within([a, b], on_turn(used, k, q)))
+                }
+                (ParamDomain::Bounded(e), None) => {
+                    let a = if a == e.min() { a - slack } else { a };
+                    let b = if b == e.max() { b + slack } else { b };
+                    within([a, b], used)
+                }
+                _ => within([a, b], used),
+            }
+        };
+        let (p, q, a, b) = (used.min(), used.max(), self.over.min(), self.over.max());
+        along(d.u, [a.x, b.x], [p.x, q.x]) && along(d.v, [a.y, b.y], [p.y, q.y])
     }
 
     /// The same claim on the support unrolled across its own seam along `axis`: a copy of it,
@@ -390,6 +425,27 @@ impl StandIn {
     pub const fn within(&self) -> Accuracy {
         self.within
     }
+}
+
+/// The whole turns of period `q` that bring the middle of `[lo, hi]` nearest that of `[a, b]`.
+fn turns_to([a, b]: [f64; 2], [lo, hi]: [f64; 2], q: f64) -> f64 {
+    (((a + b) - (lo + hi)) / (2.0 * q)).round()
+}
+
+/// `[lo, hi]` moved by `turns` whole periods `q`, each end rounded outward; itself for no turn.
+fn on_turn([lo, hi]: [f64; 2], turns: f64, q: f64) -> [f64; 2] {
+    if turns == 0.0 {
+        return [lo, hi];
+    }
+    let by = Ivl::from(turns) * Ivl::from(q);
+    [(Ivl::from(lo) + by).lo, (Ivl::from(hi) + by).hi]
+}
+
+/// Whether `b - a`, as a real number, is at least `q`.
+#[allow(clippy::float_cmp)] // the exact difference is the pair of its rounded value and its error
+fn at_least([a, b]: [f64; 2], q: f64) -> bool {
+    let (d, e) = two_sum(b, -a);
+    d > q || (d == q && e >= 0.0)
 }
 
 const fn is_analytic(s: &Surface) -> bool {
@@ -444,8 +500,11 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
     use super::*;
+    use scx_num::vector2d::Point2;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+
+    const ABOVE: [scx_nurbs::Approach; 2] = [scx_nurbs::Approach::Above; 2];
 
     /// The plane `z = 0` over `[0, 10] x [0, 5]` whose last 1 of `x` rises to `h` along a
     /// parabola.
@@ -484,10 +543,7 @@ mod tests {
         assert_eq!(on.over().max().x, 2.25 * q);
         assert_eq!(on.surface(), claim.surface());
         for i in 0..=20 {
-            let p = s.point(scx_num::vector2d::Point2::new(
-                2.25 * q * f64::from(i) / 20.0,
-                1.0,
-            ));
+            let p = s.point(Point2::new(2.25 * q * f64::from(i) / 20.0, 1.0));
             assert!(
                 (scx_num::fmath::hypot(p.x, p.y) - 4.0).abs() < 1e-9,
                 "{p:?}"
@@ -732,6 +788,45 @@ mod tests {
         assert_eq!(again(&spread, &claim, claim.over()), Ok(claim));
     }
 
+    /// Row `PF6347`: the same patch with one more knot before its start, and the row that knot adds
+    /// a true point: the surface is not drawn from that row, and `v - e` still turns over below `e`.
+    #[test]
+    fn a_row_no_point_is_drawn_from_makes_no_pole() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let e = f64::EPSILON;
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![-1.0, 0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [-e, 0.0, 1.0],
+            [1.0 - e, 1.0, 1.0],
+        ];
+        let n = NurbsSurface::new(ku, kv, Net::new(2, 3, pts).unwrap(), None).unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        assert_eq!(s.point(Point2::new(1.0, 0.0)).x, -e);
+        let claim = StandIn::of(&s, &whole, acc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        let again = |over| {
+            StandIn::proved(
+                &s,
+                claim.surface().clone(),
+                over,
+                acc,
+                acc,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        assert_eq!(again(whole), Err(StandInError::Side));
+        assert!(claim.over().min().y > e);
+        assert_eq!(again(claim.over()).as_ref(), Ok(&claim));
+    }
+
     /// Row `PF6347`: a cone has no normal at its apex, so no claim reaches it: a NURBS cone, or a
     /// revolved line, down to its apex is claimed short of it, and refused over the whole box. The
     /// same cone cut off above the apex is claimed whole.
@@ -812,6 +907,24 @@ mod tests {
         assert_eq!(again(1.0, 1.02), Err(StandInError::Side));
         assert!(again(1.001, 1.019).is_ok());
         assert!(again(0.0, 0.02).is_ok());
+
+        // used on another turn, the scope is not left by the rounding of the period: `1` is on the
+        // part that runs back, `1.005` inside the scope; neither is a scope grown over the first
+        let over = Extent2d::from_bounds(0.0, 0.0, 0.02, 1.0).unwrap();
+        let first = StandIn { over, ..claim };
+        let rail = |u: f64| Extent2d::from_bounds(u, 0.0, u, 1.0).unwrap();
+        assert!(s.normal(Point2::new(1.0, 0.5), ABOVE).unwrap().as_vec().z > 0.0);
+        assert!(s.normal(Point2::new(1.005, 0.5), ABOVE).unwrap().as_vec().z < 0.0);
+        assert!(!first.holds(&s, &rail(1.0), 1e-12));
+        assert!(first.holds(&s, &rail(1.005), 1e-12));
+        assert_eq!(
+            first.over_too(&s, &[rail(1.0)], 1e-12),
+            Err(StandInError::Side)
+        );
+        // a scope grown to a box on another turn holds that box
+        let wide = rail(1.03);
+        let grown = first.over_too(&s, &[wide], 1e-12).unwrap();
+        assert!(!first.holds(&s, &wide, 1e-12) && grown.holds(&s, &wide, 1e-12));
     }
 
     /// Row `PF6347`: a box across the cut of a closed net, or on another copy of it, is proved on the

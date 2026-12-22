@@ -62,7 +62,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 
 use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
 use crate::invert::Closest;
@@ -782,8 +782,7 @@ impl Blend {
         for s in &mut out.supports {
             let Some(claim) = s.stand_in() else { continue };
             let tol = claim_rounding(s);
-            let used = [[seed; 2], [range.min(), range.max()]]
-                .map(|[lo, hi]| s.rail().extent_over(lo, hi, tol));
+            let used = [[seed; 2], [range.min(), range.max()]].map(|r| rail_box(s, r, tol));
             let [Some(a), Some(b)] = used else { continue };
             if let Ok(wider) = claim.over_too(s.surface(), &[a, b], tol) {
                 s.stand_in = Some(Arc::new(wider));
@@ -795,47 +794,22 @@ impl Blend {
     /// Whether each support standing for an analytic surface ([`Support::standing_for`]) is
     /// used only where that was proved ([`StandIn::over`]): its rail's point at the station the
     /// class is read at ([`Blend::exact`]), and its rail over `range` (a face's own spine
-    /// range) where one is given. A closed direction of the support is read modulo its period.
+    /// range) where one is given. A closed direction of the support is read modulo its period,
+    /// with the rounding of that ([`StandIn::holds`]), and the rail as a box that holds all of it
+    /// ([`rail_box`]).
     ///
     /// [`StandIn::over`]: crate::StandIn::over
     ///
     /// # Errors
     ///
     /// [`StandInError::OffScope`].
-    #[allow(clippy::float_cmp)] // a scope's end that is the surface's is that number itself
     pub fn stand_ins_hold(&self, range: Option<Extent1d>) -> Result<(), StandInError> {
         let seed = seed_param(self);
         for s in &self.supports {
             let Some(claim) = s.stand_in() else { continue };
-            let (over, d) = (claim.over(), s.surface().domain());
             let slack = claim_rounding(s);
-            let holds = |lo: f64, hi: f64, own: [f64; 2], d: ParamDomain| {
-                let [a, b] = own;
-                // a scope that ends where the surface does holds a rail along that side,
-                // whose own arithmetic may put it a rounding past
-                let (a, b) = match d {
-                    ParamDomain::Bounded(e) => (
-                        if a == e.min() { a - slack } else { a },
-                        if b == e.max() { b + slack } else { b },
-                    ),
-                    _ => (a, b),
-                };
-                match d.period() {
-                    Some(q) if b - a >= q => true,
-                    Some(q) => {
-                        let turns = (((a + b) - (lo + hi)) / (2.0 * q)).round() * q;
-                        a <= lo + turns && hi + turns <= b
-                    }
-                    None => a <= lo && hi <= b,
-                }
-            };
-            let inside = |e: Extent2d| {
-                let (p, q, a, b) = (e.min(), e.max(), over.min(), over.max());
-                holds(p.x, q.x, [a.x, b.x], d.u) && holds(p.y, q.y, [a.y, b.y], d.v)
-            };
             let used = |r: [f64; 2]| {
-                let [lo, hi] = r;
-                s.rail().extent_over(lo, hi, slack).is_some_and(inside)
+                rail_box(s, r, slack).is_some_and(|e| claim.holds(s.surface(), &e, slack))
             };
             if !used([seed; 2]) || range.is_some_and(|r| !used([r.min(), r.max()])) {
                 return Err(StandInError::OffScope);
@@ -843,6 +817,20 @@ impl Blend {
         }
         Ok(())
     }
+}
+
+/// A box that holds `s`'s rail over the spine range `[lo, hi]`, no more than `tol` larger than its
+/// extent on any side. A line's coordinates are monotone, so its ends as evaluated bound every
+/// point evaluated between them, and one station is its own point; any other curve's extent may
+/// fall short of an extreme between the ends by what it is read to
+/// ([`Curve2::extent_over`]) and by a rounding, and is grown by more than both.
+fn rail_box(s: &Support, [lo, hi]: [f64; 2], tol: f64) -> Option<Extent2d> {
+    let e = s.rail().extent_over(lo, hi, 0.25 * tol)?;
+    if lo >= hi || matches!(s.rail(), Curve2::Line(_)) {
+        return Some(e);
+    }
+    let (a, b, by) = (e.min(), e.max(), 0.5 * tol);
+    Extent2d::from_bounds(a.x - by, a.y - by, b.x + by, b.y + by)
 }
 
 /// The accuracy the extent of `s`'s rail is read to against its claim's scope: rounding of the
