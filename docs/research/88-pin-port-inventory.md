@@ -143739,8 +143739,8 @@ Retries: none.
   1.42 25063.664700, 1.5 25055.554223; torus 1.2 69036.954291 (F 69036.95441), 1.5 69010.152265; zA 8 half 45
   s 0.3: rod 25105.410994 (F 25105.411001; main removed 0.228 more), torus 69059.895779 (F 69059.89578). All
   within the allowance `4 pi 10 s 1e-5 / cos(half) + 1e-5` (rails within the zone). Prove: rod builds at 1.2
-  and 1.42 and refuses `blend_groove_tip` at 1.41 and 1.5; torus refuses from 1.2 (`blend_rib`, `blend_finish`):
-  row PF6332.
+  and 1.42 and refuses `blend_groove_tip` at 1.41 and 1.5; torus refused from 1.2 (`blend_rib`,
+  `blend_finish`) until PF6332.
 - NURBS twins: the arm takes analytic faces only, so the twins stay on the blend: they refuse `blend_mitre` from
   s 1.2 as on main and at s 0.3 keep main's answer (rod 25105.182835, torus 69059.671550: 0.228 and 0.224
   more removed than F). Recorded as `twin scx PF6337 ... right=analytic` on each twin point (row PF6337, L).
@@ -143777,10 +143777,7 @@ Retries: none.
   The groove alone costs the same on both (rod 0.05G, torus 6.5G Sample). At the wrapping sizes scx is at the
   pin; at s 0.3 the op is 12x (rod) and 23x (torus) the pin, and the whole run 4.2x to 5.7x main (main's
   answer there was 0.228 off F): two whole-rim chamfers and eight Booleans for what the blend did in one pass.
-- Prove on the torus (12-22): s 0.3 builds option F; s 1.2 and 1.5 (zA 6.15, half 5) refuse inside a wall's
-  whole-rim chamfer (a rib ends at no rail's end; an edge ends 0.13 off its vertex), where Sample builds both. Main
-  refuses both in both modes (`blend_mitre`). Row PF6332 owns it, with the ignored
-  `a_slit_torus_is_chamfered_at_option_f_under_prove`; the passing torus test asserts 1.2 and 1.5 in Sample.
+- Prove on the torus: builds option F at s 0.3 and, since PF6332 (below), at 1.2 to 1.5.
 - Tilted slits are the blend's: `host::mirrors` takes only a bisector that mirrors the host (test
   `a_tilted_slit_is_not_option_f`; off it the trim leaves a step, t2 zzQK).
 - `torus_tilt_chamfer`'s truth (12-22): 69058.922889, the bevels trimmed on their own meeting
@@ -144221,3 +144218,22 @@ measured from the cylinder's own origin, so one solid drawn two ways got two cor
   red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over four drawings.
 - sampled: none new. retries: none. slow-downs: a few additions a spring, not measured.
 - Apart: the least fill degree that certifies jumps by about 0.13 mm^3 as an input crosses its line (row PF6595).
+
+## PF6332 as built (12-22): Prove's whole-rim chamfer of the torus slit
+
+- Cause: `Tracer::knot_aimed` cut a proved span whose bound passes the tolerance only where it was the leg's first. A
+  later one at the least step kept its bound, and the largest span bound sets the reach within which insert takes two
+  new vertices as one: 154 mm at s 1.2, 0.78 to 1.38 from 1.41 to 1.5, against 2.5e-5 in Sample. A rail's two ends became
+  one vertex.
+- Rule: a later span is cut by the same aim (PF1613's) where its bound is wider than either foot moves along it, while
+  each cut lowers that ratio; where one does not, the span before it stands. The torus's bad spans have ratios 23 to
+  1468; other over-tolerance spans read (PF1602's two cases, a knife-edge round, a long lip) are at most 0.045 and are kept
+  as before. On a bent front's straight edge the bound is 1.026 at any length, so nothing is cut there.
+- s 1.41, just under s* 1.412942, was refused as leaving the wedge: the normals were read over cells as wide as such a
+  bound. A span whose wedge is not settled, with no turn proved, is halved at the least step too.
+- Results (Prove, slit cut under Prove; truths by `wrap_truth.py`): 1.2 69036.954404 (69036.95441), 1.41 69019.201662
+  (69019.201669), 1.42 69018.243192 (69018.243199), 1.5 69010.152428 (69010.15243). Test
+  `a_slit_torus_is_chamfered_at_option_f_under_prove`, the slit cut both ways.
+- Open: the slit cut under Prove and chamfered in Sample at 1.41 (`a piece the imprint needs is missing`, PF6109): both
+  operands of the last subtract hold the same rail on x = 0, fitted twice.
+- Pin route: none to port (the certified march and its bound are ours).
