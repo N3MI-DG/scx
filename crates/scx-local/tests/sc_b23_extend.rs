@@ -1411,18 +1411,42 @@ fn narrow_bump_sheet(bump: f64) -> Surface {
     ))
 }
 
+/// The face x 0..16, y 0..5 of [`narrow_bump_sheet`], flat there, its four edges one span each
+/// (the flat bilinear sheet's sides), where the sheet's own sides carry its knots.
+fn plain_sided(s: &Surface) -> Brep {
+    let k = |hi: f64| KnotVector::new(1, vec![0.0, 0.0, hi, hi]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [16.0, 0.0, 0.0],
+        [16.0, 5.0, 0.0],
+    ];
+    let sides = NurbsSurface::new(k(16.0), k(5.0), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    let bx = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 16.0, 5.0).unwrap();
+    scx_brep::iso_face::iso_sheet(
+        s,
+        &sides,
+        scx_brep::iso_face::box_loops(&bx).unwrap(),
+        true,
+        &mut scx_num::budget::Budget::unlimited(),
+        doc(),
+    )
+    .unwrap()
+    .0
+}
+
 /// Row PF5269 (b), the pin's `a_moved_edge_off_its_surface_between_the_points_read_is_refused`
-/// on the extension: the face x 0..16, y 0..5 of [`narrow_bump_sheet`], its edge y = 5 moved 2
-/// across it. On the flat sheet the moved edge is the line y = 7 and the face 16 x 7 = 112, four
-/// edges. With a bump of 1e-4 (the sheet 4.4e-5 above y = 7 at x = 8.34, about 22 tolerances,
-/// between every station and quarter point the offset is measured at, all on the integers'
-/// spans) the measured gaps pass but the moved edge is proved off the surface: refused under
-/// Prove (the pin's `moved_edge_gap`), not built into a face off its surface; under Sample it
-/// is taken on its measured gaps, owing the offset's proof, as the pin's kernel with its proofs
-/// off takes it.
+/// on the extension: the face x 0..16, y 0..5 of [`narrow_bump_sheet`] with plain sides
+/// ([`plain_sided`]: the pin's edge is a line), its edge y = 5 moved 2 across it. On the flat
+/// sheet the moved edge is the line y = 7 and the face 16 x 7 = 112, four edges. With a bump of
+/// 1e-4 (the sheet 4.4e-5 above y = 7 at x = 8.34, about 22 tolerances, between every station
+/// and quarter point the offset is measured at, all on the integers' spans) the measured gaps
+/// pass but the moved edge is proved off the surface: refused under Prove (the pin's
+/// `moved_edge_gap`), not built into a face off its surface; under Sample it is taken on its
+/// measured gaps, owing the offset's proof, as the pin's kernel with its proofs off takes it.
 #[test]
 fn a_moved_edge_off_a_spline_between_the_points_read_is_refused_when_proved() {
-    let flat = box_face(&narrow_bump_sheet(0.0), [0.0, 16.0], [0.0, 5.0]);
+    let flat = plain_sided(&narrow_bump_sheet(0.0));
     let e = edge_through(&flat, [8.0, 5.0, 0.0]);
     let grown = run(&flat, &[e], 2.0).unwrap().body;
     assert!(
@@ -1433,7 +1457,7 @@ fn a_moved_edge_off_a_spline_between_the_points_read_is_refused_when_proved() {
     assert_eq!(counts(&grown), (1, 4));
     full_clean(&grown);
 
-    let bumped = box_face(&narrow_bump_sheet(1e-4), [0.0, 16.0], [0.0, 5.0]);
+    let bumped = plain_sided(&narrow_bump_sheet(1e-4));
     let e = edge_through(&bumped, [8.0, 5.0, 0.0]);
     match run(&bumped, &[e], 2.0) {
         Err(LocalError::Unsupported(scx_local::LocalCause::Extend(
@@ -1447,6 +1471,35 @@ fn a_moved_edge_off_a_spline_between_the_points_read_is_refused_when_proved() {
     let mut cx = scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
     let sampled = extend_sheet(&bumped, &[e], mm(2.0), Continuation::Natural, &mut cx).unwrap();
     assert_eq!(counts(&sampled.body), (1, 4));
+}
+
+/// The same bump under an edge that carries the sheet's own knots (row PF6493): the offset is
+/// made piece by piece between them, so stations fall on the bump and the moved edge follows
+/// it. Built under Prove, where an edge proved off its surface is refused, and every one of
+/// 40000 points of it (50 to each of the bump's knot spans) is within the tolerance of the
+/// sheet under it, which rises past 4e-5.
+#[test]
+fn a_moved_edge_with_the_splines_knots_follows_the_bump_between_them() {
+    let s = narrow_bump_sheet(1e-4);
+    let b = box_face(&s, [0.0, 16.0], [0.0, 5.0]);
+    let e = edge_through(&b, [8.0, 5.0, 0.0]);
+    let grown = run(&b, &[e], 2.0).unwrap().body;
+    assert_eq!(counts(&grown), (1, 4));
+    full_clean(&grown);
+    let edge = grown.edge(e).unwrap();
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("no curve");
+    };
+    let (mut worst, mut top) = (0.0_f64, 0.0_f64);
+    for i in 0..=40_000 {
+        let p = curve.point(interval.evaluate(f64::from(i) / 40_000.0));
+        // the sheet's parameters are x and y
+        let under = s.point(scx_num::vector2d::Point2::new(p.x, p.y));
+        worst = worst.max((p.z - under.z).abs());
+        top = top.max(under.z);
+    }
+    assert!(top > 4e-5, "{top}");
+    assert!(worst <= doc().resolution().approx().mm(), "{worst}");
 }
 
 /// The slanted half cylinder's quarter x >= 0 (`u` 0 to 90 degrees), its top the slanted

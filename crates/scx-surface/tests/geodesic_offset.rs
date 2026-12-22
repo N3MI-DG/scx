@@ -343,6 +343,58 @@ fn a_geodesic_from_the_seam_reads_the_pieces_across_it() {
     }
 }
 
+/// A flat strip run on by a quarter cylinder of radius 10 tangent to it along y = 0 (one net,
+/// the join a knot line across which the second derivatives jump), and a line that lies `1e-11`
+/// short of the join, as a fitted edge's feet do: offset 5 up the cylinder it is the ruling
+/// turned `5 / 10` round it, offset 5 back over the strip the line at y = -5. Started behind the
+/// join, the first Runge-Kutta stage of the shot up the cylinder read the strip's zero second
+/// derivatives, and no step count settled it (row `PF6493`).
+#[test]
+fn an_edge_a_rounding_short_of_a_joint_starts_on_it() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let row = [
+        ([-10.0, 0.0], 1.0),
+        ([-5.0, 0.0], 1.0),
+        ([0.0, 0.0], 1.0),
+        ([10.0, 0.0], h),
+        ([10.0, 10.0], 1.0),
+    ];
+    let points = [0.0, 8.0]
+        .iter()
+        .flat_map(|&x| row.iter().map(move |&([y, z], _)| [x, y, z]))
+        .collect();
+    let weights = row.iter().chain(&row).map(|&(_, w)| w).collect();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        scx_nurbs_surface::Net::new(2, 5, points).unwrap(),
+        Some(scx_nurbs_surface::Net::new(2, 5, weights).unwrap()),
+    )
+    .unwrap();
+    let dom = net.domain();
+    let s = Surface::Nurbs(std::sync::Arc::new(net));
+    let at = |x: f64| Point3::new(x, -1e-11, 0.0);
+    let line: Curve = Line::through(at(0.0), at(8.0)).unwrap().into();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let mut far = Vec::new();
+    for side in [Side::Left, Side::Right] {
+        let o = offset(&s, &dom, &line, over, 5.0, side, 1e-7).unwrap();
+        sampled(&o);
+        assert!(o.worst.mm() <= 1e-7, "{o:?}");
+        let up = o.curve.point(0.5).z > 1.0;
+        let want = if up {
+            [10.0 * 0.5f64.sin(), 10.0 * (1.0 - 0.5f64.cos())]
+        } else {
+            [-5.0, 0.0]
+        };
+        for p in along(&o, over) {
+            assert!((p.y - want[0]).hypot(p.z - want[1]) <= 1e-7, "{p:?}");
+        }
+        far.push(up);
+    }
+    assert!(far[0] != far[1]);
+}
+
 /// Pin `an_offset_winding_too_often_round_a_cylinder_is_refused`: a line up a cylinder of
 /// radius 5 offset 2 along it turns 0.4 rad round; offset 1e20 its stages run round far more
 /// often than the breaks are listed for, and it is refused rather than never returning.

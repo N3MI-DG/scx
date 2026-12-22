@@ -65,7 +65,7 @@ use scx_nurbs::fit::{End, FitError, interpolate};
 use scx_nurbs::{Approach, NurbsError};
 use scx_nurbs_surface::ParamAxis;
 
-use crate::{Inversion, Surface, SurfaceError};
+use crate::{Definition, Inversion, Surface, SurfaceError};
 
 /// The most Runge-Kutta steps along one geodesic.
 pub const MAX_STEPS: usize = 4096;
@@ -440,6 +440,33 @@ pub fn geodesic_from(
 /// past any ratio of finite lengths a tolerance resolves (the pin's `EXIT_HALVINGS`).
 pub const EXIT_HALVINGS: usize = 64;
 
+/// The breaks of `surface` strictly inside `lo..hi` across `axis`
+/// ([`Surface::piece_breaks`]); an offset's are its base's, whose second derivatives jump
+/// there and the offset's with them.
+fn breaks_of(surface: &Surface, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let offset = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => Some(o),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(o) = offset else {
+        return surface.piece_breaks(axis, lo, hi);
+    };
+    let [fu, fv] = o.flip();
+    let flip = match axis {
+        ParamAxis::U => fu,
+        ParamAxis::V => fv,
+    };
+    if flip {
+        let breaks = breaks_of(o.base(), axis, -hi, -lo)?;
+        Some(breaks.into_iter().rev().map(|x| -x).collect())
+    } else {
+        breaks_of(o.base(), axis, lo, hi)
+    }
+}
+
 /// A distance and a tolerance in mm, each refused unless finite and positive.
 fn checked(distance: Length, tolerance: Length) -> Result<(f64, f64), GeodesicOffsetError> {
     let (distance, tolerance) = (distance.mm(), tolerance.mm());
@@ -751,10 +778,7 @@ impl Shoot<'_> {
             return Ok(None);
         }
         let (lo, hi) = if dx > 0.0 { (x0, far) } else { (far, x0) };
-        let mut breaks = self
-            .surface
-            .piece_breaks(axis, lo, hi)
-            .ok_or(GeodesicOffsetError::Winds)?;
+        let mut breaks = breaks_of(self.surface, axis, lo, hi).ok_or(GeodesicOffsetError::Winds)?;
         let (side, period) = match axis {
             ParamAxis::U => (self.domain.x_interval(), self.periods.0),
             ParamAxis::V => (self.domain.y_interval(), self.periods.1),
@@ -1016,6 +1040,33 @@ impl Shoot<'_> {
         Ok((end, (a, b), Some(ran)))
     }
 
+    /// The foot `uv` of a station, put on a break of the surface it lies within the settling
+    /// distance of (a tenth of the tolerance, across the break): a curve along a joint of the
+    /// surface (the edge a surface was continued past) has its feet a rounding to either side of
+    /// it, and a geodesic started a rounding short of the break would read its first stage's
+    /// second derivatives behind it, an error of the first order in the step that no halving
+    /// brings to a tenth of the tolerance and that differs from station to station. On the break
+    /// the piece is read by the geodesic's own direction ([`Shoot::derivs`]).
+    // perf: one break query per parameter per station.
+    fn on_break(&self, uv: Point2) -> Result<Point2, GeodesicOffsetError> {
+        let d = self.derivs(uv, (0.0, 0.0))?;
+        let put = |axis: ParamAxis, x: f64, speed: f64| {
+            let near = self.settle / speed;
+            if !near.is_finite() {
+                return Ok(x);
+            }
+            Ok(breaks_of(self.surface, axis, x - near, x + near)
+                .ok_or(GeodesicOffsetError::Winds)?
+                .into_iter()
+                .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+                .unwrap_or(x))
+        };
+        Ok(Point2::new(
+            put(ParamAxis::U, uv.x, d.su.length())?,
+            put(ParamAxis::V, uv.y, d.sv.length())?,
+        ))
+    }
+
     /// The end of the geodesic of length `distance` leaving the curve at its parameter `t`,
     /// square to it, to the side asked, and the curve's unit tangent in the surface carried
     /// along the geodesic to that end (the offset's own direction there, in the tangent plane
@@ -1034,6 +1085,7 @@ impl Shoot<'_> {
             Inversion::Inside(f) => f.at,
             Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
         };
+        let foot = self.on_break(foot)?;
         let d = self.derivs(foot, (0.0, 0.0))?;
         let n: Vec3 =
             d.su.cross(d.sv)
