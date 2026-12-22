@@ -249,11 +249,11 @@ impl Bent {
         let one = items
             .iter()
             .zip(meets)
-            .any(|((s, ..), &on)| on && self.past(s.start()).0 > self.zone)
+            .any(|((s, ..), &on)| on && self.past(s.start()).0 > self.zone + self.pad)
             || items.iter().any(|&(s, circle, _)| {
                 circle.is_some()
                     && super::reach(core::slice::from_ref(&s), self.toward, self.zone)
-                        > self.radius + self.zone
+                        > self.radius + self.zone + self.pad
             });
         let mut out = Mitre {
             place,
