@@ -578,7 +578,7 @@ fn an_edge_that_misses_the_vertex_changes_no_other_pair_s_claim() {
     // the third edge moved across itself, along the first
     let along = net.parts.rounds[0].first().1.normalized().unwrap().as_vec();
     let third = &mut net.parts.rounds[2];
-    let shift = scx_num::math::Affine::translation(along * 6e-4);
+    let shift = Affine::translation(along * 6e-4);
     third.curve = third.curve.transformed(&shift).unwrap().0;
     let shared = net
         .sides

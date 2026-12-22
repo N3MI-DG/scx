@@ -1045,7 +1045,12 @@ fn rail_hull(
         let Some(k) = run.faces().iter().position(|&f| f == face) else {
             return Ok(None);
         };
-        let Some(support) = run.blend().supports().get(k).map(|s| s.surface()) else {
+        let Some(support) = run
+            .blend()
+            .supports()
+            .get(k)
+            .map(scx_surface::blend::Support::surface)
+        else {
             return Ok(None);
         };
         for span in run.spans() {

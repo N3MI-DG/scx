@@ -782,7 +782,7 @@ impl Net<'_> {
             // not read. Decided from this pair's own edges alone ([`ahead`])
             let apart = [ra, rb].map(|r| r.first().0.length()).iter().sum::<f64>();
             let sine = {
-                let [(_, da), (_, db)] = [ra, rb].map(|r| r.first());
+                let [(_, da), (_, db)] = [ra, rb].map(super::Round::first);
                 // at the vertex the edges' angle; at the crossing the balls' paths', the rails'
                 // own where the faces bend
                 let paths = [pi.n.cross(pa.n), pi.n.cross(pb.n)];
