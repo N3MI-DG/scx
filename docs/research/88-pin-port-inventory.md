@@ -147029,4 +147029,14 @@ edge, a slot cut down into its front, shelled open at its top. scx refused 11 of
   closed form these tests hold scx to, to 1e-9. It refuses every pinch above, with a landed cut beside it or not. A flat notch or
   slot in a plain block it refuses at the landing itself and builds past it (docs/12
   `shell-cut-end-landing-on-the-wall-behind-refused`).
-- sampled: none. retries: `Owed::ScxRetry` only where the split of a landed slot declines and the ordinary route then builds.
+- A body of planes alone keeps its own routes, which read it whole from its faces' sides: they build a landed cut there on main
+  already, also beside a flange, a rib or a pocket whose wall is thinner than the cavity's, or in a plate of no room, where the
+  split of the cut alone refuses.
+- Where another feature breaks through the offset of the body with the slot filled (a blind hole near a corner, a flange thinner
+  than two walls beside a drilled hole), that body's cavity is its own feature split, as for its shell with no slot in it:
+  main's retry on that refusal (RD54), owed there as before. None is taken for the slot.
+- Once a landed slot is found the split is the shell's only route: an empty cavity is `NoSolid`, a step that refuses is the
+  shell's refusal, and a made offset too near the slot is `ShellWhy::LandedCut`. Tests force each on the body and on the source a
+  round was dropped from (`landing.rs`). How far a face stands from the slot is measured from the slot's own planes, and
+  the rounding of the body's coordinates is charged to it, so a part far from the origin answers alike.
+- sampled: none. retries: none.

@@ -59,8 +59,8 @@ use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
-use crate::landing::{self, Landing};
-use crate::shell::{Shelled, by_boolean, decided, fell_back, wall};
+use crate::landing::Choose;
+use crate::shell::{Shelled, by_boolean, decided, wall};
 use crate::surface::offset_over;
 
 /// The faces of `asks` whose offsets collapse whole, each edge of each proved tangent (module
@@ -397,7 +397,7 @@ fn after(
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
 /// (module docs): the body less the offset of `delete(body, dropped)`, a slot whose moved floor
-/// lands there split off it (`crate::landing`). A refusal of the deletion or of that offset is
+/// lands there (as `choose` says) split off it (`crate::landing`). A refusal of the deletion or of that offset is
 /// the shell's.
 ///
 /// # Errors
@@ -410,6 +410,7 @@ pub(crate) fn hollow_dropped(
     region: RegionId,
     dropped: &Dropped,
     thickness: Length,
+    choose: Choose,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let source = delete(body, dropped, cx).map_err(|e| wall(e, thickness, body))?;
@@ -433,13 +434,11 @@ pub(crate) fn hollow_dropped(
     }
     // A slot whose floor, moved in, lands on the source's bottom moved in, or passes it, is
     // split off up front (row `PF5723`, `crate::landing`), as in [`crate::shell::hollow`].
-    let landing = landing::cavity(&source.body, &open, thickness, cx)
+    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, cx)
         .map_err(|e| wall(e, thickness, body))?;
-    // Owed::ScxRetry: the source's own offset after the split of a landed slot declined.
-    let declined = matches!(landing, Landing::Declined);
-    let (deleted, mut other) = match landing {
-        Landing::Built(other) => after(source, *other),
-        Landing::None | Landing::Declined => {
+    let (deleted, mut other) = match landed {
+        Some(other) => after(source, other),
+        None => {
             offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
         }
     };
@@ -447,8 +446,7 @@ pub(crate) fn hollow_dropped(
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).
     other.changes = deleted.then(other.changes, &other.body, |o| o);
-    let made = by_boolean(body, &other, opened, thickness.mm(), Report::empty(0), cx);
-    if declined { fell_back(made, cx) } else { made }
+    by_boolean(body, &other, opened, thickness.mm(), Report::empty(0), cx)
 }
 
 /// The faces of the cavity's source that `opened`, faces of the body, went to through the

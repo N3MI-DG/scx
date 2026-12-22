@@ -1174,6 +1174,57 @@ fn a_pinch_beside_a_cut_that_lands_stays_refused() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
+/// Row `PF5723`: a cut that lands, in a drilled block with another feature the wall breaks through
+/// (a blind hole near a corner, a flange thinner than two walls, a pocket whose floor is),
+/// shelled closed by 2. The shell is the one with no cut there, less what the cut takes, plus
+/// what the grown cut takes off the cavity; and it owes what that shell owes.
+#[test]
+fn a_cut_that_lands_beside_a_feature_the_wall_breaks_through_shells() {
+    let whole = block([0.0; 3], [80.0, 40.0, 10.0]);
+    let drilled = op(
+        &whole,
+        &cylinder([30.0, 20.0, -1.0], 3.0, 12.0),
+        BooleanOp::Subtract,
+    );
+    let flange = block([-10.0, 0.0, 0.0], [11.0, 40.0, 3.0]);
+    let blind = cylinder([6.5, 6.5, 5.0], 5.0, 20.0);
+    let pocket = block([10.0, 10.0, 3.0], [10.0, 10.0, 12.0]);
+    let mut wrong = Vec::new();
+    for (name, b) in [
+        ("flange", op(&drilled, &flange, BooleanOp::Union)),
+        ("blind", op(&drilled, &blind, BooleanOp::Subtract)),
+        ("pocket", op(&drilled, &pocket, BooleanOp::Subtract)),
+    ] {
+        let plain = shelled(&b, &[], 2.0).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        if name == "flange" {
+            // The flange holds no cavity: the block's inset less the drilled hole grown.
+            let cavity = 76.0 * 36.0 * 6.0 - 25.0 * PI * 6.0;
+            assert!(rel(vol(&plain), vol(&b) - cavity) < 1e-9);
+        }
+        for (at, size, taken, grown) in [
+            ([57.0, -1.0, -1.0], [6.0, 37.0, 12.0], 2160.0, 2160.0),
+            ([57.0, -1.0, -1.0], [6.0, 37.5, 12.0], 2190.0, 2160.0),
+            ([55.0, -1.0, 4.0], [10.0, 13.0, 12.0], 720.0, 1008.0),
+            ([55.0, -1.0, 3.5], [10.0, 13.0, 12.0], 780.0, 1008.0),
+        ] {
+            let want = vol(&plain) - taken + grown;
+            match shelled(&op(&b, &block(at, size), BooleanOp::Subtract), &[], 2.0) {
+                Ok(s) => {
+                    let (c, v) = (class(&s), vol(&s));
+                    if c != Class::Solid
+                        || rel(v, want) > 1e-9
+                        || fell_back(&s) != fell_back(&plain)
+                    {
+                        wrong.push(format!("{name} {at:?} {size:?}: {c:?} {v} vs {want}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{name} {at:?} {size:?}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
 /// #32837 (`issue_32555_shell_open_plate_slot_through_rounded_bottom_edge`): the slot down
 /// through the bottom round, walls on both sides of the round's inset.
 #[test]

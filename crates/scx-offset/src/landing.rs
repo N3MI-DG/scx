@@ -33,19 +33,23 @@
 //!   filled body's offset, one wall behind the grown face, since a sharp corner of an offset
 //!   may reach farther than the wall.
 //!
+//! - The body has a face that is not a plane. A body of planes alone is read whole from its
+//!   faces' sides (`crate::regions`, `crate::terms`), a landed floor and a wall thinner than
+//!   the cavity's elsewhere alike.
+//!
 //! Anything else is no landed feature, and the shell takes its ordinary route.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use};
+use scx_brep::{Brep, Changes, Edge, EdgeShape, Entity, Face, FaceId, Origin, Use};
 use scx_curve::Curve;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::consumed::extent;
+use crate::consumed::extent_from;
 use crate::error::OffsetError;
 use crate::features::{self, Feature};
 use crate::join::Offset;
@@ -54,10 +58,17 @@ use crate::thin::outward_plane;
 /// A face's plane: a point on it and its unit normal, out of the material.
 type Plane = (Point3, Vec3);
 
+/// What says which features land: [`landed`], or a test's own answer. A cut [`landed`] takes leaves
+/// some of the cavity by its own conditions, so what follows the choice where none is left is
+/// asked with a cut it would not take.
+pub(crate) type Choose = fn(&Brep, &BTreeSet<FaceId>, f64, &Cx<'_>) -> Vec<Landed>;
+
 /// A feature whose floor lands on the face below it or passes it (module docs).
 pub(crate) struct Landed {
     /// The feature.
     pub(crate) feature: Feature,
+    /// Its floor.
+    pub(crate) floor: FaceId,
     /// The planes of its faces, in the body.
     walls: Vec<Plane>,
     /// The faces its grown material may meet: the sides it runs out through, the face below
@@ -67,27 +78,50 @@ pub(crate) struct Landed {
 
 impl Landed {
     /// Whether every face of `body` but the feature's own and those it may meet lies more than
-    /// `depth` behind one of the feature's faces.
-    pub(crate) fn apart(&self, body: &Brep, depth: f64) -> bool {
-        let past = depth + body.resolution().zone().mm();
+    /// `depth` behind one of the feature's faces, by more than two places of the body may be
+    /// apart and be one (the zone and the rounding of its coordinates). `changes` made `body`
+    /// from the body the feature is of.
+    pub(crate) fn apart(&self, body: &Brep, changes: &Changes, depth: f64) -> bool {
+        let past = depth + crate::polygons::reach(body);
         body.faces()
-            .filter(|f| !self.meets.contains(&f.id()) && !self.feature.faces().contains(&f.id()))
+            .filter(|f| !self.its_own(f.id(), changes))
             .all(|f| {
-                self.walls.iter().any(|&(o, n)| {
-                    reach(f, -n).is_some_and(|(lo, _)| lo + n.dot(o.to_vec()) > past)
-                })
+                self.walls
+                    .iter()
+                    .any(|&(o, n)| reach(f, o, -n).is_some_and(|(lo, _)| lo > past))
             })
+    }
+
+    /// Whether the face `f`, `changes` after the feature's body, is or came only of the
+    /// feature's faces and those it may meet.
+    fn its_own(&self, f: FaceId, changes: &Changes) -> bool {
+        let of = |x: &FaceId| self.meets.contains(x) || self.feature.faces().contains(x);
+        let came = changes.faces.origins(f).map_or_else(
+            || of(&f),
+            |from| {
+                from.iter().all(|o| match o {
+                    Origin::Face(x) | Origin::Offset(Entity::Face(x)) => of(x),
+                    _ => false,
+                })
+            },
+        );
+        came && changes
+            .faces
+            .merged
+            .iter()
+            .filter(|m| m.survivor == f)
+            .all(|m| m.absorbed.iter().all(of))
     }
 }
 
-/// Bounds on `u · q` over the points `q` of `face`: from its edges' closed forms, else from
-/// its box, which only reaches farther.
-fn reach(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
-    extent(face, u).or_else(|| {
+/// Bounds on `u · (q - o)` over the points `q` of `face`: from its edges' closed forms, else
+/// from its box, which only reaches farther.
+fn reach(face: Face<'_>, o: Point3, u: Vec3) -> Option<(f64, f64)> {
+    extent_from(face, o, u).or_else(|| {
         let b = face.bounding_box()?;
         b.corners()
             .iter()
-            .map(|c| u.dot(c.to_vec()))
+            .map(|c| u.dot(*c - o))
             .fold(None, |at: Option<(f64, f64)>, x| {
                 Some(at.map_or((x, x), |(lo, hi)| (lo.min(x), hi.max(x))))
             })
@@ -229,6 +263,12 @@ fn feet(body: &Brep, floor: Face<'_>, opened: &BTreeSet<FaceId>, t: f64) -> Opti
 /// where a floor lands and anything about its feature is not of the kind read here: the
 /// ordinary route runs.
 pub(crate) fn landed(body: &Brep, opened: &BTreeSet<FaceId>, t: f64, cx: &Cx<'_>) -> Vec<Landed> {
+    if body
+        .faces()
+        .all(|f| matches!(f.surface(), Surface::Plane(_)))
+    {
+        return Vec::new();
+    }
     // perf: the floors are read first, in closed form, each side's edges once per floor edge
     // on it; the features' convexity is asked only where a strip closes.
     let floors: Vec<(FaceId, Vec<Foot>)> = body
@@ -291,8 +331,8 @@ fn owned(
     let bounded = walls.iter().all(|&(o, n)| {
         feature.faces().iter().all(|&f| {
             body.face(f)
-                .and_then(|f| extent(f, n))
-                .is_some_and(|(lo, _)| lo >= n.dot(o.to_vec()) - tol)
+                .and_then(|f| extent_from(f, o, n))
+                .is_some_and(|(lo, _)| lo >= -tol)
         })
     });
     let up = outward_plane(body.face(floor)?)?.1;
@@ -307,48 +347,227 @@ fn owned(
     }
     let l = Landed {
         feature,
+        floor,
         walls,
         meets,
     };
-    l.apart(body, 2.0 * t).then_some(l)
+    l.apart(body, &Changes::default(), 2.0 * t).then_some(l)
 }
 
 /// The cavity of `body`'s inward shell by `thickness` (negative), open through `opened`, where
-/// a feature's floor lands ([`landed`]); `None` where none does, or where the split of the
-/// landed features declines (`features::cavity_less`).
+/// a feature's floor lands (`choose`, [`landed`]); `None` where none does: the ordinary route. Where one
+/// does, the split is the shell's only route (`features::cavity_less`).
 ///
 /// # Errors
 ///
+/// As `features::cavity_less`: what the split refuses is the shell's refusal, such as
 /// [`OffsetError::WallsTouch`] where the body with the landed features filled is pinched
-/// elsewhere; a stop, an exhausted budget and a defect from any step.
+/// elsewhere. A stop, an exhausted budget and a defect from any step.
 pub(crate) fn cavity(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     thickness: Length,
+    choose: Choose,
     cx: &mut Cx<'_>,
-) -> Result<Landing, OffsetError> {
-    let found = landed(body, opened, -thickness.mm(), cx);
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let found = choose(body, opened, -thickness.mm(), cx);
     if cx.stop.is_set() {
         return Err(OffsetError::Stopped);
     }
     if found.is_empty() {
-        return Ok(Landing::None);
+        return Ok(None);
     }
-    Ok(
-        match features::cavity_less(body, opened, thickness, &found, cx)? {
-            Some(done) => Landing::Built(Box::new(done)),
-            None => Landing::Declined,
-        },
-    )
+    features::cavity_less(body, opened, thickness, &found, cx).map(Some)
 }
 
-/// What [`cavity`] makes of a body.
-pub(crate) enum Landing {
-    /// No feature lands: the ordinary route.
-    None,
-    /// The cavity.
-    Built(Box<Done<Offset>>),
-    /// A feature lands and a step of its split refused: the ordinary route runs, and owes
-    /// `ScxRetry` for what it builds.
-    Declined,
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_blend::{BlendAsk, Size, blend};
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::cert::Owed;
+    use scx_num::frame::Frame;
+    use scx_surface::blend::Section;
+
+    use super::*;
+    use crate::error::{OffsetUnsupported, ShellWhy};
+    use crate::join::Join;
+    use crate::shell::hollow_choosing;
+
+    /// The shell of `body` closed by `t`, with `choose` for what lands; whether it owes a retry.
+    fn shelled(body: &Brep, t: f64, choose: Choose) -> Result<bool, OffsetError> {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        hollow_choosing(body, &[], mm(-t), Join::Extend, choose, cx).map(|d| {
+            d.body
+                .noted()
+                .iter()
+                .any(|n| n.owed() == Some(Owed::ScxRetry))
+        })
+    }
+
+    fn mm(v: f64) -> Length {
+        Length::from_mm(v)
+    }
+
+    fn block(f: &Frame, at: [f64; 3], size: [f64; 3]) -> Brep {
+        let o =
+            f.origin() + f.x().as_vec() * at[0] + f.y().as_vec() * at[1] + f.z().as_vec() * at[2];
+        let f = Frame::new(o, f.z().as_vec(), f.x().as_vec()).unwrap();
+        let doc = Document::default();
+        scx_make::block(&f, size.map(mm), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    fn less(a: &Brep, b: &Brep) -> Brep {
+        let doc = Document::default();
+        boolean(a, b, BooleanOp::Subtract, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// A cup: the block 20 x 20 x 20 less a pocket 14 x 14 from z = 3 up, every wall 3.
+    fn cup() -> Brep {
+        let f = Frame::WORLD;
+        less(
+            &block(&f, [0.0; 3], [20.0; 3]),
+            &block(&f, [3.0, 3.0, 3.0], [14.0, 14.0, 20.0]),
+        )
+    }
+
+    /// The cup with its upright edge at the origin rounded by 0.5, which a wall past 0.5 drops
+    /// from the cavity's source.
+    fn rounded_cup() -> Brep {
+        let b = cup();
+        let on = |p: Point3| p.x.abs() < 1e-9 && p.y.abs() < 1e-9;
+        let e = b
+            .edges()
+            .find(|e| on(e.start().point()) && on(e.end().point()))
+            .unwrap()
+            .id();
+        let doc = Document::default();
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        }];
+        blend(&b, &asks, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .done
+            .body
+    }
+
+    /// The pocket of `b`, its floor and four walls; `meets` every other
+    /// face where `all`, else the one it opens through.
+    fn pocket(b: &Brep, all: bool) -> Landed {
+        let doc = Document::default();
+        let feature = features::pockets(b, &PlainCx::new().cx(&doc))
+            .unwrap()
+            .into_iter()
+            .find(|x| {
+                let up = |f: &FaceId| {
+                    b.face(*f)
+                        .and_then(outward_plane)
+                        .is_some_and(|p| p.1.z > 0.5)
+                };
+                x.faces().len() == 5 && x.faces().iter().any(up)
+            })
+            .unwrap();
+        let walls: Vec<Plane> = feature
+            .faces()
+            .iter()
+            .map(|&f| outward_plane(b.face(f).unwrap()).unwrap())
+            .collect();
+        let own = |f: FaceId| feature.faces().contains(&f);
+        let floor = feature
+            .faces()
+            .iter()
+            .copied()
+            .find(|&f| outward_plane(b.face(f).unwrap()).unwrap().1.z > 0.5)
+            .unwrap();
+        let meets = b
+            .faces()
+            .filter(|f| !own(f.id()))
+            .filter(|&f| all || outward_plane(f).is_some_and(|(_, n)| n.z > 0.5))
+            .map(Face::id)
+            .collect();
+        Landed {
+            feature,
+            floor,
+            walls,
+            meets,
+        }
+    }
+
+    /// Row `PF5723` (review 1222iL): past the choice there is no second route. A wall of 2 grows
+    /// the cup's pocket over all of its cavity: no solid is left of it, and the shell is
+    /// refused for that, on the body and on the source a round was dropped from, never the cup
+    /// given back whole.
+    #[test]
+    fn an_empty_cavity_past_the_choice_is_the_shells_refusal() {
+        for b in [cup(), rounded_cup()] {
+            let e = shelled(&b, 2.0, |b, _, _, _| vec![pocket(b, true)]);
+            assert!(matches!(e, Err(OffsetError::NoSolid)), "{e:?}");
+        }
+    }
+
+    /// Row `PF5723` (review 1222iL): the cup shells by 1 on the ordinary route, but a step of a
+    /// chosen split that refuses is the shell's refusal: the made offset too near the cut (by 2,
+    /// a face of it 1 from the pocket's), and a deletion that leaves a gap (the pocket's
+    /// floor and three walls of four).
+    #[test]
+    fn a_refused_step_past_the_choice_is_the_shells_refusal() {
+        for b in [cup(), rounded_cup()] {
+            let retried = shelled(&b, 1.0, landed).unwrap();
+            assert!(!retried);
+            let near = shelled(&b, 2.0, |b, _, _, _| vec![pocket(b, false)]);
+            assert!(
+                matches!(
+                    near,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                        ShellWhy::LandedCut { .. }
+                    )))
+                ),
+                "{near:?}"
+            );
+            let gap = shelled(&b, 1.0, |b, _, _, _| {
+                let mut l = pocket(b, true);
+                let keep: Vec<FaceId> = l.feature.faces().iter().copied().skip(1).collect();
+                l.feature = Feature::of(keep);
+                vec![l]
+            });
+            assert!(matches!(gap, Err(OffsetError::Local(_))), "{gap:?}");
+        }
+    }
+
+    /// Row `PF5723` (review 1222iL): a side `2t` and the resolution from a cut is clear of it
+    /// just past that, and is not just short of it, wherever the body stands and however it is
+    /// turned. Far out the clearance also holds the rounding of the coordinates: a side past the bound
+    /// by less than that is not called clear.
+    #[test]
+    fn a_side_is_clear_of_a_cut_by_the_same_distance_far_from_the_origin() {
+        let z = Vec3::Z;
+        for (o, turn) in [
+            (Point3::ORIGIN, 0.0),
+            (Point3::new(1e6, -2e6, 5e5), 0.0),
+            (Point3::new(1e6, -2e6, 5e5), 0.3),
+        ] {
+            let x = Vec3::new(scx_num::fmath::cos(turn), scx_num::fmath::sin(turn), 0.0);
+            let f = Frame::new(o, z, x).unwrap();
+            let apart = |past: f64| {
+                let whole = block(&f, [0.0; 3], [40.0, 40.0, 10.0]);
+                let gap = 4.0 + whole.resolution().zone().mm() + past;
+                let b = less(&whole, &block(&f, [gap, 10.0, 5.0], [10.0, 20.0, 20.0]));
+                pocket(&b, false).apart(&b, &Changes::default(), 4.0)
+            };
+            assert!(apart(1e-7), "{o:?} {turn}: past the bound");
+            assert!(!apart(-1e-7), "{o:?} {turn}: short of the bound");
+            assert_eq!(apart(2e-9), o == Point3::ORIGIN, "{o:?} {turn}");
+        }
+    }
 }
