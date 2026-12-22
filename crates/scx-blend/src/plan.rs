@@ -3372,16 +3372,28 @@ fn plan_body(
                             stop,
                         )) =>
             {
+                // row PF6216: round a closed chain every face of its links is continued, not
+                // only the one along the chain: the sheet is cut by the faces beyond them, and
+                // a rail may run off a face of some links only (a hole's rim chamfered past a
+                // round's lower end: the round's rail runs on on its extended cylinder, as the
+                // wall's runs on below the bottom). Chosen up front from the chain
+                let along = along_the_chain(body, &chain, face);
+                let mut faces = vec![along];
+                if chain.is_closed() {
+                    for l in chain.links() {
+                        for f in body
+                            .edge(l.edge())
+                            .into_iter()
+                            .flat_map(scx_brep::Edge::fins)
+                        {
+                            if !faces.contains(&f.face) {
+                                faces.push(f.face);
+                            }
+                        }
+                    }
+                }
                 traced_past(
-                    body,
-                    &chain,
-                    &a.size,
-                    a.section,
-                    tolerance,
-                    &[along_the_chain(body, &chain, face)],
-                    &rims,
-                    budget,
-                    stop,
+                    body, &chain, &a.size, a.section, tolerance, &faces, &rims, budget, stop,
                 )
             }
             t => t,
