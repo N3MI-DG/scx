@@ -119,7 +119,12 @@ use crate::tag::{SlotKind, Tag};
 ///   without it, as [`Draft::finish_unoriented`](scx_brep::Draft::finish_unoriented) made it,
 ///   and reads back claiming nothing. The third version whose body layout differs: an
 ///   earlier body has no flag and is read as before, with the orientation check.
-pub const FORMAT_VERSION: u16 = 26;
+/// - 27: adds the contacts a body's removed features were collapsed into (`Brep::removed_on`, row
+///   PF6251): after the sides flag, a list of each one's index in the removed list, the contact's
+///   kind (a piece of a line, tag 0, the only one) and its figures (the piece's two ends), and the
+///   edges along it. The fourth version whose body layout differs: an earlier body has no list and
+///   reads with none (its features name no contact, and are kept as they are).
+pub const FORMAT_VERSION: u16 = 27;
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support

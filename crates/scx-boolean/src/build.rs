@@ -37,8 +37,8 @@ use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Trace, Warning, WarningK
 use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, FitCause, KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
+    FaceSide, Fin, FitCause, KeptUses, LinePiece, LoopRecord, Origin, PcurveWriteError, RegionId,
+    ShellId, ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
 use scx_curve::circle_gap::{arc_gap, same_circle};
@@ -1487,17 +1487,32 @@ fn selected(
     );
     let films = thin.films;
     // PF2819: the guard passed, so each lens found above is left out of the result.
+    let mut necks: Vec<(Removed, LinePiece, [FaceId; 2])> = Vec::new();
     for (lens, named) in lenses {
+        // PF6251: a lens with no proved figure is named, and the result owes the figure.
+        if lens.bound.is_none() {
+            m.draft.note(Basis::Sampled {
+                owed: Owed::LensBound,
+            });
+        }
         recorded.push((lens.faces, Place::Pieces(named.clone())));
         warnings.extend(named.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how: lens.how },
         }));
-        m.draft.note_removed(Removed {
-            how: lens.how,
-            area: lens.area,
-            bound: lens.area * ops.a.resolution().zone().mm(),
-        });
+        if let Some((area, depth)) = lens.bound {
+            let r = Removed {
+                how: lens.how,
+                area,
+                bound: area * depth.max(ops.a.resolution().zone().mm()),
+            };
+            // PF6251: a neck is noted with the edges it is collapsed into, once they are the
+            // result's (below).
+            match lens.line {
+                Some(line) => necks.push((r, line, lens.faces)),
+                None => m.draft.note_removed(r),
+            }
+        }
     }
     // PF3173 (Brett 12-12, sub-resolution geometry is gone): each pair at which the guard
     // read a solid lost, thinner than the resolution with no kept face of its kind, is left
@@ -1894,7 +1909,7 @@ fn selected(
     };
     // The tool's features left out on its way, and its sampled decisions and retries, are
     // the result's too (`a`'s come with its draft).
-    m.draft.carry(ops.b);
+    m.draft.carry_operand(ops.b, Side::B.operand());
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()
@@ -1948,6 +1963,41 @@ fn selected(
         // PF5460: a cylinder's seam ending on a smooth section the cut left is taken off it,
         // the section one edge ([`seam_off`]); last, once no stage reads the draft's ids.
         seam_off::turn_off_curves(&mut m, doc, &warnings, &raised, budget, stop, trace)?;
+    }
+    // PF6251: each neck a union collapsed is recorded with the contact it was read at and the
+    // edges of four fins that share a part of it, on a piece of each of the contact's two faces
+    // ([`crate::rejoin`] reads some again). With no such edge it is recorded alone.
+    // perf: a pass over the kept faces and the edges for each neck.
+    let reach = ops.a.resolution().zone().mm();
+    for (r, line, [fa, fb]) in necks {
+        let pieces = |side: Side, of: FaceId| -> BTreeSet<FaceId> {
+            let own = kept.iter().filter(|(_, k)| (k.side, k.of) == (side, of));
+            let taken = absorbed.iter().filter(|(_, x)| (x.1, x.2) == (side, of));
+            (own.map(|(&f, _)| f))
+                .chain(taken.map(|(_, x)| x.0))
+                .map(|mut f| {
+                    while let Some(&g) = collapsed.get(&f) {
+                        f = g;
+                    }
+                    f
+                })
+                .collect()
+        };
+        let sides = [pieces(Side::A, fa), pieces(Side::B, fb)];
+        let along: Vec<EdgeId> = m
+            .draft
+            .edges()
+            .filter(|e| e.fins().len() >= 4)
+            .filter(|e| match e.shape() {
+                Some(EdgeShape::Curve { curve, interval }) => {
+                    line.shared(curve, *interval, reach).is_some()
+                }
+                _ => false,
+            })
+            .filter(|e| (sides.iter()).all(|on| e.fins().any(|f| on.contains(&f.face))))
+            .map(scx_brep::Edge::id)
+            .collect();
+        m.draft.note_removed_along(r, line, along);
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this

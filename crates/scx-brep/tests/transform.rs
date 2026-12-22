@@ -7,16 +7,17 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Carry, Changes, Document, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face,
-    FaceRecord, FaceSide, LoopRecord, RegionId, ShellRecord, Touch, TransformError, UseGeom,
-    Vertex, VertexRecord, carry,
+    FaceId, FaceRecord, FaceSide, LinePiece, LoopRecord, RegionId, ShellRecord, Touch,
+    TransformError, UseGeom, Vertex, VertexId, VertexRecord, carry,
 };
 use scx_curve::{Curve, Curve2, Line2};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -975,7 +976,7 @@ fn patch_certificates_include_stationary_edges_with_or_without_adjacency() {
         let ids = face
             .uses()
             .flat_map(|u| u.edge().ends())
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         if warm {
             assert!(b.vertices().all(|v| v.edges().count() == 3));
         }
@@ -1335,4 +1336,201 @@ fn a_record_at_a_mended_end_covers_the_maps_rounding() {
             }
         }
     }
+}
+
+const NECK: Removed = Removed {
+    how: Removal::Collapsed,
+    area: 0.3,
+    bound: 3.0e-6,
+};
+
+/// The straight edge `e`, end to end.
+fn piece_of(b: &Brep, e: EdgeId) -> LinePiece {
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!("{e}: no curve");
+    };
+    LinePiece::of(curve, *interval).unwrap()
+}
+
+/// `b` with [`NECK`] noted along its edge `e`.
+fn with_neck(b: &Brep, e: EdgeId) -> Brep {
+    let mut d = b.edit();
+    d.note_removed_along(NECK, piece_of(b, e), [e]);
+    d.finish(&doc()).unwrap().0
+}
+
+/// PF6251: what a body left out is of the body as it stands. A similarity scales its area by the
+/// square and its volume by the cube of the scale, never less, however near one the scale is, and
+/// its contact with it; a move or a mirror leaves the figures, but for a turn's rounding. A map that stretches one way scales the volume by its
+/// determinant and gives no contact, for nothing says how wide the feature stands then. A zero
+/// bound stays zero, and a figure past the largest number is refused.
+#[test]
+fn what_a_body_left_out_is_scaled_with_it() {
+    let base = body(Kind::Block, 1, 1);
+    let e = base.edges().next().unwrap().id();
+    let mut d = with_neck(&base, e).edit();
+    d.note_removed(Removed {
+        how: Removal::Rounded,
+        area: 2.0,
+        bound: 0.0,
+    });
+    let b = d.finish(&doc()).unwrap().0;
+    let up = |x: f64, exact: f64| exact <= x && x <= exact * (1.0 + 1.0e-13);
+    // The last two are within the roundings a map is a similarity to, and still no isometry.
+    let near = [1.0 + 8.0 * f64::EPSILON, 1.0 - 8.0 * f64::EPSILON];
+    for k in [2.0, 2000.0, 3.0, 0.3].into_iter().chain(near) {
+        let m = moved(&b, &scale(k)).0;
+        let [neck, flat] = m.removed() else {
+            panic!("{:?}", m.removed());
+        };
+        assert!(up(neck.area, NECK.area * k * k), "{k}: {neck:?}");
+        assert!(up(neck.bound, NECK.bound * k * k * k), "{k}: {neck:?}");
+        assert!(up(flat.area, 2.0 * k * k), "{k}: {flat:?}");
+        assert_eq!(flat.bound, 0.0, "{k}");
+        let ends = piece_of(&b, e).ends().map(|p| scale(k).apply(p));
+        assert_eq!(m.removed_on(0).unwrap().ends(), ends, "{k}");
+        assert_eq!(m.removed_along(0).collect::<Vec<_>>(), [e], "{k}");
+        assert!(m.noted().is_empty(), "{k}");
+    }
+    // A move or a mirror in a world plane is an isometry exactly; a turn whose sines and
+    // cosines are rounded is one to that rounding, which the figures take.
+    let shift = Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+    let flip = Affine::reflection(Point3::new(0.5, 1.0, -2.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for (a, exact) in [
+        (shift, true),
+        (flip, true),
+        (rigid(), false),
+        (mirror(), false),
+    ] {
+        let m = moved(&b, &a).0;
+        for (now, was) in m.removed().iter().zip(b.removed()) {
+            assert!(up(now.area, was.area) && up(now.bound, was.bound), "{a:?}");
+            assert!(!exact || now == was, "{a:?}");
+        }
+        let ends = piece_of(&b, e).ends().map(|p| a.apply(p));
+        assert_eq!(m.removed_on(0).unwrap().ends(), ends);
+    }
+    let axes = [
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 3.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let [x, y, z] = axes;
+    let m = moved(&b, &Affine::from_axes(x, y, z, Point3::new(1.0, 2.0, 3.0))).0;
+    assert!(up(m.removed()[0].bound, 6.0 * NECK.bound), "{m:?}");
+    assert!(m.removed()[0].area >= 6.0 * NECK.area, "{m:?}");
+    assert_eq!(m.removed_on(0), None);
+    assert!(m.noted().is_empty());
+    let huge = b.edit().transform(&scale(1.0e105), &doc()).unwrap_err();
+    assert_eq!(huge, TransformError::RemovedOverflow { feature: 0 });
+    assert_eq!(huge.name(), "transform_overflow");
+}
+
+/// PF6251: a slide of one face of a block, its four neighbours following. A feature on an edge of
+/// the moved face loses its contact, one of its walls gone from the other, and the body owes its
+/// figure. One on an edge the slide makes longer keeps its contact and owes the rest; made shorter,
+/// or away from the slide, it owes nothing. Every face slid at once is the feature moved. A move or
+/// a scale of the whole body in the same draft, before the slide or after it, changes none of that:
+/// it hides no slide, and owes nothing itself.
+#[test]
+fn a_slide_that_moves_part_of_a_contact_owes_its_figure() {
+    let base = body(Kind::Block, 1, 1);
+    let top = base.faces().next().unwrap();
+    let above: BTreeSet<VertexId> = top.uses().flat_map(|u| u.edge().ends()).collect();
+    let held = |e: &Edge<'_>| e.ends().iter().filter(|v| above.contains(v)).count();
+    let of = |n: usize| -> Vec<EdgeId> {
+        let edges = base.edges().filter(|e| held(e) == n);
+        edges.map(Edge::id).collect()
+    };
+    let (foot, standing, rim) = (of(0), of(1), of(2));
+    assert_eq!((foot.len(), standing.len(), rim.len()), (4, 4, 4));
+    // The slide, on a body moved whole by `whole` before it or after it.
+    let slid = |b: &Brep, part: f64, whole: Option<(Affine, bool)>| {
+        let first = whole.filter(|w| w.1).map(|w| w.0);
+        let then = whole.filter(|w| !w.1).map(|w| w.0);
+        // `b` as the slide finds it.
+        let stood = first.map(|a| moved(b, &a).0);
+        let from = b;
+        let b = stood.as_ref().unwrap_or(from);
+        // Whether the edge's curve runs up, to a vertex of the moved face.
+        let runs_up = |e: EdgeId| {
+            let [_, end] = piece_of(b, e).ends();
+            let at = |v: &VertexId| (b.vertex(*v).unwrap().point() - end).length() < 1.0e-9;
+            above.iter().any(at)
+        };
+        let up = piece_of(b, standing[0]).dir();
+        let up = if runs_up(standing[0]) { up } else { -up };
+        let by = part * piece_of(b, standing[0]).length();
+        let mut d = from.edit();
+        if let Some(a) = first {
+            d.transform(&a, &doc()).unwrap();
+        }
+        d.translate_patch(&[top.id()].into(), up * by, &doc())
+            .unwrap();
+        for &e in &standing {
+            let EdgeShape::Curve { interval, .. } = &mut d.edge_mut(e).unwrap().shape else {
+                panic!("{e}: no curve");
+            };
+            let (low, high) = (interval.min(), interval.max());
+            // In the edge's parameter, which need not run by length.
+            let by = part * (high - low);
+            *interval = if runs_up(e) {
+                Extent1d::new(low, high + by)
+            } else {
+                Extent1d::new(low - by, high)
+            }
+            .unwrap();
+        }
+        let sides = b
+            .faces()
+            .filter(|f| f.id() != top.id() && f.uses().any(|u| standing.contains(&u.edge().id())));
+        for f in sides {
+            let loops = f.record().loops.iter();
+            let paths: Vec<_> = loops
+                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+                .collect();
+            let made = d.exact_loops(f.surface(), &paths, &doc()).unwrap();
+            d.face_mut(f.id()).unwrap().loops = made;
+        }
+        if let Some(a) = then {
+            d.transform(&a, &doc()).unwrap();
+        }
+        d.finish(&doc()).unwrap_or_else(|u| panic!("{}", u.cause)).0
+    };
+    let owes = |b: &Brep| {
+        let owed = Owed::LensBound;
+        b.noted().contains(&Basis::Sampled { owed })
+    };
+    let by = Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+    let maps = [by, rigid(), scale(2.0)].map(|a| [Some((a, false)), Some((a, true))]);
+    let orders = || maps.iter().flatten().copied().chain([None]);
+    for (part, whole) in [0.25, -0.25]
+        .into_iter()
+        .flat_map(|p| orders().map(move |w| (p, w)))
+    {
+        for (e, kept, owed) in [
+            (rim[0], false, true),
+            (standing[0], true, part > 0.0),
+            (foot[0], true, false),
+        ] {
+            let b = with_neck(&base, e);
+            let m = slid(&b, part, whole);
+            let named = format!("{part} {e} {whole:?}");
+            let a = whole.map_or(Affine::IDENTITY, |w| w.0);
+            let alone = moved(&b, &a).0;
+            assert_eq!(m.removed(), alone.removed(), "{named}");
+            let on = kept.then(|| alone.removed_on(0).unwrap());
+            assert_eq!(m.removed_on(0), on, "{named}");
+            assert_eq!(owes(&m), owed, "{named}");
+            assert!(!owes(&alone), "{named}");
+        }
+    }
+    let b = with_neck(&base, rim[0]);
+    let all: BTreeSet<FaceId> = b.faces().map(Face::id).collect();
+    let (mut d, by) = (b.edit(), Vec3::new(1.0, 2.0, 3.0));
+    d.translate_patch(&all, by, &doc()).unwrap();
+    let m = d.finish(&doc()).unwrap().0;
+    let ends = piece_of(&b, rim[0]).ends().map(|p| p + by);
+    assert_eq!(m.removed_on(0).unwrap().ends(), ends);
+    assert!(!owes(&m));
 }
