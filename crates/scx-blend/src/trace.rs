@@ -4342,6 +4342,42 @@ fn held_past_end(
     Ok(leads)
 }
 
+/// Row `PF1992` (ruling D59): the face a chamfer held from the edge rolls off over the whole
+/// length of its edge ([`crate::tangent_roll::RolledOver`]). At every station the section
+/// from the spine's point starts on that face and reaches the face beyond across their smooth
+/// seam. Measured on the face beyond alone, the length was that of its surface run on back past
+/// the seam, under a point not on it: a foot asked 1.5 round a step's rim came out at 1.442.
+/// `near` is a point of the edge, for the seed on the face rolled off.
+fn held_rolled_over(
+    body: &Brep,
+    over: &crate::tangent_roll::RolledOver,
+    near: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<scx_surface::blend::RolledOff, TraceError> {
+    let no_foot = || TraceError::NoFoot {
+        edge: over.edge,
+        face: over.off,
+    };
+    let (curve, span) = curve_of(body, over.far)?;
+    let face = body.face(over.off).ok_or_else(no_foot)?;
+    budget.charge(1)?;
+    let inv = face
+        .surface()
+        .invert(near, None, None, budget, stop)
+        .map_err(|_| no_foot())?;
+    Ok(scx_surface::blend::RolledOff {
+        surface: Arc::new(face.surface().clone()),
+        seam: curve.clone(),
+        span,
+        fin: crate::chain::fin_sense(body, over.far, over.off)?,
+        seed: inv.foot().at,
+        past: None,
+        vertex: None,
+        before: None,
+    })
+}
+
 /// The spine of link `e`, `own` (its NURBS curve over the edge's interval `[ta, tb]`, or
 /// that curve already run on past its other end), run on past its joined end `end` (0 its
 /// start) along `next`, the link across that join (rows `PF2333`, `PF2406`): the pin's one
@@ -5207,12 +5243,20 @@ fn run<R: Reach>(
     let mut reading = reading;
     let mut sides = sides;
     let mut rolled = [false; 2];
+    let mut rolled_off = [None; 2];
     let solid_front = |f: FaceId| {
         body.face(f)
             .map(|x| x.shell(FaceSide::Front).region().is_solid())
     };
-    for ((face, slot), side) in reading.faces.iter_mut().zip(&mut rolled).zip(&mut sides) {
-        if let Some(onto) = rims.onto(e, *face) {
+    for (((face, slot), side), over) in reading
+        .faces
+        .iter_mut()
+        .zip(&mut rolled)
+        .zip(&mut sides)
+        .zip(&mut rolled_off)
+    {
+        *over = rims.rolled_off(e, *face).copied();
+        if let Some(onto) = over.map(|r| r.onto) {
             if solid_front(*face) != solid_front(onto) {
                 *side = match side {
                     Side::Front => Side::Back,
@@ -5498,7 +5542,17 @@ fn run<R: Reach>(
         } else {
             [Vec::new(), Vec::new()]
         };
-        let [l0, l1] = leads;
+        let [mut l0, mut l1] = leads;
+        // a side rolled over its whole length ([`crate::tangent_roll`]) has its section start
+        // on the face rolled off as well, at every station; the leads past the ends come first
+        // and stand where they hold
+        if from_edge {
+            for (slot, over) in [&mut l0, &mut l1].into_iter().zip(&rolled_off) {
+                if let Some(over) = over {
+                    slot.push(held_rolled_over(body, over, reading.p, budget, stop)?);
+                }
+            }
+        }
         s0 = s0.led_by_all(l0);
         s1 = s1.led_by_all(l1);
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)

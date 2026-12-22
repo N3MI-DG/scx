@@ -308,10 +308,16 @@ impl<'a> Rims<'a> {
 
     /// The face edge `e`'s side on `face` rolls over onto, where it does (row `PF80`).
     pub(crate) fn onto(&self, e: EdgeId, face: FaceId) -> Option<FaceId> {
-        self.rolled
-            .iter()
-            .find(|r| r.edge == e && r.off == face)
-            .map(|r| r.onto)
+        self.rolled_off(e, face).map(|r| r.onto)
+    }
+
+    /// Edge `e`'s side on `face` that rolls over its whole length, where it does (row `PF80`).
+    pub(crate) fn rolled_off(
+        &self,
+        e: EdgeId,
+        face: FaceId,
+    ) -> Option<&crate::tangent_roll::RolledOver> {
+        self.rolled.iter().find(|r| r.edge == e && r.off == face)
     }
 
     /// These rims with the ends of asked edges the plan settles by its roll-on to an End.

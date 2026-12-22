@@ -351,24 +351,46 @@ fn seam_in_the_roll(body: &Brep, a: f64, r1: f64, r: f64, outside: bool) -> bool
     seam > tt.min(PI / 2.0) && seam < tt.max(PI / 2.0)
 }
 
-/// The section area a chamfer at equal distances `d` at the wall's foot adds (the pin's
-/// `chamfer_added_area`, #3465): the strip flat for `a`, then the rim's round of radius `r1`
-/// about `(a, -r1)`. Within the flat it is the triangle `d^2 / 2`. Past it the chamfer runs on
-/// onto the round as a round rolls: its feet are those of the point `P = (d, c)` a distance `d`
-/// from the wall and `r1 + d` from the round's axis, `(d - a)^2 + (c + r1)^2 = (r1 + d)^2`, so
-/// it runs from `(0, c)` on the wall to `F = centre + r1 (P - centre) / (r1 + d)` on the
-/// round. The region under it is the polygon `(0, 0), (0, c), F, (a, 0)` less the round's
-/// segment between `F` and `(a, 0)`.
+/// The feet of a chamfer `d` at the wall's foot: `(0, w)` on the wall and `w` along the floor
+/// (ruling D59), the strip flat for `a` and then the rim's round of radius `r1` about
+/// `(a, -r1)`, its angle from the round's top. `w` is `d`, or where the line between the feet
+/// would run through the rim the widest one clear of it (ruling D75): the one that touches the
+/// round at its own foot, `tan(angle) = (w - fy) / fx`.
+fn chamfer_feet(a: f64, r1: f64, d: f64) -> (f64, (f64, f64), f64) {
+    let foot = |w: f64| {
+        let t = ((w - a) / r1).max(0.0);
+        let f = (w.min(a) + r1 * fmath::sin(t), -r1 * (1.0 - fmath::cos(t)));
+        (f, t)
+    };
+    // how far the round's tangent at the foot meets the wall over the wall's own foot
+    let over = |w: f64| {
+        let ((x, y), t) = foot(w);
+        y + x * fmath::sin(t) / fmath::cos(t) - w
+    };
+    let mut w = d;
+    if over(d) > 0.0 {
+        let (mut clear, mut past) = (a, d);
+        for _ in 0..60 {
+            let m = 0.5 * (clear + past);
+            if over(m) > 0.0 { past = m } else { clear = m }
+        }
+        w = clear;
+    }
+    let (f, t) = foot(w);
+    (w, f, t)
+}
+
+/// The section area a chamfer of equal distances `d` at the wall's foot adds, between its feet
+/// ([`chamfer_feet`]): the polygon `(0, 0), (0, w), F, (a, 0)` less the round's segment between
+/// `F` and `(a, 0)`; within the flat the triangle `d^2 / 2`. The pin's `chamfer_added_area`
+/// (#3465) puts the feet where the point a distance `d` from both surfaces has them instead
+/// (0.930 for 1.085 at `d = 1.5`), docs/12 `chamfer-section-chord-setback`.
 fn chamfer_added(a: f64, r1: f64, d: f64) -> f64 {
     if d <= a {
         return 0.5 * d * d;
     }
-    let c = ((r1 + d) * (r1 + d) - (d - a) * (d - a)).sqrt() - r1;
-    let s = r1 / (r1 + d);
-    let (fx, fy) = (a + s * (d - a), -r1 + s * (c + r1));
-    // the shoelace over (0, 0), (0, c), F, (a, 0)
-    let polygon = 0.5 * (fx * c + a * fy);
-    let angle = fmath::atan2(fx - a, fy + r1);
+    let (w, (fx, fy), angle) = chamfer_feet(a, r1, d);
+    let polygon = 0.5 * (fx * w + a * fy);
     polygon - 0.5 * r1 * r1 * (angle - fmath::sin(angle))
 }
 
@@ -382,10 +404,9 @@ fn the_chamfer_area_oracle_agrees_with_a_polygon() {
         (1.0, 2.0, 3.0),
         (0.5, 1.0, 2.0),
     ] {
-        let c = ((r1 + d) * (r1 + d) - (d - a) * (d - a)).sqrt() - r1;
-        let s = r1 / (r1 + d);
-        let end = fmath::atan2(s * (c + r1), s * (d - a));
-        let mut pts = vec![(0.0, c), (0.0, 0.0), (a, 0.0)];
+        let (w, _, angle) = chamfer_feet(a, r1, d);
+        let end = PI / 2.0 - angle;
+        let mut pts = vec![(0.0, w), (0.0, 0.0), (a, 0.0)];
         let n = 20_000;
         for i in 1..=n {
             let t = PI / 2.0 + (end - PI / 2.0) * f64::from(i) / f64::from(n);
@@ -1246,9 +1267,9 @@ fn both_rolled(r: f64) -> Option<f64> {
 /// The pin's `carried` (the joint test of `rails_wholly_past`) and its closed form
 /// (`tangent_rollover_supports`) on a lone straight round: both sides of the corner edge of
 /// [`rimmed_bar`] roll over at once. At `r = 1.2` the ball rolls inside both rims together:
-/// the round and the chamfer build at the pin's volumes (pin probe, area-blend-partials1
-/// slice 1: 68.849033180594 and 59.190913877720), the round also at its closed form
-/// ([`both_rolled`]). From `r = 1.3` (past `2 - sqrt(2) / 2`) each side alone would roll but
+/// the round builds at the pin's volume (68.849033180594) and its closed form
+/// ([`both_rolled`]). The chamfer's feet lie 1.2 round each side from the edge (ruling D59);
+/// the pin's are those of the ball's centre (59.190913877720, a foot 1.6 round). From `r = 1.3` (past `2 - sqrt(2) / 2`) each side alone would roll but
 /// no ball touches both rims: the pin refuses (a fillet surface failure) and so does scx, at
 /// the trace's first station.
 #[test]
@@ -1274,9 +1295,15 @@ fn a_round_rolls_over_both_strips_at_once_inside_both_rims() {
     let chamfered = blend(&bar, &asks, &mut cx).unwrap();
     sound(&chamfered.done.body);
     let v = vol(&chamfered.done.body);
+    // each foot 1.2 along its strip and rim round (ruling D59), the section between them the
+    // polygon of the corner, the strips' ends and the feet with the rims' two segments
+    let t = 0.1;
+    let (x, y) = (1.0 + 2.0 * fmath::sin(t), 2.0 * (1.0 - fmath::cos(t)));
+    let taken = 0.5 * (x * x - y * y + 2.0 * y) + 4.0 * (t - fmath::sin(t));
+    let truth = base - L * taken;
     assert!(
-        (v - 59.190_913_877_720).abs() <= 1e-9 * v,
-        "chamfer {v} vs the pin"
+        (v - truth).abs() <= 1e-9 * v,
+        "chamfer {v} vs the held feet's {truth}"
     );
     for r in [1.3, 1.4, 1.6] {
         assert!(both_rolled(r).is_none(), "r {r}");
