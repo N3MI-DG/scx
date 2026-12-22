@@ -142548,3 +142548,17 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+
+## PF6533 as built (2026-12-22)
+
+SolidCraft [43]'s dump: Prove cut the notch with one vertex 0.0325 wide (the check's limit is 0.02),
+Sample clean. The notch's rim arc ends 1e-9 off the sheet's wall. The certified curve-surface search
+finds no sign change there and takes the hit at the curve's end, but gave it the `uv` kept with the
+stretch: the middle of the feet of the whole piece the stretch was cut from, 0.0325 along the wall.
+The merge read that as a crossing past the corner and the vertex recorded its distance. Sample hunts
+by seeds and Newton, whose `uv` is the foot. `nurbs_hits.rs::answer` now gives such a hit the end's
+own foot: the box a monotone piece already proved about the foot of its own end (`Stretch::ends`), so on
+the branch of the surface the search was on, its middle moved onto the extent and measured there against
+the curve's end. One not within the hit's tolerance, or a run with no such box, is `Undecided` at that end;
+no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolean changed.
