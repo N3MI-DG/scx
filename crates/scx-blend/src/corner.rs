@@ -813,7 +813,7 @@ impl BlendOptions {
 /// sharp edge, is not swept where the setback can be honoured: the turn goes where the
 /// mitre's does with that setback, the setback fill (row `PF3149`, 07 §12 rule 4). Whether it
 /// can is decided here, before anything is built, by the fill's own hole
-/// ([`crate::setback::setback_hole`]: the tests that refuse the mitre's setback as too short,
+/// ([`crate::setback::closed_hole`]: the tests that refuse the mitre's setback as too short,
 /// too long or pinched). Where the hole is not laid out the turn is Auto's as without the
 /// setback (swept where that is built) and the setback is named, as at an asked swept turn
 /// (`NotHonoured::SetbackAtSweptTurn`, `crate::blend_with`); not a retry, nothing is built
@@ -840,8 +840,10 @@ fn asked_turn(
     };
     // perf: where a setback is asked at an Auto turn, its hole is laid out here and again by
     // the fill that takes it (row `PF3149`)
+    // on faces neither closed form takes the hole is solved, which no route is chosen by: the
+    // setback is not honoured at an Auto turn there (row `PF6266`)
     let honoured =
-        || set_back() && crate::setback::setback_hole(body, plan, asks, corner, opts).is_ok();
+        || set_back() && crate::setback::closed_hole(body, plan, asks, corner, opts).is_ok();
     let swept = match turn {
         TurnChoice::Mitre => false,
         TurnChoice::Auto => !honoured(),
@@ -5893,7 +5895,8 @@ pub fn setbacks(
     // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
     // `least_setback` chooses
     if curved::general::takes(body, plan, corner) {
-        return curved::general::setbacks(body, plan, asks, corner, opts, budget, stop);
+        let ends = curved::general::ends(body, plan, asks, corner, opts, budget, stop)?;
+        return Ok(ends.into_iter().map(|e| e.set).collect());
     }
     closed_setbacks(body, plan, asks, corner, opts)
 }

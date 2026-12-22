@@ -1292,8 +1292,16 @@ fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
-            let hole =
-                scx_blend::setback_hole(b, &plan, &asks, &corner, &BlendOptions::default()).err();
+            let hole = scx_blend::setback_hole(
+                b,
+                &plan,
+                &asks,
+                &corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .err();
             (s, hole)
         };
         let (want, open) = sets(&body);

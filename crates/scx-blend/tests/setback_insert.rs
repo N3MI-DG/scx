@@ -306,7 +306,16 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
         .iter()
         .find(|c| c.blended().len() == 3)
         .unwrap();
-    let hole = setback_hole(&body, &planned, asks, corner, opts).unwrap();
+    let hole = setback_hole(
+        &body,
+        &planned,
+        asks,
+        corner,
+        opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let k = grown(&body, asks, opts);
     let s = edges.map(|e| {
         hole.setbacks
@@ -389,7 +398,16 @@ fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
             .iter()
             .find(|c| c.blended().len() == 3)
             .unwrap();
-        let hole = setback_hole(&body, &planned, &asks, corner, &BlendOptions::default()).unwrap();
+        let hole = setback_hole(
+            &body,
+            &planned,
+            &asks,
+            corner,
+            &BlendOptions::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let opts = BlendOptions {
             setbacks: hole
                 .setbacks

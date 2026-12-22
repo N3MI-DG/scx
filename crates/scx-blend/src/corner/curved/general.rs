@@ -39,7 +39,7 @@
 //! centre in the plane square to the edge there), and a round's least is the farther of its
 //! two faces'.
 //!
-//! **The section** (slice 2, [`setbacks`]). At the setback `d` chosen along a round's edge
+//! **The section** (slice 2, [`ends`]). At the setback `d` chosen along a round's edge
 //! (the least, the far end's claim, the default and the room as beside quadrics) the ball's
 //! feet `Q_0`, `Q_1` on its two faces solve `Q_0 - s r n_0(Q_0) = Q_1 - s r n_1(Q_1)` with the
 //! centre in the plane square to the edge at its point `d` along it: Newton in the feet's
@@ -50,9 +50,9 @@
 //! path, which may lean off the edge as beside quadrics (row `PF6529`), short of square to it
 //! (`CrossingMiss::Oblique`). A far corner on a
 //! face that is no quadric claims its own least along the edge, solved here too. The hole's
-//! springs on these faces are not built yet: its builders refuse them (`SpringWhy::General`)
-//! up front, before any setback is solved, and the blend refuses such a corner as its route
-//! did (`ViaSetback`), as before these setbacks were found.
+//! springs are built on planes and on nets proved to hold them ([`crate::setback::flat_on`]);
+//! a corner with any other face is refused up front (`SpringWhy::General`), before any
+//! setback is solved.
 //!
 //! **What is owed** ([`Owed::CrossingNewton`](scx_num::cert::Owed::CrossingNewton), a
 //! pending site: Prove takes the same solve). Newton finds a crossing, and a section, on the
@@ -90,7 +90,7 @@ use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{Along, STEPS, ring_bend, ring_parts};
+use super::{Along, CurvedEnd, STEPS, ring_bend, ring_parts};
 use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
@@ -119,8 +119,8 @@ struct Kinds {
     planes: bool,
     /// Every face is a quadric (or a plane).
     quadrics: bool,
-    /// The first face that is not a plane.
-    curved: Option<FaceId>,
+    /// The first face that is neither a plane nor a net.
+    unbuilt: Option<FaceId>,
 }
 
 /// The kinds of the faces at `corner`; `None` where an edge or a face is not in `body`.
@@ -128,7 +128,7 @@ fn kinds(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Kinds> {
     let mut k = Kinds {
         planes: true,
         quadrics: true,
-        curved: None,
+        unbuilt: None,
     };
     for &e in corner.blended().iter().chain(corner.others()) {
         for fin in body.edge(e)?.fins() {
@@ -136,9 +136,13 @@ fn kinds(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Kinds> {
             match plan.surface_of(fin.face, face.surface()) {
                 Surface::Plane(_) => continue,
                 Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => k.planes = false,
+                Surface::Nurbs(_) => {
+                    (k.planes, k.quadrics) = (false, false);
+                    continue;
+                }
                 _ => (k.planes, k.quadrics) = (false, false),
             }
-            k.curved = k.curved.or(Some(fin.face));
+            k.unbuilt = k.unbuilt.or(Some(fin.face));
         }
     }
     Some(k)
@@ -160,13 +164,15 @@ pub(crate) fn free_form(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     kinds(body, plan, corner).is_some_and(|k| !k.quadrics)
 }
 
-/// The first face at `corner` that is not a plane, where [`takes`] holds: the face a hole
-/// there names in refusing its springs (`HoleError::Spring`, `SpringWhy::General`).
-pub(crate) fn curved_face(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
+/// The first face at `corner` that is neither a plane nor a net, where [`takes`] holds: no
+/// spring is built on it, and a hole there names it (`HoleError::Spring`,
+/// `SpringWhy::General`). On a net the flat spring is built where the net is proved to hold it
+/// ([`crate::setback::flat_on`]).
+pub(crate) fn unbuilt_face(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
     if !takes(body, plan, corner) {
         return None;
     }
-    kinds(body, plan, corner)?.curved
+    kinds(body, plan, corner)?.unbuilt
 }
 
 /// One face at the corner: its surface moved to the corner's vertex, `1` or `-1` turning
@@ -227,6 +233,40 @@ impl Station {
         let [nu, nv] = self.dn;
         (self.p - self.n * sr, [du - nu * sr, dv - nv * sr])
     }
+
+    /// The unit direction the foot moves in as the ball's centre moves along the unit `path`
+    /// (square to the normal here): the rail's tangent. The centre's partials span the plane
+    /// square to the normal, and the foot's partials move with the same coefficients. `None`
+    /// where the centre stands still along some way (a ball as tight as the face's own bend).
+    fn rail(&self, sr: f64, path: Vec3) -> Option<Vec3> {
+        let (_, [cu, cv]) = self.centre(sr);
+        let across = cu.cross(cv);
+        let det = across.dot(across);
+        if !(det > 0.0 && det.is_finite()) {
+            return None;
+        }
+        let a = path.cross(cv).dot(across) / det;
+        let b = cu.cross(path).dot(across) / det;
+        let [du, dv] = self.d;
+        Some((du * a + dv * b).normalized()?.as_vec())
+    }
+}
+
+/// A round's end at its setback ([`Net::section`]), from the corner's vertex.
+struct End {
+    /// The ball's centre.
+    centre: Vec3,
+    /// The edge's unit tangent there, away from the vertex.
+    along: Vec3,
+    /// The ball path's unit direction, away from the vertex.
+    path: Vec3,
+    /// The ball's feet on the round's faces.
+    feet: [Vec3; 2],
+    /// The rails' unit tangents at the feet, away from the vertex.
+    rails: [Vec3; 2],
+    /// The edge curve's parameter and point at the setback.
+    param: f64,
+    point: Vec3,
 }
 
 impl Side {
@@ -792,19 +832,19 @@ impl Net<'_> {
     }
 }
 
-/// The setbacks of `corner`'s rounds solved on its faces (module docs, **The section**), in
+/// The ends of `corner`'s rounds solved on its faces (module docs, **The section**), in
 /// the order of its blended edges: each round's least ([`least`]), its default and room as
 /// beside quadrics (`curved_setbacks`: the far end's claim, [`super::claim`], the default
 /// `max(1.5 r, least + r/4)` held to the room; a far corner on a face that is no quadric
 /// solved on its faces, [`far_claim`]), the setback asked or chosen, and its ball's
-/// feet on its two faces at that station ([`Net::section`]).
+/// feet, path and rails at that station ([`Net::section`]).
 ///
 /// # Errors
 ///
 /// As [`least`]; [`SetbackError::TooShort`] for an asked setback under the least,
 /// [`SetbackError::TooLong`] for one past the room or a default that shrinks under the
 /// least; [`SetbackError::NoSection`] where a round's end is not found or fails a check.
-pub(crate) fn setbacks(
+pub(crate) fn ends(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -812,7 +852,7 @@ pub(crate) fn setbacks(
     opts: &BlendOptions,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<EdgeSetback>, SetbackError> {
+) -> Result<Vec<CurvedEnd>, SetbackError> {
     let net = net(body, plan, asks, corner, budget, stop)?;
     let least = net.least(budget, stop)?;
     let v = net.vertex;
@@ -839,7 +879,7 @@ pub(crate) fn setbacks(
                 why: CrossingMiss::NoStation,
             })?
             .lower;
-        let claim = far_claim(body, plan, asks, opts, e, far, budget, stop)?;
+        let (claim, cut) = far_claim(body, plan, asks, opts, e, far, budget, stop)?;
         let room = length - claim - ROOM_MARGIN * crate::chain::accuracy(body, edge);
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
@@ -865,17 +905,29 @@ pub(crate) fn setbacks(
                 opts.asked(e, far).filter(|_| far != v),
             )?,
         };
-        let section = net.section(k, chosen, budget, stop)?;
+        let at = net.section(k, chosen, budget, stop)?;
         let [f0, f1] = round.faces;
         let face = |i: usize| net.parts.faces.get(i).copied().ok_or(not_ring);
-        out.push(EdgeSetback {
-            edge: e,
-            least: Length::from_mm(least),
-            default: Length::from_mm(default),
-            chosen: Length::from_mm(chosen),
-            faces: [face(f0)?, face(f1)?],
-            section,
-            owed: Some(OWED),
+        let home = |p: Vec3| net.parts.at + p;
+        out.push(CurvedEnd {
+            set: EdgeSetback {
+                edge: e,
+                least: Length::from_mm(least),
+                default: Length::from_mm(default),
+                chosen: Length::from_mm(chosen),
+                faces: [face(f0)?, face(f1)?],
+                section: at.feet.map(home),
+                owed: Some(OWED),
+            },
+            radius: r,
+            centre: home(at.centre),
+            along: at.along,
+            path: at.path,
+            rails: at.rails,
+            room,
+            cut,
+            run: [round.start(), at.param],
+            point: home(at.point),
         });
     }
     Ok(out)
@@ -883,7 +935,8 @@ pub(crate) fn setbacks(
 
 /// The far end's claim on round `e`'s edge from `far` ([`super::claim`]): where a face at the
 /// far corner is no quadric, its least along the edge solved on its faces ([`least`]; the
-/// quadrics' far ring reads none of them), else as beside quadrics.
+/// quadrics' far ring reads none of them), else as beside quadrics; and how much of it is
+/// where the far corner's rails cut the round.
 ///
 /// # Errors
 ///
@@ -898,7 +951,7 @@ fn far_claim(
     far: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, SetbackError> {
+) -> Result<(f64, f64), SetbackError> {
     // decided up front, as `super::far_ring`: a far corner on a free-form face is solved
     // on its faces only where it is a ring (one bend, every face beside two of its edges);
     // elsewhere its rounds' rails meet no ring and it claims as beside quadrics (none)
@@ -910,9 +963,11 @@ fn far_claim(
     {
         let least = net_of(body, plan, c, bend, parts, budget, stop)?.least(budget, stop)?;
         let k = c.blended().iter().position(|&x| x == e);
-        return Ok(k.and_then(|k| least.get(k).copied()).unwrap_or(0.0));
+        let cut = k.and_then(|k| least.get(k).copied()).unwrap_or(0.0);
+        return Ok((cut, cut));
     }
-    Ok(super::claim(body, plan, asks, opts, e, far)?.mm())
+    let c = super::claim(body, plan, asks, opts, e, far)?;
+    Ok((c.mm(), c.cut()))
 }
 
 impl Net<'_> {
@@ -929,7 +984,7 @@ impl Net<'_> {
         d: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<[Point3; 2], SetbackError> {
+    ) -> Result<End, SetbackError> {
         let not_ring = SetbackError::NotRing {
             vertex: self.vertex,
         };
@@ -1034,12 +1089,22 @@ impl Net<'_> {
             stray += normal;
         }
         // the ball's path, which its contact circle is square to
-        let [n, feet] = [
-            feet.each_ref().map(|(_, _, p)| p.n),
-            feet.each_ref().map(|(_, _, p)| p.p),
-        ];
+        let n = feet.each_ref().map(|(_, _, p)| p.n);
         runs_along(n, stray, along, round.radius, self.tol).map_err(miss)?;
-        Ok(feet.map(|p| self.parts.at + p))
+        let singular = || miss(CrossingMiss::Singular);
+        let [n0, n1] = n;
+        let path = n0.cross(n1).normalized().ok_or_else(singular)?.as_vec();
+        let path = if path.dot(along) < 0.0 { -path } else { path };
+        let [r0, r1] = feet.each_ref().map(|(_, _, p)| p.rail(sr, path));
+        Ok(End {
+            centre: c,
+            along,
+            path,
+            feet: feet.map(|(_, _, p)| p.p),
+            rails: [r0.ok_or_else(singular)?, r1.ok_or_else(singular)?],
+            param: t,
+            point: station,
+        })
     }
 }
 

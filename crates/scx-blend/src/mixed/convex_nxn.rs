@@ -827,7 +827,7 @@ fn crossing_hole(
     stop: &Stop,
 ) -> Result<SetbackHole, FillError> {
     let v = corner.vertex();
-    let hole = match crate::setback::setback_hole(body, plan, asks, corner, opts) {
+    let hole = match crate::setback::setback_hole(body, plan, asks, corner, opts, budget, stop) {
         Err(HoleError::Setback(SetbackError::TooLong { edge, largest }))
             if opts.asked(edge, v).is_some() =>
         {
@@ -1098,7 +1098,7 @@ fn clear_on_face(
             continue;
         };
         // the springs are the same for a round of a Gn section (`smooth`)
-        let theirs = crate::setback::hole(body, plan, asks, c, opts, true)?;
+        let theirs = crate::setback::hole(body, plan, asks, c, opts, true, budget, stop)?;
         for s in theirs.springs.iter().filter(|s| s.faces.contains(&face)) {
             let mut held = s.controls();
             step(held.len(), budget, stop)?;

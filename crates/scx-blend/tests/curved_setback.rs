@@ -303,6 +303,8 @@ fn d_prism_hole_has_its_spring_on_the_cylinder() {
         &prism.asks,
         prism.corner(),
         &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap();
     assert_eq!(hole.sections.len(), 3);
@@ -1069,7 +1071,15 @@ fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
                 ),
                 other => panic!("{label}: 40 along the arc gave {other:?}"),
             }
-            match setback_hole(&body, &plan, &prism.asks, corner, &BlendOptions::default()) {
+            match setback_hole(
+                &body,
+                &plan,
+                &prism.asks,
+                corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ) {
                 Err(HoleError::Spring {
                     why: SpringWhy::General,
                     ..

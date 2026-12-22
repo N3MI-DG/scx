@@ -12437,6 +12437,10 @@ fn once_routed(
                         },
                     }
                 })?;
+            // setbacks solved on nets owe their proof in either mode (row PF6266)
+            for owed in fill.hole.setbacks.iter().filter_map(|s| s.owed) {
+                cx.scratch.owe(owed, None);
+            }
             fills.push((*vertex, fill));
         }
         // the pin's convex N x N corner of more than four rounds (row PF5933): its n-sided
