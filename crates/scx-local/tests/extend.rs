@@ -524,7 +524,8 @@ fn a_cone_s_parallel_moves_along_its_generators() {
 /// The quarter cone above, its ruling at angle 0 grown by 2 (solidcore#33017): every point of
 /// the new edge 2 from the ruling across the cone. Unrolled, the strip added is the rectangle on
 /// the ruling, its ends square to it: `2 slant`. The arcs beside it are kept and each run on
-/// along its geodesic, an edge of its own. Grown 100: refused.
+/// along its geodesic, an edge of its own. No distance is too far for it: 100 on, its lower corner
+/// has turned `atan(100 / 20) / sin a`, 157 degrees of the 270 open.
 #[test]
 fn a_cone_s_ruling_moves_the_distance_all_along() {
     let a = PI / 6.0;
@@ -533,24 +534,31 @@ fn a_cone_s_ruling_moves_the_distance_all_along() {
     let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
     let rad = |v: f64| 10.0 + k * v;
     let ruling = edge_through(&b, [rad(5.0), 0.0, 5.0]);
-    let out = natural(&b, ruling, 2.0);
     let slant = 10.0 / fmath::cos(a);
-    let want = (PI / 4.0 * (rad(0.0) + rad(10.0)) + 2.0) * slant;
-    assert!(
-        rel(total_area(&out), want) < 1e-7,
-        "{} {want}",
-        total_area(&out)
-    );
-    assert_eq!(counts(&out), (1, 6, 6));
-    assert_eq!(class(&out), Class::Sheet);
-    // unrolled, a point `rho` from the apex and `theta` round lies at the angle `theta sin a`
-    for p in far_edge(&out, |p| p.y < -0.1, 20) {
-        let ring = (p.x * p.x + p.y * p.y).sqrt();
-        let at = ring / fmath::sin(a) * fmath::sin(-fmath::atan2(p.y, p.x) * fmath::sin(a));
-        assert!((at - 2.0).abs() < 1e-5, "{at} at {p:?}");
+    for d in [2.0, 15.0, 60.0, 100.0] {
+        let done = run(&b, &[ruling], d, Continuation::Natural).unwrap();
+        met_all_along(&done, &format!("{d}"));
+        let out = done.body;
+        let want = (PI / 4.0 * (rad(0.0) + rad(10.0)) + d) * slant;
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-7, "{d}: {got} {want}");
+        assert_eq!(counts(&out), (1, 6, 6), "{d}");
+        assert_eq!(class(&out), Class::Sheet);
+        // unrolled, a point `rho` from the apex and `theta` round lies at the angle `theta sin a`
+        for p in far_edge(&out, |p| p.y < -0.1, 20) {
+            let ring = (p.x * p.x + p.y * p.y).sqrt();
+            let at = ring / fmath::sin(a) * fmath::sin(-fmath::atan2(p.y, p.x) * fmath::sin(a));
+            assert!((at - d).abs() < 1e-5, "{at} at {p:?}");
+        }
+        // each side runs on square to the ruling, straight when unrolled, to its corner
+        for along in [rad(0.0) / fmath::sin(a), rad(10.0) / fmath::sin(a)] {
+            let (rho, round) = (along.hypot(d), fmath::atan2(d, along) / fmath::sin(a));
+            let ring = rho * fmath::sin(a);
+            let z = rho * fmath::cos(a) - rad(0.0) / k;
+            let corner = [ring * fmath::cos(round), -ring * fmath::sin(round), z];
+            assert!(near_vertex(&out, corner, 1e-5), "{d}: {corner:?}");
+        }
     }
-    let err = run(&b, &[ruling], 100.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// The cap of the sphere of radius 4 above latitude 30 degrees (a seam, a pole) grown by 0.8
@@ -581,7 +589,8 @@ fn a_sphere_s_cap_grows_down_its_meridians() {
 /// meridian at longitude 0 grown by 1 (solidcore#33017): every point of the new edge 1 from it
 /// across the sphere, so on the small circle `R sin(1/R)` from the meridian's plane. The strip
 /// added lies between two great circles square to the meridian, π/3 apart:
-/// `(π/3)·R²·sin(1/R)`. Grown 100: refused.
+/// `(π/3)·R²·sin(1/R)`. A quarter of the way round the sphere (`R π/2`, 6.28) all the new points
+/// meet in one: up to it the edge moves all along, past it no edge does. Grown 100: refused.
 #[test]
 fn a_sphere_s_meridian_moves_the_distance_all_along() {
     let r = 4.0;
@@ -592,18 +601,33 @@ fn a_sphere_s_meridian_moves_the_distance_all_along() {
         [r * cl * fmath::cos(lon), r * cl * fmath::sin(lon), r * sl]
     };
     let meridian = edge_through(&b, at(0.0, 0.4));
-    let out = natural(&b, meridian, 1.0);
-    let off = fmath::sin(1.0 / r);
-    let want = r * r * (PI / 2.0 * fmath::sin(PI / 3.0) + PI / 3.0 * off);
-    assert!(
-        rel(total_area(&out), want) < 1e-7,
-        "{} {want}",
-        total_area(&out)
-    );
-    assert_eq!(class(&out), Class::Sheet);
-    for p in far_edge(&out, |p| p.y < -0.5, 20) {
-        assert!((p.y + r * off).abs() < 1e-5, "{p:?}");
+    for d in [1.0, 3.0, 6.0] {
+        let done = run(&b, &[meridian], d, Continuation::Natural).unwrap();
+        met_all_along(&done, &format!("{d}"));
+        let out = done.body;
+        let off = fmath::sin(d / r);
+        let want = r * r * (PI / 2.0 * fmath::sin(PI / 3.0) + PI / 3.0 * off);
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-7, "{d}: {got} {want}");
+        assert_eq!(class(&out), Class::Sheet);
+        for p in far_edge(&out, |p| (p.y + r * off).abs() < 0.01, 20) {
+            assert!((p.y + r * off).abs() < 1e-5, "{d}: {p:?}");
+        }
+        // each side runs on along its great circle, square to the meridian, to its corner
+        for lat in [0.0, PI / 3.0] {
+            let [x, _, z] = at(0.0, lat);
+            let c = fmath::cos(d / r);
+            assert!(near_vertex(&out, [x * c, -r * off, z * c], 1e-5), "{d}");
+        }
     }
+    let past = run(&b, &[meridian], 6.5, Continuation::Natural).unwrap();
+    let folds = |w: &scx_brep::op::Warning| {
+        use scx_brep::op::{NotAllAlong, WarningKind};
+        let why = NotAllAlong::Folds;
+        matches!(w.kind, WarningKind::DistanceAtMiddle { why: y, .. } if y == why)
+    };
+    let said = &past.report.warnings;
+    assert!(said.iter().any(folds), "{said:?}");
     let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
@@ -1303,6 +1327,12 @@ fn compound_arch() -> Brep {
         ]
     };
     loft(&[section(0.0), section(10.0)])
+}
+
+/// A vertex of `b` within `tol` of `p`.
+fn near_vertex(b: &Brep, [x, y, z]: [f64; 3], tol: f64) -> bool {
+    let p = Point3::new(x, y, z);
+    b.vertices().any(|v| v.point().distance(p) < tol)
 }
 
 fn has_vertex(b: &Brep, p: [f64; 3]) -> bool {

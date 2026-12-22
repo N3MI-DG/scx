@@ -237,6 +237,9 @@ pub enum ExtendRefusal {
     TooFar(EdgeId),
     /// The face's grown loops cross or touch.
     Crosses(FaceId),
+    /// The grown face would run a whole turn or more round its surface's axis or its tube, onto
+    /// itself.
+    Laps(FaceId),
     /// The edge's offset along its curved face folds over itself: the distance is past the
     /// edge's radius of curvature on the surface (the pin's "the offset folds over itself").
     Folds(EdgeId),
@@ -2651,6 +2654,7 @@ impl Grow<'_, '_> {
         let tried = self.curved_trim(picked, proofs, how).and_then(|plan| {
             let (made, changes, _) = build(sheet, &plan, cx)?;
             check_loops(&made, &plan.faces)?;
+            curved::laps(sheet, &made, &plan.faces)?;
             Ok((made, changes))
         });
         match tried {
@@ -3826,6 +3830,7 @@ fn not_all_along(err: LocalError) -> Result<NotAllAlong, LocalError> {
         LocalError::Refused(LocalRefusal::Extend(r)) => match r {
             R::Folds(_) => NotAllAlong::Folds,
             R::TooFar(_) => NotAllAlong::PastSurface,
+            R::Wraps(_) | R::Laps(_) => NotAllAlong::Laps,
             R::NeverMeets(_) | R::Flips(_) | R::Crosses(_) => NotAllAlong::Outline,
             _ => NotAllAlong::NotBuilt,
         },

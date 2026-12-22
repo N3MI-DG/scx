@@ -1226,6 +1226,8 @@ pub enum NotAllAlong {
     PastSurface,
     /// The offset does not meet the edges beside it, or the grown outline would cross itself.
     Outline,
+    /// The face would run the whole way round its surface and lap itself.
+    Laps,
     /// The offset was not found within a tenth of the tolerance, or it was proved off the
     /// surface.
     NotExact,

@@ -494,7 +494,8 @@ impl Grow<'_, '_> {
             }
         } else {
             let dom = analytic_probe(f, &s, GROWTH * self.d, self.work.body.resolution())?;
-            (None, self.trimmed(&s, &dom, &o, proofs)?)
+            let trim = self.trimmed(&s, &dom, &o, proofs);
+            (None, trim.map_err(|err| run_out(&s, &dom, face, err))?)
         };
         // The grown trim must not cross its own outline (the pin's `crosses_itself`).
         self.crosses_itself(&trim.fresh, &trim.kept, face, proofs)?;
@@ -1149,9 +1150,15 @@ fn analytic_probe(
 /// Region `from` of analytic surface `s` grown across each side as the pin's
 /// `analytic_extended_sides` grows it ([`crate::delete::extended::grown`]), the turn round the
 /// axis and a torus's turn round its tube decided apart, as the pin's frame keeps them
-/// (`quarter`, `tube_left`): round the axis no more than a quarter of the turn the region
-/// leaves open, so it never laps itself, never past an apex or a pole, round the tube no more
-/// than half the tube's turn it leaves open. A direction the region closes within `gap` (a
+/// (`quarter`, `tube_left`), never past an apex or a pole. Round the axis and round the tube each
+/// side has all of the turn the region leaves open, less `gap`, whatever the distance: a geodesic
+/// out of the box there has come round to the face's other side, so the run-out is the face
+/// lapping itself ([`run_out`]) and never the box's size. The pin's quarter of the open turn (half
+/// of a tube's) stops the ruling of a quarter cone of 30 degrees 0.67 of its lower slant away,
+/// where the cone sets no limit. Both sides grown may add up to more than a turn, which the made
+/// face is read for ([`laps`]); a start's foot is still the face's own, the lowest in the box
+/// ([`scx_surface::Surface::invert`]), the low side being short of a turn below the face's high
+/// one by `gap`. A direction the region closes within `gap` (a
 /// length, [`crate::delete::extended::arc_left`], [`crate::delete::extended::tube_left`]) is
 /// that whole turn: its own ends where they are no narrower than the period and the geodesic
 /// takes them for a period apart ([`spans_period`], bit for bit), else one period from its low
@@ -1163,12 +1170,16 @@ fn analytic_probe(
 /// `None` as `grown`'s.
 fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d> {
     use crate::delete::extended::{arc_left, grown, tube_left};
-    let round = arc_left(s, from) <= gap;
-    let tube = tube_left(s, from) <= gap;
+    let (arc, tube_arc) = (arc_left(s, from), tube_left(s, from));
+    let (round, tube) = (arc <= gap, tube_arc <= gap);
     let g = grown(s, from, ext, round)?;
     let dom = s.domain();
-    let turn = |closed: bool, kind: ParamDomain, side: Extent1d, open: (f64, f64)| match kind {
-        ParamDomain::Periodic { period, base, .. } if closed => {
+    let turn = |left: f64, kind: ParamDomain, side: Extent1d, open: (f64, f64)| match kind {
+        ParamDomain::Periodic { period, .. } if left > gap => {
+            let by = (period - side.length()) * (1.0 - gap / left);
+            (side.min() - by, side.max() + by)
+        }
+        ParamDomain::Periodic { period, base, .. } => {
             // A period to the geodesic (`spans_period`) and no narrower than the period: the
             // start's foot is found on a side short of it only within its bounds, so one just
             // below `lo` (the seam's rounding) would be no foot
@@ -1189,9 +1200,50 @@ fn probe_box(s: &Surface, from: Extent2d, ext: f64, gap: f64) -> Option<Extent2d
         }
         _ => open,
     };
-    let (ua, ub) = turn(round, dom.u, from.x_interval(), (g.x_min(), g.x_max()));
-    let (va, vb) = turn(tube, dom.v, from.y_interval(), (g.y_min(), g.y_max()));
+    let (ua, ub) = turn(arc, dom.u, from.x_interval(), (g.x_min(), g.x_max()));
+    let (va, vb) = turn(tube_arc, dom.v, from.y_interval(), (g.y_min(), g.y_max()));
     Extent2d::from_bounds(ua, va, ub, vb)
+}
+
+/// The refusal `err` of a trim grown on analytic surface `s` over `dom` ([`probe_box`]), a
+/// geodesic out of the box ([`ExtendRefusal::TooFar`]) read for what it met: the box's sides
+/// along `v` lie three times the distance off, so but for a pole or an apex there the geodesic
+/// has come round to the face's other side, [`ExtendRefusal::Laps`].
+fn run_out(s: &Surface, dom: &Extent2d, face: FaceId, err: LocalError) -> LocalError {
+    use crate::error::LocalRefusal;
+    let far = matches!(
+        err,
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::TooFar(_)))
+    );
+    let pole = match s.domain().v {
+        ParamDomain::Periodic { .. } => false,
+        ParamDomain::Bounded(v) => dom.y_min() <= v.min() || dom.y_max() >= v.max(),
+        ParamDomain::AtLeast { from, .. } => dom.y_min() <= from,
+        ParamDomain::AtMost { to, .. } => dom.y_max() >= to,
+        _ => false,
+    };
+    if far && !pole {
+        ExtendRefusal::Laps(face).into()
+    } else {
+        err
+    }
+}
+
+/// Refuses ([`ExtendRefusal::Laps`]) a face of `made` among `faces` grown to a whole turn round
+/// its surface's axis or tube, within the resolution, that `sheet`'s was short of.
+pub(super) fn laps(sheet: &Brep, made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+    use crate::delete::extended::whole_turn;
+    let gap = made.resolution().xsect().mm();
+    let closed = |b: &Brep, f: FaceId| {
+        let face = b.face(f)?;
+        Some(whole_turn(face.surface(), face.uv_extent()?, gap))
+    };
+    for &f in faces {
+        if closed(made, f) == Some(true) && closed(sheet, f) != Some(true) {
+            return Err(ExtendRefusal::Laps(f).into());
+        }
+    }
+    Ok(())
 }
 
 /// A geodesic offset's or geodesic's refusal as the extension's: an offset folding over itself
@@ -1356,9 +1408,8 @@ mod tests {
     }
 
     /// A torus face a quarter of the way round the axis and the whole way round its tube
-    /// (review 1218zzBP): closed round the tube, its probe still grows round the axis, by
-    /// 3 / 8 radians at the inner equator's radius 8 (a quarter of the open turn caps it at
-    /// 3 pi / 8), and keeps its tube's whole turn bit for bit. The geodesic of length 1 leaving
+    /// (review 1218zzBP): closed round the tube, its probe still grows round the axis, into
+    /// the open turn, and keeps its tube's whole turn bit for bit. The geodesic of length 1 leaving
     /// its `u = 0` meridian at the inner equator (t = 0.5) to the left runs round the inner
     /// equator by 1 / 8 radians, to (8 cos(1/8), -8 sin(1/8), 0) = (7.93758, -0.99740, 0):
     /// out of the face, inside the probe. Frozen round the axis (the probe before this row,
