@@ -830,6 +830,15 @@ fn ring_bend(plan: &Plan, corner: &Corner) -> Option<Bend> {
     }
 }
 
+/// Which way a round of `bend` puts its ball from a face, along the face's normal out of the
+/// material: `1` into it (a convex edge's), `-1` out of it (a concave edge's).
+const fn sign_of(bend: Bend) -> f64 {
+    match bend {
+        Bend::Convex => 1.0,
+        Bend::Concave => -1.0,
+    }
+}
+
 /// [`ring`] and [`far_ring`]: the corner's blended edges as rounds of their asks' radii, its
 /// other edges (none at a [`ring`]) as rounds of radius zero ([`ring_parts`]), its faces
 /// as quadrics where one at least is curved.
@@ -840,7 +849,7 @@ fn ring_of(
     corner: &Corner,
     bend: Bend,
 ) -> Option<Ring> {
-    let parts = ring_parts(body, plan, asks, corner, bend)?;
+    let parts = ring_parts(body, plan, asks, corner)?;
     let surface = |f: FaceId| body.face(f).map(|x| plan.surface_of(f, x.surface()));
     parts
         .faces
@@ -861,7 +870,7 @@ fn ring_of(
         at: parts.at,
         sides,
         rounds: parts.rounds,
-        s: parts.s,
+        s: sign_of(bend),
     })
 }
 
@@ -873,8 +882,6 @@ struct Parts {
     faces: Vec<FaceId>,
     /// The rounds, their faces indices into `faces`.
     rounds: Vec<Round>,
-    /// `1` at a convex corner, `-1` at a concave one.
-    s: f64,
 }
 
 /// `1` where `id`'s normal points out of the material (its front a void, its back a solid),
@@ -893,13 +900,7 @@ fn face_out(body: &Brep, id: FaceId) -> Option<f64> {
 /// radius zero, whose rails are the edges themselves, and its faces: `None` where an edge
 /// is not between two faces or is closed, a face is not beside exactly two of the edges, a
 /// round's ask is not a circle of a radius, or there are fewer than three edges.
-fn ring_parts(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    corner: &Corner,
-    bend: Bend,
-) -> Option<Parts> {
+fn ring_parts(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Parts> {
     let v = corner.vertex();
     let at = body.vertex(v).map(scx_brep::Vertex::point)?;
     let mut ids: Vec<FaceId> = Vec::new();
@@ -956,15 +957,10 @@ fn ring_parts(
             forward: a == v,
         });
     }
-    let s = match bend {
-        Bend::Convex => 1.0,
-        Bend::Concave => -1.0,
-    };
     Some(Parts {
         at,
         faces: ids,
         rounds,
-        s,
     })
 }
 

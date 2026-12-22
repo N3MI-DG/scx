@@ -15,7 +15,7 @@
 //! **The crossing.** On face `i` the rails of `a` and `b` cross at the point `P = S_i(u_i,
 //! v_i)` whose ball centres `P - s r_a n_i(P)` and `P - s r_b n_i(P)` are the centres of
 //! balls touching `A` and `B` too: `Q_a - s r_a n_A(Q_a)` and `Q_b - s r_b n_B(Q_b)` for
-//! feet `Q_a` on `A` and `Q_b` on `B` (`s` 1 at a convex corner, -1 at a concave one). Six
+//! feet `Q_a` on `A` and `Q_b` on `B` (`s` 1 for a convex round, -1 for a concave one). Six
 //! equations in the six parameters of `P`, `Q_a` and `Q_b`, solved by Newton in those
 //! parameters from the vertex's feet on the three surfaces (each the surface's nearest point
 //! to the vertex, [`Surface::invert`]), the Jacobian from the surfaces' second derivatives
@@ -90,11 +90,11 @@ use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{Along, CurvedEnd, STEPS, ring_bend, ring_parts};
+use super::{Along, CurvedEnd, STEPS, ring_bend, ring_parts, sign_of};
 use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
-use crate::{Bend, BlendAsk, Corner, Plan};
+use crate::{BlendAsk, Corner, Plan};
 
 /// The proof every least and section solved here owes (module docs, **What is owed**): a
 /// pending site, so Prove takes the same solve and reports it as Sample does
@@ -483,15 +483,15 @@ fn from_surface(e: SurfaceError, face: FaceId) -> SetbackError {
 }
 
 /// The corner's ring on its faces ([`net`]): its rounds and faces, each face's surface and
-/// each round's edge moved to the vertex, the vertex's certified foot on each face, `1` at a
-/// convex corner and `-1` at a concave one, the body's resolution, and what Newton stops at:
+/// each round's edge moved to the vertex, the vertex's certified foot on each face, the body's resolution, and what Newton stops at:
 /// `1e-13` of the rounds' largest radius (at least 1), and the rounding of what it reads.
 struct Net<'a> {
     body: &'a Brep,
     vertex: VertexId,
     parts: super::Parts,
     sides: Vec<Side>,
-    s: f64,
+    /// Each round's side ([`super::sign_of`]), in the ring's order.
+    signs: Vec<f64>,
     tol: f64,
     target: f64,
 }
@@ -514,12 +514,35 @@ fn net<'a>(
     let not_ring = SetbackError::NotRing {
         vertex: corner.vertex(),
     };
-    let bend = ring_bend(plan, corner).ok_or(not_ring)?;
-    let parts = ring_parts(body, plan, asks, corner, bend).ok_or(not_ring)?;
-    net_of(body, plan, corner, bend, parts, budget, stop)
+    let (parts, signs) = ring_signs(body, plan, asks, corner).ok_or(not_ring)?;
+    net_of(body, plan, corner, signs, parts, budget, stop)
 }
 
-/// [`net`] from the corner's bend and ring parts, found up front ([`net`], [`far_claim`]).
+/// The ring of `corner` and each round's side: its rounds all of one bend ([`ring_bend`]), or
+/// every edge there rounded, convex and concave alike (a ridge crossing's). `None` elsewhere.
+fn ring_signs(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<(super::Parts, Vec<f64>)> {
+    let one = ring_bend(plan, corner);
+    if one.is_none() && !corner.others().is_empty() {
+        return None;
+    }
+    let parts = ring_parts(body, plan, asks, corner)?;
+    let signs = parts
+        .rounds
+        .iter()
+        .map(|r| {
+            one.or_else(|| super::super::bend_of(plan, r.edge))
+                .map(sign_of)
+        })
+        .collect::<Option<Vec<f64>>>()?;
+    Some((parts, signs))
+}
+
+/// [`net`] from the rounds' sides and ring parts, found up front ([`net`], [`far_claim`]).
 ///
 /// # Errors
 ///
@@ -528,17 +551,13 @@ fn net_of<'a>(
     body: &'a Brep,
     plan: &Plan,
     corner: &Corner,
-    bend: Bend,
+    signs: Vec<f64>,
     mut parts: super::Parts,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Net<'a>, SetbackError> {
     let v = corner.vertex();
     let not_ring = SetbackError::NotRing { vertex: v };
-    let s = match bend {
-        Bend::Convex => 1.0,
-        Bend::Concave => -1.0,
-    };
     let home = Affine::translation(Point3::ORIGIN - parts.at);
     let mut sides = Vec::with_capacity(parts.faces.len());
     for &id in &parts.faces {
@@ -585,7 +604,7 @@ fn net_of<'a>(
         vertex: v,
         parts,
         sides,
-        s,
+        signs,
         tol,
         target: 1e-13 * size + ROUNDING * far,
     })
@@ -619,12 +638,12 @@ impl Net<'_> {
         let Self {
             parts,
             sides,
-            s,
+            signs,
             tol,
             target,
             ..
         } = self;
-        let (s, tol, target) = (*s, *tol, *target);
+        let (tol, target) = (*tol, *target);
         let not_ring = SetbackError::NotRing {
             vertex: self.vertex,
         };
@@ -651,7 +670,8 @@ impl Net<'_> {
                 sides.get(if f0 == i { f1 } else { f0 }).ok_or(not_ring)
             };
             let (fa, fb) = (other(ra)?, other(rb)?);
-            let (sa, sb) = (s * ra.radius, s * rb.radius);
+            let sign = |k: usize| signs.get(k).copied().ok_or(not_ring);
+            let (sa, sb) = (sign(ka)? * ra.radius, sign(kb)? * rb.radius);
             let mut x = [
                 side.seed.x,
                 side.seed.y,
@@ -953,15 +973,14 @@ fn far_claim(
     stop: &Stop,
 ) -> Result<(f64, f64), SetbackError> {
     // decided up front, as `super::far_ring`: a far corner on a free-form face is solved
-    // on its faces only where it is a ring (one bend, every face beside two of its edges);
+    // on its faces only where it is a ring (every face beside two of its edges, one bend or every edge rounded);
     // elsewhere its rounds' rails meet no ring and it claims as beside quadrics (none)
     if opts.asked(e, far).is_none()
         && let Some(c) = plan.corners().iter().find(|c| c.vertex() == far)
         && free_form(body, plan, c)
-        && let Some(bend) = ring_bend(plan, c)
-        && let Some(parts) = ring_parts(body, plan, asks, c, bend)
+        && let Some((parts, signs)) = ring_signs(body, plan, asks, c)
     {
-        let least = net_of(body, plan, c, bend, parts, budget, stop)?.least(budget, stop)?;
+        let least = net_of(body, plan, c, signs, parts, budget, stop)?.least(budget, stop)?;
         let k = c.blended().iter().position(|&x| x == e);
         let cut = k.and_then(|k| least.get(k).copied()).unwrap_or(0.0);
         return Ok((cut, cut));
@@ -1011,7 +1030,7 @@ impl Net<'_> {
             self.sides.get(f0).ok_or(not_ring)?,
             self.sides.get(f1).ok_or(not_ring)?,
         );
-        let sr = self.s * round.radius;
+        let sr = self.signs.get(k).ok_or(not_ring)? * round.radius;
         let foot = |side: &Side, x: Point3, budget: &mut Budget| {
             side.surface
                 .invert(x, None, None, budget, stop)

@@ -45,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::ExactRound;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{Cylinder, Surface, pcurve_of};
@@ -730,12 +730,12 @@ fn lifted(arc: &[[f64; 4]], z: Vec3, lift: &[f64; 4]) -> Option<Crv> {
 }
 
 /// Whether `corner` (already the convex N x N corner of more than four ball rounds along
-/// lines between planes, no face's corner concave: [`crate::corner::mixed_convex_nxn`]) is
+/// lines between planes or NURBS faces, no face's corner concave: [`crate::corner::mixed_convex_nxn`]) is
 /// the crossing of two convex ridges over four valleys (row `PF5994`): eight rounds, in the
 /// faces' loop about the vertex convex and concave in turn. Only the rounds' own kinds and
 /// order are asked, not the angle between a ridge's two halves: no dimension of the body turns
 /// one class into the other while its rounds stay as they are (row `PF6121`). Work: the loop.
-fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+pub(crate) fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let v = corner.vertex();
     let blended = corner.blended();
     if blended.len() != 8 {
@@ -863,7 +863,7 @@ fn crossing_hole(
             asks,
             opts,
             [spring.from, spring.to],
-            face,
+            (face, spring.normals[0]),
             tri,
             v,
             budget,
@@ -969,7 +969,7 @@ fn asked_room(
     let Some(c) = set_back_at(body, plan, asks, opts, far, budget, stop)? else {
         return Ok(largest);
     };
-    let theirs = unasked_least(body, plan, asks, c, e).map_err(HoleError::Setback)?;
+    let theirs = unasked_least(body, plan, asks, c, e, budget, stop).map_err(HoleError::Setback)?;
     let span = span_room(body, e).map_err(HoleError::Setback)?;
     Ok(Length::from_mm(largest.mm().min(span - theirs)))
 }
@@ -1014,10 +1014,45 @@ fn set_back_at<'p>(
     Ok(set_back.then_some(c))
 }
 
+/// Points whose hull holds the rail on `face`, the surface `net`, of the round `planned`
+/// along `edge`: the control points of the net over each span's uv box, which is certified to
+/// hold the ball's exact feet ([`scx_surface::blend::RailSpan::cells`]). `None` where the
+/// round has no such spans on the face, or a weight is not positive.
+fn rail_hull(
+    net: &NurbsSurface<3>,
+    planned: &crate::Planned,
+    edge: EdgeId,
+    face: FaceId,
+) -> Option<Vec<Point3>> {
+    let mut out = Vec::new();
+    for run in planned.trace()?.runs().iter().filter(|r| r.edge() == edge) {
+        let k = run.faces().iter().position(|&f| f == face)?;
+        for span in run.spans() {
+            // a march may run past the face's end: only the net's own part is on the face
+            let cell = span.cells().get(k)?.intersect(net.domain())?;
+            let part = net.restrict(&cell).ok()?;
+            let positive = |w: &f64| *w > 0.0;
+            if !part
+                .weights()
+                .is_none_or(|w| w.points().iter().all(positive))
+            {
+                return None;
+            }
+            out.extend(
+                part.points()
+                    .points()
+                    .iter()
+                    .map(|&p| Point3::from_array(p)),
+            );
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Spring triangle `tri` (its ends and its rails' crossing, which hold it) at vertex `v` on
 /// plane `face`, between the rounds along `own`, clear of what else is on the face (t2
 /// 1221zzRT): of each of the face's edges but `own` by more than its round's rail reach there
-/// (zero for a sharp edge), and of the springs of the set-back corners ([`set_back_at`]) at
+/// (zero for a sharp edge; on a NURBS face of the hull of the edge and its rail, [`rail_hull`]), and of the springs of the set-back corners ([`set_back_at`]) at
 /// the face's other vertices. Each spring is held by the hull of all its controls, and a
 /// contact is decided exactly ([`hull_gap`], t2 1221zzTZ); clear is by more than the body's
 /// accuracy, under which the points themselves are not told apart.
@@ -1034,7 +1069,7 @@ fn clear_on_face(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     own: [EdgeId; 2],
-    face: FaceId,
+    (face, proved): (FaceId, Option<Vec3>),
     tri: [Point3; 3],
     v: VertexId,
     budget: &mut Budget,
@@ -1042,10 +1077,12 @@ fn clear_on_face(
 ) -> Result<(), FillError> {
     let blocked = HoleError::SpringClearance { face };
     let f = body.face(face).ok_or(blocked)?;
-    let Surface::Plane(plane) = f.surface() else {
-        return Err(blocked.into());
+    // on a net, seen along the normal proved along the spring: what is apart so seen is apart
+    let n = match (f.surface(), proved) {
+        (Surface::Plane(plane), _) => Vec3::from(plane.normal(Point2::new(0.0, 0.0))),
+        (_, Some(n)) => n,
+        _ => return Err(blocked.into()),
     };
-    let n = Vec3::from(plane.normal(Point2::new(0.0, 0.0)));
     let apart = body.resolution().approx().mm();
     let clear = |held: &[Point3], reach: f64| match hull_gap(&tri, held, n) {
         Some(gap) if gap > reach + apart => Ok(()),
@@ -1065,6 +1102,15 @@ fn clear_on_face(
         let (pa, pb) = (pa.point(), pb.point());
         if line_away(body, edge.id(), a).is_none() {
             return Err(blocked.into());
+        }
+        if let (Surface::Nurbs(net), Some(planned)) =
+            (f.surface(), crate::corner::planned_of(plan, edge.id()))
+        {
+            let mut strip = vec![pa, pb];
+            strip.extend(rail_hull(net, planned, edge.id(), face).ok_or(blocked)?);
+            step(strip.len(), budget, stop)?;
+            clear(&strip, 0.0)?;
+            continue;
         }
         let reach = if crate::corner::planned_of(plan, edge.id()).is_some() {
             let mut most = 0.0_f64;
@@ -1252,10 +1298,10 @@ fn over_one_axis(
     let hole = &fill.hole;
     let mut d = Vec3::new(0.0, 0.0, 0.0);
     for s in &hole.springs {
-        let Some(Surface::Plane(p)) = body.face(s.faces[0]).map(|f| f.surface().clone()) else {
+        let Some(n) = crate::fill::spring_outward(body, s.faces[0], s.normals[0]) else {
             return Ok(false);
         };
-        d += Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+        d += n;
     }
     let Some(d) = d.normalized().map(scx_num::math::UnitVec3::as_vec) else {
         return Ok(false);

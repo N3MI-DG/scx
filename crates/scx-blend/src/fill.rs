@@ -520,7 +520,7 @@ const RAIL_STRAY: f64 = 1.0e-3;
 
 /// The unit normal out of the solid of `face` along a spring: the one proved on a net
 /// ([`Spring::normals`]), else the plane's.
-fn spring_outward(body: &Brep, face: FaceId, proved: Option<Vec3>) -> Option<Vec3> {
+pub(crate) fn spring_outward(body: &Brep, face: FaceId, proved: Option<Vec3>) -> Option<Vec3> {
     let Some(n) = proved else {
         return outward(body, face);
     };

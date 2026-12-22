@@ -444,6 +444,49 @@ fn the_outside_rounds_on_the_nurbs_twin_need_no_promotion() {
     twin_as_analytic(0.0, 1.0, true, Proofs::Sample, false);
 }
 
+/// Rows `PF6266`, `PF6017`: every edge of the join's NURBS twin rounded, each crossing set back
+/// past its rails' crossings on the nets themselves, at the exact angle and at Brett's point,
+/// is the join's own: sound, of as many faces and the same volume.
+fn both_on_twin(off: f64, r: f64, promote: bool) {
+    let body = joined(exact_deg() + off);
+    let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let want = round_edges(&body, edges.clone(), r, Proofs::Sample, true).unwrap();
+    let got = round_edges(&twin, edges, r, Proofs::Sample, promote)
+        .unwrap_or_else(|e| panic!("off {off:e} r {r} promote {promote}: {e}: {e:?}"));
+    let report = crate::sc::with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    println!(
+        "off {off:e} r {r} promote {promote}: volume {} against {}, {} faces against {}",
+        vol(&got),
+        vol(&want),
+        got.faces().count(),
+        want.faces().count()
+    );
+    assert!(
+        report.list.is_empty() && report.class == scx_check::Class::Solid,
+        "{:?}",
+        report.list
+    );
+    assert_eq!(got.faces().count(), want.faces().count());
+    let within = area(&want) * Document::default().resolution().approx().mm();
+    assert!((vol(&got) - vol(&want)).abs() <= within);
+}
+
+#[test]
+fn every_edge_rounded_on_the_nurbs_twin_is_the_planes() {
+    both_on_twin(0.0, 1.0, true);
+}
+
+#[test]
+fn every_edge_rounded_on_the_nurbs_twin_needs_no_promotion() {
+    both_on_twin(0.0, 1.0, false);
+}
+
+#[test]
+fn every_edge_rounded_on_the_nurbs_twin_at_the_reported_point_is_the_planes() {
+    both_on_twin(-1e-4, 0.87, true);
+}
+
 /// The volume of the join at the exact angle with every edge rounded r 1 (Sample and Prove
 /// alike), measured once the closed-form checks of [`both_rounded`] passed: a regression
 /// record, not a truth (t2 1221zzRT), of the patch whose two derivatives across each inner side
