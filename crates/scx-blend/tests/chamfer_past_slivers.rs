@@ -76,3 +76,21 @@ fn a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides() {
         );
     }
 }
+
+/// Row `PF6539`'s control: deep enough to pass over the wall's top, 15 above the window, the
+/// chamfer 16 builds with whole corners. What it takes is the wedge between the sides' planes
+/// under the top, `2 (15 + m x) min(15, 16 - x)` over the thickness: `1290 + 377 m / 3`.
+#[test]
+fn a_window_chamfer_over_the_wall_s_top_takes_the_wedge_between_the_sides() {
+    for m in [0.2, 0.5] {
+        let b = wall_with_window(m, WALL);
+        let e = [edge_at(&b, [0.0, 0.0, CEILING])];
+        for blend in [chamfer, chamfer_cut_under] {
+            let done = blend(&b, &e, 16.0).unwrap_or_else(|e| panic!("m {m}: {e:?}"));
+            sound(&format!("m {m}"), &done);
+            let (took, want) = (vol(&b) - vol(&done), 1290.0 + 377.0 * m / 3.0);
+            assert!((took - want).abs() < 1e-6, "m {m}: {took} against {want}");
+            assert_eq!(done.faces().len(), 10, "m {m}: faces");
+        }
+    }
+}
