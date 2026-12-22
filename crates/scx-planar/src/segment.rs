@@ -10,6 +10,7 @@ pub const MAX_DERIVATIVE_ORDER: usize = 4;
 
 use scx_curve::Curve;
 use scx_num::frame::Sense;
+use scx_num::predicates::orient2d;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -98,7 +99,8 @@ pub enum Segment {
     /// weight above [`MIN_CONIC_WEIGHT`] but 1. Above 1 a hyperbola's arc, always held so.
     /// Below 1 an ellipse's arc: [`Segment::conic`] holds it so only where it cannot certify
     /// the ellipse's axes ([`crate::conic_ellipse`] refuses: the weight within its margin of
-    /// 1, or the construction's rounding not bounded), and [`Segment::rational`] (parts and
+    /// 1, the control points in line, or the construction's rounding not bounded), and
+    /// [`Segment::rational`] (parts and
     /// trims of a held conic) keeps it so; elsewhere an ellipse arc is a
     /// [`Segment::Ellipse`], but nothing stops a caller of [`Segment::rational`] holding a
     /// certifiable one this way (PF1614). A parabola (weight 1) is a [`Segment::Cubic`]. Its
@@ -316,8 +318,12 @@ impl Segment {
     /// The parabola arc from `start` through the control point `apex` to `end` (a rational
     /// quadratic of weights 1, 1, 1, so the polynomial quadratic of those control points),
     /// raised exactly to its [`Segment::Cubic`]: one form per curve.
+    ///
+    /// It keeps the conic's own parameter wherever `apex` lies, on the chord too, where
+    /// [`Segment::conic`] gives the line: what a part of a curve, or a piece taken as it was given,
+    /// is built by.
     #[must_use]
-    pub(crate) fn parabola(start: Point2, apex: Point2, end: Point2) -> Self {
+    pub fn parabola(start: Point2, apex: Point2, end: Point2) -> Self {
         let third = |p: Point2, q: Point2| p + (q - p) * (2.0 / 3.0);
         Self::cubic(start, third(start, apex), third(end, apex), end)
     }
@@ -328,6 +334,12 @@ impl Segment {
     /// which certifies its own rounding) where that certifies, else the [`Segment::Conic`]
     /// (an ellipse too near a parabola, or whose axes' rounding is not bounded); exactly 1
     /// the parabola raised to its [`Segment::Cubic`]; above 1 the [`Segment::Conic`].
+    ///
+    /// Where `apex` lies on the chord, between the ends or at one, the conic is the straight run
+    /// between them at any weight: a [`Segment::Line`]. On the chord's line past an end the conic
+    /// goes out and back along it, and is held. The line's parameter is its length's, not the
+    /// conic's: a caller that carries fractions of the conic over keeps its form
+    /// ([`Segment::rational`], [`Segment::parabola`]).
     ///
     /// `None` for a weight not finite or not above [`MIN_CONIC_WEIGHT`], or a point not
     /// finite.
@@ -345,6 +357,9 @@ impl Segment {
     ) -> Option<Self> {
         if !(weight.is_finite() && weight > MIN_CONIC_WEIGHT) {
             return None;
+        }
+        if on_chord([a, apex, b]) {
+            return Some(Self::line(start, end));
         }
         if weight > 1.0 {
             // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
@@ -982,4 +997,14 @@ fn controls_line(controls: &[Point2], [zone, bound]: [f64; 2]) -> Option<()> {
     Curve::Nurbs(Arc::new(nurbs))
         .line_within(over, bound)
         .map(|_| ())
+}
+/// Whether the conic of the control points `[a, apex, b]` is the straight run from `a` to `b`:
+/// `apex` exactly on the chord, its ends counted, and the two ends apart.
+fn on_chord([a, apex, b]: [Point2; 3]) -> bool {
+    let between = |p: f64, q: f64, r: f64| p.min(r) <= q && q <= p.max(r);
+    [a, apex, b].iter().all(|p| p.is_finite())
+        && a != b
+        && between(a.x, apex.x, b.x)
+        && between(a.y, apex.y, b.y)
+        && orient2d(a, apex, b).is_eq()
 }
