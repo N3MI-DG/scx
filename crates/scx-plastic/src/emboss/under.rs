@@ -17,6 +17,7 @@ use scx_bodyq::{BodyqError, Descent, descent_along, face_range_along};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -241,6 +242,55 @@ pub(super) struct Falling {
     pub(super) faces: BTreeSet<FaceId>,
 }
 
+/// Whether `face`, its heights along `n` in `h`, goes further down from `edge` in the box `reach`. One that
+/// goes less than `tol` down there is a ledge. `None` where neither is proved.
+fn further_down(
+    body: &Brep,
+    (edge, face): (Edge<'_>, Face<'_>),
+    h: Ivl,
+    (n, slack, tol): (Vec3, f64, f64),
+    reach: Option<&Extent3d>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<bool>, BodyqError> {
+    let plane = matches!(face.surface(), Surface::Plane(_));
+    let ends = if plane { None } else { edge_heights(edge, n) };
+    // From a level edge the heights of a curved face can say it, whatever its slope at the edge.
+    if let Some((lo, hi)) = ends.filter(|(lo, hi)| hi - lo <= tol) {
+        if h.lo >= lo - tol {
+            return Ok(Some(false));
+        }
+        if h.hi <= hi + tol {
+            return Ok(Some(true));
+        }
+    }
+    // The heights of a sloping edge and of the face beyond it do not say so. A slope is level only where it
+    // takes the face less than `tol` down over all of it in reach.
+    let within = match (reach, face.bounding_box()) {
+        (Some(a), Some(b)) => a.intersect(b),
+        (a, b) => a.copied().or(b),
+    };
+    let level = within.map_or(slack, |b| (tol / b.size().length()).min(slack));
+    let across = descent_along(
+        body,
+        edge.id(),
+        face.id(),
+        (n, level),
+        reach,
+        &mut cx.budget(),
+        cx.stop,
+    );
+    match across {
+        Ok(Descent::Down) => Ok(Some(true)),
+        Ok(Descent::Up | Descent::Clear) => Ok(Some(false)),
+        // A plane goes no further down. Any other face may yet.
+        Ok(Descent::Level) if plane || ends.is_some_and(|(lo, _)| h.lo >= lo - tol) => {
+            Ok(Some(false))
+        }
+        Ok(_) | Err(BodyqError::Unsupported(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The faces the text sinks through past a flat wall: from the wall over each face of `leaning`, and on
 /// over the next, while the way goes down, as far as `reach`, the profile's prism, goes. It stops where a
 /// face is level or rises from the edge it is met at (a ledge, a foot, the far side of a groove), where
@@ -323,36 +373,9 @@ pub(super) fn falling(
                 // in the wall's plane, or down from it
                 h.hi <= top + tol
             } else {
-                // Down from the edge, square to it, all along the part the profile reaches. The
-                // heights of a sloping edge and of the face beyond it do not say so.
-                let across = descent_along(
-                    &body,
-                    edge.id(),
-                    by,
-                    (n, slack),
-                    reach.as_ref(),
-                    &mut cx.budget(),
-                    cx.stop,
-                );
-                match across {
-                    Ok(Descent::Down) => true,
-                    Ok(Descent::Up | Descent::Clear) => false,
-                    // Level square to the edge there: a plane goes no further down. Any other face
-                    // may yet, and does from a level edge it lies wholly under.
-                    Ok(Descent::Level) if matches!(face.surface(), Surface::Plane(_)) => false,
-                    Ok(Descent::Level) => {
-                        let (lo, hi) = edge_heights(edge, n).ok_or_else(turns)?;
-                        if h.lo >= lo - tol {
-                            false
-                        } else if hi - lo <= tol && h.hi <= hi + tol {
-                            true
-                        } else {
-                            return Err(turns());
-                        }
-                    }
-                    Ok(_) | Err(BodyqError::Unsupported(_)) => return Err(turns()),
-                    Err(e) => return Err(fail(Stage::Params, EmbossCause::Fit(e))),
-                }
+                further_down(&body, (edge, face), h, (n, slack, tol), reach.as_ref(), cx)
+                    .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?
+                    .ok_or_else(turns)?
             };
             if !falls && from_wall && h.lo < top - tol {
                 return Err(turns());

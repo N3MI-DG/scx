@@ -822,6 +822,13 @@ fn a_drilled_hole_goes_on_through_a_letter() {
 /// A block's section, `x` to the right and `z` up, from (0, 0) along the floor to its right side and up to
 /// the end of its top; and the body 30 deep along y with its top face.
 fn sectioned(side: Vec<Segment>) -> (Brep, FaceId) {
+    sectioned_on(side, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+}
+
+/// The same with `z` along `up` and `x` along `right`.
+fn sectioned_on(side: Vec<Segment>, up: [f64; 3], right: [f64; 3]) -> (Brep, FaceId) {
+    let [up, right] = [up, right].map(|c| Vec3::new(c[0], c[1], c[2]));
+    let y = up.cross(right);
     let foot = Point2::new(0.0, 0.0);
     let far = Point2::new(0.0, 10.0);
     let mut c = vec![Segment::line(foot, side[0].start())];
@@ -829,7 +836,7 @@ fn sectioned(side: Vec<Segment>) -> (Brep, FaceId) {
     c.extend(side);
     c.extend([Segment::line(edge, far), Segment::line(far, foot)]);
     let region = Region::new(c, Vec::new(), doc().resolution()).unwrap();
-    let upright = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let upright = Frame::new(p(0.0, 0.0, 0.0) + y * 30.0, -y, right).unwrap();
     let deep = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
     let body = with_cx(|cx| extrude(&region, &upright, deep, cx))
         .unwrap()
@@ -837,8 +844,8 @@ fn sectioned(side: Vec<Segment>) -> (Brep, FaceId) {
     let top = body
         .faces()
         .find(|f| {
-            f.bounding_box()
-                .is_some_and(|b| b.min().z > 9.99 && b.min().x < 1e-3)
+            let at = f.inner_point().unwrap().to_vec();
+            at.dot(up) > 9.99 && at.dot(right) < 38.0
         })
         .unwrap()
         .id();
@@ -898,6 +905,58 @@ fn sinks(side: Vec<Segment>, end: f64, depth: f64, stop: f64, under: f64, area: 
     for x in [34.5, 37.99, 38.01, 38.5, 39.5] {
         for q in [p(x, 15.0, 10.0 - depth - 1e-3), p(x, 17.001, 9.99 - depth)] {
             assert_eq!(open_at(out, q), open_at(&body, q), "{q:?}");
+        }
+    }
+}
+
+/// PF6779. The step beyond the chamfer goes down `slope` for each mm: 2.5e-6 is less than two faces part by
+/// over the text's depth, yet it takes the step 2.5e-5 further down under the letter, past the resolution,
+/// so the text goes on over it. A level step, or one that rises, is a ledge.
+#[test]
+fn a_step_that_goes_down_by_little_is_no_ledge() {
+    let step = |slope: f64| {
+        lines(&[
+            (50.0, 0.0),
+            (50.0, 9.0 - 11.0 * slope),
+            (39.0, 9.0),
+            (38.0, 10.0),
+        ])
+    };
+    let (far, low) = (f64::INFINITY, f64::NEG_INFINITY);
+    for slope in [2.5e-6, 4e-6] {
+        sinks(step(slope), 49.0, 2.0, far, low, 19.5 - 50.0 * slope);
+    }
+    for slope in [0.0, -2.5e-6, -4e-6] {
+        sinks(step(slope), 49.0, 2.0, 39.0, low, 9.5);
+    }
+}
+
+/// PF6779. The level step stays a ledge, and the one that goes down 2.5e-6 for each mm none, however the
+/// block is turned: its own planes then round off level.
+#[test]
+fn a_ledge_is_one_however_the_block_is_turned() {
+    for (a, b) in [(0.3_f64, 1.1_f64), (1.0, 0.2), (2.4, 4.0), (4.4, 5.9)] {
+        let ((sa, ca), (sb, cb)) = (a.sin_cos(), b.sin_cos());
+        let (up, right) = ([sa * cb, sa * sb, ca], [ca * cb, ca * sb, -sa]);
+        for (slope, area) in [(0.0, 9.5), (2.5e-6, 19.5 - 50.0 * 2.5e-6)] {
+            let side = lines(&[
+                (50.0, 0.0),
+                (50.0, 9.0 - 11.0 * slope),
+                (39.0, 9.0),
+                (38.0, 10.0),
+            ]);
+            let (body, top) = sectioned_on(side, up, right);
+            let [z, x] = [up, right].map(|c| Vec3::new(c[0], c[1], c[2]));
+            let middle = p(0.0, 0.0, 0.0) + x * 41.5 + z.cross(x) * 15.0 + z * 10.0;
+            let got = added(
+                &body,
+                &rect(15.0, 4.0),
+                Frame::new(middle, z, x).unwrap(),
+                top,
+                -2.0,
+                Proofs::Prove,
+            );
+            near(got, -4.0 * area, 1e-6);
         }
     }
 }
