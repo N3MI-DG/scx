@@ -70,14 +70,16 @@ use super::{Known, key, settled};
 use crate::error::SsiError;
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
-/// `None` where this gives no answer. Either order of the operands gives the same bits.
+/// `None` where this gives no answer, unless the patches are known to share a region: then
+/// they are refused at a point of it. Either order of the operands gives the same bits.
 ///
 /// `kept` is what [`rim_stretch`] read of the same pair, so the sides are not searched twice
 /// (row PF3007); `None` reads them here.
 ///
 /// # Errors
 ///
-/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set,
+/// [`SsiError::Unresolved`] where a shared region's answer cannot be built.
 pub(super) fn trace(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -90,19 +92,33 @@ pub(super) fn trace(
     let tol = coincident(res, acc[0], acc[1]).mm();
     let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
-    let built = match found {
-        Found::Apart(found) => pair.answer_beside(found, None, budget, stop),
-        Found::Read(Some(found)) => pair.answer(found, budget, stop),
-        Found::Read(None) => return Ok(None),
-        Found::Unread => match pair.rims(budget, stop)? {
-            Some(found) => pair.answer(found, budget, stop),
-            None => return Ok(None),
-        },
+    let (found, apart) = match found {
+        Found::Apart(found) => (Some(found), true),
+        Found::Read(found) => (found, false),
+        Found::Unread => (pair.rims(budget, stop)?, false),
     };
-    match built {
-        Ok((t, owed)) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
-        Err(Cut::Undecided) => Ok(None),
-        Err(Cut::End(e)) => Err(e),
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let region = if apart {
+        None
+    } else {
+        match pair.region(&found, budget, stop) {
+            Ok(region) => region,
+            Err(Cut::Undecided) => return Ok(None),
+            Err(Cut::End(e)) => return Err(e),
+        }
+    };
+    let shared = region.as_ref().map(Region::witness);
+    match (pair.answer_beside(found, region, budget, stop), shared) {
+        (Ok((t, owed)), _) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
+        // Known to share a region: no later search of the pair answers it.
+        (Err(Cut::Undecided), Some(at)) => Err(SsiError::Unresolved {
+            at,
+            size: res.zone(),
+        }),
+        (Err(Cut::Undecided), None) => Ok(None),
+        (Err(Cut::End(e)), _) => Err(e),
     }
 }
 
