@@ -6,8 +6,8 @@
 //! along it is 1-Lipschitz (`|d rho|` is at most the move across the line, `|d z|` the move
 //! along it), so two points are at least as far apart as their images in the half-plane.
 //! A cone or cylinder cell, a circle's piece, and a plane cell square to the axis each map
-//! into a segment of that half-plane (a sphere into a circle about a point of the axis), so
-//! the gap between two parts sharing an axis is at least the gap between their profiles:
+//! into a segment of that half-plane (a sphere into a circle about a point of the axis, a
+//! torus cell into an arc of its tube's circle), so the gap between two parts sharing an axis is at least the gap between their profiles:
 //! exactly the gap when the nearest points form a whole circle, as for a frustum standing
 //! off its countersink, where the parts' boxes and ranges close only as the cells shrink.
 //! Parts on two axes that nearly agree are mapped onto one of them, less how far the two
@@ -37,12 +37,91 @@ use super::{Part, Piece, ROUND, off_line};
 /// A point of the half-plane: distance from the axis, height along it.
 type Rz = (f64, f64);
 
+/// The profile of a part turned about an axis.
+#[derive(Clone, Copy)]
+enum Prof {
+    /// A straight one, a point where its ends agree.
+    Seg([Rz; 2]),
+    /// A torus cell's: on the tube's circle about `c` of radius `r`; where the arc is under half
+    /// a turn, its chord too and the most the arc stands off it.
+    Arc {
+        c: Rz,
+        r: f64,
+        chord: Option<([Rz; 2], f64)>,
+    },
+}
+
+impl Prof {
+    /// The profile about the same axis read the other way (`sigma` `-1`) from a point `off`
+    /// along it.
+    fn moved(self, sigma: f64, off: f64) -> Self {
+        let to = |(r, z): Rz| (r, sigma * z + off);
+        match self {
+            Self::Seg(s) => Self::Seg(s.map(to)),
+            Self::Arc { c, r, chord } => Self::Arc {
+                c: to(c),
+                r,
+                chord: chord.map(|(s, sag)| (s.map(to), sag)),
+            },
+        }
+    }
+
+    /// A lower bound on its distance from the segment `s`: from the arc's whole circle, and from
+    /// its chord less how far the arc stands off it, whichever says more.
+    fn seg_gap(self, s: [Rz; 2]) -> f64 {
+        match self {
+            Self::Seg(p) => seg_gap(p, s),
+            Self::Arc { c, r, chord } => {
+                let whole = circle_gap(s, c, r);
+                chord.map_or(whole, |(q, sag)| whole.max(seg_gap(q, s) - sag))
+            }
+        }
+    }
+
+    /// A lower bound on its distance from the circle about `c` of radius `r`, as
+    /// [`Prof::seg_gap`].
+    fn circle_gap(self, c: Rz, r: f64) -> f64 {
+        match self {
+            Self::Seg(p) => circle_gap(p, c, r),
+            Self::Arc { c: o, r: t, chord } => {
+                let whole = circles_gap(c, r, o, t);
+                chord.map_or(whole, |(q, sag)| whole.max(circle_gap(q, c, r) - sag))
+            }
+        }
+    }
+
+    /// A lower bound on its distance from the profile `other`.
+    fn gap(self, other: Self) -> f64 {
+        match other {
+            Self::Seg(s) => self.seg_gap(s),
+            Self::Arc { c, r, chord } => {
+                let whole = self.circle_gap(c, r);
+                chord.map_or(whole, |(q, sag)| whole.max(self.seg_gap(q) - sag))
+            }
+        }
+    }
+
+    /// The largest coordinate magnitude it reaches.
+    fn mag(self) -> f64 {
+        match self {
+            Self::Seg(s) => seg_mag(s),
+            Self::Arc { c, r, .. } => c.0.abs().max(c.1.abs()) + r,
+        }
+    }
+}
+
+/// The distance between two circles of one plane: apart, or one inside the other, else 0.
+fn circles_gap(a: Rz, ra: f64, b: Rz, rb: f64) -> f64 {
+    let d = norm(a.0 - b.0, a.1 - b.1);
+    (d - ra - rb).max((ra - rb).abs() - d).max(0.0)
+}
+
 /// What a part maps to about an axis.
 #[derive(Clone, Copy)]
 enum Turn<'a> {
-    /// A segment of the half-plane about the line through `o` along the unit `d`: a cone
-    /// or cylinder cell (along a generator) or a circle's piece (a point).
-    Axial { o: Point3, d: Vec3, seg: [Rz; 2] },
+    /// A profile about the line through `o` along the unit `d`: a cone or cylinder cell's (along
+    /// a generator), a torus cell's (an arc of its tube) or a circle's piece's (a point).
+    Axial { o: Point3, d: Vec3, prof: Prof },
     /// A sphere cell about centre `c` of radius `r`: about any axis, the circle of radius
     /// `r` about the foot of `c`.
     Ball { c: Point3, r: f64 },
@@ -75,7 +154,7 @@ fn turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                 Some(Turn::Axial {
                     o: c,
                     d: k.frame().z().as_vec(),
-                    seg: [(r, 0.0); 2],
+                    prof: Prof::Seg([(r, 0.0); 2]),
                 }),
                 Some(Turn::Ball { c, r }),
             ]
@@ -95,7 +174,7 @@ fn turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
 }
 
 /// The one profile of a cell, `None` for a node, a piece and a cell of a surface other
-/// than a plane, sphere, cylinder or cone (the cone's away from its apex).
+/// than a plane, sphere, cylinder, cone (away from its apex) or torus.
 fn turn<'a>(part: &Part<'a>) -> Option<Turn<'a>> {
     match part {
         Part::Node(_) | Part::Piece(_) => None,
@@ -116,7 +195,7 @@ fn turn<'a>(part: &Part<'a>) -> Option<Turn<'a>> {
                     Some(Turn::Axial {
                         o,
                         d,
-                        seg: ends(o, d),
+                        prof: Prof::Seg(ends(o, d)),
                     })
                 }
                 Surface::Cone(k) => {
@@ -131,7 +210,24 @@ fn turn<'a>(part: &Part<'a>) -> Option<Turn<'a>> {
                     Some(Turn::Axial {
                         o,
                         d,
-                        seg: ends(o, d),
+                        prof: Prof::Seg(ends(o, d)),
+                    })
+                }
+                Surface::Torus(k) => {
+                    let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
+                    let (c, r) = ((k.major().mm(), 0.0), k.minor().mm());
+                    // `v` turns the tube once over `[0, 1]`, a quarter arc a quarter: a cell no
+                    // taller than a quarter is an arc of under half a turn, furthest from its
+                    // chord at the middle
+                    let chord = (hi.y - lo.y <= 0.25).then(|| {
+                        let q = ends(o, d);
+                        let mid = (0.5 * (q[0].0 + q[1].0), 0.5 * (q[0].1 + q[1].1));
+                        (q, r - norm(mid.0 - c.0, mid.1 - c.1))
+                    });
+                    Some(Turn::Axial {
+                        o,
+                        d,
+                        prof: Prof::Arc { c, r, chord },
                     })
                 }
                 Surface::Sphere(k) => Some(Turn::Ball {
@@ -185,8 +281,14 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
             };
             max_of(shared, tube_gap(x, y))
         }
-        (Turn::Axial { .. }, Turn::Ball { .. }) => max_of(axial_gap(x, y, by), tube_gap(x, y)),
-        (Turn::Ball { .. }, Turn::Axial { .. }) => max_of(axial_gap(y, x, bx), tube_gap(x, y)),
+        (Turn::Axial { .. }, Turn::Ball { c, r }) => max_of(
+            axial_gap(x, y, by),
+            max_of(tube_gap(x, y), arc_ball_gap(x, c, r)),
+        ),
+        (Turn::Ball { c, r }, Turn::Axial { .. }) => max_of(
+            axial_gap(y, x, bx),
+            max_of(tube_gap(x, y), arc_ball_gap(y, c, r)),
+        ),
         (Turn::Axial { .. }, Turn::Flat { o, n, .. }) => {
             max_of(axial_gap(x, y, by), flat_tube_gap(x, o, n))
         }
@@ -289,7 +391,7 @@ fn tube(t: Turn<'_>) -> Option<(Point3, Point3, f64)> {
         Turn::Axial {
             o,
             d,
-            seg: [(r0, z0), (r1, z1)],
+            prof: Prof::Seg([(r0, z0), (r1, z1)]),
         } => Some((o + d * z0, o + d * z1, r0.max(r1))),
         Turn::Ball { c, r } => Some((c, c, r)),
         _ => None,
@@ -310,6 +412,26 @@ fn tube_gap(x: Turn<'_>, y: Turn<'_>) -> Option<f64> {
     let g = flat_seg_gap(a0, a1, b0, b1).max(flat_seg_gap(b0, b1, a0, a1));
     let mag = seg3_mag(a0, a1) + seg3_mag(b0, b1) + ra + rb;
     Some(g - ra - rb - 16.0 * ROUND * mag)
+}
+
+/// A lower bound on the gap between a torus cell and a ball's part, about centre `c` of radius
+/// `r`, wherever `c` stands: the map onto the half-plane takes a point `r` from `c` to one at most
+/// `r` from `c`'s own image, and the cell onto its tube's circle, so where that disc is all
+/// outside the circle, or all inside it, they are as far apart as the two. Exact for a ball of
+/// another radius about a point of the tube's middle circle: the end of a hollow elbow. `None` for
+/// other profiles.
+fn arc_ball_gap(t: Turn<'_>, c: Point3, r: f64) -> Option<f64> {
+    let Turn::Axial {
+        o,
+        d,
+        prof: Prof::Arc { c: q, r: tube, .. },
+    } = t
+    else {
+        return None;
+    };
+    let at = norm(off_line(c, o, d) - q.0, d.dot(c - o) - q.1);
+    let mag = c.to_vec().max_dimension() + o.to_vec().max_dimension() + q.0 + tube + r;
+    Some((at - tube - r).max(tube - at - r) - 16.0 * ROUND * mag)
 }
 
 /// A lower bound on the gap between a part on a round surface and the points of the plane
@@ -361,15 +483,15 @@ fn flat_seg_gap(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
 /// The gap from the profile `axial` (a [`Turn::Axial`]) to the part `other` in box `bx`,
 /// seen about `axial`'s axis.
 fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
-    let Turn::Axial { o, d, seg } = axial else {
+    let Turn::Axial { o, d, prof } = axial else {
         return None;
     };
-    let mag = o.to_vec().max_dimension() + scale(bx) + seg_mag(seg);
+    let mag = o.to_vec().max_dimension() + scale(bx) + prof.mag();
     let g = match other {
         Turn::Axial {
             o: o2,
             d: d2,
-            seg: s2,
+            prof: other,
         } => {
             let sigma = sign(d.dot(d2))?;
             let tilt = (d - d2 * sigma).length();
@@ -384,13 +506,12 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
             let across = spread(o2, d2, o, d).max(spread(o, d, o2, d2));
             // along: `d . (q - o)` less `sigma d2 . (q - o2) + off` is `(d - sigma d2) . (q - o2)`
             let along = tilt * bx.max_distance_to_point(o2);
-            let mapped = s2.map(|(r, z)| (r, sigma * z + off));
-            seg_gap(seg, mapped) - across - along
+            prof.gap(other.moved(sigma, off)) - across - along
         }
         Turn::Ball { c, r } => {
             // the sphere moved onto the axis by the distance from its centre to the axis
             let zc = d.dot(c - o);
-            circle_gap(seg, (0.0, zc), r) - off_line(c, o, d)
+            prof.circle_gap((0.0, zc), r) - off_line(c, o, d)
         }
         Turn::Flat {
             o: p,
@@ -416,7 +537,7 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
             // along the axis within `tilt w` of the foot's height
             let s2 = [((near * (1.0 - tilt)).max(0.0), t), (far, t)];
             // the uv's own rounding, which `mag` (the axis and the other part) may not cover
-            seg_gap(seg, s2) - tilt * far - 16.0 * ROUND * (far + fu.abs() + fv.abs())
+            prof.seg_gap(s2) - tilt * far - 16.0 * ROUND * (far + fu.abs() + fv.abs())
         }
         Turn::Line { p0, p1 } => {
             let (q0, q1) = (p0 - o, p1 - o);
@@ -427,7 +548,7 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
                 // along the axis: its distance from the axis moves by at most how far it
                 // moves across the axis, `wl`, from either end's
                 let (r0, r1) = (off_line(p0, o, d), off_line(p1, o, d));
-                seg_gap(seg, [(r0, z0), (r1, z1)]) - (r0 - r1).abs() - wl
+                prof.seg_gap([(r0, z0), (r1, z1)]) - (r0 - r1).abs() - wl
             } else {
                 // in the plane through the line parallel to the axis, `h` off it: a point
                 // `s` across the axis's foot in it is `sqrt(s^2 + h^2)`, within `h` of `|s|`,
@@ -440,7 +561,7 @@ fn axial_gap(axial: Turn<'_>, other: Turn<'_>, bx: &Extent3d) -> Option<f64> {
                 if s0 * s1 < 0.0 {
                     return None;
                 }
-                seg_gap(seg, [(s0.abs(), z0), (s1.abs(), z1)]) - h
+                prof.seg_gap([(s0.abs(), z0), (s1.abs(), z1)]) - h
             }
         }
     };
@@ -738,7 +859,7 @@ mod tests {
         let hole = |o, r| Turn::Axial {
             o,
             d: z,
-            seg: [(r, 0.0), (r, 10.0)],
+            prof: Prof::Seg([(r, 0.0), (r, 10.0)]),
         };
         // two parallel holes, radii 3 and 4, axes 30 apart: 23, to rounding
         let g = tube_gap(hole(o, 3.0), hole(c, 4.0)).unwrap();
@@ -754,7 +875,7 @@ mod tests {
         let across = Turn::Axial {
             o: Point3::new(-10.0, 5.0, 4.0),
             d: Vec3::new(1.0, 0.0, 0.0),
-            seg: [(1.0, 0.0), (1.0, 20.0)],
+            prof: Prof::Seg([(1.0, 0.0), (1.0, 20.0)]),
         };
         let g = tube_gap(hole(o, 3.0), across).unwrap();
         assert!(g <= 5.0 - 3.0 - 1.0 && 1.0 - g < 1e-11, "{g}");
@@ -768,7 +889,7 @@ mod tests {
         let hole = Turn::Axial {
             o,
             d: Vec3::new(0.0, 0.0, 1.0),
-            seg: [(3.0, 0.0), (3.0, 10.0)],
+            prof: Prof::Seg([(3.0, 0.0), (3.0, 10.0)]),
         };
         // a side parallel to the axis, 12 from it: 9, to rounding
         let side = Point3::new(1.5, 10.0, 4.0);
@@ -793,6 +914,52 @@ mod tests {
         assert!(
             flat_tube_gap(hole, o + Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 1.0)).is_none()
         );
+    }
+
+    /// An arc of a tube against segments, circles and other arcs: exact where the whole circle
+    /// is what faces them, never more than the true distance (dense samples) elsewhere.
+    #[test]
+    fn an_arc_s_bounds_are_under_every_point() {
+        let c = (5.0, 1.0);
+        let at = |t: f64, r: f64| (c.0 + r * fmath::cos(t), c.1 + r * fmath::sin(t));
+        let arc = |t0: f64, t1: f64, r: f64| {
+            let q = [at(t0, r), at(t1, r)];
+            let sag = r * (1.0 - fmath::cos(0.5 * (t1 - t0)));
+            Prof::Arc {
+                c,
+                r,
+                chord: (t1 - t0 < core::f64::consts::PI).then_some((q, sag)),
+            }
+        };
+        let steps =
+            |t0: f64, t1: f64| (0..=400).map(move |i| t0 + (t1 - t0) * f64::from(i) / 400.0);
+        // a slab under the tube, and a tube within it: the gap is one number all round
+        let turn = core::f64::consts::TAU;
+        let slab = [(0.0, -2.0), (9.0, -2.0)];
+        assert!((arc(0.0, turn, 2.0).seg_gap(slab) - 1.0).abs() < 1e-14);
+        assert!((arc(0.0, 1.0, 2.0).gap(arc(0.0, turn, 1.5)) - 0.5).abs() < 1e-14);
+        for i in 0..24 {
+            let t0 = f64::from(i) * turn / 24.0;
+            for span in [0.05, 0.7, 2.5] {
+                let p = arc(t0, t0 + span, 2.0);
+                let s = [(7.5, 2.0), (3.0, 4.5)];
+                let near = |f: &dyn Fn(Rz) -> f64| {
+                    steps(t0, t0 + span)
+                        .map(|t| f(at(t, 2.0)))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                let true_seg = near(&|q| point_seg(q, s));
+                assert!(p.seg_gap(s) <= true_seg + 1e-12, "{i} {span}");
+                // (second order in the arc: half the sagitta twice over at most)
+                assert!(span > 0.1 || p.seg_gap(s) > true_seg - 2e-3, "{i} {span}");
+                let (o, r) = ((0.0, 2.0), 3.5);
+                let true_ball = near(&|q| (norm(q.0 - o.0, q.1 - o.1) - r).abs());
+                assert!(p.circle_gap(o, r) <= true_ball + 1e-12, "{i} {span}");
+                let moved = p.moved(-1.0, 3.0);
+                let turned = [(7.5, 1.0), (3.0, -1.5)];
+                assert!((moved.seg_gap(turned) - p.seg_gap(s)).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]

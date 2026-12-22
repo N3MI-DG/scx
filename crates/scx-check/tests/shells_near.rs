@@ -294,7 +294,7 @@ fn unit(lo: [f64; 3]) -> Brep {
 /// equally by the axes they cross.
 #[test]
 fn blocks_touch_by_their_distance() {
-    let rows: [(&str, Pair); 7] = [
+    let rows: [(&str, Pair); 6] = [
         ("block over block", |g| [base(), unit([4.0, 4.0, g])]),
         ("flush sides", |g| {
             [unit([0.0; 3]), unit([1.0 + g, 0.0, 0.0])]
@@ -315,16 +315,62 @@ fn blocks_touch_by_their_distance() {
                 block_on(&frame([5.0, 3.0, g], [-s, 0.0, s], [s, 0.0, s]), [2.0; 3]),
             ]
         }),
-        ("tilted 1 degree, low edge over a face", |g| {
-            let t = 1.0f64.to_radians();
-            let (s, c) = (sin(t), cos(t));
-            [
-                base(),
-                block_on(&frame([3.0, 3.0, g], [-s, 0.0, c], [c, 0.0, s]), [2.0; 3]),
-            ]
-        }),
     ];
     right(&rows, &[Form::Own, Form::Net], &GAPS);
+}
+
+/// A block tilted by one degree, its low edge along a face: decided a hundredth of the allowance
+/// to either side of it. With the edge at the allowance to the last bit no search can place the
+/// distance on one side: the pair is a touch or left undecided, never clear.
+#[test]
+fn a_block_tilted_one_degree_over_a_face_touches_by_its_distance() {
+    let tilted: Pair = |g| {
+        let t = 1.0f64.to_radians();
+        let (s, c) = (sin(t), cos(t));
+        [
+            base(),
+            block_on(&frame([3.0, 3.0, g], [-s, 0.0, c], [c, 0.0, s]), [2.0; 3]),
+        ]
+    };
+    let forms = [Form::Own, Form::Net];
+    let gaps = [0.0, 0.5, 0.99, 1.01, 1.05, 1.5, 2.0, 3.0];
+    right(&[("tilted 1 degree", tilted)], &forms, &gaps);
+    for form in forms {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (touches, open) = read(&full(&beside(&tilted(A), form, false), proofs));
+            assert!(
+                touches > 0 || !open.is_empty(),
+                "{form:?} {proofs:?}: clear"
+            );
+        }
+    }
+}
+
+/// A torus about the axis of what it nears: the gap is the same all round a circle, where no
+/// pair of points stands out for the search to close on.
+#[test]
+fn a_torus_about_a_shared_axis_touches_by_its_distance() {
+    fn torus(z: f64, big: f64, small: f64) -> Brep {
+        let f = upright([5.0, 5.0, z]);
+        made::torus(&f, mm(big), mm(small), &Document::default())
+            .unwrap()
+            .body
+    }
+    let rows: [(&str, Pair); 4] = [
+        ("on a slab", |g| [base(), torus(1.0 + g, 3.0, 1.0)]),
+        ("round a rod", |g| {
+            let rod = cylinder(&upright([5.0, 5.0, -3.0]), 2.0 - g, 6.0);
+            [rod, torus(0.0, 3.0, 1.0)]
+        }),
+        ("on a torus", |g| {
+            [torus(0.0, 3.0, 1.0), torus(2.0 + g, 3.0, 1.0)]
+        }),
+        ("round a ball", |g| {
+            [ball([5.0, 5.0, 0.0], 2.0 - g), torus(0.0, 3.0, 1.0)]
+        }),
+    ];
+    let gaps = [0.0, 0.5, 0.99, 1.01, 1.5, 3.0, 100.0];
+    right(&rows, &[Form::Own], &gaps);
 }
 
 /// Curved faces with a common normal at the gap inside both, or all along a line or band.
