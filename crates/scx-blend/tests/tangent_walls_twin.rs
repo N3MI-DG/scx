@@ -16,13 +16,20 @@
 //! twin and the analytic union build the same body there), each within a regression tolerance of
 //! its own ([`VOLUME_WITHIN`], [`AREA_WITHIN`]): neither is a proved bound.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use std::collections::BTreeSet;
+
+use scx_blend::{BlendAsk, CornerEvent, InsertError, SetbackWhy, Size, TurnKind, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, decided, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -146,4 +153,51 @@ fn the_twin_of_tangent_walls_rounds_from_its_tangent_points() {
         (a - pin_a).abs() <= AREA_WITHIN,
         "area {a} vs the pin's {pin_a}"
     );
+}
+
+/// Row `PF6405`'s reproducer: the same twin, ask and settings under Prove, which has no traced
+/// start at a tangent end, so a corner is read as a turn and refused where Sample builds. The
+/// refusal is at a tangent point, between the two walls `a` and `b`, the only two faces of
+/// every link asked. That one refusal is accepted until the row lands, and a clean solid at
+/// the pin's volume, for when it does.
+#[test]
+fn the_twin_under_prove_is_refused_only_at_a_tangent_point() {
+    let twin = nurbs_twin(&joined(), &[]).unwrap().body;
+    let edges = joint(&twin);
+    let walls =
+        |e: EdgeId| -> BTreeSet<FaceId> { twin.edge(e).unwrap().fins().map(|f| f.face).collect() };
+    let pair = walls(edges[0]);
+    assert_eq!(pair.len(), 2);
+    assert!(edges.iter().all(|&e| walls(e) == pair), "{edges:?}");
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(0.1)),
+        section: Section::Circle,
+    };
+    match within(Proofs::Prove, |cx| blend(&twin, &[ask], cx)) {
+        Err(InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::Turn(TurnKind::Mitre),
+            why: SetbackWhy::NotPlanar,
+        }) => {
+            let at = twin.vertex(vertex).unwrap().point();
+            let off = [1.0, -1.0].map(|y| at.distance(Point3::new(0.0, y, 0.0)));
+            assert!(off.iter().any(|&d| d <= 1e-12), "{at:?}");
+        }
+        Err(e) => panic!("{e:?}"),
+        Ok(built) => {
+            let got = built.done.body;
+            let report = within(Proofs::Prove, |cx| {
+                scx_check::check(&got, cx, Scope::Full).unwrap()
+            });
+            assert!(report.list.is_empty(), "{report:?}");
+            assert_eq!(report.class, Class::Solid);
+            let acc = RelAccuracy::new(1e-12).unwrap();
+            let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+            let v = volume(&got, acc, &mut scratch, &mut budget, &Stop::new())
+                .unwrap()
+                .value;
+            assert!((v - 25.613_043_910_894).abs() <= VOLUME_WITHIN, "{v}");
+        }
+    }
 }

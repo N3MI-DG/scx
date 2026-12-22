@@ -141789,3 +141789,25 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+## PF6047 as built (12-22, area-lab-tangent-knots-3): the NURBS twin of the tangent walls, rounded
+- Case: case lab `two_cylinders` at lean 90, rb 1, round 0.1, nurbs on, Sample (`tangent_walls_round_nurbs`):
+  scx refused it; the pin builds 8 faces, volume 25.613043910894. scx now builds the same,
+  Full clean, volume and area within regression tolerances of the pin's (no closed form is known).
+- `trace::run`: a link sampled only for its support's own seam (`Owed::TraceAtSeam`) with a tangent end takes the
+  caller's sampled trace, which starts at that end as the pin's `c3_trace_start` does.
+- `Blend::end_on_line`: an end foot read a rounding past the interior knot line its run arrives at is placed on
+  it; `tangent_close` moves no foot. Another line within the pin's knot margin at or past the foot is ruled out
+  only where a lower distance (`station::clearance`) to one of the end's points is past the allowance; else the
+  foot is kept as read. Past a line along both parameters, each rival is asked with the other parameter as read,
+  on its line and on each of its rivals.
+- Two Prove rows stay open on this shape, with their reproducers in scx-blend's tests:
+  - PF6379 (analytic, Full check): `tangent_walls::tangent_cylinder_walls_round_to_the_tangent_points`, lean 60
+    and 90, r 0.05 and 0.1, under Prove. The round builds; the pair left `SsiRefused` / `Unresolved` is the two
+    rounds, `FaceId(10)` (the branch through (1, 0, 1) at lean 90) and `FaceId(11)` (through (-1, 0, 1)), within
+    1e-5 of the tangent vertex (0, 1, 0), the box 1.8e-5 to 2.1e-5.
+  - PF6405 (NURBS twin, the blend): `tangent_walls_twin::the_twin_under_prove_is_refused_only_at_a_tangent_point`,
+    lean 90, r 0.1. Refused `ViaSetback { Turn(Mitre), NotPlanar }` at the tangent vertex (0, -1, 0),
+    `VertexId(3)`, between the walls `FaceId(0)` (`a`) and `FaceId(7)` (`b`); there is no round face to name.
+- PF6325 is the analytic body's undrawn face (display mesh, nurbs off), not a Prove row, and is not touched here.
+- sampled: no new site; `SampledTrace` also takes `TraceAtSeam` links with a tangent end. retries: none.
+  slow-downs: not measured; the rival test runs only where an end foot is past a knot line.
