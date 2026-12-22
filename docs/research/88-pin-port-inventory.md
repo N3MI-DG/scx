@@ -142260,10 +142260,13 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - Cause, from a trace of each corner Roll-over: `rollover::cusp::roll` kept the piece at the cusp for its second pass and gave
   the first pass the rest. The first pass ran the other piece on across the seam into the piece at the cusp, so it held the
   same four edges and met the same cusp, at every depth.
-- `whole_runs`: a corner's concave edge goes to the second pass with every asked edge of its run across seams, decided before
-  the first pass. So a Roll-over inside a first pass always has fewer edges than the one around it. That was the one call
-  through `insert::blend_given` that could meet its own body and asks again: `fit_named_if_built` calls it from the entry only,
-  and `round_into_wall` and `past_opening` blend another body.
+- `rollover::cusp::apart`: a corner's concave edge goes to the second pass with every asked edge of its run across seams,
+  decided before the first pass. A walk across seams stops after 64 pieces (`SEAM_STEPS`, the pin's), so on a longer run a
+  piece is left that leads back to the edges that wait, and another run the asks hold only a part of would grow again.
+  So the first pass's asks are run on as that pass itself does, and where that adds an edge there is no Roll-over and the
+  corner's refusal stands. Otherwise the first pass blends some of the asked edges, fewer than all and none that waits, so
+  Roll-overs within a first pass end. That was the one call through `insert::blend_given` that could meet its own body and
+  asks again: `fit_named_if_built` calls it from the entry only, and `round_into_wall` and `past_opening` blend another body.
 - Results: at 1e-5 Prove 13356.633343493 and Sample 13356.633335140, one Roll-over each (the pin 13356.633237916). At 7.46e-5
   and 1e-3 the refusal `blend_rails_cross`, where the pin refuses `CornerUnsupported`.
 - Left: under Prove the Full check of the body at 1e-5 leaves one pair undecided and finds nothing. It is the boss's cone
@@ -142271,5 +142274,8 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   1e-6 rad, and the intersector cannot resolve them 8e-6 from that vertex (`Unresolved`, size 4.8e-6). The kind of row PF6379,
   but neither face vanishes at the vertex. Sample decides it.
 - Tests: scx-blend `rails_cross.rs` (a peg's arc parted at the wall's seam, each piece asked, both modes; the arc alone),
-  scx-lab `ext.rs` (the three offsets, both modes, the undecided pair named).
-- sampled: none new. retries: none. slow-downs: the walk along each corner's run, only where a Roll-over is made.
+  `rollover::cusp` (synthetic runs: at and past the walk's limit, a run that would grow again, a closed run, a run between two
+  cusps), scx-lab `ext.rs` (the three offsets, both modes: at 1e-5 the volume within 2e-5 under Prove and 4e-5 under Sample,
+  regression thresholds neither of which holds the pin's, and the undecided pair named; past it the refusal by name).
+- sampled: none new. retries: none. slow-downs: the walk along each corner's run and along the first pass's asks, only where a Roll-over is
+  made (topology and one tangent test an end).

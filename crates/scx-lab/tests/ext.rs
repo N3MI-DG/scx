@@ -1180,38 +1180,55 @@ fn tapered_stadium_round_on_split_cones_has_the_rolling_ball_volume() {
 
 /// The same round with one boss's break off its tangent point by up to 1e-3 (row PF6455): a cusp
 /// at one end only of an arc its cone's seam parts, whose Roll-over ran without end and
-/// overflowed the stack. It builds at 1e-5, as the pin does, and past that builds or is refused.
-/// The break moves each round's end by about the offset, over a section under 1 mm2, so a built
-/// volume is the exact stadium's within the offset and the sampled reach.
+/// overflowed the stack. It builds at 1e-5, as the pin does; past that the round is refused by
+/// name, as the pin refuses it (`CornerUnsupported`), and its input is made.
+///
+/// The volume at 1e-5 is held to the rolling-ball integral of the stadium at offset 0, to which
+/// the break adds a wall under 1e-11 further in at one end. The windows are regression
+/// thresholds, not bounds: 2e-5 under Prove, which reads 1e-9 off, and as much again for the
+/// sampled sections, which read 8.4e-6 off. The pin's volume, 1.06e-4 short, is in neither.
 ///
 /// Under Prove the Full check of the body at 1e-5 leaves one touch undecided, and only that one
 /// ([`one_touch_at_most`]).
 #[test]
 fn tapered_stadium_round_off_its_tangent_point_ends() {
+    const OFF: f64 = 2e-5;
+    const SECTIONS: f64 = 2e-5;
     let whole = RollingStadium::new().whole();
-    for offset in [0.000_01, 0.000_074_6, 0.001] {
+    let case = |offset| {
         let point = at(&[
             ("blend", text("round")),
             ("size", Value::Num(1.0)),
             ("rise", Value::Num(10.0)),
             ("offset", Value::Num(offset)),
         ]);
-        let case = load(TAPERED_STADIUM, &point).unwrap_or_else(|e| unreachable!("{e}"));
+        load(TAPERED_STADIUM, &point).unwrap_or_else(|e| unreachable!("{e}"))
+    };
+    let near = case(0.000_01);
+    for (mode, window) in [(Mode::Prove, OFF), (Mode::Sample, OFF + SECTIONS)] {
+        let r = run(&near, &[mode]);
+        let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
+        assert!(m.not_made.is_none() && m.findings.is_empty(), "{m:?}");
+        let (v, _) = m.volume.unwrap_or_else(|| unreachable!("{m:?}"));
+        assert!((v - whole).abs() <= window, "{mode:?}: {v} {whole}");
+        if mode == Mode::Prove && m.undecided > 0 {
+            one_touch_at_most(&near);
+            // the case asks that the round is clean, which the touch leaves open; it misses no
+            // other expectation
+            let open = matches!(&*m.unmet, [u] if u.ends_with(" and left 1 undecided"));
+            assert!(open, "{m:?}");
+        } else {
+            assert!(m.outcome.rank >= 3 && m.unmet.is_empty(), "{m:?}");
+        }
+    }
+    for offset in [0.000_074_6, 0.001] {
+        let far = case(offset);
         for mode in [Mode::Prove, Mode::Sample] {
-            let r = run(&case, &[mode]);
+            let r = run(&far, &[mode]);
             let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
-            match m.volume {
-                Some((v, _)) => {
-                    assert!(m.findings.is_empty(), "{offset} {m:?}");
-                    assert!((v - whole).abs() <= offset + 1e-4, "{offset}: {v} {whole}");
-                    if mode == Mode::Prove && m.undecided > 0 {
-                        one_touch_at_most(&case);
-                    } else {
-                        assert!(m.outcome.rank >= 3, "{offset} {m:?}");
-                    }
-                }
-                None => assert!(offset > 0.000_01, "{offset} {m:?}"),
-            }
+            // the round is the case's only blend
+            let why = m.not_made.as_ref().map(|n| &*n.name);
+            assert_eq!(why, Some("blend_rails_cross"), "{offset} {m:?}");
         }
     }
 }
