@@ -1255,3 +1255,98 @@ fn a_target_through_the_edges_middle_is_refused_as_ambiguous() {
         "{err:?}"
     );
 }
+
+/// `f` on a budget of `limit` units.
+fn limited<T>(limit: u64, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let d = Document::default();
+    let settings = Settings::default().with_budget(limit);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    f(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The least limit `f` does not run out at, and its answer there; one unit less runs out.
+fn least_limit<T>(f: impl Fn(&mut Cx<'_>) -> Result<T, LawError>) -> (u64, Result<T, LawError>) {
+    let spent = |r: &Result<T, LawError>| matches!(r, Err(e) if e.kind() == ErrorKind::Exhausted);
+    let mut hi = 1_u64;
+    while spent(&limited(hi, &f)) {
+        hi *= 2;
+    }
+    let mut lo = hi / 2;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if spent(&limited(mid, &f)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (hi, limited(hi, &f))
+}
+
+/// `f` reports all it spent, over every strip it tried: run on just that it builds the same
+/// body, and on one unit less it runs out. Returns that work.
+fn reports_its_whole_work(
+    f: impl Fn(&mut Cx<'_>) -> Result<scx_brep::op::Done<scx_stitch::NoItems>, LawError>,
+) -> u64 {
+    let made = with_cx(&f).unwrap();
+    let work = made.report.work;
+    let again = limited(work, &f).unwrap();
+    assert_eq!(again.report.work, work);
+    assert_eq!(format!("{:?}", again.body), format!("{:?}", made.body));
+    let short = limited(work - 1, &f).unwrap_err();
+    assert_eq!(short.kind(), ErrorKind::Exhausted, "{short}");
+    work
+}
+
+/// One budget covers a whole extension: the strip that meets x = 13 in part (3.75 long) and the
+/// one twice as long, cut whole at x = 17, spend it together. A limit that covers either attempt
+/// alone does not cover both.
+#[test]
+fn a_missed_strip_and_the_one_that_reaches_spend_one_budget() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let both = beside(&upright(13.0, [2.0, 8.0]), &upright(17.0, [-5.0, 15.0]));
+    let tool = Tool::Sheet {
+        sheet: &both,
+        facing: both.faces().next().unwrap().id(),
+    };
+    let work = reports_its_whole_work(|cx| law_up_to(&s, &e, 0.0, tool, cx));
+    // a strip built and cut by the same two sheets, on its own
+    let attempt = |length: f64| {
+        with_cx(|cx| {
+            let long = law_extend(&s, &e, 0.0, length, cx).unwrap();
+            let cut = scx_boolean::trim_by(&long.body, tool, &[p(5.0, 5.0, 0.0)], cx);
+            long.report.work + cut.map_or(0, |c| c.report.work) + cx.scratch.unreported()
+        })
+    };
+    let either = attempt(3.75).max(attempt(7.5));
+    assert!(either < work, "{either} {work}");
+    let got = limited(either, |cx| law_up_to(&s, &e, 0.0, tool, cx));
+    assert_eq!(got.unwrap_err().kind(), ErrorKind::Exhausted);
+}
+
+/// A target missed at every length spends the budget over them all: it takes several times
+/// what one strip does, and one unit less than that runs out.
+#[test]
+fn a_target_missed_at_every_length_spends_one_budget() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let behind = plane(p(-5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let (least, got) = least_limit(|cx| law_up_to(&s, &e, 0.0, Tool::Surface(&behind), cx));
+    assert_eq!(got.err(), Some(LawError::Refused(LawRefusal::Missed)));
+    let one = with_cx(|cx| law_extend(&s, &e, 0.0, 5.0, cx)).unwrap();
+    assert!(least > 2 * one.report.work, "{least} {}", one.report.work);
+}
+
+/// Up to a body it misses in part, the extension is built again past the body: the search, the
+/// rebuild, the cuts and the last sew spend one budget.
+#[test]
+fn an_extension_rebuilt_past_a_body_spends_one_budget() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let level = comb(p(13.0, 6.0, -5.0), 13.0);
+    let work = reports_its_whole_work(|cx| law_up_to_body(&s, &e, 0.0, &level, cx));
+    let one = with_cx(|cx| law_extend(&s, &e, 0.0, 5.0, cx)).unwrap();
+    assert!(work > 2 * one.report.work, "{work} {}", one.report.work);
+}

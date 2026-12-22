@@ -142569,7 +142569,11 @@ strip tried was 50 body sizes long, and halved while it folded.
 - Tests: the pin's eight search tests and `reach_to`'s, in scx-surface tests/ruled_strip.rs.
 - A trim refused for what it was given (another document, not a sheet, a pick on the cut) is told as `LawError::Trim`; it
   was a miss, tried again at every length. The pin reads every `Invalid` as a miss.
-- Each strip's build and cut take a fresh budget (`Cx::budget`), so more tries can't exhaust one that sufficed for one.
+- One budget covers a whole extension: every length tried, the bisection, the rebuild past a body and the last sew
+  (`law::step`). The result's report is all of it. A step that fails spends too: the split, the trim, the imprint, the
+  stop, the stitch and the strip note what no report carries in the scratch (`Scratch::unreported`), and the extension
+  takes it into its own count, so nothing is counted twice. A budget that sufficed for one strip can now run out on a
+  search (`LawError::Exhausted`); the default is unlimited. The pin has no such count.
 - retries: the pin's own search, `Owed::PinRetry` (RD62) where more than one strip was built: now also after a miss.
 - slow-downs: a target missed, or met only in part, is tried at each doubling up to the longest (about 9 strips from a
   tenth of the size, was 1); a target reached is cut from a strip a little longer than it needs. Medians of 41 runs on
