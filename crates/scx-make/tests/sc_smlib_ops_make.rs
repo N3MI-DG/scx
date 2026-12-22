@@ -7,7 +7,7 @@
 //! - a cover and a flap stitched to a cube (`core/merge_tests.rs`, `core/measure_tests.rs`);
 //! - a profile with two arcs of nearly one circle extruded, a half circle in two arcs revolved,
 //!   and a small profile swept round a closed path (`sweeps_tests.rs`);
-//! - a sheet lofted through two bent lines, and a sheet its trim plane only touches
+//! - a sheet lofted through two bent lines, and a sheet parted by a plane that touches it
 //!   (`crates/kernel-solidcore` `loft_rails_tests.rs`, `surface_trim.rs`).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -212,6 +212,26 @@ fn a_cover_sewn_onto_an_open_cube_closes_it() {
             assert_eq!((b.faces().len(), solids(b)), (6, 1), "degree {degree}");
             near(measure(b).volume, 1000.0 + over, 1e-10);
         }
+    }
+}
+
+/// The biquadratic cover on the whole cube, its top still under it: the top goes and the cover
+/// closes the other five faces, as the pin answers (6 faces, 1100). scx leaves the cube as it is
+/// with the cover joined on, and refuses `Want::Solid`.
+#[test]
+#[ignore = "PF6547: a cover on a whole cube does not take the place of the face under it"]
+fn a_cover_on_a_whole_cube_takes_its_tops_place() {
+    for want in [Want::Solid, Want::Closed] {
+        let s = stitch(
+            &[&cube(), &cover(2, 1)],
+            want,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("{want:?}: {e:?}"));
+        let b = &s.done.body;
+        clean(b, Class::Solid);
+        assert_eq!((b.faces().len(), solids(b)), (6, 1), "{want:?}");
+        near(measure(b).volume, 1100.0, 1e-10);
     }
 }
 
@@ -466,10 +486,12 @@ fn a_sheet_lofted_through_two_zigzags_of_4097_pieces_has_a_strip_for_each() {
 
 /// SolidCraft's `a_surface_ending_on_a_tool_uses_its_exact_boundary`: a strip of the cylinder of
 /// radius 5, half a radian either side of its line at `x = 5`, and the plane `x = 5`, which
-/// touches it along that line and cuts nothing off: the trim refuses it by name, and SolidCraft
-/// keeps the sheet as it is.
+/// touches it along that line. The touch line is a cut, as it is for the pin's `trim_sheet` and
+/// `split_sheet`: a pick either side keeps that half, half of the strip's area of 50, and a pick
+/// on the line keeps neither for sure. SolidCraft keeps the whole strip because it reads for
+/// itself that the strip has nothing on the plane's far side, and does not trim.
 #[test]
-fn a_plane_that_touches_a_cylinders_strip_does_not_cut_it() {
+fn a_plane_that_touches_a_cylinders_strip_parts_it_along_the_touch() {
     let (s, c) = (5.0 * fmath::sin(0.5), 5.0 * fmath::cos(0.5));
     let arc = Segment::arc(Point2::ORIGIN, p2(c, -s), p2(c, s), Sense::Forward);
     let strip = scx_make::extrude_sheet(
@@ -481,23 +503,24 @@ fn a_plane_that_touches_a_cylinders_strip_does_not_cut_it() {
     .unwrap()
     .body;
     let plane = Surface::Plane(Plane::new(frame([5.0, 0.0, 0.0], Vec3::X, Vec3::Y)));
-    let got = trim_by(
-        &strip,
-        Tool::Surface(&plane),
-        &[Point3::new(
-            5.0 * fmath::cos(0.3),
-            5.0 * fmath::sin(0.3),
-            5.0,
-        )],
-        &mut PlainCx::new().cx(&doc()),
-    );
+    let kept = |a: f64| {
+        let pick = Point3::new(5.0 * fmath::cos(a), 5.0 * fmath::sin(a), 5.0);
+        let tool = Tool::Surface(&plane);
+        trim_by(&strip, tool, &[pick], &mut PlainCx::new().cx(&doc()))
+    };
+    for a in [0.3, -0.3] {
+        let half = kept(a).unwrap().body;
+        assert_eq!(half.faces().len(), 1);
+        near(measure(&half).area, 25.0, 1e-12);
+    }
+    let on = kept(0.0);
     assert!(
         matches!(
-            got,
+            on,
             Err(BooleanError::Refused(BooleanRefusal::Trim(
-                TrimRefusal::DoesNotCut
+                TrimRefusal::AmbiguousPick(0)
             )))
         ),
-        "{got:?}"
+        "{on:?}"
     );
 }

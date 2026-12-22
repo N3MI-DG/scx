@@ -4,7 +4,7 @@
 //!
 //! - a rim blended on a cap that seals a hole into a void (`crates/smlib` `blend_tests.rs`);
 //! - every top edge of a tabbed plate rounded at once, the arc's round and the tab's sides'
-//!   mitred on the arc wall's continuation (same file);
+//!   mitred on the arc wall's continuation, and rolled round the corner (same file);
 //! - a ledge that thins to a point, its straight and its curved rim chamfered (same file).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -12,9 +12,11 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use crate::sc::b4::base::{
-    chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, p2, p3, plane_xy,
+    chamfer, close, cut, cylinder, extrude_on, faces, full_clean, p2, p3, plane_xy,
     round_or_chamfer, shells, union, vol,
 };
+use crate::sc::b4::fillet_turn;
+use scx_blend::TurnChoice;
 use scx_num::fmath;
 use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
@@ -69,6 +71,11 @@ fn a_rim_blended_on_a_cap_that_seals_a_hole_keeps_the_void() {
 /// in by `d = r (1 - cos phi)`, at the height `r sin phi` into the round. The outline moved in
 /// is the arc of radius `25 - d` up to the sides `x = +-(4 - d)` and the tab's corners of
 /// radius `2 - d`; its area by Green's theorem, the height by the midpoint rule.
+///
+/// Mitred, as SolidCraft asks it, the plate's 8 faces and a round for each of its 6 top edges
+/// make 14. scx's default rolls the ball round the two sharp corners where the tab meets the
+/// arc (`bug:mitred-round-turn`): a patch for each makes 16, and each keeps, at each height,
+/// what lies further than `d` from the corner and past both rounds.
 #[test]
 fn every_top_edge_of_a_tabbed_plate_rounds_mitred_where_the_tab_meets_the_arc() {
     let (y, cy) = (f64::sqrt(609.0), 280.0 / 9.0);
@@ -116,11 +123,42 @@ fn every_top_edge_of_a_tabbed_plate_rounds_mitred_where_the_tab_meets_the_arc() 
         p3(-corner, cy + corner - 2.0, 2.0),
         p3(-4.0, 0.5 * (y + cy), 2.0),
     ];
-    let b = fillet(&plate, &picks, r).unwrap();
-    full_clean(&b, "tabbed plate");
-    assert_eq!(faces(&b), 14);
-    let got = vol(&plate) - vol(&b);
-    close(got, removed, 1e-6, "removed");
+    // Between the mitre and the arc of radius `d` about the corner (4, y): the corner, its feet
+    // on both rounds and the mitre's point, less the sector and the arc's part of the disc.
+    let kept = |d: f64| {
+        let (big, half) = (25.0 - d, 4.0 - d);
+        let foot = f64::sqrt(big * big - half * half);
+        let ring = [
+            [4.0, y],
+            [4.0 * big / 25.0, y * big / 25.0],
+            [half, foot],
+            [half, y],
+        ];
+        let twice: f64 = (0..4)
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % 4]);
+                a[0] * b[1] - a[1] * b[0]
+            })
+            .sum();
+        let turn = fmath::atan2(foot, half) - fmath::atan2(y, 4.0);
+        0.5 * (twice.abs() - d * d * fmath::atan2(y, 4.0) - big * big * (turn - fmath::sin(turn)))
+    };
+    let rolled: f64 = removed
+        - (0..n)
+            .map(|i| {
+                let phi = (f64::from(i) + 0.5) * step;
+                2.0 * kept(r * (1.0 - fmath::cos(phi))) * r * fmath::cos(phi) * step
+            })
+            .sum::<f64>();
+    for (turn, count, want) in [
+        (TurnChoice::Mitre, 14, removed),
+        (TurnChoice::Auto, 16, rolled),
+    ] {
+        let b = fillet_turn(&plate, &picks, r, turn).unwrap();
+        full_clean(&b, "tabbed plate");
+        assert_eq!(faces(&b), count, "{turn:?}");
+        close(vol(&plate) - vol(&b), want, 1e-6, "removed");
+    }
 }
 
 /// The parabola of control points `c` at `t`.
@@ -236,7 +274,22 @@ fn a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge()
     let end = parabola(OUTER, t0)[0];
     let b = chamfer(&body, &[p3(0.5 * (end - 10.0), -10.0, 10.0)], 1.0).unwrap();
     full_clean(&b, "straight rim");
-    assert_eq!(faces(&b), faces(&body) + 1);
+    // LOOK
+    let seen: Vec<String> = b
+        .faces()
+        .map(|f| {
+            let at: Vec<String> = f
+                .uses()
+                .map(|u| {
+                    let p = b.edge(u.record().edge).unwrap().start().point();
+                    format!("({:.6} {:.6} {:.6})", p.x, p.y, p.z)
+                })
+                .collect();
+            let on: String = format!("{:?}", f.surface()).chars().take(150).collect();
+            format!("LOOK {on} {at:?}")
+        })
+        .collect();
+    assert_eq!(faces(&b), faces(&body) + 1, "{}", seen.join("\n"));
     let slice = |t: f64| {
         let w = f64::min(20.0 * t * t, 1.0);
         40.0 * (1.0 - t) * (w - 0.5 * w * w)
