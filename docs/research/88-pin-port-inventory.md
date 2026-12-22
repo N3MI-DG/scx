@@ -147402,6 +147402,7 @@ replaces and builds. Cut or fill is read from the body: whether its solid is on 
 - sampled: none added. retries: none.
 - slow-downs: the exact route adds two feet and two dot products a link. A refused equal cut adds some sixty halvings of a few dozen
   flops a link, and two points read on their faces.
+
 ## PF6889 as built (2026-12-22): a seam or a pole in the lens of two balls
 
 Two balls of radius 5 sunk 1e-5 into each other cross in one circle of radius 7.1e-3. Inside it each is within 1e-5 of the other, so a
@@ -148078,3 +148079,17 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
   `a_conic_is_on_the_revolution_of_its_own_spline_by_a_bound` (turned, in part, backwards; beside it, and with a bump between two samples, not).
 - sampled: none added. retries: none. slow-downs: one gap search for each such use, not measured by itself. A conic's seam on its revolved spline, two uses written:
   an arc 69 -> 152 k instructions under Prove and 168 -> 252 k under Sample, a parabola 31 -> 60 and 86 -> 114, a hyperbola 56 -> 111 and 169 -> 224.
+
+## PF6835, third slice as built (2026-12-22): a rail run past its knots, and a row past its generator
+
+- Fault (review 1222sV): a spline rail on a plane that runs past its curve's knots is written on the curve continued, over the pcurve it had.
+  That is no projection of the written curve bit for bit, and `Insert::owe_between` passed over a use on a plane that was not: no search, no record.
+  It reads every spline edge's use on a plane without a record now, whatever the pcurve is (`unread`), and off a plane a spline pcurve's
+  use where it runs past the pcurve's knots. Having no record is the obligation, so it holds in each piece a rail is split in.
+- Fault (the same): `own_row` compared a revolved spline's row with a conic over the parameters both splines have, and `meridians` lets an end past
+  the generator's by 1e-9 of its range. The row runs on there along its end span, and may leave the conic between that end and the first knot. What
+  that adds is bounded in space (`past_end`): the highest speed of each curve there times the way run. An end past by a few roundings
+  stays exact; one past by 5e-10 is `Near`.
+- Tests: scx-blend `a_rail_run_past_its_knots_is_read_between_the_samples` (whole and split; recorded, refused, none); scx-surface
+  `a_row_run_on_past_its_generators_end_is_bounded_there_too` (either end).
+- sampled: none added. retries: none. slow-downs: a gap search for each use newly read on a plane, none for the ordinary rail.

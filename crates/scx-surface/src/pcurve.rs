@@ -1058,7 +1058,7 @@ fn lifted(
 /// Such a `pc` runs along the generator at one `u`, its `v` the parameter at `t` of the conic's own
 /// spline. So the row is the generator turned rigidly by `u`'s angle, the conic is that spline, and
 /// the two are read at one parameter: their distance is that of two splines, proved over every span
-/// ([`scx_nurbs::deviation`]). `None` for any other pcurve or surface, or where no bound is found.
+/// ([`scx_nurbs::deviation`]), and what an end past their domains adds ([`past_end`]). `None` for any other pcurve or surface, or where no bound is found.
 // perf: two span comparisons a conic's seam on a revolved spline; a search of the gap costs up to a
 // million times that, and does not close on a hyperbola's
 fn own_row(pc: &Curve2, curve: &Curve, surface: &Surface, [t0, t1]: [f64; 2]) -> Option<Iso> {
@@ -1121,11 +1121,58 @@ fn own_row(pc: &Curve2, curve: &Curve, surface: &Surface, [t0, t1]: [f64; 2]) ->
         g.weights().map(<[f64]>::to_vec),
     )
     .ok()?;
-    // an end past either spline's domain is past it by rounding ([`meridians`])
+    // the splines are compared where both are; [`meridians`] lets an end past that, and there the
+    // row runs on along its end span
     let [(g0, g1), (c0, c1)] = [row.domain(), own.domain()].map(|d| (d.min(), d.max()));
-    let within = [a.y.min(b.y).max(g0).max(c0), a.y.max(b.y).min(g1).min(c1)];
+    let both = [g0.max(c0), g1.min(c1)];
+    let within = [a.y.min(b.y).max(both[0]), a.y.max(b.y).min(both[1])];
     let apart = scx_nurbs::deviation::distance_within(&row, &own, within).ok()?;
-    Iso::new(pc.clone(), apart, &row, within)
+    let row = Curve::Nurbs(Arc::new(row));
+    let past =
+        past_end(pc, curve, &row, both, [t0, t1])?.max(past_end(pc, curve, &row, both, [t1, t0])?);
+    let Curve::Nurbs(row) = &row else {
+        return None;
+    };
+    Iso::new(pc.clone(), apart + past, row, within)
+}
+
+/// How much farther than inside the parameters `both` the conic `curve` may be from the `row` that
+/// `pc` runs along, on the part of the interval at its end `t` where `pc` is past them; `far` is the
+/// interval's other end. Zero for an end inside, `None` where no bound is found (row PF6835).
+///
+/// Between a place `at` inside and the end, neither curve is farther from its own point at `at` than
+/// its highest speed there times the way run, the row's over the end span it goes on along included.
+/// A few roundings past, that is a few roundings of the points. A row that leaves the conic past its
+/// last knot is fast there, so what it does before it is back at the end is in the bound.
+fn past_end(
+    pc: &Curve2,
+    curve: &Curve,
+    row: &Curve,
+    both: [f64; 2],
+    [t, far]: [f64; 2],
+) -> Option<f64> {
+    /// Tries at a place inside, each twice as far in as the one before: the first is twice the
+    /// overrun at `pc`'s mean rate, which an arc's or a boost's own rate at an end is under.
+    const TRIES: i32 = 8;
+    let v = pc.point(t).y;
+    let over = (both[0] - v).max(v - both[1]);
+    if over <= 0.0 {
+        return Some(0.0);
+    }
+    let rate = ((pc.point(far).y - v) / (far - t)).abs();
+    let first = 2.0 * (over / rate).max(f64::EPSILON * t.abs());
+    let (at, inside) = (0..TRIES).find_map(|k| {
+        let at = t + (first * f64::from(1 << k)).copysign(far - t);
+        let v = pc.point(at).y;
+        let between = (at - t).abs() < (far - t).abs();
+        (between && both[0] <= v && v <= both[1]).then_some((at, v))
+    })?;
+    let run = |c: &Curve, a: f64, b: f64| {
+        let [d] = c.enclose_jet_over(a.min(b), a.max(b)).d;
+        norm3_upper([d.x.mag(), d.y.mag(), d.z.mag()]) * (b - a).abs()
+    };
+    let most = (run(row, inside, v) + run(curve, at, t)) * (1.0 + gamma(8));
+    most.is_finite().then_some(most)
 }
 
 /// How `pc` stands to `curve` at the samples `ts`, `points` the curve's there:
@@ -6123,6 +6170,84 @@ mod tests {
             let bumped = NurbsCurve::new(bumped.knot_vector().clone(), pts, w).unwrap();
             assert_eq!(standing(&c, bumped, over), Standing::Near, "{name}");
         }
+    }
+
+    /// Row PF6835 (t2 1222sV): a parabola whose end is past its generator's, where the row runs on
+    /// along its end span. By 5e-10, and a first span of 2.3e-13 with `K v^3 (v + 5e-10)` added: zero
+    /// at the samples and at the knot, a micrometre between them. At the other end too, run
+    /// backwards. The generator without it is no proof either, by that much past its end; by a
+    /// few roundings past it is one.
+    #[test]
+    fn a_row_run_on_past_its_generators_end_is_bounded_there_too() {
+        const PAST: f64 = 5e-10;
+        const FIRST: f64 = 2.3e-13;
+        let f = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let curve = |s| Curve::Parabola(Parabola::new(f, mm(1.0), s).unwrap());
+        // the parabola `(t^2, 0, 2 t)` as quartic Bezier points on [p, q], by its blossom
+        let quartic = |p: f64, q: f64| -> Vec<[f64; 3]> {
+            (0..=4)
+                .map(|i| {
+                    let args = [0, 1, 2, 3].map(|k| if k < i { q } else { p });
+                    let sum: f64 = args.iter().sum();
+                    let mut pairs = 0.0;
+                    for (i, a) in args.iter().enumerate() {
+                        for b in &args[i + 1..] {
+                            pairs += a * b;
+                        }
+                    }
+                    [pairs / 6.0, 0.0, 2.0 * sum / 4.0]
+                })
+                .collect()
+        };
+        let generator = |k: f64| {
+            let mut points = quartic(0.0, FIRST);
+            points[3][0] += k * FIRST.powi(3) * PAST / 4.0;
+            points[4][0] += k * FIRST.powi(3) * (FIRST + PAST);
+            points.extend_from_slice(&quartic(FIRST, 1.0)[1..]);
+            let mut knots = vec![0.0; 5];
+            knots.extend([FIRST; 4]);
+            knots.extend([1.0; 5]);
+            NurbsCurve::new(KnotVector::new(4, knots).unwrap(), points, None).unwrap()
+        };
+        let revolved = |n: &NurbsCurve<3>| {
+            let g = Curve::Nurbs(Arc::new(n.clone()));
+            let r = Revolution::new(&g, n.domain(), Point3::ORIGIN, Vec3::Z).unwrap();
+            Surface::Procedural(Procedural::new(r).unwrap().into())
+        };
+        // the largest of `v^3 (v + PAST)` on [-PAST, 0] is 27/256 PAST^4
+        let k = 1e-6 / (27.0 / 256.0 * PAST.powi(4));
+        let (plain, bent) = (generator(0.0), generator(k));
+        let c = curve(Sense::Forward);
+        let at = -0.75 * PAST;
+        let off = (revolved(&bent).point(Point2::new(0.0, at)) - c.point(at)).length();
+        assert!((off - 1e-6).abs() < 1e-8, "{off}");
+        let standing = |c: &Curve, n: &NurbsCurve<3>, over| {
+            pcurve_standing(c, &revolved(n), over, Resolution::default())
+                .unwrap()
+                .1
+        };
+        let over = span(-PAST, 1.0);
+        assert_eq!(standing(&c, &bent, over), Standing::Near);
+        assert_eq!(standing(&c, &plain, over), Standing::Near);
+        // the same solid read from the other end: `t -> -t` on the curve and on the generator
+        let back = curve(Sense::Reversed);
+        let turned = |n: &NurbsCurve<3>| {
+            let knots = n.knots().iter().rev().map(|x| -x).collect();
+            let points = n.points().iter().rev().copied().collect();
+            NurbsCurve::new(KnotVector::new(n.degree(), knots).unwrap(), points, None).unwrap()
+        };
+        let over = span(-1.0, PAST);
+        assert_eq!(standing(&back, &turned(&bent), over), Standing::Near);
+        assert_eq!(standing(&back, &turned(&plain), over), Standing::Near);
+        // inside the generator, and an end past it by rounding: exact, by the bound
+        let one = NurbsCurve::clone(&c.nurbs_form(span(0.0, 1.0)).unwrap().curve);
+        let ulps = 1.0 + 2.0 * f64::EPSILON;
+        assert_eq!(standing(&c, &one, span(0.0, 1.0)), Standing::Exact);
+        assert_eq!(standing(&c, &one, span(0.0, ulps)), Standing::Exact);
+        assert_eq!(
+            standing(&back, &turned(&one), span(-ulps, 0.0)),
+            Standing::Exact
+        );
     }
 
     /// A screw net's row of many turns on its coaxial cylinder (PF1732: a lead screw's
