@@ -107,8 +107,11 @@ pub const FORMAT_VERSION: u16 = 24;
 /// held a list of leads and recorded its first alone (row PF6768).
 ///
 /// The caller states it before the read, from what it knows of where the record came from (a
-/// design's own frozen body, say). It is never inferred from the bytes, and is not for reading
-/// again after a refusal.
+/// design's own frozen body, say). It must rest on something other than the record: naming a
+/// writer that is not the record's can read a support with a lead missing, which is another
+/// shape, with no error and no warning. It is never inferred from the bytes. A read that was
+/// refused is never tried again with another writer: the refusal says nothing about who wrote
+/// the record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WrittenBy {
     /// Nothing is known: a one-lead support of version 23 is refused
@@ -280,6 +283,12 @@ fn gap<S: Sink + ?Sized>(sink: &mut S, run: u32) {
 /// Every method either reads its field and moves past it, or fails with the offset of the
 /// field. Nothing is sticky: after a failure the error is the answer and the source is
 /// dropped.
+///
+/// An implementation outside this crate also has to keep what decides an old record's one-lead
+/// support (row PF6768), three methods with no default: [`Source::version`] and
+/// [`Source::set_version`], the version [`Source::header`] read, and [`Source::writer`], who
+/// wrote the record. One that knows no writer answers [`WrittenBy::Unstated`], and one that
+/// keeps no version `None`: both refuse what is not proved.
 pub trait Source {
     /// The offset of the next field, in bytes.
     fn at(&self) -> usize;

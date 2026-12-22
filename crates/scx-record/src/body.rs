@@ -127,6 +127,10 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 
 /// [`decode`] of a record the caller knows was written by `by` ([`WrittenBy`]).
 ///
+/// A false `by` can read another shape than the one written, silently: it must rest on what
+/// the caller knows of the record from elsewhere, stated once, before the read. Never call
+/// this because [`decode`] refused, nor again with another writer.
+///
 /// # Errors
 ///
 /// As [`decode`].
@@ -149,6 +153,10 @@ pub fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, Rea
 }
 
 /// [`read_text`] of a record the caller knows was written by `by` ([`WrittenBy`]).
+///
+/// A false `by` can read another shape than the one written, silently: it must rest on what
+/// the caller knows of the record from elsewhere, stated once, before the read. Never call
+/// this because [`read_text`] refused, nor again with another writer.
 ///
 /// # Errors
 ///
