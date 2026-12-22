@@ -147118,8 +147118,12 @@ upright round at a constant height, so its round never had the radius asked (1.2
   times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
   at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`.
 - **The size named.** A refusal of one ask's ball names that ask's size; it is built once beside the other asks as asked
-  (`insert::at_named_fit`), where every ask was taken down together, or none was tried when their sizes differed. With curves and
-  uprights in one ask of 1.5 no size is named: the ball's limit falls with the uprights, and one build is no search.
+  (`insert::at_named_fit`), where every ask was taken down together, or none was tried when their sizes differed.
+- **Every edge in one ask** (row PF7081). The uprights shrink with the curves, so the ball folds again at the size named, and names a
+  smaller one. Those are built in turn, at most 8, and the first that builds is the one named (`insert::REFOLDS`). The largest one
+  size is 1.231 at half 16, 0.978 at 16.25, 0.724 at 16.5, 0.468 at 16.75 and 0.211 at 17. Above 17.204 there is none: the cut edge
+  itself, with a round as small as wished, bends so that `r` times the curvature stays over 1. The refusal names no size there.
+- **Before** (row PF7081, half 16.5, 1.5): the top's rounds ran through the bottom's, a body with 8 `LoopsCross`. The pin refuses it.
 - **Lab.** `corner_1` and `corner_half` match the pin. `groove_tip_in_sphere` / `chamfer_runs_round_nurbs` is refused
   `blend_mitre`, not `blend_too_large`: with the second reading of a cut station off it is `blend_too_large` again. No size was too
   large there (its analytic form builds).
