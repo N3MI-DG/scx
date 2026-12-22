@@ -143489,10 +143489,13 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - Each piece keeps the source and direction of its segment: `Chain::members` names it once a piece, `meet_at_shared_ends_from` gives the index
   of the piece given, a rip's `EdgeFrom` is repeated, `pinch_vertices` keeps each segment's source (curve regions, and the loops of a
   pinched region Boolean).
-- Open: a region's joints (`region::close`), `Region::drawn`'s repeats and seams and `without_short` still use `with_end`, one segment for
-  one. A region numbers its segments as given and an extrusion its walls by them, so a split there needs a map from the held segment to the
-  given one, as `Drawn::given` has.
+- `Region::drawn` splits too, at its joints, seams and repeats (`region::close_split`); `Drawn::given` names the arc for each piece and
+  `Drawn::joins` joins them, so `extrude_joined` decides whether they are one wall. `without_short` splits, and keeps no numbering.
+- Open: `Region::new` and `Polycurve::new` by themselves (`region::close`) still move one segment for one and such an arc can miss its joint
+  there. They number their segments as given, and the extrusion, revolve, screw, sweep, offset and Boolean read that number, so a split there
+  needs a map in `Region` that each of them reads.
 - tests: `an_arc_near_a_half_turn_is_one_conic_down_to_the_least_weight_and_then_split`,
+  `a_thin_major_ellipse_arc_split_at_its_joint_extrudes_with_walls_that_name_it`,
   `a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints`, `two_thin_ellipses_side_by_side_are_both_split_at_their_joint`.
 - sampled: none. retries: none (which pieces stay one arc is decided by the test). slow-downs: at most three more endpoint tests, on an arc
   that is split only; not measured. solidcore bugs: none.
