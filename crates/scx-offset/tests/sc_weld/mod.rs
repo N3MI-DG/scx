@@ -24,6 +24,7 @@ mod spot_spline;
 mod stake;
 mod stud;
 mod surfacing;
+mod tab;
 mod tack;
 
 use core::f64::consts::PI;

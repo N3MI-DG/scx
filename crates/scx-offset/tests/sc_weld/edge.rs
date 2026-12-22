@@ -20,22 +20,22 @@ use crate::sc_b12::{
     block, cut, extrude_in, frame, near, p2, polygon, reach_box, sound, vol, with_cx,
 };
 
-type P2 = [f64; 2];
+pub(super) type P2 = [f64; 2];
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// A cap's section `w` across, its middle on the path: `side` high at its toes and `crown` more
 /// (or less) in the middle, on a circle's arc.
 #[derive(Clone, Copy)]
-struct Cap {
-    w: f64,
-    side: f64,
-    crown: f64,
+pub(super) struct Cap {
+    pub(super) w: f64,
+    pub(super) side: f64,
+    pub(super) crown: f64,
 }
 
 /// How thick a flush weld's mark is.
-const MARK: f64 = 0.2;
+pub(super) const MARK: f64 = 0.2;
 
-fn convex(w: f64, h: f64) -> Cap {
+pub(super) fn convex(w: f64, h: f64) -> Cap {
     Cap {
         w,
         side: 0.0,
@@ -43,7 +43,7 @@ fn convex(w: f64, h: f64) -> Cap {
     }
 }
 
-fn flush(w: f64) -> Cap {
+pub(super) fn flush(w: f64) -> Cap {
     Cap {
         w,
         side: MARK,
@@ -80,17 +80,23 @@ impl Cap {
         self.side + self.crown.max(0.0)
     }
 
-    /// The outline of the section's part between the offsets `from` and `to`, each the path's
-    /// or a toe's, its points `(offset, height)` put at `place`. `turns_over` says that `place`
-    /// swaps the sides: the outline then runs backward, so it still goes round the same way.
-    fn outline(
+    /// The outline of the section's part between the offsets `from` and `to`, each a toe's or
+    /// between the toes, its points `(offset, height)` put at `place`. `turns_over` says that
+    /// `place` swaps the sides: the outline then runs backward, so it still goes round the same
+    /// way.
+    pub(super) fn outline(
         self,
         [from, to]: P2,
         place: impl Fn(f64, f64) -> P2,
         turns_over: bool,
     ) -> Vec<Segment> {
         let top = |o: f64| {
-            if o == 0.0 { self.top(0.0) } else { self.side }
+            // at a toe the side itself, not the arc's rounding of it
+            if o.abs() < 0.5 * self.w {
+                self.top(o)
+            } else {
+                self.side
+            }
         };
         let at = |o: f64, z: f64| {
             let [x, y] = place(o, z);
@@ -148,7 +154,7 @@ impl Cap {
 
     /// The integral over the offsets from `from` to `to` of `f` of the offset and the height
     /// there.
-    fn over(self, [from, to]: P2, f: impl Fn(f64, f64) -> f64) -> f64 {
+    pub(super) fn over(self, [from, to]: P2, f: impl Fn(f64, f64) -> f64) -> f64 {
         let n = 2000;
         let step = (to - from) / f64::from(n);
         let at = |i: i32| {
@@ -173,17 +179,17 @@ impl Cap {
 }
 
 /// The unit way from `a` to `b` and the distance.
-fn way(a: P2, b: P2) -> (P2, f64) {
+pub(super) fn way(a: P2, b: P2) -> (P2, f64) {
     let d = [b[0] - a[0], b[1] - a[1]];
     let l = fmath::hypot(d[0], d[1]);
     (d.map(|v| v / l), l)
 }
 
-fn left(t: P2) -> P2 {
+pub(super) fn left(t: P2) -> P2 {
     [-t[1], t[0]]
 }
 
-fn flat(p: P2) -> [f64; 3] {
+pub(super) fn flat(p: P2) -> [f64; 3] {
     [p[0], p[1], 0.0]
 }
 
@@ -195,7 +201,7 @@ fn along_line(cap: Cap, a: P2, b: P2) -> Brep {
 }
 
 /// `outline` turned by `angle` about `f`'s y axis, from its x axis.
-fn turned(f: &Frame, outline: Vec<Segment>, angle: f64) -> Brep {
+pub(super) fn turned(f: &Frame, outline: Vec<Segment>, angle: f64) -> Brep {
     with_cx(|cx| {
         let region = Region::new(outline, Vec::new(), cx.doc.resolution()).unwrap();
         let turn = Turn::Partial {
@@ -207,12 +213,12 @@ fn turned(f: &Frame, outline: Vec<Segment>, angle: f64) -> Brep {
 }
 
 /// The frame that stands on `at` with x along the level unit `x` and y up.
-fn standing(at: P2, x: P2) -> Frame {
+pub(super) fn standing(at: P2, x: P2) -> Frame {
     // its z is x cross y
     frame(flat(at), [x[1], -x[0], 0.0], flat(x))
 }
 
-fn unite(bodies: &[Brep]) -> Brep {
+pub(super) fn unite(bodies: &[Brep]) -> Brep {
     let (first, rest) = bodies.split_first().unwrap();
     if rest.is_empty() {
         return first.clone();
@@ -225,7 +231,7 @@ fn unite(bodies: &[Brep]) -> Brep {
 
 /// A block past the plane through `at` square to the unit `way`, on the side `way` points to;
 /// `side` is square to `way`.
-fn past(at: [f64; 3], way: [f64; 3], side: [f64; 3]) -> Brep {
+pub(super) fn past(at: [f64; 3], way: [f64; 3], side: [f64; 3]) -> Brep {
     let r = 15.0;
     let square = polygon(&[[-r, -r], [r, -r], [r, r], [-r, r]]);
     extrude_in(&frame(at, way, side), square, Vec::new(), 0.0, r)
@@ -270,7 +276,7 @@ fn chain(cap: Cap, mut pieces: Vec<Brep>, points: &[P2], sharp: bool) -> Brep {
     unite(&outer)
 }
 
-fn one_lump(case: &str, b: &Brep) {
+pub(super) fn one_lump(case: &str, b: &Brep) {
     assert_eq!(b.lumps().count(), 1, "{case}: in pieces");
 }
 
