@@ -2074,3 +2074,39 @@ fn a_foot_whose_enclosure_just_excludes_the_line_is_not_held_on_it() {
         assert!(told >= 16, "{sign}: {read}");
     }
 }
+
+/// Look: the control's reading per distance, both sides, printed.
+#[test]
+fn look_sides_beside_a_crease_at_1e9() {
+    let h = 1e9_f64;
+    let ulp = h.next_up() - h;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+    let mut out = String::new();
+    for (sign, own) in [(1.0, 1.0), (-1.0, 0.5)] {
+        let read: String = (0..=64_u32)
+            .map(|n| {
+                let t = sign * f64::from(n) * ulp;
+                match sides_over_two_creases(h, t, None) {
+                    Ok(s) => {
+                        let [below, above] = s.sides.map(|x| x[0]);
+                        if near(below, own) && near(above, own) {
+                            'o'
+                        } else if near(below, 0.5) && near(above, 1.0) && s.moved[0] >= t.abs() {
+                            'h'
+                        } else {
+                            'X'
+                        }
+                    }
+                    Err(super::StationError::SideOffPiece { .. }) => 'r',
+                    Err(_) => 'E',
+                }
+            })
+            .collect();
+        out += &format!("LOOK {sign}: {read}\n");
+    }
+    for n in [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0] {
+        let r = sides_over_two_creases(h, n * ulp, None);
+        out += &format!("LOOK n {n}: {r:?}\n");
+    }
+    panic!("{out}");
+}
