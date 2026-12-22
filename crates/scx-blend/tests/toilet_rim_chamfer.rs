@@ -914,9 +914,9 @@ const TRUTH_9_7: f64 = 20_903.743_223;
 /// "any larger d value fails"): between 9.7 and 10 the wall's foot runs under the bottom
 /// near the round link's ends too, where the rim stands almost 10 tall, so the trace of the
 /// round link starts again at its joint with a top arc. Its law is decided up front from the
-/// faces' bend at the link's middle (the round bends in the section there: held from the
-/// edge, D59); read at the joint instead, where the round's section runs along its axis and
-/// is straight, the link was held by setbacks, its foot on the round thrown to the round's
+/// kinds of its faces and edge, no station read (a round cut by the hole's wall is not proved
+/// straight in the section: held from the edge, D59); read at the joint instead, where the
+/// round's section runs along its axis and is straight, the link was held by setbacks, its foot on the round thrown to the round's
 /// far edge (`(0, 39.4, 0)` at 9.8), and the plan refused (`blend_unrolled`). Every chamfer up
 /// to 10 keeps its foot on the round, so each builds: Full clean in both modes, 11 faces as
 /// at 9.7, at the truth of the section integrator of row `PF5366`, in the lab's order (the

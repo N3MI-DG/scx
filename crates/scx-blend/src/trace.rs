@@ -4622,8 +4622,9 @@ impl TightZone<'_, '_> {
     }
 }
 
-/// Only a stop or an exhausted budget passes through a reach estimate (row `PF5799`):
-/// every other failure leaves the estimate unread.
+/// Only a stop or an exhausted budget passes through a reach estimate (row `PF5799`), or
+/// through a run started off its link's measured middle ([`run`]): every other failure leaves
+/// the estimate, or the middle, unread.
 fn fatal(cause: TraceError) -> Result<(), TraceError> {
     match cause {
         TraceError::Exhausted(_) | TraceError::Stopped => Err(cause),
@@ -4895,6 +4896,13 @@ fn run<R: Reach>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
+    // a measurement cut short by a stop or a spent budget is the answer of every run, one
+    // started off the middle (`first`) too, which reads its own station: the link's wedge and
+    // its chain's law were not measured (row PF6215, t2 1221zzUI). A middle that only does not
+    // read leaves a run started elsewhere its own reading (row PT15e)
+    if let Err(cause) = m.reading {
+        fatal(cause)?;
+    }
     // the faces the trace runs past, read by the own-face probe before a neighbour swap
     let own_past = past;
     let (curve, [ta, tb]) = curve_of(body, e)?;
@@ -5325,10 +5333,6 @@ fn run<R: Reach>(
         // joint with the top's arcs, its section there along the round's axis), and a law read
         // there would differ from the link's other runs' (row PF6215: a 9.8 rim chamfer's
         // round link held by setbacks, its foot on the round thrown to the round's far edge)
-        if let Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) = m.reading {
-            // a run started off the middle has not read the measurement's own yet (t2 1221zzTB)
-            return Err(cause);
-        }
         let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
             && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e));
         size = if from_edge {
@@ -12853,6 +12857,64 @@ mod tests {
         assert_eq!(starts([0.0, 4.0], [v, v], true), vec![1.0, 3.0, 0.0, 4.0]);
         assert_eq!(starts([0.0, 4.0], [v, None], false), vec![1.0, 0.0]);
         assert_eq!(starts([0.0, 4.0], [v, v], false), vec![1.0, 3.0, 0.0, 4.0]);
+    }
+
+    /// Row `PF6215` (t2 1221zzUI): a link's measurement cut short by a stop or a spent budget
+    /// is the answer of a run started off its middle too, whatever its size's law, though the
+    /// start itself reads; a middle that only does not read leaves such a run its own start.
+    #[test]
+    fn a_run_off_the_middle_passes_on_a_measurement_cut_short() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let ten = Length::from_mm(10.0);
+        let body = scx_make::block(&Frame::WORLD, [ten; 3], &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let e = body.edges().next().unwrap().id();
+        let (_, [ta, tb]) = curve_of(&body, e).unwrap();
+        let stop = Stop::new();
+        let chain = Chain::new(&body, &[e]).unwrap();
+        let measured =
+            |budget: &mut Budget| crate::chain::measure_chain(&body, &chain, 1.0, budget, &stop)[0];
+        let whole = measured(&mut Budget::unlimited());
+        let spent = measured(&mut Budget::new(0)).reading;
+        assert!(matches!(spent, Err(TraceError::Exhausted(_))));
+        let rims = closed::Rims::new(&body);
+        let from = |reading| {
+            run::<FirstStation>(
+                &body,
+                &rims,
+                e,
+                &crate::chain::Measured { reading, ..whole },
+                Some(ta + 0.25 * (tb - ta)),
+                false,
+                [None; 2],
+                [None; 2],
+                &Size::Radius(Length::from_mm(1.0)),
+                Section::Circle,
+                5e-6,
+                &[],
+                false,
+                false,
+                [false; 2],
+                [None; 2],
+                [false; 2],
+                [false; 2],
+                [false; 2],
+                [false; 2],
+                [None; 2],
+                None,
+                [false; 2],
+                None,
+                None,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+        };
+        assert_eq!(from(whole.reading), Ok(()));
+        assert_eq!(from(Err(TraceError::NotTwoFaces { edge: e })), Ok(()));
+        assert_eq!(from(Err(TraceError::Stopped)), Err(TraceError::Stopped));
+        assert_eq!(from(spent), spent.map(|_| ()));
     }
 
     /// The centre `d` from the curve `c` at `t` toward its frame's origin (inside an ellipse

@@ -141626,3 +141626,22 @@ or new external dependency; determinism by plain f64 and `fmath`.
     again), one more certified nearest point and a trim read per foot. Not measured; main refuses these corners.
   - splits: `along` (closed forms, clamped) and `station` (solved on the faces, refused) answer differently past an
     edge's end.
+
+
+## PF6215 as built (12-22, area-hole-rim-d-1 to d-5): a held link's law is chosen from its faces and edge
+
+- Case: the case lab's `hole_rim_over_round`, the hole's rim over a round of radius 10 chamfered 9.8 and 9.9. The
+  round link's trace starts again at its joint with a top arc, where the round's section runs along its axis and
+  reads straight. The law was read there, so the link was held by setbacks, its foot was thrown to the round's
+  far edge and the plan refused (`blend_unrolled`).
+- `chamfer_section::held_from_edge` reads no station. A held link takes `Setbacks` only where both faces are
+  proved straight in the section all along the edge (`straight_along`): a plane; a cylinder, cone or extrusion
+  against a plane square to its axis; a cylinder or cone whose edge is a circle square to its axis. Everything
+  else takes `Chords`, which holds the same feet where the section is straight after all.
+- Square is exact on the stored directions (`predicates::cross_is_zero`). A plane 5e-13 off square, or a circle
+  kept a little tilted for the true ellipse, is not proved straight.
+- `trace::run` passes on a measurement cut short by a stop or a spent budget before it picks its start. A middle
+  that only does not read still leaves a run its own start.
+- Truths and the pin's refusals: docs/12 `chamfer-held-at-feet-short-on-a-round`. Past the break-out (10.5) is
+  row PF6216, not fixed here.
+- sampled: none. retries: none.

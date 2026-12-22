@@ -36,6 +36,7 @@ use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::predicates::cross_is_zero;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section as Profile;
@@ -1043,26 +1044,31 @@ pub(crate) fn held_from_edge(body: &Brep, e: EdgeId) -> bool {
 /// - a cylinder, a cone or an extrusion is where the other face is a plane square to its
 ///   axis (the direction it is extruded along): the edge runs in that plane, so the plane
 ///   square to the edge holds the axis' direction, and meets the face in its ruling;
-/// - a cylinder or a cone is where the edge is a circle: the only circles on one are its
-///   parallels, square to its axis.
+/// - a cylinder or a cone is where the edge is a circle square to its axis, a parallel of it.
+///   The circle's plane is read, not its kind alone: a tolerant edge may hold a circle a
+///   little tilted for the ellipse the faces meet in.
 ///
-/// `false` where neither shows it, a NURBS face among them.
+/// Square is exact on the stored directions ([`cross_is_zero`]), with no angle allowed: a
+/// plane any angle off square cuts an ellipse, whose sections bend (t2 1221zzUI). `false`
+/// where neither shows it, a NURBS face among them: such a link is held from the edge, which
+/// holds the same feet where it is straight after all.
 fn straight_along(faces: [&Surface; 2], curve: &Curve) -> bool {
-    let circle = matches!(curve, Curve::Circle(_));
-    let square_to = |other: &Surface, along: Vec3| {
-        let (Surface::Plane(p), Some(d)) = (other, unit(along)) else {
-            return false;
-        };
-        let n: Vec3 = p.frame().z().into();
-        n.cross(d).length() <= STRAIGHT
+    // whether two stored directions are parallel, either way round
+    let parallel = |a: Vec3, b: Vec3| {
+        let some = |v: Vec3| v.length() > 0.0 && v.length().is_finite();
+        some(a) && some(b) && cross_is_zero(Point3::ORIGIN, Point3::ORIGIN + a, b)
     };
+    let square_to = |other: &Surface, along: Vec3| matches!(other, Surface::Plane(p) if parallel(p.frame().z().into(), along));
+    let parallel_of =
+        |axis: Vec3| matches!(curve, Curve::Circle(c) if parallel(c.frame().z().into(), axis));
+    let ruled = |other: &Surface, axis: Vec3| parallel_of(axis) || square_to(other, axis);
     let [a, b] = faces;
     [(a, b), (b, a)]
         .into_iter()
         .all(|(face, other)| match face {
             Surface::Plane(_) => true,
-            Surface::Cylinder(c) => circle || square_to(other, c.frame().z().into()),
-            Surface::Cone(c) => circle || square_to(other, c.frame().z().into()),
+            Surface::Cylinder(c) => ruled(other, c.frame().z().into()),
+            Surface::Cone(c) => ruled(other, c.frame().z().into()),
             Surface::Procedural(p) => match p.definition() {
                 Definition::Extrusion(x) => square_to(other, x.along()),
                 _ => false,
@@ -1739,11 +1745,24 @@ mod tests {
         let cone = Surface::Cone(scx_surface::Cone::new(up, mm(10.0), 0.5, with).unwrap());
         let ball = Surface::Sphere(scx_surface::Sphere::new(up, mm(10.0), with).unwrap());
         let rim = Curve::Circle(Circle::new(up, mm(10.0), with).unwrap());
+        // a plane 5e-13 off square to the axis cuts an ellipse, whose tangent leaves the
+        // parallel: exactly square or not proved
+        let near = plane(&frame(Vec3::new(5e-13, 0.0, 1.0)));
+        // the circle of radius 10 in z = 0.001 x lies within 5e-6 of the rod, whose true cut
+        // there is an ellipse: a tolerant edge may be stored so
+        let tilt = frame(Vec3::new(-0.001, 0.0, 1.0));
+        let tilted = plane(&tilt);
+        let off = Curve::Circle(Circle::new(tilt, mm(10.0), with).unwrap());
+        let under = plane(&frame(-Vec3::Z));
+        let oblique = frame(Vec3::new(1.0, 0.0, 1.0));
+        let oblique_rod =
+            Surface::Cylinder(scx_surface::Cylinder::new(oblique, mm(10.0), with).unwrap());
         let cut = Curve::Ellipse(Ellipse::new(up, mm(14.0), mm(10.0), with).unwrap());
         let over = |a, b| Extent1d::new(a, b).unwrap();
         let wall = Extrusion::new(&cut, over(0.0, 2.0 * PI), Vec3::Z, over(0.0, 5.0)).unwrap();
         let wall = Surface::Procedural(std::sync::Arc::new(Procedural::new(wall).unwrap()));
         let ruling = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        let mut wrong = Vec::new();
         for (a, b, c, straight, what) in [
             (&cap, &leaning, &ruling, true, "two planes"),
             (&rod, &cap, &rim, true, "a rod's cap"),
@@ -1758,6 +1777,37 @@ mod tests {
             (&rod, &leaning, &cut, false, "a rod cut by a leaning plane"),
             (&rod, &leaning, &ruling, false, "a flat cut along a rod"),
             (&ball, &cap, &rim, false, "a ball's cap"),
+            (&rod, &near, &cut, false, "a rod cut 5e-13 off square"),
+            (&cone, &near, &cut, false, "a cone cut 5e-13 off square"),
+            (
+                &wall,
+                &near,
+                &cut,
+                false,
+                "an extrusion cut 5e-13 off square",
+            ),
+            (
+                &rod,
+                &tilted,
+                &off,
+                false,
+                "a rod's cut kept as a tilted circle",
+            ),
+            (
+                &cone,
+                &rod,
+                &off,
+                false,
+                "a tilted circle on a cone and a rod",
+            ),
+            (&rod, &under, &rim, true, "a cap facing the other way"),
+            (
+                &rod,
+                &oblique_rod,
+                &rim,
+                false,
+                "a circle square to one axis only",
+            ),
             (&wall, &cap, &cut, true, "an extrusion's cap"),
             (
                 &wall,
@@ -1767,8 +1817,12 @@ mod tests {
                 "an extrusion cut by a leaning plane",
             ),
         ] {
-            assert_eq!(straight_along([a, b], c), straight, "{what}");
-            assert_eq!(straight_along([b, a], c), straight, "{what}, faces swapped");
+            for (faces, order) in [([a, b], ""), ([b, a], ", faces swapped")] {
+                if straight_along(faces, c) != straight {
+                    wrong.push(format!("{what}{order}"));
+                }
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

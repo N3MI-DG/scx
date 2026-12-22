@@ -288,7 +288,7 @@ point rim_round_2_4_nurbs
   scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":8,"outcome":"trace_ball_folds","rank":0,"volume":null}
 
 point past_break_out
-  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976 (Brett's ruling, row PF6216, superseding PF6116's refusal): near y = 25 the round runs out at the block's bottom-left edge before the foot is reached, so the chamfer is expected to build and leave an open edge there, running to the bottom-left edge and stopping, clipped by the bottom and left faces. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff).
+  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976. Expected to build (Brett's ruling, row PF6216, not PF6215; it replaces PF6116's refusal): near y = 25 the round runs out at the block's bottom-left edge before the foot is reached, so the chamfer stops there with an open edge, clipped by the bottom and left faces. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff).
   row PF6216
   mode sample
   param R 10.0
@@ -365,7 +365,7 @@ point chamfer_large_12_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point chamfer_9_8
-  note Chamfer 9.8 (Brett's report 4a7dfb07, "any larger d value fails"): every d up to 10 pi / 3 is expected to build (the foot still on the round). scx builds it (PF6215: the round link's law is read at its middle, so a run restarted at the joint keeps the chords law); before, the link was held by setbacks there and the plan read a wrong root at the round's bottom edge and refused blend_unrolled. The pin refuses BlendFailed.
+  note Chamfer 9.8 (Brett's report 4a7dfb07, "any larger d value fails"): every d up to 10 pi / 3 is expected to build, the foot still on the round. scx builds it (PF6215: the round link's law comes from its faces and edge, so a run restarted at the joint is held from the edge too; before, setbacks there gave a wrong root and blend_unrolled). The pin refuses BlendFailed.
   row PF6215
   mode sample
   param R 10.0
