@@ -825,6 +825,7 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::Split(_)) => "split_refused",
             Self::Unsupported(BooleanUnsupported::Split(_)) => "split_unsupported",
             Self::Refused(BooleanRefusal::Interference(_)) => "interference_refused",
+            Self::Refused(BooleanRefusal::Trim(TrimRefusal::OnlyTouches)) => "trim_only_touches",
             Self::Refused(BooleanRefusal::Trim(_)) => "trim_refused",
             Self::Refused(BooleanRefusal::Dropped(_)) => "dropped_refused",
             Self::Unsupported(BooleanUnsupported::Dropped(_)) => "dropped_unsupported",
