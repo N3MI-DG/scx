@@ -716,7 +716,7 @@ fn an_oblong_post_s_whole_blend_is_the_rolling_ball_s() {
                     let p = e.ends().map(|v| body.vertex(v).unwrap().point());
                     p.iter().all(on_post) && !p.iter().all(|p| (p.z - 20.0).abs() < 1e-9)
                 })
-                .map(|e| e.id())
+                .map(scx_brep::Edge::id)
                 .collect();
             assert_eq!(edges.len(), 8, "{what}");
             let asks = [BlendAsk {
