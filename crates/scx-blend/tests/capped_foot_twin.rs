@@ -307,23 +307,23 @@ fn a_foot_round_on_nets_over_a_hole_or_a_post_is_refused_as_occupied() {
     }
 }
 
-/// The 2 by 8 box, its top's net bending down past its rim on the +x side: the round there is
+/// The 2 by 2 box, its top's net bending down past its rim on the +x side: the round there is
 /// capped by the top's own surface, not by the plane it is up to its rim.
 #[test]
 fn a_foot_round_on_nets_is_capped_by_a_top_that_bends_past_its_rim() {
     const BY: f64 = 0.5;
     let truth = |by: f64| {
         let beside = |x: f64| R + RISE - by * (x - 1.0) * (x - 1.0);
-        capped_truth_under(1.0, 4.0, R + RISE, &beside, 1.0)
+        capped_truth_under(1.0, 1.0, R + RISE, &beside, 1.5)
     };
     let (flat, both) = (truth(0.0), truth(BY));
     assert!(flat - both > 1e-2, "{flat} {both}");
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let (body, edges) = twin(2.0, 8.0, Bar::None, proofs);
+        let (body, edges) = twin(2.0, 2.0, Bar::None, proofs);
         let body = bent(&body, lid(&body), Vec3::X, 1.0, Vec3::Z * -BY);
         // the one side's half of the difference
         let one = 0.5 * (flat + both);
-        capped_to((2.0, 8.0), &body, &edges, 1.0, one, proofs);
+        capped_to((2.0, 2.0), &body, &edges, 1.5, one, proofs);
     }
 }
 

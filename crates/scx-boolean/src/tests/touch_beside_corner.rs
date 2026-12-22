@@ -178,7 +178,7 @@ fn both(bodies: &[Brep; 2], one: Option<&Curve>) -> [Vec<Point3>; 2] {
 #[test]
 fn a_touch_on_an_edge_stated_one_with_the_other_side_s_is_the_corner_s() {
     let on = straight();
-    let bodies = step_and_fill(&[on.clone()]);
+    let bodies = step_and_fill(std::slice::from_ref(&on));
     for got in both(&bodies, Some(&on)) {
         assert_eq!(got.len(), 1, "{got:?}");
         assert!((got[0] - Point3::ORIGIN).length() < 1e-9, "{got:?}");
@@ -191,7 +191,7 @@ fn a_touch_on_an_edge_stated_one_with_the_other_side_s_is_the_corner_s() {
 #[test]
 fn a_touch_on_an_edge_with_both_ends_on_the_face_is_kept() {
     let on = round();
-    let bodies = step_and_fill(&[on.clone()]);
+    let bodies = step_and_fill(std::slice::from_ref(&on));
     for one in [Some(&on), None] {
         assert_eq!(both(&bodies, one), [vec![], vec![]]);
     }
@@ -214,7 +214,7 @@ fn a_touch_an_edge_returns_to_is_kept() {
 #[test]
 fn edges_that_are_not_one_are_refused_as_a_false_fact() {
     let on = straight();
-    let [step, fill] = step_and_fill(&[on.clone()]);
+    let [step, fill] = step_and_fill(std::slice::from_ref(&on));
     let b = before_the_rail(&fill, &on);
     let ops = Operands { a: &step, b: &fill };
     let own = before_the_rail(&step, &on);
