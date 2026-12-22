@@ -493,7 +493,7 @@ fn bent(
 
 /// The record edges of `body` bounding only faces descended from one sweep of `of`'s
 /// primitives that the [`Edges::Swept`] selection `(part, at)` takes, read on the
-/// body opened in scx ([`scx_lab::swept::takes`], as on scx); `Err` (the lab's refusal) where
+/// body opened in scx ([`scx_lab::swept::pick`], as on scx); `Err` (the lab's refusal) where
 /// the body does not open or an edge is not read.
 fn swept_edges(
     case: &Case,
@@ -525,19 +525,18 @@ fn swept_edges(
             continue;
         };
         let set = case.picked(Pick::Shape(n));
-        for (e, faces) in faces_of.iter().enumerate() {
-            if faces.is_empty() || !faces.iter().all(|&f| picked_face(&carried, f, &set)) {
-                continue;
-            }
-            let Some(&id) = opened.index.edges.get(e) else {
+        let picked = match scx_lab::swept::pick(s, &opened.body, part, at) {
+            Ok(p) => p,
+            Err(name) => return Ok(Err(name)),
+        };
+        for id in picked {
+            let Some(e) = opened.index.edges.iter().position(|&i| i == id) else {
                 return Ok(Err("lab_swept_unread"));
             };
-            match scx_lab::swept::takes(s, &opened.body, id, part, at) {
-                Ok(true) => {
-                    out.insert(e);
-                }
-                Ok(false) => {}
-                Err(name) => return Ok(Err(name)),
+            if faces_of.get(e).is_some_and(|fs| {
+                !fs.is_empty() && fs.iter().all(|&f| picked_face(&carried, f, &set))
+            }) {
+                out.insert(e);
             }
         }
     }

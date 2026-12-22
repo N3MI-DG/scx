@@ -357,6 +357,81 @@ fn sweep_edges_pick_the_tips_roots_hole_corners_and_caps() {
     }
 }
 
+/// Which edges each selection takes where the section reaches the bend's axis (PF7090): every
+/// corner still sweeps its one edge, the tip past the axis (rp 9) on the other side of it, but
+/// the tip on the axis (rp 10), which turns in place. The caps' two rims past the axis are cut
+/// there: the two walls at the tip each have an edge more on each cap, and the edge between the
+/// two caps along the axis is neither cap's.
+#[test]
+fn sweep_edges_are_named_past_the_bends_axis() {
+    for (rp, tips, cap) in [(9.0, 4, 18), (10.0, 3, 16), (12.0, 4, 16), (30.0, 4, 16)] {
+        for (edges, count) in [
+            ("tips", tips),
+            ("roots", 8),
+            ("holes", 4),
+            ("along", 12 + tips),
+            ("cap1", cap),
+            ("caps", 2 * cap),
+            ("root_vertex", 3),
+            ("hole_vertex", 3),
+            ("all", 12 + tips + 2 * cap),
+        ] {
+            let (case, n) = blend_node(&at(&[
+                ("edges", text(edges)),
+                ("path", text("arc")),
+                ("rp", num(rp)),
+            ]));
+            let (body, picked) = blend_targets(&case, n, Mode::Sample)
+                .unwrap_or_else(|e| panic!("rp {rp} {edges}: {e:?}"));
+            assert_eq!(picked.len(), count, "rp {rp} {edges}");
+            for e in picked {
+                // the bend's axis is the line x = rp, z = 0; halfway round, a corner at x stands
+                // rp - x from it on the diagonal of the first quarter
+                let mid = scx_bodyq::edge_middle(&body, e).unwrap_or_else(|| unreachable!());
+                let (x, z) = (rp - mid.x, mid.z);
+                match edges {
+                    "tips" | "roots" | "holes" | "along" => {
+                        assert!((x - z).abs() < 1e-6, "rp {rp} {edges}: {mid:?}");
+                        let r = (rp - x.signum() * x.hypot(z)).hypot(mid.y);
+                        let want = match edges {
+                            "tips" => 10.0,
+                            "roots" => 6.0,
+                            "holes" => star(10.0, 2.0, 6.0).sg.abs() * 2f64.sqrt(),
+                            _ => continue,
+                        };
+                        assert!((r - want).abs() < 1e-6, "rp {rp} {edges}: {mid:?}");
+                    }
+                    // the end section, a quarter round: the plane x = rp
+                    "cap1" => assert!(x.abs() < 1e-6, "rp {rp}: {mid:?}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// A selection with nothing to take says why (PF7090): the tip on the axis sweeps no edge, and
+/// a point that is no corner of the profile is named as such.
+#[test]
+fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
+    for (corner, name) in [
+        ("[10.0, 0.0]", "lab_swept_corner_gone"),
+        ("[9.0, 0.0]", "lab_swept_no_corner"),
+    ] {
+        let source = format!(
+            r#"describe("t", "t");
+            let p = arcs([[10.0, 0.0], [0.0, 3.0], [-10.0, 0.0], [0.0, -3.0]], [0.0, 0.0, 0.0, 0.0]);
+            let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), p, arc_path(10.0, 90.0));
+            show(round(b, at_corner(sweep_edges(b, "along"), {corner}), 0.2));"#
+        );
+        let case =
+            scx_lab::script::load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
+        let n = case.nodes.len() - 1;
+        let got = blend_targets(&case, n, Mode::Sample).map(|(_, e)| e.len());
+        assert_eq!(got.map_err(|e| e.name), Err(name.to_string()), "{corner}");
+    }
+}
+
 // ---- the rounds along a straight twisted path (screw-invariant slices) ----
 //
 // The swept body is screw-invariant: its slice at height z is the section turned k z (k the
