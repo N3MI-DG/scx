@@ -81,15 +81,21 @@ fn boss([x, y]: [f64; 2], radius: f64) -> Brep {
         .body
 }
 
-/// `body` with the circles on its plate's top rounded 1: what that adds, the result checked.
+/// [`added_at`] the size 1.
 fn added(body: &Brep, proofs: Proofs) -> Result<f64, InsertError> {
+    added_at(body, 1.0, proofs)
+}
+
+/// `body` with the circles on its plate's top rounded `size`: what that adds, the result
+/// checked.
+fn added_at(body: &Brep, size: f64, proofs: Proofs) -> Result<f64, InsertError> {
     let foot = |e: &Edge<'_>| {
         matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
             if c.frame().origin().z.abs() <= 1e-9)
     };
     let asks = [BlendAsk {
         edges: body.edges().filter(foot).map(Edge::id).collect(),
-        size: Size::Radius(Length::from_mm(1.0)),
+        size: Size::Radius(Length::from_mm(size)),
         section: Section::Circle,
     }];
     let out = with_cx(proofs, |cx| {
@@ -103,10 +109,11 @@ fn added(body: &Brep, proofs: Proofs) -> Result<f64, InsertError> {
     Ok(vol(&out) - vol(body))
 }
 
-/// The round of 1 about a boss of radius `r`, over the angle `over(rho)` of the plate at the
-/// distance `rho` from the boss's axis. With `rho = r + 1 - cos t` the height is `1 - sin t`,
-/// and the angle is smooth but at the given cuts of `rho`; composite Gauss-Legendre between.
-fn round(r: f64, over: &dyn Fn(f64) -> f64, cuts: &[f64]) -> f64 {
+/// The round of `size` about a boss of radius `r`, over the angle `over(rho)` of the plate at
+/// the distance `rho` from the boss's axis. With `rho = r + size (1 - cos t)` the height is
+/// `size (1 - sin t)`, and the angle is smooth but at the given cuts of `rho`; composite
+/// Gauss-Legendre between.
+fn round(r: f64, size: f64, over: &dyn Fn(f64) -> f64, cuts: &[f64]) -> f64 {
     const X: [f64; 3] = [
         0.238_619_186_083_196_9,
         0.661_209_386_466_264_5,
@@ -118,10 +125,14 @@ fn round(r: f64, over: &dyn Fn(f64) -> f64, cuts: &[f64]) -> f64 {
         0.171_324_492_379_170_36,
     ];
     let f = |t: f64| {
-        let rho = r + 1.0 - fmath::cos(t);
-        over(rho) * rho * (1.0 - fmath::sin(t)) * fmath::sin(t)
+        let rho = r + size * (1.0 - fmath::cos(t));
+        over(rho) * rho * size * size * (1.0 - fmath::sin(t)) * fmath::sin(t)
     };
-    let mut at: Vec<f64> = cuts.iter().map(|c| fmath::acos(r + 1.0 - c)).collect();
+    let mut at: Vec<f64> = cuts
+        .iter()
+        .filter(|c| **c > r && **c < r + size)
+        .map(|c| fmath::acos((r + size - c) / size))
+        .collect();
     at.extend([0.0, core::f64::consts::FRAC_PI_2]);
     at.sort_unstable_by(f64::total_cmp);
     let mut sum = 0.0;
@@ -145,24 +156,30 @@ fn round(r: f64, over: &dyn Fn(f64) -> f64, cuts: &[f64]) -> f64 {
 /// The whole ring about a boss of radius `r` less what lies more than `wall` from its axis to
 /// one side.
 fn ring_behind(r: f64, wall: f64) -> f64 {
+    ring_behind_at(r, wall, 1.0)
+}
+
+/// [`ring_behind`] for a round of `size`.
+fn ring_behind_at(r: f64, wall: f64, size: f64) -> f64 {
     let over = |rho: f64| TAU - 2.0 * fmath::acos((wall / rho).min(1.0));
-    round(r, &over, &[wall])
+    round(r, size, &over, &[wall])
 }
 
 /// The quarter's round over the plate: at `rho`, from the plane x + y = 10 or the rim `c` past
 /// the end, whichever is nearer, at each end.
 fn quarter(c: [f64; 2]) -> f64 {
+    quarter_at(c, 1.0)
+}
+
+/// [`quarter`] for a round of `size`.
+fn quarter_at(c: [f64; 2], size: f64) -> f64 {
     let end = |rho: f64, c: f64| {
         let side = fmath::acos((10.0 / (rho * 2.0_f64.sqrt())).min(1.0));
         side.min(FRAC_PI_4 + fmath::asin(c / rho))
     };
     // x + y = 10 and y = -c meet at the radius hypot(10 + c, c)
-    let cuts: Vec<f64> = c
-        .iter()
-        .map(|c| fmath::hypot(10.0 + c, *c))
-        .filter(|rho| *rho < 11.0)
-        .collect();
-    round(10.0, &|rho| end(rho, c[0]) + end(rho, c[1]), &cuts)
+    let cuts: Vec<f64> = c.iter().map(|c| fmath::hypot(10.0 + c, *c)).collect();
+    round(10.0, size, &|rho| end(rho, c[0]) + end(rho, c[1]), &cuts)
 }
 
 /// The quarter boss on its plate, the plate's side turning `c` past each end of the arc; with
@@ -192,6 +209,28 @@ fn plate(c: [f64; 2], second: bool, proofs: Proofs) -> Brep {
     })
 }
 
+/// Whether `e` names the room beside the second boss of `plate([3, 3])`: 4.8 from its axis to
+/// the side x = 40 less its radius 4, so 0.8 less at most the fit's margin, at the side's
+/// nearest point (40, 7, 0); and that size builds, both rounds whole on the plate.
+fn names_the_second_boss_s_room(e: &InsertError, proofs: Proofs) -> bool {
+    let InsertError::TooLarge {
+        fits,
+        site: Some(site),
+        ..
+    } = e
+    else {
+        return false;
+    };
+    let c = [3.0, 3.0];
+    let truth = quarter_at(c, *fits) + ring_behind_at(4.0, 4.8, *fits);
+    *fits < 0.8
+        && 0.8 - fits < 0.0101
+        && site
+            .at
+            .is_some_and(|p| (p - Point3::new(40.0, 7.0, 0.0)).length() < 1e-3)
+        && added_at(&plate(c, true, proofs), *fits, proofs).is_ok_and(|v| (v - truth).abs() <= 1e-6)
+}
+
 /// The plate's rim past either end of the arc, or both, beside a second overflow and alone: the
 /// round is clipped by it or refused, never built past it. With the rim out of reach and no
 /// second overflow it builds whole.
@@ -208,6 +247,9 @@ fn a_round_past_its_arc_s_end_is_clipped_by_the_rim_there_or_refused() {
                     Ok(v) => (v - truth).abs() <= 1e-6,
                     // the crease trim takes no concave round run on past its end face
                     Err(InsertError::Unrolled { .. }) => !alone,
+                    // where only the second boss's round leaves the plate, the refusal names
+                    // the size that stays on it (row PF6362)
+                    Err(e) if c == [3.0, 3.0] && second => names_the_second_boss_s_room(e, proofs),
                     Err(_) => false,
                 };
                 if !right {
