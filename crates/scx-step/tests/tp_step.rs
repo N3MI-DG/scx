@@ -10481,7 +10481,23 @@ fn a_right_face_between_two_poles_keeps_its_width_on_every_wall() {
 #[test]
 fn flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles() {
     for wall in VASE_WALLS {
-        reads_as(wall, 1.2, VaseFault::Loops, 1.2, true);
+        for width in [1.2, 3.0] {
+            reads_as(wall, width, VaseFault::Loops, width, true);
+        }
+    }
+}
+
+/// Row PF6038: a wide half vase whose curved face has its `same_sense` wrong, or with every loop
+/// written the wrong way round, is face for face the narrow one, 2 pi less the width, with its
+/// flats written inside out: one slip or the other, and nothing in the file tells which. The
+/// narrower is taken, as the pin takes it with every loop wrong; with `same_sense` wrong the pin
+/// gives a body that fails its own check.
+#[test]
+fn a_wide_half_vase_that_is_a_narrow_one_inside_out_is_read_narrow() {
+    for wall in VASE_WALLS {
+        for fault in [VaseFault::Sense, VaseFault::Loops] {
+            reads_as(wall, 4.7, fault, TAU - 4.7, true);
+        }
     }
 }
 

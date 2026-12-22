@@ -17,6 +17,9 @@
 //! lune's solid with every face written inside out. No face tells those apart, and the
 //! narrower lune is taken, as the pin takes it.
 //!
+//! Each side of the lune is proved to lie in one half-plane through the axis, by its control
+//! points. A loop that wanders between the poles bounds no lune this can read, and stays.
+//!
 //! The pin reads every lune it cannot confirm the narrow way. Here one that nothing beside it
 //! speaks about stays as its loop says, and a wide one whose bound alone is wrong is read wide.
 
@@ -30,7 +33,7 @@ use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{STEPS, poles};
+use super::poles;
 use crate::ShellRole;
 use crate::assemble::Assembler;
 use crate::import::Note;
@@ -56,8 +59,11 @@ struct Leg {
     uses: Vec<(EdgeId, Sense)>,
     /// Whether the loop runs it from the low pole to the high one.
     up: bool,
-    /// The unit direction from the axis to it, where it is farthest from the axis.
+    /// The unit direction from the axis to it: the whole leg lies in the half-plane through the
+    /// axis that way, within the build's allowance.
     out: Vec3,
+    /// Points it lies in the convex hull of: the control points of its edges.
+    hull: Vec<Point3>,
 }
 
 /// A face's loop past both poles of its surface.
@@ -89,6 +95,31 @@ impl Lune {
         let turn = fmath::atan2(b.out.dot(self.leaves(a)), b.out.dot(a.out));
         if turn < 0.0 { turn + TAU } else { turn }
     }
+}
+
+/// The unit direction from the axis (through `low` along `axis`) of the half-plane that holds
+/// everything `hull` spans, within `reach`; `None` where none is proved to, or where nothing
+/// stands well clear of the axis. A half-plane is convex, so what holds of the control points
+/// holds of the curves.
+fn half_plane(hull: &[Point3], low: Point3, axis: Vec3, reach: f64) -> Option<Vec3> {
+    let from_axis = |p: &Point3| {
+        let d = *p - low;
+        d - axis * d.dot(axis)
+    };
+    let far = hull.iter().map(from_axis).fold(Vec3::default(), |a, b| {
+        if b.length() > a.length() { b } else { a }
+    });
+    // a point only just off the axis gives no direction: at four times the allowance a plane
+    // that holds it within the allowance is turned by less than 15 degrees
+    if far.length().is_nan() || far.length() <= 4.0 * reach {
+        return None;
+    }
+    let out = far / far.length();
+    let across = axis.cross(out);
+    hull.iter()
+        .map(from_axis)
+        .all(|q| q.dot(across).abs() <= reach && q.dot(out) >= -reach)
+        .then_some(out)
 }
 
 impl Assembler<'_> {
@@ -127,8 +158,9 @@ impl Assembler<'_> {
         users
     }
 
-    /// The loop of face `fi` that passes both poles of its surface once each and runs no edge
-    /// twice (one that does has a seam); `None` where it has none.
+    /// The loop of face `fi` that passes both poles of its surface once each, runs no edge
+    /// twice (one that does has a seam) and is proved to run each way in one half-plane through
+    /// the axis ([`half_plane`]); `None` where it has none.
     fn lune(&self, fi: usize) -> Option<Lune> {
         let f = self.faces.get(fi)?;
         let [low, high] = poles(&f.surface)[..] else {
@@ -178,10 +210,12 @@ impl Assembler<'_> {
             let round: Vec<_> = l.iter().cycle().skip(i).take(l.len()).copied().collect();
             let (up, down) = round.split_at((j + l.len() - i) % l.len());
             let leg = |uses: &[(EdgeId, Sense)], up| {
+                let hull = self.leg_hull(uses)?;
                 Some(Leg {
                     uses: uses.to_vec(),
                     up,
-                    out: self.farthest(uses, low.point, axis, reach)?,
+                    out: half_plane(&hull, low.point, axis, reach)?,
+                    hull,
                 })
             };
             Some(Lune {
@@ -196,35 +230,20 @@ impl Assembler<'_> {
         })
     }
 
-    /// The unit direction from the axis to the point of `uses` farthest from it, among
-    /// [`STEPS`] on each edge; `None` where they run along it.
-    fn farthest(
-        &self,
-        uses: &[(EdgeId, Sense)],
-        low: Point3,
-        axis: Vec3,
-        reach: f64,
-    ) -> Option<Vec3> {
-        let mut far = Vec3::default();
+    /// Points whose convex hull holds every edge of `uses` over its interval: the control
+    /// points of its NURBS form there. `None` for one with no such form, or a weight that is
+    /// not positive.
+    fn leg_hull(&self, uses: &[(EdgeId, Sense)]) -> Option<Vec<Point3>> {
+        let mut hull = Vec::new();
         for &(e, _) in uses {
-            for p in self.along(e)? {
-                let d = p - low;
-                let out = d - axis * d.dot(axis);
-                if out.length() > far.length() {
-                    far = out;
-                }
+            let edge = self.edge_in(e)?;
+            let n = edge.curve.nurbs_over(edge.interval).ok()?;
+            if !n.weights().unwrap_or_default().iter().all(|&w| w > 0.0) {
+                return None;
             }
+            hull.extend(n.points().iter().map(|&p| Point3::from_array(p)));
         }
-        (far.length() > reach).then(|| far / far.length())
-    }
-
-    /// Points of edge `e`, [`STEPS`] steps from end to end.
-    fn along(&self, e: EdgeId) -> Option<Vec<Point3>> {
-        let edge = self.edge_in(e)?;
-        #[allow(clippy::cast_precision_loss)] // STEPS is small
-        let at =
-            |k: usize| edge.interval.min() + edge.interval.length() * (k as f64 / STEPS as f64);
-        Some((0..=STEPS).map(|k| edge.curve.point(at(k))).collect())
+        Some(hull)
     }
 
     /// Whether face `fi` is the other lune of its loop: one face beside it that says it is as
@@ -245,7 +264,7 @@ impl Assembler<'_> {
                     if gi == fi {
                         continue;
                     }
-                    said.extend(self.says(fi, lune, leg, (e, s), (gi, gs), &mut settled));
+                    said.extend(self.says(fi, lune, leg, s, (gi, gs), &mut settled));
                 }
             }
         }
@@ -258,7 +277,7 @@ impl Assembler<'_> {
         }
     }
 
-    /// What face `gi`, which runs the edge `e` of `leg` in the sense `gs` where the lune, face
+    /// What face `gi`, which runs an edge of `leg` in the sense `gs` where the lune, face
     /// `fi`, runs it in `s`, says of the lune; `None` for a face whose way round is not certain
     /// (on another surface, or a plane whose loops are not read).
     fn says(
@@ -266,7 +285,7 @@ impl Assembler<'_> {
         fi: usize,
         lune: &Lune,
         leg: &Leg,
-        (e, s): (EdgeId, Sense),
+        s: Sense,
         (gi, gs): (usize, Sense),
         settled: &mut BTreeMap<usize, Option<bool>>,
     ) -> Option<Says> {
@@ -288,8 +307,8 @@ impl Assembler<'_> {
         let normal = if g.natural { n } else { -n };
         let reach = self.allowance();
         let through = (normal.dot(lune.axis) * lune.length).abs() <= reach
-            && self
-                .along(e)?
+            && leg
+                .hull
                 .iter()
                 .all(|&p| (p - lune.low).dot(normal).abs() <= reach);
         if !through {

@@ -146517,12 +146517,16 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   that runs the edge against the flat has two one-slip readings (its `same_sense` wrong, or the other lune written inside out): the
   narrower is taken, as the pin takes it.
 - In a cavity or a sheet, and beside a flat past the axis or a face of the same surface, only the way the edge is run speaks.
+- Run on the pin (4ea5c83307): 4.7 rad with `same_sense` wrong gives a body that fails its own check, no volume; scx reads 2 pi - 4.7 there.
 - Different on purpose: the pin reads every lune it cannot confirm the narrow way. scx keeps one that nothing speaks about, and reads a
   wide one with its bound wrong as wide (`bug:wide-lune-with-a-reversed-bound-read-narrow`).
 - Route: the pin's, a decision before the seams, and nothing tried twice. The parity and volume passes that follow are unchanged.
 - tests: `a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over` and
   `flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles` (ports, no longer ignored),
   `a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide`,
-  `a_right_face_between_two_poles_keeps_its_width_on_every_wall`, the void of a block; each on a turned spline, its net and a ball.
-- sampled: the meridian's direction from the axis is read at its farthest of a few sampled points, so a leg is taken to stay in one half-plane.
+  `a_right_face_between_two_poles_keeps_its_width_on_every_wall`,
+  `a_wide_half_vase_that_is_a_narrow_one_inside_out_is_read_narrow`, the void of a block; each on a turned spline, its net and a ball.
+- Each side of the lune is proved to lie in one half-plane through the axis, within the build's allowance, by the control points of its
+  edges over their intervals. A loop that wanders between the poles is not settled, and stands as written.
+- sampled: none.
   retries: none. slow-downs: none measured. Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.
