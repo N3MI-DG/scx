@@ -483,6 +483,7 @@ mod tests {
             major: 12.0,
             minor: 5.0,
             ball: (Point3::ORIGIN, 10.0),
+            up: 1.0,
         };
         let flat = Flat {
             off: 10.0,
@@ -572,6 +573,7 @@ mod tests {
             major: 2.0,
             minor: 2.0,
             ball: (Point3::ORIGIN, 0.5),
+            up: 1.0,
         };
         let off = 1.0 + f64::EPSILON;
         let flat = Flat {

@@ -1777,8 +1777,9 @@ fn flats(
     };
     let across: BTreeSet<FaceId> = wall
         .uses()
-        .flat_map(|u| u.edge().fins())
-        .map(|f| f.face)
+        .map(scx_brep::Use::edge)
+        .filter(|e| [e.start(), e.end()].iter().all(|v| g.beside(v.point())))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
         .filter(|f| *f != g.face)
         .collect();
     let mut plane = |f: FaceId| -> Result<Option<Flat>, InsertError> {

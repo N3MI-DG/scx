@@ -144,78 +144,6 @@ fn round_with(
     })
 }
 
-/// The round of `r` refused as too large, naming a size under `limit` by the fit margin, at the
-/// middle of a cube face (`rho`, `z`), where that contact is; asked for, exactly that size
-/// builds.
-fn assert_names(b: &Brep, r: f64, limit: f64, [rho, z]: [f64; 2], proofs: Proofs) {
-    let what = format!("{r} {proofs:?}");
-    let e = round(b, upper(b, true), r, proofs).unwrap_err();
-    let InsertError::TooLarge {
-        fits,
-        site: Some(site),
-        ..
-    } = e
-    else {
-        panic!("{what}: {e:?}");
-    };
-    assert!(
-        fits < limit && limit - fits < 0.0101,
-        "{what}: names {fits}, not {limit}"
-    );
-    let at = site.at.expect("the bound's point");
-    let across = at.x.abs().min(at.y.abs());
-    let out = at.x.abs().max(at.y.abs());
-    assert!(
-        across < 1e-3 && (out - rho).abs() < 1e-3 && (at.z - z).abs() < 1e-3,
-        "{what}: at {at:?}"
-    );
-    let again = round(b, upper(b, true), fits, proofs);
-    full_clean(&again.unwrap_or_else(|e| panic!("{what}: at {fits}: {e:?}")));
-}
-
-/// Picks of two sizes have no one size to name: the round past the rounded rim keeps its own refusal,
-/// which says where it leaves the wall.
-#[test]
-fn picks_of_two_sizes_keep_the_refusal_past_the_rim() {
-    let b = body();
-    let b = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
-    let lower = b
-        .edges()
-        .filter(|e| {
-            let on = |pick: fn(&Surface) -> bool| {
-                e.fins()
-                    .any(|f| b.face(f.face).is_some_and(|f| pick(f.surface())))
-            };
-            on(|s| matches!(s, Surface::Sphere(_)))
-                && on(|s| matches!(s, Surface::Torus(_)))
-                && e.start().point().z < 0.0
-        })
-        .map(scx_brep::Edge::id)
-        .collect();
-    let ask = |edges, r| BlendAsk {
-        edges,
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
-    };
-    let asks = [ask(upper(&b, true), 0.7), ask(lower, 0.3)];
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let e = with_cx(proofs, |cx| {
-            blend_with(&b, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
-        })
-        .unwrap_err();
-        assert!(
-            matches!(
-                e,
-                InsertError::Unrolled {
-                    why: RollWhy::Concave,
-                    ..
-                }
-            ),
-            "{proofs:?}: {e:?}"
-        );
-    }
-}
-
 /// Past `35/34` the rim is kept (the default) and the ball rolls on it where the wall has run
 /// out. What it adds, by two quadratures of the exact region (the round's flux and ray slices)
 /// that agree to 4e-11. At 1.03 the run on the rim is short, and less is added than by the
@@ -288,19 +216,75 @@ fn assert_rim_stands(b: &Brep, got: &Brep) {
     }
 }
 
-/// With the rim rounded 1 first, the wall ends at that round's contact, at tube angle 120
-/// degrees at the cube faces' middles: `q = (9.5, 0, 5 sqrt(3) / 2)`, `|q|^2 = 109`,
-/// `n = (1, 0, -sqrt 3) / 2`, `q.n = 1`, so `r = 9 / 18 = 1/2`.
+/// With the rim rounded 1 first the wall ends at that round's contact, reached at the cube
+/// faces' middles at `r = 1/2`: past it the ball rolls on over the smooth edge onto the rim's
+/// round and back, at each of the four faces (row PF6364). The bodies, by quadrature of the
+/// exact region (the ball on `|c| = 10 + r` at `1 + r` from the rim round's centre line).
+/// No sharp edge is crossed, so both options give it.
 #[test]
-fn a_junction_round_past_the_rims_round_names_a_half() {
+fn a_junction_round_runs_on_over_the_rims_round() {
     let b = body();
     let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
-    let z = 2.5 * 3.0_f64.sqrt();
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for r in [0.501, 0.7] {
-            assert_names(&rim, r, 0.5, [9.5, z], proofs);
+        for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+            for (r, whole) in [
+                (0.7, 6_543.975_510),
+                (0.75, 6_544.625_134),
+                (1.0, 6_548.500_836),
+            ] {
+                let got = round_with(&rim, upper(&rim, true), r, how, proofs)
+                    .unwrap_or_else(|e| panic!("{r} {how:?} {proofs:?}: {e:?}"));
+                full_clean(&got);
+                let v = volume(&got);
+                assert!((v - whole).abs() < 5e-5, "{r} {how:?} {proofs:?}: {v}");
+            }
         }
     }
+    // just past the size that stays on the wall
+    let first = round(&rim, upper(&rim, true), 0.501, Proofs::Sample).unwrap();
+    full_clean(&first);
+}
+
+/// After the rim's round 1 the contact reaches the round's corners at `r = 29/22`: refused past
+/// it under either option, naming a size under it that builds.
+#[test]
+fn a_junction_round_past_the_rims_rounds_corners_names_29_22() {
+    let b = body();
+    let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
+    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        let e = round_with(&rim, upper(&rim, true), 1.33, how, Proofs::Sample).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{how:?}: {e:?}");
+        };
+        let limit = 29.0 / 22.0;
+        assert!(fits < limit && limit - fits < 0.0101, "{how:?}: {fits}");
+        let again = round_with(&rim, upper(&rim, true), fits, how, Proofs::Sample);
+        full_clean(&again.unwrap_or_else(|e| panic!("{how:?} at {fits}: {e:?}")));
+    }
+}
+
+/// The lower rim's round is no bound of the upper junction's: the round of the sharp upper rim.
+#[test]
+fn a_round_across_the_groove_bounds_nothing() {
+    let b = body();
+    let lower: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let on = |pick: fn(&Surface) -> bool| {
+                e.fins()
+                    .any(|f| b.face(f.face).is_some_and(|f| pick(f.surface())))
+            };
+            on(|s| matches!(s, Surface::Torus(_)))
+                && on(|s| !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
+                && e.start().point().z < 0.0
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let rim = round(&b, lower, 1.0, Proofs::Sample).unwrap();
+    let got = round(&rim, upper(&rim, true), 1.5, Proofs::Sample).unwrap();
+    full_clean(&got);
+    let v = volume(&got) - volume(&rim);
+    assert!((v - 22.969_412_883).abs() < 5e-5, "adds {v}");
 }
 
 /// Rolled past the rim, the round keeps its torus and the cube's faces cut it. What it adds,

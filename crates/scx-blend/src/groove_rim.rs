@@ -39,6 +39,9 @@ pub(crate) struct Groove {
     pub(crate) major: f64,
     pub(crate) minor: f64,
     pub(crate) ball: (Point3, f64),
+    /// The side of the tube's circle the edge rounded is on along the axis, 1 or -1: the rim
+    /// there bounds the round, not the one across the groove.
+    pub(crate) up: f64,
 }
 
 impl Groove {
@@ -55,6 +58,7 @@ impl Groove {
         };
         let links = chain.chain().links();
         let faces = faces_at(links.first()?.edge())?;
+        let at = body.edge(links.first()?.edge())?.start().point();
         if !links.iter().all(|l| faces_at(l.edge()) == Some(faces)) {
             return None;
         }
@@ -78,6 +82,7 @@ impl Groove {
             major: torus.major().mm(),
             minor: torus.minor().mm(),
             ball: (ball, sphere.radius().mm()),
+            up: (at - centre).dot(axis).signum(),
         })
     }
 
@@ -97,7 +102,8 @@ impl Groove {
             let e = body.edge(u.record().edge)?;
             for v in [e.start(), e.end()] {
                 let q = v.point();
-                if ((q - s).length() - big).abs() <= tol || !self.corner(v, flats) {
+                let off_ball = ((q - s).length() - big).abs() > tol;
+                if !off_ball || !self.beside(q) || !self.corner(v, flats) {
                     continue;
                 }
                 // towards the tube's circle: the groove is the void inside the tube
@@ -116,6 +122,11 @@ impl Groove {
             }
         }
         least
+    }
+
+    /// Whether `q` is on the edge's side of the tube's circle ([`Self::up`]).
+    pub(crate) fn beside(&self, q: Point3) -> bool {
+        (q - self.centre).dot(self.axis) * self.up > 0.0
     }
 
     /// Whether two or more faces other than the wall meet at `v`, the rounds of one flat
