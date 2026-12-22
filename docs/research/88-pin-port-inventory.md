@@ -145949,3 +145949,27 @@ goes on refusing there.
 - The pin decomposes first too. Test: `two_pieces_of_a_wall_ask_for_exact_work_only_where_they_overlap`.
 
 sampled: none. retries: none. slow-downs: two or more rational comparisons on a map that goes on to the decomposition.
+## area-lab-star-sweep-2 as built (12-22): PF6371 an oblique skin is cut where its walls crease, not at every fit point
+
+- Case: the star section along a helix drawn as a 3D fit spline (radius 20, pitch 40, half a turn, 48 spans). The spline
+  leaves the origin along its first chord, 1.79 degrees off the profile's normal, so the profile is oblique and carried
+  rigidly, and its skin was cut at every joint where `|dk| reach h` passed the zone (PF2847): 770 faces. That bound
+  took the whole jump of a point's speed, though all but its part `dk (t . w)` runs along the wall.
+- Now (`Walk::creased`): at each joint an outward bound of the turn of the walls over the whole profile, `|dk| side (1 +
+  |k| reach / m) / m` with `side = reach |n x t0|`, `m = 1 - |k| reach`, against the kernel's half degree
+  (`PARALLEL_ANGLE_RAD`). At or over it, or where the bound straddles it, the walls have an edge there. Under it one skin
+  runs across, and stations are added beside the joint until the cubic rounds the step off by no more than the zone.
+- Result: 50 faces, edges only at the first and last inner fit points, whose end spans bend up to twice as hard as the
+  helix (creases of 15.6 and 2.4 degrees at the spikes' tips). Truth A L cos(lean) = 7953.381606. The pin rounds both
+  creases into one skin, 18 faces, 7953.381180 (docs/12 `oblique-skin-rounds-joint-crease`). Ruled 12-22 (coordinator):
+  keep the creases the path has.
+- The kinks rounded within the zone leave Sample's volume 1.6e-4 short (2e-8 of it), so the points allow 3e-4; the pin's
+  4.3e-4 is past that.
+- PF2847's and PF2862's S-curve cases turn by far more than the limit and are cut as before.
+- Left: a twisted or scaled sweep along such a path never cuts (its stations go by the turn rule), so twist 0 and a tiny
+  twist differ; a row is suggested.
+- Tests: `an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree` (both sides of the limit, a disc and a
+  free-form oval, both modes), the lab's `a_fitted_helix_is_cut_only_where_its_walls_crease`, points `helix_fitted` and twin
+  known -> truth.
+- sampled: the skin is `Owed::PathSkin` as before. retries: none new. slow-downs: a few more stations beside each
+  uncut joint of an oblique skin (`// perf:` in `Walk::creased`), fewer walls; not measured.

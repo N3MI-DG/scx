@@ -20,7 +20,7 @@ use scx_make::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -2684,6 +2684,103 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
             // two caps and a wall per span where it leans; one wall when square
             let walls = if theta > 0.0 { 2 } else { 1 };
             assert_eq!(body.faces().count(), walls + 2, "{what} {theta}");
+        }
+    }
+}
+
+/// PF6371: an oblique skin is cut at a joint only where its walls may turn there by the half
+/// degree under which two faces run on smoothly. A line of 3 run on into a quarter of radius
+/// 5: the curvature jumps by `1/5`, and a disc of radius `r` leaning `theta` turns its wall by
+/// a sine of at most `r sin(theta) / 5 (1 + b / (1 - b)) / (1 - b)`, `b = r / 5` (0.5 degrees
+/// at theta 0.7776). Just under it one wall, just over it two; either way the volume is `pi
+/// r^2 L cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a
+/// free-form oval too (four cubics), a wall for each of its four pieces.
+#[test]
+fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let (rho, r) = (5.0_f64, 1.54_f64);
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let path = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+        ]),
+        cubic([
+            p3(3.0, 0.0, 0.0),
+            p3(3.0 + h, 0.0, 0.0),
+            p3(3.0 + rho, rho - h, 0.0),
+            p3(3.0 + rho, rho, 0.0),
+        ]),
+    ]);
+    let b = r / rho;
+    let turn = |theta: f64| {
+        let step = b * fmath::sin(theta) * (1.0 + b / (1.0 - b));
+        fmath::asin(step / (1.0 - b)).to_degrees()
+    };
+    // quarters of handle `e` over half axes `r` and `k`: each `r k (1/2 + 3 e / 5 - 3 e^2 / 20)`
+    let (k, e) = (1.5, 0.55);
+    let on = |x: f64, y: f64| Point2::new(r * x, k * y);
+    let quarters = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+        .map(|(x, y)| {
+            Segment::cubic(
+                on(x, y),
+                on(x - e * y, y + e * x),
+                on(e * x - y, x + e * y),
+                on(-y, x),
+            )
+        })
+        .to_vec();
+    let oval = Region::new(quarters, Vec::new(), doc().resolution()).unwrap();
+    // the profile, its area, its pieces, the lean, the walls along the path
+    let disc = (circle(r), PI * r * r, 1);
+    let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e), 4);
+    for ((region, area, pieces), theta, walls) in [
+        (&disc, 0.3_f64, 1),
+        (&disc, 0.77, 1),
+        (&disc, 0.785, 2),
+        (&disc, 2.0, 2),
+        (&oval, 0.3, 1),
+        (&oval, 2.0, 2),
+    ] {
+        let th = theta.to_radians();
+        assert_eq!(turn(th) >= 0.5, walls == 2, "{theta}: {}", turn(th));
+        let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
+        let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let body = sweep_point_path(
+                region,
+                &plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|e| panic!("{theta} {proofs:?}: {e:?}"))
+            .body;
+            // the pin's stations (Sample) also start a new skin where a straight span ends
+            let walls = if proofs == Proofs::Sample { 2 } else { walls };
+            assert_eq!(
+                body.faces().count(),
+                pieces * walls + 2,
+                "{theta} {proofs:?}"
+            );
+            let mut plain = scx_brep::op::PlainCx::new();
+            let report =
+                scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{theta} {proofs:?}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            let want = area * polyline_length(&path) * fmath::cos(th);
+            near(volume(&body), want, 1e-6, &format!("{theta} {proofs:?}"));
         }
     }
 }

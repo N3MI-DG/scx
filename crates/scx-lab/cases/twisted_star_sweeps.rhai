@@ -131,6 +131,10 @@ let sides = if shape == "lens" { 4 } else if hole == "on" { 16 } else { 12 };
 if path == "arc" && rp <= t {
     // the section reaches the bend's axis: what passes it sweeps out a piece of its own
     expect(body, #{ check: "clean" });
+} else if path == "helix_fit" && twist == 0.0 {
+    // an edge across the walls where the fit spline's end spans, bending up to twice as hard as
+    // the helix, crease them (PF6371): as many as this path and section have
+    expect(body, #{ check: "clean" });
 } else {
     expect(body, #{ check: "clean", faces: sides + 2, edges: 3 * sides });
 }
