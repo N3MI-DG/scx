@@ -294,7 +294,7 @@ fn unit(lo: [f64; 3]) -> Brep {
 /// equally by the axes they cross.
 #[test]
 fn blocks_touch_by_their_distance() {
-    let rows: [(&str, Pair); 6] = [
+    let rows: [(&str, Pair); 7] = [
         ("block over block", |g| [base(), unit([4.0, 4.0, g])]),
         ("flush sides", |g| {
             [unit([0.0; 3]), unit([1.0 + g, 0.0, 0.0])]
@@ -308,6 +308,13 @@ fn blocks_touch_by_their_distance() {
             [unit([0.0; 3]), unit([s, s, s])]
         }),
         ("corner over face", |g| [base(), block_on_corner(g)]),
+        ("tilted 45 degrees, low edge over a face", |g| {
+            let s = 0.5f64.sqrt();
+            [
+                base(),
+                block_on(&frame([5.0, 3.0, g], [-s, 0.0, s], [s, 0.0, s]), [2.0; 3]),
+            ]
+        }),
         ("tilted 1 degree, low edge over a face", |g| {
             let t = 1.0f64.to_radians();
             let (s, c) = (sin(t), cos(t));
