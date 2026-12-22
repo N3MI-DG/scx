@@ -146841,3 +146841,23 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   area read between the straight sides where they stand (at either drawing's or between, within the zone);
   `profiles::tests`, a long run with a slow start at either end and both, and the step's length either side of the gap.
 - sampled: no new site. retries: none. splits: none.
+
+## PF6266 slices 3 and 4, PF6111 as built (12-22): a set-back corner beside a NURBS face its flat edge lies on
+
+The pin refuses a set-back corner with a NURBS face it cannot read as a plane, so there is no route to port. Rule: the edge a
+set-back corner leaves on a face (its spring) keeps the shape it has beside a plane, the parabola `P, X, Q` of the two round
+ends and the meeting of their rails' tangents. Beside a net the corner is built where that parabola is proved to lie on
+the net, with the plane's normal along it; every other net is refused by name. No net is read as a plane: the proof is of
+the curve, so a net that is flat only along the edge passes, and nothing changes with geometry promotion off.
+
+- `setback/flat_on.rs`: the tangents meet in space with both handles strictly forward; one pcurve over the whole edge within the
+  body's tolerance (`spline_pcurve`, under Prove in either mode); then, over every span of the pcurve and of the net, a
+  Bernstein bound (rounding included) on the angle between the net's normal and the plane's, at most the tolerance over the edge's
+  size, and on the run staying forward. A piece not decided is halved, ten times at most, then refused `FlatUnproved`.
+- Refusals: `FlatOffFace` (off the net by more than the tolerance; a cylinder's twin is one), `FlatTurns` (on it, but its
+  normal turns), `FlatUnproved`. The insert names the face.
+- Slice 4, `fill.rs`: the fill's sides beside a net take the proved normal. Where the rails do not run along the round's path
+  the n-sided patch is used, as beside planes.
+- Two ridges crossing (`crossing_class`): each round's side of the faces is its own edge's, convex or concave, in the ring's
+  equations; a face's corner is read with the net's normal at the vertex; the clearance to a rounded far edge on a net is
+  measured to the hull of the edge and of the net over the rail's certified uv boxes, seen along the proved normal.
