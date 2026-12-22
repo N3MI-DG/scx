@@ -253,10 +253,13 @@ impl Fact {
         )
         .mm();
         let uv = net.uv_box()?;
+        let (whole, gap) = read_as(net.surface(), &uv, res.zone().mm());
+        let read = NetRead::of(net.surface(), &uv, (&whole, gap))?;
         if let (scx_surface::Surface::Cone(cone), &Self::TangentAlong { order: 1, .. }) =
             (plane.surface(), self)
         {
-            let standing = match crate::tangent_ball::meets_along(cone, net.surface(), reach) {
+            let standing = match crate::tangent_ball::meets_along(cone, net.surface(), &read, reach)
+            {
                 crate::tangent_ball::Contact::Proved => Standing::Proved,
                 crate::tangent_ball::Contact::Estimated => Standing::Estimated,
                 crate::tangent_ball::Contact::NoProof => return None,
@@ -265,8 +268,6 @@ impl Fact {
             return Some((standing, (ParamAxis::V, at)));
         }
         let plane_uv = plane.uv_box()?;
-        let (whole, gap) = read_as(net.surface(), &uv, res.zone().mm());
-        let read = NetRead::of(net.surface(), &uv, (&whole, gap))?;
         let (axis, high, _) =
             crate::tangent_along::rim_met(plane.surface(), &plane_uv, &read, reach, contact)?;
         // the net's own end, which the proof is of: not the face's

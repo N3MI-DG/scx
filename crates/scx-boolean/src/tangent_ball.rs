@@ -24,7 +24,11 @@
 //!   section, and the round stands past the cone nowhere.
 //! - The net read for the round is within `e` of the definition, `e` the net's bound and the
 //!   distance between the face's cone and the support's ([`apart`]: one cone, its frame turned
-//!   about the axis or placed elsewhere along it). So the net stands past the cone by no more
+//!   about the axis or placed elsewhere along it), with what the check against a plane counts
+//!   too: how far a point of the round's face may lie from the net's points over its domain
+//!   ([`NetRead::strayed`], row PF6977), and how far each cone's own points stand off the cone
+//!   about its stored axis, whose frame is square only up to rounding ([`leaning`], as row
+//!   PF6987 has it for a plane). So the net stands past the cone by no more
 //!   than `e`, and a point it shares with the cone has `k r (1 - cos x) <= e`: it is along the
 //!   rail, in a strip where the two are within `e / k + e` of each other (the tangent plane at
 //!   `f` is outside the cone).
@@ -63,6 +67,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Section, Size, Support};
 use scx_surface::{Cone, Definition, NetProof, Surface};
 
+use crate::tangent_along::NetRead;
+
 /// What the check of a round against its cone found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Contact {
@@ -75,9 +81,9 @@ pub(crate) enum Contact {
     NoProof,
 }
 
-/// Whether `round` and `cone` meet only along the round's rail on the cone, `reach` the pair's
-/// coincidence (module docs).
-pub(crate) fn meets_along(cone: &Cone, round: &Surface, reach: f64) -> Contact {
+/// Whether `round`, its face read as `read`, and `cone` meet only along the round's rail on the
+/// cone, `reach` the pair's coincidence (module docs).
+pub(crate) fn meets_along(cone: &Cone, round: &Surface, read: &NetRead<'_>, reach: f64) -> Contact {
     let Surface::Procedural(p) = round else {
         return Contact::NoProof;
     };
@@ -119,7 +125,10 @@ pub(crate) fn meets_along(cone: &Cone, round: &Surface, reach: f64) -> Contact {
         };
         (most, Contact::Estimated)
     };
-    let e = (Ivl::from(bound) + Ivl::from(between)).hi;
+    let Some(strayed) = read.strayed() else {
+        return Contact::NoProof;
+    };
+    let e = (Ivl::from(bound) + Ivl::from(between) + Ivl::from(strayed)).hi;
     let Some(least) = least_radius(cone, base.net()) else {
         return Contact::NoProof;
     };
@@ -199,7 +208,8 @@ fn stands_inside(cone: &Cone, s: &Support, t: f64, net: &NurbsSurface<3>) -> Opt
 /// origin that holds `net`: at a height `h` up `of`'s axis the point's height and its distance
 /// from the axis differ between the two frames by no more than the axes' offset and `L` times
 /// the angle between them, and the two radii there by the difference at the origin and `L`
-/// times that of the slopes. `None` where a bound is not finite.
+/// times that of the slopes. What the points of each stray from the cone about its axis comes on
+/// top ([`leaning`]). `None` where a bound is not finite.
 fn apart(cone: &Cone, of: &Cone, net: &NurbsSurface<3>) -> Option<f64> {
     let v3 = |x: f64, y: f64, z: f64| [Ivl::from(x), Ivl::from(y), Ivl::from(z)];
     let less = |a: [Ivl; 3], b: [Ivl; 3]| {
@@ -233,9 +243,42 @@ fn apart(cone: &Cone, of: &Cone, net: &NurbsSurface<3>) -> Option<f64> {
     let wide = Ivl::from(cone.radius().mm()) + sc * up - Ivl::from(of.radius().mm());
     let most = |x: Ivl| Ivl::from(x.lo.abs().max(x.hi.abs()));
     let lean = len(less(z, w));
-    let gap =
-        side + most(wide) + reach * most(sc - so) + reach * lean * (Ivl::from(1.0) + most(sc));
+    let stray = reach * leaning(of) + (reach + len(from)) * leaning(cone);
+    let gap = side
+        + most(wide)
+        + reach * most(sc - so)
+        + reach * lean * (Ivl::from(1.0) + most(sc))
+        + stray;
     gap.hi.is_finite().then_some(gap.hi)
+}
+
+/// How far a point of `cone` may stand off the cone about its stored axis `Z` with its radius and
+/// slope, for each unit of the point's distance from the origin. The point is
+/// `o + rho (X cos u + Y sin u) + v Z`: with the axes unit and square to the bit it is on that
+/// cone. `X cos u + Y sin u` rises along `Z` by at most `|X.Z| + |Y.Z|` and its length is off one
+/// by at most `||X|² - 1| + ||Y|² - 1| + |X.Y|`, `v Z` is off `v` by `||Z|² - 1|`, and `rho` and
+/// `|v|` are each under twice the distance, the axes square within a small tolerance.
+fn leaning(cone: &Cone) -> Ivl {
+    let frame = cone.frame();
+    let [x, y, z] = [*frame.x(), *frame.y(), *frame.z()];
+    let dot = |a: Vec3, b: Vec3| {
+        Ivl::from(a.x) * Ivl::from(b.x)
+            + Ivl::from(a.y) * Ivl::from(b.y)
+            + Ivl::from(a.z) * Ivl::from(b.z)
+    };
+    let one = Ivl::from(1.0);
+    let off = [
+        dot(x, z),
+        dot(y, z),
+        dot(x, y),
+        dot(x, x) - one,
+        dot(y, y) - one,
+        dot(z, z) - one,
+    ];
+    let sum = off
+        .into_iter()
+        .fold(Ivl::from(0.0), |s, d| s + Ivl::from(d.mag()));
+    Ivl::from(2.0) * sum
 }
 
 /// A lower bound of the distance from `cone`'s axis to the net's two end rows, `v` at its least
@@ -310,6 +353,32 @@ mod tests {
             assert!((want..want + 1e-12).contains(&wide), "{e} {r}: {wide}");
         }
         assert_eq!(strip(0.1, 10.0, Ivl::from(10.0)), None);
+    }
+
+    /// A cone's points stand off the cone about its stored axis by no more than [`leaning`] says,
+    /// where its frame is square only up to rounding: `X` leans `1e-15` along `Z`, and a point
+    /// `1e10` out is `1e-5` up from where a square frame has it.
+    #[test]
+    fn a_leaning_frame_is_counted() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector3d::Point3;
+        let on = |lean: f64| {
+            let x = Vec3::new(1.0, 0.0, lean);
+            let Ok(frame) = Frame::from_axes(Point3::ORIGIN, x, Vec3::Z) else {
+                unreachable!("a frame")
+            };
+            let Ok(cone) = Cone::new(frame, Length::from_mm(1e10), -0.5, Sense::Forward) else {
+                unreachable!("a cone")
+            };
+            cone
+        };
+        let leans = on(1e-15);
+        let up = leans.point(scx_num::vector2d::Point2::new(0.0, 0.0)).z;
+        assert!(up > 0.99e-5, "{up}");
+        assert!((leaning(&leans) * Ivl::from(1e10)).lo >= up);
+        // a square frame pays the rounding of the sums alone
+        assert!(leaning(&on(0.0)).hi < 1e-14);
     }
 
     /// The depth inside the cone grows along every section from the rail, as the module's proof
