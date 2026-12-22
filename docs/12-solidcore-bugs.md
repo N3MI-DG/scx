@@ -174,6 +174,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Curves and surfaces**
 
+- [`geodesic-offset-over-tangent-joint`](#geodesic-offset-over-tangent-joint): a geodesic started on, or run across, a joint where a surface is tangent but its speed changes comes out a wrong length (3.54 or 7.07 for 5).
 - [`blend-extended-growth-over-interior-knots`](#blend-extended-growth-over-interior-knots): a blend continued past a foot claims a bound that the continued net breaks when the net has a knot inside its section.
 - [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
 - [`spline-degree-raise-unstable`](#spline-degree-raise-unstable): raising the degree of a spline with clustered knots gives a very different curve.
@@ -4764,6 +4765,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF5302.
 - Evidence: scx-surface `src/geodesic_offset.rs` (`fitted`); scx-local `tests/extend.rs` (`both_trimmed_tops_of_a_three_face_corner_meet`).
 - Seen: pin 5f720d856c (source, `fitted` and `gap_at_quarters`).
+
+### `geodesic-offset-over-tangent-joint`
+
+**solidcore's geodesic offset gives a wrong distance where the geodesic starts on, or crosses, a joint of the surface that is tangent but not even in speed: the parameter direction found on one side is kept on the other.**
+
+- Input: a rational quadratic sheet 8 wide, a flat strip from y = -10 to 0 run on by a quarter cylinder of radius 10 (weights 1, 1/sqrt 2, 1), whose speed at the joint is sqrt 2 of the strip's. The line across it at y = `s`, offset 5 to either side.
+- Truth (closed form): 5 along the strip is y = `s` - 5; 5 up the cylinder from the joint is (10 sin 0.5, 10 (1 - cos 0.5)) = (4.794255, 1.224174).
+- solidcore (pin 784a872481, fixes on, `curve::geodesic_offset`): from the joint (`s` = 0) into the strip y = -3.535534, a length of 5 / sqrt 2, stated within 2e-15. From `s` = -1e-9, across the joint, (6.496369, 2.397554), a length of 5 sqrt 2, stated within 1.8e-10. `NotConverged` at `s` = -1e-13 up and 1e-13 down.
+- Reach: a surface continued Tangent meets its continuation at such a joint, and an edge extended all along (#33017) is offset from it. Whether this is why the pin leaves some of those at their middle was not looked into.
+- scx (PF6493): 5 in every case. A foot within a tenth of the tolerance of a joint is put on it, and a geodesic's parameter direction is read on the piece it runs into, at its start and at each joint.
+- Row: PF6493. Evidence: scx-surface `tests/geodesic_offset.rs` (`an_offset_from_or_across_a_joint_is_the_distance`, `a_geodesic_from_a_joint_is_as_long_as_asked`).
+- Seen: pin 784a872481.
 
 ### `cone-union-taller-apex-status`
 
