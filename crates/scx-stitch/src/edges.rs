@@ -10,17 +10,18 @@
 //! | `bounds.rs`: `curves`, both directed gaps under an endpoint correspondence (64 cells of a centred mean-value form) | two [`curve_curve_gap`] calls, each the one-sided Hausdorff distance with no assumed correspondence, aimed [`Aim::Against`] the coincidence |
 //! | `bounds.rs`: `curve_to_point`, `point_at_curve` | [`point_curve_gap`] for a vertex against an edge's inside |
 //! | p2 split pass: a box tree of edges, each vertex's box grown by the tolerance, up to 10 loops | one [`BoxTree`] of edge boxes, one pass: a cut point is an existing vertex, so a cut makes no new point to cut at |
-//! | p2 `glue_edges_at_vertex`: greedy per vertex, a 5-sample distance (0 for two lines) | candidates from identified ends and box overlap, accepted from a heap in (bound, ids) order; an edge with two possible partners is left open ([`Left::Ambiguous`]) |
+//! | p2 `glue_edges_at_vertex`: greedy per vertex, a 5-sample distance (0 for two lines) | candidates from identified ends and box overlap, accepted from a heap in (bound, ids) order; three or more sheets' edges on one curve are one edge of all their faces in radial order ([`Build::crowds`]), where the pin joins two and leaves the rest coincident with it; an edge with two possible partners and no such order is left open ([`Left::Ambiguous`]) |
 //! | `MAX_PIECES`-style caps | a budget share per edge; a pair or touch left at it is [`Left::Undecided`] |
 
 use core::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::{Raise, Warning, WarningKind};
 use scx_brep::{
-    Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, FinOrderError, FitCause,
-    Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom, VertexId,
+    Coincident, Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin,
+    FinOrderError, FitCause, Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom,
+    VertexId,
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -993,7 +994,7 @@ impl Build<'_> {
     /// Joins pieces of two sheets with the same ends: candidates from the ends and box
     /// overlap, each proved by both directed [`curve_curve_gap`]s on the lead piece's
     /// budget share, accepted from a heap in (bound, ids) order where neither piece has
-    /// another possible partner.
+    /// another possible partner; then the groups of three or more ([`Build::crowds`]).
     fn join(
         &mut self,
         edges: &[SheetEdge<'_>],
@@ -1111,8 +1112,13 @@ impl Build<'_> {
                 }
             }
         }
+        let crowds = self.crowds(&maybe, &tests, edges, pieces, doc, budget, stop)?;
+        let crowded: BTreeSet<usize> = crowds
+            .iter()
+            .flat_map(|c| c.order.iter().copied())
+            .collect();
         for (&k, partners) in &maybe {
-            if partners.len() > 1 {
+            if partners.len() > 1 && !crowded.contains(&k) {
                 let at = |k: &usize| pieces.get(*k).map(|p| p.at);
                 let mut partners: Vec<EdgeId> = partners.iter().filter_map(at).collect();
                 partners.sort_unstable();
@@ -1166,11 +1172,182 @@ impl Build<'_> {
                 marks,
             });
         }
+        // The faces the pairs connect are turned one way first: an edge of more than two fins
+        // has no parity to read, so the sheets it joins keep the way each faces.
+        if !crowds.is_empty() && !self.own {
+            self.face_one_way(doc)?;
+        }
+        for c in &crowds {
+            stop.check()?;
+            let (&lead, rest) = c
+                .order
+                .split_first()
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            let piece = |k: usize| {
+                let p = pieces
+                    .get(k)
+                    .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+                Ok::<_, StitchError>((edge(p)?, p))
+            };
+            let keep = piece(lead)?;
+            let (mut widest, mut marks) = (0.0f64, Vec::new());
+            for &(i, j) in &c.pairs {
+                marks.extend(matches.remove(&(i, j)));
+            }
+            for (&k, &(gap, allowance)) in rest.iter().zip(&c.gaps) {
+                let gone = piece(k)?;
+                let near = allowance + gone.0.reach;
+                let (_, sides) =
+                    self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
+                for pair in sides {
+                    shells.join(pair);
+                }
+                widest = widest.max(gap);
+            }
+            warnings.push(Warning {
+                entity: Entity::Edge(keep.1.at),
+                kind: WarningKind::Coincident,
+            });
+            joined.push(Joined {
+                edge: keep.1.at,
+                gap: mm(widest),
+                marks,
+            });
+        }
         self.merge_shells(&shells)?;
         // a pair the sampled test kept apart, or joined but left: the body owes the decision
         self.marks.extend(matches.into_values());
         joined.sort_by_key(|j| j.edge);
         Ok((joined, left))
+    }
+
+    /// The groups of three or more pieces that become one edge (row PF6623): every pair of the
+    /// group proved within coincidence, every face at them a sheet's in one region, and the
+    /// faces' radial order about the curve proved. The edge then has all their faces, as a
+    /// stitch of the same sheets in two steps gives, whatever order the sheets come in. Read
+    /// from the pieces before anything is joined.
+    ///
+    /// The pin's manifold gluing (`glue_edges_at_vertex`) joins two of them and leaves the
+    /// others' edges lying on the joined one: two edges in one place, which the body check
+    /// finds.
+    ///
+    /// Any other group is no crowd and stays [`Left::Ambiguous`]: a chain of partners whose
+    /// ends are apart, a pair undecided, faces that leave the curve alike (sheets lying on
+    /// each other), or a solid's edge.
+    #[allow(clippy::too_many_arguments)]
+    fn crowds(
+        &self,
+        maybe: &BTreeMap<usize, Vec<usize>>,
+        tests: &[(usize, usize, Test, f64)],
+        edges: &[SheetEdge<'_>],
+        pieces: &[Piece],
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Crowd>, StitchError> {
+        let lost = || StitchError::Defect(StitchDefect::Draft);
+        if maybe.values().all(|v| v.len() < 2) {
+            return Ok(Vec::new());
+        }
+        let mut within: BTreeMap<(usize, usize), (f64, f64)> = BTreeMap::new();
+        for &(i, j, t, allowance) in tests {
+            if let Test::Within(gap) = t {
+                within.insert((i.min(j), i.max(j)), (gap, allowance));
+            }
+        }
+        let piece = |k: usize| {
+            let p = pieces.get(k).ok_or_else(lost)?;
+            Ok::<_, StitchError>((edges.get(p.edge).ok_or_else(lost)?, p))
+        };
+        let mut out = Vec::new();
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for (&k, partners) in maybe {
+            if partners.len() < 2 || seen.contains(&k) {
+                continue;
+            }
+            let mut order: Vec<usize> = partners.clone();
+            order.push(k);
+            order.sort_unstable();
+            order.dedup();
+            // Every member partner of all the others, and of nothing else.
+            let whole = order.iter().all(|m| {
+                maybe.get(m).is_some_and(|v| v.len() + 1 == order.len())
+                    && order
+                        .iter()
+                        .all(|n| n == m || within.contains_key(&(*m.min(n), *m.max(n))))
+            });
+            if !whole {
+                continue;
+            }
+            seen.extend(&order);
+            let held = order
+                .iter()
+                .map(|&m| piece(m))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !self.sheets_in_one_region(&held)? {
+                continue;
+            }
+            let mut by: Vec<(usize, _)> = order.iter().copied().zip(held).collect();
+            by.sort_by(|a, b| keep_order(a.1, b.1));
+            let Some(&(lead, keep)) = by.first() else {
+                continue;
+            };
+            let mid = keep.1.interval.mid();
+            let at = keep.0.curve.point(mid);
+            let mut ways = vec![Coincident::new(keep.1.at, mid)];
+            let mut mine = Budget::new(share(budget, 1));
+            for &(_, gone) in by.iter().skip(1) {
+                let on = foot(gone.0.curve, at, &gone.1.interval, &mut mine, budget, stop)?;
+                let (Ok(Inversion::Inside(f)), Ok(against)) = (on, runs_against(keep, gone)) else {
+                    break;
+                };
+                ways.push(Coincident::new(gone.1.at, f.at).against(against));
+            }
+            if ways.len() < by.len()
+                || self
+                    .draft
+                    .radial_order_across(&ways, doc.resolution().zone().mm())
+                    .is_err_and(|e| matches!(e, FinOrderError::Tied { .. }))
+            {
+                continue;
+            }
+            let order: Vec<usize> = by.iter().map(|b| b.0).collect();
+            let key = |k: usize| (lead.min(k), lead.max(k));
+            let gaps = order
+                .iter()
+                .skip(1)
+                .map(|&k| within.get(&key(k)).copied().ok_or_else(lost))
+                .collect::<Result<_, _>>()?;
+            let pairs = within
+                .keys()
+                .filter(|(i, j)| order.contains(i) && order.contains(j))
+                .copied()
+                .collect();
+            out.push(Crowd { order, gaps, pairs });
+        }
+        Ok(out)
+    }
+
+    /// Whether every face at the pieces is a sheet's, both its sides in one shell, and all
+    /// their shells are in one region that is not solid.
+    fn sheets_in_one_region(&self, held: &[(&SheetEdge<'_>, &Piece)]) -> Result<bool, StitchError> {
+        let lost = || StitchError::Defect(StitchDefect::Draft);
+        let mut one = None;
+        for (_, p) in held {
+            let e = self.draft.edge(p.at).ok_or_else(lost)?;
+            if e.fins().len() == 0 {
+                return Ok(false);
+            }
+            for fin in e.fins() {
+                let [a, b] = self.draft.face(fin.face).ok_or_else(lost)?.record().sides;
+                let region = self.draft.shell(a).ok_or_else(lost)?.record().region;
+                let solid = self.draft.region(region).ok_or_else(lost)?.record().solid;
+                if a != b || solid || *one.get_or_insert(region) != region {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Every face's sides and every wire and lone vertex moved to its shell's class's
@@ -1276,18 +1453,7 @@ impl Build<'_> {
                 edges: [(ek.operand(), ek.id), (eg.operand(), eg.id)],
             }));
         }
-        let reversed = if pk.ends[0] == pk.ends[1] {
-            let dir = |e: &SheetEdge<'_>, p: &Piece| {
-                e.curve.tangent_dir(p.interval.min(), Approach::Above)
-            };
-            match (dir(ek, pk), dir(eg, pg)) {
-                (Some(x), Some(y)) if x.dot(*y) > 0.5 => false,
-                (Some(x), Some(y)) if x.dot(*y) < -0.5 => true,
-                _ => return Err(ek.pending(EdgePending::Direction)),
-            }
-        } else {
-            pk.ends[0] != pg.ends[0]
-        };
+        let reversed = runs_against((ek, pk), (eg, pg))?;
         let mut faces: Vec<FaceId> = fa.iter().map(|f| f.face).collect();
         faces.sort_unstable();
         faces.dedup();
@@ -1447,6 +1613,38 @@ impl Build<'_> {
             sectors.push([a, b]);
         }
         Ok((s, sectors))
+    }
+}
+
+/// Three or more pieces that become one edge ([`Build::crowds`]).
+struct Crowd {
+    /// The kept piece, then the others, in [`keep_order`].
+    order: Vec<usize>,
+    /// Each of the others' proved gap from the kept piece, and the allowance it is within.
+    gaps: Vec<(f64, f64)>,
+    /// Every pair of them, as the join tests name it.
+    pairs: Vec<(usize, usize)>,
+}
+
+/// Whether the piece `gone` runs against the coincident piece `keep`: by their ends, or for a
+/// closed edge by its direction at its vertex.
+///
+/// # Errors
+///
+/// [`EdgePending::Direction`] for a closed edge whose directions there are neither alike nor
+/// opposite.
+fn runs_against(
+    (ek, pk): (&SheetEdge<'_>, &Piece),
+    (eg, pg): (&SheetEdge<'_>, &Piece),
+) -> Result<bool, StitchError> {
+    if pk.ends[0] != pk.ends[1] {
+        return Ok(pk.ends[0] != pg.ends[0]);
+    }
+    let dir = |e: &SheetEdge<'_>, p: &Piece| e.curve.tangent_dir(p.interval.min(), Approach::Above);
+    match (dir(ek, pk), dir(eg, pg)) {
+        (Some(x), Some(y)) if x.dot(*y) > 0.5 => Ok(false),
+        (Some(x), Some(y)) if x.dot(*y) < -0.5 => Ok(true),
+        _ => Err(ek.pending(EdgePending::Direction)),
     }
 }
 
