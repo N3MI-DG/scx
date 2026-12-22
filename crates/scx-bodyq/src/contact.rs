@@ -1715,6 +1715,15 @@ fn search<'a>(
             allowance
         }
     };
+    // the bound along the nearest pair that can help end the search: one past the allowance less
+    // the width. A lower one is left unused: it would only put the pairs beside the nearest one,
+    // which are the likeliest to better it, behind every other pair of the crossing they lie on
+    // (two balls crossing in a circle, row PF6524)
+    let telling = match aim {
+        Aim::Width(_) => 0.0,
+        Aim::Against(allowance) => allowance,
+        Aim::Decide { allowance, width } | Aim::Bound { allowance, width } => allowance - width,
+    };
     let mut heap: BinaryHeap<Pair<'a>> = BinaryHeap::new();
     let mut seq = 0_u64;
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
@@ -1745,7 +1754,8 @@ fn search<'a>(
             }
             lo = lo.max(lower(&pa, &pb));
             if lo < best.upper {
-                lo = lo.max(axis.gap(&pa, &pb, false).unwrap_or(0.0));
+                let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
+                lo = lo.max(along.unwrap_or(0.0));
             }
         }
         heap.push(Pair {
@@ -1863,7 +1873,10 @@ fn search<'a>(
         // a witness found since the pair was queued can part it uncut; it goes back at that
         // bound, so the heap's first is still the least (the pin's requeue)
         axis.follow(&best);
-        if let Some(g) = axis.gap(&top.a, &top.b, true).filter(|&g| g > top.lower) {
+        if let Some(g) = axis
+            .gap(&top.a, &top.b, true)
+            .filter(|&g| g > top.lower && g > telling)
+        {
             top.lower = g;
             heap.push(top);
             continue;
