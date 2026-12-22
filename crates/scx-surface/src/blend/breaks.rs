@@ -301,8 +301,13 @@ impl Blend {
     ///   is on its piece already, and one past the domain's end is on the end piece, which runs
     ///   on there: neither is moved);
     /// - the line is within the margin;
-    /// - no other line within the margin at or past the foot, a domain's end included, is also
-    ///   within the allowance `within` of the end in space;
+    /// - no other line within the margin at or past the foot, a domain's end included, may be
+    ///   the end's too. One is ruled out only where it is proved farther than the allowance
+    ///   `within` from one of `ends` (a lower distance, [`station::clearance`]): one whose
+    ///   enclosure straddles the allowance, or has no enclosure, leaves the foot as read. Where
+    ///   the foot is past a line along both parameters each rival is asked with the other
+    ///   parameter as read, on its line and on each of its rivals: a line too far off beside
+    ///   the foot as read may be near the end once the other parameter is placed;
     /// - the foot with every such coordinate moved stands, read on the piece the run arrives
     ///   on, less than `within` from each of `ends`, the points the end is meant to be at.
     #[must_use]
@@ -326,18 +331,26 @@ impl Blend {
             }
         };
         let sides = [side(from.x, foot.x), side(from.y, foot.y)];
+        let point = |uv: Point2| {
+            let jet = Patch::at_from(s, uv, sides)?.jet1(Ivl::from(uv.x), Ivl::from(uv.y))?;
+            Some(jet.p)
+        };
+        // the end may stand at `uv`: not proved farther than the allowance from either point
+        let may_be = |uv: Point2| {
+            point(uv).is_none_or(|p| !ends.iter().any(|&e| station::clearance(p, e) > within))
+        };
         let off = |uv: Point2| {
-            let p = Patch::at_from(s, uv, sides)?
-                .jet1(Ivl::from(uv.x), Ivl::from(uv.y))?
-                .p;
+            let p = point(uv)?;
             let [a, b] = ends.map(|e| station::reach(p, e));
             (a.is_finite() && b.is_finite()).then_some(a.max(b))
         };
-        let line = |axis: ParamAxis, a: f64, x: f64, with: &dyn Fn(f64) -> Point2| {
+        // the coordinate on the one line crossed, and that line's rivals; as read, with none,
+        // where no line is crossed
+        let line = |axis: ParamAxis, a: f64, x: f64| {
             let kv = n.knot_vector(axis);
             let mut crossed = knots(kv, a.min(x), a.max(x));
             let Some(k) = crossed.next() else {
-                return Some(x);
+                return Some((x, Vec::new()));
             };
             let near = |q: f64| (x - q).abs() <= station::on_knot(q);
             if crossed.next().is_some() || !near(k) {
@@ -345,16 +358,28 @@ impl Blend {
             }
             let d = kv.domain();
             let past = |q: f64| if x < a { q <= x } else { q >= x };
-            let rival = kv
+            let mut rivals: Vec<f64> = kv
                 .knots()
                 .iter()
                 .copied()
                 .filter(|&q| d.min() <= q && q <= d.max() && past(q) && near(q))
-                .any(|q| off(with(q)).is_none_or(|o| o <= within));
-            (!rival).then_some(k)
+                .collect();
+            rivals.dedup();
+            Some((k, rivals))
         };
-        let u = line(ParamAxis::U, from.x, foot.x, &|u| Point2::new(u, foot.y))?;
-        let v = line(ParamAxis::V, from.y, foot.y, &|v| Point2::new(foot.x, v))?;
+        let (u, past_u) = line(ParamAxis::U, from.x, foot.x)?;
+        let (v, past_v) = line(ParamAxis::V, from.y, foot.y)?;
+        let rival = past_u.iter().any(|&q| {
+            [foot.y, v]
+                .iter()
+                .chain(&past_v)
+                .any(|&y| may_be(Point2::new(q, y)))
+        }) || past_v
+            .iter()
+            .any(|&q| [foot.x, u].iter().any(|&x| may_be(Point2::new(x, q))));
+        if rival {
+            return None;
+        }
         let on = Point2::new(u, v);
         if on == foot {
             return None;

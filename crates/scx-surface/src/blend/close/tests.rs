@@ -9,13 +9,15 @@ use std::sync::Arc;
 use scx_curve::{Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::super::{Blend, RailError, Section, Side, Size, Support};
+use super::super::{Blend, RailError, Section, Side, Size, Support, station};
+use crate::patch::Patch;
 use crate::{Cylinder, Plane, Surface};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -1001,6 +1003,114 @@ fn an_end_is_kept_where_no_one_line_is_its_own() {
     };
     let on = placed(&apart, 1.0, apart.u(2.0).next_up(), at(2.0)).unwrap();
     assert_eq!(on.foot.x, apart.u(2.0));
+}
+
+/// Row PF6047 (review 1221zzWE): a second line is ruled out only where it is proved past the
+/// allowance. One whose enclosed distance from the end straddles the allowance may be the
+/// end's, and the foot is kept, though the line after it is a millimetre off; an allowance the
+/// whole enclosure is past, or a second point of the end it is past, rules it out.
+#[test]
+fn a_second_line_straddling_the_allowance_keeps_the_end() {
+    let s = Strips {
+        a: 0.0,
+        w: 1e-9,
+        at: vec![2.0, 2.0 + 1e-5, 3.0],
+    };
+    let b = s.blend();
+    let [p, _] = stands(2.0);
+    let (from, line) = (s.feet(1.0)[0], s.u(2.0));
+    let foot = Point2::new(line.next_up(), 1.5);
+    let second = Point2::new(s.u(2.0 + 1e-5), 1.5);
+    let on = Patch::at_from(
+        b.supports()[0].surface(),
+        second,
+        [Approach::Below, Approach::Below],
+    )
+    .unwrap()
+    .jet1(Ivl::from(second.x), Ivl::from(second.y))
+    .unwrap()
+    .p;
+    let (least, most) = (station::clearance(on, p), station::reach(on, p));
+    assert!(least < most && most - least < 1e-12, "{least} {most}");
+    let within = 0.5 * (least + most);
+    assert!(least <= within && within < most, "{least} {most}");
+    let placed = |ends, within| b.end_on_line(0, from, foot, ends, within).map(|on| on.foot);
+    assert_eq!(placed([p, p], within), None);
+    // the lower distance itself is not past the allowance
+    assert_eq!(placed([p, p], least), None);
+    let at_line = Some(Point2::new(line, 1.5));
+    assert_eq!(placed([p, p], least.next_down()), at_line);
+    // one point of the end past the allowance is enough, in either place
+    let [q, _] = stands(2.0 - 5e-6);
+    assert_eq!(placed([p, q], within), at_line);
+    assert_eq!(placed([q, p], within), at_line);
+}
+
+/// Row PF6047 (review 1221zzWE): a foot past a line along both parameters. The second `u` line
+/// is 8e-6 from the end along `x`, and the foot as read 8e-6 along `y`: 1.13e-5 off together,
+/// past the allowance, but 8e-6 once `v` is on its line, so either `u` line may be the end's
+/// and the foot is kept; so too with the parameters exchanged. With no second line near, both
+/// coordinates are placed.
+#[test]
+fn a_foot_past_lines_along_both_parameters_is_placed_only_on_one_pair() {
+    let u = |x: f64| 1e-9 * (x / 4.0);
+    let (one, two) = (vec![2.0], vec![2.0, 2.0 + 8e-6]);
+    let blend = |us: &[f64], vs: &[f64]| {
+        let clamped = |at: &[f64]| -> Vec<f64> {
+            [0.0, 0.0]
+                .iter()
+                .chain(at)
+                .chain(&[4.0, 4.0])
+                .map(|&x| u(x))
+                .collect()
+        };
+        let rows =
+            |at: &[f64]| -> Vec<f64> { [0.0].iter().chain(at).chain(&[4.0]).copied().collect() };
+        let (xs, ys) = (rows(us), rows(vs));
+        let net: Vec<[f64; 3]> = xs
+            .iter()
+            .flat_map(|&x| ys.iter().map(move |&y| [x, y, 0.0]))
+            .collect();
+        let floor = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, clamped(us)).unwrap(),
+                KnotVector::new(1, clamped(vs)).unwrap(),
+                Net::new(xs.len(), ys.len(), net).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let wall = plane(Vec3::new(0.0, 1.0, 0.0));
+        let c = Point3::new(1.0, 1.5, 1.5);
+        let f = Point2::new(u(1.0), u(1.5));
+        let sides = [
+            side_towards(&floor, f, c),
+            side_towards(&wall, Point2::ORIGIN, c),
+        ];
+        Blend::new(
+            [
+                Support::new(Arc::new(floor), sides[0], rail(f)),
+                Support::new(Arc::new(wall), sides[1], rail(Point2::ORIGIN)),
+            ],
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+            Size::Constant(mm(1.5)),
+            Section::Circle,
+        )
+        .unwrap()
+    };
+    let p = Point3::new(2.0, 2.0, 0.0);
+    let from = Point2::new(u(1.0), u(1.0));
+    let (line, over) = (u(2.0), u(2.0 + 8e-6));
+    let on = Some(Point2::new(line, line));
+    let placed = |us: &[f64], vs: &[f64], foot| {
+        blend(us, vs)
+            .end_on_line(0, from, foot, [p, p], 1e-5)
+            .map(|on| on.foot)
+    };
+    let past = line.next_up();
+    assert_eq!(placed(&one, &one, Point2::new(past, over)), on);
+    assert_eq!(placed(&two, &one, Point2::new(past, over)), None);
+    assert_eq!(placed(&one, &two, Point2::new(over, past)), None);
 }
 
 /// Row PF6047: what a placed foot is out by is its whole distance from the farther of the

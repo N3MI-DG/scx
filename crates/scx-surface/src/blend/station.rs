@@ -1242,6 +1242,16 @@ pub(super) fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
     Vec3::new(e(b.x, p.x), e(b.y, p.y), e(b.z, p.z)).norm().hi
 }
 
+/// The nearest any point of the enclosure `b` may lie to `p`, rounded down: every point of it
+/// is at least this far off.
+pub(super) fn clearance(b: Vec3<Ivl>, p: Point3) -> f64 {
+    let e = |i: Ivl, x: f64| {
+        let d = i - Ivl::from(x);
+        Ivl::from(d.mig())
+    };
+    Vec3::new(e(b.x, p.x), e(b.y, p.y), e(b.z, p.z)).norm().lo
+}
+
 /// The system's value on a box: `Ok(None)` where it has no enclosure there, `Err` where the
 /// box left a support's home piece.
 type Tried = Result<Option<Value<Ivl>>, Miss>;
