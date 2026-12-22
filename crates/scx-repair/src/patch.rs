@@ -1282,7 +1282,7 @@ fn place(
         }
         Err(cause) => return Err(Fail::Item(PatchCause::Patch { edges, cause })),
     };
-    let faces = join_in(
+    let joined = join_in(
         body,
         t,
         &Sheet {
@@ -1299,10 +1299,10 @@ fn place(
     )?;
     Ok(Placed {
         fill,
-        faces: faces.0,
-        inner: faces.1,
+        faces: joined.faces,
+        inner: joined.inner,
         jumps,
-        raised: faces.2,
+        raised: joined.raised,
         matched: None,
         iso: None,
         owed,
@@ -1747,7 +1747,7 @@ fn place_matched(
                 .map(|c| c.iter().flatten().copied().collect::<Vec<_>>())
                 .collect::<Vec<_>>()
         });
-        let faces = join_in(
+        let joined = join_in(
             body,
             t,
             &Sheet {
@@ -1764,10 +1764,10 @@ fn place_matched(
         )?;
         return Ok(Some(Placed {
             fill: Fill::Iso,
-            faces: faces.0,
-            inner: faces.1,
+            faces: joined.faces,
+            inner: joined.inner,
             jumps: Vec::new(),
-            raised: faces.2,
+            raised: joined.raised,
             matched: None,
             iso: Some(achieved),
             owed,
@@ -2291,8 +2291,16 @@ fn raise_to(
     Ok(())
 }
 
-/// MK11's sheet joined into `t` at the hole (module docs): its faces and inner joins in the
-/// draft's ids, and the raises made.
+/// A sheet joined into the draft ([`join_in`]), in the draft's ids.
+struct Joined {
+    faces: Vec<FaceId>,
+    /// The sheet's inner joins.
+    inner: Vec<Join>,
+    /// The hole's edges and cuts raised to their distances from the sheet.
+    raised: Vec<Raise>,
+}
+
+/// MK11's sheet joined into `t` at the hole (module docs).
 fn join_in(
     body: &Brep,
     t: &mut Draft,
@@ -2300,7 +2308,7 @@ fn join_in(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<FaceId>, Vec<Join>, Vec<Raise>), Fail> {
+) -> Result<Joined, Fail> {
     let res = doc.resolution();
     let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
     let (corner, mut border) = match &s.pieces {
@@ -2492,7 +2500,11 @@ fn join_in(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(defect)?;
-    Ok((faces, inner, raised))
+    Ok(Joined {
+        faces,
+        inner,
+        raised,
+    })
 }
 
 /// Whether the loop's corners (each side's start, run in its sense) turn one way about their
