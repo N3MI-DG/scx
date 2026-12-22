@@ -21,7 +21,7 @@ use scx_brep::op::Cx;
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
 use super::bent::{Bend, Cut, Placed, cut_at_axis, named_walls, side_joins, station};
@@ -163,6 +163,35 @@ pub(super) fn mitres(
     out
 }
 
+/// How far, at the most, the two legs' walls past the axis of bend `i` leave each other's plane:
+/// each is as long as its leg less the leg's mitres (`mitres`), and they turn by the bend. Within
+/// the resolution the two are one face to it, and the body's own edges between them are lost.
+pub(super) fn stand_apart(i: usize, path: &Path, mitres: &[Option<f64>], closed: bool) -> f64 {
+    let joints: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    let n = joints.len();
+    let at = |i: Option<usize>| {
+        i.and_then(|i| mitres.get(i).copied().flatten())
+            .unwrap_or(0.0)
+    };
+    let turn = match joints.get(i) {
+        Some(Piece::Arc { angle, .. }) => angle.abs().min(core::f64::consts::FRAC_PI_2),
+        _ => 0.0,
+    };
+    let [before, after] = legs(i, n, closed);
+    [before, after]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| match joints.get(j)? {
+            Piece::Line { from, to } => {
+                let [a, b] = legs(j, n, closed);
+                Some(from.distance(*to) - at(a) - at(b))
+            }
+            _ => None,
+        })
+        .fold(0.0, f64::max)
+        * fmath::sin(turn)
+}
+
 /// Whether the free curve `s` may lie on both sides of the line `q . d = at`: its controls do.
 fn crosses(s: &Segment, d: (f64, f64), at: f64) -> bool {
     let d = scx_num::vector2d::Vec2::new(d.0, d.1);
@@ -245,7 +274,7 @@ pub(super) fn parts(
     let (centre, k) = (frame.origin(), frame.y().as_vec());
     // Each leg along its own direction, its part of the path moved onto the axis: its ends there,
     // the end away from the bend first.
-    let leg = |j: usize, first: bool| -> Result<(Vec3, f64, [bool; 2]), MakeError> {
+    let leg = |j: usize, first: bool| -> Result<(Vec3, Point3, [bool; 2]), MakeError> {
         let Some(&(Piece::Line { from, to }, f)) = joints.get(j) else {
             return Err(gap());
         };
@@ -260,21 +289,22 @@ pub(super) fn parts(
                 at(far).filter(|_| ends(far)[0] == Some(j)),
             ],
         );
-        let own = match shared {
-            None => length,
-            Some(s) if first => length - s,
-            Some(s) => s,
-        };
         let whole = shared.is_none();
         let caps = [
             whole && first && j == 0 && !closed,
             whole && !first && j + 1 == n && !closed,
         ];
-        Ok((station(path, f)?.tangent.as_vec(), own, caps))
+        let t = station(path, f)?.tangent.as_vec();
+        // the leg's own end away from the bend, so its cap is where the path has it
+        let end = match shared {
+            None if first => from,
+            None => to,
+            Some(s) => from + t * s,
+        };
+        Ok((t, end + k.cross(t) * bend.radius, caps))
     };
-    let (t1, l1, [starts, _]) = leg(before, true)?;
-    let (t2, l2, [_, ends]) = leg(after, false)?;
-    let (from, to) = (centre - t1 * l1, centre + t2 * l2);
+    let (t1, from, [starts, _]) = leg(before, true)?;
+    let (t2, to, [_, ends]) = leg(after, false)?;
     let square =
         |at, t: Vec3| Frame::new(at, t, k.cross(t)).ok_or(MakeError::Defect(Defect::PlaneFrame));
     let mut out = Vec::new();

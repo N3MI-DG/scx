@@ -1847,10 +1847,11 @@ fn beside(past: f64, angle: f64) -> f64 {
 /// walls by the reach at least, over the zone here: [`super::walls::band`].)
 ///
 /// Where the legs are mitred past the axis ([`mitred::mitres`], row `PF5371`) their walls are
-/// never beside each other.
+/// never beside each other. Only where both legs are so short past their mitres that each wall
+/// lies in the other's plane to the resolution ([`mitred::stand_apart`]) is the bend refused.
 fn refuse_walls_beside(
     bends: &[Option<Bend>],
-    mitres: &[Option<f64>],
+    (mitres, path): (&[Option<f64>], &Path),
     joints: &[(Piece, f64)],
     closed: bool,
     zone: f64,
@@ -1865,11 +1866,19 @@ fn refuse_walls_beside(
             continue;
         };
         let past = b.reach - b.radius;
+        if mitres.get(i).copied().flatten().is_some() {
+            let apart = mitred::stand_apart(i, path, mitres, closed);
+            if apart <= zone {
+                return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
+                    piece: b.piece,
+                    reach: past,
+                    apart,
+                }));
+            }
+            continue;
+        }
         let [before, after] = mitred::legs(i, n, closed);
-        if mitres.get(i).copied().flatten().is_some()
-            || !(line(before) && line(after))
-            || angle.abs() >= FRAC_PI_2
-        {
+        if !(line(before) && line(after)) || angle.abs() >= FRAC_PI_2 {
             continue;
         }
         let apart = beside(past, *angle);
@@ -1915,7 +1924,7 @@ pub(super) fn plain(
     // stretch lead (SolidCraft's `swept_run`), each part ranked: 0 a stretch, 1 a bend's side
     // nearer the path, 2 its other side
     refuse_curves_round_bends_in_a_row(profile, &bends, &joints, zone)?;
-    refuse_walls_beside(&bends, &mitres, &joints, closed, zone)?;
+    refuse_walls_beside(&bends, (&mitres, path), &joints, closed, zone)?;
     // the legs of a mitred bend are swept with it (`mitred`)
     let mut leg = vec![false; n];
     for i in (0..n).filter(|&i| mitres.get(i).copied().flatten().is_some()) {

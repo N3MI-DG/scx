@@ -6216,6 +6216,21 @@ fn a_closed_path_past_its_bends_axes_is_mitred_within_the_pins_band() {
                         .unwrap_or_else(|err| panic!("{what}: {err:?}"));
                     let r1 = 6.0 - e;
                     let truth = (y1 - y0) * (24.0 * 20.0 + PI * r1 * r1 - 4.0 * e * e);
+                    if mid {
+                        // the bend the path starts in is two arcs, neither between two
+                        // stretches, and turns in place beside three mitred ones
+                        assert_full(&m.body, &what);
+                        let bad = violations(&m.body.edit(), Tolerance::default());
+                        assert!(bad.is_empty(), "{what}: {bad:?}");
+                        let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+                        let mass = measure_to(&m.body, 1e-13).unwrap();
+                        let off = (mass.volume - truth).abs();
+                        assert!(
+                            off <= bound + mass.error.volume + 1e-12 * truth,
+                            "{what}: off {off:e}, bound {bound:e}"
+                        );
+                        continue;
+                    }
                     assert_exact(&m.body, &m.faces, truth, &what);
                 }
             }
@@ -9049,7 +9064,7 @@ fn mitred_fault(
 #[test]
 fn a_bends_legs_are_mitred_past_its_axis() {
     let reaches = [
-        1e-6, 9e-6, 1.05e-5, 1.2e-5, 2e-5, 4.5e-5, 1e-4, 2e-4, 4.5e-4, 1e-3, 1e-2, 0.1,
+        1e-6, 9e-6, 1e-5, 1.05e-5, 1.2e-5, 2e-5, 4.5e-5, 1e-4, 2e-4, 4.5e-4, 1e-3, 1e-2, 0.1,
     ];
     let mut faults = Vec::new();
     for (radius, theta) in [
@@ -9090,20 +9105,30 @@ fn a_bends_legs_are_mitred_past_its_axis() {
             ] {
                 let what = format!("{name}, radius {radius}, theta {theta}, e {e:e}");
                 let made = bend_between_legs(section, radius, theta, [10.0, 10.0]);
+                let truth = mitred_volume(area, near, far, theta, 20.0);
                 if e > 1e-5 {
-                    let truth = mitred_volume(area, near, far, theta, 20.0);
                     if let Some(f) = mitred_fault(made, truth, faces) {
                         faults.push(format!("{what}: {f}"));
                     }
                     continue;
                 }
                 match made {
-                    Ok(_) => {}
+                    // the edge turned in place, or, at the resolution itself, as rounding has
+                    // it, mitred: the truth to what the records allow, and sound
+                    Ok(m) => {
+                        assert_full(&m.body, &what);
+                        let bad = violations(&m.body.edit(), Tolerance::default());
+                        let volume = measure_to(&m.body, 1e-13).unwrap().volume;
+                        let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+                        if !bad.is_empty() || (volume - truth).abs() > bound + 1e-9 {
+                            faults.push(format!("{what}: {bad:?}, {volume} vs {truth}"));
+                        }
+                    }
                     Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
                         piece: 1,
                         reach,
                         apart,
-                    })) if (reach - e).abs() < 1e-9 && apart <= reach => {}
+                    })) if (reach - e).abs() < 1e-9 && apart <= 2.0 * reach => {}
                     Err(other) => faults.push(format!("{what}: {other:?}")),
                 }
             }
@@ -9172,15 +9197,7 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
             }
         }
         let long = 1.01 * e * k + 2e-5;
-        let short = |over: f64| e * k + over;
-        for legs in [
-            [10.0, 2.0],
-            [long, 10.0],
-            [short(3e-5), short(3e-5)],
-            [short(5e-5), short(5e-5)],
-            [short(1e-4), short(1e-4)],
-            [short(1e-3), short(1e-3)],
-        ] {
+        for legs in [[10.0, 2.0], [long, 10.0]] {
             let made =
                 bend_between_legs(&region(core::slice::from_ref(&outer)), radius, theta, legs);
             let truth = mitred_volume(
@@ -9194,6 +9211,54 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
                 faults.push(format!(
                     "legs {legs:?}, radius {radius}, theta {theta}, e {e:e}: {f}"
                 ));
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{}:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+/// Row `PF5371`: both legs hardly longer than the mitre past the axis, by `over`. The two walls
+/// past it are then `over` long, and leave each other's plane by `over sin(theta)` at the most.
+/// Within the resolution they are one face to it: refused by name. Over it the bend is built,
+/// sound and to the truth.
+#[test]
+fn a_mitred_bends_legs_must_part_by_more_than_the_resolution() {
+    let mut faults = Vec::new();
+    for (radius, theta, e) in [(8.0, 0.2, 1e-3), (2.0, 1.0, 1e-2), (1000.0, 0.05, 1.6e-2)] {
+        let section = region(&[polygon(&[
+            [radius - 6.0, -3.0],
+            [radius + e, -3.0],
+            [radius + e, 3.0],
+            [radius - 6.0, 3.0],
+        ])]);
+        for over in [3e-5, 5e-5, 1e-4, 1e-3, 1e-2] {
+            let what = format!("radius {radius}, theta {theta}, e {e:e}, over {over:e}");
+            let leg = e * fmath::tan(0.5 * theta) + over;
+            let apart = over * fmath::sin(theta);
+            match bend_between_legs(&section, radius, theta, [leg, leg]) {
+                Err(MakeError::Unsupported(Unsupported::WallsBesideAxis { piece: 1, .. }))
+                    if apart < 1.001e-5 => {}
+                Ok(m) if apart > 0.999e-5 => {
+                    assert_full(&m.body, &what);
+                    let bad = violations(&m.body.edit(), Tolerance::default());
+                    let truth =
+                        mitred_volume(6.0 * (6.0 + e), 108.0, 3.0 * e * e, theta, 2.0 * leg);
+                    let volume = measure_to(&m.body, 1e-13).unwrap().volume;
+                    let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+                    let faces = m.body.faces().len();
+                    if !bad.is_empty() || faces != 9 || (volume - truth).abs() > bound + 1e-9 {
+                        faults.push(format!(
+                            "{what}: {bad:?}, {faces} faces, {volume} vs {truth}, removed {:?}",
+                            m.body.removed()
+                        ));
+                    }
+                }
+                other => faults.push(format!("{what}: {:?}", other.map(|m| m.body.faces().len()))),
             }
         }
     }
