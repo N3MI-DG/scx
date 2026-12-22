@@ -144336,14 +144336,20 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   (`keep_features` builds that before this route) and wrong where A runs on to the block's back: 110.25 for 78.75, 168.75 with the short B.
 - Cause: `round_into_wall::plan` boxes A by `GROW` sizes, and the box took B's near end away with A. B, square to the edge at its end, gets no
   column, so the pick ran on through the gap and nothing was given back past B's foot.
-- Now: where the box holds part of a foot a pick ends on that is in no planned run, the box is cut off half way between the run and that foot
-  (`short_of`), square to the foot or to the pick, whichever leaves more room. What is left when A is gone is then the part with B alone, and the
-  blend ends on B as it does there, whatever kind of wall B is. Where neither direction tells the two apart the run is not planned and the refusal stands.
+- Now: where the box is not clear of a foot a pick ends on that is in no planned run, the box is cut off half way between the run and that foot
+  (`short_box::short_of`), square to the foot or to the pick, whichever leaves more room. What is left when A is gone is then the part with B alone, and
+  the blend ends on B as it does there, whatever kind of wall B is. Where neither direction tells the two apart the run is not planned and the refusal stands.
+- The foot is read whole, not at points (`short_box::stretches`): each piece is held by its chord grown by half its length times the radius of its
+  derivative's enclosure. The box is clear where no stretch comes within the tolerance of its outline and one point of the foot is outside; the cut keeps short of
+  every stretch. Unclear, or a foot not read, is not clear. (17 points let a line through a box between two of them, and put the cut past a dip.)
+- A foot counts as planned only where a run that survives every check of the plan holds it (`clear_of_end_walls`), read again whenever a run is left out.
+  An acute end alone does not plan it: with its far end on a leaning wall B gets no column, and A's box must still leave it standing.
 - The side a pick ends on that a pick runs on itself (a pocket's rim) is still taken with the box, as before. A right angle written in a turned part
   no longer counts as the acute one that gives a wall its own column (`closes_to_point`): B was cut under its whole length there (80 for 40).
+  That is a resolution choice: the shorter edge's chord must reach along the other's direction by more than the zone. On a curved edge it reads the end tangent alone.
 - A foot in the box that ends no pick is left as it was: two sets of second walls (square, leaning, cone, dome, on either side) took the exact sums.
 - tests: `wall_foot_setting` `a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on` (B long, 3 long and leaning; A free and run to the back; the part
-  turned; both settings) and `a_wall_is_stopped_on_whatever_stands_beside_it`.
+  turned; both settings), `a_blend_ends_on_a_leaning_foot_that_gets_no_column` and `a_wall_is_stopped_on_whatever_stands_beside_it`.
 - The pin: chamfers 40 and 90, its rounds beside A refused naming 1.499. solidcore bugs: `round-cuts-under-a-square-wall-beside-a-leaning-one`.
-- sampled: the feet's readings, 17 along each, tell only whether the box reaches them, as the plan's other readings do. retries: none.
-  slow-downs: a bend reading at each pick's ends, once a run is planned; not measured.
+- sampled: none new. retries: none.
+  slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run; not measured.

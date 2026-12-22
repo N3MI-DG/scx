@@ -806,3 +806,57 @@ fn a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on() {
         }
     }
 }
+
+/// Row `PF6714`: as above with B's foot meeting the edge at an acute angle, 0.4 back along it for
+/// each 1 in from it, so the face closes to a point there, and its far end on a wall C whose front
+/// leans. That far end leaves B no column of its own, so A's box must still leave it standing:
+/// the blend ends on B, `0.4 d^3 / 6` less of the chamfer and `0.4 r^3 (5 / 6 - pi / 4)` less of
+/// the round. A free, or run to the block's back.
+#[test]
+fn a_blend_ends_on_a_leaning_foot_that_gets_no_column() {
+    let base = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let top = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let end = polygon(&[[20.0, 0.0], [40.0, 0.0], [40.0, 11.0], [15.6, 11.0]]);
+    let end = extrude_in(&top, end, vec![], 10.0, 14.0);
+    let far = {
+        let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let side = polygon(&[[10.0, 10.0], [20.0, 10.0], [20.0, 14.0], [12.0, 14.0]]);
+        extrude_in(&f, side, vec![], 14.0, 40.0)
+    };
+    let ends = union(&union(&base, &end), &far);
+    for back in [8.0, 30.0] {
+        let a = block([3.0, 1.5, 10.0], [10.0, back - 1.5, 4.0]);
+        let b = union(&ends, &a);
+        let e = edge_at(&b, [16.0, 0.0, 10.0]);
+        for d in [2.0_f64, 3.0] {
+            let t = d - 1.5;
+            let arc = 0.5 * (t * (d * d - t * t).sqrt() + d * d * scx_num::fmath::asin(t / d));
+            let chamfered = 10.0 * d * d - 0.4 * d * d * d / 6.0;
+            let rounded =
+                20.0 * d * d * (1.0 - PI / 4.0) - 0.4 * d * d * d * (5.0 / 6.0 - PI / 4.0);
+            for (how, got, want) in [
+                ("chamfer under", chamfer_cut_under(&b, &[e], d), chamfered),
+                (
+                    "chamfer stop",
+                    chamfer(&b, &[e], d),
+                    chamfered - 5.0 * t * t,
+                ),
+                ("round under", round_cut_under(&b, &[e], d), rounded),
+                (
+                    "round stop",
+                    round(&b, &[e], d),
+                    rounded - 10.0 * (d * t - arc),
+                ),
+            ] {
+                let what = format!("{how} {d}, A to {back}");
+                let got = got.expect(&what);
+                sound(&what, &got);
+                let takes = vol(&b) - vol(&got);
+                assert!(
+                    (takes - want).abs() < 1e-7,
+                    "{what}: {takes} against {want}"
+                );
+            }
+        }
+    }
+}
