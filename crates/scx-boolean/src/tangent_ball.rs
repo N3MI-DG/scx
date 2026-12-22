@@ -48,8 +48,10 @@
 //! records anew, so that the rail of a region cut out of a body names no debt of the net, or
 //! another one.
 
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Section, Size, Support};
@@ -127,6 +129,42 @@ pub(crate) fn meets_along(cone: &Cone, round: &Surface, reach: f64) -> Contact {
         found
     } else {
         Contact::NoProof
+    }
+}
+
+/// Whether the rail of `round` on `cone` is the row of `round` where its second parameter is the
+/// greatest of `uv`, a face's box on it (`true`), or the least: the row holds the ball's foot on
+/// the cone, a point of the definition, within `reach`. `None` where neither does, or both.
+pub(crate) fn rail_is_high(
+    cone: &Cone,
+    round: &Surface,
+    uv: &Extent2d,
+    reach: f64,
+) -> Option<bool> {
+    let Surface::Procedural(p) = round else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    let base = b.base();
+    let t = base.along().min();
+    let s = base
+        .blend()
+        .supports()
+        .iter()
+        .filter(|s| s.leads().is_empty())
+        .find(|s| stands_inside(cone, s, t, base.net()).is_some())?;
+    let ((Surface::Cone(of), _) | (_, Some(Surface::Cone(of)))) = (s.surface(), s.analytic())
+    else {
+        return None;
+    };
+    let foot = of.point(s.rail().point(t));
+    let at = |v: f64| round.point(Point2::new(t, v)).distance(foot) <= reach;
+    match (at(uv.y_min()), at(uv.y_max())) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
     }
 }
 

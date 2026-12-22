@@ -73,6 +73,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{OnSurface, SurfaceError, curve_on_surface, read_as};
 
 use crate::boolean::{BooleanOp, Interference, NoItems, run};
@@ -221,6 +222,13 @@ impl Fact {
     /// debt on what it makes of the result.
     #[must_use]
     pub fn stands_alone(&self, own: &Brep, other: &Brep) -> Standing {
+        self.stands_along(own, other)
+            .map_or(Standing::NoProof, |(standing, _)| standing)
+    }
+
+    /// [`Fact::stands_alone`] with the row of `own`'s surface that is the contact line, all of it;
+    /// `None` where the contact is not proved.
+    fn stands_along(&self, own: &Brep, other: &Brep) -> Option<(Standing, Row)> {
         let (own_face, face, contact) = match *self {
             Self::TangentAlong {
                 own: o,
@@ -232,12 +240,10 @@ impl Fact {
                 (o, face, crate::tangent_along::Contact::Crossing)
             }
             Self::FaceOnFace { .. } | Self::EdgeOnFace { .. } | Self::SameEdge { .. } => {
-                return Standing::NoProof;
+                return None;
             }
         };
-        let (Some(net), Some(plane)) = (own.face(own_face), other.face(face)) else {
-            return Standing::NoProof;
-        };
+        let (net, plane) = (own.face(own_face)?, other.face(face)?);
         let res = own.resolution();
         let reach = scx_num::tol::coincidence_reach_3d(
             res,
@@ -246,28 +252,29 @@ impl Fact {
             0.0,
         )
         .mm();
+        let uv = net.uv_box()?;
         if let (scx_surface::Surface::Cone(cone), &Self::TangentAlong { order: 1, .. }) =
             (plane.surface(), self)
         {
-            return match crate::tangent_ball::meets_along(cone, net.surface(), reach) {
+            let standing = match crate::tangent_ball::meets_along(cone, net.surface(), reach) {
                 crate::tangent_ball::Contact::Proved => Standing::Proved,
                 crate::tangent_ball::Contact::Estimated => Standing::Estimated,
-                crate::tangent_ball::Contact::NoProof => Standing::NoProof,
+                crate::tangent_ball::Contact::NoProof => return None,
             };
+            let high = crate::tangent_ball::rail_is_high(cone, net.surface(), &uv, reach)?;
+            return Some((standing, (ParamAxis::V, high)));
         }
-        let (Some(uv), Some(plane_uv)) = (net.uv_box(), plane.uv_box()) else {
-            return Standing::NoProof;
-        };
+        let plane_uv = plane.uv_box()?;
         let (read, gap) = read_as(net.surface(), &uv, res.zone().mm());
-        let Some(read) = NetRead::of(net.surface(), &uv, (&read, gap)) else {
-            return Standing::NoProof;
-        };
-        match crate::tangent_along::meets_along(plane.surface(), &plane_uv, &read, reach, contact) {
-            crate::tangent_along::Tangent::Proved { .. } => Standing::Proved,
-            crate::tangent_along::Tangent::NoProof => Standing::NoProof,
-        }
+        let read = NetRead::of(net.surface(), &uv, (&read, gap))?;
+        let (axis, high, _) =
+            crate::tangent_along::rim_met(plane.surface(), &plane_uv, &read, reach, contact)?;
+        Some((Standing::Proved, (axis, high)))
     }
 }
+
+/// An end row of a face's surface: where the parameter is at its least (`false`) or greatest.
+type Row = (ParamAxis, bool);
 
 /// The facts a caller states for [`boolean_given`], each once, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -510,7 +517,7 @@ impl Given {
     /// A spent budget or a stop, and any error of the test but an input it does not support,
     /// whose rail is left out.
     // perf: one edge-surface test per stated tangent contact, which stage 2 makes again over
-    // the face's box.
+    // the face's box, and one contact proof, which stage 4 makes again.
     pub(crate) fn rails(
         &self,
         ops: Operands<'_>,
@@ -518,6 +525,7 @@ impl Given {
         stop: &Stop,
     ) -> Result<Rails, BooleanError> {
         let mut rails = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         for &(_, _, of, fact) in &self.tangent {
             let Fact::TangentAlong {
                 edge,
@@ -538,27 +546,33 @@ impl Given {
                 _ => continue,
             };
             match lies_on(ops, of, edge, support, budget, stop) {
-                Ok(true) => rails.push(Rail {
-                    side: of,
-                    edge,
-                    own,
-                    support,
-                    view,
-                }),
+                Ok(true) => {
+                    if let Some((_, row)) = fact.stands_along(ops.of(of), ops.of(of.other())) {
+                        rows.push(row);
+                        rails.push(Rail {
+                            side: of,
+                            edge,
+                            own,
+                            support,
+                            view,
+                        });
+                    }
+                }
                 Ok(false) | Err(BooleanError::Unsupported(_)) => {}
                 Err(e) => return Err(e),
             }
         }
         let whole: Vec<Rail> = rails
             .iter()
-            .filter(|r| {
+            .zip(&rows)
+            .filter(|(r, row)| {
                 let of = |x: &&Rail| (x.side, x.own, x.support) == (r.side, r.own, r.support);
                 let edges: Vec<EdgeId> = rails.iter().filter(of).map(|x| x.edge).collect();
                 ops.of(r.side)
                     .face(r.own)
-                    .is_some_and(|f| covering(f, &edges).contains(&r.edge))
+                    .is_some_and(|f| covering(f, **row, &edges).contains(&r.edge))
             })
-            .copied()
+            .map(|(r, _)| *r)
             .collect();
         Ok(Rails(whole))
     }
@@ -628,46 +642,45 @@ fn one_edge(ops: Operands<'_>, a: EdgeId, b: EdgeId) -> bool {
     )
 }
 
-/// The edges of `rails`, stated of `face`, that are together all it holds of the end row of its
-/// surface they lie along, but for ends of its other edges: a contact along that row is then along
-/// these or at a vertex, whose own tests answer. None where that is not proved.
+/// The edges of `rails`, stated of `face`, that are together all it holds of `row`, the end row of
+/// its surface that is its contact line, but for ends of its other edges: a contact along that
+/// line is then along these or at a vertex, whose own tests answer. None where that is not proved.
 ///
-/// The row is an end of the face's uv box, so a point of the face on it is on the face's boundary.
-/// Each use keeps the row's value of the one parameter all along, and then its edge must be
-/// stated, or is proved off the row but at its own ends, its parameter across moving strictly away
-/// from the row over the piece next to an end, and nowhere on it past that, by halving in
-/// intervals. A stated edge of the second kind is no part of the contact line, and is not answered:
-/// where a round is cut square across its rail, the section leaves the rail along the support, and
-/// for a stretch of `sqrt(2 r d)` (`r` the round's radius, `d` the pair's reach) lies on it too.
-/// Not proved for a rail in a row's part only, a seam used twice, or a use that is a point.
-pub(crate) fn covering(face: scx_brep::Face<'_>, rails: &[EdgeId]) -> Vec<EdgeId> {
+/// The contact's own proof names the row ([`Fact::stands_along`]): the ball's foot on a cone, the
+/// net's rim on a plane. As an end of the face's uv box, a point of the face on it is on the
+/// face's boundary. Each use keeps to the row all along, and then its edge must be stated, or is
+/// proved off it but at its own ends, its parameter across moving strictly away from the row over
+/// the piece next to an end, and nowhere on it past that, by halving in intervals. A stated edge
+/// of the second kind is no part of the contact line, and is not answered: where a round is cut
+/// square across its rail, the section leaves the rail along the support, and for a stretch of
+/// `sqrt(2 r d)` (`r` the round's radius, `d` the pair's reach) lies on it too. Not proved for a
+/// rail in a row's part only, a seam used twice, or a use that is a point.
+fn covering(face: scx_brep::Face<'_>, (across, high): Row, rails: &[EdgeId]) -> Vec<EdgeId> {
     let Some(b) = face.uv_box() else {
         return Vec::new();
     };
-    let (lo, hi) = (b.min(), b.max());
-    [(0, lo.x, hi.x), (1, lo.y, hi.y)]
-        .into_iter()
-        .flat_map(|(axis, lo, hi)| [(axis, lo, hi - lo), (axis, hi, hi - lo)])
-        .find_map(|(axis, row, wide)| {
-            // the rounding and the fit of a uv curve: a millionth of the way across
-            let near = 1e-6 * wide;
-            let on = Ivl::new(row - near, row + near);
-            let mut along = Vec::new();
-            let whole = near > 0.0
-                && face.uses().all(|u| {
-                    let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
-                        return false;
-                    };
-                    let edge = u.edge().id();
-                    if rails.contains(&edge) && keeps(curve, *interval, axis, on, 0) {
-                        along.push(edge);
-                        return true;
-                    }
-                    leaves(curve, *interval, axis, on)
-                });
-            (whole && !along.is_empty()).then_some(along)
-        })
-        .unwrap_or_default()
+    let (axis, lo, hi) = match across {
+        ParamAxis::U => (0, b.x_min(), b.x_max()),
+        ParamAxis::V => (1, b.y_min(), b.y_max()),
+    };
+    let row = if high { hi } else { lo };
+    // the rounding and the fit of a uv curve: a millionth of the way across
+    let near = 1e-6 * (hi - lo);
+    let on = Ivl::new(row - near, row + near);
+    let mut along = Vec::new();
+    let whole = near > 0.0
+        && face.uses().all(|u| {
+            let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                return false;
+            };
+            let edge = u.edge().id();
+            if rails.contains(&edge) && keeps(curve, *interval, axis, on, 0) {
+                along.push(edge);
+                return true;
+            }
+            leaves(curve, *interval, axis, on)
+        });
+    if whole { along } else { Vec::new() }
 }
 
 /// How often a uv curve's range is halved before it counts as not proved ([`covering`]).

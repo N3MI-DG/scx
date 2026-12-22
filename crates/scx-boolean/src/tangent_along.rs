@@ -184,9 +184,22 @@ pub(crate) fn meets_along(
     reach: f64,
     contact: Contact,
 ) -> Tangent {
+    rim_met(plane, plane_uv, read, reach, contact)
+        .map_or(Tangent::NoProof, |(_, _, delta)| Tangent::Proved { delta })
+}
+
+/// The rim [`meets_along`] proves the two meet along, the end row where the parameter named is at
+/// its least (`false`) or greatest, with its `delta`.
+pub(crate) fn rim_met(
+    plane: &Surface,
+    plane_uv: &Extent2d,
+    read: &NetRead<'_>,
+    reach: f64,
+    contact: Contact,
+) -> Option<(ParamAxis, bool, f64)> {
     let NetRead { net, uv, gap } = read;
     let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, *net) else {
-        return Tangent::NoProof;
+        return None;
     };
     let net = (&**net, *gap);
     for axis in [ParamAxis::U, ParamAxis::V] {
@@ -194,11 +207,11 @@ pub(crate) fn meets_along(
             if let Tangent::Proved { delta } =
                 on_face(plane, plane_uv, net, uv, axis, high, reach, contact)
             {
-                return Tangent::Proved { delta };
+                return Some((axis, high, delta));
             }
         }
     }
-    Tangent::NoProof
+    None
 }
 
 /// How far the other face reaches past the plane of the proof, on the side of the net's rows off it.
