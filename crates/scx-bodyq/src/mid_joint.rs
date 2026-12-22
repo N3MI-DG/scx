@@ -273,7 +273,8 @@ pub fn polygon_sides_on_line(
 /// vectors spanning its plane from `origin`) other than those beside it, and the edge it crosses. Only
 /// a proper crossing counts: each edge's ends lie more than `coin` either side of the other's
 /// line, so an edge touching another, or one of no length, crosses nothing.
-// perf: every edge against the three a move changed, once per move (the pin's own scan).
+// perf: every edge against the three a move changed, once per move (the pin's own scan). Each
+// corner is read once per changed edge, and an edge is measured only where its ends part.
 fn crossed(
     polygon: &[Point3],
     changed: [usize; 3],
@@ -287,25 +288,33 @@ fn crossed(
             .get(i)
             .map(|p| [p.distance_along(origin, u), p.distance_along(origin, w)])
     };
-    let side = |i: usize| Some([flat(i)?, flat(next(i, n))?]);
-    // How far `c` lies off the line through `a` and `b`, signed: none for an edge of no length.
-    let off = |[a, b]: [Flat; 2], c: Flat| {
-        let ([ax, ay], [bx, by], [cx, cy]) = (a, b, c);
+    // How far a point lies off the line through `a` and `b`, signed: none for an edge of no
+    // length.
+    let off = |[ax, ay]: Flat, [bx, by]: Flat| {
         let (dx, dy) = (bx - ax, by - ay);
         let length = fmath::hypot(dx, dy);
-        (length > coin).then(|| (dx * (cy - ay) - dy * (cx - ax)) / length)
+        (length > coin).then_some(move |[cx, cy]: Flat| (dx * (cy - ay) - dy * (cx - ax)) / length)
     };
-    let parts = |s: [Flat; 2], [c, d]: [Flat; 2]| {
-        off(s, c)
-            .zip(off(s, d))
-            .is_some_and(|(x, y)| (x > coin && y < -coin) || (x < -coin && y > coin))
-    };
+    let part = |x: f64, y: f64| (x > coin && y < -coin) || (x < -coin && y > coin);
     changed.into_iter().find_map(|c| {
-        let mine = side(c)?;
-        (0..n)
-            .filter(|j| *j != c && *j != before(c, n) && *j != next(c, n))
-            .find(|j| side(*j).is_some_and(|other| parts(mine, other) && parts(other, mine)))
-            .map(|j| (c, j))
+        let (a, b) = (flat(c)?, flat(next(c, n))?);
+        let off_mine = off(a, b)?;
+        let mut from = flat(0)?;
+        let mut from_off = off_mine(from);
+        for j in 0..n {
+            let to = flat(next(j, n))?;
+            let to_off = off_mine(to);
+            if part(from_off, to_off)
+                && j != c
+                && j != before(c, n)
+                && j != next(c, n)
+                && off(from, to).is_some_and(|off_other| part(off_other(a), off_other(b)))
+            {
+                return Some((c, j));
+            }
+            (from, from_off) = (to, to_off);
+        }
+        None
     })
 }
 
