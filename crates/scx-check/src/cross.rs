@@ -794,6 +794,8 @@ pub(crate) fn run_pairs_capped(
 ) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
+    // What the crease proofs of all the pairs may spend, settled before the first is asked.
+    let mut creases = budget.remaining() / CREASE_SHARE;
     // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
     // first pair that asks and kept for the rest (row PF3955): the same net in every pair, so
     // `cells` keeps a net's cells for its other pairs as it keeps a face's own surface's.
@@ -837,7 +839,11 @@ pub(crate) fn run_pairs_capped(
         let grant = Grant::of(budget.remaining() / (n - i) as u64, cap);
         let mut sub = Budget::new(grant.units);
         let before = out.undecided.len();
-        out.asked = crate::gaps::PairAsked::default();
+        let crease = (grant.units / CREASE_SHARE).min(creases);
+        out.asked = crate::gaps::PairAsked {
+            crease,
+            ..Default::default()
+        };
         let result = pair(
             body,
             fa,
@@ -859,6 +865,7 @@ pub(crate) fn run_pairs_capped(
         );
         // Also settle work done before a cancellation in this pair.
         budget.record(sub.used().min(grant.units));
+        creases = creases.saturating_sub(crease - out.asked.crease);
         result?;
         // A charge that fails is recorded, so it leaves more used than the grant holds.
         let lost = (out.asked.short || sub.used() > grant.units).then_some(grant.limit);
@@ -869,6 +876,35 @@ pub(crate) fn run_pairs_capped(
     }
     Ok(out)
 }
+
+/// [`band::crease::plane_crease_clean`] within the units set aside for it
+/// (`PairAsked::crease`): a proof that does not come out in them leaves the pair to the search,
+/// which has the rest of the grant. Run out, it is a proof lost to the grant
+/// (`PairAsked::short`), as a band's is.
+fn crease_clean<'b>(
+    faces: [Face<'b>; 2],
+    shared: &[EdgeId],
+    zone: f64,
+    spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
+    budget: &mut Budget,
+    asked: &mut crate::gaps::PairAsked,
+) -> bool {
+    let share = asked.crease.min(budget.remaining());
+    let mut own = Budget::new(share);
+    let clean =
+        band::crease::plane_crease_clean(faces, shared, asked.allowed, zone, spans, &mut own);
+    asked.short |= own.used() > share;
+    let spent = own.used().min(share);
+    asked.crease -= spent;
+    budget.record(spent);
+    clean
+}
+
+/// The part of the budget the crease proofs of a check may spend, and of its grant one pair's: at
+/// most one in this many, settled before anything is asked, so that the search has as much (a
+/// choice of method). It binds under a small budget only: the proof stops at its own count of
+/// cells, some thousands of units.
+const CREASE_SHARE: u64 = 2;
 
 /// Names whose limit left a pair of faces open. A pair that lost any proof to its grant
 /// (`lost`: a charge failed, on the grant or on a part of it, whose limit is
@@ -1950,7 +1986,7 @@ fn pair<'n, 'b: 'n>(
     let mut creased = false;
     if band::crease::across_the_box([a, b], &shared, allowed) {
         creased = true;
-        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
+        if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
             return Ok(());
         }
     }
@@ -2618,7 +2654,7 @@ fn pair<'n, 'b: 'n>(
             // The crease proof where it was not tried before the strips (above).
             if !creased {
                 creased = true;
-                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
+                if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
                     return Ok(());
                 }
             }
