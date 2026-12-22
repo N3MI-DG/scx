@@ -40,7 +40,8 @@ pub fn conic_terms(curve: &Curve, o: Point3, n: Vec3) -> Option<(f64, f64, f64)>
 
 /// The range of the signed distance of `curve` over `t` from the plane through `o` with
 /// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle and an
-/// ellipse, `None` for other kinds.
+/// ellipse, `None` for other kinds and where a term overflows. The work is the same for every
+/// `t`, however long or far from zero.
 #[must_use]
 pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)> {
     let lin = |p: Point3| (p - o).dot(n);
@@ -48,19 +49,30 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
         let (a, b) = (lin(curve.point(t.min())), lin(curve.point(t.max())));
         return Some((a.min(b), a.max(b)));
     }
-    // Extremes at s = atan2(q, p) + k pi.
     let (c, p, q) = conic_terms(curve, o, n)?;
-    let d = |s: f64| c + p * fmath::cos(s) + q * fmath::sin(s);
-    let mut lo = d(t.min()).min(d(t.max()));
-    let mut hi = d(t.min()).max(d(t.max()));
-    let s0 = fmath::atan2(q, p);
-    let pi = PI;
-    let mut k = ((t.min() - s0) / pi).ceil();
-    while s0 + k * pi <= t.max() {
-        let v = d(s0 + k * pi);
-        lo = lo.min(v);
-        hi = hi.max(v);
-        k += 1.0;
+    if !(c.is_finite() && p.is_finite() && q.is_finite()) {
+        return None;
+    }
+    // `d(s) = c + a cos(s - s0)`, with `a = hypot(p, q)` and `s0 = atan2(q, p)`.
+    let a = fmath::hypot(p, q);
+    let width = t.max() - t.min();
+    if width >= TAU {
+        return Some((c - a, c + a));
+    }
+    // The phase `s - s0` at the start, from the start's own sine and cosine, which are reduced
+    // exactly at any magnitude. Counting `s0 + k pi` up to the start would lose the phase, and
+    // then `k + 1` itself, far from zero. From a phase in `[-pi, pi]` an arc under a full turn
+    // reaches no turning point but these four; one missed by rounding is within it of an end.
+    let (sin0, cos0) = fmath::sin_cos(t.min());
+    let (sin1, cos1) = fmath::sin_cos(t.max());
+    let (d0, d1) = (c + p * cos0 + q * sin0, c + p * cos1 + q * sin1);
+    let (mut lo, mut hi) = (d0.min(d1), d0.max(d1));
+    let phase = fmath::atan2(p * sin0 - q * cos0, p * cos0 + q * sin0);
+    for (at, v) in [(0.0, c + a), (PI, c - a), (TAU, c + a), (3.0 * PI, c - a)] {
+        if phase <= at && at <= phase + width {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
     }
     Some((lo, hi))
 }
@@ -261,7 +273,7 @@ fn turns_one_way(a: &Circle, t: Extent1d, b: &Circle) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use core::f64::consts::PI;
+    use core::f64::consts::{PI, TAU};
 
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
@@ -270,8 +282,8 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{arc_apart, one_circle, same_circle};
-    use crate::Circle;
+    use super::{arc_apart, distance_range, one_circle, same_circle};
+    use crate::{Circle, Curve};
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
         let frame = Frame::new(c, z, Vec3::X).unwrap();
@@ -280,6 +292,43 @@ mod tests {
 
     fn arc(a: f64, b: f64) -> Extent1d {
         Extent1d::new(a, b).unwrap()
+    }
+
+    /// A unit circle's distance from the plane x = 0 is `cos s`. Its range is read in fixed work:
+    /// on arcs with a turning point inside, over many turns, and so far from zero that
+    /// `k + 1 = k` for the count `k` of half turns (t2's 1221zzTX: that count never ended).
+    #[test]
+    fn a_conics_range_is_bounded_work_at_any_parameter() {
+        let unit = Curve::Circle(circle(Point3::ORIGIN, 1.0, Vec3::Z));
+        let range = |lo: f64, hi: f64| {
+            let t = Extent1d::new(lo, hi).unwrap();
+            distance_range(&unit, t, Point3::ORIGIN, Vec3::X).unwrap()
+        };
+        let near = |got: (f64, f64), want: (f64, f64)| {
+            assert!(
+                (got.0 - want.0).abs() < 1e-15 && (got.1 - want.1).abs() < 1e-15,
+                "{got:?} for {want:?}"
+            );
+        };
+        let cos = fmath::cos;
+        // One turning point inside, two, and none.
+        near(range(3.0, 3.5), (-1.0, cos(3.5)));
+        near(range(-0.5, 1.0), (cos(1.0), 1.0));
+        near(range(3.0, 6.5), (-1.0, 1.0));
+        near(range(0.5, 2.0), (cos(2.0), cos(0.5)));
+        // Just short of a turn, a whole turn, and many.
+        near(range(-0.01, TAU - 0.02), (-1.0, 1.0));
+        near(range(0.0, TAU), (-1.0, 1.0));
+        near(range(0.0, 1e12), (-1.0, 1.0));
+        // 4 rad from 2^53 pi, rounded: from 5.180121533519488 past a whole number of turns (in
+        // 60 digits), so past the top at 2 pi and short of the bottom at 3 pi.
+        let far = range(28_296_951_008_113_760.0, 28_296_951_008_113_764.0);
+        near(far, (-0.970_220_603_455_971_5, 1.0));
+        // A plane whose normal stands at the angle atan2(0.8, 0.6) = 0.927 of the circle.
+        let t = Extent1d::new(0.5, 1.5).unwrap();
+        let oblique = distance_range(&unit, t, Point3::ORIGIN, Vec3::new(0.6, 0.8, 0.0));
+        let end = 0.6 * cos(1.5) + 0.8 * fmath::sin(1.5);
+        near(oblique.unwrap(), (end, 1.0));
     }
 
     /// SD283 (moved here from the boolean's stage 2 with the test it guards, PF3005): two

@@ -1114,6 +1114,9 @@ fn face_periods(face: Face<'_>) -> (Option<f64>, Option<f64>) {
 
 /// Refuses a loop winding round the `v` period; else its `u` winding.
 fn checked_winding(face: Face<'_>, lp: Loop<'_>) -> Result<f64, MassError> {
+    if let Some((_, d)) = crate::face::pole_turn(face, lp) {
+        return Ok(d.x);
+    }
     let periods = face_periods(face);
     let uses = loop_uses(lp);
     let (wind_u, wind_v) = loop_winding(&uses, &loop_joins(&uses, periods));
@@ -1148,6 +1151,20 @@ fn walk_loop<'a>(
     flux: Flux,
     mut caps: Ivl,
 ) -> Result<Walked<'a>, MassError> {
+    if let Some((a, d)) = crate::face::pole_turn(face, lp) {
+        // The entire parallel maps to a point, so no gap strip or cap.
+        return Ok(Walked {
+            pieces: vec![Piece {
+                path: Path::Segment { a, d },
+                lo: 0.0,
+                hi: 1.0,
+                sign: 1.0,
+            }],
+            strips: Vec::new(),
+            caps,
+            wind_u: d.x,
+        });
+    }
     let id = face.id();
     let surface = face.surface();
     let periods = face_periods(face);

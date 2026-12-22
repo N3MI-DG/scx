@@ -45,6 +45,7 @@ use crate::OffsetError;
 
 mod end;
 mod feature;
+mod return_bevel;
 mod shoulder;
 mod slide;
 mod step_bevel;
@@ -490,6 +491,14 @@ fn bare(
             return Ok(include(own(made), prior));
         }
         let prior = remaining.used();
+        if matches!(s, Surface::Plane(_))
+            && let Some(made) = cx.metered(&mut remaining, |cx| {
+                end::recess(body, *id, request, target.as_ref(), cx)
+            })?
+        {
+            return Ok(include(own(made), prior));
+        }
+        let prior = remaining.used();
         if let Some(new @ Surface::Plane(_)) = target.as_ref()
             && let Some(made) =
                 cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
@@ -648,8 +657,16 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    let strip = scan.charged();
+    assert!(strip > 0);
+    // The recess route scans the same face next and declines it too.
+    assert!(
+        end::recess(&cut, id, request, None, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
     let prior = scan.charged();
-    assert!(prior > 0);
+    assert!(prior > strip);
     let mut edit = PlainCx::new();
     let start = edit.charged();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
