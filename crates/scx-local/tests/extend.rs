@@ -602,10 +602,13 @@ fn a_cone_s_ruling_moves_the_distance_all_along() {
 /// The quarter cone above, both its rulings picked, grown by 2 (D102). One step of the surface
 /// turns each ruling round the axis, so asked at the middle each moves in proportion to the
 /// distance `rho` from the apex: 2 at the middle (`rho` 25.774), 1.552 at the foot (20) and 2.448
-/// at the top (31.547). Asked all along, that is no answer: refused by name. The parallels, which
-/// move evenly, are grown together as ever; one ruling with one parallel is refused too.
+/// at the top (31.547). Asked all along each moves 2 everywhere (row `PF6909`): the cone unrolled,
+/// each side gains the strip `2 x slant`. At 60 the two moved rulings, `60 / tan 67.5` = 24.9 from
+/// the apex, would cross behind the axis: refused, though each alone is grown so far. The
+/// parallels, which move evenly, are grown together as ever; a ruling with a parallel it meets is
+/// refused by name.
 #[test]
-fn a_cone_s_two_rulings_are_not_moved_all_along_together() {
+fn a_cone_s_two_rulings_are_moved_all_along_together() {
     let a = PI / 6.0;
     let k = fmath::tan(a);
     let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
@@ -642,10 +645,21 @@ fn a_cone_s_two_rulings_are_not_moved_all_along_together() {
         "{ends:?}"
     );
     let face = b.faces().next().unwrap().id();
-    for edges in [[one, two], [one, top]] {
-        let err = grow(&edges, Measure::AllAlong).unwrap_err();
-        assert_eq!(refusal(err), ExtendRefusal::SeveralUneven(face));
+    let err = grow(&[one, top], Measure::AllAlong).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::SeveralUneven(face));
+    let slant = 10.0 / fmath::cos(a);
+    for d in [2.0, 15.0] {
+        let out = run(&b, &[one, two], d, Continuation::Natural).unwrap().body;
+        let want = (PI / 4.0 * (rad(0.0) + rad(10.0)) + 2.0 * d) * slant;
+        assert!(
+            rel(total_area(&out), want) < 1e-6,
+            "{d}: {}",
+            total_area(&out)
+        );
+        assert_eq!(class(&out), Class::Sheet, "{d}");
     }
+    let err = run(&b, &[one, two], 60.0, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::Crosses(face));
     for measure in [Measure::AllAlong, Measure::AtMiddle] {
         grow(&[foot, top], measure).unwrap();
     }
@@ -3359,5 +3373,41 @@ fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
             "{limit} of {all}: {err}"
         );
         assert_eq!(err.kind(), ErrorKind::Exhausted);
+/// Row `PF6909`: the leaning plane patch `(0, 0) (10, 0) (6, 8) (16, 8)` as a net whose far
+/// weights differ, both slanting sides picked: its straight foot and top are lengthened at both
+/// ends. Each side gains the strip `10 x d` square to it.
+#[test]
+fn two_opposite_sides_with_straight_neighbours_are_moved_together() {
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [6.0, 8.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [16.0, 8.0, 0.0],
+    ];
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(2, 2, vec![1.0, 1.0, 0.8, 0.9]).unwrap()),
+    )
+    .unwrap();
+    let bx = net.domain();
+    let s = Surface::Nurbs(net.into());
+    let b = kept_net(|cx| face(&s, &Bound::Box(bx), cx).unwrap().body);
+    let sides = [[3.0, 4.0, 0.0], [13.0, 4.0, 0.0]].map(|p| edge_through(&b, p));
+    for d in [1.0, 3.0] {
+        let out = kept_net(|cx| {
+            let how = Continuation::Natural;
+            extend_sheet(&b, &sides, mm(d), how, Measure::AllAlong, cx)
+        })
+        .unwrap_or_else(|err| panic!("{d}: {err:?}"))
+        .body;
+        assert_eq!(counts(&out), counts(&b), "{d}");
+        assert!((total_area(&out) - (80.0 + 20.0 * d)).abs() < 1e-5, "{d}");
+        assert_eq!(class(&out), Class::Sheet, "{d}");
+        for (x, y) in [(-d / 0.8, 0.0), (10.0 + d / 0.8, 0.0)] {
+            assert!(near_vertex(&out, [x, y, 0.0], 1e-6), "{d} {x}");
+        }
     }
 }

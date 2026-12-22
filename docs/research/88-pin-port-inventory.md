@@ -147406,9 +147406,12 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   coordinates out, off and along the axis, from its own point and directions, before it is run on and cut
   (`Revolution::generator_in`), so a lean is not lost beside where the pair stands, and what rounding can still hide is charged. Unsure is no: the geodesics then
   find the same edge.
-- Several edges picked on one face, one of them uneven, are refused all along (`ExtendRefusal::SeveralUneven`, D102): grown together each holds the
+- Several edges picked on one face, one of them uneven and two meeting at a corner, are refused all along (`ExtendRefusal::SeveralUneven`, D102): grown together each holds the
   distance only at its middle (a cone's two rulings moved by 2: 1.552 at the foot, 2.448 at the top). `Measure::AtMiddle` builds them as before, a ruling
-  or meridian with the parallel beside it too. The pin's `extend_sheet` takes one edge. PF6909 builds the picks that share no corner.
+  or meridian with the parallel beside it too. The pin's `extend_sheet` takes one edge.
+- Picks that share no corner are moved all along together (PF6909): one continuation holds the geodesics of all of them, each is trimmed by
+  its own offset, and the trims are put together (`Grow::joined`: a straight neighbour lengthened at both ends is the line between its two new
+  corners). Two that reach each other are refused as `Crosses` (a cone's two rulings by 60). The picks that meet wait for D108.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a

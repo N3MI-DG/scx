@@ -245,10 +245,10 @@ pub enum ExtendRefusal {
         /// How far the surface was measured to go.
         reach: Mm,
     },
-    /// Several edges of one face are picked, and one step of the surface past one of them does
-    /// not move it the distance all along ([`Measure::AllAlong`]): pick one at a time (row
-    /// `PF6909` builds those that share no corner), or ask [`Measure::AtMiddle`], which can
-    /// grow several together (not where they meet at a pole or an apex). The face.
+    /// Several edges of one face are picked, two of them meeting at a corner, and one step of the
+    /// surface past one of them does not move it the distance all along ([`Measure::AllAlong`]):
+    /// pick one of the two at a time, or ask [`Measure::AtMiddle`], which can grow them together
+    /// (not where they meet at a pole or an apex). The face.
     SeveralUneven(FaceId),
     /// The sheet has several faces, and one step of this one's surface past its edge (a picked
     /// one, or one that goes on from it over a smooth seam) does not move it the distance all
@@ -388,8 +388,8 @@ pub enum Measure {
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
 /// `how` is honoured exactly: on an analytic surface every continuation is the surface.
 /// `measure` says where along an edge `by` is met; one is never answered with the other, so
-/// several edges of a one-face sheet, one of them uneven, are refused all along
-/// ([`ExtendRefusal::SeveralUneven`]), and so is a sheet of several faces, one of which would
+/// several edges of a one-face sheet, one of them uneven and two meeting at a corner, are refused
+/// all along ([`ExtendRefusal::SeveralUneven`]), and so is a sheet of several faces, one of which would
 /// step unevenly ([`ExtendRefusal::UnevenInSheet`]).
 ///
 /// The work in the report is the curve-surface intersections made.
@@ -2614,8 +2614,8 @@ impl Grow<'_, '_> {
         self.grown_pieces(pieces, face, e, how)
     }
 
-    /// The one-face sheet with its picked edge moved the distance all along ([`curved`]), where
-    /// one step of its surface past the edge does not do that ([`curved::steps_unevenly`]). A
+    /// The one-face sheet with its picked edges moved the distance all along ([`curved`]), where
+    /// one step of its surface past one of them does not do that ([`curved::steps_unevenly`]). A
     /// refusal of the offset is the answer (D102); the pin's ops `all_along` (solidcore#33017)
     /// grows the surface by one step instead, the distance met at the middle.
     fn all_along(
