@@ -562,7 +562,7 @@ fn smooth(gs: &[&dyn Fn(f64) -> f64], end: f64) -> Vec<f64> {
 /// outside the box have closed-form tops (the lower of `sqrt(lower(x)^2 - y^2)` and `top`)
 /// and bottoms (the sphere); at a corner the fill lies under both sides' tops. Taken by
 /// quadrature to 1e-11, cut where a round meets the top's plane or the other round.
-fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
+pub(crate) fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
     let (lx, xs) = side(a, r);
     let (ly, ys) = side(b, r);
     // along a round from its side (0) to the sphere: x = a + r - r cos(t)

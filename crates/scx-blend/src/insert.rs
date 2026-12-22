@@ -504,6 +504,15 @@ pub enum InsertError {
         /// The pin's class.
         why: crate::NoRoomWhy,
     },
+    /// The foot round of a boss on a net, taller than the boss (row `PF6388`): the fill, cut
+    /// by the boss's top, was not built. The boss is read from the body before anything is
+    /// traced, so nothing else is tried.
+    CappedFoot {
+        /// The face the boss stands on.
+        face: FaceId,
+        /// Why.
+        cause: Box<crate::CappedFootError>,
+    },
     /// A crease trim ([`crate::crease`], row `BL36c`) the checks took did not finish: a
     /// round's region was not made or a Boolean did not.
     Crease {
@@ -1194,6 +1203,7 @@ impl InsertError {
             Self::Touching { cause, .. } => cause.kind(),
             Self::RimCone { cause, .. } => cause.kind(),
             Self::GrooveTip { cause, .. } => cause.kind(),
+            Self::CappedFoot { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -1235,6 +1245,7 @@ impl InsertError {
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
             Self::GrooveTip { .. } => "blend_groove_tip",
+            Self::CappedFoot { .. } => "blend_capped_foot",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -1577,6 +1588,10 @@ impl fmt::Display for InsertError {
                 "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
             ),
             Self::RimCone { cause, .. } => write!(f, "{cause}"),
+            Self::CappedFoot { cause, .. } => write!(
+                f,
+                "the round at the boss's foot rises past its top and is not capped there: {cause} (row PF6388)"
+            ),
             Self::GrooveTip { cause, .. } => write!(
                 f,
                 "the chamfer of the closing groove's two rims is not cut: {cause} (row PF6109)"
@@ -26341,6 +26356,7 @@ impl scx_brep::Located for InsertError {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
             Self::RimCone { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::CappedFoot { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::GrooveTip { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::Corner { vertex, kind } => [vertex.loci(), kind.loci()].concat(),
             // both picked vertices of a disputed corner (row PF5961)
@@ -26472,6 +26488,7 @@ impl InsertError {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
             Self::Kept { face, .. }
+            | Self::CappedFoot { face, .. }
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }
             | Self::BandSample { face, .. }
