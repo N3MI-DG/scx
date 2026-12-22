@@ -445,25 +445,49 @@ pub(crate) fn touch_of_vertex(
         if !held {
             continue;
         }
-        let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
-            let inv = ec
-                .invert_within(p, Some(ei), budget, stop)
-                .map_err(|x| curve_error(x, e, side))?;
-            Ok(if inv.is_inside() {
-                inv.foot().distance
-            } else {
-                let [s, t] = [ei.min(), ei.max()].map(|t| ec.point(t).distance(p));
-                s.min(t)
-            })
-        };
-        if piece_near(gc, (tg, tv), reach, &near, budget).map_err(|x| match x {
-            PieceError::Boolean(b) => b,
-            PieceError::Curve(x) => curve_error(x, g, other),
-        })? {
+        if piece_near_edge(ops, side, e, (g, gc), (tg, tv), reach, budget, stop)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether the piece of `g`'s curve `gc` (an edge of the other side) between `ends` is proved
+/// within `reach` of `side`'s edge `e` ([`piece_near`]): of the edge, not its curve run on, so
+/// a foot outside its interval gives way to the nearer end.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn piece_near_edge(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    (g, gc): (EdgeId, &Curve),
+    ends: (f64, f64),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(ee) = ops.of(side).edge(e) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve {
+        curve: ec,
+        interval: ei,
+    } = ee.shape()
+    else {
+        return Ok(false);
+    };
+    let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+        let inv = ec
+            .invert_within(p, Some(ei), budget, stop)
+            .map_err(|x| curve_error(x, e, side))?;
+        Ok(if inv.is_inside() {
+            inv.foot().distance
+        } else {
+            let [s, t] = [ei.min(), ei.max()].map(|t| ec.point(t).distance(p));
+            s.min(t)
+        })
+    };
+    piece_near(gc, ends, reach, &near, budget).map_err(|x| x.into_boolean(g, side.other()))
 }
 
 /// A crossing of an edge with a face that is the touch an end vertex of the edge already
@@ -549,7 +573,15 @@ pub(crate) struct Merged {
 /// from the corner, which main builds through), and a piece whose length bracket is not
 /// found is never read.
 ///
-/// perf: per crossing of an edge inside it with a face, a set lookup per end; where an end
+/// Row `PF6816`: a crossing within coincidence of an edge of the face is read on that edge, so
+/// the contact names two edges and either of the rim's faces may be the one crossed. It is the
+/// vertex's touch where the reading above holds against each face the edge bounds and the
+/// piece is proved within reach of the edge itself. Two rails of one chamfer pair, fitted
+/// apart by `6.8e-7`, leave their common corner at `1.4e-2` radians: one crosses the other's
+/// bevel `4.3e-5` along instead of at the corner, both read on the rail there, and a third
+/// edge both bodies hold was cut at that place in one of them only.
+///
+/// perf: per crossing of an edge inside it with a face or an edge, a set lookup per end; where an end
 /// is held, a scan of the contacts, a length bound, a surface foot and two derivative and
 /// normal enclosures, then the piece's proof (a surface foot per end, more per halving).
 pub(crate) fn face_touch_of_vertex(
@@ -566,19 +598,28 @@ pub(crate) fn face_touch_of_vertex(
     }
     for side in Side::BOTH {
         let other = side.other();
-        let (On::Edge { edge: g, t: tg }, On::Face { face: f, .. }) =
-            (member(c, side).on, member(c, other).on)
-        else {
+        let On::Edge { edge: g, t: tg } = member(c, side).on else {
             continue;
         };
-        if own_end(ops, side, c).is_some() {
+        // the faces the crossing may be of, and the edge between them it was read on
+        let (faces, rim) = match member(c, other).on {
+            On::Face { face, .. } => (vec![face], None),
+            On::Edge { edge, .. } => {
+                let of = ops.of(other).edge(edge);
+                let mut faces: Vec<FaceId> = of
+                    .into_iter()
+                    .flat_map(|e| e.fins().map(|f| f.face))
+                    .collect();
+                faces.sort_unstable();
+                faces.dedup();
+                (faces, Some(edge))
+            }
+            On::Vertex(_) => continue,
+        };
+        if faces.is_empty() || own_end(ops, side, c).is_some() {
             continue;
         }
-        let (Some(ge), Some(face), Some(parts)) = (
-            ops.of(side).edge(g),
-            ops.of(other).face(f),
-            touched.parts(other, f),
-        ) else {
+        let Some(ge) = ops.of(side).edge(g) else {
             continue;
         };
         let EdgeShape::Curve {
@@ -588,71 +629,130 @@ pub(crate) fn face_touch_of_vertex(
         else {
             continue;
         };
-        let approx = ops.a.resolution().approx().mm();
-        for (v, tv) in ge.ends().into_iter().zip([gi.min(), gi.max()]) {
-            let held = held_vertices.contains(&(side, v))
-                && contacts.iter().any(|k| {
-                    !core::ptr::eq(k, c)
-                        && matches!(member(k, side).on, On::Vertex(w) if w == v)
-                        && match member(k, other).on {
-                            // on the face's inside only: no corner of the section
-                            On::Face { .. } => false,
-                            On::Edge { edge, .. } => parts.edges.contains(&edge),
-                            On::Vertex(u) => parts.vertices.contains(&u),
-                        }
-                });
-            if !held {
+        'ends: for (v, tv) in ge.ends().into_iter().zip([gi.min(), gi.max()]) {
+            if !held_vertices.contains(&(side, v)) {
                 continue;
             }
-            // rod-review-4 item 1 (the coordinator's "PF3279 item 1" ruling, option (a)): the
-            // piece's proved length within the section's along-edge uncertainty at the
-            // crossing, before any piece proof
-            let Some(length) = Extent1d::new(tg.min(tv), tg.max(tv))
-                .and_then(|r| gc.length_bracket(r, c.reach).ok())
-                .map(|b| b.upper)
-            else {
-                continue;
-            };
-            let (uv, _, _) = surface_foot(face, other, member(c, side).point, budget, stop)?;
-            if !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
+            let mut found: Option<VertexTouch> = None;
+            for &f in &faces {
+                let at = PieceTo { side, g, tg, v, tv };
+                let Some(touch) =
+                    piece_touches_face(ops, touched, contacts, c, at, f, budget, stop)?
+                else {
+                    continue 'ends;
+                };
+                if found.is_none_or(|t| touch.removes && !t.removes) {
+                    found = Some(touch);
+                }
+            }
+            if let Some(e) = rim
+                && !piece_near_edge(ops, other, e, (g, gc), (tg, tv), c.reach, budget, stop)?
+            {
                 continue;
             }
-            // The vertex's own gap to the surface, measured: the distance to a found
-            // surface point bounds it from above, so a small one is certain. Where the edge
-            // leaves the face tangent at the vertex the gap there is half the crossing's
-            // linear reach, so the crossing's uncertainty alone reads a vertex standing
-            // `approx / 2` off as the crossing (the rod moved back `2.5e-6`, which builds
-            // through the march). Reading only a gap within a quarter of `approx` keeps
-            // the vertex well inside that uncertainty.
-            let Some(at_v) = ops.of(side).vertex(v).map(scx_brep::Vertex::point) else {
-                continue;
-            };
-            let gap_v = surface_foot(face, other, at_v, budget, stop)?.2;
-            if gap_v.is_nan() || gap_v * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx {
-                continue;
-            }
-            let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
-                Ok(surface_foot(face, other, p, budget, stop)?.2)
-            };
-            let piece_error = |x| match x {
-                PieceError::Boolean(b) => b,
-                PieceError::Curve(x) => curve_error(x, g, side),
-            };
-            if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(piece_error)? {
-                let at = member(c, side).point;
-                let own = own_accuracies(ops, side, ge, Some(v), face, at, length);
-                let exact = own >= c.reach
-                    || piece_near(gc, (tg, tv), own, &near, budget).map_err(piece_error)?;
-                return Ok(Some(VertexTouch {
-                    side,
-                    edge: g,
-                    vertex: v,
-                    face: f,
-                    at,
-                    removes: !exact,
-                }));
+            if found.is_some() {
+                return Ok(found);
             }
         }
+    }
+    Ok(None)
+}
+
+/// The piece of `side`'s edge `g` from its crossing at `tg` to its end `v` at `tv`.
+#[derive(Clone, Copy)]
+struct PieceTo {
+    side: Side,
+    g: EdgeId,
+    tg: f64,
+    v: VertexId,
+    tv: f64,
+}
+
+/// [`face_touch_of_vertex`]'s reading of one end `v` of the crossing's edge against one face
+/// `f` of the other side.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn piece_touches_face(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    c: &Contact,
+    PieceTo { side, g, tg, v, tv }: PieceTo,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexTouch>, BooleanError> {
+    let other = side.other();
+    let (Some(ge), Some(face), Some(parts)) = (
+        ops.of(side).edge(g),
+        ops.of(other).face(f),
+        touched.parts(other, f),
+    ) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve: gc, .. } = ge.shape() else {
+        return Ok(None);
+    };
+    let approx = ops.a.resolution().approx().mm();
+    let held = contacts.iter().any(|k| {
+        !core::ptr::eq(k, c)
+            && matches!(member(k, side).on, On::Vertex(w) if w == v)
+            && match member(k, other).on {
+                // on the face's inside only: no corner of the section
+                On::Face { .. } => false,
+                On::Edge { edge, .. } => parts.edges.contains(&edge),
+                On::Vertex(u) => parts.vertices.contains(&u),
+            }
+    });
+    if !held {
+        return Ok(None);
+    }
+    // rod-review-4 item 1 (the coordinator's "PF3279 item 1" ruling, option (a)): the
+    // piece's proved length within the section's along-edge uncertainty at the
+    // crossing, before any piece proof
+    let Some(length) = Extent1d::new(tg.min(tv), tg.max(tv))
+        .and_then(|r| gc.length_bracket(r, c.reach).ok())
+        .map(|b| b.upper)
+    else {
+        return Ok(None);
+    };
+    let (uv, _, _) = surface_foot(face, other, member(c, side).point, budget, stop)?;
+    if !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
+        return Ok(None);
+    }
+    // The vertex's own gap to the surface, measured: the distance to a found
+    // surface point bounds it from above, so a small one is certain. Where the edge
+    // leaves the face tangent at the vertex the gap there is half the crossing's
+    // linear reach, so the crossing's uncertainty alone reads a vertex standing
+    // `approx / 2` off as the crossing (the rod moved back `2.5e-6`, which builds
+    // through the march). Reading only a gap within a quarter of `approx` keeps
+    // the vertex well inside that uncertainty.
+    let Some(at_v) = ops.of(side).vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(None);
+    };
+    let gap_v = surface_foot(face, other, at_v, budget, stop)?.2;
+    if gap_v.is_nan() || gap_v * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx {
+        return Ok(None);
+    }
+    let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+        Ok(surface_foot(face, other, p, budget, stop)?.2)
+    };
+    let piece_error = |x| match x {
+        PieceError::Boolean(b) => b,
+        PieceError::Curve(x) => curve_error(x, g, side),
+    };
+    if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(piece_error)? {
+        let at = member(c, side).point;
+        let own = own_accuracies(ops, side, ge, Some(v), face, at, length);
+        let exact =
+            own >= c.reach || piece_near(gc, (tg, tv), own, &near, budget).map_err(piece_error)?;
+        return Ok(Some(VertexTouch {
+            side,
+            edge: g,
+            vertex: v,
+            face: f,
+            at,
+            removes: !exact,
+        }));
     }
     Ok(None)
 }
