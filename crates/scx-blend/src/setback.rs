@@ -345,6 +345,26 @@ pub enum HoleError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// At the convex N x N corner of more than four rounds (row `PF5994`): a rail crossing's
+    /// station along its round is not finite, so how the rounds end there is not decided.
+    Unresolved {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// At the crossing of two convex ridges set back past the crossings (row `PF5994`): the
+    /// spring on the face, or its rails' crossing, does not lie inside the face's corner
+    /// between the two rounds' edges.
+    SpringSide {
+        /// The face.
+        face: FaceId,
+    },
+    /// At the crossing of two convex ridges set back past the crossings (row `PF5994`): the
+    /// spring on the face comes within the reach of a round along another of the face's
+    /// edges, or meets another set-back corner's spring there.
+    SpringClearance {
+        /// The face.
+        face: FaceId,
+    },
 }
 
 impl HoleError {
@@ -406,6 +426,18 @@ impl fmt::Display for HoleError {
                 f,
                 "the round's rails cross the rails beside it at different distances along it"
             ),
+            Self::Unresolved { .. } => write!(
+                f,
+                "a rail crossing at the vertex is at no finite distance along its round"
+            ),
+            Self::SpringSide { .. } => write!(
+                f,
+                "the spring on the face does not lie inside its corner between the rounds"
+            ),
+            Self::SpringClearance { .. } => write!(
+                f,
+                "the spring on the face meets another round's reach or another corner's spring"
+            ),
         }
     }
 }
@@ -438,25 +470,30 @@ pub(crate) fn loop_order(
     v: VertexId,
     sets: &[EdgeSetback],
 ) -> Result<Vec<(usize, FaceId)>, HoleError> {
+    let faces: Vec<[FaceId; 2]> = sets.iter().map(|s| s.faces).collect();
+    loop_of(v, &faces)
+}
+
+/// [`loop_order`] of rounds given by their two faces each (fin order).
+pub(crate) fn loop_of(
+    v: VertexId,
+    sets: &[[FaceId; 2]],
+) -> Result<Vec<(usize, FaceId)>, HoleError> {
     let bad = HoleError::NoLoop { vertex: v };
     let n = sets.len();
     let mut out: Vec<(usize, FaceId)> = Vec::with_capacity(n);
     let mut at = 0usize;
-    let mut face = sets.first().ok_or(bad)?.faces[1];
+    let mut face = sets.first().ok_or(bad)?[1];
     for _ in 0..n {
         out.push((at, face));
         let next = sets
             .iter()
             .enumerate()
-            .find(|(k, s)| *k != at && s.faces.contains(&face))
+            .find(|(k, s)| *k != at && s.contains(&face))
             .map(|(k, _)| k)
             .ok_or(bad)?;
         let s = sets.get(next).ok_or(bad)?;
-        face = if s.faces[0] == face {
-            s.faces[1]
-        } else {
-            s.faces[0]
-        };
+        face = if s[0] == face { s[1] } else { s[0] };
         at = next;
     }
     let mut seen: Vec<usize> = out.iter().map(|x| x.0).collect();
@@ -1654,8 +1691,11 @@ impl scx_brep::Located for HoleError {
             | Self::NoCentre { edge }
             | Self::Seam { edge }
             | Self::RibOffSection { edge } => edge.loci(),
-            Self::NoLoop { vertex } => vertex.loci(),
-            Self::Pinched { face } | Self::Spring { face, .. } => face.loci(),
+            Self::NoLoop { vertex } | Self::Unresolved { vertex } => vertex.loci(),
+            Self::Pinched { face }
+            | Self::Spring { face, .. }
+            | Self::SpringSide { face }
+            | Self::SpringClearance { face } => face.loci(),
         }
     }
 }

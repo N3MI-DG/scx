@@ -142152,3 +142152,42 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - same: the pin's own expected values, in its tests ported here. Unit directions are correctly rounded, so
   a last bit can differ from the pin's quotient.
 - tests: `scx-num` `motion2`, `motion3`, `tests/app_vocabulary.rs`; `scx-algo` `paper_line`.
+
+## The crossing of two convex ridges set back past its rails' crossings (row `PF5994`)
+
+- **What.** Two joined cubes, the second turned about an axis through their centre, every edge rounded: at ten points an edge
+  of one cube crosses an edge of the other, eight edges at the vertex, four convex halves in turn with four concave
+  ones. On a round there the rails cross the neighbours' at two stations (1.828 or 2.549, and 2.414, at r 1, ridges
+  at 60 degrees), so no section holds both ends of its rib and the convex N x N hole refused `RibOffSection`.
+- **Built.** `mixed::convex_nxn::ends` chooses once, before building: a corner of eight rounds, convex and concave in
+  turn, each convex edge running straight on through the vertex (`crossing_class`), sets every round back past both
+  crossings (`setback::setback_hole`'s default) and fills eight arcs and eight parabola springs, sixteen sides, by
+  `law_hole::hole_fill`. Any other corner keeps row `PF5933`'s hole at the crossings, or refuses as before.
+  Refused with a place: end claims that overlap on an edge, a spring off its face's side or not clear of the face's
+  other edges, a patch not proved G1 or not one-to-one over one axis. No try of the other route.
+- **Square ridges.** Their rounds' two crossings are at one station, where row `PF5933`'s hole would stand. Its patch
+  is 0.06 to 0.10 rad off the rounds there (measured, r 1), so the class goes past the crossings whole.
+- Pin route: none; the pin refuses the body (`NotSolidBecause`). Own design.
+- Tests: scx-blend `two_rotated_boxes` (64 rounds in closed form; each of the ten fills' arcs, springs and local
+  volume change against the construction from the cubes' planes; the changes, the rounds' prisms and the cubes'
+  corners add to the body's volume; r 0.87 at -1e-4 deg, 1e-5 deg either way, Prove, reversed picks),
+  `ridge_crossing` (two roofs at 60 degrees).
+- Asked setbacks (12-22): one asked at this crossing is taken (every other corner of both convexities keeps `PF5803`'s
+  refusal). Under the least it is `TooShort`, past the room `TooLong`; where one end is asked and the other not, the largest
+  named is the asked end's (`corner::default_within`, all three setback routes; before, 2.56 was named on a 30 mm ridge
+  whose asked end may take 27.30). A setback that fits its edge can still be refused `ConvexNxNNotG1`: 12 asked at one end of
+  a ridge, the others 2.7, makes a patch not proved tangent.
+- Clearance (12-22): the Full check under Prove leaves pairs undecided (`SsiRefused`, row `PF6440`): 94 at off 0, r 1 and
+  96 at -1e-4 deg, r 0.87, all beside or within a fill. `tests/crossing_fill.rs` shows each fill clear of itself, its eight
+  rounds and eight faces and all else by halving its nets, at both settings. A fill does run past a round's end plane (0.51 mm
+  on the nets beside it, r 1), far to the side of the round.
+- Shape: G1, not smooth. Excess normal turning 1.53 rad (oblique) and 1.17 (square); `r` times the curvature jump up to 27.4
+  across a spoke and 4.9 across the rim. The test's limits are records of the construction (row `PF6512`).
+- Cost: the 64-edge blend alone, release: 17.5 G instructions Sample, 18.1 G Prove, 0.9 s. It was 864.6 G and 46 s while the
+  one-sheet proof narrowed its normal cones to 0.02 rad; `Surface::normal_side_over` asks only their side. The pin refuses the
+  case, so it has no figure beside these.
+- NURBS twin: with geometry promotion on (the default) the whole join's twin builds at off 0 in both proof modes, volume as
+  the planes'; at -1e-4 deg it refuses (`ViaSetback`, `NotPlanar`), and the concave or the convex edges alone refuse
+  `Crowded`. The lab turns promotion off and refuses `blend_via_setback`: `PF6017`'s, the general route on NURBS faces.
+- `FeatureRemoved`: at -1e-4 deg the join, not the blend, records 8 pieces under the resolution (`build.rs`
+  `shortened_slivers`), each with the area of both whole faces, 800, a loose bound.

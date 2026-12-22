@@ -45,6 +45,7 @@
 pub(crate) mod algebra;
 pub(crate) mod concave_nxn;
 pub(crate) mod convex_nxn;
+mod flat_gap;
 pub(crate) mod round;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
