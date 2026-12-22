@@ -132,11 +132,16 @@ fn contact(plate: &Plate, s: &Strip) -> Vec<Region> {
     plate.contact(s).unwrap()
 }
 
+/// Of a member that runs past the plate both ways, each part one region.
 fn packers(plate: &Plate, own: &Strip, nearer: &[Strip]) -> Vec<Region> {
-    plate
-        .packers(own, nearer, &mut Budget::unlimited(), &Stop::new())
-        .unwrap()
+    let parts = plate
+        .packers(own, FAR, nearer, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert!(parts.iter().all(|p| p.len() == 1), "{parts:?}");
+    parts.into_iter().flatten().collect()
 }
+
+const FAR: [f64; 2] = [-5000.0, 5000.0];
 
 /// A chord with a square branch.
 fn t(reach: f64) -> [Arm; 2] {
@@ -812,12 +817,92 @@ fn packers_go_round_the_nearer_members() {
     assert!(packers(&plate, &a, &[a]).is_empty());
     // The work is bounded and can be stopped.
     let (mut little, stop) = (Budget::new(3), Stop::new());
-    let got = plate.packers(&a, &[b], &mut little, &stop);
+    let got = plate.packers(&a, FAR, &[b], &mut little, &stop);
     assert!(matches!(got, Err(PlateError::Exhausted(_))));
     stop.set();
-    let got = plate.packers(&a, &[b], &mut Budget::unlimited(), &stop);
+    let got = plate.packers(&a, FAR, &[b], &mut Budget::unlimited(), &stop);
     assert_eq!(got, Err(PlateError::Stopped));
     // A strip off the plate takes nothing from it.
     let off = strip(0.0, 5000.0, 100.0, Some(4000.0));
     assert_near(area(&packers(&plate, &a, &[off])), want + 10_000.0, 1e-6);
+}
+
+/// A plate 600 by 200 with a notch from its top, x 100 to 200 and down to y = -60, over a chord of
+/// width 100 along x, and a nearer member of width 40 across it. The chord's packer is two parts, one
+/// either side of the nearer member; the notch cuts the right one in two, unless the chord ends
+/// before the notch's far side.
+#[test]
+fn a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits() {
+    let corners = [
+        (-300.0, -100.0),
+        (300.0, -100.0),
+        (300.0, 100.0),
+        (200.0, 100.0),
+        (200.0, -60.0),
+        (100.0, -60.0),
+        (100.0, 100.0),
+        (-300.0, 100.0),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let next = corners.iter().cycle().skip(1);
+    let outer = corners.iter().zip(next).map(|(&a, &b)| Segment::line(a, b));
+    let region = Region::new(outer.collect(), Vec::new(), Resolution::DEFAULT).unwrap();
+    let plate = Plate::new(region).unwrap();
+    let chord = strip(0.0, 0.0, 100.0, None);
+    let over = strip(90.0, 0.0, 40.0, None);
+    let areas = |along: [f64; 2], nearer: &[Strip]| -> Vec<Vec<f64>> {
+        plate
+            .packers(
+                &chord,
+                along,
+                nearer,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .iter()
+            .map(|part| part.iter().map(Region::area).collect())
+            .collect()
+    };
+    let same = |got: Vec<Vec<f64>>, want: &[&[f64]]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (got, want) in got.iter().zip(want) {
+            let mut got = got.clone();
+            got.sort_by(f64::total_cmp);
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            got.iter()
+                .zip(*want)
+                .for_each(|(g, w)| assert_near(*g, *w, 1e-6));
+        }
+    };
+    // Left of the nearer member, then right of it.
+    same(areas(FAR, &[over]), &[&[28_000.0], &[8_000.0, 10_000.0]]);
+    // The chord's body ends in the notch, or before it; on the left, 100 from the joint.
+    same(areas([-100.0, 150.0], &[over]), &[&[8_000.0], &[8_000.0]]);
+    same(areas([-100.0, 90.0], &[over]), &[&[8_000.0], &[7_000.0]]);
+    // It ends past the notch: a sliver of a real part is a part still.
+    same(
+        areas([-100.0, 201.0], &[over]),
+        &[&[8_000.0], &[100.0, 8_000.0]],
+    );
+    // With none nearer it is one part of two regions; off the plate, no part.
+    same(areas(FAR, &[]), &[&[10_000.0, 40_000.0]]);
+    same(areas([400.0, 500.0], &[over]), &[]);
+    let nan = plate.packers(
+        &chord,
+        [0.0, f64::NAN],
+        &[],
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(
+            nan,
+            Err(PlateError::Number {
+                which: Number::To,
+                ..
+            })
+        ),
+        "{nan:?}"
+    );
 }

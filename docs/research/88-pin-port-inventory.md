@@ -145972,3 +145972,11 @@ SolidCraft's `cad_geom::{plate_layout, plate_samples}` at 54472e42f5 (both as at
   nothing is owed. retries: none. slow-downs: (release, a call, the pin's then scx's) `contact` 1.6 and 12.3 us, `packers` 5.3
   and 29.8 us, `plate_outline` 0.27 and 3.2 us, with set-back and cuts 0.95 and 7.4 us. Each result is proved a region
   here, which the pin leaves to its caller; how much of the difference that is was not measured.
+
+## PF5077 joint plates, packers told apart as built (12-22, area-joint-point-6)
+
+`Plate::packers` takes where the member's body begins and ends along it, and gives its parts with the regions of each. SolidCraft
+refuses a packer that the plate's notch splits ("a packer in two parts") and builds a member's several packers either side of a nearer
+member. The pin's clip joins two lobes into one loop, whose crossing itself is that refusal; scx's keeps lobes apart, so a flat list no
+longer told the two cases. A part of more than one region is the split. The body's ends cut first, so a lobe past them splits nothing.
+Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled: none. retries: none.

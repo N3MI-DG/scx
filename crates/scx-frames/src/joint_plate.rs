@@ -87,10 +87,12 @@ pub enum Number {
     HoleClear,
     /// [`HoleLine::across`].
     Across,
-    /// [`HoleLine::from`].
+    /// [`HoleLine::from`], or where a member's body begins, given to [`Plate::packers`].
     From,
     /// [`HoleLine::step`].
     Step,
+    /// Where a member's body ends, given to [`Plate::packers`].
+    To,
 }
 
 impl Number {
@@ -114,8 +116,9 @@ impl Number {
             Self::HoleEdge => "hole edge distance",
             Self::HoleClear => "hole clearance",
             Self::Across => "hole line offset",
-            Self::From => "hole line start",
+            Self::From => "start along the member",
             Self::Step => "hole line step",
+            Self::To => "body's end",
         }
     }
 }
@@ -1305,26 +1308,38 @@ impl Plate {
         parts.into_iter().map(region).collect()
     }
 
-    /// The part of it on `own` and on none of `nearer`, as regions that share no area.
+    /// The part of it on `own`, from `along[0]` to `along[1]` along it (the member's body, which may
+    /// end short of the plate), and on none of `nearer`, as regions that share no area.
     ///
     /// For each of `nearer` in turn every part is cut into what lies past its left side, past
-    /// its right side, and behind its start between its sides; parts are listed in that order.
-    /// Convex parts of a convex plate, up to `3^n` of them for `n` strips: the work is a budget
-    /// unit a segment of every part cut.
+    /// its right side, and behind its start between its sides; parts are listed in that order, none
+    /// of them empty. Up to `3^n` of them for `n` strips: the work is a budget unit a segment of
+    /// every part cut. A part is one region, convex where the plate is; one of more regions is
+    /// what the plate's own notches leave of it.
     ///
     /// # Errors
     ///
-    /// Those of [`Plate::contact`]; [`PlateError::Exhausted`] or [`PlateError::Stopped`] when the
-    /// work runs out or is stopped.
+    /// Those of [`Plate::contact`]; [`PlateError::Number`] for an `along` not finite or past
+    /// [`MAX_SIZE`]; [`PlateError::Exhausted`] or [`PlateError::Stopped`] when the work runs out or
+    /// is stopped.
     pub fn packers(
         &self,
         own: &Strip,
+        along: [f64; 2],
         nearer: &[Strip],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<Region>, PlateError> {
+    ) -> Result<Vec<Vec<Region>>, PlateError> {
+        let [first, last] = along;
+        number(Number::From, first, true)?;
+        number(Number::To, last, true)?;
         let zone = self.zone();
-        let mut parts = clip_all(self.edge(), &own.edges(), zone);
+        let mut body = own.edges();
+        body.extend([(first, -own.dir), (last, own.dir)].map(|(x, out)| Edge {
+            at: at(own.dir, x, 0.0),
+            out,
+        }));
+        let mut parts = vec![clip_all(self.edge(), &body, zone)];
         for q in nearer {
             let mut outside = Vec::with_capacity(3);
             let mut sides = q.edges();
@@ -1346,13 +1361,17 @@ impl Plate {
             for part in &parts {
                 stop.check()?;
                 for lines in &outside {
-                    budget.charge((part.len() * lines.len()) as u64)?;
-                    left.extend(clip_all(part, lines, zone));
+                    let segments: usize = part.iter().map(Vec::len).sum();
+                    budget.charge((segments * lines.len()) as u64)?;
+                    let cut = part.iter().flat_map(|p| clip_all(p, lines, zone));
+                    left.push(cut.collect());
                 }
             }
+            left.retain(|part: &Vec<_>| !part.is_empty());
             parts = left;
         }
-        self.regions(parts)
+        parts.retain(|part| !part.is_empty());
+        parts.into_iter().map(|part| self.regions(part)).collect()
     }
 }
 
