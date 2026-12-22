@@ -56,3 +56,25 @@ fn similar_spheres_meet() {
         }
     }
 }
+
+/// Look branch only.
+#[test]
+fn look_which_step_loses_the_crossing() {
+    let a = ball(0.0);
+    for mask in [
+        0, 1, 2, 3, 4, 5, 7, 8, 16, 24, 32, 56, 57, 59, 63, 64, 120, 127,
+    ] {
+        scx_bodyq::LOOK.store(mask, std::sync::atomic::Ordering::Relaxed);
+        for x in [12.0, 4.0, 20.0, 20.5] {
+            let mut budget = Budget::new(1_000_000);
+            let c = contact(&a, &ball(x), Aim::Against(1e-9), &mut budget, &Stop::new());
+            let said = match c {
+                Ok(c) => format!("ok {:?} {:?}", c.closest.gap, c.interiors),
+                Err(e) => format!("{e}"),
+            };
+            println!("LOOK {mask:3} at {x}: used {} {said}", budget.used());
+        }
+    }
+    scx_bodyq::LOOK.store(0, std::sync::atomic::Ordering::Relaxed);
+    panic!("look");
+}
