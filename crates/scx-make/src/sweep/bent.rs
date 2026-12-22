@@ -164,6 +164,9 @@ fn reached(
     Ok(bends_reached(profile, plane, path, zone, closed)?.0)
 }
 
+/// The bends reached and, by piece, the length of the legs' mitre at each ([`bends_reached`]).
+type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
+
 /// [`reached`], and how long the legs' mitre past each one's axis is where the legs are mitred
 /// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is
 /// reached wherever the mitre and the reach are over the zone, also where the walls' band would
@@ -175,7 +178,7 @@ fn bends_reached(
     path: &Path,
     zone: f64,
     closed: bool,
-) -> Result<(Vec<Option<Bend>>, Vec<Option<f64>>), MakeError> {
+) -> Result<Reached, MakeError> {
     let capped = super::walls::capped(path, closed, zone, lever(profile));
     let axes = axes(profile, plane, path, zone, &capped)?;
     let mitres = mitred::mitres(profile, path, &axes, closed, zone);
@@ -596,6 +599,10 @@ fn lever(profile: &Region) -> f64 {
     super::walls::farthest(profile.outer().segments())
 }
 
+/// The bend's frame, its turn, and the profile's outer loop and holes in the frame's plane
+/// ([`carried`]).
+type Carried = (Frame, f64, Vec<Segment>, Vec<Vec<Segment>>);
+
 /// The profile placed in `plane`, where `path` brings it to `bend`: the frame at the centre of
 /// the bend, its y axis the bend's axis and its z the path's tangent there, the bend's turn
 /// about y, and the profile's loops in the frame's plane, the path at `x = -radius` and the axis
@@ -605,7 +612,7 @@ fn carried(
     plane: &Frame,
     path: &Path,
     bend: &Bend,
-) -> Result<(Frame, f64, Vec<Segment>, Vec<Vec<Segment>>), MakeError> {
+) -> Result<Carried, MakeError> {
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let Some(&(
         Piece::Arc {

@@ -26,7 +26,7 @@ use scx_planar::{Region, Segment};
 
 use super::bent::{Bend, Cut, Placed, cut_at_axis, named_walls, side_joins, station};
 use super::cornered::Part;
-use super::walls;
+use super::walls::{self, SweepFaces};
 use crate::error::{Defect, MakeError};
 use crate::frames::{Path, Piece};
 use crate::revolve::{Lens, Turn, revolve_joined_lens};
@@ -239,7 +239,7 @@ pub(super) fn parts(
         |at, t: Vec3| Frame::new(at, t, k.cross(t)).ok_or(MakeError::Defect(Defect::PlaneFrame));
     let mut out = Vec::new();
     // `made`, a sweep of the cut's piece `cut` along the pieces `along`, as a part.
-    let mut take = |made: Made<super::walls::SweepFaces>, cut: &Cut, along: &[usize]| {
+    let mut take = |made: Made<SweepFaces>, cut: &Cut, along: &[usize]| {
         let loose = along
             .iter()
             .zip(&made.faces.walls)
@@ -292,7 +292,7 @@ pub(super) fn parts(
         )?;
         let sector = Made {
             body: sector.body,
-            faces: super::walls::SweepFaces {
+            faces: SweepFaces {
                 start: Vec::new(),
                 end: Vec::new(),
                 walls: vec![sector.faces.walls],
