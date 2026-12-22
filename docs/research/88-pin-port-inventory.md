@@ -147437,12 +147437,18 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
 - Both routes: by walls (`Grow::vertex`, the seam followed on its own curve to either wall) and face by face
   (`Grow::step`, each face grown alone, then its length of the seam shared or left). Each corner is judged on its own, so a middle face may be
   the longer at one end and the shorter at the other, and a closed ring needs no round again. Order is by place along the seam's curve.
-- One vertex holds both ends where they are within the tolerance (two zones, the vertex's reach and the edge's) less what rounding can
-  hide, and it is the nearer one; past it the step is an edge longer than both reaches. No distance and no resolution is changed for it.
-- Face by face, two faces that do not carry the seam on along one curve are refused (`ExtendRefusal::Parts`).
+- One vertex holds both ends where they are within the tolerance (two zones, the vertex's reach and the edge's), and it is the nearer one;
+  past it the step is an edge longer than both reaches, read on the seam's own curve. The ends' differences are exact, so the same step is
+  read the same far from the origin. An end too far off the other's curve for either is `ExtendRefusal::Parts`. No distance and no
+  resolution is changed for it.
+- Face by face, the shorter is the one whose end the other's seam runs through past the old corner (`Carry::past`); the seam before the corner is no
+  witness, since a curve may come back to it, and each through the other's end is no order. Without one the faces are refused
+  (`ExtendRefusal::Parts`), as is a face that adds a geodesic piece of its own instead of lengthening the seam: that the two
+  continue one curve is not shown there.
 - The longer face is checked against the others once built (`crosses_nothing_now`), as a side running on free is. A meeting
   edge of two sewn faces counts as sewn where it is proved within the zone of a shared edge all along (`each_other::along_one_of`), a curved one
-  too; the pin takes every curved one for a crossing, which refused a step on a curved crease.
+  too; the pin takes every curved one for a crossing, which refused a step on a curved crease. `extend_each_other` reads it the same. The
+  searches of one check share one budget.
 - The pin has the nearer face move on until it meets the farther's corner (`trim_extend::corner::corner_distances`), so a level wall beside
   one whose top is at 30 degrees to the crease moves 20 for a typed 10 and nothing says so. That rule is kept, whole, under
   `Measure::AtMiddle` only: designs saved with it replay as they were. Its refusals (`CornerSecondPick`, `CornerShallow`, `CornerStill`, `CornerUnmet`, `WallsDisagree`)
