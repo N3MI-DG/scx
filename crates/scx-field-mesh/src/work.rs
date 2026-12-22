@@ -28,7 +28,7 @@ pub fn mesh_refined_with_budget(
     stop: &Stop,
 ) -> Result<Mesh, MeshError> {
     let mut work = Work::Shared(budget, stop);
-    Ok(extract(field, bounds, settings, false, queries, &mut work)?.0)
+    Ok(extract(field, bounds, settings, false, queries, &mut work, None)?.0)
 }
 
 pub(super) enum Work<'a> {

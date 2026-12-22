@@ -111,3 +111,83 @@ For an exported SCX preview with plain positive OBJ triangle indices run
 `cargo run --release -p scx-field-mesh --example audit_obj -- preview.obj`.
 This reads geometry only. OBJ comments do not reconstruct unresolved
 cells or any other source field evidence.
+
+## Adaptive manifold preview
+
+`mesh_adaptive` retains the finest crossing search above and adapts the
+surface **bottom up**. It trades extra extraction and audit work for a
+smaller mesh. It makes no assumption that equal signs at the corners of
+a larger cell exclude a feature inside that cell.
+
+```rust
+use scx_field::{Aabb, Sphere};
+use scx_field_mesh::{Coarsening, Settings, mesh_adaptive};
+use scx_num::{budget::{Budget, Stop}, units::Length};
+
+let field = Sphere { center: [0.; 3], radius: 1. };
+let domain = Aabb { min: [-1.5; 3], max: [1.5; 3] };
+let fine = Settings { tolerance: 0.36, max_cells: 20_000 };
+let options = Coarsening {
+    levels: 2,
+    max_displacement: Length::from_mm(0.53),
+    min_cosine: 0.9,
+    refinement_queries: 0,
+};
+let preview = mesh_adaptive(&field, domain, fine, options,
+                            &mut Budget::new(10_000_000), &Stop::new())?;
+assert!(preview.mesh().triangles.len() < preview.original_triangles());
+# Ok::<(), scx_field_mesh::MeshError>(())
+```
+
+At level one, dual vertices in sibling cells can merge along an existing
+triangle edge. Higher levels admit edges within successively larger octree
+ancestors. A contraction keeps a fitted dual position and updates every
+incident triangle, including neighbors in a different ancestor. Fine and
+coarse patches share the same vertex indices. Processing order follows
+octree traversal, with ties in distance resolved by vertex index.
+
+- A vertex on an original crease stays fixed. The minimum cosine tests
+  pairs of unit face normals in its fan, then compares old and new normals
+  of changed triangles. These are floating-point quality heuristics.
+  Faces with subnormal normal lengths block contraction. At a minimum
+  cosine of 1, exact coplanarity is also required for the fan and for
+  each changed face, even if a small fold rounds to a cosine of 1.
+  Each changed face must also retain winding in the dominant projection
+  of its old normal, checked with SCX's exact orientation predicate.
+- Both endpoints must satisfy the simplicial link condition. The shared
+  link must consist of precisely the two vertices opposite the edge and
+  no arc. An edge of a tetrahedron fails the latter test. Each contraction
+  therefore preserves the abstract topology of the triangulated surface.
+- Both meshes must pass oriented vertex-link and triangle contact audits.
+  An unresolved cell or excess contact yields `MeshError::Field(Error::Unknown)`.
+  These checks concern the output triangles and the reference triangles.
+  They cannot prove root isolation, equivalence with the original field,
+  or a collision-free continuous path between the meshes.
+- One work counter covers the field, links, contraction candidates, face
+  edits and contact sweep including each overlapping X pair. The sweep
+  can be quadratic. Its initial face sort runs between cancellation polls.
+
+### Displacement bound
+
+Each representative carries a box containing all original vertices mapped
+to it. A merge requires the outward-rounded diagonal of the union box to
+fit the requested displacement. The surviving point is itself an original
+vertex in the box. For any point on a reference triangle, map the three
+vertices to their final representatives and use the same barycentric
+weights. The triangle inequality bounds this displacement by the maximum
+vertex displacement. Faces that collapse map to edges or vertices on
+the remaining complex. Every output face is the image of a reference face,
+so the same bound applies in reverse. `displacement_bound()` reports this
+upper bound in millimetres under the same arithmetic assumptions as
+two-way coverage. It measures change from the reference mesh only.
+
+For a stable signed-distance provider, `mesh_adaptive_with_bounds` also
+encloses both directed distances to the field. It checks the final triangle
+boxes for the mesh-to-field direction. In the other direction it adds
+the displacement bound to the original leaf coverage with outward rounding.
+This inherits the domain and interval assumptions of `mesh_with_bounds`.
+
+The example settings above reduce the sphere from 1,068 to 340 triangles.
+A centered box with half sizes [0.8, 0.6, 0.4] mm goes from 572 to 212
+triangles and retains all eight fitted corners. Reproduce from the root
+with `cargo test --locked -p scx-field-mesh --lib adaptive -- --nocapture`.

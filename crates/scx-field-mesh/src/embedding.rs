@@ -2,7 +2,7 @@
 //! Exact triangle contact and shell orientation for indexed previews.
 //! This checks only the supplied triangles. It cannot establish that the
 //! source field has no other roots or that a nested shell is a cavity.
-use super::{Mesh, MeshError, Vec3};
+use super::{Mesh, MeshError, Vec3, Work};
 use scx_num::{
     predicates::{orient2d, orient3d},
     vector2d::Point2,
@@ -137,12 +137,22 @@ impl Mesh {
     /// x-overlapping pairs, even those rejected by the other two axes.
     /// Preparation needs linear storage and O(n log n) time. Invalid
     /// coordinates or indices return an error. This does not check closure.
-    pub fn self_contact(&self, mut pair_budget: usize) -> Result<Contact, MeshError> {
+    pub fn self_contact(&self, pair_budget: usize) -> Result<Contact, MeshError> {
+        self.contacts(pair_budget, &mut Work::Legacy)
+    }
+
+    pub(super) fn contacts(
+        &self,
+        mut pair_budget: usize,
+        work: &mut Work,
+    ) -> Result<Contact, MeshError> {
+        work.poll()?;
         if self.triangles.is_empty() {
             return Ok(Contact::Unresolved);
         }
         let mut faces = Vec::with_capacity(self.triangles.len());
         for (index, &ids) in self.triangles.iter().enumerate() {
+            work.step()?;
             let xyz = self.triangle(ids)?;
             let Some(points) = noncollinear_triangle(xyz) else {
                 return Ok(Contact::Unresolved);
@@ -165,6 +175,7 @@ impl Mesh {
         faces.sort_unstable_by(|a, b| a.min[0].total_cmp(&b.min[0]).then(a.index.cmp(&b.index)));
         let mut rest = faces.as_slice();
         while let Some((&a, tail)) = rest.split_first() {
+            work.step()?;
             for &b in tail {
                 if b.min[0] > a.max[0] {
                     break;
@@ -172,6 +183,7 @@ impl Mesh {
                 let Some(left) = pair_budget.checked_sub(1) else {
                     return Ok(Contact::Unresolved);
                 };
+                work.step()?;
                 pair_budget = left;
                 if a.min[1] <= b.max[1]
                     && b.min[1] <= a.max[1]

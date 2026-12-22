@@ -1,7 +1,8 @@
 // Written for solidcorex.
 //! Conservative octree pruning followed by dual contouring at a common finest
 //! depth. Empty regions cost no leaf storage. Active neighbors share integer
-//! edge IDs, so no coarse/fine stitching or floating point welding is needed.
+//! edge IDs. [`mesh_adaptive`] then contracts dual edges within octree
+//! ancestors to vary surface density without introducing transition cracks.
 //!
 //! A preview mesh, not a certificate. One vertex per mixed leaf cannot resolve
 //! arbitrary topology. Inspect `unresolved` before accepting any result.
@@ -10,12 +11,16 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod adaptive;
+pub use adaptive::{AdaptiveMesh, Coarsening, mesh_adaptive};
 mod audit;
 mod bounded;
 pub mod embedding;
 mod error;
 mod work;
-pub use bounded::{BoundedMesh, mesh_with_bounds, mesh_with_bounds_and_budget};
+pub use bounded::{
+    BoundedMesh, mesh_adaptive_with_bounds, mesh_with_bounds, mesh_with_bounds_and_budget,
+};
 use work::Work;
 pub use work::{mesh_refined_with_budget, mesh_with_budget};
 
@@ -80,6 +85,7 @@ struct Ring {
 }
 struct Builder<'a, 'b> {
     work: &'a mut Work<'b>,
+    cells: Option<&'a mut Vec<Grid>>,
     field: &'a dyn Field,
     settings: Settings,
     result: Mesh,
@@ -118,7 +124,7 @@ fn corner(i: usize, b: Aabb) -> Vec3 {
 
 /// Pass bounds with positive clearance around the whole surface.
 pub fn mesh(field: &dyn Field, bounds: Aabb, settings: Settings) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false, 0, &mut Work::Legacy)?.0)
+    Ok(extract(field, bounds, settings, false, 0, &mut Work::Legacy, None)?.0)
 }
 
 /// As mesh, with a separate budget of interval queries to disprove
@@ -130,7 +136,16 @@ pub fn mesh_refined(
     settings: Settings,
     queries: usize,
 ) -> Result<Mesh, MeshError> {
-    Ok(extract(field, bounds, settings, false, queries, &mut Work::Legacy)?.0)
+    Ok(extract(
+        field,
+        bounds,
+        settings,
+        false,
+        queries,
+        &mut Work::Legacy,
+        None,
+    )?
+    .0)
 }
 
 fn extract(
@@ -140,6 +155,7 @@ fn extract(
     measure: bool,
     extra: usize,
     work: &mut Work,
+    cells: Option<&mut Vec<Grid>>,
 ) -> Result<(Mesh, Option<f64>), MeshError> {
     work.poll()?;
     let span = sub(bounds.max, bounds.min);
@@ -160,6 +176,7 @@ fn extract(
         diagonal *= 0.5;
     }
     let mut builder = Builder {
+        cells,
         work,
         field,
         extra,
@@ -383,6 +400,9 @@ impl Builder<'_, '_> {
                 return Err(MeshError::Precision);
             }
             *reverse = reverse.max(bounded::diagonal(b)?);
+        }
+        if let Some(cells) = &mut self.cells {
+            cells.push(cell);
         }
         self.result.vertices.push(point);
         Ok(())
