@@ -146560,3 +146560,28 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
 - Beyond the pin, not built: a curved cap where nothing holds both side edges.
 - Census, 272 bodies, against slice 3 alone: 84 wrong become refused; no right body is lost. Cost: -0.3 to 0.0 %.
 - sampled: none. retries: none added; RD47 no longer runs after this refusal.
+
+## PF3718 as built (12-22): a corner the section cuts off is not on the section
+
+- **Symptom.** A wedge whose tip stands `2e-5` past the line where its top crosses another body's end leaning 0.05, intersected
+  with that body: the result kept the tip, and two of its faces crossed there (`FacesCross`, `1.4e-5` to `7.6e-5` deep).
+- **Cause.** `faceface::sections` cut the line three times: truly on the tip's two edges, `2e-4` either side, and obliquely at the
+  tip, which lies within the coincidence over the sine of the planes' angle. Each half then ended at the tip and was read as
+  running along the tip's edge.
+- **Fix.** An oblique cut at a corner farther than the reach off the curve is dropped where the curve's next hit either way, among its
+  true cuts and the ones held by a point's gap, lies one each on the two edges bounding that corner (`cut_off`, `cuts_off_corner`):
+  consecutive uses of one of the pair's two faces meeting at the vertex, one crossing on each. The curve is then one edge between the two
+  crossings. Within the reach the corner stays the cut. Two hits at one place on the curve (within the reach along it) compete, and the
+  oblique cut stands, whichever way the curve runs, as it does with another hit at its own place. It also stands for two crossings of one bowed edge, crossings on edges of
+  two different corners at the vertex, or one crossing on each operand. Other oblique cuts are not hits.
+- **Against the pin** (4ea5c83307, run on three of the wedges): with the tip `5e-5` past the line it cuts the tip off, the same
+  9 vertices and volume. At `2e-5` it keeps the tip as a vertex of its own, held by its tolerance, beside one of the two crossings, and its
+  check passes that body; ours finds the faces crossing in it, so the tip is cut there too. At `2e-5` with the end leaning 0.1 the pin
+  refuses (an intersection loop left open), and this builds it.
+- The pin's valid but different answer is docs/12 `wedge-tip-past-the-section-kept`.
+- Tests: scx-boolean's unit tests `corner_cut`: a corner's two edges, one edge twice, two corners of a block's vertex, a tie of two
+  hits run both ways, and a bowed edge crossed twice, through the production selection in both operand orders and both directions (the
+  two separate edge tests of the first form drop that cut). `wedge_tip`: two tips, both operand orders, a NURBS twin of either body,
+  Prove and Sample, against the volume by hand and a clean Full check.
+- sampled: none. retries: none. slow-downs: one scan of a curve's cuts per oblique cut left on it
+  past the reach, and of its two faces' uses where a true cut lies either side.

@@ -202,6 +202,7 @@ mod trim;
 mod trim_dropped;
 mod trough_touch;
 mod turned_cubes;
+mod wedge_tip;
 mod weld_tab_slot;
 mod wide_swing;
 mod x;

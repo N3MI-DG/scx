@@ -318,6 +318,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`notch-round-named-size-far-under-what-fits`](#notch-round-named-size-far-under-what-fits): a round too large for a notch's floor is refused naming a size ten times under the largest that builds.
 - [`groove-junction-round-refused-past-the-rim`](#groove-junction-round-refused-past-the-rim): the round where a ball sits in a ring groove is refused once its contact passes the groove's rim, though the ball can still roll on the rim.
 - [`groove-rim-and-junction-rounds-refused-where-they-meet`](#groove-rim-and-junction-rounds-refused-where-they-meet): a ring groove's rim round and the round where a ball sits in it are refused once their contacts meet on the wall, though the second can roll on the first.
+- [`wedge-tip-past-the-section-kept`](#wedge-tip-past-the-section-kept): a wedge's tip 2e-5 past the line where another body's leaning end cuts its top stays in the result, held by its vertex tolerance.
 
 **Suspected**
 
@@ -3042,6 +3043,15 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore: `TooLarge` with the rim kept.
 - scx: builds both, the rim kept by default (ruled 12-22); past 25/14 refused naming it.
 - Evidence: scx-blend `tests/groove_ball_junction.rs`, scx-lab points `junction_round_1_1_keep_edges` and its neighbours. Row: none (scx right).
+
+### `wedge-tip-past-the-section-kept`
+
+**solidcore keeps a wedge's tip that stands 2e-5 past the line where the other body's end crosses its top. scx cuts it off there.**
+- Input: a prism one high whose top corner (0, 2e-5, 1) has edges of slopes 1/10 either side, intersected with a body that starts at the plane `z = 1 + y / 20`, its side at x = 1e-3.
+- Truth: the common part lies under the top where y < 0. The line y = 0 crosses the tip's two edges at x = +-2e-4 and passes 2e-5 below the tip, twice the resolution, so the tip is outside it. The two answers' volumes differ by about 1e-14 of the whole.
+- solidcore (pin 4ea5c83307): a valid body by its own check, the tip a vertex of its own held within its tolerance (1e-5) beside one of the two crossings. With the tip 5e-5 past the line it cuts it off, as scx does. At 2e-5 with the end leaning 0.1 it refuses (an intersection loop left open).
+- scx (PF3718): cuts the tip off at both, 9 vertices, Full clean, at the volume by hand; it builds the end leaning 0.1 too. Keeping the tip leaves two of its faces crossing there by scx's full check (`FacesCross`, 1.4e-5 to 7.6e-5), as scx's own answer did before.
+- Row: none (scx differs on purpose). Evidence: `crates/scx-boolean/tests/wedge_tip.rs`; research 88, "PF3718 as built". Seen: pin 4ea5c83307.
 
 ## Suspected
 
