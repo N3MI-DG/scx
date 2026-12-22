@@ -141902,6 +141902,12 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - Still read at 17 points of an edge, so a feature narrower than a span can be missed: a run's distance from the picks
   (`near_run`), its rectangle (`rect_of`) and way round (`turning`), and whether the blend's contact runs past the part
   (`runs_past_part`) or its cut past a carried column (`reaches_past`).
+- Cost (op only, G instructions, release; scx Sample / Prove, pin 784a872481): the overhang 0.086 / 0.088, pin 0.337 (t 0.005);
+  0.087 / 0.089, pin 0.340 (t 0.05); with the overhang's edge 10 out picked too 0.098 / 0.102, the pin refuses. A step's
+  bottom and top edges, 60 long 0.078 / 0.069, pin 0.072; 600 long 0.068 / 0.069, pin 0.072.
+- Cost of one search alone (M instructions): under 1 for a pick on the outline or a tolerance off it, or on a cone within
+  three tolerances of a carried one. A rim of radius 11.25 running 1e-4 or 0.01 outside a round outline all the way reads
+  all 4096 pieces, 24 to 25, and is then taken as over it though it is clear: that run is not planned.
 - Truth: the chamfer takes, for x in 0..40, the triangle of legs min(x t, 1) and, for x in 40..60, 1/2:
   10.266667 (t 0.005) and 23.333333 (t 0.05), leaving 60105.870833 and 60002.916667, the pin's volumes.
 - Tests: scx-blend `chamfer_under_overhang` (the overhang; two leaning walls round a gap, their union; a pick on the
