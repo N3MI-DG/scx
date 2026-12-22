@@ -280,7 +280,9 @@ impl Walls {
             }
             PathSeg::Bezier(_) => {
                 let curve = self.curves.get(piece)?.as_ref()?;
-                let jet = curve.enclose_derivs_over::<2>(Ivl::new(a, b));
+                // the second derivative centred on the third: its plain hull is the whole span's,
+                // which reads a bend's tightest curvature all along the span
+                let jet = curve.enclose_jet2_hull_centred(Ivl::new(a, b));
                 let along = |x: Vec3, d: [Ivl; 3]| {
                     let [dx, dy, dz] = d;
                     dx * Ivl::from(x.x) + dy * Ivl::from(x.y) + dz * Ivl::from(x.z)
