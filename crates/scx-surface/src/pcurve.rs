@@ -3848,7 +3848,8 @@ mod tests {
             // the count is what the bound allows, and a cover cut short is not a proof
             assert!(!covers(&pc, over, [Ivl::whole(); 2], &mut 0));
             for e in 2..=17 {
-                for gap in [10.0_f64.powi(-e), 0.0, -(10.0_f64.powi(-e))] {
+                let g = fmath::powi(10.0, -e);
+                for gap in [g, 0.0, -g] {
                     let edge = side + gap;
                     let mut left = most;
                     let chart = [Ivl::new(-edge, edge), Ivl::new(-1.0, 1.0)];
