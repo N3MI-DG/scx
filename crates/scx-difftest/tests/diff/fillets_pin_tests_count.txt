@@ -383,7 +383,7 @@ pt-3dffc4af34542ca5#0 refused - pin=refused blend_too_large
 pt-3e00460fe203843f#0 refused - pin=refused blend_too_large
 pt-3e02f0036037c067#0 built - pin=refused -
 pt-3e28d39f80854192#0 built - pin=built -
-pt-3e4129746ff009b0#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
+pt-3e4129746ff009b0#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 pt-3e4fb0773ed4b31f#0 built - pin=built -
 pt-3ebfa20eac94d289#0 built sampled pin=built owed=RailEnd
 pt-3f11069136b29043#0 built - pin=built -
@@ -936,7 +936,7 @@ pt-8d024e2f5657e09f#0 built - pin=built - differs=1e-4
 pt-8d2b4ab9148ffae9#0 built - pin=built -
 pt-8d47ecfd8f612c0f#0 built - pin=built -
 pt-8d4cd735be913f3f#0 built sampled pin=built owed=RibTangentEnd
-pt-8d7d8d4e98d8552b#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
+pt-8d7d8d4e98d8552b#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 pt-8d7ecf58cf5a4970#0 built - pin=built -
 pt-8d93a82a4c1a99ea#0 built - pin=built -
 pt-8da7d52ba470a619#0 built MISSED pin=refused owed=PinRetry
@@ -1197,7 +1197,7 @@ pt-b25e9f00ed075d05#0 refused - pin=refused blend_too_small
 pt-b28eb4de672aa730#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-b2963f0bea2fb932#0 built sampled pin=built owed=TraceAtSeam
 pt-b2a5b4d0b87ca970#0 built - pin=built - differs=1e-2
-pt-b2c0640081badc6c#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
+pt-b2c0640081badc6c#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 pt-b2e9d1f0221197ec#0 built - pin=built -
 pt-b2fbd972c4325b4a#0 built - pin=built -
 pt-b3117d1b1a75917f#0 built - pin=built -
@@ -1377,7 +1377,7 @@ pt-cba5a1f8d10e227f#0 built - pin=built -
 pt-cbbcafbd2e9380ed#0 built - pin=built -
 pt-cbe191d8f6c3c8ef#0 built - pin=built -
 pt-cbfeb4afcfbf3bcc#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back): a radius below 0.3177971253171563 fits)
-pt-cce90082c15a47bc#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
+pt-cce90082c15a47bc#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 pt-ccf81da09620ba8c#0 built - pin=built -
 pt-cd071703ebd99f15#0 built - pin=built -
 pt-cd452e102fe7260c#0 built - pin=built -

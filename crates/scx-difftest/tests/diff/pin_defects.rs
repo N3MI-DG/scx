@@ -2464,17 +2464,21 @@ pub fn gu_intersect_three_planes() -> PinDefect<V6, Option<Option<XP3>>> {
 
 type TwoPlanes = Option<Option<(&'static str, Vec<f64>)>>;
 
-/// `intersect_two_planes` where the pin answers a line point not finite.
+/// `intersect_two_planes` where the pin answers a line point not finite, or rounds an
+/// ill-conditioned one apart.
 ///
-/// For a point not finite or past range the pin answers NaN or infinity. The check:
-/// parallel normals (`|n1 × n2|² < SM_EFF_ZERO_SQ`, with a band) are "Coincident" exactly when both absolute distances are below
+/// For a point not finite or past range the pin answers NaN or infinity; where the planes
+/// are nearly parallel (the sine of their angle under `1e-5`) its line point rounds apart
+/// from scx's, as in [`gu_intersect_three_planes`]. On any other input a difference fails.
+/// The check: parallel normals (`|n1 × n2|² < SM_EFF_ZERO_SQ`, with a band) are
+/// "Coincident" exactly when both absolute distances are below
 /// `SM_EFF_ZERO (1 + max |coordinate|)` (with a band), else "Parallel"; a line's point lies
 /// on both planes and the plane through their midpoint normal to both, and its direction
 /// is `n̂1 × n̂2` normalised; a refusal only as [`gu_intersect_three_planes`].
 /// `bug:utilities-overflow-silently`.
 pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
     PinDefect {
-        reason: "the pin answers a line point not finite",
+        reason: "the pin answers a line point not finite, and rounds ill-conditioned ones apart",
         applies: Applies::Disagreeing,
         check: |&(a, m, b, n), r| {
             let (Some(m), Some(n)) = (gu_unit(m), gu_unit(n)) else {
