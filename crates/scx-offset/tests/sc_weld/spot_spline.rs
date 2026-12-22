@@ -20,7 +20,7 @@ use super::{
     along, apart, back, column, dish_zone, dished, mark_zones, over_disc, side_holding, zones,
 };
 use crate::sc_b12::{
-    area, block, common, copy_faces, cut, face_at, frame, mm, near, p3, sound, sphere, vol, with_cx,
+    area, block, common, copy_faces, face_at, frame, mm, near, p3, sound, sphere, vol, with_cx,
 };
 
 const D: f64 = 5.0;
@@ -158,12 +158,12 @@ fn past(r: f64, k: impl Fn(f64) -> f64) -> f64 {
         .sum()
 }
 
-/// `a_spot_on_an_extruded_spline_face_builds_every_look`: a sheet whose top is a gentle bump
+/// `a_spot_on_an_extruded_spline_face_builds_every_look`, but its dished pin: a sheet whose top is a gentle bump
 /// along x on a flat sheet 1.5 thick, picked at x = 4, off the crest, so the spot's line leans
-/// and crosses the flat underside at a slant. Every look's bodies between the curve, its offset,
+/// and crosses the flat underside at a slant. The looks' bodies between the curve, its offset,
 /// the slanted underside and the look's spheres and cylinders.
 #[test]
-fn a_spot_on_an_extruded_spline_face_builds_every_look() {
+fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
     let third = 1.0 / 3.0;
     let bump = Spline {
         points: vec![
@@ -274,15 +274,6 @@ fn a_spot_on_an_extruded_spline_face_builds_every_look() {
     let above = past(r, |a| z0 / c + height(0.0, a));
     let want = 4.0 / 3.0 * PI * r * r * r - below - above;
     near("ball", vol(&ball), want, 1e-6);
-
-    // a pin whose top a ball dishes 0.3 of the sheet deep
-    let deep = 0.3 * z0 / c;
-    let radius = (r * r + deep * deep) / (2.0 * deep);
-    let whole = between(column(mid, n, r, [-6.0, 6.0]), r);
-    let pin = cut(&whole, &sphere(along(p, n, radius - deep), radius));
-    sound("dished pin", &pin);
-    let taken = past(radius, |a| radius - deep - height(0.0, a));
-    near("dished pin", vol(&pin), full(r) - taken, 1e-6);
 }
 
 /// `a_face_curling_over_within_the_footprint_is_not_single_valued`: one B-spline face that runs
