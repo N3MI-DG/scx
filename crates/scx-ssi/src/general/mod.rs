@@ -53,6 +53,7 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+pub(crate) use march::node_direction;
 mod net;
 mod patch;
 mod pieces;
