@@ -49,11 +49,32 @@
 //! The signs are read from every control point of the net, not only those over the faces'
 //! boxes: a branch outside the face boxes is no branch of the pair, and one inside cannot be
 //! hidden by a clip. Everything is in `Ivl`, the net's points and the plane's frame as
-//! stored; the net read for a procedural face is the surface stage 4 reads (its bound is held
-//! in the pair's accuracy, as for the general intersector).
+//! stored.
+//!
+//! # The face's own points
+//!
+//! The proof is of the net over its domain. A point of the face is one of those only up to a
+//! gap `g`, and `g` is part of the claim, not only of the pair's accuracy (row PF6977):
+//!
+//! - A procedural face is read through its net ([`NetRead`]): `g` holds the net's bound and,
+//!   where the face's box pokes past the net's cut, the strip `read_as` cut off there, whose
+//!   points lie within it of points of the box kept.
+//! - A net with no period runs on past its domain on its end pieces, where no control point
+//!   bounds it. A face box that pokes past is charged how far its points there lie from the
+//!   domain's end (`run_on`), added to `g`. Along a direction with a period the points past
+//!   the cut are the net's own on another copy, and nothing is charged.
+//!
+//! - The plane face's own points are off the plane through its frame's origin square to its `Z`
+//!   where the stored axes are not square to the bit: `past` is the most of `s h` over its box
+//!   ([`Past::of_plane`], rows PF6891 and PF6987), 0 on a square frame.
+//!
+//! A common point `q` then has a net point within `g` of it, with `s h <= past + g`: so
+//! `x^k <= (e + past + g) / (m r)`, `q` is within `δ + g` of the rim, and the face over the
+//! strip within the band's height and `g` of the plane.
 
 use std::cmp::Ordering;
 
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -62,7 +83,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::hull::Hulls;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
-use scx_surface::{Plane, Surface};
+use scx_surface::{NetProof, Plane, Surface, one_period};
 
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,33 +140,59 @@ pub(crate) enum Tangent {
     NoProof,
 }
 
-/// Whether `plane` and `net` (the net face's box `uv`), tangent along a rim of the net, meet
-/// only along it, to within a quarter of `reach` (module docs).
-#[cfg(test)]
-pub(crate) fn tangent_along(plane: &Surface, net: &Surface, uv: &Extent2d, reach: f64) -> Tangent {
-    meets_along(plane, net, uv, reach, Contact::TANGENT)
+/// A face as [`meets_along`] reads it: the surface read for it, the box of it that stands for
+/// the face's own, and how far a point of the face may lie from that box's points.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NetRead<'a> {
+    /// The surface read ([`scx_surface::read_as`]).
+    net: &'a Surface,
+    /// Its box.
+    uv: Extent2d,
+    /// The gap `g` of the module docs, before what `side` charges a box past the domain.
+    gap: f64,
 }
 
-/// Whether `plane` and `net` (the net face's box `uv`), standing on each other as `contact`
-/// along a rim of the net, meet only along it, to within a quarter of `reach` (module docs).
+impl<'a> NetRead<'a> {
+    /// The face on `surface` over `uv`, read as `read` ([`scx_surface::read_as`] of the two).
+    /// `None` where the read's gap is an estimate and no bound ([`NetProof::Deferred`]).
+    pub(crate) fn of(surface: &Surface, uv: &Extent2d, read: (&'a Surface, f64)) -> Option<Self> {
+        let (net, gap) = read;
+        let (Surface::Procedural(p), Surface::Nurbs(n)) = (surface, net) else {
+            return Some(Self { net, uv: *uv, gap });
+        };
+        if p.exact_net().is_none() && matches!(p.proof(), NetProof::Deferred { .. }) {
+            return None;
+        }
+        // The box `read_as` read: one period of it, less the strip past the net's end, which
+        // `gap` holds.
+        let (window, have) = (one_period(surface, *uv), n.domain());
+        let u = window.x_interval().intersect(have.x_interval())?;
+        let v = window.y_interval().intersect(have.y_interval())?;
+        let uv = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())?;
+        // `read_as` adds the strip to the bound in one rounded sum
+        let gap = if gap > 0.0 { gap.next_up() } else { gap };
+        Some(Self { net, uv, gap })
+    }
+}
+
+/// Whether `plane` (a face's, its box `plane_uv`) and the net face `read`, standing on each other as `contact` along a rim of
+/// the net, meet only along it, to within a quarter of `reach` (module docs).
 pub(crate) fn meets_along(
     plane: &Surface,
-    net: &Surface,
-    uv: &Extent2d,
+    plane_uv: &Extent2d,
+    read: &NetRead<'_>,
     reach: f64,
     contact: Contact,
 ) -> Tangent {
-    let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, net) else {
+    let NetRead { net, uv, gap } = read;
+    let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, *net) else {
         return Tangent::NoProof;
     };
-    let frame = plane.frame();
-    let (o, z) = (frame.origin(), *frame.z());
-    // A common point lies on the plane: `h = 0`.
-    let on_plane = |_: f64| Some(Past::ON);
+    let net = (&**net, *gap);
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
             if let Tangent::Proved { delta } =
-                side((o, z), net, uv, axis, high, reach, contact, &on_plane)
+                on_face(plane, plane_uv, net, uv, axis, high, reach, contact)
             {
                 return Tangent::Proved { delta };
             }
@@ -159,17 +206,24 @@ pub(crate) fn meets_along(
 struct Past {
     /// The most `s h` over the other face, at least zero, rounded up.
     by: f64,
-    /// Every point of the other face is known to be on the plane, `h = 0` exactly.
-    on: bool,
+    /// The most `|h|` over the other face, on either side, rounded up: 0 on the plane itself,
+    /// infinite where only `by` is known.
+    within: f64,
 }
 
 impl Past {
     /// A face on the plane itself.
-    const ON: Self = Self { by: 0.0, on: true };
+    const ON: Self = Self {
+        by: 0.0,
+        within: 0.0,
+    };
 
     /// A face that reaches `by` past the plane and may leave it on either side.
     const fn off(by: f64) -> Self {
-        Self { by, on: false }
+        Self {
+            by,
+            within: f64::INFINITY,
+        }
     }
 
     /// The points `o + u X + v Y` of `plane` over `uv`, past the plane through its origin `o` with its
@@ -198,7 +252,11 @@ impl Past {
             (Some(a), Some(b)) => a + b,
         } / length(z);
         let by = if s > 0.0 { h.hi } else { -h.lo };
-        by.is_finite().then(|| Self::off(by.max(0.0)))
+        let within = h.mag();
+        within.is_finite().then_some(Self {
+            by: by.max(0.0),
+            within,
+        })
     }
 }
 
@@ -214,11 +272,12 @@ fn length(z: Vec3) -> Ivl {
 /// least (`high` false) or greatest, against the plane through `o` with normal `z` (any
 /// length). `beyond(s)`, given the sign `s` of the rows off the plane, bounds `s h` over
 /// every point the net could share ([`Past::ON`] for a point on the plane; the other face's
-/// reach past the plane for [`stands_clear`]): `None` when it cannot be bounded.
+/// reach past the plane for [`stands_clear`]): `None` when it cannot be bounded. `gap` is how far a
+/// point of the net's face may lie from the net's own over `uv` (module docs).
 #[allow(clippy::too_many_arguments)] // the rim, the plane and the bar
 fn side(
     (o, z): (Point3, Vec3),
-    net: &NurbsSurface<3>,
+    (net, gap): (&NurbsSurface<3>, f64),
     uv: &Extent2d,
     axis: ParamAxis,
     high: bool,
@@ -323,7 +382,15 @@ fn side(
     let Some(past) = beyond(sign).filter(|p| p.by.is_finite() && p.by >= 0.0) else {
         return Tangent::NoProof;
     };
-    let bound = (Ivl::from(e) + Ivl::from(past.by)) / (Ivl::from(m) * Ivl::from(ratio));
+    // A common point is one of the face's, within `gap` of the net's.
+    let Some(gap) = run_on(net, uv).map(|past_end| (Ivl::from(gap) + past_end).hi) else {
+        return Tangent::NoProof;
+    };
+    if !(gap.is_finite() && gap >= 0.0) {
+        return Tangent::NoProof;
+    }
+    let bound =
+        (Ivl::from(e) + Ivl::from(past.by) + Ivl::from(gap)) / (Ivl::from(m) * Ivl::from(ratio));
     // `x^k <= bound` for `k` rows in the plane: `x <= bound^(1/k)`, its root proved an upper
     // bound by raising it back in `Ivl`.
     let rho = match contact.rows() {
@@ -362,7 +429,8 @@ fn side(
     // A net periodic along the rim keeps the face box as it is (PF2733): it may run past the
     // cut or be a period or more wide, and `partials_over_copies` reads it copy for copy
     // (PF2736). Clamped, the wrapped part was never enclosed and `delta` bounded only the
-    // rest. With no period the net ends at its domain, and the box is clamped to it.
+    // rest. With no period the box is clamped to the domain: a point past it is within `gap`
+    // of one on the domain's end, which the clamped box holds (`run_on`, PF6977).
     let along_axis = match axis {
         ParamAxis::U => ParamAxis::V,
         ParamAxis::V => ParamAxis::U,
@@ -392,20 +460,62 @@ fn side(
         return Tangent::NoProof;
     };
     let speed = Vec3::new(s[0], s[1], s[2]).norm().hi;
-    let delta = (Ivl::from(width) * Ivl::from(speed)).hi;
+    let delta = (Ivl::from(width) * Ivl::from(speed) + Ivl::from(gap)).hi;
     if !delta.is_finite() {
         return Tangent::NoProof;
     }
-    // the band: only against the plane itself (no point off it, on either side), whose
-    // coincidence it shows
+    // the band: only against a plane face, whose coincidence it shows: the net's points over the
+    // strip and the face's own are each that near the plane of the proof
     let band = contact != Contact::Beside
-        && past.on
-        && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| b <= 0.25 * reach);
+        && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| {
+            (Ivl::from(b) + Ivl::from(gap) + Ivl::from(past.within)).hi <= 0.25 * reach
+        });
     if delta <= 0.25 * reach || band {
         Tangent::Proved { delta }
     } else {
         Tangent::NoProof
     }
+}
+
+/// How far a point of `net` over `uv` may lie from the net's points over the part of `uv` on
+/// its domain: 0 where the box is on the domain, or past it only along a direction with a
+/// period (the points there are the net's on another copy). Past an end with no period the
+/// end pieces run on; a point there is reached from the nearest one on the domain along `u`,
+/// then along `v`, each step at most the box's width past the end times the most of that
+/// partial over it. `None` where the box misses the domain or a partial is not enclosed.
+fn run_on(net: &NurbsSurface<3>, uv: &Extent2d) -> Option<Ivl> {
+    let d = net.domain();
+    let read = |axis: ParamAxis, e: Extent1d, d: Extent1d| {
+        // on some copy: the whole domain holds every one
+        if net.period(axis).is_some() {
+            Some((d, d))
+        } else {
+            e.intersect(d).map(|on| (e, on))
+        }
+    };
+    let (u, u_on) = read(ParamAxis::U, uv.x_interval(), d.x_interval())?;
+    let (v, v_on) = read(ParamAxis::V, uv.y_interval(), d.y_interval())?;
+    let ivl = |e: Extent1d| Ivl::new(e.min(), e.max());
+    let mut gap = Ivl::from(0.0);
+    for (axis, e, on) in [(ParamAxis::U, u, u_on), (ParamAxis::V, v, v_on)] {
+        let mut most = Ivl::from(0.0);
+        for (from, to) in [(e.min(), on.min()), (on.max(), e.max())] {
+            if from >= to {
+                continue;
+            }
+            let past = Ivl::new(from, to);
+            let (b, along) = match axis {
+                ParamAxis::U => ([past, ivl(v)], (1, 0)),
+                ParamAxis::V => ([ivl(u_on), past], (0, 1)),
+            };
+            let jet = net.partials_over_continued::<1>(b, 0, About::Middle).ok()?;
+            let s = jet.get(along.0, along.1)?;
+            let step = (Ivl::from(to) - Ivl::from(from)) * Vec3::new(s[0], s[1], s[2]).norm();
+            most = Ivl::from(most.hi.max(step.hi));
+        }
+        gap = gap + most;
+    }
+    Some(gap)
 }
 
 /// How far from the plane the net may stand over the strip `x <= rho` next to its rim, where
@@ -442,7 +552,7 @@ fn band_height(e: f64, far: f64, p: usize, k: usize, rho: f64, ratio: f64) -> Op
 fn on_face(
     plane: &Plane,
     plane_uv: &Extent2d,
-    net: &NurbsSurface<3>,
+    net: (&NurbsSurface<3>, f64),
     uv: &Extent2d,
     axis: ParamAxis,
     high: bool,
@@ -528,7 +638,7 @@ pub(crate) fn stands_clear(
                 };
                 for contact in [Contact::Crossing, Contact::TANGENT] {
                     if let Tangent::Proved { delta } =
-                        side((o, z), n, uv, axis, high, reach, contact, &beyond)
+                        side((o, z), (n, 0.0), uv, axis, high, reach, contact, &beyond)
                     {
                         return Some(delta);
                     }
@@ -540,7 +650,7 @@ pub(crate) fn stands_clear(
             if let Surface::Plane(plane) = other {
                 for contact in [Contact::Crossing, Contact::TANGENT, Contact::Beside] {
                     if let Tangent::Proved { delta } =
-                        on_face(plane, &other_uv, n, uv, axis, high, reach, contact)
+                        on_face(plane, &other_uv, (n, 0.0), uv, axis, high, reach, contact)
                     {
                         return Some(delta);
                     }
@@ -658,6 +768,23 @@ mod tests {
 
     fn simple(height: impl Fn(usize) -> f64) -> Surface {
         on_knots(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], height)
+    }
+
+    /// [`super::meets_along`] of a face that is its net itself over `uv`.
+    fn meets_along(
+        plane: &Surface,
+        net: &Surface,
+        uv: &Extent2d,
+        reach: f64,
+        contact: Contact,
+    ) -> Tangent {
+        let read = NetRead::of(net, uv, (net, 0.0)).unwrap();
+        super::meets_along(plane, &square(), &read, reach, contact)
+    }
+
+    /// [`meets_along`], tangent to the first order.
+    fn tangent_along(plane: &Surface, net: &Surface, uv: &Extent2d, reach: f64) -> Tangent {
+        meets_along(plane, net, uv, reach, Contact::TANGENT)
     }
 
     fn whole() -> Extent2d {
@@ -1100,7 +1227,7 @@ mod tests {
     /// contact has no proof for a net tangent to its plane, wherever the plane's points are.
     fn contacts(on: &Plane, uv: &Extent2d, net: &NurbsSurface<3>) -> [Tangent; 3] {
         [Contact::Crossing, Contact::TANGENT, Contact::Beside]
-            .map(|c| on_face(on, uv, net, &whole(), ParamAxis::V, false, REACH, c))
+            .map(|c| on_face(on, uv, (net, 0.0), &whole(), ParamAxis::V, false, REACH, c))
     }
 
     /// Whether the whole decision proves it, the faces given in either order as stage 4 asks.
@@ -1127,7 +1254,7 @@ mod tests {
             let up = stored([-1e10, 0.0, 0.0], [1.0, 0.0, side * 1e-15], [0.0, 0.0, 1.0]);
             let past = Past::of_plane(&up, &uv, side).unwrap();
             assert!(
-                !past.on && past.by >= 1e-5 && past.by < 1.001e-5,
+                past.within >= past.by && past.by >= 1e-5 && past.by < 1.001e-5,
                 "{past:?}"
             );
             assert_eq!(contacts(&up, &uv, &net), [Tangent::NoProof; 3]);
@@ -1138,11 +1265,34 @@ mod tests {
                 [0.0, 0.0, 1.0],
             );
             let past = Past::of_plane(&down, &uv, side).unwrap();
-            assert_eq!(past, Past::off(0.0));
+            assert!(past.by == 0.0 && past.within >= 1e-5, "{past:?}");
             let [crossing, tangent, beside] = contacts(&down, &uv, &net);
             assert_eq!(crossing, Tangent::NoProof);
             assert!(nil(tangent) && nil(beside), "{tangent:?} {beside:?}");
             assert_eq!(either(&down, uv, &net), [true; 2]);
+        }
+    }
+
+    /// PF6987: the check of a stated contact reads the plane face where its points are, as the general
+    /// proof does. On the plane of the test before, at `z = 1e-5` over its box, the net tangent along its
+    /// rim meets it 0.00632 off the rim, and a wall standing on the rim 1e-5 up; neither is proved to
+    /// meet it only along the rim, as both were with the height taken as zero.
+    #[test]
+    fn a_stated_contact_is_read_where_the_plane_faces_points_are() {
+        let uv = Extent2d::from_bounds(1e10, 0.0, 1e10 + 10.0, 2.0).unwrap();
+        let wall = net(1, |j| [0.0, 1.0][j], None);
+        let round = Surface::Nurbs(std::sync::Arc::new(parabola(1.0)));
+        let at = |lean: f64, n: &Surface, contact: Contact| {
+            let on = stored([-1e10, 0.0, 0.0], [1.0, 0.0, lean], [0.0, 0.0, 1.0]);
+            let read = NetRead::of(n, &whole(), (n, 0.0)).unwrap();
+            super::meets_along(&Surface::Plane(on), &uv, &read, REACH, contact)
+        };
+        for (n, contact) in [(&round, Contact::TANGENT), (&wall, Contact::Crossing)] {
+            assert_eq!(at(1e-15, n, contact), Tangent::NoProof, "{contact:?}");
+            // square to the bit, and leaning away: clear of the rows off the plane
+            for lean in [0.0, -1e-15] {
+                assert!(nil(at(lean, n, contact)), "{contact:?} {lean}");
+            }
         }
     }
 
@@ -1175,9 +1325,10 @@ mod tests {
         assert!(endless.is_none_or(|uv| Past::of_plane(&near, &uv, 1.0).is_none()));
     }
 
-    /// The height alone shows no meeting along the rim where the plane's points may leave the plane on
-    /// either side: a net to the second order there, its strip too wide for the bar, is proved against
-    /// a frame square to the bit and not against one that leans away from it.
+    /// The height over the strip counts how far the plane face's own points stray from the plane, on
+    /// either side: a net to the third order there, its strip too wide for the bar, is proved against a
+    /// frame square to the bit and against one that leans by a rounding (`1e-12` over the face), and not
+    /// against one that leans the face past a quarter of the reach.
     #[test]
     fn the_height_over_the_strip_counts_only_on_the_plane_itself() {
         let order = Contact::Tangent { order: 3 };
@@ -1187,10 +1338,35 @@ mod tests {
         let uv = Extent2d::from_bounds(1e3, 0.0, 1e3 + 10.0, 4.0).unwrap();
         let at = |lean: f64| {
             let on = stored([-1e3, 0.0, 0.0], [1.0, 0.0, lean], [0.0, 0.0, 1.0]);
-            on_face(&on, &uv, &net, &whole(), ParamAxis::V, false, REACH, order)
+            on_face(
+                &on,
+                &uv,
+                (&net, 0.0),
+                &whole(),
+                ParamAxis::V,
+                false,
+                REACH,
+                order,
+            )
+        };
+        let far = Extent2d::from_bounds(1e10, 0.0, 1e10 + 10.0, 4.0).unwrap();
+        let at_far = |lean: f64| {
+            let on = stored([-1e10, 0.0, 0.0], [1.0, 0.0, lean], [0.0, 0.0, 1.0]);
+            on_face(
+                &on,
+                &far,
+                (&net, 0.0),
+                &whole(),
+                ParamAxis::V,
+                false,
+                REACH,
+                order,
+            )
         };
         assert!(matches!(at(0.0), Tangent::Proved { delta } if delta > REACH));
-        assert_eq!(at(-1e-15), Tangent::NoProof);
+        assert!(matches!(at(-1e-15), Tangent::Proved { delta } if delta > REACH));
+        assert!(matches!(at(1e-15), Tangent::Proved { delta } if delta > REACH));
+        assert_eq!(at_far(-1e-15), Tangent::NoProof);
     }
 
     #[test]
@@ -1590,6 +1766,171 @@ mod tests {
                 "Proved {got:?} with bar {:e}, but the face meets the plane at u = {lo:?} \
                  {dist:e} from the rim",
                 0.25 * reach
+            );
+        }
+    }
+
+    /// PF6977: a point of a face read through a net is only near the net's, and the claim holds that
+    /// gap. The net `(x, t, z(t))` touches `z = 0` along `t = 0`; the face, `g` nearer the plane, meets
+    /// it at `z(t) = g`, off the rim. The bound holds that point, and past the bar nothing is proved.
+    #[test]
+    fn the_gap_of_the_net_read_is_in_the_claim() {
+        // z = 2 t^2 (Bernstein 0, 0, 2), y = 0, 1, 2: y = 2 t
+        let n = net(2, |j| [0.0, 0.0, 2.0][j], None);
+        let at = |gap: f64, reach: f64| {
+            let read = NetRead::of(&n, &whole(), (&n, gap)).unwrap();
+            super::meets_along(&plane(0.0), &square(), &read, reach, Contact::TANGENT)
+        };
+        assert!(nil(at(0.0, REACH)));
+        for gap in [1e-12, 1e-9, 1e-7] {
+            let Tangent::Proved { delta } = at(gap, REACH) else {
+                panic!("gap {gap}: not proved");
+            };
+            let off = 2.0 * (gap / 2.0).sqrt();
+            assert!(delta >= off, "gap {gap}: {delta} < {off}");
+        }
+        // the face stands farther off the plane than a quarter of the reach over the strip
+        assert_eq!(at(0.25 * REACH, REACH), Tangent::NoProof);
+        // a crossing: the face's own rim is within the gap of the net's
+        let n = net(1, |j| [0.0, 1.0][j], None);
+        let read = NetRead::of(&n, &whole(), (&n, 1e-7)).unwrap();
+        let got = super::meets_along(&plane(0.0), &square(), &read, REACH, Contact::Crossing);
+        assert!(
+            matches!(got, Tangent::Proved { delta } if delta >= 2e-7),
+            "{got:?}"
+        );
+    }
+
+    /// A net of degree 2 along (`x = 10 u`) and 1 across, its rim a parabola on `z = 0`, its far row at the heights
+    /// `1, 1, end`: over `u` the far row is at `(1 - u)^2 + 2 u (1 - u) + end u^2 = 1 - (1 - end) u^2`.
+    fn sinking(end: f64) -> Surface {
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [(0.0, 0.0, 1.0), (5.0, -1.0, 1.0), (10.0, 0.0, end)]
+            .into_iter()
+            .flat_map(|(x, y, z)| [[x, y, 0.0], [x, y + 1.0, z]])
+            .collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, Net::new(3, 2, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    /// PF6977: a net with no period runs on past its domain, where its control points say nothing. The
+    /// face of `sinking(1e-3)` meets `z = 0` a second time, over its whole width, at
+    /// `u = 1 / sqrt(0.999)`, 5.0e-4 past the end. A box that holds that line proves nothing; clamped
+    /// to the domain, it was proved. A box that ends on the domain, or a rounding past it, is proved.
+    #[test]
+    fn a_second_contact_just_past_the_end_of_a_net_with_no_period_is_no_proof() {
+        let n = sinking(1e-3);
+        let Surface::Nurbs(net) = &n else {
+            panic!("a net")
+        };
+        let again = 1.0 / 0.999_f64.sqrt();
+        let above = [scx_nurbs::Approach::Above; 2];
+        for v in [0.25, 1.0] {
+            let q = net.point([again, v], above).unwrap();
+            assert!(q[2].abs() < 1e-12, "{q:?}");
+        }
+        let at = |lo: f64, hi: f64| {
+            let uv = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+            meets_along(&plane(0.0), &n, &uv, REACH, Contact::Crossing)
+        };
+        assert_eq!(at(0.5, 1.001), Tangent::NoProof);
+        assert!(nil(at(0.5, 1.0)));
+        for (lo, hi) in [
+            (0.5, 1.0_f64.next_up()),
+            (-1e-15, 0.5),
+            (-1e-15, 1.0 + 1e-15),
+        ] {
+            assert!(
+                matches!(at(lo, hi), Tangent::Proved { delta } if delta > 0.0 && delta < 1e-10),
+                "{lo} {hi}: {:?}",
+                at(lo, hi)
+            );
+        }
+        // a box off the domain altogether
+        assert_eq!(at(1.2, 1.3), Tangent::NoProof);
+        // the box past the rim itself: the face runs on through the plane there
+        let below = Extent2d::from_bounds(0.0, -0.1, 0.5, 1.0).unwrap();
+        assert_eq!(
+            meets_along(&plane(0.0), &n, &below, REACH, Contact::Crossing),
+            Tangent::NoProof
+        );
+        // the general proof reads the same strip
+        let under = plane(0.0);
+        let big = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+        let past = Extent2d::from_bounds(0.5, 0.0, 1.001, 1.0).unwrap();
+        let on = Extent2d::from_bounds(0.5, 0.0, 1.0, 1.0).unwrap();
+        assert!(stands_clear(&n, &on, &under, big, REACH).is_some());
+        assert_eq!(stands_clear(&n, &past, &under, big, REACH), None);
+    }
+
+    /// PF6977: on a net with a period the points past the cut are its own on the next copy. A ring whose
+    /// wall comes back to the plane at the column just past the cut has it in its rows, and a box that
+    /// reaches it only past the cut proves nothing; the upright ring is proved over the same box.
+    #[test]
+    fn a_second_contact_just_past_the_cut_of_a_net_with_a_period_is_no_proof() {
+        let ring = |foot: f64| {
+            let along =
+                KnotVector::new(1, vec![0.0, 0.0, 0.001, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let corners = [
+                (0.0, 0.0, 5.0),
+                (0.04, 0.0, foot),
+                (10.0, 0.0, 5.0),
+                (10.0, 10.0, 5.0),
+                (0.0, 10.0, 5.0),
+                (0.0, 0.0, 5.0),
+            ];
+            let points = corners
+                .into_iter()
+                .flat_map(|(x, y, z)| [[x, y, 0.0], [x, y - 1.0, z]])
+                .collect();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(along, across, Net::new(6, 2, points).unwrap(), None)
+                    .unwrap()
+                    .with_period(ParamAxis::U)
+                    .unwrap(),
+            ))
+        };
+        let past = Extent2d::from_bounds(0.9, 0.0, 1.01, 1.0).unwrap();
+        let at = |s: &Surface| meets_along(&plane(0.0), s, &past, REACH, Contact::Crossing);
+        assert!(nil(at(&ring(5.0))));
+        assert_eq!(at(&ring(0.0)), Tangent::NoProof);
+        assert_eq!(at(&ring(-1.0)), Tangent::NoProof);
+    }
+
+    /// PF6977: a face of revolution read through its net, its box poking past the seam by `1e-9` of a
+    /// turn: `read_as` cuts the strip off and holds it, `2 pi 5e-9`, in its gap. The claim holds it too,
+    /// whether the net is marked with its period or not.
+    #[test]
+    fn the_strip_cut_off_at_a_seam_is_in_the_claim() {
+        use scx_curve::Curve;
+        use scx_surface::{Procedural, Revolution, read_as};
+        // (5 + 2 t, 0, t^2) about Z: tangent to z = 0 along the circle of radius 5
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [7.0, 0.0, 1.0]];
+        let g = Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(k, points, None).unwrap(),
+        ));
+        let turn = Revolution::new(
+            &g,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Point3::ORIGIN,
+            Vec3::Z,
+        );
+        let s = Surface::from(Procedural::new(turn.unwrap()).unwrap());
+        for poke in [0.0, 1e-9] {
+            let uv = Extent2d::from_bounds(-poke, 0.0, 0.5, 1.0).unwrap();
+            let (net, gap) = read_as(&s, &uv, REACH);
+            let strip = core::f64::consts::TAU * 5.0 * poke;
+            assert!(matches!(*net, Surface::Nurbs(_)) && gap >= strip, "{gap}");
+            let read = NetRead::of(&s, &uv, (&net, gap)).unwrap();
+            let got = super::meets_along(&plane(0.0), &square(), &read, REACH, Contact::TANGENT);
+            // the face, `gap` nearer the plane, would meet it at t = sqrt(gap), 2 t from the rim
+            assert!(
+                matches!(got, Tangent::Proved { delta } if delta >= 2.0 * gap.sqrt()),
+                "{poke}: {got:?}, gap {gap}"
             );
         }
     }
