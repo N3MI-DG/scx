@@ -296,6 +296,25 @@ fn a_seam_in_the_lens_of_unequal_and_staggered_rods_changes_nothing() {
     );
 }
 
+/// Rods sunk by exactly the zone, one running past the other's ends, a seam of the longer in the
+/// lens: the seam runs through the other rod's caps between the two lines, and each cap's own rim
+/// there, inside the longer rod, lies on no wall of it.
+#[test]
+fn a_longer_rod_s_seam_in_the_lens_runs_through_the_shorter_one_s_caps() {
+    let depth = 1e-5;
+    sweep([
+        rods(depth, [5.0; 2], [0.0, 1.0], [-30.0, -10.0], [60.0, 20.0]),
+        // 0.2 of the lens's half angle
+        rods(
+            depth,
+            [5.0; 2],
+            [1.0, 2.828_427_360_332_161e-4],
+            [-30.0, -50.0],
+            [60.0, 80.0],
+        ),
+    ]);
+}
+
 /// The same rods with their caps' planes framed at a corner of the cap's box: where a plane's
 /// frame stands is the chart's choice as a seam's place is, and the flush caps share the lens's
 /// ends whichever way it lies. (The pin's `two_cylinders_overlapping_by_up_to_the_tolerance_
