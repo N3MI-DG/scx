@@ -470,7 +470,16 @@ pub(crate) fn extension_margins(
                     met: use_met,
                     parts: use_parts,
                     local: use_local,
-                    on: fb.map_or(OnSides::ALL, |fb| OnSides::of(fb, &uvs)),
+                    on: {
+                        let now = fb.map_or(OnSides::ALL, |fb| OnSides::of(fb, &uvs));
+                        let was = face
+                            .uv_box_loose()
+                            .map_or(OnSides::ALL, |fb| OnSides::of(fb, &uvs));
+                        if now.0 != was.0 {
+                            eprintln!("SIDES {:?} {:?} met {use_met} parts {use_parts} reach {use_reach} now {:?} was {:?} box {fb:?} loose {:?}", face.id(), edge.id(), now.0, was.0, face.uv_box_loose());
+                        }
+                        now
+                    },
                 });
             }
         }
