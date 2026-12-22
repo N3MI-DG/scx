@@ -10,17 +10,18 @@ Subsets of the CORE-MATH project's binary64 worst-case files, used by
 - Commit: `b464d7d0280f4c5091b8d2fff80b6cb03ab1d37f` (2026-11-27).
 - Licence: MIT. Each file keeps the project's MIT notice, its first 20 lines, unchanged.
   The project's `LICENSE` file states the same MIT terms for all its code. Every one
-  of the 18 source files carries the same header, compared line for line.
+  of the 23 source files carries the same header, compared line for line.
 
 There is one file for each `fmath` function that has a `.wc` file:
 
 - `exp`, `exp2`, `log` (`fmath::ln`), `log2`, `log10`
 - `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`
-- `sinh`, `cosh`, `tanh`
+- `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
+- `expm1` (`fmath::exp_m1`), `log1p` (`fmath::ln_1p`)
 - `cbrt`, `hypot`, `pow` (`fmath::powf`)
 
 `sincos.wc` is `sin.wc` followed by `cos.wc`, so `fmath::sin_cos` is checked on the
-`sin` and `cos` subsets. `powi` has no file.
+`sin` and `cos` subsets. `powi` and `log` (to any base) have no file.
 
 How each subset was taken:
 

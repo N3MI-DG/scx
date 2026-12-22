@@ -60,6 +60,37 @@ fn sample_states_twice_the_gap_seen() {
     );
 }
 
+/// A pcurve whose image runs along its edge's line but stops short of its end (solidcore#34970,
+/// the pin's `with_certify_off_a_trim_short_of_its_edge_s_end_is_raised_as_the_proof_raises_it`).
+/// The pin reads each point of the image against the nearest of the curve, so it sees the slip
+/// at that end only, and leaves it to its proof. A use shares its edge's parameter here, so
+/// the slip is a gap all along, the most at the end, `f sqrt 1.25` for a share `f`: seen within
+/// half the reach, twice it is stated; past that the proof decides.
+#[test]
+fn a_pcurve_short_of_its_edges_end_is_seen_by_its_slip() {
+    let f = 1e-6;
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let end = 1.0 - f;
+    let pc = NurbsCurve::new(knots(), vec![[0.0, 0.0], [end, 0.5 * end]], None).unwrap();
+    let (s, _, c) = case(0.0);
+    let pc = Curve2::Nurbs(Arc::new(pc));
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let slip = f * 1.25_f64.sqrt();
+    let run = |reach: f64| {
+        let Ok(est) = pcurve_gap_under(
+            Proofs::Sample,
+            (&s, &pc, &c, &over),
+            Length::from_mm(reach),
+            || Ok::<_, core::convert::Infallible>(None),
+            |twice| Some(twice.mm()),
+        );
+        est.into_parts().0
+    };
+    let stated = run(2.1 * slip).unwrap();
+    assert!((stated - 2.0 * slip).abs() < 1e-12, "{stated} for {slip}");
+    assert_eq!(run(1.9 * slip), None);
+}
+
 /// A use seen with twice its gap past the reach is proved under Sample too, so a refusal for
 /// a gap past the reach is always the proof's.
 #[test]

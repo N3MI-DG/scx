@@ -21,6 +21,7 @@ use scx_num::eft::{two_prod, two_sum};
 use scx_num::fmath;
 use scx_num::hash::Rng;
 use scx_testkit::dd::{self, Consts as K, Dd, consts, exponent, pow2, scale, ulp_err};
+use scx_testkit::mp;
 
 /// The largest error allowed, in ulps of the reference. `fmath` measures at or below
 /// 0.5 ulp (correctly rounded) on every input checked; the margin covers only the
@@ -136,6 +137,12 @@ fn call(f: &str, x: f64, y: f64) -> f64 {
         "sinh" => fmath::sinh(x),
         "cosh" => fmath::cosh(x),
         "tanh" => fmath::tanh(x),
+        "exp_m1" => fmath::exp_m1(x),
+        "ln_1p" => fmath::ln_1p(x),
+        "log" => fmath::log(x, y),
+        "asinh" => fmath::asinh(x),
+        "acosh" => fmath::acosh(x),
+        "atanh" => fmath::atanh(x),
         "cbrt" => fmath::cbrt(x),
         "hypot" => fmath::hypot(x, y),
         "powf" => fmath::powf(x, y),
@@ -336,6 +343,101 @@ fn hard_cases_within_bound() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// `e^x - 1`, `ln(1 + x)`, the logarithm to any base and the inverse hyperbolic functions,
+/// bit for bit against the correctly rounded value, at random inputs over their domains and
+/// on both sides of every boundary between their methods.
+#[test]
+fn small_argument_and_inverse_functions_are_correctly_rounded() {
+    type F = fn(f64) -> f64;
+    type R = fn(f64) -> Option<f64>;
+    let fs: [(&str, F, R); 5] = [
+        ("exp_m1", fmath::exp_m1, mp::exp_m1),
+        ("ln_1p", fmath::ln_1p, mp::ln_1p),
+        ("asinh", fmath::asinh, mp::asinh),
+        ("acosh", fmath::acosh, mp::acosh),
+        ("atanh", fmath::atanh, mp::atanh),
+    ];
+    let mut wrong = Vec::new();
+    let mut decided = [0; 5];
+    let mut rng = Rng::new(Rng::DEFAULT_SEED);
+    let mut inputs = vec![5e-324, 1e-310, f64::MIN_POSITIVE, 1e300, f64::MAX];
+    // 2^-54, 2^-27, 2^-7, 1/8, 1, 22 to 64, 2^28, where each method starts, and e^x's overflow
+    for b in [
+        pow2(-54),
+        pow2(-27),
+        pow2(-7),
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        22.0,
+        36.0,
+        37.0,
+        38.0,
+        64.0,
+        709.782712893384,
+        pow2(28),
+        pow2(54),
+    ] {
+        inputs.extend([b.next_down(), b, b.next_up()]);
+    }
+    for _ in 0..800 {
+        inputs.push(logu(&mut rng, -60, 60).abs());
+        inputs.push(logu(&mut rng, -10, 9).abs());
+        // next to 1, where acosh and atanh and ln_1p of the negative are steep
+        let k = 1 + (rng.next_u64() % 52) as i32;
+        inputs.push(1.0 - pow2(-k) * rng.next_f64());
+        inputs.push(1.0 + pow2(-k) * rng.next_f64());
+    }
+    for &a in &inputs {
+        for x in [a, -a] {
+            for (j, (name, f, reference)) in fs.iter().enumerate() {
+                let Some(want) = reference(x) else { continue };
+                decided[j] += 1;
+                let got = f(x);
+                if got.to_bits() != want.to_bits() {
+                    wrong.push(format!("{name}({x:e}) = {got:e}, not {want:e}"));
+                }
+            }
+        }
+    }
+    for _ in 0..2000 {
+        let (x, y) = (logu(&mut rng, -40, 40).abs(), logu(&mut rng, -4, 6).abs());
+        let (got, want) = (fmath::log(x, y), mp::log(x, y));
+        if want.is_some_and(|w| w.to_bits() != got.to_bits()) {
+            wrong.push(format!("log({x:e}, {y:e}) = {got:e}, not {want:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(20)]
+    );
+    assert!(decided.iter().all(|&n| n > 1500), "{decided:?}");
+}
+
+/// A power of the base has a whole logarithm, so its floor is the power: `ln x / ln base` in
+/// doubles puts `log(1000, 10)` below 3.
+#[test]
+fn the_logarithm_of_a_power_of_the_base_is_whole() {
+    for base in [2.0, 3.0, 5.0, 7.0, 10.0, 12.0] {
+        let (mut x, mut n) = (base, 1.0);
+        // every power a double holds exactly
+        while x * base < pow2(53) {
+            assert_eq!(fmath::log(x, base), n, "log({x}, {base})");
+            assert_eq!(
+                fmath::log(1.0 / base, base).floor(),
+                -1.0,
+                "log(1/{base}, {base})"
+            );
+            (x, n) = (x * base, n + 1.0);
+        }
+    }
+    assert_eq!(fmath::log(8.0, 4.0), 1.5);
+    assert!(fmath::ln(1000.0) / fmath::ln(10.0) < 3.0);
+}
+
 /// The references themselves, at a few exactly known values.
 #[test]
 fn references_at_known_values() {
@@ -504,6 +606,40 @@ fn special_values() {
         ("tanh", -inf, 0.0, -1.0),
         ("tanh", mz, 0.0, mz),
         ("tanh", odd_nan, 0.0, nan),
+        ("exp_m1", mz, 0.0, mz),
+        ("exp_m1", inf, 0.0, inf),
+        ("exp_m1", -inf, 0.0, -1.0),
+        ("exp_m1", 710.0, 0.0, inf),
+        ("exp_m1", -746.0, 0.0, -1.0),
+        ("exp_m1", odd_nan, 0.0, nan),
+        ("ln_1p", mz, 0.0, mz),
+        ("ln_1p", -1.0, 0.0, -inf),
+        ("ln_1p", -1.5, 0.0, nan),
+        ("ln_1p", inf, 0.0, inf),
+        ("ln_1p", -inf, 0.0, nan),
+        ("ln_1p", odd_nan, 0.0, nan),
+        ("log", 1.0, 10.0, 0.0),
+        ("log", 0.0, 10.0, -inf),
+        ("log", inf, 10.0, inf),
+        ("log", -1.0, 10.0, nan),
+        ("log", 10.0, 1.0, inf),
+        ("log", 1.0, 1.0, nan),
+        ("log", 10.0, inf, 0.0),
+        ("log", odd_nan, 10.0, nan),
+        ("asinh", mz, 0.0, mz),
+        ("asinh", inf, 0.0, inf),
+        ("asinh", -inf, 0.0, -inf),
+        ("asinh", odd_nan, 0.0, nan),
+        ("acosh", 1.0, 0.0, 0.0),
+        ("acosh", 0.5, 0.0, nan),
+        ("acosh", -inf, 0.0, nan),
+        ("acosh", inf, 0.0, inf),
+        ("acosh", odd_nan, 0.0, nan),
+        ("atanh", mz, 0.0, mz),
+        ("atanh", 1.0, 0.0, inf),
+        ("atanh", -1.0, 0.0, -inf),
+        ("atanh", 1.5, 0.0, nan),
+        ("atanh", odd_nan, 0.0, nan),
         ("cbrt", mz, 0.0, mz),
         ("cbrt", -inf, 0.0, -inf),
         ("cbrt", odd_nan, 0.0, nan),

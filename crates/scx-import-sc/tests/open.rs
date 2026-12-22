@@ -692,6 +692,70 @@ fn boxes(each: &[([f64; 3], [f64; 3])]) -> record::Brep {
     faceted(&points, &shells, regions)
 }
 
+/// The pin's `each_inside_out_cavity_of_a_record_is_turned_on_its_own` (solidcore#34366,
+/// #33612): the 40 x 20 x 20 block less the 10 mm cube at (5, 5, 5) and the 8 mm cube at
+/// (25, 6, 6), with either cavity's shell, or both, turned inside out. A heal turns each on its
+/// own and says so: 18 faces, 36 edges and 24 vertices, volume `16000 - 1000 - 512`, area
+/// `4000 + 600 + 384`, as the record written the right way round.
+#[test]
+fn each_inside_out_cavity_is_turned_on_its_own() {
+    let block = ([0.0; 3], [40.0, 20.0, 20.0]);
+    let cavities = [
+        ([5.0; 3], [15.0; 3]),
+        ([25.0, 6.0, 6.0], [33.0, 14.0, 14.0]),
+    ];
+    let points: Vec<[f64; 3]> = [block, cavities[0], cavities[1]]
+        .iter()
+        .flat_map(|&(lo, hi)| corners(lo, hi))
+        .collect();
+    let record = |turned: [bool; 2]| {
+        let mut cycles = [box_cycles(0), box_cycles(8), box_cycles(16)];
+        for (cavity, inward) in cycles.iter_mut().skip(1).zip(turned) {
+            if !inward {
+                // a cavity's normals point into it, out of the material
+                for c in cavity {
+                    c.reverse();
+                }
+            }
+        }
+        let shells: Vec<Vec<&[usize]>> = cycles
+            .iter()
+            .map(|s| s.iter().map(Vec::as_slice).collect())
+            .collect();
+        let shells: Vec<&[&[usize]]> = shells.iter().map(Vec::as_slice).collect();
+        let region = |shells: &[u32], void| Region {
+            shells: shells.to_vec(),
+            void,
+        };
+        let regions = vec![
+            infinite(vec![0]),
+            region(&[0, 1, 2], false),
+            region(&[1], true),
+            region(&[2], true),
+        ];
+        faceted(&points, &shells, regions)
+    };
+    let right = opened(&record([false; 2]), Trust::Exact).unwrap();
+    for turned in [[false, false], [true, false], [false, true], [true, true]] {
+        let o = opened(&record(turned), Trust::Heal).unwrap();
+        let warned: Vec<_> = o.report.warnings.iter().map(|w| w.kind).collect();
+        let want = turned.iter().filter(|&&t| t).count();
+        assert_eq!(warned.len(), want, "{turned:?}: {warned:?}");
+        assert!(
+            warned
+                .iter()
+                .all(|k| matches!(k, WarningKind::ShellReversed)),
+            "{turned:?}: {warned:?}"
+        );
+        assert_eq!(counts(&o.body), [18, 36, 24], "{turned:?}");
+        assert_eq!(o.index.faces, right.index.faces, "{turned:?}");
+        assert_eq!(findings(&o.body), Vec::<String>::new(), "{turned:?}");
+        let (volume, area) = measures(&o.body);
+        near(volume, 14488.0, 1e-8, "volume");
+        near(area, 4984.0, 1e-8, "area");
+    }
+}
+
 /// The union of the opened `a` and `b`.
 fn united(a: &record::Brep, b: &record::Brep) -> Brep {
     let a = opened(a, Trust::Exact).unwrap().body;
@@ -1431,4 +1495,53 @@ fn the_pin_s_box_opened_by_a_heal_has_its_end_snapped_by_the_hold() {
     let (volume, area) = measures(healed);
     near(volume, 1000.0, 1e-9, "volume");
     near(area, 600.0, 1e-9, "area");
+}
+
+/// SolidCraft's `union_all_of_a_body_with_an_edge_off_its_vertex_passes_the_check_a_chain_of_unions_passes`
+/// (issue 790, row PF6481): a 10 cube saved with one edge's line 4e-4 off its start vertex
+/// along the face x = 0, past the 2.6e-4 the record states for it. Refused as written, healed
+/// by one raise. A 3 x 2 x 2 box from (9, 2, 2) joined to it adds 12 less the 4 inside, one from
+/// (9, 6, 2) as much again, one after the other or together.
+#[test]
+fn a_union_of_a_healed_cube_with_an_edge_off_its_vertex_checks_clean() {
+    let mut r = boxes(&[([0.; 3], [10.; 3])]);
+    let e = r
+        .edges
+        .iter()
+        .position(|e| {
+            e.vertices
+                .iter()
+                .all(|&v| r.vertices[v as usize].point[0] == 0.0)
+        })
+        .unwrap();
+    let record::Curve::Line { start, end } = &mut r.edges[e].curve else {
+        panic!("a line")
+    };
+    let across = if start[1] == end[1] { 1 } else { 2 };
+    start[across] += 4e-4;
+    r.edges[e].tolerance = 2.6e-4;
+    for v in r.edges[e].vertices {
+        r.vertices[v as usize].tolerance = 2.6e-4;
+    }
+    let refused = opened(&r, Trust::Exact).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Refused, "{refused}");
+    let cube = opened(&r, Trust::Heal).unwrap().body;
+    let sound = |b: &Brep, volume: f64, what: &str| {
+        let found = run(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{what}: {found:?}");
+        near(measures(b).0, volume, 1e-6, what);
+    };
+    let tool = |y: f64| boxes(&[([9., y, 2.], [12., y + 2., 4.])]);
+    let [a, b] = [2.0, 6.0].map(|y| opened(&tool(y), Trust::Exact).unwrap().body);
+    let union = scx_boolean::BooleanOp::Union;
+    let join = |x: &Brep, y: &Brep| run(|cx| scx_boolean::boolean(x, y, union, cx).unwrap().body);
+    let once = join(&cube, &a);
+    sound(&once, 1008.0, "one box");
+    sound(&join(&once, &b), 1016.0, "one after the other");
+    let all = run(|cx| {
+        scx_boolean::boolean_all(&cube, &[&a, &b], union, cx)
+            .unwrap()
+            .body
+    });
+    sound(&all, 1016.0, "together");
 }

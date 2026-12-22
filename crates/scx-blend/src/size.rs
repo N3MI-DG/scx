@@ -779,9 +779,8 @@ impl Size {
         // tangents there meet, so the point may lie past a support (the pin's #31223), but not
         // on one, where it gives the foot no normal.
         let apart = offsets.iter().any(|r| *r > 0.0);
-        let near = scx_surface::blend::ON_SUPPORT * offsets[0].max(offsets[1]);
-        let on_support =
-            matches!(section, Section::Conic(_)) && offsets.iter().any(|r| r.abs() <= near);
+        let on_support = matches!(section, Section::Conic(_))
+            && !scx_surface::blend::conic_offsets_hold(offsets);
         if !offsets.iter().all(|r| r.is_finite()) || !apart || on_support {
             return Err(SizeError::Folds { edge, offsets });
         }
@@ -980,8 +979,10 @@ pub enum SizeError {
         /// `π` less the wedge: the angle must be below it.
         room: f64,
     },
-    /// The setbacks fold at the wedge: neither offset is above zero, or a conic's is zero (a
-    /// setback the other's times `cos a`), where the point has no normal on that support.
+    /// The setbacks fold at the wedge: neither offset is above zero. Or a conic's is within a
+    /// millionth of the other of zero (a setback the other's times `cos a`): its point lies on
+    /// that support and gives the foot there no normal. The conic itself exists; reading the
+    /// normal from the face is owed (row `PF6626`).
     Folds {
         /// The edge.
         edge: EdgeId,

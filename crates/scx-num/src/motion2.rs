@@ -8,7 +8,7 @@
 //! is only the map of points and vectors and the rule for an arc's angles.
 
 use crate::fmath;
-use crate::vector2d::{Point2, Vec2};
+use crate::vector2d::{Point2, UnitVec2, Vec2};
 
 /// A rigid motion of the plane: a turn about the origin, then a shift. It never reflects, so a
 /// panel keeps its handedness and an arc its sense of turning. Finite by construction: every
@@ -37,6 +37,17 @@ impl Rigid2 {
         }
         let (sin, cos) = fmath::sin_cos(angle);
         Some(Self { cos, sin, shift })
+    }
+
+    /// The turn that takes the x axis to `dir`, whose components are its cosine and sine as they
+    /// are, then the shift `shift`. `None` where the shift is not finite.
+    #[must_use]
+    pub fn along(dir: UnitVec2, shift: Vec2) -> Option<Self> {
+        shift.is_finite().then_some(Self {
+            cos: dir.x,
+            sin: dir.y,
+            shift,
+        })
     }
 
     /// The motion that puts the point `from` on `to` and turns the direction `from_dir` to
@@ -188,6 +199,25 @@ impl Similarity2 {
         (self.vector(p.to_vec()) + self.shift).to_point()
     }
 
+    /// The point that [`Similarity2::point`] takes to `p`: moved back, turned back, scaled back
+    /// and mirrored back, at every scale. Not finite, never a wrong finite point, where the answer
+    /// or `p` less the shift is past `f64`'s range (or within a quarter of its end).
+    #[must_use]
+    pub fn preimage(&self, p: Point2) -> Point2 {
+        let d = p.to_vec() - self.shift;
+        // The square of a scale past 1e154 or below 1e-154 leaves `f64`'s range, so the scale is
+        // divided out in two steps: `(c, s)` over its larger part, then that part.
+        let large = self.cos.abs().max(self.sin.abs());
+        let (c, s) = (self.cos / large, self.sin / large);
+        let square = c * c + s * s;
+        let (c, s) = (c / square, s / square);
+        let y = (c * d.y - s * d.x) / large;
+        Point2::new(
+            (c * d.x + s * d.y) / large,
+            if self.mirrored { -y } else { y },
+        )
+    }
+
     /// The angle of the image of the direction at angle `a` (radians from X): `angle - a`
     /// under a mirror, `angle + a` otherwise. An arc's start maps by it; its sweep is
     /// reversed under a mirror ([`Similarity2::sweep`]).
@@ -295,5 +325,61 @@ mod tests {
         assert_eq!(s.point(p), m.point(p));
         assert_eq!(s.scale(), 1.0);
         assert!(!s.mirrored());
+    }
+
+    /// The preimage undoes the similarity at every scale, turn and mirror, far points included.
+    #[test]
+    fn a_similarity_preimage_gives_each_point_back() {
+        let shift = Vec2::new(185.0, -143.5);
+        for (scale, angle) in [(0.5, 0.0), (2.0, 1.0), (1e-3, -2.5), (1e3, PI)] {
+            for mirrored in [false, true] {
+                let m = Similarity2::new(scale, angle, mirrored, shift).unwrap();
+                for q in [
+                    Point2::ORIGIN,
+                    Point2::new(-40.0, 10.0),
+                    Point2::new(1e6, -3.0),
+                ] {
+                    let back = m.preimage(m.point(q));
+                    let size = q.to_vec().length().max(1.0);
+                    assert!(back.distance(q) <= 1e-9 * size, "{m:?}: {q:?} -> {back:?}");
+                }
+            }
+        }
+    }
+
+    /// A scale whose square is past `f64`'s range at either end has its preimage all the same; an
+    /// answer past the range is not finite.
+    #[test]
+    fn a_preimage_is_right_at_scales_whose_square_is_not() {
+        let at = |scale: f64, angle: f64, p: Point2| {
+            Similarity2::new(scale, angle, false, Vec2::ZERO)
+                .unwrap()
+                .preimage(p)
+        };
+        let near = |a: f64, b: f64| (a - b).abs() <= 4.0 * f64::EPSILON * b.abs();
+        let big = at(1e200, 0.0, Point2::new(1.0, 0.0));
+        assert!(near(big.x, 1e-200) && big.y == 0.0, "{big:?}");
+        let small = at(1e-200, 0.0, Point2::new(1.0, 0.0));
+        assert!(near(small.x, 1e200) && small.y == 0.0, "{small:?}");
+        for scale in [1e-300, 1e-200, 1e200, 1e300] {
+            // (3, 4) scaled and turned a radian.
+            let (sin, cos) = fmath::sin_cos(1.0);
+            let p = Point2::new(
+                scale * (3.0 * cos - 4.0 * sin),
+                scale * (3.0 * sin + 4.0 * cos),
+            );
+            let q = at(scale, 1.0, p);
+            assert!(q.distance(Point2::new(3.0, 4.0)) < 1e-13, "{scale}: {q:?}");
+        }
+        assert!(!at(1e-200, 0.0, Point2::new(1e200, 0.0)).is_finite());
+    }
+
+    #[test]
+    fn a_motion_along_a_direction_turns_x_onto_it() {
+        let (_, dir) = Vec2::new(3.0, 4.0).length_and_unit().unwrap();
+        let m = Rigid2::along(dir, Vec2::new(1.25, -3.5)).unwrap();
+        assert_eq!(m.vector(Vec2::X), *dir);
+        assert_eq!(m.shift(), Vec2::new(1.25, -3.5));
+        assert!(Rigid2::along(dir, Vec2::new(f64::NAN, 0.0)).is_none());
     }
 }

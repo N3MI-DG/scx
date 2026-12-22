@@ -926,8 +926,7 @@ fn conic_factor(w: f64) -> Option<(f64, f64)> {
             w * (phi + w * s) / (s * s * s),
         )
     } else {
-        // acosh by its logarithm: w ≥ 3/2 here, so no cancellation in w + √(w² − 1).
-        let psi = fmath::ln(w + (w * w - 1.0).sqrt());
+        let psi = fmath::acosh(w);
         let s = fmath::sinh(psi);
         (
             w * (w * s - psi) / (s * s * s),

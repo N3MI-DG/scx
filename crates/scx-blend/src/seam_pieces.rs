@@ -1678,7 +1678,8 @@ const TOUCH_SINE: f64 = 0.034_899_496_702_500_97;
 /// a box standing on a sphere whose seam climbs to the box's foot has the seam end at a
 /// corner of the foot, so the round along the side the seam met is one face. A groove's
 /// tip, a vertex blend's corner or a corner where the chain leaves the sphere is no target,
-/// and the seam stays.
+/// and the seam stays. A sphere's NURBS twin (a B-spline face its net proves closed, row
+/// PF6209) is turned alike, read in its parameter ([`SeamTurn::of`]), promotion on or off.
 ///
 /// **The caller's rules** ([`rules_through`]): each joined edge's ends keep the turn rules
 /// and setbacks of the asked edge they were the end of, so a rule at a corner holds whichever
@@ -1983,7 +1984,8 @@ fn across_seams_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
 /// A sphere's seam ending inside a chain (row PF6154, beyond the pin; module docs of
 /// [`off_mitre_tips`], "A sphere's seam"): the first asked edge `e` whose end `v` has, besides
 /// `e`, only its next piece N (asked, between the same two faces, open, running on from `e` at
-/// `v`) and one seam of one of the two faces, a sphere (both the seam's sides on it). The
+/// `v`) and one seam of one of the two faces, a sphere (both the seam's sides on it; or a
+/// B-spline its net proves closed, its turn read in `u`: [`SeamTurn`]). The
 /// seam is the sphere's parameterisation, not a feature: left there it parts the chain at
 /// `v`, and the blend's faces with it (a section across the round at `v`, one face more than
 /// the same solid with its seam elsewhere). The plan turns the seam through the far end of
@@ -2015,19 +2017,21 @@ fn sphere_seam_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
         }
         for v in ends {
             let Some(vx) = body.vertex(v) else { continue };
-            let mut seam_of: Vec<FaceId> = Vec::new();
+            let mut seam_of: Vec<(FaceId, EdgeId)> = Vec::new();
             let mut next: Vec<EdgeId> = Vec::new();
             for x in vx.edges().filter(|x| x.id() != e) {
                 let on = faces_of(&x);
                 match on.as_slice() {
-                    [p, q] if p == q && (*p == f || *p == g) => seam_of.push(*p),
+                    [p, q] if p == q && (*p == f || *p == g) => {
+                        seam_of.push((*p, x.id()));
+                    }
                     _ => next.push(x.id()),
                 }
             }
-            let (&[n], &[sphere]) = (next.as_slice(), seam_of.as_slice()) else {
+            let (&[n], &[(sphere, seam)]) = (next.as_slice(), seam_of.as_slice()) else {
                 continue;
             };
-            let Some(Surface::Sphere(s)) = body.face(sphere).map(|x| x.surface().clone()) else {
+            let Some(about) = SeamTurn::of(body, sphere, seam, v) else {
                 continue;
             };
             let Some(ne) = body.edge(n) else { continue };
@@ -2038,13 +2042,7 @@ fn sphere_seam_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
                 continue;
             }
             // the far end of each piece and its turn from the seam, in turns either way
-            let frame = *s.frame();
-            let turn = |w: VertexId| {
-                let p = body.vertex(w)?.point() - frame.origin();
-                let (x, y) = (p.dot(frame.x().as_vec()), p.dot(frame.y().as_vec()));
-                let t = (fmath::atan2(y, x) / core::f64::consts::TAU).rem_euclid(1.0);
-                Some(t.min(1.0 - t))
-            };
+            let turn = |w: VertexId| about.turn(body, sphere, w);
             let far = |piece: &Edge| {
                 let [a, b] = piece.ends();
                 if a == v { b } else { a }
@@ -2092,6 +2090,88 @@ fn sphere_seam_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
         }
     }
     None
+}
+
+/// How [`sphere_seam_plan`] measures a vertex's turn from a sphere face's seam: about the
+/// sphere's axis, or, for a B-spline face its net proves closed in `u` (a sphere's NURBS
+/// twin, row PF6209), in the net's `u` from the seam at the domain's start (the twin's `u`
+/// is the sphere's angle about its axis, so either reads the same turn).
+enum SeamTurn {
+    /// An analytic sphere's frame.
+    Axis(scx_num::frame::Frame),
+    /// A closed B-spline's `u` domain start and period.
+    Param { start: f64, period: f64 },
+}
+
+impl SeamTurn {
+    /// The measure for face `f` of `body`: an analytic sphere; or a NURBS face its net
+    /// proves closed in `u`, smooth across its cut (row PF6209: the pin reads a closed
+    /// B-spline's seam from its net, `surface/spline_seam.rs` `spline_seam_at`; no
+    /// recognition, so a sphere's NURBS twin is turned with geometry promotion disabled
+    /// too, row PF6194), and its `seam` runs from `v` to a pole, a vertex no other edge with a
+    /// curve ends at: a closed side from rim to rim (a cylinder's NURBS image) is no sphere's,
+    /// and its seam is read where it is. `None` for any other face.
+    fn of(body: &Brep, f: FaceId, seam: EdgeId, v: VertexId) -> Option<Self> {
+        let face = body.face(f)?;
+        let n = match face.surface() {
+            Surface::Sphere(s) => return Some(Self::Axis(*s.frame())),
+            Surface::Nurbs(n) => n,
+            _ => return None,
+        };
+        let pole = body.edge(seam)?.ends().into_iter().find(|&w| w != v)?;
+        let curved = |x: Edge<'_>| !matches!(x.shape(), EdgeShape::Collapsed);
+        if body
+            .vertex(pole)?
+            .edges()
+            .any(|x| x.id() != seam && curved(x))
+        {
+            return None;
+        }
+        // the period the net is proved to close with, smooth across its cut, as the seam's
+        // move reads it (`scx_brep::seam`)
+        let period = std::sync::Arc::clone(n)
+            .with_smooth_periods()
+            .period(scx_nurbs_surface::ParamAxis::U)?;
+        Some(Self::Param {
+            start: n.domain().x_min(),
+            period,
+        })
+    }
+
+    /// The turn of vertex `w` from the seam of face `f`, in turns either way (`0..=0.5`).
+    /// About the axis from the vertex's point; in `u` from the vertex's place on the face
+    /// (a use of the face starting there). `None` where `w` is not on the face so.
+    fn turn(&self, body: &Brep, f: FaceId, w: VertexId) -> Option<f64> {
+        let t = match self {
+            Self::Axis(frame) => {
+                let p = body.vertex(w)?.point() - frame.origin();
+                let (x, y) = (p.dot(frame.x().as_vec()), p.dot(frame.y().as_vec()));
+                fmath::atan2(y, x) / core::f64::consts::TAU
+            }
+            Self::Param { start, period } => {
+                let u = body
+                    .face(f)?
+                    .loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .find_map(|u| {
+                        if u.start().id() != w {
+                            return None;
+                        }
+                        let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
+                            return None;
+                        };
+                        let s = match u.sense() {
+                            scx_num::frame::Sense::Forward => interval.min(),
+                            scx_num::frame::Sense::Reversed => interval.max(),
+                        };
+                        Some(curve.point(s).x)
+                    })?;
+                (u - start) / period
+            }
+        }
+        .rem_euclid(1.0);
+        Some(t.min(1.0 - t))
+    }
 }
 
 /// The pin's `seam_pieces::chain_end`: the far vertex of `e`, or else of `n` (two pieces of

@@ -1540,7 +1540,10 @@ pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: 
 /// `corners`, `CornerRefused`), before its session takes the rounds in passes; so here,
 /// before [`Fallback::ConcaveFirst`]'s passes take the corner apart. A chord or chamfer at
 /// the corner is left to its own route (the pin refuses a chamfer's setback before it reads
-/// a corner).
+/// a corner). The crossing of two convex ridges with all eight rounds is set back by its own
+/// route, asked or not ([`crate::mixed::convex_nxn::sets_back`], row `PF5994`; the pin builds
+/// no such corner), so a setback asked there is taken: read by [`setbacks`], which refuses
+/// one under the least or past the edge's room by name.
 pub(crate) fn mixed_setback(
     body: &Brep,
     plan: &Plan,
@@ -1558,6 +1561,7 @@ pub(crate) fn mixed_setback(
             .iter()
             .any(|&e| ask_of(plan, asks, e).is_none_or(|a| a.section == Section::Chord))
         && !smooth_mixed(body, plan, asks, corner)
+        && !crate::mixed::convex_nxn::sets_back(body, plan, asks, corner, opts)
 }
 
 /// Whether every edge at `corner`, three or more, carries a round of a Gⁿ section along a
@@ -2080,6 +2084,22 @@ fn chord_corner(
         // three chamfers of one convexity at a vertex of three edges, a support curved (the
         // pin's bevel N x N corner, `calc_fillet_int_2_fillets`): they meet on their sections
         // from each support's crossing ([`crate::turn::curved_apex`])
+        CornerRoute::Built(event)
+    } else if corner.kind() == CornerKind::Turn
+        && !law
+        && blended.iter().all(|&e| is_arc(body, e))
+        && blended.iter().any(|&e| crease_takes(body, plan, e))
+        && crate::crease::crease_shaped(body, plan, body.resolution().approx().mm())
+    {
+        // a turn one of whose chords or chamfers the crease trim takes (row PF6244: a chamfer
+        // wider than its face's bridge to the rim, off that face, its neighbours leaving across
+        // the rim): the trim cuts the turned regions where they meet and builds the corner with
+        // them, as the pin's cliff overflow trims its sheets at the creases
+        // (`trim_at_creases`). No rail of the off chain reaches the vertex, so the turn's own
+        // tests below cannot read it. Only a turn of two arcs, whose regions the trim cuts on
+        // each other's walls, in a plan whose every edge the trim takes: anywhere else it is
+        // the corner that is not built, and the refusal names it (two cylinders' joint, the
+        // case lab's `two_cylinders`; the straight rims of its `slit_in_block`)
         CornerRoute::Built(event)
     } else if event == CornerEvent::Setback
         || law
@@ -2770,7 +2790,8 @@ const CONCAVITY_LIMIT_DEG: f64 = 2.0;
 /// (the pin's `check_face_complimentary_corner_concavity`): its angle there is past a half
 /// turn by more than [`CONCAVITY_LIMIT_DEG`]. The angle's sine is read off the face's loop at
 /// `v` about the support's normal there, as [`reflex_at`] reads a plane's: the loop arriving
-/// along one rounded edge and leaving along the other turns right by it. `false` where the
+/// along one rounded edge and leaving along the other, past a seam of the support between them
+/// ([`past_seams`]), turns right by it. `false` where the
 /// vertex has other edges, the two share no support, or the loop or the normal cannot be read.
 ///
 /// # Errors
@@ -2843,7 +2864,7 @@ pub(crate) fn concave_turn(
     };
     let mut found = None;
     for u in f.uses().filter(|u| u.end().id() == v) {
-        let (x, y) = (u.edge().id(), u.next().edge().id());
+        let (x, y) = (u.edge().id(), past_seams(f, u, v).edge().id());
         if !(edges.contains(&x) && edges.contains(&y) && x != y) {
             continue;
         }
@@ -2860,6 +2881,31 @@ pub(crate) fn concave_turn(
         });
     }
     Ok(found.filter(|t| t.arrive.1.cross(t.leave.1).dot(n) < -CONCAVITY_LIMIT_DEG.to_radians()))
+}
+
+/// The use of `face`'s loop leaving `v` after `u` arrives there, past any seam of the face that
+/// ends at `v`: the loop runs out along such a seam and back in along its other use, so the face
+/// goes on across it and its corner is between the edges either side (row `PF6352`, a box's
+/// corner on the seam of the sphere it stands on; the pin's #35498 finds that seam read as one
+/// more edge of the corner).
+fn past_seams<'b>(
+    face: scx_brep::Face<'b>,
+    u: scx_brep::Use<'b>,
+    v: VertexId,
+) -> scx_brep::Use<'b> {
+    let mut on = u.next();
+    // each step passes one seam at `v`, so no more steps than the face has uses
+    for _ in face.uses() {
+        // the edge's other use, coming back to `v` (`on` leaves it): none where it is no seam
+        let back = face
+            .uses()
+            .find(|w| w.edge().id() == on.edge().id() && w.end().id() == v);
+        let Some(back) = back.filter(|_| on.end().id() != v) else {
+            break;
+        };
+        on = back.next();
+    }
+    on
 }
 
 /// A support's concave corner between two blended edges ([`concave_turn`]).
@@ -3100,6 +3146,19 @@ fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
             Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
             Overflow::Unsettled { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => false,
         })
+}
+
+/// Whether `e` is an arc of a circle.
+fn is_arc(body: &Brep, e: EdgeId) -> bool {
+    body.edge(e).is_some_and(|e| {
+        matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    })
 }
 
 /// The planned chain holding `e`.
@@ -5460,7 +5519,8 @@ pub enum SetbackError {
     },
     /// The asked setback reaches past the edge's room: its length less the far end's claim
     /// (the setback asked there, or where the far corner's rails cut the round) and the fit
-    /// margin (the pin's `SetbackTooLong`, #13649).
+    /// margin (the pin's `SetbackTooLong`, #13649). Where one end is asked and the other not,
+    /// the largest is always the asked end's.
     TooLong {
         /// The edge.
         edge: EdgeId,
@@ -5785,6 +5845,7 @@ pub(crate) fn closed_setbacks(
             rails: mine,
             least,
             into,
+            ..
         } = clearing(body, plan, asks, blended, e, v)?;
         let r = mine.radius;
         let default = (1.5 * r).max(least + 0.25 * r);
@@ -5814,7 +5875,12 @@ pub(crate) fn closed_setbacks(
             // `build_setback_fill`'s overflow refusal; row `PF1286`)
             None => {
                 let largest = room(body, plan, asks, opts, e, v)?;
-                default_within(e, default, largest, r, least)?
+                let far = body
+                    .edge(e)
+                    .map(scx_brep::Edge::ends)
+                    .map(|[a, b]| if a == v { b } else { a });
+                let theirs = far.filter(|&w| w != v).and_then(|w| opts.asked(e, w));
+                default_within(e, default, largest, r, least, theirs)?
             }
         };
         // on the edge's line, which the round's surface is about (row PF5999)
@@ -6003,8 +6069,11 @@ struct Clearing {
     /// Its rails at `v`.
     rails: Rails,
     /// The least setback along `e` at which its section clears the rails of the edges
-    /// beside it on its faces.
+    /// beside it on its faces: the larger of `stations`.
     least: f64,
+    /// On each face (fin order), the distance along `e` from `foot` at which its rail meets
+    /// the rail of the edge beside it there (row `PF5994`).
+    stations: [f64; 2],
     /// On each face, the unit direction into it square to `e`.
     into: [Vec3; 2],
 }
@@ -6036,7 +6105,10 @@ fn clearing(
     let mine = rails(e)?;
     let mut least = 0.0_f64;
     let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
-    for ((slot, face), [ai, bi]) in into.iter_mut().zip(faces).zip(mine.line) {
+    let mut stations = [0.0_f64; 2];
+    for (((slot, station), face), [ai, bi]) in
+        into.iter_mut().zip(&mut stations).zip(faces).zip(mine.line)
+    {
         if !body
             .face(face)
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
@@ -6065,7 +6137,8 @@ fn clearing(
         if !(slope > 1e-12) {
             return Err(SetbackError::NeverClears { edge: e, beside: j });
         }
-        least = least.max(reach / slope);
+        *station = reach / slope;
+        least = least.max(*station);
         // the rail lies on the face: past the edge's line from `j` where the angle is reflex
         *slot = into_face(body, face, e, v)?;
     }
@@ -6075,27 +6148,76 @@ fn clearing(
         faces,
         rails: mine,
         least,
+        stations,
         into,
     })
+}
+
+/// Where round `e`'s rails at `corner`'s vertex meet the rails beside them (row `PF5994`):
+/// its faces (fin order) and on each the distance along `e` of the crossing, from the
+/// vertex's foot on `e`'s line ([`foot_away`], the foot the round's sections stand on, row
+/// `PF5999`). The larger is the round's least setback ([`setbacks`]).
+///
+/// # Errors
+///
+/// As [`least_setback`]'s closed form.
+pub(crate) fn crossing_stations(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    e: EdgeId,
+) -> Result<([FaceId; 2], [f64; 2]), SetbackError> {
+    let c = clearing(body, plan, asks, corner.blended(), e, corner.vertex())?;
+    Ok((c.faces, c.stations))
+}
+
+/// Round `e`'s rails at its end `v` as lines on its faces (fin order): on each, the rail's
+/// distance from the edge's line at `x` along it from `v`'s foot, `alpha + beta x`
+/// ([`rails_at`]), with the unit direction into the face square to `e`.
+///
+/// # Errors
+///
+/// As [`rails_at`]; [`SetbackError::NotLine`] where `e` is no line at `v`.
+pub(crate) fn rail_lines(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    v: VertexId,
+) -> Result<[(FaceId, [f64; 2], Vec3); 2], SetbackError> {
+    let rails = rails_at(body, plan, asks, &[e], e, v)?;
+    let mut out = [(rails.faces[0], [0.0; 2], Vec3::new(0.0, 0.0, 0.0)); 2];
+    for ((slot, face), line) in out.iter_mut().zip(rails.faces).zip(rails.line) {
+        *slot = (face, line, into_face(body, face, e, v)?);
+    }
+    Ok(out)
 }
 
 /// The rule's `default` setback along round `e` of radius `r` held to its `room` less a
 /// quarter of the radius (the pin's `set_backs` unasked: `fit = room - 0.25 r`, the setback
 /// shrunk to it where longer): [`SetbackError::TooLong`] naming the room where that is under
 /// the `least`, where the rounds beside the edge cross past its room (the pin's `fits` false,
-/// refused by `build_setback_fill` as overflowing).
+/// refused by `build_setback_fill` as overflowing). Where the far end's `asked` setback takes
+/// the room, the one to shorten is that one, so the largest that end may ask is named: what
+/// leaves this end its least and the quarter (row `PF5994`).
 pub(crate) fn default_within(
     e: EdgeId,
     default: f64,
     room: f64,
     r: f64,
     least: f64,
+    asked: Option<Length>,
 ) -> Result<f64, SetbackError> {
     let d = default.min(room - 0.25 * r);
     if !(d >= least) {
+        // none positive: the edge holds no setback at the far end either
+        let theirs = asked
+            .map(|a| a.mm() + room - 0.25 * r - least)
+            .filter(|x| *x > 0.0);
         return Err(SetbackError::TooLong {
             edge: e,
-            largest: Length::from_mm(room),
+            largest: Length::from_mm(theirs.unwrap_or(room)),
         });
     }
     Ok(d)
@@ -6159,6 +6281,45 @@ pub(crate) fn room_and_cut(
         length - claim - ROOM_MARGIN * crate::chain::accuracy(body, edge),
         cut,
     ))
+}
+
+/// The least of round `e` that `corner` holds where none is asked there (row `PF5994`): its
+/// least setback and a quarter of its radius ([`default_within`]).
+///
+/// # Errors
+///
+/// As [`least_setback`]'s closed form.
+pub(crate) fn unasked_least(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    e: EdgeId,
+) -> Result<f64, SetbackError> {
+    let c = clearing(body, plan, asks, corner.blended(), e, corner.vertex())?;
+    Ok(c.least + 0.25 * c.rails.radius)
+}
+
+/// The room line round `e` holds for its setbacks at both its ends together (row `PF5994`):
+/// its length less [`ROOM_MARGIN`] of its tolerances, as [`room`] keeps short of the far
+/// claim. A closed edge has none.
+///
+/// # Errors
+///
+/// [`SetbackError::NotLine`] for an edge not in the body, [`SetbackError::NoVertex`] for its
+/// ends.
+pub(crate) fn span_room(body: &Brep, e: EdgeId) -> Result<f64, SetbackError> {
+    let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
+    let [a, b] = edge.ends();
+    let point = |x: VertexId| {
+        body.vertex(x)
+            .map(scx_brep::Vertex::point)
+            .ok_or(SetbackError::NoVertex { vertex: x })
+    };
+    if a == b {
+        return Err(SetbackError::NotLine { edge: e });
+    }
+    Ok((point(b)? - point(a)?).length() - ROOM_MARGIN * crate::chain::accuracy(body, edge))
 }
 
 /// An edge's rails at a corner: on each face (fin order) the rail's distance from the edge

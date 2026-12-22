@@ -157,6 +157,81 @@ impl Surface {
         })
     }
 
+    /// Which way every normal ([`Surface::normal`]'s sense) over `uv` faces about `direction`:
+    /// `Some(true)` where each is proved within a quarter turn of it, `Some(false)` where each
+    /// is proved within one of `-direction`. A piece whose cone lies on one side is not split
+    /// further, so where only the side is asked this takes far fewer pieces than
+    /// [`Surface::normal_angle_over`], whose cones are narrowed to [`FINE_ANGLE`] (row
+    /// `PF5994`).
+    ///
+    /// `None` for a direction of no length or not finite, a `uv` not finite, two pieces facing
+    /// two ways, or a piece split [`ANGLE_SPLITS`] times whose cone is not proved on one side
+    /// (or that has none).
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] when `budget` (one unit per piece) runs out,
+    /// [`SurfaceError::Stopped`] when `stop` is set.
+    pub fn normal_side_over(
+        &self,
+        uv: Extent2d,
+        direction: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, SurfaceError> {
+        let Some(d) = scaled(direction) else {
+            return Ok(None);
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return Ok(None);
+        }
+        let rescaled = match self {
+            Self::Nurbs(n) => rescale(n),
+            Self::Procedural(p) => p.exact_net().and_then(rescale),
+            _ => None,
+        };
+        let surface = rescaled.as_ref().unwrap_or(self);
+        let net = match surface {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        let split_v = !matches!(self, Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_));
+        let mut stack: Vec<(Extent2d, usize)> = Vec::new();
+        for x in cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U))) {
+            for y in cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V))) {
+                if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
+                    stack.push((r, 0));
+                }
+            }
+        }
+        let mut way = None;
+        while let Some((r, depth)) = stack.pop() {
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            budget.charge(1).map_err(SurfaceError::Exhausted)?;
+            let here = surface.piece_cone(r).and_then(|(a, h)| {
+                let theta = fmath::atan2(a.cross(d).length(), a.dot(d));
+                let up = theta * (1.0 + gamma(8)) + gamma(8) + h;
+                let down = theta * (1.0 - gamma(8)) - gamma(8) - h;
+                if up < FRAC_PI_2 {
+                    Some(true)
+                } else if down > FRAC_PI_2 {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            match here {
+                Some(w) if way.is_none_or(|x| x == w) => way = Some(w),
+                Some(_) => return Ok(None),
+                None if depth >= ANGLE_SPLITS => return Ok(None),
+                None => stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1))),
+            }
+        }
+        Ok(way)
+    }
+
     /// Whether the normal `S_u x S_v` is proved nonzero at every point of the surface over
     /// `uv` but the pieces `outside` proves need none: the box is cut at a net's knot lines
     /// and each piece has a cone ([`Surface::normal_cone_over`]'s), a piece with none split,

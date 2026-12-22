@@ -7,7 +7,7 @@
 //!
 //! The formulas are chosen so nothing cancels badly: `e^z = 2^k (1 + t)` with `t` from the
 //! series of `e^r - 1` at `r 2^-s` and `s` doublings; `ln` from `2 atanh((m-1)/(m+1))`;
-//! `sinh`, `cosh` and `tanh` from `E = e^|x| - 1`; the trigonometric functions from an
+//! `sinh`, `cosh` and `tanh` from `E = e^|x| - 1`, their inverses from `ln(1 + t)`; the trigonometric functions from an
 //! exact Payne-Hanek reduction with as many bits of `2/pi` as the precision needs, then
 //! their series; the inverse ones from one arctangent series after three halvings of the
 //! argument. Every step loses at most a few units of `2^(1 - 64p)`, which the error
@@ -146,7 +146,11 @@ pub(super) fn ln_parts(x: f64, p: usize) -> (i64, Big) {
         e += 1;
     }
     let mb = Big::from_f64(m, p);
-    let s = mb.sub(one(p)).div(mb.add(one(p)));
+    (e, twice_atanh(mb.sub(one(p)).div(mb.add(one(p))), p))
+}
+
+/// `2 atanh(s)` for `|s| < 0.172`, by its series.
+fn twice_atanh(s: Big, p: usize) -> Big {
     let s2 = s.mul(s);
     let mut sum = s;
     let mut term = s;
@@ -160,7 +164,7 @@ pub(super) fn ln_parts(x: f64, p: usize) -> (i64, Big) {
         sum = sum.add(q);
         n += 1;
     }
-    (e, sum.mul_pow2(1))
+    sum.mul_pow2(1)
 }
 
 /// `ln x` in [`Big`], for a finite positive `x`.
@@ -174,6 +178,86 @@ pub(super) fn ln_big(x: f64, p: usize) -> Big {
 #[inline(never)]
 pub(super) fn ln(x: f64) -> f64 {
     ziv(C, |p| ln_big(x, p))
+}
+
+/// `ln(1 + t)` for `t > -1`, relative error a few units, also for small `t`.
+///
+/// Below 1/4, `2 atanh(t / (t + 2))`. Above, `1 + t = 2^k m` with `m` in `[1/2, 1)`, and
+/// `ln m = ln c + 2 atanh((m - c) / (m + c))` for `c` the double next to `m`: the sum
+/// `k ln 2 + ln m` is at least 0.22, so it cancels under three bits.
+fn ln1p_big(t: Big, p: usize) -> Big {
+    let m = t.add(one(p));
+    if t.exponent() <= -2 {
+        return twice_atanh(t.div(m.add(one(p))), p);
+    }
+    let k = m.exponent();
+    let m = m.mul_pow2(-k);
+    let c = m.to_f64();
+    let cb = Big::from_f64(c, p);
+    let rest = twice_atanh(m.sub(cb).div(m.add(cb)), p);
+    ln2_times(k, p).add(ln_big(c, p)).add(rest)
+}
+
+/// `e^x - 1`, correctly rounded, for a finite nonzero `x`.
+#[cold]
+#[inline(never)]
+pub(super) fn exp_m1(x: f64) -> f64 {
+    ziv(C, |p| expm1(Big::from_f64(x, p), p))
+}
+
+/// `ln(1 + x)`, correctly rounded, for a finite nonzero `x > -1`.
+#[cold]
+#[inline(never)]
+pub(super) fn ln_1p(x: f64) -> f64 {
+    ziv(C, |p| ln1p_big(Big::from_f64(x, p), p))
+}
+
+/// `ln x / ln base`, correctly rounded, for finite positive `x` and `base`, neither of them 1.
+///
+/// The ladder always decides: a quotient halfway between two doubles would be `m / 2^q`
+/// with `m` odd and above `2^53`, so `x^(2^q) = base^m` and `x` would be the `m`-th power
+/// of a rational other than 1, which no double is.
+#[cold]
+#[inline(never)]
+pub(super) fn log(x: f64, base: f64) -> f64 {
+    ziv(C, |p| ln_big(x, p).div(ln_big(base, p)))
+}
+
+/// `asinh x`, correctly rounded, for a finite nonzero `x`:
+/// `ln(1 + a + a^2 / (1 + sqrt(1 + a^2)))`, `a = |x|`.
+#[cold]
+#[inline(never)]
+pub(super) fn asinh(x: f64) -> f64 {
+    let r = ziv(C, |p| {
+        let a = Big::from_f64(x.abs(), p);
+        let a2 = a.mul(a);
+        let root = a2.add(one(p)).sqrt();
+        ln1p_big(a.add(a2.div(root.add(one(p)))), p)
+    });
+    if x < 0.0 { -r } else { r }
+}
+
+/// `acosh x`, correctly rounded, for a finite `x > 1`: `ln(1 + d + sqrt(d (x + 1)))`,
+/// `d = x - 1`.
+#[cold]
+#[inline(never)]
+pub(super) fn acosh(x: f64) -> f64 {
+    ziv(C, |p| {
+        let x = Big::from_f64(x, p);
+        let d = x.sub(one(p));
+        ln1p_big(d.add(d.mul(x.add(one(p))).sqrt()), p)
+    })
+}
+
+/// `atanh x`, correctly rounded, for `0 < |x| < 1`: `ln(1 + 2a / (1 - a)) / 2`, `a = |x|`.
+#[cold]
+#[inline(never)]
+pub(super) fn atanh(x: f64) -> f64 {
+    let r = ziv(C, |p| {
+        let a = Big::from_f64(x.abs(), p);
+        ln1p_big(a.mul_pow2(1).div(one(p).sub(a)), p).mul_pow2(-1)
+    });
+    if x < 0.0 { -r } else { r }
 }
 
 /// `log2 x`, correctly rounded, for a finite positive `x`.

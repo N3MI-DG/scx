@@ -460,3 +460,71 @@ fn a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form() {
         sound(out, Scope::Full);
     }
 }
+
+/// The step with its lower left cut away up to `x = w`, below `z = 5`: the wall `x = w` leaves
+/// an upright convex edge on the front face, beside the reflex corner at `(15, 0, 10)`.
+fn step_cut_away(w: f64) -> Brep {
+    let q = [
+        [w, 0.0],
+        [30.0, 0.0],
+        [30.0, 10.0],
+        [15.0, 10.0],
+        [15.0, 20.0],
+        [0.0, 20.0],
+        [0.0, 5.0],
+        [w, 5.0],
+    ]
+    .map(|[x, z]| Point2::new(x, z));
+    let doc = Document::default();
+    let sides = (0..8).map(|i| Segment::line(q[i], q[(i + 1) % 8]));
+    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let span = Span::new(mm(-20.0), mm(0.0));
+    made::extrude(&region, &frame.unwrap(), span, &doc)
+        .unwrap()
+        .body
+}
+
+/// Row PF6244 (t2): a third round, 1 on the edge `x = w` under the reflex corner where the
+/// rounds 12 and 1 cross ([`a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form`]).
+/// The corner's piece fills `14 < x < 15` under `z = 10`; the third region `w < x < w + 1`
+/// under `z = 5` meets neither round's own region (`x > 15`, and `z > 10`). Past the piece
+/// (`w + 1 < 14`) the three are apart and the volume is the closed form less the block cut away
+/// and the third round's own; entering the piece alone it is refused. Before the row each
+/// round was compared as run on by the corner's whole reach (37 here), and both were refused.
+#[test]
+fn a_third_round_is_compared_with_the_corners_piece_itself() {
+    let asked = |w: f64| {
+        let body = step_cut_away(w);
+        let [x, z, third] =
+            [p(22.5, 0.0, 10.0), p(15.0, 0.0, 15.0), p(w, 0.0, 2.5)].map(|q| edge_at(&body, q));
+        let small = BlendAsk {
+            edges: vec![z, third],
+            ..ask(z, 1.0)
+        };
+        run(&body, &[ask(x, 12.0), small])
+    };
+    for w in [11.0, 12.9] {
+        let got = asked(w).unwrap_or_else(|e| panic!("{w}: {e:?}"));
+        let out = &got.done.body;
+        let want = step_past_truth([12.0, 1.0]) - 100.0 * w - 5.0 * CUT;
+        let v = vol(out);
+        assert!((v - want).abs() <= 1e-11 * want, "{w}: {v} {want}");
+        sound(out, Scope::Full);
+    }
+    let got = asked(13.8);
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Unrolled {
+                why: scx_blend::RollWhy::Interacts { .. },
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+}

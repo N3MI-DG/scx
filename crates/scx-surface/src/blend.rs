@@ -461,8 +461,23 @@ struct Uncut {
 }
 
 /// How near a support, of the larger offset, the point of a conic's two offsets counts as on
-/// it: nearer, its direction to the foot is rounding (a direction error of about 1e-15 over it).
-pub const ON_SUPPORT: f64 = 1e-6;
+/// it: a cutoff on conditioning, not a fold. The conic's tangent at a foot is read square to
+/// the direction from that point, which is off by about 1e-15 over this ratio; at zero there is
+/// no such direction, though the feet and the conic are well defined.
+const ON_SUPPORT: f64 = 1e-6;
+
+/// Whether a conic can be built from its two signed `offsets` ([`Size::Offsets`]): both finite,
+/// one above zero, and the point they are of clear of both supports, on either side
+/// (a conic's tangents are read from it). The one test of [`Blend::new`] and of a size's
+/// reading at the wedge.
+#[must_use]
+pub fn conic_offsets_hold(offsets: [f64; 2]) -> bool {
+    let larger = offsets[0].max(offsets[1]);
+    larger > 0.0
+        && offsets
+            .iter()
+            .all(|r| r.is_finite() && r.abs() > ON_SUPPORT * larger)
+}
 
 impl Blend {
     /// The blend between `supports`, its stations in the planes square to `spine`, of
@@ -484,13 +499,17 @@ impl Blend {
         // feet are the rails stands outside the wedge, or on a support, while its feet stay
         // apart on their supports; its larger offset is positive. A conic's may too (the pin's
         // #31223), its apex where the tangents at the feet meet whichever side the point lies;
-        // on a support ([`ON_SUPPORT`]) the point gives that foot no normal. Every other size
+        // on a support ([`conic_offsets_hold`]) the point gives that foot no normal. Every other size
         // stands off both supports.
         let conic = matches!(section, Section::Conic(_));
         let signed = matches!(size, Size::Offsets(_)) && (conic || section == Section::Chord);
+        if conic && signed && !conic_offsets_hold(size.lengths().map(Length::mm)) {
+            let [a, b] = size.lengths();
+            let nearer = if a.mm().abs() <= b.mm().abs() { a } else { b };
+            return Err(BlendError::SizeNotPositive { size: nearer });
+        }
         for l in size.lengths() {
-            let off = !conic || l.mm().abs() > ON_SUPPORT * size.length().mm();
-            let ok = l.mm().is_finite() && ((signed && off) || l.mm() > 0.0);
+            let ok = l.mm().is_finite() && (signed || l.mm() > 0.0);
             if !ok {
                 return Err(BlendError::SizeNotPositive { size: l });
             }

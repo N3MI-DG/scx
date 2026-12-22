@@ -7,7 +7,8 @@
 //! **The corners.** A vertex of exactly three edges, all asked, each a circle round of one
 //! radius along a line between two planes. Two of them (the pair) share the plane `A` and
 //! one radius `r`; the third (`odd`, radius `R`) lies between the pair's other faces and stands
-//! square to `A`. `2 theta` is the angle between the pair's edges at the vertex.
+//! square to `A`, or leans on it where `R > r` in one convexity. `2 theta` is the angle between
+//! the pair's edges at the vertex.
 //!
 //! - **Both convexities**: the odd round bends the other way from the pair. Rounding `odd`
 //!   first leaves on `A` an arc of radius `R` tangent to both pair edges; rounding the pair
@@ -19,7 +20,11 @@
 //! - **One convexity, unequal radii** (`R != r`): rounding `odd` first leaves the arc of
 //!   radius `R` on `A`; rounding the pair and the arc at `r` builds the torus of major radius
 //!   `R - r` and minor `r` where `R > r`, or the tight corner (row `PF102`, [`crate::tight`])
-//!   where `R < r`. Three distinct radii stay the setback; three equal ones the ball, except
+//!   where `R < r`. Where `R > r` the odd edge may lean (row `PF4949`, the pin's #31628: the
+//!   upright edge between two drafted walls of a pocket): its cylinder meets `A` in an arc of
+//!   an ellipse, still tangent to both pair edges, and the second pass rolls `r` round that
+//!   foot as along any other edge, in place of the torus. A leaning odd edge with `R < r`
+//!   stays the setback. Three distinct radii stay the setback; three equal ones the ball, except
 //!   (row `PF5591`, the pin's #34256 `overflowing_equal_odd_slot`) a convex corner whose one
 //!   edge square to the other two is no longer than the radius and ends on a cliff (its far
 //!   vertex meets other edges, none concave): that edge goes first and the second pass rolls
@@ -41,6 +46,7 @@
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -53,8 +59,8 @@ use scx_num::units::Accuracy;
 use scx_nurbs::Approach;
 use scx_surface::SurfaceError;
 
-/// How near square (a cosine) the odd edge must stand to both pair edges (the pin's `1e-6`):
-/// the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
+/// How near square (a cosine) to both pair edges the odd edge stands square to `A` (the pin's
+/// `1e-6`): the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
 const SQUARE: f64 = 1e-6;
 
 /// The least sine and cosine of the half wedge taken (the pin's `1e-4`).
@@ -418,7 +424,8 @@ fn bends_both_ways(k: [f64; 2], r: f64, tol: f64) -> bool {
 /// A corner read as a saddle before the room checks across corners.
 struct Candidate {
     corner: SaddleCorner,
-    setback: f64,
+    /// How far the odd round reaches along each of the corner's pair edges from the vertex.
+    setback: [f64; 2],
     /// An equal-radius convex corner whose ball reaches the odd edge's far cliff end (the
     /// pin's `overflows_odd`): the second pass takes the odd round whole on purpose.
     overflows: bool,
@@ -494,7 +501,7 @@ pub(crate) fn saddle(
             Some((body.vertex(a)?.point() - body.vertex(b)?.point()).length())
         })
     };
-    let fits = |e: EdgeId, need: f64| length(e).is_some_and(|len| need + ROOM * tol < len);
+    let fits = |e: EdgeId, need: f64| length(e).is_some_and(|len| roomy(need, len, tol));
     let mut dropped: Vec<EdgeId> = Vec::new();
     for c in &candidates {
         let o = c.corner.odd;
@@ -506,8 +513,9 @@ pub(crate) fn saddle(
         let crowded = c.corner.pair.iter().any(|&p| {
             let back: f64 = candidates
                 .iter()
-                .filter(|x| x.corner.pair.contains(&p))
-                .map(|x| x.setback)
+                .flat_map(|x| x.corner.pair.into_iter().zip(x.setback))
+                .filter(|&(e, _)| e == p)
+                .map(|(_, back)| back)
                 .sum();
             !fits(p, back)
         });
@@ -639,7 +647,7 @@ fn overflowing_odd(
 }
 
 /// The corner at `v` of the three asked edges `blended` read as a saddle corner, with its odd
-/// round's setback `R cot(theta)` along the pair; `None` where it is not one (module docs).
+/// round's setback along each of the pair (`R cot(theta)`, or [`leaning_setbacks`]); `None` where it is not one (module docs).
 /// `overflow` is the corner's [`overflowing_odd`] slot.
 fn candidate(
     body: &Brep,
@@ -714,7 +722,10 @@ fn candidate(
         return None;
     }
     let (d_odd, d_a, d_b) = (read.get(odd)?.1, read.get(a)?.1, read.get(b)?.1);
-    if !(d_odd.dot(d_a).abs() <= SQUARE && d_odd.dot(d_b).abs() <= SQUARE) {
+    let lean = [d_odd.dot(d_a), d_odd.dot(d_b)];
+    let square = lean.iter().all(|c| c.abs() <= SQUARE);
+    // an equal overflowing corner has R = r, so it stays square
+    if !square && (mixed || big_r <= r) {
         return None;
     }
     // the half wedge from the pair's angle: cos 2θ = d_a · d_b
@@ -731,7 +742,11 @@ fn candidate(
             return None;
         }
     }
-    let setback = big_r * cos_t / sin_t;
+    let setback = if square {
+        [big_r * cos_t / sin_t; 2]
+    } else {
+        leaning_setbacks(big_r, d_odd, [d_a, d_b])?
+    };
     let length = |e: EdgeId| {
         body.edge(e).and_then(|edge| {
             let [s, t] = edge.ends();
@@ -740,7 +755,8 @@ fn candidate(
         })
     };
     let (ea, eb) = (*edges.get(a)?, *edges.get(b)?);
-    if !(setback + ROOM * tol < length(ea)? && setback + ROOM * tol < length(eb)?) {
+    let [back_a, back_b] = setback;
+    if !(roomy(back_a, length(ea)?, tol) && roomy(back_b, length(eb)?, tol)) {
         return None;
     }
     Some(Candidate {
@@ -754,6 +770,49 @@ fn candidate(
         setback,
         overflows,
     })
+}
+
+/// Whether an edge of length `len` runs on past `need` by the room a pass leaves ([`ROOM`]).
+fn roomy(need: f64, len: f64, tol: f64) -> bool {
+    need + ROOM * tol < len
+}
+
+/// How far a leaning odd round of radius `big_r` reaches along each pair edge from the vertex:
+/// its rail on a wall runs along the odd edge at `R cot(alpha / 2)` from it, `alpha` the walls'
+/// angle measured square to the odd edge, and crosses the pair edge on that wall, which stands
+/// at the sine of its own angle with the odd edge to it. `d_odd` and `pair` are the edges' unit
+/// directions from the vertex. Square, both are `R cot(theta)`. `None` where an angle is too
+/// thin to read ([`HALF_WEDGE`]).
+///
+/// The sines are lengths, never `1 - cos^2`: `|Z x A|` and `|Z x B|` for the pair edges' angles
+/// with the odd edge `Z`, and half the length of the difference and of the sum of those two
+/// crosses, made unit, for the sine and cosine of `alpha / 2`. Read from cosines, a thin angle
+/// keeps only the square root of the rounding: at sine 1.01e-4 and `alpha` 2.4e-4 the reach came
+/// out 3.6 per cent short (the pin's reading, bug:pin-saddle-room-from-cosines). Each reach is
+/// given at the most its rounding leaves it, so a pair edge whose room that rounding does not
+/// settle has none.
+fn leaning_setbacks(big_r: f64, d_odd: Vec3, pair: [Vec3; 2]) -> Option<[f64; 2]> {
+    let [cross_a, cross_b] = pair.map(|d| d_odd.cross(d));
+    let [sin_a, sin_b] = [cross_a.length(), cross_b.length()];
+    if !(sin_a > HALF_WEDGE && sin_b > HALF_WEDGE) {
+        return None;
+    }
+    let (square_a, square_b) = (cross_a * (1.0 / sin_a), cross_b * (1.0 / sin_b));
+    let sin_half = (square_a - square_b).length() / 2.0;
+    let cos_half = (square_a + square_b).length() / 2.0;
+    if !(sin_half > HALF_WEDGE && cos_half > HALF_WEDGE) {
+        return None;
+    }
+    // the unit directions (four roundings each, one division more) and their cross (three) put
+    // it within a few units of rounding of true, absolutely, so its length and direction within
+    // that over the sine; the halves take the mean of the two directions'. Every guard above
+    // passed, so `off` is under 1e-6
+    let unit = gamma(16);
+    let (off_a, off_b) = (unit / sin_a, unit / sin_b);
+    let off_half = f64::midpoint(off_a, off_b) + unit;
+    let off_rail = off_half / sin_half + off_half / cos_half + unit;
+    let rail = big_r * cos_half / sin_half;
+    Some([(sin_a, off_a), (sin_b, off_b)].map(|(sin, off)| rail / sin / (1.0 - (off + off_rail))))
 }
 
 /// The face two edges' face pairs share, and each one's other face; `None` where they share
@@ -781,6 +840,7 @@ mod tests {
 
     use scx_brep::{Brep, Document, EdgeShape};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::vector3d::Point3;
     use scx_surface::blend::Section;
@@ -841,6 +901,57 @@ mod tests {
             .unwrap();
         let edges: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
         [edges[0], edges[1], edges[2]]
+    }
+
+    /// The odd edge along z, the pair edges' sines with it `s`, their walls `alpha` apart square
+    /// to it.
+    fn leaning(s: [f64; 2], alpha: f64) -> [Vec3; 2] {
+        let [sa, sb] = s;
+        [
+            Vec3::new(sa, 0.0, (1.0 - sa * sa).sqrt()),
+            Vec3::new(
+                sb * fmath::cos(alpha),
+                sb * fmath::sin(alpha),
+                (1.0 - sb * sb).sqrt(),
+            ),
+        ]
+    }
+
+    /// The reach along each pair edge is `R cot(alpha / 2) / s`, `s` its sine with the odd edge,
+    /// whatever the angles: here a pair edge 1.01e-4 from the odd edge and one square to it,
+    /// their walls 2.4e-4 apart. Both sines read from cosines gave 79,539.90 along the first,
+    /// 3.6 per cent short of 82,508.25: an edge of 81,000 passed for long enough.
+    #[test]
+    fn a_thin_leaning_corner_s_reach_leaves_a_short_edge_no_room() {
+        let (s, alpha, r) = (0.000_101, 0.000_24_f64, 0.001);
+        let truth = r / fmath::tan(alpha / 2.0);
+        let [along, square] = leaning_setbacks(r, Vec3::Z, leaning([s, 1.0], alpha)).unwrap();
+        assert!((truth / s - 82_508.25).abs() < 0.01, "{}", truth / s);
+        // never under the truth, and over it by the rounding alone
+        for (got, want) in [(along, truth / s), (square, truth)] {
+            assert!(got >= want && got < want * (1.0 + 1e-6), "{got} of {want}");
+        }
+        let tol = 1e-6;
+        assert!(!roomy(along, 81_000.0, tol));
+        assert!(roomy(along, 82_600.0, tol));
+        // room by less than the reach's own rounding is none
+        assert!(!roomy(along, truth / s + 11.0 * tol, tol));
+    }
+
+    /// An everyday lean (a pocket's walls drafted a degree, square to each other): the reach is
+    /// the closed form's, and an edge with ample room has it.
+    #[test]
+    fn a_drafted_corner_s_reach_is_its_closed_form() {
+        let (s, alpha, r) = (
+            fmath::cos(1.0_f64.to_radians()),
+            core::f64::consts::FRAC_PI_2,
+            2.0,
+        );
+        let truth = r / fmath::tan(alpha / 2.0) / s;
+        for got in leaning_setbacks(r, Vec3::Z, leaning([s, s], alpha)).unwrap() {
+            assert!((got - truth).abs() < 1e-13 * truth, "{got} of {truth}");
+            assert!(roomy(got, 20.0, 1e-6) && !roomy(got, truth, 1e-6));
+        }
     }
 
     #[test]
@@ -943,7 +1054,7 @@ mod tests {
         use scx_testkit::bodies::made::{Region, Segment, Span};
         let doc = Document::default();
         let t = 22.5_f64.to_radians();
-        let (ct, st) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
+        let (ct, st) = (fmath::cos(t), fmath::sin(t));
         let (l, w) = (30.0, 12.0);
         let p1 = [-l * ct, l * st];
         let p2 = [-l * ct, -l * st];
@@ -982,13 +1093,13 @@ mod tests {
         };
         let e = [
             near(Point3::new(
-                -15.0 * scx_num::fmath::cos(t),
-                15.0 * scx_num::fmath::sin(t),
+                -15.0 * fmath::cos(t),
+                15.0 * fmath::sin(t),
                 10.0,
             )),
             near(Point3::new(
-                -15.0 * scx_num::fmath::cos(t),
-                -15.0 * scx_num::fmath::sin(t),
+                -15.0 * fmath::cos(t),
+                -15.0 * fmath::sin(t),
                 10.0,
             )),
             near(Point3::new(0.0, 0.0, 5.0)),

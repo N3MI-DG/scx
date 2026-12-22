@@ -68,7 +68,7 @@ type F1 = fn(f64) -> f64;
 type F2 = fn(f64, f64) -> f64;
 
 fn table() -> Vec<(&'static str, u64)> {
-    let unary: [(&str, F1); 20] = [
+    let unary: [(&str, F1); 25] = [
         ("exp", fmath::exp),
         ("exp2", fmath::exp2),
         ("ln", fmath::ln),
@@ -85,6 +85,11 @@ fn table() -> Vec<(&'static str, u64)> {
         ("sinh", fmath::sinh),
         ("cosh", fmath::cosh),
         ("tanh", fmath::tanh),
+        ("exp_m1", fmath::exp_m1),
+        ("ln_1p", fmath::ln_1p),
+        ("asinh", fmath::asinh),
+        ("acosh", fmath::acosh),
+        ("atanh", fmath::atanh),
         ("cbrt", fmath::cbrt),
         ("powi(2)", |x| fmath::powi(x, 2)),
         ("acos_clamped", acos_clamped),
@@ -99,10 +104,11 @@ fn table() -> Vec<(&'static str, u64)> {
         }
         out.push((name, h));
     }
-    let binary: [(&str, F2); 4] = [
+    let binary: [(&str, F2); 5] = [
         ("atan2", fmath::atan2),
         ("hypot", fmath::hypot),
         ("powf", fmath::powf),
+        ("log", fmath::log),
         ("powi(n)", |x, y| {
             fmath::powi(x, (y.abs() % 64.0) as i32 - 32)
         }),
@@ -137,6 +143,11 @@ const PINNED: &[(&str, u64)] = &[
     ("sinh", 0x4d42a8c3459e2d24),
     ("cosh", 0x94e0e9a1a2866e0d),
     ("tanh", 0xd33735c451f77077),
+    ("exp_m1", 0x1f7a1c55eefa453c),
+    ("ln_1p", 0x39213d4cbe49feef),
+    ("asinh", 0xbd92fb726345b050),
+    ("acosh", 0xf6d27c30eb3223e4),
+    ("atanh", 0x778e289ba515843b),
     ("cbrt", 0x9ef716c9a41890b5),
     ("powi(2)", 0x83cb3439748d1bb5),
     ("acos_clamped", 0xb8c20a91b830ff63),
@@ -144,6 +155,7 @@ const PINNED: &[(&str, u64)] = &[
     ("atan2", 0x38c4aee23e996054),
     ("hypot", 0xaad879607804e9ab),
     ("powf", 0x4852b3e48e58cf4e),
+    ("log", 0x889dd8a507ba005b),
     ("powi(n)", 0xd43676e74146532c),
 ];
 

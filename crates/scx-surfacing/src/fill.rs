@@ -41,10 +41,9 @@
 //! differ edge to edge.
 
 use core::fmt;
-use std::borrow::Cow;
 
-use scx_brep::op::{Cx, Done, Outcome, Report};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Contacts;
 use scx_curve::CurveError;
 use scx_curve::Inversion;
@@ -56,7 +55,7 @@ use scx_stitch::open_edges;
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit_since};
+use crate::exit::{Finished, exit_since};
 
 /// The most edges picked, the pin's.
 pub const MAX_PICKS: usize = 10_000;
@@ -263,67 +262,9 @@ pub struct Patch {
     pub hole: Hole,
 }
 
-/// What a patch made of the body ([`patch_edges`]).
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum Filled {
-    /// The patch closed the body's last hole: a solid, proved at the exit.
-    Solid(Featured<PatchCause>),
-    /// Open edges are left: a sheet, as a stitch of sheets returns it (records consistent,
-    /// no contract: a sheet bounds no material). A sheet with another hole (a tube capped at
-    /// one end), or a rim patched alone.
-    Sheet(Done<PatchCause>),
-}
-
-impl Filled {
-    /// The solid, when the patch closed the body.
-    #[must_use]
-    pub const fn solid(&self) -> Option<&Featured<PatchCause>> {
-        match self {
-            Self::Solid(f) => Some(f),
-            Self::Sheet(_) => None,
-        }
-    }
-
-    /// The report.
-    #[must_use]
-    pub const fn report(&self) -> &Report<PatchCause> {
-        match self {
-            Self::Solid(f) => &f.report,
-            Self::Sheet(d) => &d.report,
-        }
-    }
-}
-
-impl Outcome for Filled {
-    fn body(&self) -> &Brep {
-        match self {
-            Self::Solid(f) => f.body.body(),
-            Self::Sheet(d) => &d.body,
-        }
-    }
-
-    fn changes(&self) -> Cow<'_, Changes> {
-        match self {
-            Self::Solid(f) => Cow::Borrowed(&f.changes),
-            Self::Sheet(d) => Cow::Borrowed(&d.changes),
-        }
-    }
-
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
-        match self {
-            Self::Solid(f) => Cow::Borrowed(&f.report.warnings),
-            Self::Sheet(d) => Cow::Borrowed(&d.report.warnings),
-        }
-    }
-
-    fn into_body(self) -> Brep {
-        match self {
-            Self::Solid(f) => f.body.into_body(),
-            Self::Sheet(d) => d.body,
-        }
-    }
-}
+/// What a patch made of the body ([`patch_edges`]): a solid when it closed the body's last
+/// hole; a sheet when open edges are left (a tube capped at one end, a rim patched alone).
+pub type Filled = Finished<PatchCause>;
 
 type Error = FeatureError<FillCause>;
 

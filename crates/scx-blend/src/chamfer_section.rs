@@ -1166,7 +1166,8 @@ pub(crate) fn on_chain(
         }
         m.curved = if whole { taken.curved() } else { None };
         if matches!((section, taken), (Profile::Conic(_), Measure::Exact { .. }))
-            && m.curved.is_none()
+            && m.curved
+                .is_none_or(|c| !scx_surface::blend::conic_offsets_hold(c.offsets))
         {
             return Err(TraceError::Size {
                 edge: e,

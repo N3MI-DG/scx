@@ -1,0 +1,460 @@
+// Written for solidcorex. Apache-2.0.
+//! Two roof ridges crossing at one height, the eight edges at the crossing rounded (row
+//! `PF5994`, the minimal case of Brett's `two_rotated_boxes` report d67d9ad3, `edges` both).
+//!
+//! Each roof is a prism of the triangle `(-10, 0), (10, 0), (0, 10)` (its two slopes at 45
+//! degrees, square at the ridge), 40 long, centred on the origin, its ridge at height 10: the
+//! first along x, the second turned `angle` about z. Joined, the ridges cross at `(0, 0, 10)`:
+//! four convex half-ridges and, between them, four concave edges where a slope of one roof
+//! meets a slope of the other, eight plane faces about the vertex. At 60 degrees (the
+//! ridges' directions at `|dot| = 1/2`, as eight of the cubes' ten crossings) the rails of a
+//! round cross the rails beside it at different distances along it, so no round ends on its
+//! section at the crossings (the pin's convex N x N topology, row `PF5933`): every round is set
+//! back past both its crossings and the hole filled by the n-sided patch.
+//!
+//! **Truth.** Each convex round is a cylinder of radius `r` whose axis lies `r` under both its
+//! slopes, each concave round one `r` over both of its: the four supporting planes of each
+//! round are known in closed form, so every round's axis, radius and two tangent feet are
+//! checked against them independently of the blend.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{
+    BlendAsk, BlendOptions, FillError, HoleError, InsertError, SetBack, SetbackError, Size,
+    blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+use crate::sc::{extrude_in, frame, mm, polygon, union, vertex_at, vol, with_cx};
+
+/// A roof of half width and height 10, 40 long, its ridge along `(cos a, sin a, 0)` at height
+/// 10 through the z axis.
+fn roof(deg: f64) -> Brep {
+    roof_at(deg, 0.0, 40.0)
+}
+
+/// [`roof`] `long`, moved `x` along the x axis.
+fn roof_at(deg: f64, x0: f64, long: f64) -> Brep {
+    let a = deg.to_radians();
+    let d = [fmath::cos(a), fmath::sin(a), 0.0];
+    let x = [-fmath::sin(a), fmath::cos(a), 0.0];
+    let f = frame([x0 - 0.5 * long * d[0], -0.5 * long * d[1], 0.0], d, x);
+    extrude_in(
+        &f,
+        polygon(&[[-10.0, 0.0], [10.0, 0.0], [0.0, 10.0]]),
+        Vec::new(),
+        0.0,
+        long,
+    )
+}
+
+/// The two roofs joined, the second turned `deg` about z.
+fn crossed(deg: f64) -> Brep {
+    union(&roof(0.0), &roof(deg))
+}
+
+/// `edges` of `b` rounded `r` under `proofs`, `setbacks` asked, within `limit` units; and the
+/// units charged.
+fn round_with(
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    proofs: Proofs,
+    setbacks: Vec<SetBack>,
+    limit: Option<u64>,
+) -> (Result<Brep, InsertError>, u64) {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    if let Some(limit) = limit {
+        settings = settings.with_budget(limit);
+    }
+    let opts = BlendOptions {
+        setbacks,
+        ..BlendOptions::default()
+    };
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_with(b, &[ask], &opts, &mut cx).map(|d| d.done.body);
+    (out, scratch.charged())
+}
+
+/// `edges` of `b` rounded `r` under `proofs`.
+fn round_under(b: &Brep, edges: &[EdgeId], r: f64, proofs: Proofs) -> Brep {
+    round_with(b, edges, r, proofs, Vec::new(), None)
+        .0
+        .unwrap_or_else(|e| panic!("{proofs:?}: {e}"))
+}
+
+/// The edges at the crossing vertex.
+fn at_crossing(b: &Brep) -> Vec<EdgeId> {
+    edges_at(b, vertex_at(b, [0.0, 0.0, 10.0]))
+}
+
+/// The edges at `v`.
+fn edges_at(b: &Brep, v: VertexId) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| e.ends().contains(&v))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The unit normal of a roof slope: the roof turned `deg`, on the side `side` (+1 or -1) of
+/// its ridge, pointing out of the roof.
+fn slope(deg: f64, side: f64) -> Vec3 {
+    let a = deg.to_radians();
+    let across = Vec3::new(-fmath::sin(a), fmath::cos(a), 0.0) * side;
+    let n = across + Vec3::new(0.0, 0.0, 1.0);
+    n * (1.0 / n.length())
+}
+
+/// Every cylinder face of `b` against the closed form: the axis `r` from both planes of one
+/// of `planes` (each a unit outward normal through the crossing point `(0, 0, 10)`), on the
+/// planes' inner side for a convex round, the outer for a concave one, along their line;
+/// radius `r`. Returns how many cylinders matched each pair.
+fn rounds_match(b: &Brep, r: f64, pairs: &[(Vec3, Vec3, bool)]) -> Vec<usize> {
+    let top = Point3::new(0.0, 0.0, 10.0);
+    let mut hits = vec![0; pairs.len()];
+    for f in b.faces() {
+        let Surface::Cylinder(c) = f.surface() else {
+            continue;
+        };
+        assert!(
+            (c.radius().mm() - r).abs() <= 1e-9,
+            "radius {}",
+            c.radius().mm()
+        );
+        let o = c.frame().origin();
+        let z = c.frame().z().as_vec();
+        let found = pairs.iter().position(|&(n0, n1, convex)| {
+            let s = if convex { -r } else { r };
+            // the axis's point and direction against the closed form
+            let along = n0.cross(n1);
+            let parallel = along.cross(z).length() <= 1e-9 * along.length();
+            let d0 = (o - top).dot(n0) - s;
+            let d1 = (o - top).dot(n1) - s;
+            parallel && d0.abs() <= 1e-9 && d1.abs() <= 1e-9
+        });
+        let k =
+            found.unwrap_or_else(|| panic!("a cylinder about {o:?} along {z:?} rounds no edge"));
+        hits[k] += 1;
+    }
+    hits
+}
+
+/// Row `PF5994`: the ridges crossing at 60 degrees, the eight edges at the crossing rounded
+/// r 1 under Sample and under Prove: a sound solid (any undecided an unresolved intersection); every round the closed form's cylinder,
+/// one face each; less material than the join (the convex rounds take more than the concave
+/// ones add, as the join's own convex rounds there do), and the same under both modes.
+#[test]
+fn two_ridges_crossing_at_sixty_degrees_round_past_their_crossings() {
+    let b = crossed(60.0);
+    let edges = at_crossing(&b);
+    assert_eq!(edges.len(), 8, "the crossing's edges");
+    let v0 = vol(&b);
+    let mut vols = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let x = round_under(&b, &edges, 1.0, proofs);
+        // sound under the Full check: no finding, one solid; the patch's intersections with
+        // its neighbours the checker cannot resolve left undecided (SsiRefused), as
+        // `two_rotated_boxes`'s inside rounds are, and nothing else undecided
+        let report = with_cx(|cx| scx_check::check(&x, cx, scx_check::Scope::Full).unwrap());
+        assert!(
+            report.list.is_empty() && report.class == scx_check::Class::Solid,
+            "{proofs:?}: {:?}",
+            report.list
+        );
+        for u in &report.undecided {
+            assert!(
+                matches!(u, scx_check::Undecided::SsiRefused { .. }),
+                "{proofs:?}: {u:?}"
+            );
+        }
+        // the round pairs: ridge 1 (0 deg) and ridge 2 (60 deg) convex, the four valleys
+        // between a slope of each concave
+        let mut pairs = vec![
+            (slope(0.0, 1.0), slope(0.0, -1.0), true),
+            (slope(60.0, 1.0), slope(60.0, -1.0), true),
+        ];
+        for s0 in [1.0, -1.0] {
+            for s1 in [1.0, -1.0] {
+                pairs.push((slope(0.0, s0), slope(60.0, s1), false));
+            }
+        }
+        let hits = rounds_match(&x, 1.0, &pairs);
+        assert_eq!(hits, vec![2, 2, 1, 1, 1, 1], "cylinders per round");
+        vols.push(vol(&x));
+    }
+    assert!(vols[0] < v0, "volume {} against the join's {v0}", vols[0]);
+    assert!(
+        (vols[0] - vols[1]).abs() <= 1e-9 * v0,
+        "Sample {} against Prove {}",
+        vols[0],
+        vols[1]
+    );
+}
+
+/// The most the room along an edge keeps back at its ends, mm: a thousand times its accuracy
+/// (`corner::room`), 0.01 here, with the rounding of the lengths.
+const ROOM: f64 = 1e-2 + 1e-9;
+
+/// The least setback along a ridge's half at a 60 degree crossing (r 1): on its slope towards
+/// the nearer half of the other ridge, 30 degrees of plan from the valley between, its rail 1
+/// (a right angle's) and the valley's `sqrt(3/5)` (normals at `cos = 1/4`) cross at
+/// `(e + d cos t) / sin t`, `t` the angle from ridge to valley, `cos t = sqrt(3/5)`.
+fn ridge_least() -> f64 {
+    let e = 0.6f64.sqrt();
+    2.0 * e / 0.4f64.sqrt()
+}
+
+/// The stations along unit `a` from `c` of the arcs that end `x`'s rounds between fill and
+/// cylinder, on the half ridge along `a` (its axis 1 under the ridge's line, slopes at 45
+/// degrees), each arc at one station.
+fn ends_along(x: &Brep, c: Point3, a: Vec3) -> Vec<f64> {
+    let mut out = Vec::new();
+    let axis = c + Vec3::new(0.0, 0.0, -(2.0f64.sqrt()));
+    for e in x.edges() {
+        let kinds: Vec<bool> = e
+            .fins()
+            .map(|f| matches!(x.face(f.face).unwrap().surface(), Surface::Nurbs(_)))
+            .collect();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if kinds.iter().filter(|k| **k).count() != 1 {
+            continue;
+        }
+        let pts: Vec<Point3> = (0..9)
+            .map(|k| {
+                curve.point(interval.min() + (interval.max() - interval.min()) * f64::from(k) / 8.0)
+            })
+            .collect();
+        let s = (pts[0] - c).dot(a);
+        if s > 0.0
+            && pts.iter().all(|p| {
+                let w = *p - axis;
+                ((w - a * w.dot(a)).length() - 1.0).abs() <= 1e-7
+                    && ((*p - c).dot(a) - s).abs() <= 1e-7
+            })
+        {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// A sound solid under the Full check: no finding, nothing undecided but an intersection.
+fn sound(x: &Brep) {
+    let report = with_cx(|cx| scx_check::check(x, cx, scx_check::Scope::Full).unwrap());
+    assert!(
+        report.list.is_empty() && report.class == scx_check::Class::Solid,
+        "{:?}",
+        report.list
+    );
+}
+
+/// The edge of `b` at `v` running along `a`.
+fn edge_along(b: &Brep, v: VertexId, a: Vec3) -> EdgeId {
+    let at = b.vertex(v).unwrap().point();
+    edges_at(b, v)
+        .into_iter()
+        .find(|&e| {
+            let [s, t] = b.edge(e).unwrap().ends();
+            let d = b.vertex(if s == v { t } else { s }).unwrap().point() - at;
+            (d * (1.0 / d.length()) - a).length() < 1e-9
+        })
+        .unwrap()
+}
+
+/// A setback asked along one half ridge is the one its round ends at: 5 asked on the half along
+/// +x, the others at their default, `max(3/2, least + 1/4)`; one under the least is refused
+/// naming the least, and one longer than the half ridge, 20, refused naming the largest it
+/// holds, never shortened to it (t2 1221zzTZ).
+#[test]
+fn an_asked_setback_is_the_one_the_round_ends_at() {
+    let b = crossed(60.0);
+    let edges = at_crossing(&b);
+    let c = Point3::new(0.0, 0.0, 10.0);
+    let v = vertex_at(&b, [0.0, 0.0, 10.0]);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let ask = |d: f64| {
+        vec![SetBack {
+            edge: edge_along(&b, v, x),
+            vertex: Some(v),
+            distance: mm(d),
+        }]
+    };
+    let built = round_with(&b, &edges, 1.0, Proofs::Sample, ask(5.0), None)
+        .0
+        .unwrap();
+    sound(&built);
+    let default = ridge_least() + 0.25;
+    for (a, want) in [(x, 5.0), (x * -1.0, default)] {
+        let got = ends_along(&built, c, a);
+        assert!(!got.is_empty(), "no round ends along {a:?}");
+        for s in got {
+            assert!((s - want).abs() <= 1e-7, "along {a:?} at {s}, not {want}");
+        }
+    }
+    let short = round_with(
+        &b,
+        &edges,
+        1.0,
+        Proofs::Sample,
+        ask(ridge_least() - 0.1),
+        None,
+    )
+    .0;
+    match short {
+        Err(InsertError::Fill {
+            cause: FillError::Hole(HoleError::Setback(SetbackError::TooShort { least, .. })),
+            ..
+        }) => assert!(
+            (least.mm() - ridge_least()).abs() <= 1e-7,
+            "least {}",
+            least.mm()
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let long = round_with(&b, &edges, 1.0, Proofs::Sample, ask(20.5), None).0;
+    match long {
+        Err(InsertError::Fill {
+            cause: FillError::Hole(HoleError::Setback(SetbackError::TooLong { edge, largest })),
+            ..
+        }) => {
+            assert_eq!(edge, edge_along(&b, v, x));
+            assert!(
+                (0.0..=ROOM).contains(&(20.0 - largest.mm())),
+                "largest {}",
+                largest.mm()
+            );
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Two crossings on one ridge, 30 apart, the rounds at both. With 5 asked at one end of the
+/// ridge between them the two claims fit and both fills build. 12 asked there fits too, but the
+/// patch it makes is not proved tangent: refused by that name. With an eighth more asked than
+/// the other end's default leaves, that end's least alone would leave room and its default does
+/// not: refused as too long, the largest what the default leaves (t2 1221zzRT, zzTZ).
+#[test]
+fn claims_from_both_ends_of_a_ridge_are_held_together() {
+    let long = roof_at(0.0, 0.0, 80.0);
+    let b = union(
+        &union(&long, &roof_at(60.0, -15.0, 40.0)),
+        &roof_at(60.0, 15.0, 40.0),
+    );
+    let [v, w] = [-15.0, 15.0].map(|x| vertex_at(&b, [x, 0.0, 10.0]));
+    let ridge = edge_along(&b, v, Vec3::new(1.0, 0.0, 0.0));
+    assert!(b.edge(ridge).unwrap().ends().contains(&w), "one ridge");
+    let mut edges = edges_at(&b, v);
+    edges.extend(edges_at(&b, w).into_iter().filter(|&e| e != ridge));
+    assert_eq!(edges.len(), 15, "the edges at the crossings");
+    let run = |at: VertexId, d: f64| {
+        let ask = SetBack {
+            edge: ridge,
+            vertex: Some(at),
+            distance: mm(d),
+        };
+        round_with(&b, &edges, 1.0, Proofs::Sample, vec![ask], None).0
+    };
+    let default = ridge_least() + 0.25;
+    let built = run(v, 5.0).unwrap();
+    sound(&built);
+    let mut got = ends_along(
+        &built,
+        Point3::new(-15.0, 0.0, 10.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    got.sort_by(f64::total_cmp);
+    got.dedup_by(|a, b| (*a - *b).abs() <= 1e-7);
+    // the asked end, the far end's default, and the far crossing's other half
+    for want in [5.0, 30.0 - default] {
+        assert!(
+            got.iter().any(|s| (s - want).abs() <= 1e-7),
+            "no round ends at {want}: {got:?}"
+        );
+    }
+    // 12 fits the ridge (15 to its middle) and is refused for the patch, by name: a side so much
+    // longer than its neighbours leaves its joins past the G1 angle or not proved within it
+    match run(v, 12.0) {
+        Err(InsertError::Fill {
+            cause: FillError::ConvexNxNNotG1 { vertex },
+            ..
+        }) => assert_eq!(vertex, v),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // over long by a hair or by far, and asked at either end: the asked end's limit is named,
+    // and it is one the ridge holds (not refused as too long, whatever its patch)
+    let mut named = Vec::new();
+    for (at, asked) in [
+        (v, 30.0 - (default - 0.125)),
+        (v, 29.0),
+        (w, 30.0 - (default - 0.125)),
+        (w, 29.0),
+    ] {
+        match run(at, asked) {
+            Err(InsertError::Fill {
+                cause: FillError::Hole(HoleError::Setback(SetbackError::TooLong { edge, largest })),
+                ..
+            }) => {
+                assert_eq!(edge, ridge);
+                let slack = 30.0 - default - largest.mm();
+                assert!(
+                    (0.0..=ROOM).contains(&slack),
+                    "asked {asked}: largest {} against {}",
+                    largest.mm(),
+                    30.0 - default
+                );
+                named.push((at, largest.mm()));
+            }
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+    for (at, d) in named {
+        let r = run(at, d - 1e-6);
+        assert!(
+            !matches!(
+                r,
+                Err(InsertError::Fill {
+                    cause: FillError::Hole(HoleError::Setback(_)),
+                    ..
+                })
+            ),
+            "the limit named, {d}, is refused: {:?}",
+            r.map(|_| ())
+        );
+    }
+}
+
+/// A budget spent anywhere in the operation says it was spent, never a defect or another
+/// refusal (t2 1221zzTZ).
+#[test]
+fn a_spent_budget_is_said_wherever_it_runs_out() {
+    let b = crossed(60.0);
+    let edges = at_crossing(&b);
+    let (built, used) = round_with(&b, &edges, 1.0, Proofs::Sample, Vec::new(), None);
+    assert!(built.is_ok());
+    for k in 0..12 {
+        let limit = used * k / 12;
+        let e = round_with(&b, &edges, 1.0, Proofs::Sample, Vec::new(), Some(limit))
+            .0
+            .unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit} of {used}: {e}"
+        );
+    }
+}

@@ -11,7 +11,8 @@
 //!    in one region: a join of the target's own faces stays a join unless the tool crosses
 //!    it. A tool that crosses nothing, or whose cut lines all have one region on both sides
 //!    (a cut that does not go round: a slit, or a line along a closed tube), does not cut
-//!    ([`TrimRefusal::DoesNotCut`]).
+//!    ([`TrimRefusal::DoesNotCut`]). A line where the tool only touches a face (a plane
+//!    tangent to a cylinder) is a cut line, as in the pin.
 //! 3. **Picks.** Each point picks the region of the face nearest it, the distance to the
 //!    face as it is trimmed ([`scx_bodyq::pick_at`]). A point whose second-nearest region is
 //!    within the coincidence of the two faces of its nearest (a point on a cut, or one as

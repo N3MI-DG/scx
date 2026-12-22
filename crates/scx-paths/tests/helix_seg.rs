@@ -957,3 +957,71 @@ fn a_span_whose_count_misses_tol_is_not_taken_within() {
     .unwrap();
     assert!(!PathSeg::Bezier(far).chords_within(1e-5));
 }
+
+/// SolidCraft's `a_part_of_a_3d_path_stands_as_the_whole_weld_does` and
+/// `along_a_helix_s_spline_the_weld_is_one_body_on_it` (#35311, PF6460): a fillet of
+/// legs 6 on a helix of radius 50 rising 80 a turn, half a turn long, and the same welded in two
+/// parts, to 60 along it and from there on. The second part starts with the section turned as the
+/// whole one's stands there.
+///
+/// The frame that turns least goes round the tangent by `-tau s` from the helix's normal and
+/// binormal, so a section of area `A` whose centroid lies `g` off the path, `phi` round from the
+/// normal at the start, sweeps `A (s - kappa g (sin phi - sin(phi - tau s)) / tau)`.
+#[test]
+fn a_fillet_on_a_helix_in_two_parts_is_the_whole_one() {
+    let (r, c) = (50.0, 80.0 / TAU);
+    let q = r * r + c * c;
+    let (kappa, tau, speed) = (r / q, c / q, q.sqrt());
+    let corners = [(0.0, 0.0), (6.0, 0.0), (0.0, 6.0)].map(|(x, y)| Point2::new(x, y));
+    let sides = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let section = Region::new(sides, Vec::new(), doc().resolution()).unwrap();
+    let laid = |from: f64, to: f64| {
+        let (turn, end) = (from / speed, to / speed);
+        let (sin, cos) = scx_num::fmath::sin_cos(turn);
+        let start = Point3::new(r * cos, r * sin, c * turn);
+        let t = Vec3::new(-r * sin, r * cos, c) / speed;
+        // the normal, towards the axis, turned back by the torsion so far
+        let n = Vec3::new(-cos, -sin, 0.0);
+        let (sa, ca) = scx_num::fmath::sin_cos(-tau * from);
+        let frame = Frame::new(start, t, n * ca + t.cross(n) * sa).unwrap();
+        let path = PointPath {
+            pieces: vec![PathPiece::Exact(vec![Piece::Helix {
+                centre: Point3::new(0.0, 0.0, c * turn),
+                axis: UnitVec3::Z,
+                start,
+                angle: end - turn,
+                rise: c,
+            }])],
+        };
+        let body = run(|cx| {
+            sweep_point_path(
+                &section,
+                &frame,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                cx,
+                &mut Budget::unlimited(),
+            )
+        })
+        .unwrap()
+        .body;
+        full(&body);
+        let s = to - from;
+        let phi = PI / 4.0 - tau * from;
+        let bent = (scx_num::fmath::sin(phi) - scx_num::fmath::sin(phi - tau * s)) / tau;
+        let want = 18.0 * (s - kappa * 8f64.sqrt() * bent);
+        near(volume(&body), want, 1e-6, "a fillet on a helix");
+        body
+    };
+    let length = PI * speed;
+    let (whole, a, b) = (laid(0.0, length), laid(0.0, 60.0), laid(60.0, length));
+    assert_eq!(whole.faces().len(), 5, "a face a side and one at each end");
+    let two = run(|cx| scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    full(&two);
+    assert_eq!(two.regions().filter(|r| r.is_solid()).count(), 1);
+    near(volume(&two), volume(&whole), 1e-6, "two parts as one");
+}

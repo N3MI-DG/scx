@@ -17,6 +17,10 @@
 //! same way, the pole (on the axis) stays, and the feature's end is carried to `to` along the
 //! turned meridian, grown or shrunk to `to`'s height.
 //!
+//! A sphere's NURBS twin (row PF6209), a closed B-spline whose seam runs from a pole of its
+//! net, is moved in its parameter instead ([`super::spline`], "Through a vertex"): the seam
+//! becomes the net's `u` iso line through `to`, with the same proofs read in `uv`.
+//!
 //! The turn crosses no other edge: every edge of the face not at `to` keeps its hull of
 //! angles clear of the new seam's, and an edge ending at `to` is proved to reach the new
 //! seam's angle only at `to` (its hull clear away from `to`, its angle about the axis strictly
@@ -48,7 +52,8 @@ use crate::record::EdgeShape;
 const HALVINGS: u32 = 16;
 
 /// Turns cylinder or sphere face `face`'s seam about its axis so that it runs through vertex `to` of
-/// the face's loop (module docs). Where `join` is set, the two edges the old seam's feature
+/// the face's loop (module docs); a closed B-spline face's seam from a pole is moved in `u`
+/// to `to` alike. Where `join` is set, the two edges the old seam's feature
 /// end split are joined at the vertex it left ([`chain::join_inner`]: only where they run
 /// on, the draft unchanged otherwise); the caller leaves them apart where their crease
 /// closes there (the pin's `seam_turn::crease_closes_at`). A seam that already ends at `to`
@@ -57,7 +62,8 @@ const HALVINGS: u32 = 16;
 /// # Errors
 ///
 /// [`SeamError`], the draft unchanged: an absent face or vertex, a pending edge; a face that
-/// is not a cylinder or a sphere ([`SeamError::NotClosed`] for a face with no seam); a seam
+/// is not a cylinder, a sphere or a closed B-spline ([`SeamError::NotClosed`] for a face
+/// with no seam); a seam
 /// other than one ruling from a closed rim to a feature, or on a sphere one meridian from a
 /// pole to a feature ([`SeamError::SeamShape`]); `to` not on the
 /// face's loop, on the axis, or off the turned ruling ([`SeamError::OffRuling`]); an edge
@@ -105,6 +111,10 @@ fn through(
 ) -> Result<Turned, SeamError> {
     let zone = doc.resolution().zone().mm();
     let read = read_draft(draft, face, zone)?;
+    // a closed B-spline (a sphere's NURBS twin, row PF6209): moved in its parameter
+    if let Some(c) = super::spline::closed(&read.surface) {
+        return super::spline::through(draft, face, &read, &c, to, join, doc);
+    }
     let off = || SeamError::OffRuling { face, vertex: to };
     let sphere = match read.surface {
         Surface::Cylinder(_) => false,

@@ -49,7 +49,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::{Rho, Section};
 
@@ -182,9 +182,8 @@ enum Held {
 }
 
 /// Whether the faces `faces` of `edge` hold one section all along it, and how (module docs): two
-/// planes, or two faces about the axis of the circle they meet in. A circle on a sphere, a
-/// cylinder or a cone is a parallel of it, and lies in a plane square to its axis, so the
-/// faces' kinds and the edge's say it.
+/// planes, or two faces about the axis of the circle they meet in ([`about_axis`]), to the
+/// edge's recorded accuracy.
 fn section_held(
     body: &Brep,
     edge: EdgeId,
@@ -203,7 +202,16 @@ fn section_held(
         }
     }
     let (curve, _) = curve_of(body, edge)?;
-    let circle = matches!(curve, Curve::Circle(_));
+    let within = body
+        .edge(edge)
+        .map_or(0.0, |e| crate::chain::accuracy(body, e));
+    let circle = match curve {
+        Curve::Circle(c) => faces.iter().all(|&f| {
+            body.face(f)
+                .is_some_and(|x| about_axis(c, x.surface(), within))
+        }),
+        _ => false,
+    };
     Ok(if planes == 2 || (circle && planes == 1 && ruled == 1) {
         Some(Held::Straight)
     } else if circle && spheres > 0 && planes + ruled + spheres == 2 {
@@ -211,4 +219,85 @@ fn section_held(
     } else {
         None
     })
+}
+
+/// Whether `surface` is one of revolution about the axis of `circle` to `within`, so that its
+/// section square to the circle is one all round. An exact circle on a right circular cylinder
+/// or cone is a parallel of it (put in the cone's equation, a tilted one leaves a second
+/// harmonic) and the axis of one on a sphere passes the centre; a toleranced short arc may be
+/// near the surface about another axis. Its section then varies round it by no more than its
+/// centre's distance off the surface's axis and its rim's lift out of a plane square to it.
+fn about_axis(circle: &scx_curve::Circle, surface: &Surface, within: f64) -> bool {
+    let (c, n) = (circle.frame().origin(), Vec3::from(circle.frame().z()));
+    let r = circle.radius().mm();
+    let turned = |o: Point3, z: Vec3| (c - o).cross(z).length() + r * n.cross(z).length();
+    match surface {
+        Surface::Plane(p) => r * n.cross(Vec3::from(p.frame().z())).length() <= within,
+        Surface::Cylinder(s) => turned(s.frame().origin(), Vec3::from(s.frame().z())) <= within,
+        Surface::Cone(s) => turned(s.frame().origin(), Vec3::from(s.frame().z())) <= within,
+        Surface::Sphere(s) => (s.frame().origin() - c).cross(n).length() <= within,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_curve::Circle;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::{Cone, Cylinder, Sphere};
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    fn circle(centre: [f64; 3], normal: [f64; 3], r: f64) -> Circle {
+        let [c, n] = [centre, normal].map(|a| Vec3::new(a[0], a[1], a[2]));
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0) + c, n, Vec3::Y).unwrap();
+        Circle::new(frame, mm(r), Sense::Forward).unwrap()
+    }
+
+    /// A parallel of a cone, a cylinder or a sphere is about its axis, whichever way its normal
+    /// points. A short arc tilted 0.1 with the cylinder's normal curvature keeps to it within
+    /// 1e-7 over the arc, but its section turns along it: it is not.
+    #[test]
+    fn only_a_parallel_is_about_the_axis() {
+        let up = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let cone: Surface = Cone::new(up, mm(5.0), 0.4, Sense::Forward).unwrap().into();
+        let cylinder: Surface = Cylinder::new(up, mm(10.0), Sense::Forward).unwrap().into();
+        let sphere: Surface = Sphere::new(up, mm(5.0), Sense::Forward).unwrap().into();
+        let zone = 1e-5;
+        for n in [1.0, -1.0] {
+            let at = |z: f64, r: f64| circle([0.0, 0.0, z], [0.0, 0.0, n], r);
+            assert!(about_axis(
+                &at(2.0, 5.0 + 2.0 * fmath::tan(0.4)),
+                &cone,
+                zone
+            ));
+            assert!(about_axis(&at(3.0, 10.0), &cylinder, zone));
+            assert!(about_axis(&at(3.0, 4.0), &sphere, zone));
+        }
+        let (sin, cos) = (fmath::sin(0.1), fmath::cos(0.1));
+        let r = 10.0 * cos;
+        let tilted = circle([10.0 - r * cos, 0.0, -r * sin], [-sin, 0.0, cos], r);
+        for i in -10..=10 {
+            let t = 0.002 * f64::from(i);
+            let along = r * fmath::cos(t);
+            let (x, y) = (10.0 - r * cos + along * cos, r * fmath::sin(t));
+            assert!((x.hypot(y) - 10.0).abs() <= 1e-7, "{t}");
+        }
+        assert!(!about_axis(&tilted, &cylinder, zone));
+        // the sphere's own tilted circles are parallels of it; one off its centre's axis is not
+        assert!(about_axis(
+            &circle([3.0 * sin, 0.0, 3.0 * cos], [sin, 0.0, cos], 4.0),
+            &sphere,
+            zone
+        ));
+        assert!(!about_axis(
+            &circle([0.1, 0.0, 3.0], [0.0, 0.0, 1.0], 4.0),
+            &sphere,
+            zone
+        ));
+    }
 }

@@ -87,11 +87,8 @@ impl ConicAt {
         let d = q - o;
         let t = match kind {
             Kind::Ellipse => fmath::atan2(d.dot(y) / sy, d.dot(x) / sx),
-            // `sinh t`, and asinh without cancellation for either sign (as the sections').
-            Kind::Hyperbola => {
-                let sh = d.dot(y) / sy;
-                fmath::ln(sh.abs() + fmath::hypot(sh, 1.0)).copysign(sh)
-            }
+            // `sinh t`.
+            Kind::Hyperbola => fmath::asinh(d.dot(y) / sy),
             Kind::Parabola => d.dot(y) / (2.0 * sy),
         };
         let [c0, c1, c2] = kind.basis(t);
@@ -222,7 +219,7 @@ impl ConicAt {
                 if x.is_nan() || x.abs() >= 1.0 {
                     return false;
                 }
-                let star = 0.5 * fmath::ln((1.0 + x) / (1.0 - x));
+                let star = fmath::atanh(x);
                 let rounding = 64.0 * f64::EPSILON * (star.abs() + 1.0 / (1.0 - x * x));
                 ((self.t - star).abs(), rounding)
             }

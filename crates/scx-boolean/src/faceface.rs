@@ -447,8 +447,8 @@ impl FaceFace {
     /// `BO23h` refuses a failed trace or loop bounded by a NURBS edge (80 `BO23k` as built).
     pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
         match (e, self.feet.first()) {
-            (BooleanError::Defect(_), Some(&(side, edge))) => {
-                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot)
+            (BooleanError::Defect(d), Some(&(side, edge))) => {
+                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot(d))
             }
             // the work past a sampled range is not bounded by what the stages read of it:
             // the call is refused at that edge, as it was before the range answered
