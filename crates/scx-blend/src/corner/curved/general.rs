@@ -119,7 +119,7 @@ struct Kinds {
     planes: bool,
     /// Every face is a quadric (or a plane).
     quadrics: bool,
-    /// The first face that is neither a plane nor a net.
+    /// The first face whose own surface is neither a plane nor a net.
     unbuilt: Option<FaceId>,
 }
 
@@ -142,7 +142,11 @@ fn kinds(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Kinds> {
                 }
                 _ => (k.planes, k.quadrics) = (false, false),
             }
-            k.unbuilt = k.unbuilt.or(Some(fin.face));
+            // a net the plan reads as a quadric is a net still: the hole's edge is proved on
+            // the body's own face, promoted or not
+            if !matches!(face.surface(), Surface::Nurbs(_)) {
+                k.unbuilt = k.unbuilt.or(Some(fin.face));
+            }
         }
     }
     Some(k)

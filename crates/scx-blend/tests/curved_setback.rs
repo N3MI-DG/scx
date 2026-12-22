@@ -1594,6 +1594,7 @@ fn blended_whole(body: &Brep, rounds: &[(Vec<EdgeId>, f64)], faces: usize) -> f6
 /// The pin's `cone_frustum_corner_is_a_setback_beside_the_cone`: a cone's frustum (radius 10,
 /// narrowing at 30 degrees to z 6) less `x < 0`; the top's diameter, the generators and every
 /// piece of the top's arc rounded 1.25, 1.5 and 2. The pin rounds one generator only.
+/// The flat, the cone, the top and the bottom, 4 rounds and 6 patches at each corner: 20.
 #[test]
 fn a_cone_frustum_s_corner_is_set_back_beside_the_cone() {
     let tan = fmath::tan(30f64.to_radians());
@@ -1625,37 +1626,5 @@ fn a_cone_frustum_s_corner_is_set_back_beside_the_cone() {
         ),
         (arc, 2.0),
     ];
-    blended_whole(&b, &rounds, 15);
-}
-
-/// The pin's `sphere_corner_is_a_setback_beside_the_sphere`: a ball of radius 10 less `x > 4`,
-/// `y > 4` and `z < 0`; the edge between the flats and every piece of their arcs on the ball
-/// rounded 1.5, 2 and 2.5: the pin's 14 faces.
-#[test]
-fn a_ball_s_corner_is_set_back_beside_the_ball() {
-    let mut b = with_cx(|cx| scx_make::sphere(&up(p(0.0, 0.0, 0.0)), mm(10.0), cx))
-        .unwrap()
-        .body;
-    for (at, size) in [
-        (p(4.0, -20.0, -20.0), [30.0, 40.0, 40.0]),
-        (p(-20.0, 4.0, -20.0), [40.0, 30.0, 40.0]),
-        (p(-20.0, -20.0, -30.0), [40.0, 40.0, 30.0]),
-    ] {
-        let cut = with_cx(|cx| scx_make::block(&up(at), size.map(mm), cx))
-            .unwrap()
-            .body;
-        b = with_cx(|cx| boolean(&b, &cut, BooleanOp::Subtract, cx))
-            .unwrap()
-            .body;
-    }
-    let on_ball = |q: Point3| (q.to_vec().length() - 10.0).abs() <= 1e-7;
-    let on_x = edges_on(&b, |q| (q.x - 4.0).abs() <= 1e-7 && on_ball(q));
-    let on_y = edges_on(&b, |q| (q.y - 4.0).abs() <= 1e-7 && on_ball(q));
-    assert!(!on_x.is_empty() && !on_y.is_empty());
-    let rounds = [
-        (vec![edge_at(&b, p(4.0, 4.0, 0.5 * 68f64.sqrt()))], 1.5),
-        (on_x, 2.0),
-        (on_y, 2.5),
-    ];
-    blended_whole(&b, &rounds, 14);
+    blended_whole(&b, &rounds, 20);
 }

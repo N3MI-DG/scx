@@ -45,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::ExactRound;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{Cylinder, Surface, pcurve_of};
@@ -1014,36 +1014,51 @@ fn set_back_at<'p>(
     Ok(set_back.then_some(c))
 }
 
-/// Points whose hull holds the rail on `face`, the surface `net`, of the round `planned`
-/// along `edge`: the control points of the net over each span's uv box, which is certified to
-/// hold the ball's exact feet ([`scx_surface::blend::RailSpan::cells`]). `None` where the
-/// round has no such spans on the face, or a weight is not positive.
-fn rail_hull(
-    net: &NurbsSurface<3>,
-    planned: &crate::Planned,
-    edge: EdgeId,
-    face: FaceId,
-) -> Option<Vec<Point3>> {
+/// Points whose hull holds the rail on `face` of the round `planned` along `edge`: over each
+/// span's uv box, which is certified to hold the ball's exact feet
+/// ([`scx_surface::blend::RailSpan::cells`]), the corners of the box on a plane the round was
+/// planned on, the control points of the net on a net. `None` where the round has no such
+/// spans on the face, its support is another surface, or a weight is not positive.
+fn rail_hull(planned: &crate::Planned, edge: EdgeId, face: FaceId) -> Option<Vec<Point3>> {
     let mut out = Vec::new();
     for run in planned.trace()?.runs().iter().filter(|r| r.edge() == edge) {
         let k = run.faces().iter().position(|&f| f == face)?;
+        let support = run.blend().supports().get(k)?.surface();
         for span in run.spans() {
-            // a march may run past the face's end: only the net's own part is on the face
-            let cell = span.cells().get(k)?.intersect(net.domain())?;
-            let part = net.restrict(&cell).ok()?;
-            let positive = |w: &f64| *w > 0.0;
-            if !part
-                .weights()
-                .is_none_or(|w| w.points().iter().all(positive))
-            {
-                return None;
+            let cell = span.cells().get(k)?;
+            match support {
+                Surface::Plane(p) => out.extend(
+                    [
+                        (cell.x_min(), cell.y_min()),
+                        (cell.x_max(), cell.y_min()),
+                        (cell.x_max(), cell.y_max()),
+                        (cell.x_min(), cell.y_max()),
+                    ]
+                    .map(|(u, v)| p.point(Point2::new(u, v))),
+                ),
+                Surface::Nurbs(net) => {
+                    // a march may run past the net's end: what lies past it is off the face.
+                    // The box is widened by a hair, so that one along the net's side, of no
+                    // width inside it, is kept
+                    let size = net.domain();
+                    let hair =
+                        1e-9 * (size.x_max() - size.x_min()).max(size.y_max() - size.y_min());
+                    let Some(cell) = cell.expanded(hair)?.intersect(size) else {
+                        continue;
+                    };
+                    let part = net.restrict(&cell).ok()?;
+                    let positive = |w: &f64| *w > 0.0;
+                    if !part
+                        .weights()
+                        .is_none_or(|w| w.points().iter().all(positive))
+                    {
+                        return None;
+                    }
+                    let points = part.points().points().iter();
+                    out.extend(points.map(|&p| Point3::from_array(p)));
+                }
+                _ => return None,
             }
-            out.extend(
-                part.points()
-                    .points()
-                    .iter()
-                    .map(|&p| Point3::from_array(p)),
-            );
         }
     }
     (!out.is_empty()).then_some(out)
@@ -1103,11 +1118,11 @@ fn clear_on_face(
         if line_away(body, edge.id(), a).is_none() {
             return Err(blocked.into());
         }
-        if let (Surface::Nurbs(net), Some(planned)) =
+        if let (Surface::Nurbs(_), Some(planned)) =
             (f.surface(), crate::corner::planned_of(plan, edge.id()))
         {
             let mut strip = vec![pa, pb];
-            strip.extend(rail_hull(net, planned, edge.id(), face).ok_or(blocked)?);
+            strip.extend(rail_hull(planned, edge.id(), face).ok_or(blocked)?);
             step(strip.len(), budget, stop)?;
             clear(&strip, 0.0)?;
             continue;
