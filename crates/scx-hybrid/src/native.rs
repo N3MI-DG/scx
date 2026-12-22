@@ -2,6 +2,7 @@
 //! Queries on finished SCX geometry. Point samples use the kernel's floating
 //! point inversions. Cell bounds use only conservative geometric enclosures.
 mod primitive;
+mod support;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
 use scx_bodyq::{
@@ -161,7 +162,7 @@ impl BrepSolid {
                 || self.primitive.as_ref().is_some_and(|shape| {
                     shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
                 })
-                || self.boundary_minima_checked(p, budget, stop)?,
+                || self.boundary_minima_checked(p, &hit, budget, stop)?,
         })
     }
 
@@ -173,6 +174,7 @@ impl BrepSolid {
     fn boundary_minima_checked(
         &self,
         p: Point3,
+        hit: &scx_bodyq::Nearest,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Error> {
@@ -180,23 +182,39 @@ impl BrepSolid {
             scx_field::charge(budget, stop, 1)?;
             let id = face.id();
             let foot = face_uv(&self.body, id, p, budget, stop).map_err(query_error)?;
-            match foot.side {
-                Some(UvSide::Inside) => continue,
-                Some(UvSide::Outside) if face.uses().next().is_some() => (),
-                _ => return Ok(false),
+            if foot.side == Some(UvSide::Inside) {
+                continue;
             }
-            match outward_plane(&self.body, id) {
-                Ok(_) => continue,
-                Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => (),
+            let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
+            let zone = self.body.resolution().zone().mm();
+            let gap = match outward_plane(&self.body, id) {
+                Ok(_) if exterior => continue,
+                Ok(plane) => support::plane(plane, p),
+                Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
+                    match cylinder_face(&self.body, id) {
+                        Ok(cylinder) => support::cylinder(cylinder, p),
+                        Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
+                            return Ok(false);
+                        }
+                        Err(e) => return Err(query_error(e)),
+                    }
+                }
                 Err(e) => return Err(query_error(e)),
+            };
+            // Never use a face's own upper estimate to dismiss that face.
+            if hit.member != Entity::Face(id) {
+                for _ in face.uses() {
+                    scx_field::charge(budget, stop, 1)?;
+                }
+                let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+                if support::farther(gap, p, hit, zone, rim) {
+                    continue;
+                }
             }
-            match cylinder_face(&self.body, id) {
-                Ok(_) => (),
-                Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => return Ok(false),
-                Err(e) => return Err(query_error(e)),
+            if !exterior {
+                return Ok(false);
             }
             let uv = face.uv_box().ok_or(Error::Unknown)?;
-            let zone = self.body.resolution().zone().mm();
             if !(foot.uv.y < uv.min().y - zone || foot.uv.y > uv.max().y + zone) {
                 return Ok(false);
             }
