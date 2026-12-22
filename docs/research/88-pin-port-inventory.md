@@ -147338,8 +147338,9 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   the edge moves to its geodesic offset across the surface, continued as asked, the neighbours carried on along their
   geodesics to meet it; where that is refused, one step as before, with `ExtendNote::MiddleOnly`.
 - scx: `scx_surface::distance_is_uniform` picks the route up front; `Grow::all_along` runs `curved_trim` on the whole-box
-  face. Its refusal is the pin's own retry (`Owed::PinRetry`, RD108), answered by the step and said:
-  `WarningKind::DistanceAtMiddle { asked, why }`. A stop, a spent budget and a defect are passed on.
+  face. Its refusal is the answer (D102): the pin's retry by one step is not ported. `extend_sheet` takes `Measure`, as the
+  pin's does: `AllAlong` is the distance all along or a refusal, `AtMiddle` the step, asked up front by a caller whose distance
+  is only a reach (`extend_each_other`). The rig reads it from the call's `measure`, all along where there is none.
 - Differs from the pin, each on purpose:
   - An offset face grown by a step is measured across the offset itself (`extend_offset_across`); the pin measures its base, so
     3 past the straight side of a radius 10 cylinder offset by 2 ran 3.6. The length is enclosed from the base's partials
@@ -147405,5 +147406,7 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   pole at 1 + 2^-52, and its gap was left with no finite bound.
 - Truth: sphere of radius 4, quarter patch to latitude 60 degrees: `21.7656 + (4 pi / 3) 4 sin(d / 4)`, so 25.910885, 29.798444 and
   33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
-- Limit, the pin's too: on an analytic face the working box ends at `3 d` or a full turn, so a long extension stays at the
-  middle (sphere from 4, cone from 15) though the surface goes on.
+- Refused though the surface goes on, not a limit of it: a cone's ruling by 1000 (`GeodesicOffsetError::Winds`: the piece breaks
+  are not listed over that box). A torus's meridian by 30, past a second focus, is refused as `Crosses`, not `Folds`.
+- A sheet of several faces grows each face by its own step, the distance met at each side's middle under either measure (the
+  pin's too, `Measure::AtMiddle` for faces it grows one by one).

@@ -45,7 +45,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_stitch::{Want, gather, sew_within};
 
-use super::{Continuation, Extended, extend_sheet};
+use super::{Continuation, Extended, Measure, extend_sheet};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::remove::remove_faces;
 
@@ -325,7 +325,9 @@ impl Meet<'_> {
         how: Continuation,
         cx: &mut Cx<'_>,
     ) -> Result<Result<Brep, LocalError>, LocalError> {
-        match extend_sheet(body, &[edge], Length::from_mm(reach), how, cx) {
+        // a reach, cut back where the two meet: a limit on the edge's offset is none here
+        let by = Length::from_mm(reach);
+        match extend_sheet(body, &[edge], by, how, Measure::AtMiddle, cx) {
             Ok(done) => {
                 self.add(done.report);
                 Ok(Ok(done.body))

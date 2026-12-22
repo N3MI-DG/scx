@@ -59,10 +59,11 @@
 //! differ (a loft's end: solidcore#33017), grows its trim within the
 //! surface instead, the surface continued past the sides of its box the new trim crosses
 //! (the pin's `extend_trim_on_surface`, [`curved`]): every point of the new edge is the distance
-//! from the old one. Where that is not built for a whole-box sheet (the offset folds over itself,
-//! leaves the surface, or does not meet the edges beside it), the surface is grown past the side
-//! by one step after all, and [`WarningKind::DistanceAtMiddle`] says that the distance holds at
-//! the side's middle only (the pin's `ExtendNote::MiddleOnly`, its own retry).
+//! from the old one. Where that is not built (the offset folds over itself, leaves the surface,
+//! or does not meet the edges beside it), it is refused by that name (D102): the pin grows the
+//! surface by one step after all and notes that the distance holds at the side's middle only
+//! (`ExtendNote::MiddleOnly`). A caller whose distance is only a reach asks that step up front,
+//! [`Measure::AtMiddle`].
 //!
 //! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
 //! (the pin's `pieces_extended`), and otherwise **face by face** (SolidCraft's kernel
@@ -133,8 +134,7 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{
-    Cx, Done, Mm, NotAllAlong, Owing, Raise, Report, Warning, WarningKind, record_owed,
-    sampled_warnings,
+    Cx, Done, Owing, Raise, Report, Warning, WarningKind, record_owed, sampled_warnings,
 };
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
@@ -366,8 +366,23 @@ pub enum ExtendUnsupported {
     CornerUnmet(FaceId),
 }
 
+/// Where an extended edge is the distance asked from where it was ([`extend_sheet`]), on a
+/// one-face sheet whose surface one step past the edge does not move by one distance (a cone's
+/// ruling, a sphere's or torus's meridian, a loft's end); elsewhere the two are one (the pin's
+/// `solidcore_ops::extend::Measure`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measure {
+    /// All along the edge, or the extension is refused: a distance someone typed.
+    AllAlong,
+    /// At the middle of the side only, the surface grown past it by one step: a distance that is
+    /// only a reach, trimmed back afterwards, and designs saved with that rule.
+    AtMiddle,
+}
+
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
 /// `how` is honoured exactly: on an analytic surface every continuation is the surface.
+/// `measure` says where along an edge `by` is met; one is never answered with the other. On a
+/// sheet of several faces each face grows by its own step, whichever is asked.
 ///
 /// The work in the report is the curve-surface intersections made.
 ///
@@ -383,6 +398,7 @@ pub fn extend_sheet(
     edges: &[EdgeId],
     by: Length,
     how: Continuation,
+    measure: Measure,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
     // Every continuation of an analytic surface is the surface itself.
@@ -428,17 +444,11 @@ pub fn extend_sheet(
         None
     };
     // The edge moved the distance all along, where one step of the surface past it is not one
-    // distance; what stopped that, where it does not build.
-    let (offset, missed) = if curved::steps_unevenly(sheet, &picked, band, d, how)? {
-        match x.all_along(&picked, proofs, how, cx)? {
-            Ok(made) => (Some(made), None),
-            Err(why) => (None, Some(why)),
-        }
-    } else {
-        (None, None)
-    };
-    let (mut made, changes) = if let Some(made) = offset {
-        made
+    // distance.
+    let along =
+        measure == Measure::AllAlong && curved::steps_unevenly(sheet, &picked, band, d, how)?;
+    let (mut made, changes) = if along {
+        x.all_along(&picked, proofs, how, cx)?
     } else {
         let plan = if let Some(pieces) = pieces {
             x.pieces(&pieces, &picked, how)?
@@ -474,20 +484,7 @@ pub fn extend_sheet(
         cx.scratch.owe(o.owed, o.at);
     }
     let mut said: Vec<Warning> = Vec::new();
-    if let Some(why) = missed {
-        // the pin's retry: grown again by one step past the side, and said
-        let face = sheet.faces().next().map(|f| Entity::Face(f.id()));
-        cx.scratch.owe(Owed::PinRetry, face);
-        said.extend(picked.iter().map(|&e| Warning {
-            entity: Entity::Edge(e),
-            kind: WarningKind::DistanceAtMiddle {
-                asked: Mm::new(d),
-                why,
-            },
-        }));
-    }
-    // a retry taken (the edge's offset not built, a face grown by a shorter ask, RD4) is
-    // recorded and warned of
+    // a retry taken (a face grown by a shorter ask, RD4) is recorded and warned of
     let report = match record_owed(&mut made, cx.scratch, mark) {
         Some(warnings) => {
             said.extend(warnings);
@@ -2610,45 +2607,22 @@ impl Grow<'_, '_> {
     }
 
     /// The one-face sheet with its picked edge moved the distance all along ([`curved`]), where
-    /// one step of its surface past the edge does not do that ([`curved::steps_unevenly`]): the
-    /// grown sheet, or what stopped the edge's offset, where the caller grows the surface by one
-    /// step instead, the distance met at the edge's middle ([`Grow::by_kind`]).
-    ///
-    /// The pin's own retry (ops' `all_along`, solidcore#33017), `Owed::PinRetry` (RD108): a refusal of
-    /// the offset route (it folds, leaves the surface, does not meet the edges beside it, does
-    /// not settle, or its trim is refused once built) is answered by the step, never by a
-    /// refusal of what the step builds. Which of them stops the offset is not read off the
-    /// geometry before it is tried: a fold or a side crossed is known once the geodesics are
-    /// shot. A stop, a spent budget ([`LocalError::spent`]) and a defect are passed on (the pin
-    /// passes on only its cancellations).
-    ///
-    /// perf: a sheet grown at its middle has paid for the geodesics tried first.
-    #[allow(clippy::type_complexity)] // the made sheet, or why not, or a stop
+    /// one step of its surface past the edge does not do that ([`curved::steps_unevenly`]). A
+    /// refusal of the offset is the answer (D102); the pin's ops `all_along` (solidcore#33017)
+    /// grows the surface by one step instead, the distance met at the middle.
     fn all_along(
         &mut self,
         picked: &BTreeSet<EdgeId>,
         proofs: Proofs,
         how: Continuation,
         cx: &mut Cx<'_>,
-    ) -> Result<Result<(Brep, scx_brep::Changes), NotAllAlong>, LocalError> {
-        let mark = cx.scratch.owed_mark();
+    ) -> Result<(Brep, scx_brep::Changes), LocalError> {
         let sheet = self.work.body;
-        let tried = self.curved_trim(picked, proofs, how).and_then(|plan| {
-            let (made, changes, _) = build(sheet, &plan, cx)?;
-            check_loops(&made, &plan.faces)?;
-            curved::laps(sheet, &made, &plan.faces)?;
-            Ok((made, changes))
-        });
-        match tried {
-            Ok(made) => Ok(Ok(made)),
-            Err(err) => {
-                let why = not_all_along(err)?;
-                // the refused route's notes go with it
-                self.owed.clear();
-                cx.scratch.take_owed(mark);
-                Ok(Err(why))
-            }
-        }
+        let plan = self.curved_trim(picked, proofs, how)?;
+        let (made, changes, _) = build(sheet, &plan, cx)?;
+        check_loops(&made, &plan.faces)?;
+        curved::laps(sheet, &made, &plan.faces)?;
+        Ok((made, changes))
     }
 
     /// The sheet grown by the route its kind takes, as one face alone is (the pin's ops
@@ -3797,38 +3771,6 @@ fn slot(
         }
     }
     Err(ExtendUnsupported::Vertex(v).into())
-}
-
-/// What stopped an edge's offset across its surface ([`Grow::all_along`]), of the offset
-/// route's refusal `err`; `err` itself where no retry may stand in for it (a stop, a spent
-/// budget, a defect, a net that ends short of the distance).
-fn not_all_along(err: LocalError) -> Result<NotAllAlong, LocalError> {
-    use ExtendRefusal as R;
-    use ExtendUnsupported as U;
-    // Where the net ends the distance is not to be had: said, not made at the middle.
-    let ends = matches!(
-        err,
-        LocalError::Refused(LocalRefusal::Extend(
-            R::SurfaceEnds { .. } | R::NeighbourEnds { .. }
-        ))
-    );
-    if err.spent() || ends {
-        return Err(err);
-    }
-    Ok(match err {
-        LocalError::Refused(LocalRefusal::Extend(r)) => match r {
-            R::Folds(_) => NotAllAlong::Folds,
-            R::TooFar(_) => NotAllAlong::PastSurface,
-            R::Wraps(_) | R::Laps(_) => NotAllAlong::Laps,
-            R::NeverMeets(_) | R::Flips(_) | R::Crosses(_) => NotAllAlong::Outline,
-            _ => NotAllAlong::NotBuilt,
-        },
-        LocalError::Unsupported(LocalCause::Extend(
-            U::Offset(_) | U::OffSurface(_) | U::NotExact(_),
-        )) => NotAllAlong::NotExact,
-        LocalError::Refused(_) | LocalError::Unsupported(_) => NotAllAlong::NotBuilt,
-        other => return Err(other),
-    })
 }
 
 /// The draft of the plan, finished.

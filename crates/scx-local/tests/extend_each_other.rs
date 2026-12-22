@@ -19,7 +19,7 @@ use scx_brep::{Brep, EdgeId, FaceId, Origin};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
-    MeetRefusal, MeetUnsupported, extend_each_other, extend_sheet,
+    Measure, MeetRefusal, MeetUnsupported, extend_each_other, extend_sheet,
 };
 use scx_make::sheet;
 use scx_num::fmath;
@@ -588,9 +588,18 @@ fn one_strip_alone_extends_past_the_corner() {
     let s = with_strips(30.0, 5.0, 15.0, 8.0);
     assert!(rel(total_area(&s), 660.0) < 1e-12, "{}", total_area(&s));
     let e = edge_through(&s, end_on_x(30.0, 5.0));
-    let out = with_cx(|cx| extend_sheet(&s, &[e], Length::from_mm(5.0), Continuation::Natural, cx))
-        .unwrap_or_else(|e| panic!("{e}"))
-        .body;
+    let out = with_cx(|cx| {
+        extend_sheet(
+            &s,
+            &[e],
+            Length::from_mm(5.0),
+            Continuation::Natural,
+            Measure::AllAlong,
+            cx,
+        )
+    })
+    .unwrap_or_else(|e| panic!("{e}"))
+    .body;
     assert_eq!(class(&out), Class::Sheet);
     assert!(rel(total_area(&out), 685.0) < 1e-12, "{}", total_area(&out));
     assert_eq!(out.faces().count(), 3);
@@ -625,9 +634,10 @@ fn the_strip_grown_alone_owns_its_side_past_the_corner() {
         Continuation::Tangent,
         Continuation::Curvature,
     ] {
-        let out = with_cx(|cx| extend_sheet(&s, &[e], Length::from_mm(5.0), how, cx))
-            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
-            .body;
+        let out =
+            with_cx(|cx| extend_sheet(&s, &[e], Length::from_mm(5.0), how, Measure::AllAlong, cx))
+                .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+                .body;
         // The side past the corner is the strip's: its far edge and that side on one face.
         let strip = face_of_edge(&out, [20.0 + 5.0 * fmath::cos(a), 22.5, 2.5]);
         assert_eq!(face_of_edge(&out, [20.0, 22.5, 0.0]), strip);
@@ -661,10 +671,18 @@ fn a_strip_between_two_others_extends_past_both_corners() {
     let c = 2.5 * fmath::cos(rad(30.0));
     let ends = [end_on_x(30.0, 5.0), [20.0 + c, 0.0, 1.25]];
     let edges: Vec<EdgeId> = ends.iter().map(|p| edge_through(&s, *p)).collect();
-    let out =
-        with_cx(|cx| extend_sheet(&s, &edges, Length::from_mm(5.0), Continuation::Natural, cx))
-            .unwrap_or_else(|e| panic!("{e}"))
-            .body;
+    let out = with_cx(|cx| {
+        extend_sheet(
+            &s,
+            &edges,
+            Length::from_mm(5.0),
+            Continuation::Natural,
+            Measure::AllAlong,
+            cx,
+        )
+    })
+    .unwrap_or_else(|e| panic!("{e}"))
+    .body;
     assert_eq!(class(&out), Class::Sheet);
     assert!(rel(total_area(&out), 870.0) < 1e-12, "{}", total_area(&out));
     assert_eq!(out.faces().count(), 4);
@@ -683,7 +701,16 @@ fn a_strip_between_two_others_extends_past_both_corners() {
 fn a_side_run_free_past_the_corner_refused() {
     let grow = |b: &Brep, at: &[[f64; 3]]| {
         let edges: Vec<EdgeId> = at.iter().map(|p| edge_through(b, *p)).collect();
-        with_cx(|cx| extend_sheet(b, &edges, Length::from_mm(5.0), Continuation::Natural, cx))
+        with_cx(|cx| {
+            extend_sheet(
+                b,
+                &edges,
+                Length::from_mm(5.0),
+                Continuation::Natural,
+                Measure::AllAlong,
+                cx,
+            )
+        })
     };
     let why = |b: &Brep, at: &[[f64; 3]]| grow(b, at).map(|_| ()).unwrap_err();
     let (l, inner) = l_with_strips();

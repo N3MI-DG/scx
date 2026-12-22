@@ -25,7 +25,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
-    extend_sheet,
+    Measure, extend_sheet,
 };
 use scx_make::{Bound, Span, extrude, face, sheet};
 use scx_num::budget::{Budget, Stop};
@@ -71,7 +71,12 @@ fn run(
     d: f64,
     how: Continuation,
 ) -> Result<Done<Extended>, LocalError> {
-    with_cx(|cx| extend_sheet(b, edges, mm(d), how, cx))
+    with_cx(|cx| extend_sheet(b, edges, mm(d), how, Measure::AllAlong, cx))
+}
+
+/// [`run`] with the distance met at the edge's middle.
+fn at_middle(b: &Brep, e: EdgeId, d: f64) -> Result<Done<Extended>, LocalError> {
+    with_cx(|cx| extend_sheet(b, &[e], mm(d), Continuation::Natural, Measure::AtMiddle, cx))
 }
 
 fn natural(b: &Brep, e: EdgeId, d: f64) -> Brep {
@@ -537,7 +542,6 @@ fn a_cone_s_ruling_moves_the_distance_all_along() {
     let slant = 10.0 / fmath::cos(a);
     for d in [2.0, 15.0, 60.0, 100.0] {
         let done = run(&b, &[ruling], d, Continuation::Natural).unwrap();
-        met_all_along(&done, &format!("{d}"));
         let out = done.body;
         let want = (PI / 4.0 * (rad(0.0) + rad(10.0)) + d) * slant;
         let got = total_area(&out);
@@ -606,7 +610,6 @@ fn a_sphere_s_meridian_moves_the_distance_all_along() {
     let meridian = edge_through(&b, at(0.0, 0.4));
     for d in [1.0, 3.0, 6.0] {
         let done = run(&b, &[meridian], d, Continuation::Natural).unwrap();
-        met_all_along(&done, &format!("{d}"));
         let out = done.body;
         let off = fmath::sin(d / r);
         let want = r * r * (PI / 2.0 * fmath::sin(PI / 3.0) + PI / 3.0 * off);
@@ -623,15 +626,13 @@ fn a_sphere_s_meridian_moves_the_distance_all_along() {
             assert!(near_vertex(&out, [x * c, -r * off, z * c], 1e-5), "{d}");
         }
     }
-    let past = run(&b, &[meridian], 6.5, Continuation::Natural).unwrap();
-    let folds = |w: &scx_brep::op::Warning| {
-        use scx_brep::op::{NotAllAlong, WarningKind};
-        let why = NotAllAlong::Folds;
-        matches!(w.kind, WarningKind::DistanceAtMiddle { why: y, .. } if y == why)
-    };
-    let said = &past.report.warnings;
-    assert!(said.iter().any(folds), "{said:?}");
-    let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
+    // Past there the new points have crossed: refused, and built only where the distance is
+    // asked at the middle, which itself ends where the face would wrap onto itself.
+    let err = run(&b, &[meridian], 6.5, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::Folds(meridian));
+    at_middle(&b, meridian, 6.5).unwrap();
+    assert!(run(&b, &[meridian], 100.0, Continuation::Natural).is_err());
+    let err = at_middle(&b, meridian, 100.0).unwrap_err();
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
@@ -639,13 +640,13 @@ fn a_sphere_s_meridian_moves_the_distance_all_along() {
 /// one: the plane through the axis and the turned curve cuts the sides in two places each,
 /// and past half a turn the one on the axis's far side is passed on the way. The sphere's
 /// meridian (past 6.28) and the torus's are past where every point of them can move the
-/// distance, so they turn by it at their middle; a cylinder's ruling does both. Each area is the
+/// distance, so it is asked at their middle; a cylinder's ruling does both. Each area is the
 /// turned angle's sector, the length across measured at the edge's middle: a sphere's
 /// `θ·R²·(sin v1 - sin v0)`, a cylinder's `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
 #[test]
 fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
     let grown = |b: &Brep, at: [f64; 3], d: f64, want: f64, to: [f64; 3]| {
-        let out = natural(b, edge_through(b, at), d);
+        let out = at_middle(b, edge_through(b, at), d).unwrap().body;
         let got = total_area(&out);
         assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
         assert_eq!(counts(&out), counts(b));
@@ -1975,7 +1976,6 @@ fn an_uneven_offset_face_grows_the_distance_all_along() {
     for how in HOWS {
         let what = format!("{how:?}");
         let out = run(&b, &[e], 3.0, how).unwrap_or_else(|err| panic!("{what}: {err:?}"));
-        met_all_along(&out, &what);
         // The moved edge keeps its name. It runs from one geodesic's end to the other's, and the
         // sides, not square to it, are met farther on by a run-on at each end.
         let moved = along(&out.body, e, 40);
@@ -2062,9 +2062,17 @@ fn an_exact_ball_grows_all_along_to_where_its_geodesics_meet() {
     let was = 8.0 * PI * fmath::sin(PI / 3.0);
     assert!(rel(total_area(&b), was) < 1e-9);
     for d in [1.0, 3.0, 6.0, 0.9995 * 2.0 * PI] {
-        let out = kept_net(|cx| extend_sheet(&b, &[e], mm(d), Continuation::Natural, cx))
-            .unwrap_or_else(|err| panic!("{d}: {err:?}"));
-        met_all_along(&out, &format!("{d}"));
+        let out = kept_net(|cx| {
+            extend_sheet(
+                &b,
+                &[e],
+                mm(d),
+                Continuation::Natural,
+                Measure::AllAlong,
+                cx,
+            )
+        })
+        .unwrap_or_else(|err| panic!("{d}: {err:?}"));
         let (got, want) = (
             total_area(&out.body),
             was + 16.0 * PI / 3.0 * fmath::sin(d / 4.0),
@@ -2073,14 +2081,18 @@ fn an_exact_ball_grows_all_along_to_where_its_geodesics_meet() {
         assert_eq!(class(&out.body), Class::Sheet, "{d}");
     }
     // Past where they meet no edge lies the distance off all along.
-    if let Ok(out) = kept_net(|cx| extend_sheet(&b, &[e], mm(6.3), Continuation::Natural, cx)) {
-        assert!(
-            out.report
-                .warnings
-                .iter()
-                .any(|w| matches!(w.kind, scx_brep::op::WarningKind::DistanceAtMiddle { .. }))
-        );
-    }
+    let err = kept_net(|cx| {
+        extend_sheet(
+            &b,
+            &[e],
+            mm(6.3),
+            Continuation::Natural,
+            Measure::AllAlong,
+            cx,
+        )
+    })
+    .unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::Folds(e));
 }
 
 /// Row `PF6493`: the same ball with its longitude's parameter mapped so that the net's infinity
@@ -2099,7 +2111,18 @@ fn an_exact_ball_grows_all_along_to_where_its_geodesics_meet() {
 fn a_ball_whose_parameter_runs_out_stops_at_its_own_reach() {
     let (b, e) = exact_dome(0.4);
     let was = 8.0 * PI * fmath::sin(PI / 3.0);
-    let grow = |d: f64| kept_net(|cx| extend_sheet(&b, &[e], mm(d), Continuation::Natural, cx));
+    let grow = |d: f64| {
+        kept_net(|cx| {
+            extend_sheet(
+                &b,
+                &[e],
+                mm(d),
+                Continuation::Natural,
+                Measure::AllAlong,
+                cx,
+            )
+        })
+    };
     let l = 2.0 * fmath::atan(fmath::tan(PI / 8.0) * (1.0 + 4.0 / 3.0)) - PI / 4.0;
     let limit_at = |lat: f64| 4.0 * fmath::atan(fmath::tan(l) * fmath::cos(lat));
     // Each station's own limit, one geodesic at a time.
@@ -2139,7 +2162,6 @@ fn a_ball_whose_parameter_runs_out_stops_at_its_own_reach() {
     let limit = limit_at(PI / 3.0);
     for d in [1.0, 1.7, 0.999 * limit] {
         let out = grow(d).unwrap_or_else(|err| panic!("{d}: {err:?}"));
-        met_all_along(&out, &format!("{d}"));
         let want = was + 16.0 * PI / 3.0 * fmath::sin(d / 4.0);
         assert!((total_area(&out.body) - want).abs() < 1e-5, "{d}");
     }
@@ -2186,9 +2208,19 @@ fn a_neighbour_that_runs_out_of_surface_is_named() {
     let b = kept_net(|cx| face(&s, &Bound::Box(bx), cx).unwrap().body);
     let e = edge_through(&b, [3.0, 4.0, 0.0]);
     let foot = edge_through(&b, [5.0, 0.0, 0.0]);
-    let grow = |d: f64| kept_net(|cx| extend_sheet(&b, &[e], mm(d), Continuation::Natural, cx));
+    let grow = |d: f64| {
+        kept_net(|cx| {
+            extend_sheet(
+                &b,
+                &[e],
+                mm(d),
+                Continuation::Natural,
+                Measure::AllAlong,
+                cx,
+            )
+        })
+    };
     let out = grow(3.3).unwrap();
-    met_all_along(&out, "3.3");
     let area = total_area(&out.body);
     assert!(rel(area, 80.0 + 33.0) < 1e-6, "{area}");
     let Err(LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::NeighbourEnds {
@@ -2871,15 +2903,6 @@ fn runs_on_past(run: &[Point3], old: &[Point3], end: Point3, to: f64, what: &str
     assert!((last - to).abs() < 1e-4, "{what}: {last} for {to}");
 }
 
-/// The edge moved the distance all along it, not at its middle only.
-fn met_all_along(out: &Done<Extended>, what: &str) {
-    let middle = |w: &&scx_brep::op::Warning| {
-        matches!(w.kind, scx_brep::op::WarningKind::DistanceAtMiddle { .. })
-    };
-    let at_middle = out.report.warnings.iter().find(middle);
-    assert!(at_middle.is_none(), "{what}: {at_middle:?}");
-}
-
 const HOWS: [Continuation; 3] = [
     Continuation::Natural,
     Continuation::Tangent,
@@ -2950,7 +2973,6 @@ fn a_lofted_sheet_grows_the_distance_all_along_its_edge() {
         for how in HOWS {
             let what = format!("{how:?} {d}");
             let out = run(&b, &[e], d, how).unwrap_or_else(|err| panic!("{what}: {err}"));
-            met_all_along(&out, &what);
             let out = out.body;
             assert_eq!(out.faces().count(), 1, "{what}");
             assert_eq!(class(&out), Class::Sheet, "{what}");
@@ -2986,7 +3008,6 @@ fn a_loft_with_knot_lines_grows_the_distance_all_along_its_edge() {
         for how in HOWS {
             let what = format!("{how:?} {d}");
             let out = run(&b, &[e], d, how).unwrap_or_else(|err| panic!("{what}: {err}"));
-            met_all_along(&out, &what);
             let out = out.body;
             assert_eq!(out.faces().count(), 1, "{what}");
             is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, 1.01, &what);
@@ -3077,12 +3098,11 @@ fn a_sheet_of_moved_rows_grows_by_its_surface() {
 /// The pin's `an_offset_that_cannot_be_built_keeps_the_middle_extension_and_says_so`
 /// (solidcore#33017): the sheet ruled from a line at z = 0 to the quarter circle of radius 10
 /// about (10, 30) at z = 5, bulging into it, the circle moved 20 on, past its centre. No curve
-/// lies 20 from it all along, so the sheet grows by one step, 20 at its middle, and says so. The
-/// middle row runs straight from (15, 0, 0) to the circle's middle, and 20 on along itself. The
-/// area is the pin's.
+/// lies 20 from it all along: refused by that name, where the pin grows the sheet by one step and
+/// notes it (D102). Asked at its middle, it is that step: the middle row runs straight from
+/// (15, 0, 0) to the circle's middle, and 20 on along itself. The area is the pin's.
 #[test]
-fn an_edge_moved_past_its_centre_across_a_loft_grows_at_its_middle_and_says_so() {
-    use scx_brep::op::WarningKind;
+fn an_edge_moved_past_its_centre_across_a_loft_grows_only_when_asked_at_its_middle() {
     let b = loft(&[
         vec![side_line([10.0, 0.0, 0.0], [20.0, 0.0, 0.0])],
         vec![side_quarter([10.0, 20.0], [20.0, 20.0], [20.0, 30.0], 5.0)],
@@ -3091,17 +3111,9 @@ fn an_edge_moved_past_its_centre_across_a_loft_grows_at_its_middle_and_says_so()
     let s = core::f64::consts::FRAC_1_SQRT_2;
     let mid = Point3::new(10.0 + 10.0 * s, 30.0 - 10.0 * s, 5.0);
     let e = edge_through(&b, [mid.x, mid.y, mid.z]);
-    let out = run(&b, &[e], 20.0, Continuation::Natural).unwrap();
-    let said: Vec<_> = out
-        .report
-        .warnings
-        .iter()
-        .filter(|w| matches!(w.kind, WarningKind::DistanceAtMiddle { .. }))
-        .collect();
-    assert!(
-        matches!(said[..], [w] if w.entity == Entity::Edge(e)),
-        "{said:?}"
-    );
+    let err = run(&b, &[e], 20.0, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::Folds(e));
+    let out = at_middle(&b, e, 20.0).unwrap();
     let row = mid - Point3::new(15.0, 0.0, 0.0);
     let far = mid + row * (20.0 / row.length());
     edge_through(&out.body, [far.x, far.y, far.z]);
