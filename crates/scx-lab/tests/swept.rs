@@ -208,7 +208,7 @@ fn sweep_edges_pick_the_tips_roots_hole_corners_and_caps() {
         ("hole_vertex", 3),
         ("all", 48),
     ] {
-        let (case, n) = blend_node(&at(&[("edges", text(edges))]));
+        let (case, n) = blend_node(&at(&[("edges", text(edges)), ("twist", num(90.0))]));
         let (body, picked) =
             blend_targets(&case, n, Mode::Sample).unwrap_or_else(|e| panic!("{edges}: {e:?}"));
         assert_eq!(picked.len(), count, "{edges}");

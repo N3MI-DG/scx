@@ -26,6 +26,8 @@
 //   edges     none / tips / roots / holes / along (all 16 along the path) / caps (the 32 cap
 //             edges) / cap1 (the 16 end-cap edges) / root_vertex / hole_vertex (the 3 at one
 //             end-cap corner, straight path) / all (the design: 48); r the round's radius
+// It opens untwisted, all 48 edges rounded: both kernels build that, and it checks clean when
+// proved. The design is the same at twist = 90 (point `design`): scx refuses it (PF6367).
 //
 // Truth (re-derived for PF6366, not taken from the drop):
 //   A = pi rc^2 + 4 spike - middle = 120.677966735 (t 10 w 2 rc 6): spike = the lens' tip beyond
@@ -60,7 +62,7 @@ let rh    = param("rh", 20.0, #{ min: 5.0, max: 100.0, unit: "mm" });
 let pitch = param("pitch", 40.0, #{ min: 5.0, max: 200.0, unit: "mm" });
 let turns = param("turns", 0.5, #{ min: 0.1, max: 4.0 });
 let bend  = param("bend", 1.0, #{ min: 0.0, max: 12.0, unit: "mm" });
-let twist = param("twist", 90.0, #{ min: -1440.0, max: 1440.0, unit: "deg" });
+let twist = param("twist", 0.0, #{ min: -1440.0, max: 1440.0, unit: "deg" });
 let scale = param("scale", 1.0, #{ min: 0.25, max: 4.0 });
 let edges = choice("edges", "all", ["none", "tips", "roots", "holes", "along", "caps", "cap1", "root_vertex", "hole_vertex", "all"]);
 let r     = param("r", 0.2, #{ min: 0.01, max: 2.0, unit: "mm" });
@@ -166,7 +168,7 @@ if edges != "none" {
 sweep("twist_along", #{ edges: ["along"], twist: [0.0, 30.0, 90.0, 180.0, 360.0, 720.0], r: [0.05, 0.2, 0.5] });
 sweep("design_all", #{ edges: ["all", "caps"], twist: [0.0, 30.0, 90.0, 180.0, 360.0], r: [0.05, 0.2, 0.5, 1.0] });
 sweep("arc_ratio", #{ path: ["arc"], rp: [30.0, 15.0, 11.0, 10.5, 10.0, 9.0], twist: [0.0, 90.0], edges: ["none", "all"] });
-sweep("helix", #{ path: ["helix"], rh: [20.0, 12.0, 8.0], pitch: [40.0, 25.0, 15.0], turns: [0.5, 1.5], edges: ["none", "all"] });
+sweep("helix", #{ path: ["helix"], rh: [20.0, 12.0, 8.0], pitch: [40.0, 25.0, 15.0], turns: [0.5, 1.5], twist: [90.0], edges: ["none", "all"] });
 sweep("spline_bend", #{ path: ["spline"], bend: [0.0, 1.0, 2.0, 4.0], twist: [0.0, 90.0], edges: ["none", "all"] });
 sweep("tip_sharpness", #{ w: [0.5, 1.0, 2.0, 4.0], twist: [0.0, 90.0, 360.0], edges: ["tips"], r: [0.1, 0.5] });
 sweep("scale", #{ scale: [0.5, 1.0, 2.0], twist: [0.0, 90.0], edges: ["none", "all"] });
