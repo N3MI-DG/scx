@@ -1,6 +1,8 @@
 // Written for solidcorex.
 //! Coverage evidence tied to a single extraction.
-use super::{Aabb, Error, Field, Mesh, MeshError, Settings, Work, extract, sub};
+use super::{
+    Aabb, Coarsening, Error, Field, Mesh, MeshError, Settings, Work, adaptive::adapt, extract, sub,
+};
 use scx_field::Metric;
 use scx_num::budget::{Budget, Stop};
 
@@ -64,6 +66,40 @@ pub fn mesh_with_bounds_and_budget(
     coverage(field, domain, settings, &mut Work::Shared(budget, stop))
 }
 
+/// Coarsen a signed-distance preview and enclose both directed distances.
+/// The forward bound uses the final triangles. The reverse bound adds
+/// the displacement allowance to the fine leaf coverage bound with an
+/// outward rounding step. The same assumptions as [`mesh_with_bounds`]
+/// apply. Cancellation or exhaustion anywhere aborts the operation.
+pub fn mesh_adaptive_with_bounds(
+    field: &dyn Field,
+    domain: Aabb,
+    settings: Settings,
+    options: Coarsening,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BoundedMesh, MeshError> {
+    let mut work = Work::Shared(budget, stop);
+    work.poll()?;
+    if field.metric() != Metric::SignedDistance {
+        return Err(MeshError::Field(Error::Unsupported));
+    }
+    let (preview, diagonal) = adapt(field, domain, settings, options, true, &mut work)?;
+    let reverse =
+        (diagonal.ok_or(MeshError::Precision)? + preview.displacement_bound().mm()).next_up();
+    if !reverse.is_finite() {
+        return Err(MeshError::Precision);
+    }
+    let mesh = preview.into_mesh();
+    let forward = mesh.distance_bound(field, &mut work)?;
+    Ok(BoundedMesh {
+        mesh,
+        domain,
+        forward,
+        reverse,
+    })
+}
+
 fn coverage(
     field: &dyn Field,
     domain: Aabb,
@@ -74,7 +110,7 @@ fn coverage(
     if field.metric() != Metric::SignedDistance {
         return Err(MeshError::Field(Error::Unsupported));
     }
-    let (mesh, reverse) = extract(field, domain, settings, true, 0, work)?;
+    let (mesh, reverse) = extract(field, domain, settings, true, 0, work, None)?;
     // The link audit requires a nonempty triangle fan at *every* vertex.
     // With no unresolved leaves, every unpruned leaf contributed one such
     // vertex inside its own box. Any zero there is within one leaf diagonal.
