@@ -116,24 +116,68 @@ fn the_rod_wraps_past_its_threshold() {
     assert!((s_star - 1.412941916).abs() < 1e-8, "{s_star}");
 }
 
-/// PF6268's target: the rod's and the untilted torus's rims chamfered 0.3 (zA 8, half 45) at
-/// option F, the D59 sections trimmed where the two walls' q are equal (the mirror plane):
+/// PF6268: the rod's and the untilted torus's rims chamfered 0.3 (zA 8, half 45) at option F,
+/// the D59 sections trimmed where the two walls' q are equal (the mirror plane):
 /// `tests/data/chamfer_wrap/wrap_truth.py`, checked by t2 at 1024/24, 2048/48 and 4096/96. scx
-/// removes 0.22817 and 0.22423 more; the points' `same_failure` allowance (1e-4 relative, about
-/// 2.5 and 6.9 here) cannot tell a fix from the failure, so this test holds the tight bound.
+/// removed 0.22817 and 0.22423 more until the torus's groove chamfer was built from each wall's
+/// whole-rim chamfer (`groove_tip::host`); the points' `same_failure` allowance (1e-4
+/// relative, about 2.5 and 6.9 here) cannot tell a fix from the failure, so these tests hold
+/// the tight bound. (Measured, release: 2e-6 on the torus.)
 #[test]
-#[ignore = "owed: PF6268 (scx removes about 0.22 more than option F)"]
-fn the_rim_chamfer_on_a_rod_and_a_torus_is_option_f() {
-    for (host, want) in [("cylinder", 25105.41100), ("torus", 69059.89578)] {
-        let p = at(&[("host", Value::Text(host.into()))]);
+fn the_rim_chamfer_on_a_torus_is_option_f() {
+    rim_chamfer_at_option_f("torus", 69059.89578);
+}
+
+/// The rod's half of the above: its whole rim's chamfer keeps one offset (row PF1992), so the
+/// rod stays the blend's (0.22817 more removed) until that holds its setbacks.
+#[test]
+#[ignore = "owed: PF1992 (the rod's whole-rim chamfer holds its setbacks; then option F)"]
+fn the_rim_chamfer_on_a_rod_is_option_f() {
+    rim_chamfer_at_option_f("cylinder", 25105.41100);
+}
+
+/// The groove's rims on `host` chamfered 0.3 (zA 8, half 45), at option F's `want` to 2e-4.
+fn rim_chamfer_at_option_f(host: &str, want: f64) {
+    let p = at(&[("host", Value::Text(host.into()))]);
+    let case = load(CASE, &p).unwrap_or_default();
+    let r = run(&case, &[Mode::Sample]);
+    let m = r.modes.first();
+    assert!(
+        m.is_some_and(
+            |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 2e-4)
+        ),
+        "{host}: want {want}, {m:?}"
+    );
+}
+
+/// PF6270 and PF6109's torus: the slit at 5 degrees, zA 6.15, chamfered 1.2 (below
+/// s* = 1.412942, the two chamfers meet on the mirror plane) and 1.5 (past it, each runs on
+/// round the host and closes on itself), at option F's truths from the points' notes
+/// (`wrap_truth.py`; the torus's to 1e-5). Each rail lies within the zone (1e-5) of its exact
+/// curve, which moves a section of legs `s` by at most `s * 1e-5` of area, along two rims each
+/// no longer than the host's section `2 pi R / cos(5 deg)`: `4 pi R s 1e-5 / cos 5` (1.5e-3 at
+/// 1.2, 1.9e-3 at 1.5), with the torus's truth's 1e-5 on top. (Measured, release: 1.1e-4 to
+/// 1.7e-4.)
+#[test]
+fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
+    // the rod's (25082.417393 at 1.2, 25055.554355 at 1.5) join with row PF1992
+    for (host, s, want) in [("torus", 1.2, 69036.95441), ("torus", 1.5, 69010.15243)] {
+        let p = at(&[
+            ("host", Value::Text(host.into())),
+            ("zA", Value::Num(6.15)),
+            ("half", Value::Num(5.0)),
+            ("s", Value::Num(s)),
+        ]);
         let case = load(CASE, &p).unwrap_or_default();
         let r = run(&case, &[Mode::Sample]);
+        let tol =
+            4.0 * core::f64::consts::PI * R * s * 1e-5 / fmath::cos(5.0_f64.to_radians()) + 1e-5;
         let m = r.modes.first();
         assert!(
             m.is_some_and(
-                |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 2e-4)
+                |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < tol)
             ),
-            "{host}: want {want}, {m:?}"
+            "{host} s {s}: want {want} within {tol}, {m:?}"
         );
     }
 }

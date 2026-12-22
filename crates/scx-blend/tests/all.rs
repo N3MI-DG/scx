@@ -145,6 +145,7 @@ mod gable_rim_turn;
 mod geom;
 mod grazing;
 mod groove_ball_junction;
+mod groove_on_host;
 mod groove_overflow;
 mod groove_tip;
 mod groove_tip_sphere_twin;

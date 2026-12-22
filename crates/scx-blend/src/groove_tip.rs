@@ -57,8 +57,15 @@
 //! way); the ball is an analytic sphere the part lies inside and each wall an analytic plane,
 //! the other wall's rim lying on its outer side (the root is concave); and the walls' bisector
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
-//! images of these faces are not taken (until PF6194 settles their reading). Any
-//! other chamfer (one rim, a rim on another surface, a coil's helicoidal walls) is the blend's.
+//! images of these faces are not taken (until PF6194 settles their reading).
+//!
+//! The same groove on an analytic torus (a torus's tube) has no cone for a rim's chamfer:
+//! there the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows
+//! `PF6268`, `PF6270`), chosen up front from the host's kind. A rod's joins it with row
+//! `PF1992` (its whole rim's chamfer holding its setbacks). Any other chamfer (one rim, a rod,
+//! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
+
+mod host;
 
 use std::sync::Arc;
 
@@ -478,6 +485,19 @@ pub(crate) fn chamfer_closing_groove(
     let Some(g) = groove(body, &edges) else {
         return Ok(None);
     };
+    // a torus's groove: the same law from the blend's own chamfers of each wall's whole rim
+    // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
+    // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
+    // Sample apart) and stays the blend's.
+    // perf: PF6268, where it applies: four blocks, two whole-rim chamfers and eight Booleans;
+    // measured (release, Sample, build wall s): the s 0.3 torus 4.75 against the pin's 0.20;
+    // at s 1.2 1.28 against the pin's 1.25
+    if body
+        .face(g.ball)
+        .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
+    {
+        return host::option_f(body, asks, &g, opts, cx);
+    }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run
     // on round its circle meets nothing but them (no other cut or stock in its way)
     if body.faces().count() != 3 {
