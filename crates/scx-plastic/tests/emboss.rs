@@ -14,7 +14,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_bodyq::{PointClass, classify_point};
+use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -512,13 +512,13 @@ fn a_turned_sketch_is_read_as_it_is_laid() {
     }
 }
 
-/// The rod of radius 30 with a hole of radius 0.5 drilled out through its wall along x at (`y`,
-/// 10.8), and each face of its wall.
-fn drilled(kind: Round, y: f64) -> (Brep, Vec<FaceId>) {
+/// The rod of radius 30 with a hole of radius 0.5 drilled along x at (`y`, `z`), from x = `from`
+/// out through its wall, and each face of its wall.
+fn drilled_from(kind: Round, y: f64, z: f64, from: f64) -> (Brep, Vec<FaceId>) {
     let drill = cylinder(
-        &frame([20.0, y, 10.8], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        &frame([from, y, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         Length::from_mm(0.5),
-        Length::from_mm(20.0),
+        Length::from_mm(40.0 - from),
         &doc(),
     )
     .unwrap()
@@ -535,6 +535,10 @@ fn drilled(kind: Round, y: f64) -> (Brep, Vec<FaceId>) {
         .collect();
     assert_eq!(walls.len(), if kind == Round::Halves { 2 } else { 1 });
     (body, walls)
+}
+
+fn drilled(kind: Round, y: f64) -> (Brep, Vec<FaceId>) {
+    drilled_from(kind, y, 10.8, 20.0)
 }
 
 /// Whether `q` is outside the solid.
@@ -606,19 +610,205 @@ fn a_profile_sunk_over_an_opening_leaves_it_open() {
     }
 }
 
-/// The volume under the circle of `radius` along x, over the disc of radius `r` centred `y`
-/// off its axis: the integral over the disc of `sqrt(radius^2 - s^2)`, by the middle rule in the
-/// angle `t` of `s = y + r sin t`, where the integrand is smooth and has a period of half a turn.
-fn round_part(radius: f64, y: f64, r: f64) -> f64 {
-    let n = 400;
-    let step = PI / f64::from(n);
-    (0..n)
+/// Simpson's rule over `[a, b]` in 400 steps.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 400_u32;
+    let step = (b - a) / f64::from(n);
+    let sum: f64 = (0..=n)
         .map(|k| {
-            let (s, c) = (step * (f64::from(k) + 0.5) - FRAC_PI_2).sin_cos();
-            let across = y + r * s;
-            2.0 * r * c * (radius * radius - across * across).sqrt() * r * c * step
+            let weight = match k {
+                0 | 400 => 1.0,
+                _ if k % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * f(a + step * f64::from(k))
         })
-        .sum()
+        .sum();
+    sum * step / 3.0
+}
+
+/// The volume between the circles of radii `r1 < r2` along x, over the part of the disc of radius
+/// `r` centred `y` off their axis that lies below `y + r sin(t1)` and above `y + r sin(t0)`: over
+/// `s = y + r sin(t)` the integrand is smooth in `t`.
+fn disc_part((r1, r2): (f64, f64), y: f64, r: f64, (t0, t1): (f64, f64)) -> f64 {
+    integral(t0, t1, |t| {
+        let (sin, cos) = t.sin_cos();
+        let s = y + r * sin;
+        2.0 * r * cos * r * cos * ((r2 * r2 - s * s).sqrt() - (r1 * r1 - s * s).sqrt())
+    })
+}
+
+/// The volume under the circle of `radius` along x, over the disc of radius `r` centred `y` off its
+/// axis.
+fn round_part(radius: f64, y: f64, r: f64) -> f64 {
+    disc_part((0.0, radius), y, r, (-FRAC_PI_2, FRAC_PI_2))
+}
+
+/// `w` x `h` put by `depth` on the plane touching the rod at (30, 0, `z`).
+fn put(body: &Brep, face: FaceId, w: f64, h: f64, z: f64, depth: f64) -> Result<Brep, EmbossCause> {
+    let r = rect(w, h);
+    let e = Emboss {
+        regions: std::slice::from_ref(&r),
+        plane: frame([30.0, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        face,
+        at: p(30.0, 0.0, z),
+        depth,
+    };
+    match with_cx(|cx| emboss(body, &e, cx)) {
+        Ok(out) => {
+            let out = out.body.body().clone();
+            let found = with_cx(|cx| check(&out, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{w} x {h} at {z} by {depth}: {found:?}");
+            Ok(out)
+        }
+        Err(FeatureError::Op { cause, .. }) => Err(cause),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// Raised over an opening a profile would close it with a skin: the wall must be under the whole of
+/// it. The opening is off the profile's middle and corners, inside it or across its side.
+#[test]
+fn a_profile_raised_over_an_opening_does_not_fit() {
+    for kind in [Round::Rod, Round::Halves] {
+        for (y, width) in [(7.0, 40.0), (0.0, 40.0), (2.5, 5.0), (0.0, 5.0)] {
+            let (body, walls) = drilled(kind, y);
+            for face in walls {
+                assert_eq!(
+                    put(&body, face, width, 3.0, 10.0, 1.0).unwrap_err(),
+                    EmbossCause::NotFitting { profiles: vec![1] },
+                    "{kind:?} {y} {width}"
+                );
+            }
+        }
+    }
+}
+
+/// Sunk across an opening, whichever way the opening lies to the profile, removes the ring under
+/// the profile less the opening, and the opening stays open: across the profile's side, touching
+/// that side from inside, and wider than the profile, which it cuts in two.
+#[test]
+fn a_profile_sunk_across_an_opening_s_rim_removes_what_is_there() {
+    let ring = (29.0, 30.0);
+    let part = |h: f64| h * strip(29.0, 30.0, 2.5);
+    // 0.4 = 0.5 sin(t): the strip 0.8 high leaves the disc there
+    let t = 0.6_f64.asin();
+    let wide = 0.8 * strip(29.0, 30.0, 0.3) + 2.0 * disc_part(ring, 0.0, 0.5, (t, FRAC_PI_2));
+    for (y, h, z, want) in [
+        (
+            2.5,
+            3.0,
+            10.0,
+            part(3.0) - disc_part(ring, 2.5, 0.5, (-FRAC_PI_2, 0.0)),
+        ),
+        (
+            2.0,
+            3.0,
+            10.0,
+            part(3.0) - disc_part(ring, 2.0, 0.5, (-FRAC_PI_2, FRAC_PI_2)),
+        ),
+        (0.0, 0.8, 10.8, part(0.8) - wide),
+    ] {
+        for (kind, from) in [
+            (Round::Rod, 20.0),
+            (Round::Halves, 20.0),
+            (Round::Rod, -40.0),
+        ] {
+            let (body, walls) = drilled_from(kind, y, 10.8, from);
+            for face in walls {
+                let out = put(&body, face, 5.0, h, z, -1.0).unwrap();
+                near(volume(&body) - volume(&out), want, 1e-6);
+                for x in [25.0, 28.5, 29.5] {
+                    assert!(open_at(&out, p(x, y, 10.8)), "{kind:?} {y} {x}");
+                }
+                // on the far side the wall is as it was
+                assert!(!open_at(&out, p(-29.5, 1.5, 10.0)));
+            }
+        }
+    }
+}
+
+/// A profile wholly in an opening removes nothing, and is named: beside one that does land, too.
+#[test]
+fn a_profile_sunk_in_an_opening_misses() {
+    let (body, walls) = drilled(Round::Rod, 0.0);
+    for depth in [1.0, -1.0] {
+        assert_eq!(
+            put(&body, walls[0], 0.4, 0.4, 10.8, depth).unwrap_err(),
+            EmbossCause::NotFitting { profiles: vec![1] }
+        );
+    }
+    let regions = [rect(5.0, 3.0), rect(0.4, 0.4)];
+    let e = Emboss {
+        regions: &regions,
+        plane: frame([30.0, 0.0, 10.8], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        face: walls[0],
+        at: p(30.0, 0.0, 10.8),
+        depth: -1.0,
+    };
+    assert_eq!(
+        cause(with_cx(|cx| emboss(&body, &e, cx))),
+        EmbossCause::NotFitting { profiles: vec![2] }
+    );
+}
+
+/// Where the wall ends is no opening: a sunk profile past a rod's end does not fit, nor one over a
+/// notch in that end; short of the notch it does.
+#[test]
+fn a_sunk_profile_does_not_run_off_the_wall() {
+    let missed = EmbossCause::NotFitting { profiles: vec![1] };
+    for kind in [Round::Rod, Round::Halves] {
+        // the hole's middle is on the rod's end
+        let (body, walls) = drilled_from(kind, 0.0, 20.0, 20.0);
+        for face in walls {
+            assert_eq!(put(&body, face, 5.0, 3.0, 19.0, -1.0).unwrap_err(), missed);
+            assert_eq!(put(&body, face, 5.0, 3.0, 18.2, -1.0).unwrap_err(), missed);
+            let out = put(&body, face, 5.0, 3.0, 17.9, -1.0).unwrap();
+            near(
+                volume(&body) - volume(&out),
+                3.0 * strip(29.0, 30.0, 2.5),
+                1e-6,
+            );
+        }
+    }
+}
+
+/// A fit that is not read is no fit: with the work capped, or stopped, a profile raised over an
+/// opening is refused by that cause or found not to fit, and never built.
+#[test]
+fn a_fit_cut_short_is_not_taken_for_one() {
+    let (body, walls) = drilled(Round::Rod, 7.0);
+    let r = rect(40.0, 3.0);
+    let e = Emboss {
+        regions: std::slice::from_ref(&r),
+        plane: frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        face: walls[0],
+        at: p(30.0, 0.0, 10.0),
+        depth: 1.0,
+    };
+    let run = |settings: &Settings, stop: &Stop| {
+        let (d, mut scratch) = (doc(), Scratch::new());
+        let mut cx = Cx::new(&d, settings, &mut scratch, stop, &NoTrace);
+        cause(emboss(&body, &e, &mut cx))
+    };
+    let mut short = 0;
+    for limit in 0..200 {
+        match run(&Settings::new().with_budget(limit), &Stop::new()) {
+            EmbossCause::Fit(BodyqError::Exhausted { limit: l }) => {
+                assert_eq!(l, limit);
+                short += 1;
+            }
+            EmbossCause::NotFitting { profiles } => assert_eq!(profiles, vec![1]),
+            other => panic!("{limit}: {other:?}"),
+        }
+    }
+    assert!((5..200).contains(&short), "{short}");
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        run(&Settings::new(), &stop),
+        EmbossCause::Fit(BodyqError::Cancelled)
+    );
 }
 
 /// The straight edges of a wall: a trough of radius 15 cut half a turn round along the top of a
