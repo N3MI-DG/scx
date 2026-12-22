@@ -147505,7 +147505,8 @@ edge, a slot cut down into its front, shelled open at its top. scx refused 11 of
   form 80 x 40 x 10 + 960 - 90 pi - 6 x 36 x 10 less (76 x 36 x 6 - 150 pi - 10 x 36 x 6), and 30 less at y = 36.5. A slot
   in the notch's place, which main refuses, builds too. A rib whose shoulder is open is not read so, and keeps RD54's split.
 - Main against this branch on 636 shells (22 bodies, plain and drilled, no cut and 4 cuts, closed, open at the top or at the foot):
-  none lost, none of another volume, 39 gained, each at the closed form, and 109 that owed a retry owe none.
+  none lost, none of another volume, 37 gained, each at the closed form, and 109 that owed a retry owe none. A drilled block with a
+  boss clear of every side and a landing notch, open at the foot, is refused as on main: such a boss is not read as a rib.
 - Cost of the operation, instructions, release: the plate landing at 2 is 376 M and the one that drops its round 159 M (main refuses
   both; the pin 3,709 M and 8,864 M). A shell with no landed cut reads its floors for under 1% (136.21 M against 136.16 M on a
   rounded plate). On a block of planes the split of the cut took 53 M where the body's own route takes 9.5 M, for the same
