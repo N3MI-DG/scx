@@ -141626,3 +141626,16 @@ or new external dependency; determinism by plain f64 and `fmath`.
     again), one more certified nearest point and a trim read per foot. Not measured; main refuses these corners.
   - splits: `along` (closed forms, clamped) and `station` (solved on the faces, refused) answer differently past an
     edge's end.
+## PF6474 as built (12-22, area-loft-back-leave-1): a loft made the other way round keeps its leaves
+- Fault: `loft_within` put the ends' leaves on the skin of its first plan (`Way::Step`) only. Where that body came out
+  inside out it planned the loft again (`Way::Back`) and made that plan's free skin: the free loft's body, with no
+  warning. The dish of `loft_back.rs` at 20 degrees, strength 1.5 gave 210.486708 = 67 pi, the free loft.
+- Fix: one closure plans the loft for a given way and puts the leaves on its skin; both ways use it. The leave's frame
+  (`AngleFrame`) reads its side from the free loft's derivative and outward from the section's winding, not from the
+  sections' placed normals, so each leave stays at its own section with its own sign and both ways have one skin.
+- Tests: scx-make `loft_back`: `a_dish_of_squares_keeps_its_leaves` (three and four sections, planes up and down,
+  leaves at the start, the end, both, unequal, strengths alone, from either end of the loft),
+  `a_dish_of_nurbs_squares_keeps_its_leaves`, `a_dish_of_circles_keeps_its_strengths` (rational, whole and quartered),
+  each volume against `4` or `pi` times the integral of r^2 z' over cubic splines solved in the test, and the full
+  check clean; `a_dish_with_drafted_ends_is_the_same_from_either_end` (a control: square and drafted ends were right).
+- sampled: none. retries: none new; the remake itself is the existing `Owed::ScxRetry` (PF1227).

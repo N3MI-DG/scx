@@ -52,8 +52,8 @@
 //! that step runs against the rest of it (a dish, its first section at the bottom of the hollow in
 //! its end), the walls and caps come out inside out, which the body's orientation check finds.
 //! [`loft`] then makes it once more the other way round ([`Way::Back`]). The sections and the skin
-//! through them are the same, so only a loft that had no body costs more. The pin turns no loft
-//! round: it returns the ones that are inside out.
+//! through them, its ends' leaves ([`Leave`]) included, are the same, so only a loft that had no
+//! body costs more. The pin turns no loft round: it returns the ones that are inside out.
 //!
 //! **To a point.** [`loft_to_point`] runs on from the last section to an apex, taken as one
 //! more section collapsed onto it (the pin's `loft_to_point_through`, task `CO32b`): its row
@@ -418,18 +418,26 @@ fn loft_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let to = Holds {
-        connectors: &how.connectors,
-        corners: &how.corners,
-        piecewise,
-        ..Holds::default()
+    // The plan with its first normal pointing `way`, its ends' leaves on its skin. A leave turns
+    // toward the side the free loft leaves its section to, whichever way the normals point, so
+    // both ways round have the one skin.
+    let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
+        let to = Holds {
+            connectors: &how.connectors,
+            corners: &how.corners,
+            way,
+            piecewise,
+            ..Holds::default()
+        };
+        let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
+        plan.owe(cx);
+        if let Some(leaves) = leave::leaves_of(plan.ends)? {
+            stop.check()?;
+            plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
+        }
+        Ok(plan)
     };
-    let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-    plan.owe(cx);
-    if let Some(leaves) = leave::leaves_of(plan.ends)? {
-        stop.check()?;
-        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
-    }
+    let plan = planned(Way::Step, cx, budget)?;
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
@@ -442,15 +450,7 @@ fn loft_within(
     match made(&plan, cx) {
         // The first step runs against the rest of the loft (the module's rule).
         Err(e) if inside_out(&e) => {
-            let to = Holds {
-                connectors: &how.connectors,
-                corners: &how.corners,
-                way: Way::Back,
-                piecewise,
-                ..Holds::default()
-            };
-            let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-            plan.owe(cx);
+            let plan = planned(Way::Back, cx, budget)?;
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
