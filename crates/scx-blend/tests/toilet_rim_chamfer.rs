@@ -1196,7 +1196,8 @@ fn rim_round_beside(
 /// bottom edge and the flat top, `w = sqrt(20 d - 100)` from the rim. The flat is `15 - big`
 /// wide on the side of the earlier round, and past it the ball would roll inside a round
 /// smaller than itself: no ball fits, and the torus only cuts that round at a crease. Refused
-/// as too large. The size named is the largest whose contact stays on the flat: `15 - big` up
+/// as too large. The size named is the largest whose contact stays on the flat, not the
+/// largest ball (at `big` 10 one can roll on from 5, row PF6888): `15 - big` up
 /// to the thickness 10 (`w = d` there), else `(w^2 + 100) / 20` at `w = 15 - big`, which for
 /// `big` 4 is 11.05.
 #[test]
@@ -1258,5 +1259,233 @@ fn a_hole_rim_round_past_the_thickness_builds_while_its_ball_stays_on_the_flat()
             let v = vol(&made);
             assert!((v - truth).abs() < 1e-6, "{d} {proofs:?}: {v} {truth}");
         }
+    }
+}
+
+/// The outer top rim of `b`, a body with a wall of radius 30 up to the flat `z = 10`, rounded
+/// `d`: what is taken off, Full clean, or the refusal.
+fn disc_rim_round(b: &Brep, d: f64, proofs: Proofs) -> Result<f64, scx_blend::InsertError> {
+    let rim = edges(b, |q| {
+        (scx_num::fmath::hypot(q.x, q.y) - 30.0).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-7
+    });
+    assert_eq!(rim.len(), 1);
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::KeepEdges,
+        ..BlendOptions::default()
+    };
+    let made = blend_with(
+        b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        }],
+        &opts,
+        &mut cx,
+    )?
+    .done
+    .body;
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{d} {proofs:?}: {report:?}");
+    assert!(report.list.is_empty(), "{d} {proofs:?}: {:?}", report.list);
+    Ok(vol(b) - vol(&made))
+}
+
+/// What a ball of radius `d` past the disc's thickness 10 takes off its rim of radius 30:
+/// `pi (30^2 - rho(z)^2)` over the height, `rho(z) = c + sqrt(d^2 - (z - 10 + d)^2)`, `c = 30 -
+/// sqrt(20 d - 100)`, in closed form.
+fn off_the_disc(d: f64) -> f64 {
+    let c = 30.0 - (20.0 * d - 100.0).sqrt();
+    let from = d - 10.0;
+    let under =
+        |y: f64| 0.5 * (y * (d * d - y * y).max(0.0).sqrt() + d * d * scx_num::fmath::asin(y / d));
+    let rho2 = 10.0 * (c * c + d * d) + 2.0 * c * (under(d) - under(from))
+        - (d * d * d - from * from * from) / 3.0;
+    core::f64::consts::PI * (9_000.0 - rho2)
+}
+
+/// Row PF6114, the contact running inward (t2 1222jZ): a disc 30 round and 10 thick with a
+/// boss of radius 10 on it, its foot rounded 5, so the flat's inner boundary is a smooth circle
+/// of radius 15. A round 11 of the disc's rim touches the flat at `30 - sqrt(120) = 19.05`,
+/// short of it: it builds. The boundary in arcs, and as the fitted curves the foot's round on a
+/// boss of four Bezier walls ends on, whose boxes reach out to 21.2. At 17 the contact, 14.5,
+/// is past it, and the foot's round, bent away from the ball, would carry it on: a roll-over
+/// not made, which names no size.
+#[test]
+fn a_disc_rim_round_short_of_a_smooth_circle_inside_the_flat_builds() {
+    for nets in [false, true] {
+        let b = disc_with_boss(nets);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let took = disc_rim_round(&b, 11.0, proofs).unwrap();
+            let want = off_the_disc(11.0);
+            assert!(
+                (took - want).abs() < 1e-6,
+                "{nets} {proofs:?}: {took} {want}"
+            );
+            let e = disc_rim_round(&b, 17.0, proofs).unwrap_err();
+            assert!(rolls_over(&e), "{nets} {proofs:?}: {e:?}");
+        }
+    }
+}
+
+/// Whether `e` is the roll-over over a smooth edge that is not made.
+fn rolls_over(e: &scx_blend::InsertError) -> bool {
+    e.kind() == ErrorKind::Unsupported
+        && matches!(
+            e,
+            scx_blend::InsertError::Unrolled {
+                why: scx_blend::RollWhy::Rollover { .. },
+                ..
+            }
+        )
+}
+
+/// The disc of radius 30, 10 thick, with a boss of radius 10 up to 30, its foot rounded 5;
+/// `nets`: the boss's wall four cubic Bezier quarters.
+fn disc_with_boss(nets: bool) -> Brep {
+    let doc = Document::default();
+    let disc = cylinder(
+        &up(Point3::ORIGIN),
+        mm(30.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let boss = if nets {
+        let k = 10.0 * 4.0 / 3.0 * (core::f64::consts::SQRT_2 - 1.0);
+        let p = scx_num::vector2d::Point2::new;
+        let quarter = |start, c1, c2, end| scx_planar::Segment::Cubic { start, c1, c2, end };
+        let ring = vec![
+            quarter(p(10.0, 0.0), p(10.0, k), p(k, 10.0), p(0.0, 10.0)),
+            quarter(p(0.0, 10.0), p(-k, 10.0), p(-10.0, k), p(-10.0, 0.0)),
+            quarter(p(-10.0, 0.0), p(-10.0, -k), p(-k, -10.0), p(0.0, -10.0)),
+            quarter(p(0.0, -10.0), p(k, -10.0), p(10.0, -k), p(10.0, 0.0)),
+        ];
+        let region = scx_planar::Region::new(ring, vec![], doc.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(5.0), mm(30.0));
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    } else {
+        cylinder(
+            &up(Point3::new(0.0, 0.0, 5.0)),
+            mm(10.0),
+            mm(25.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let b = boolean(&disc, &boss, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let foot = edges(&b, |q| {
+        scx_num::fmath::hypot(q.x, q.y) < 10.1 && (q.z - 10.0).abs() < 1e-7
+    });
+    assert_eq!(foot.len(), if nets { 4 } else { 1 });
+    blended(
+        &b,
+        &[BlendAsk {
+            edges: foot,
+            size: Size::Radius(mm(5.0)),
+            section: Section::Circle,
+        }],
+    )
+    .0
+}
+
+/// Row PF6114 (t2 1222jZ): the face beyond read where the contact crosses, not at the edge's
+/// middle. A block 60 x 70 x 30, its top-left edge rounded from 2 at `y = 0` to 18 at 70 (10
+/// at the middle), and a hole of radius 5 at `(27, 50)` through the web 10 thick over a pocket.
+/// A round 11 of the hole's rim touches the top `sqrt(120) = 10.95` from it and runs off the
+/// flat between `y = 44` and 62, where the earlier round is 12 to 16, wider than the ball: the
+/// ball would roll on. Not made, and not called too large, as the middle's 10 would have it.
+#[test]
+fn a_rim_round_onto_a_round_wider_where_it_is_met_than_at_its_middle_is_a_roll_over() {
+    let doc = Document::default();
+    let b = block(
+        &up(Point3::ORIGIN),
+        [mm(60.0), mm(70.0), mm(30.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let edge = edges(&b, |q| q.x.abs() < 1e-7 && (q.z - 30.0).abs() < 1e-7);
+    assert_eq!(edge.len(), 1);
+    let e = b.edge(edge[0]).unwrap();
+    let (start, end) = (e.start(), e.end());
+    let from = if start.point().y < end.point().y {
+        start.id()
+    } else {
+        end.id()
+    };
+    let law = scx_blend::EdgeLaw::new(
+        scx_surface::blend::Measure::Radius,
+        scx_surface::blend::LawRound::CrossSection,
+        &[mm(2.0), mm(18.0)],
+        from,
+    )
+    .unwrap();
+    let (b, _) = blended(
+        &b,
+        &[BlendAsk {
+            edges: edge,
+            size: Size::law(law),
+            section: Section::Circle,
+        }],
+    );
+    let pocket = block(
+        &up(Point3::new(18.0, 41.0, -1.0)),
+        [mm(18.0), mm(18.0), mm(21.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let hole = cylinder(
+        &up(Point3::new(27.0, 50.0, 10.0)),
+        mm(5.0),
+        mm(30.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let mut cut = b;
+    for tool in [&pocket, &hole] {
+        cut = boolean(
+            &cut,
+            tool,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+    }
+    let rim = edges(&cut, |q| {
+        (scx_num::fmath::hypot(q.x - 27.0, q.y - 50.0) - 5.0).abs() < 1e-7
+            && (q.z - 30.0).abs() < 1e-7
+    });
+    assert_eq!(rim.len(), 1);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = blend_with(
+            &cut,
+            &[BlendAsk {
+                edges: rim.clone(),
+                size: Size::Radius(mm(11.0)),
+                section: Section::Circle,
+            }],
+            &BlendOptions::default(),
+            &mut cx,
+        )
+        .map(|m| vol(&m.done.body))
+        .unwrap_err();
+        assert!(rolls_over(&e), "{proofs:?}: {e:?}");
     }
 }
