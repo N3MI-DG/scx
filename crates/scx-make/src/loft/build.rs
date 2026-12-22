@@ -700,15 +700,16 @@ pub(super) struct Cuts {
 }
 
 impl Cuts {
-    /// Cuts each face where every section touches one point inside it ([`touches`]).
+    /// Cuts each face where every section touches one point inside it ([`touches`]), and says
+    /// where that is.
     fn at_touches(
         &mut self,
         skin: &NurbsSurface<3>,
         last: (Point3, Vec3),
         zone: f64,
-    ) -> Result<(), LoftError> {
+    ) -> Result<Vec<f64>, LoftError> {
         let faces = self.us.windows(2).zip(&self.of);
-        let (mut us, mut of) = (Vec::new(), Vec::new());
+        let (mut us, mut of, mut at) = (Vec::new(), Vec::new(), Vec::new());
         for (on, &wall) in faces {
             let &[lo, hi] = on else { continue };
             us.push(lo);
@@ -716,11 +717,12 @@ impl Cuts {
             for t in touches(skin, last, (lo, hi), zone)? {
                 us.push(t);
                 of.push(wall);
+                at.push(t);
             }
         }
         us.extend(self.us.last());
         (self.us, self.of) = (us, of);
-        Ok(())
+        Ok(at)
     }
 
     /// `sources` ([`LoftFaces::sources`], one entry per wall for each section) with one entry
@@ -953,11 +955,16 @@ impl Plan {
         let dom = skin.domain();
         let mut cuts = self.cuts(skin);
         // The walls pinched to a point where the sections touch (PF3286).
-        if let (Flat::Solid(zone) | Flat::Uncapped(zone), None) = (flat, self.apex) {
-            cuts.at_touches(skin, (last.origin, last.n), zone)?;
-        }
+        let touched = match (flat, self.apex) {
+            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
+                cuts.at_touches(skin, (last.origin, last.n), zone)?
+            }
+            _ => Vec::new(),
+        };
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
+        let knotted = knotted_along(skin, &touched)?;
+        let skin = knotted.as_ref().unwrap_or(skin);
         let mut asm = if self.uncapped {
             Assembly::one_sheet(cx.doc)?
         } else {
@@ -1176,6 +1183,24 @@ fn refined_across(
         refined = Some(next);
     }
     Ok(refined)
+}
+
+/// `skin` with each of `at`, inside its domain along the sections, a knot as many times over as
+/// the degree; `None` where each is one. The walls either side of a touch then start on rows of
+/// this net, so what [`snapped_met`] makes one point is one point in both, bit for bit: a cut
+/// made after it takes rows of its own, which lie on the touch only to a rounding (PF3286).
+// perf: a knot insertion a touch, which the walls' cut there is then spared (PF3286).
+fn knotted_along(skin: &NurbsSurface<3>, at: &[f64]) -> Result<Option<NurbsSurface<3>>, LoftError> {
+    let p = skin.degree(ParamAxis::U);
+    let mut knotted: Option<NurbsSurface<3>> = None;
+    for &t in at {
+        let current = knotted.as_ref().unwrap_or(skin);
+        let missing = p.saturating_sub(current.knot_vector(ParamAxis::U).multiplicity(t));
+        if missing > 0 {
+            knotted = Some(current.insert_knot(ParamAxis::U, t, missing)?);
+        }
+    }
+    Ok(knotted)
 }
 
 /// Refuses a square end whose weight is not a finite number above 0
