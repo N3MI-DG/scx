@@ -3629,8 +3629,15 @@ fn a_leaning_profile_builds_until_its_walls_cross() {
         };
         let builds = |region: &Region, plane: &Frame, proofs: Proofs, want: f64, what: &str| {
             let body = on(region, plane, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            full(&body, what);
+            // the full check of a sampled lens takes 6 to 28 s, of a proved one under 1 s: below,
+            // one sampled lens for each path has it
+            if proofs == Proofs::Prove {
+                full(&body, what);
+            } else {
+                solid(&body);
+            }
             near(volume(&body), want, 1e-6, what);
+            body
         };
         let folds = |region: &Region, proofs: Proofs, shown: Option<bool>, r: f64, what: &str| {
             // a reach past the bend the path starts with is refused there: a cubic's from its
@@ -3669,7 +3676,10 @@ fn a_leaning_profile_builds_until_its_walls_cross() {
                         near(want, pin, 1e-7, &what);
                     }
                     if t < 25.0 {
-                        builds(&region, &ahead, proofs, want, &what);
+                        let body = builds(&region, &ahead, proofs, want, &what);
+                        if t == 10.0 && !free && proofs == Proofs::Sample {
+                            full(&body, &what);
+                        }
                         if t == 10.0 {
                             builds(&region, &back, proofs, want, &what);
                         }
