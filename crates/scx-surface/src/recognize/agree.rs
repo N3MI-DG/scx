@@ -68,7 +68,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{Collapse, ParamAxis};
+use scx_nurbs_surface::ParamAxis;
 
 use crate::certificate::Local;
 use crate::error::SurfaceError;
