@@ -4,6 +4,7 @@
 //! wall's straight rim and past its corner).
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -11,6 +12,46 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::{V3, clamped_at, cross, dot, sub};
+use crate::SurfaceError;
+
+/// Control points read between two looks at the caller's allowance and stop flag.
+const CHUNK: usize = 64;
+
+/// The caller's allowance and stop flag, for the proofs past a stretch's end: a line proved clear by
+/// them is never searched, so no other step would charge for it or see the flag.
+pub(super) struct Work<'a> {
+    pub(super) budget: &'a mut Budget,
+    pub(super) stop: &'a Stop,
+}
+
+impl Work<'_> {
+    /// One unit: [`CHUNK`] control points, or one box of partials.
+    fn step(&mut self) -> Result<(), SurfaceError> {
+        self.stop.check().map_err(|_| SurfaceError::Stopped)?;
+        self.budget.charge(1).map_err(SurfaceError::Exhausted)
+    }
+
+    /// The greatest of `f` over the control points `all`, at least 0; `None` where one is not known or
+    /// is more than `tol`.
+    fn most(
+        &mut self,
+        all: impl Iterator<Item = Option<V3>>,
+        tol: f64,
+        f: impl Fn(V3) -> Ivl,
+    ) -> Result<Option<f64>, SurfaceError> {
+        let mut most = 0.0_f64;
+        for (k, q) in all.enumerate() {
+            if k.is_multiple_of(CHUNK) {
+                self.step()?;
+            }
+            let Some(x) = q.map(|q| f(q).hi).filter(|x| *x <= tol) else {
+                return Ok(None);
+            };
+            most = most.max(x);
+        }
+        Ok(Some(most))
+    }
+}
 
 /// The least sine of the angle at which a line leaves a patch's corner for the far part of it to
 /// be proved clear ([`clear_past`]): the part left to the search is at most `2 / LEAST_RISE`
@@ -46,21 +87,22 @@ fn clear_past(
     [corner, next]: [V3; 2],
     all: impl Iterator<Item = Option<V3>>,
     tol: f64,
-) -> Option<f64> {
+    work: &mut Work<'_>,
+) -> Result<Option<f64>, SurfaceError> {
     let out = if before { d.map(|x| -x) } else { d };
     let mid = |v: V3| v.map(|x| Ivl::from(x.mid()));
     let side = mid(sub(next, corner));
     let way = mid(out);
     let ss = dot(side, side);
     if ss.lo.is_nan() || ss.lo <= 0.0 {
-        return None;
+        return Ok(None);
     }
     let along = dot(way, side) / ss;
     let w = mid(sub(way, side.map(|x| x * along)));
     let size = dot(w, w).sqrt();
     let speed = dot(d, d).sqrt();
     if !(size.lo > 0.0 && speed.lo > 0.0) {
-        return None;
+        return Ok(None);
     }
     let [ox, oy, oz] = o;
     let [dx, dy, dz] = d;
@@ -69,11 +111,11 @@ fn clear_past(
     let climb = dot(w, out) / size;
     let rise = climb / speed;
     if rise.lo.is_nan() || rise.lo < LEAST_RISE {
-        return None;
+        return Ok(None);
     }
-    let mut all = all;
-    if !all.all(|q| q.is_some_and(|q| (dot(w, sub(q, from)) / size).hi <= tol)) {
-        return None;
+    let ahead = |q: V3| dot(w, sub(q, from)) / size;
+    if work.most(all, tol, ahead)?.is_none() {
+        return Ok(None);
     }
     let reach = Ivl::from(tol) * Ivl::from(2.0) / climb;
     let bound = if before {
@@ -81,7 +123,7 @@ fn clear_past(
     } else {
         (t + reach).hi
     };
-    bound.is_finite().then_some(bound)
+    Ok(bound.is_finite().then_some(bound))
 }
 
 /// Whether every contact of the line `L(t) = from + t out` (`out` a unit vector, `t >= 0`) with the
@@ -120,7 +162,8 @@ fn joined(
     (from, out): (V3, V3),
     all: impl Iterator<Item = Option<V3>>,
     tol: f64,
-) -> bool {
+    work: &mut Work<'_>,
+) -> Result<bool, SurfaceError> {
     let [cu, cv] = corner;
     let at = [Ivl::from(cu), Ivl::from(cv)];
     let (here, range, along_side) = match across {
@@ -129,11 +172,12 @@ fn joined(
     };
     let about = About::Point(from.map(Ivl::mid));
     let mid = |v: V3| v.map(|x| Ivl::from(x.mid()));
+    work.step()?;
     let Ok(jet) = n.partials_over::<1>(at, 0, about) else {
-        return false;
+        return Ok(false);
     };
     let Some(rate) = jet.get(along_side.0, along_side.1) else {
-        return false;
+        return Ok(false);
     };
     // the side's way from the corner on
     let rate = if at_max { rate.map(|x| -x) } else { rate };
@@ -143,7 +187,7 @@ fn joined(
     let on = dot(out, rate);
     let square = dot(rate, rate);
     if square.lo.is_nan() || square.lo <= 0.0 || (on.lo <= 0.0 && on.hi > 0.0) {
-        return false;
+        return Ok(false);
     }
     let with_side = on.lo > 0.0;
     // any `w` near the one named serves the bound below; its own length and rate are taken
@@ -155,23 +199,16 @@ fn joined(
     };
     let size = dot(w, w).sqrt();
     if size.lo.is_nan() || size.lo <= 0.0 {
-        return false;
+        return Ok(false);
     }
     let rho = dot(w, out) / size;
     if rho.lo.is_nan() || rho.lo < LEAST_RISE {
-        return false;
+        return Ok(false);
     }
-    let mut sigma = 0.0_f64;
-    for q in all {
-        let Some(q) = q else {
-            return false;
-        };
-        let ahead = (dot(w, sub(q, from)) / size).hi;
-        if ahead.is_nan() || ahead > tol {
-            return false;
-        }
-        sigma = sigma.max(ahead);
-    }
+    let ahead = |q: V3| dot(w, sub(q, from)) / size;
+    let Some(sigma) = work.most(all, tol, ahead)? else {
+        return Ok(false);
+    };
     // the distance above, at most `rise t + bend`
     let (rise, bend) = if with_side {
         let last = (Ivl::from(tol) + Ivl::from(sigma)) / rho;
@@ -182,21 +219,32 @@ fn joined(
             (Ivl::from(here) + Ivl::from(v)).hi
         };
         let (lo, hi) = if at_max { (end, here) } else { (here, end) };
-        if !(range.min() <= lo && hi <= range.max())
-            || n.knots(across).iter().any(|&k| lo < k && k < hi)
-        {
-            return false;
+        // the side across is clamped here (the caller's test), so the first span ends at the knot past
+        // the `degree + 1` equal ones
+        let knots = n.knots(across);
+        let past = n.degree(across) + 1;
+        let next = if at_max {
+            knots.len().checked_sub(past + 1)
+        } else {
+            Some(past)
+        };
+        let in_span = next
+            .and_then(|k| knots.get(k))
+            .is_some_and(|&k| if at_max { k <= lo } else { hi <= k });
+        if !(range.min() <= lo && hi <= range.max() && in_span) {
+            return Ok(false);
         }
         let over = Ivl::new(lo, hi);
         let over = match across {
             ParamAxis::U => [over, Ivl::from(cv)],
             ParamAxis::V => [Ivl::from(cu), over],
         };
+        work.step()?;
         let Ok(jet) = n.partials_over::<2>(over, 0, About::Middle) else {
-            return false;
+            return Ok(false);
         };
         let Some(bend) = jet.get(2 * along_side.0, 2 * along_side.1) else {
-            return false;
+            return Ok(false);
         };
         let v = Ivl::from(v);
         // what is left of `out` past the side's part, `w` before it was rounded
@@ -209,11 +257,12 @@ fn joined(
     } else {
         (Ivl::from(1.0), Ivl::from(0.0))
     };
-    // `rise` and `rho` are one number but for rounding, which goes to the bend
+    // `rise` and `rho` are one number but for rounding: the difference, over every `t` from 0 to the
+    // last, goes to the bend
     let last = (Ivl::from(tol) + Ivl::from(sigma)) / rho;
-    let above = (apart + bend + (rise - rho) * last).mag();
+    let above = (apart + bend + (rise - rho) * Ivl::new(0.0, last.hi)).hi;
     let c = (Ivl::from(1.0) - (Ivl::from(sigma) + Ivl::from(above)) / Ivl::from(tol)).lo;
-    c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0
+    Ok(c > 0.0 && (Ivl::from(c) * Ivl::from(c) + rho * rho).lo > 1.0)
 }
 
 /// The stretches of `ce` over which the line `c` lies within `tol` of a clamped side of `n`
@@ -245,12 +294,13 @@ pub(super) fn along_straight_side(
     n: &NurbsSurface<3>,
     clip: &Extent2d,
     tol: f64,
-) -> Vec<Along> {
+    work: &mut Work<'_>,
+) -> Result<Vec<Along>, SurfaceError> {
     let Curve::Line(l) = c else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if !(ce.min().is_finite() && ce.max().is_finite()) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let o = l.point_over(Ivl::from(0.0));
     let o: V3 = [o.x, o.y, o.z];
@@ -258,7 +308,7 @@ pub(super) fn along_straight_side(
     let d = sub([e.x, e.y, e.z], o);
     let dd = dot(d, d);
     if !(dd.is_finite() && dd.lo > 0.0) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let tol2 = tol * tol * (1.0 - 4.0 * f64::EPSILON);
     let near = |p: V3| {
@@ -345,24 +395,34 @@ pub(super) fn along_straight_side(
             ParamAxis::V => n.domain().x_interval(),
         };
         let inner = if at_max { line.checked_sub(1) } else { Some(1) };
-        let leaves = |w: f64, t: f64, before: bool| -> Option<f64> {
+        let leaves = |w: f64,
+                      t: f64,
+                      before: bool,
+                      work: &mut Work<'_>|
+         -> Result<Option<f64>, SurfaceError> {
             let k = if w <= ends.min() && clamped_at(n.knots(along), n.degree(along), false) {
                 0
             } else if w >= ends.max() && clamped_at(n.knots(along), n.degree(along), true) {
                 last
             } else {
-                return None;
+                return Ok(None);
             };
             let next = inner.and_then(|i| match across {
                 ParamAxis::U => point(i, k),
                 ParamAxis::V => point(k, i),
-            })?;
+            });
+            let (Some(corner), Some(next)) = (control(k), next) else {
+                return Ok(None);
+            };
             let all = || {
                 (0..rows)
                     .flat_map(|i| (0..cols).map(move |j| (i, j)))
                     .map(|(i, j)| point(i, j))
             };
-            let bound = clear_past((o, d), (t, before), [control(k)?, next], all(), tol)?;
+            let Some(bound) = clear_past((o, d), (t, before), [corner, next], all(), tol, work)?
+            else {
+                return Ok(None);
+            };
             let speed = dd.sqrt();
             let out = d.map(|x| if before { -x } else { x } / speed);
             let at = l.point_over(Ivl::from(t));
@@ -371,71 +431,75 @@ pub(super) fn along_straight_side(
                 ParamAxis::V => [w, side],
             };
             let from = ([at.x, at.y, at.z], out);
-            let one = joined(n, clip, (across, at_max), corner, from, all(), tol);
-            Some(if one { t } else { bound })
+            let one = joined(n, clip, (across, at_max), corner, from, all(), tol, work)?;
+            Ok(Some(if one { t } else { bound }))
         };
-        let stretch = |a: f64, b: f64| -> Option<Along> {
-            let (ra, rb) = (rim(a, Approach::Above), rim(b, Approach::Below));
-            let (sa, sb) = (foot(ra), foot(rb));
-            if !(sa.is_finite() && sb.is_finite()) {
-                return None;
-            }
-            // an end's enclosure is held where the line over it is within `tol` of `R(e)`
-            let held = |r: V3, s: Ivl| {
-                let w = Ivl::from(s.hi - s.lo);
-                let x = cross(sub(r, o), d);
-                let q = dot(x, x) / dd + w * w * dd;
-                q.is_finite() && q.hi <= tol2
+        let stretch =
+            |a: f64, b: f64, work: &mut Work<'_>| -> Result<Option<Along>, SurfaceError> {
+                let (ra, rb) = (rim(a, Approach::Above), rim(b, Approach::Below));
+                let (sa, sb) = (foot(ra), foot(rb));
+                if !(sa.is_finite() && sb.is_finite()) {
+                    return Ok(None);
+                }
+                // an end's enclosure is held where the line over it is within `tol` of `R(e)`
+                let held = |r: V3, s: Ivl| {
+                    let w = Ivl::from(s.hi - s.lo);
+                    let x = cross(sub(r, o), d);
+                    let q = dot(x, x) / dd + w * w * dd;
+                    q.is_finite() && q.hi <= tol2
+                };
+                // only where `ce`'s own end on that side lies in it: else the search past it reads
+                // the side's end as before
+                let holds = |r: V3, s: Ivl, end: f64| (s.lo..=s.hi).contains(&end) && held(r, s);
+                let forward = sa.hi < sb.lo;
+                let (lo, hi) = if forward {
+                    (
+                        if holds(ra, sa, ce.min()) {
+                            sa.lo
+                        } else {
+                            sa.hi
+                        },
+                        if holds(rb, sb, ce.max()) {
+                            sb.hi
+                        } else {
+                            sb.lo
+                        },
+                    )
+                } else if sb.hi < sa.lo {
+                    (
+                        if holds(rb, sb, ce.min()) {
+                            sb.lo
+                        } else {
+                            sb.hi
+                        },
+                        if holds(ra, sa, ce.max()) {
+                            sa.hi
+                        } else {
+                            sa.lo
+                        },
+                    )
+                } else {
+                    return Ok(None);
+                };
+                let Some(t) = Extent1d::new(lo, hi)
+                    .and_then(|s| s.intersect(*ce))
+                    .filter(|s| s.length() > 0.0)
+                else {
+                    return Ok(None);
+                };
+                // perf: two passes over the net's control points at each end of a stretch past which
+                // `ce` goes on; where they prove the line clear from some point on, no search goes past
+                // it, and with the side's bend near the corner (two boxes) none goes there at all
+                let (first, second) = if forward { (a, b) } else { (b, a) };
+                let mut clear = [None; 2];
+                if lo > ce.min() {
+                    clear[0] = leaves(first, lo, true, work)?;
+                }
+                if hi < ce.max() {
+                    clear[1] = leaves(second, hi, false, work)?;
+                }
+                Ok(Some(Along { t, clear }))
             };
-            // only where `ce`'s own end on that side lies in it: else the search past it reads
-            // the side's end as before
-            let holds = |r: V3, s: Ivl, end: f64| (s.lo..=s.hi).contains(&end) && held(r, s);
-            let forward = sa.hi < sb.lo;
-            let (lo, hi) = if forward {
-                (
-                    if holds(ra, sa, ce.min()) {
-                        sa.lo
-                    } else {
-                        sa.hi
-                    },
-                    if holds(rb, sb, ce.max()) {
-                        sb.hi
-                    } else {
-                        sb.lo
-                    },
-                )
-            } else if sb.hi < sa.lo {
-                (
-                    if holds(rb, sb, ce.min()) {
-                        sb.lo
-                    } else {
-                        sb.hi
-                    },
-                    if holds(ra, sa, ce.max()) {
-                        sa.hi
-                    } else {
-                        sa.lo
-                    },
-                )
-            } else {
-                return None;
-            };
-            let t = Extent1d::new(lo, hi)
-                .and_then(|s| s.intersect(*ce))
-                .filter(|s| s.length() > 0.0)?;
-            // perf: two passes over the net's control points at each end of a stretch past which
-            // `ce` goes on; where they prove the line clear from some point on, no search goes past
-            // it, and with the side's bend near the corner (two boxes) none goes there at all
-            let (first, second) = if forward { (a, b) } else { (b, a) };
-            let mut clear = [None; 2];
-            if lo > ce.min() {
-                clear[0] = leaves(first, lo, true);
-            }
-            if hi < ce.max() {
-                clear[1] = leaves(second, hi, false);
-            }
-            Some(Along { t, clear })
-        };
         let p = n.degree(along);
         let knots = n.knots(along);
         let mut open: Option<(f64, f64)> = None;
@@ -450,11 +514,11 @@ pub(super) fn along_straight_side(
             if (j - p..=j).all(|k| control(k).is_some_and(near)) {
                 open = Some(open.map_or((a, b), |(start, _)| (start, b)));
             } else if let Some((start, end)) = open.take() {
-                found.extend(stretch(start, end));
+                found.extend(stretch(start, end, &mut *work)?);
             }
         }
         if let Some((start, end)) = open {
-            found.extend(stretch(start, end));
+            found.extend(stretch(start, end, &mut *work)?);
         }
     }
     found.sort_by(|x: &Along, y| x.t.min().total_cmp(&y.t.min()));
@@ -470,7 +534,7 @@ pub(super) fn along_straight_side(
             _ => apart.push(s),
         }
     }
-    apart
+    Ok(apart)
 }
 
 #[cfg(test)]
@@ -506,6 +570,7 @@ mod tests {
         let out = [1.0, 0.0, 0.0].map(Ivl::from);
         let all = points.iter().map(|p| Some(p.map(Ivl::from)));
         let corner = [1.0, 0.0];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         joined(
             &n,
             &clip,
@@ -514,7 +579,12 @@ mod tests {
             (from, out),
             all,
             TOL,
+            &mut Work {
+                budget: &mut budget,
+                stop: &stop,
+            },
         )
+        .unwrap()
     }
 
     /// The side leaves the line at a sine `rho` of `1 / sqrt(5)`: the contact is one while the
@@ -562,5 +632,44 @@ mod tests {
         ];
         let back = ends.map(|[x, y, z]| [x - 100.0, y - 0.05, z]);
         assert!(!one(&ends, &back));
+    }
+
+    /// A stop set while the control points are read is seen within a chunk of it, and an allowance is
+    /// charged a unit a chunk: neither waits for the net's end.
+    #[test]
+    fn a_long_net_is_read_in_chunks() {
+        let read = |limit: u64, stop_at: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut seen = 0;
+            let all = (0..100_000).map(|_| {
+                seen += 1;
+                if seen == stop_at {
+                    stop.set();
+                }
+                Some([0.0; 3].map(Ivl::from))
+            });
+            let mut work = Work {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let got = clear_past(
+                ([0.0; 3].map(Ivl::from), [1.0, 0.0, 0.0].map(Ivl::from)),
+                (0.0, false),
+                [[0.0; 3], [-1.0, -1.0, 0.0]].map(|p| p.map(Ivl::from)),
+                all,
+                TOL,
+                &mut work,
+            );
+            (got, seen)
+        };
+        let (got, seen) = read(u64::MAX, usize::MAX);
+        assert!(got.unwrap().is_some());
+        assert_eq!(seen, 100_000);
+        let (got, seen) = read(u64::MAX, 1000);
+        assert_eq!(got, Err(SurfaceError::Stopped));
+        assert!(seen <= 1000 + CHUNK, "{seen}");
+        let (got, seen) = read(10, usize::MAX);
+        assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
+        assert!(seen <= 11 * CHUNK, "{seen}");
     }
 }

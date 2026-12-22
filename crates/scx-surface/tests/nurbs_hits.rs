@@ -1455,6 +1455,15 @@ fn a_line_past_the_sharp_corner_of_a_patch_it_runs_along_overlaps_the_side_alone
         let [lo, hi] = over;
         assert!((t.min() - lo).abs() <= 2.0 * TOL, "{t:?}");
         assert!((t.max() - hi).abs() <= 2.0 * TOL, "{t:?}");
+        // the proofs that spare the search charge for what they read: a unit less is too little
+        let run = |budget: &mut Budget| {
+            intersect_curve(&line(o, d), &ce, &s, &se, zone(), budget, &Stop::new())
+        };
+        let mut free = Budget::unlimited();
+        run(&mut free).unwrap();
+        assert_eq!(run(&mut Budget::new(free.used())).unwrap(), got);
+        let short = run(&mut Budget::new(free.used() - 1)).unwrap_err();
+        assert!(matches!(short, SurfaceError::Exhausted(_)), "{short:?}");
     }
 }
 

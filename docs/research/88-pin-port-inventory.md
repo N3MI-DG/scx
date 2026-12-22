@@ -145587,4 +145587,7 @@ t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 
 - Tests: `a_contact_past_a_corner_is_one_up_to_the_limit_of_its_proof` (sigma 0.105 of a tolerance passes, 0.106 does not; the limit is
   `1 - 2 / sqrt(5)`; a side too short, and one that turns), `a_side_that_leaves_the_line_and_comes_back_is_not_one_contact` (review 1222iN's
   net), and `tests/nurbs_hits.rs` for whole lines both ways along.
+- The rounding of the two slopes (`rise`, `rho`: one number but for it) is allowed for over every `t` from 0 to the last (review 1222kW).
+- Both proofs run on the caller's allowance and stop flag: a unit for 64 control points and one for each of the two boxes of partials, the flag
+  read with it. The first span across is read at the knot beside the clamped end, no scan.
 - sampled: none. retries: none. perf: two passes over the net's control points at each end of such a stretch.
