@@ -179,6 +179,34 @@ impl<'a> Sheet<'a> {
 }
 
 impl Sheet<'_> {
+    /// The parameters nearest `p`, and their point, by the first projection of the rounds.
+    fn start(
+        &self,
+        licence: &Licence<'_>,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Point3, [f64; 2])>, BodyqError> {
+        let mut hint = Hint::default();
+        let Some(near) = project(licence, self.of, p, &mut hint, budget, stop)? else {
+            return Ok(None);
+        };
+        let ([lo, _], [hi, _]) = (self.lo, self.hi);
+        let uv = match (near.uv, hint.t) {
+            (Some(uv), _) => uv.to_array(),
+            (None, Some(t)) => [t, 0.0],
+            // An end of the edge: the nearer.
+            (None, None) => {
+                let far = |t| {
+                    self.point([t, 0.0])
+                        .map_or(f64::INFINITY, |q| q.distance(near.point))
+                };
+                [if far(lo) <= far(hi) { lo } else { hi }, 0.0]
+            }
+        };
+        Ok(Some((near.point, uv)))
+    }
+
     /// The parameters, in the box, of the face's point nearest `p`, from `near`; an edge's or a
     /// plane's are `near` itself.
     fn landed(
@@ -525,36 +553,6 @@ impl<'a> Joint<'a> {
         };
         Ok(Some((p, q)))
     }
-
-    /// The parameters nearest `p` on `sheet`, by the first projection of the rounds.
-    fn start(
-        &self,
-        licence: &Licence<'_>,
-        sheet: &Sheet<'_>,
-        p: Point3,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<(Point3, [f64; 2])>, BodyqError> {
-        let mut hint = Hint::default();
-        let Some(near) = project(licence, sheet.of, p, &mut hint, budget, stop)? else {
-            return Ok(None);
-        };
-        let ([lo, _], [hi, _]) = (sheet.lo, sheet.hi);
-        let uv = match (near.uv, hint.t) {
-            (Some(uv), _) => uv.to_array(),
-            (None, Some(t)) => [t, 0.0],
-            // An end of the edge: the nearer.
-            (None, None) => {
-                let far = |t| {
-                    sheet
-                        .point([t, 0.0])
-                        .map_or(f64::INFINITY, |q| q.distance(near.point))
-                };
-                [if far(lo) <= far(hi) { lo } else { hi }, 0.0]
-            }
-        };
-        Ok(Some((near.point, uv)))
-    }
 }
 
 /// Whether a parameter `x` in `[lo, hi]` with slope `g` is held at a side: it would go on out.
@@ -703,8 +701,8 @@ pub(super) fn nearest(
             }
         })
     };
-    if let Some((q, [s, t])) = joint.start(licence, &joint.b, pb, budget, stop)?
-        && let Some((_, [u, v])) = joint.start(licence, &joint.a, q, budget, stop)?
+    if let Some((q, [s, t])) = joint.b.start(licence, pb, budget, stop)?
+        && let Some((_, [u, v])) = joint.a.start(licence, q, budget, stop)?
         && run([u, v, s, t], &mut found, &mut least, budget)?.is_break()
     {
         return Ok(ControlFlow::Break(()));
