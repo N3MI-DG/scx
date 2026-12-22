@@ -811,6 +811,15 @@ pub enum InsertError {
         /// The step's failure.
         cause: Box<OverOpeningWhy>,
     },
+    /// A step of a chamfer or round carried on past its edge's ends ([`crate::carry_on`],
+    /// rows `PF1205` and `PF4912`) failed with a defect: the blend's answer, never the route
+    /// not taken.
+    RunOutDefect {
+        /// The edge the step's run-out is of.
+        edge: EdgeId,
+        /// The step's failure.
+        cause: Box<RunOutWhy>,
+    },
     /// A setback corner's hole or fill is refused ([`crate::setback_fill`]) other than as a
     /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
     /// or a patch not made.
@@ -1168,6 +1177,7 @@ impl InsertError {
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
+            Self::RunOutDefect { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
@@ -1241,6 +1251,7 @@ impl InsertError {
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Swallowed { .. } => "blend_swallowed",
             Self::OverOpening { .. } => "blend_over_opening",
+            Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
@@ -1461,6 +1472,10 @@ impl fmt::Display for InsertError {
                 f,
                 "an asked edge that another round of the same blend takes away whole is not \
                  rounded (row PF2798): {cause}"
+            ),
+            Self::RunOutDefect { cause, .. } => write!(
+                f,
+                "carrying the blend on past its edge's ends failed: {cause}"
             ),
             Self::OverOpening { cause, .. } => write!(
                 f,
@@ -1729,6 +1744,98 @@ impl fmt::Display for OverOpeningWhy {
             Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
             Self::Plan(cause) => write!(f, "an asked edge was not read: {cause}"),
         }
+    }
+}
+
+/// Why a step of a run-out failed ([`InsertError::RunOutDefect`]).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum RunOutWhy {
+    /// A Boolean of the cut or the fill.
+    Boolean(BooleanError),
+    /// The prism of the blend's section, or a slab behind the edge's faces.
+    Make(scx_make::MakeError),
+    /// A face of a concave edge moved out.
+    Move(scx_local::LocalError),
+    /// The slab behind a concave edge's face moved past the face.
+    Transform(scx_brep::TransformError),
+    /// A read of the part.
+    Bodyq(scx_bodyq::BodyqError),
+    /// A face's band met with the face's edges.
+    Curve(CurveError),
+    /// The trace of the blend the made faces carry.
+    Trace(crate::TraceError),
+}
+
+impl RunOutWhy {
+    /// What kind of failure.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Boolean(cause) => cause.kind(),
+            Self::Make(cause) => cause.kind(),
+            Self::Move(cause) => cause.kind(),
+            Self::Transform(cause) => cause.kind(),
+            Self::Bodyq(cause) => cause.kind(),
+            Self::Curve(cause) => cause.kind(),
+            Self::Trace(cause) => cause.kind(),
+        }
+    }
+}
+
+impl fmt::Display for RunOutWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Boolean(cause) => write!(f, "a Boolean failed: {cause}"),
+            Self::Make(cause) => write!(f, "a prism was not made: {cause}"),
+            Self::Move(cause) => write!(f, "a face was not moved: {cause}"),
+            Self::Transform(cause) => write!(f, "a slab was not moved: {cause}"),
+            Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
+            Self::Curve(cause) => write!(f, "a face's band was not read: {cause}"),
+            Self::Trace(cause) => write!(f, "the blend was not traced: {cause}"),
+        }
+    }
+}
+
+impl From<BooleanError> for RunOutWhy {
+    fn from(e: BooleanError) -> Self {
+        Self::Boolean(e)
+    }
+}
+
+impl From<scx_make::MakeError> for RunOutWhy {
+    fn from(e: scx_make::MakeError) -> Self {
+        Self::Make(e)
+    }
+}
+
+impl From<scx_local::LocalError> for RunOutWhy {
+    fn from(e: scx_local::LocalError) -> Self {
+        Self::Move(e)
+    }
+}
+
+impl From<scx_brep::TransformError> for RunOutWhy {
+    fn from(e: scx_brep::TransformError) -> Self {
+        Self::Transform(e)
+    }
+}
+
+impl From<scx_bodyq::BodyqError> for RunOutWhy {
+    fn from(e: scx_bodyq::BodyqError) -> Self {
+        Self::Bodyq(e)
+    }
+}
+
+impl From<CurveError> for RunOutWhy {
+    fn from(e: CurveError) -> Self {
+        Self::Curve(e)
+    }
+}
+
+impl From<crate::TraceError> for RunOutWhy {
+    fn from(e: crate::TraceError) -> Self {
+        Self::Trace(e)
     }
 }
 
@@ -3777,6 +3884,20 @@ fn blend_uncut(
     {
         return Ok(made);
     }
+    // an equal chamfer of an edge ending on a flat face narrower than it that turns
+    // tangentially into a curved wall: carried on past that face until it leaves the part,
+    // where the blend would cap it in the face's plane and leave a sliver of the wall (the
+    // pin's `plan_past_narrow_ends`, #29664, #30526, read where the pin reads it)
+    // perf: PF4912: on an equal chamfer only, a read of the faces' kinds at its edges' ends;
+    // where a curved face is beside one, the run-out's plan; where it applies, a prism and two
+    // Booleans per edge instead of the blend
+    // a run-out planned and not built leaves the blend to answer, owing PinRetry (RD110); a
+    // step's defect is this call's answer
+    if let Some(made) =
+        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx)?
+    {
+        return Ok(made);
+    }
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
@@ -3862,7 +3983,13 @@ fn blend_uncut(
             // tried where and on what the pin tries it: before the full round in turns; the
             // pin's own retry, each face it makes owing PinRetry, RD47)
             if carries_on(&refused)
-                && let Some(made) = crate::carry_on::carry_on(body, asks, opts, cx)?
+                && let Some(made) = crate::carry_on::carry_on(
+                    body,
+                    asks,
+                    opts,
+                    crate::carry_on::Route::PinRetry,
+                    cx,
+                )?
             {
                 return Ok(made);
             }
@@ -4908,7 +5035,10 @@ fn pinched_wall_in_turns(
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Err(refused) => refused,
         };
-        if carries_on(&refused) && crate::carry_on::carry_on(body, side, opts, cx)?.is_some() {
+        if carries_on(&refused)
+            && crate::carry_on::carry_on(body, side, opts, crate::carry_on::Route::PinRetry, cx)?
+                .is_some()
+        {
             continue;
         }
         match refused {
@@ -26033,7 +26163,9 @@ impl scx_brep::Located for InsertError {
             | Self::OneCurve { face }
             | Self::Loop { face }
             | Self::LoopSense { face } => face.loci(),
-            Self::Side { edge } | Self::TooSmall { edge, .. } => edge.loci(),
+            Self::Side { edge } | Self::RunOutDefect { edge, .. } | Self::TooSmall { edge, .. } => {
+                edge.loci()
+            }
             Self::RimRemoval { face, cause } | Self::FlatCorner { face, cause } => {
                 [face.loci(), cause.loci()].concat()
             }
@@ -26070,6 +26202,7 @@ impl InsertError {
             | Self::RimCone { edge, .. }
             | Self::Swallowed { edge, .. }
             | Self::Side { edge }
+            | Self::RunOutDefect { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::Crease { .. }
