@@ -211,8 +211,9 @@ pub enum NurbsSite {
     SurfaceFoot,
     /// A cut curve's image on a face's surface that the surface did not answer.
     CurveOnSurface,
-    /// A new face's loops written over a NURBS edge.
-    Imprint,
+    /// A new face's loops over a NURBS edge, lost by the walk or refused by the pcurve writer:
+    /// the defect, held here.
+    Imprint(BooleanDefect),
     /// A procedural face whose net cannot stand for it in the face-face stage.
     Traced,
     /// A cell's side read by a body query on the other operand.
@@ -246,7 +247,7 @@ impl NurbsSite {
             Self::EdgeSurface => "edge on surface",
             Self::SurfaceFoot => "surface foot",
             Self::CurveOnSurface => "curve on surface",
-            Self::Imprint => "imprint",
+            Self::Imprint(_) => "imprint",
             Self::Traced => "traced face",
             Self::Classify => "classify",
             Self::EdgeFoot => "edge foot",
@@ -1168,7 +1169,7 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at, site }) => {
                 let name = site.name();
                 write!(f, "{operand}: {at}: NURBS geometry is not intersected yet ({name}")?;
-                if let NurbsSite::AfterFoot(d) = site {
+                if let NurbsSite::AfterFoot(d) | NurbsSite::Imprint(d) = site {
                     write!(f, ": {}", Self::Defect(d))?;
                 }
                 f.write_str(")")
