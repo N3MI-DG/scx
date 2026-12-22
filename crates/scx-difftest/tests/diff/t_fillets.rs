@@ -4547,3 +4547,47 @@ fn case_25836_rounds_to_its_tangent_end_under_sample_and_checks_full_clean() {
     let v = v.unwrap();
     assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
 }
+
+/// Row PF6439: one edge of a square-to-circle loft's rim chamfered under Sample ends its rails
+/// on the cap's plane at each smooth vertex, as under Prove: the net holds each rail's station
+/// there. Before, the corner stood 6e-6 to 2.4e-5 off the plane and Sample refused all three
+/// (`blend_loop`, `geom_rib_needs_general`). Each builds under both modes, contract kept, with
+/// 9 faces, at the pin's volume (its recorded answers) and the same one under both modes. The
+/// last stands 5e-5 off the pin's under Prove too: the pin holds a lone open edge's setback at
+/// every station (#34846, row PF5758), scx at the edge's middle.
+#[test]
+fn a_loft_rims_chamfer_ends_on_its_caps_under_sample() {
+    use scx_brep::op::Proofs;
+    let cases = [
+        ("pt-9e4f424c58ab9c8a", 17_517.826_142_315_647, 1e-8),
+        ("pt-da588ecde74236e9", 17_510.761_221_453_904, 1e-8),
+        (
+            "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1",
+            17_510.873_269_766_504,
+            1e-4,
+        ),
+    ];
+    let hit = |n: &str| cases.iter().any(|(c, _, _)| *c == n);
+    let mut calls = calls_of(hit);
+    calls.extend(calls_in(&pt_corpus(), hit));
+    calls.extend(calls_in(&bt_corpus(), hit));
+    for (name, pin, off) in cases {
+        let c = calls.iter().find(|c| c.case == name);
+        let c = c.unwrap_or_else(|| panic!("{name} is recorded"));
+        let [prove, sample] = [Proofs::Prove, Proofs::Sample].map(|proofs| {
+            let (v, faces) = scx_built_under(c, proofs, |body, _, _, _, cx, input| {
+                keeps_contract(&body, input, cx)
+                    .unwrap_or_else(|e| panic!("{name} {proofs:?}: {e}"));
+                (scx_volume(&body).expect("a volume"), body.faces().count())
+            })
+            .unwrap_or_else(|l| panic!("{name} {proofs:?}: {} {}", l.category(), l.why()));
+            assert!((v - pin).abs() <= off * pin, "{name} {proofs:?}: {v}");
+            assert_eq!(faces, 9, "{name} {proofs:?}");
+            v
+        });
+        assert!(
+            (sample - prove).abs() <= 1e-8 * prove,
+            "{name}: Sample {sample}, Prove {prove}"
+        );
+    }
+}
