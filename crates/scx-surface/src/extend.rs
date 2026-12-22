@@ -893,7 +893,7 @@ pub fn extend_by_distance_at(
         ParamAxis::U => at.x_interval().length(),
         ParamAxis::V => at.y_interval().length(),
     };
-    let RunOn { param, bound, .. } = run_on(
+    let RunOn { param, bound } = run_on(
         &row,
         across,
         span,
@@ -923,8 +923,6 @@ pub fn extend_by_distance_at(
 
 /// A row across a side run on past it by a distance ([`run_on`]).
 struct RunOn {
-    /// The row continued as itself, at least to [`Self::param`].
-    longer: NurbsCurve<3>,
     /// Where it has run the distance.
     param: f64,
     /// A bound on how far along the row that may lie from the exact place.
@@ -964,11 +962,7 @@ fn run_on(
             .map_err(SurfaceError::Across)?
         {
             AtLength::Reached { param, bound } => {
-                return Ok(RunOn {
-                    longer,
-                    param,
-                    bound,
-                });
+                return Ok(RunOn { param, bound });
             }
             AtLength::PastEnd { .. } => e *= 2.0,
         }

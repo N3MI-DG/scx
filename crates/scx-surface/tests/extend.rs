@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -2712,4 +2712,95 @@ fn a_generator_is_a_meridian_by_the_parallel_it_leaves_and_as_far_as_it_is_run_o
     assert!(even(&s, 1.0, Boundary::VMin, 1e-4));
     assert!(!even(&s, 1.0, Boundary::VMin, 1.0));
     assert!(!even(&s, 1.0, Boundary::VMax, 1e-4));
+}
+
+/// Row `PF6493`, review 1222qQ: a lean is measured in a frame square to the axis, over a stretch
+/// proved as long as the distance.
+///
+/// About the axis along (1, 1, 0) the generator leaves its rim, 8e-6 off the axis, by (5, 5, 7)e6,
+/// 9.95e6 long, and then runs along (3, 0, 0)e6, half of whose way is round the axis. A distance of
+/// 1e7 takes in 5e4 of that. Seen from an axis point 2^30 away the rim's direction out is lost to
+/// rounding: a frame taken from it leans on the axis, reads the first leg too long and stops
+/// before the second.
+#[test]
+fn a_lean_past_a_knot_is_met_wherever_the_axis_is_placed() {
+    let far = 1_073_741_824.0;
+    for scale in [1.0, 1024.0] {
+        let h = 8e-6;
+        let points = [
+            [-1e6, -1e6, h],
+            [0.0, 0.0, h],
+            [5e6, 5e6, h + 7e6],
+            [8e6, 5e6, h + 7e6],
+        ]
+        .map(|[x, y, z]| [(far + x) * scale, (far + y) * scale, z * scale]);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let c = Curve::from(NurbsCurve::new(knots, points.to_vec(), None).unwrap());
+        for at in [far * scale, 0.0] {
+            let over = Extent1d::new(0.0, 3.0).unwrap();
+            let axis = Vec3::new(1.0, 1.0, 0.0);
+            let r = Revolution::new(&c, over, Point3::new(at, at, 0.0), axis).unwrap();
+            let s = Surface::from(Procedural::new(r).unwrap());
+            let even = distance_is_uniform(
+                &s,
+                boxed(0.0, 0.0, 1.0, 1.0),
+                Boundary::VMax,
+                1e7 * scale,
+                ContinueAs::Natural,
+            );
+            assert!(!even.unwrap(), "axis through {at}, scale {scale}");
+        }
+    }
+}
+
+/// Row `PF6493`: an ordinary meridian is proved one, whatever its axis and wherever it stands: a
+/// line, a circle and a spline with inner knots, each in a half-plane of the axis.
+#[test]
+fn an_ordinary_meridian_is_even_about_any_axis() {
+    for x in [0.0, 2000.0] {
+        let o = Point3::new(x, -0.5 * x, 0.25 * x);
+        for axis in [Vec3::Z, Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 3.0)] {
+            let z = axis.normalized().unwrap().as_vec();
+            let out = Vec3::new(0.3, -1.0, 0.2).cross(z).normalized().unwrap();
+            let at = |r: f64, h: f64| o + out.as_vec() * r + z * h;
+            let frame = Frame::new(at(10.0, 1.0), out.cross(z), out.as_vec()).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(3.0), Sense::Forward).unwrap();
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+            let net = [
+                (10.0, 0.0),
+                (11.0, 1.0),
+                (12.0, 3.0),
+                (11.0, 5.0),
+                (10.0, 6.0),
+                (12.0, 8.0),
+            ];
+            let points = net.iter().map(|&(r, h)| at(r, h).to_array()).collect();
+            let spline = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None);
+            let slope = out.as_vec() * 0.6 + z * 0.8;
+            for (c, top) in [
+                (Curve::from(Line::new(at(10.0, 0.0), slope).unwrap()), 5.0),
+                (Curve::from(circle), 1.2),
+                (Curve::from(spline.unwrap()), 3.0),
+            ] {
+                let r = Revolution::new(&c, Extent1d::new(0.0, top).unwrap(), o, axis).unwrap();
+                let v = r.range();
+                let s = Surface::from(Procedural::new(r).unwrap());
+                for side in [Boundary::VMin, Boundary::VMax] {
+                    for d in [0.1, 1.0, 4.0] {
+                        let even = distance_is_uniform(
+                            &s,
+                            boxed(0.0, v.min(), 1.0, v.max()),
+                            side,
+                            d,
+                            ContinueAs::Natural,
+                        );
+                        assert!(
+                            even.unwrap(),
+                            "{c:?} about {axis:?} at {x}, {side:?} by {d}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

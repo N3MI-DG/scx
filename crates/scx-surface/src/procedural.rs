@@ -532,11 +532,11 @@ struct Profile {
 }
 
 /// The control data of a generator, or of the turn about an axis, in `T`.
-struct Controls<T> {
-    degree: usize,
-    knots: Vec<f64>,
-    pts: Vec<Point3<T>>,
-    w: Vec<T>,
+pub(crate) struct Controls<T> {
+    pub(crate) degree: usize,
+    pub(crate) knots: Vec<f64>,
+    pub(crate) pts: Vec<Point3<T>>,
+    pub(crate) w: Vec<T>,
 }
 
 /// The cosine and sine of `k` quarter turns, exactly.
@@ -622,10 +622,10 @@ fn conic_fits(range: Extent1d) -> bool {
 /// parameter (PF1758), in the same parameter: the quarter arcs' controls ([`Arcs::bezier`],
 /// knots at the breaks), each coordinate and weight padded by [`ARC_PAD`] in a ring of ranges
 /// for the rounding of their `f64` construction.
-fn arc_controls<T: Ring>(o: Point3, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
+fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
     let (knots, ctrl) = TURN.bezier(range.min(), range.max());
     let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
-    let (o, a, b) = (o.map(T::lift), a.map(T::lift), b.map(T::lift));
+    let (a, b) = (a.map(T::lift), b.map(T::lift));
     Controls {
         degree: 2,
         knots,
@@ -771,10 +771,21 @@ impl Profile {
 
     /// The control data over the range, or (a conic) over the quarter arcs `quarters`.
     fn controls<T: Ring>(&self, root_half: T, quarters: Option<(i64, i64)>) -> Controls<T> {
+        self.controls_from(root_half, quarters, |p| p.map(T::lift))
+    }
+
+    /// [`Profile::controls`] with each point the definition states read by `place`: a line's or
+    /// conic's origin, a net's control points.
+    fn controls_from<T: Ring>(
+        &self,
+        root_half: T,
+        quarters: Option<(i64, i64)>,
+        place: impl Fn(Point3) -> Point3<T>,
+    ) -> Controls<T> {
         match &self.shape {
             Shape::Closed(Closed::Line { o, d }) => {
                 let (lo, hi) = (self.range.min(), self.range.max());
-                let at = |t: f64| o.map(T::lift) + d.map(T::lift) * T::lift(t);
+                let at = |t: f64| place(*o) + d.map(T::lift) * T::lift(t);
                 Controls {
                     degree: 1,
                     knots: vec![lo, lo, hi, hi],
@@ -784,10 +795,10 @@ impl Profile {
             }
             Shape::Closed(Closed::Conic { o, a, b }) => {
                 let Some((k0, k1)) = quarters.or_else(|| self.quarters()) else {
-                    return arc_controls(*o, *a, *b, self.range);
+                    return arc_controls(place(*o), *a, *b, self.range);
                 };
                 let (knots, ctrl) = turn_controls(k0, k1, root_half);
-                let (o, a, b) = (o.map(T::lift), a.map(T::lift), b.map(T::lift));
+                let (o, a, b) = (place(*o), a.map(T::lift), b.map(T::lift));
                 Controls {
                     degree: 2,
                     knots,
@@ -795,8 +806,8 @@ impl Profile {
                     w: ctrl.iter().map(|&(_, _, w)| w).collect(),
                 }
             }
-            Shape::Nurbs(n) => nurbs_controls(n),
-            Shape::Meridian(m) => nurbs_controls(m.fit()),
+            Shape::Nurbs(n) => nurbs_controls(n, place),
+            Shape::Meridian(m) => nurbs_controls(m.fit(), place),
         }
     }
 
@@ -857,15 +868,15 @@ impl Profile {
     }
 }
 
-/// A NURBS curve's control data in `T`.
-fn nurbs_controls<T: Ring>(n: &NurbsCurve<3>) -> Controls<T> {
+/// A NURBS curve's control data in `T`, its points read by `place`.
+fn nurbs_controls<T: Ring>(n: &NurbsCurve<3>, place: impl Fn(Point3) -> Point3<T>) -> Controls<T> {
     Controls {
         degree: n.degree(),
         knots: n.knots().to_vec(),
         pts: n
             .points()
             .iter()
-            .map(|p| Point3::from_array(*p).map(T::lift))
+            .map(|p| place(Point3::from_array(*p)))
             .collect(),
         w: n.weights().map_or_else(
             || vec![T::lift(1.0); n.points().len()],
@@ -1199,67 +1210,24 @@ impl Revolution {
     }
 
     /// The generator over its range in the coordinates `f . (p - origin)`, one for each `f` of
-    /// `frame`: read off the definition's own point and directions (a NURBS one's control points),
-    /// so a lean too small to show in the coordinates of its points, far from the world's origin,
-    /// is kept. With it, for each coordinate, the largest sum of absolute values any of its
-    /// control points was formed from, `f` read as `sizes`: a sum of products each at most that
-    /// large, which rounding moves by a few units in its last place and not at all where it is 0.
-    /// `None` for a screw's section, which no revolution has, or data that is not finite.
-    pub(crate) fn generator_in(
-        &self,
-        frame: [Vec3; 3],
-        sizes: [Vec3; 3],
-    ) -> Option<(NurbsCurve<3>, [f64; 3])> {
-        let to = |v: Vec3| Vec3::from_array(frame.map(|f| v.dot(f)));
-        let size = |v: Vec3| {
-            let v = v.to_array().map(f64::abs);
-            sizes.map(|f| {
-                let f = f.to_array();
-                v[0] * f[0] + v[1] * f[1] + v[2] * f[2]
-            })
-        };
-        let place = |p: Point3| Point3::from_array(to(p - self.origin).to_array());
-        let sum = |[a0, a1, a2]: [f64; 3], [b0, b1, b2]: [f64; 3], k: f64| {
-            [a0 + k * b0, a1 + k * b1, a2 + k * b2]
-        };
-        let (local, most) = match self.profile.generator() {
-            Generator::Line { origin, direction } => {
-                let t = self.range().min().abs().max(self.range().max().abs());
-                (
-                    Generator::Line {
-                        origin: place(origin),
-                        direction: to(direction),
-                    },
-                    sum(size(origin - self.origin), size(direction), t),
-                )
-            }
-            Generator::Conic { origin, a, b } => (
-                Generator::Conic {
-                    origin: place(origin),
-                    a: to(a),
-                    b: to(b),
-                },
-                sum(sum(size(origin - self.origin), size(a), 1.0), size(b), 1.0),
-            ),
-            Generator::Nurbs(n) => {
-                let points: Vec<Point3> =
-                    n.points().iter().map(|&p| Point3::from_array(p)).collect();
-                let most = points.iter().fold([0.0_f64; 3], |[m0, m1, m2], &p| {
-                    let [s0, s1, s2] = size(p - self.origin);
-                    [m0.max(s0), m1.max(s1), m2.max(s2)]
-                });
-                let c = NurbsCurve::new(
-                    KnotVector::new(n.degree(), n.knots().to_vec()).ok()?,
-                    points.into_iter().map(|p| place(p).to_array()).collect(),
-                    n.weights().map(<[f64]>::to_vec),
-                )
-                .ok()?;
-                return Some((c, most));
-            }
-            Generator::Meridian { .. } => return None,
-        };
-        let c = Profile::of_generator(&local, self.range()).ok()?.nurbs()?;
-        Some((c, most))
+    /// `frame`, every control point and weight enclosed. The axis point is taken off what the
+    /// definition states, a line's or conic's origin or a net's control points, before anything
+    /// is added to it, so a lean too small to show in the coordinates of points far from the
+    /// world's origin is kept. `None` for a screw's section, which no revolution has.
+    pub(crate) fn generator_in(&self, frame: [Vec3<Ivl>; 3]) -> Option<Controls<Ivl>> {
+        if matches!(self.profile.shape, Shape::Meridian(_)) {
+            return None;
+        }
+        let from = self.origin.map(Ivl::from);
+        let root_half = Ivl::from(0.5).sqrt();
+        let mut c = self.profile.controls_from(root_half, None, |p| {
+            Point3::from_array((p.map(Ivl::from) - from).to_array())
+        });
+        for p in &mut c.pts {
+            let v = Vec3::from_array(p.to_array());
+            *p = Point3::from_array(frame.map(|f| f.dot(v)));
+        }
+        Some(c)
     }
 
     /// The unit radial direction `g` of the half-plane of the axis that holds the NURBS
@@ -1380,7 +1348,7 @@ impl Revolution {
     }
 
     /// The part of `w` square to the axis.
-    pub(crate) fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
+    fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
         let z = self.axis.as_vec().map(T::lift);
         w - z * w.dot(z)
     }

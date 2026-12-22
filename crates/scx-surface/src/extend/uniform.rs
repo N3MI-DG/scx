@@ -16,9 +16,10 @@
 
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath;
-use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_num::interval::Ivl;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::piece_bounds::enclosed_piece;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, SideRows, square_to};
 
 use super::{ContinueAs, form_box, run_on};
@@ -80,9 +81,12 @@ pub fn distance_is_uniform(
     })
 }
 
-/// Whether revolution `r`'s generator, run on by `distance` past `side` of the box `dom`, keeps
-/// to a meridian: whether the new parallel is `distance` from the old one across the surface, to
-/// [`super::ACROSS_STOP`] of it.
+/// The most equal parts a span of the stretch is read in ([`on_meridian`]).
+const PARTS: u32 = 64;
+
+/// Whether revolution `r`'s generator, run on by `distance` past `side` of the box `dom`, is
+/// proved to keep to a meridian: whether the new parallel is `distance` from the old one across
+/// the surface, to [`super::ACROSS_STOP`] of it.
 ///
 /// The turned copies of the generator all run `distance` from the old parallel to the new; the
 /// way between them is a meridian's, shorter by what the generator turns round the axis. Take the
@@ -94,123 +98,159 @@ pub fn distance_is_uniform(
 /// weights: a coordinate goes no further than its control points' do). So a small parallel's own
 /// direction is what the lean is measured by, not a plane chosen for the whole generator.
 ///
-/// The generator is put in the coordinates out, off and along the axis before it is run on and
-/// cut ([`Revolution::generator_in`]), so what it leans is not lost beside where it stands, and
-/// what rounding can still hide of each is charged ([`hidden`]): an answer it hides, or a stretch
-/// that comes to the axis, is no.
+/// Every number the yes rests on is enclosed, so rounding can only make it a no:
+///
+/// - The frame encloses one that is square exactly: `e1` the axis crossed with the coordinate
+///   direction least along it (at least `sqrt(2/3)` of that is square to the axis, so nothing
+///   cancels wherever the generator stands), `e2` the axis crossed with `e1`. The pair is turned
+///   towards the rim by a rotation. Which rotation is only a choice: the bound holds in the
+///   half-plane it gives, and is least in the rim's.
+/// - The generator's control points are enclosed in that frame, from the axis point
+///   ([`Revolution::generator_in`]), and the stretch's are the blossoms of those
+///   ([`enclosed_piece`]), the last span's polynomial past the end. They are divided by weights
+///   whose enclosures are positive.
+/// - The stretch is long enough where the chords between its parts' ends add up to the distance:
+///   a curve is no shorter than its chords. (The control polygon is no shorter than the curve, and
+///   shows nothing.) The parts are halved until they do, or [`PARTS`] are not enough.
 fn on_meridian(r: &Revolution, dom: Extent2d, side: Boundary, distance: f64) -> bool {
-    let high = side == Boundary::VMax;
-    let v = dom.y_interval();
-    let from = if high { v.max() } else { v.min() };
-    // any direction square to the axis serves the proof: the one through the rim is the closest
-    let axis = r.axis().as_vec();
-    let world = [Vec3::X, Vec3::Y, Vec3::Z];
-    let Some((plain, _)) = r.generator_in(world, world) else {
-        return false;
-    };
-    let Ok(rim) = plain.point(from, Approach::Above) else {
-        return false;
-    };
-    let Some(out) = r.radial(Vec3::from_array(rim)).normalized() else {
-        return false;
-    };
-    let out = out.as_vec();
-    let across = r.axis().cross(out);
-    // each coordinate of a cross product or a projection by the products it is a sum of
-    let (a, o) = (axis.to_array().map(f64::abs), out.to_array().map(f64::abs));
-    let round = Vec3::new(
-        a[1] * o[2] + a[2] * o[1],
-        a[2] * o[0] + a[0] * o[2],
-        a[0] * o[1] + a[1] * o[0],
-    );
-    let whole = Vec3::new(1.0, 1.0, 1.0);
-    let Some((c, size)) = r.generator_in([out, across, axis], [whole, round, whole]) else {
-        return false;
-    };
-    // at least the distance: a longer stretch can only turn more, and to a hundredth is read
-    // where the coordinates' rounding would hide a finer place
-    let ask = [1.01 * distance, 0.01 * distance];
-    // a generator that cannot be run on so far is not grown so either: the longer way says why
-    let Ok(run) = run_on(&c, ParamAxis::V, v, high, v.length(), ask) else {
-        return false;
-    };
-    let Some(Ok(piece)) = Extent1d::new(from.min(run.param), from.max(run.param))
-        .map(|stretch| run.longer.trimmed(stretch))
-    else {
-        return false;
-    };
-    let Some(slack) = hidden(&c, &run.longer, &piece, size) else {
-        return false;
-    };
-    // a stretch whose points round together shows no lean, and is not the distance
-    let read: f64 = piece
-        .points()
-        .iter()
-        .zip(piece.points().iter().skip(1))
-        .map(|(&a, &b)| Point3::from_array(b).distance(Point3::from_array(a)))
-        .sum();
-    if read < distance {
-        return false;
-    }
-    let goes: f64 = piece
-        .points()
-        .iter()
-        .zip(piece.points().iter().skip(1))
-        .map(|(a, b)| (b[1] - a[1]).abs() + 2.0 * slack[1])
-        .sum();
-    let most = piece
-        .points()
-        .iter()
-        .fold(0.0_f64, |m, p| m.max(p[1].abs()))
-        + slack[1];
-    let least = piece
-        .points()
-        .iter()
-        .fold(f64::INFINITY, |m, p| m.min(p[0]))
-        - slack[0];
-    least > 0.0 && goes * least + most * distance <= super::ACROSS_STOP * distance * least
+    keeps_to_meridian(r, dom.y_interval(), side == Boundary::VMax, distance).unwrap_or(false)
 }
 
-/// How far rounding can have moved each coordinate of the control points of `piece`, cut from
-/// `longer`, `c` run on: `size` bounds what `c`'s control points were formed from. Each step is a
-/// weighted mean of the last one's points in one coordinate (a coordinate that is 0 throughout
-/// stays 0), taken past the end of a span at most as far as the longer curve's last span is long
-/// beside `c`'s, and divided by a weight. `None` where a weight is not positive.
-fn hidden(
-    c: &NurbsCurve<3>,
-    longer: &NurbsCurve<3>,
-    piece: &NurbsCurve<3>,
-    size: [f64; 3],
-) -> Option<[f64; 3]> {
-    let weights = || {
-        [c, longer, piece]
-            .into_iter()
-            .filter_map(NurbsCurve::weights)
+/// [`on_meridian`] past the high or low end of `v`; `None` where it is not decided.
+fn keeps_to_meridian(r: &Revolution, v: Extent1d, high: bool, distance: f64) -> Option<bool> {
+    let from = if high { v.max() } else { v.min() };
+    let axis = r.axis().as_vec();
+    let [a, b, c] = axis.to_array().map(f64::abs);
+    let least = if a <= b && a <= c {
+        Vec3::X
+    } else if b <= c {
+        Vec3::Y
+    } else {
+        Vec3::Z
     };
-    let (light, heavy) = weights()
-        .flatten()
-        .fold((1.0_f64, 1.0_f64), |(l, h), &w| (l.min(w), h.max(w)));
-    if !(light > 0.0 && heavy.is_finite()) {
-        return None;
-    }
-    let shortest = |n: &NurbsCurve<3>| {
-        n.knots()
+    let z = unit(axis.map(Ivl::from));
+    let e1 = unit(z.cross(least.map(Ivl::from)));
+    let e2 = z.cross(e1);
+    let mut net = r.generator_in([e1, e2, z])?;
+    let knots = KnotVector::new(net.degree, core::mem::take(&mut net.knots)).ok()?;
+
+    // Where to look: how the half-plane is turned and how far the stretch goes are read off the
+    // middles of the enclosures, and proved below.
+    let middle = NurbsCurve::new(
+        knots.clone(),
+        net.pts.iter().map(|p| p.to_array().map(Ivl::mid)).collect(),
+        Some(net.w.iter().map(|w| w.mid()).collect()),
+    )
+    .ok()?;
+    let [rim_x, rim_y, _] = middle.point(from, Approach::Above).ok()?.map(Ivl::from);
+    // a hundredth more than the distance, for the chords to come to it
+    let ask = [1.01 * distance, 0.01 * distance];
+    // a generator that cannot be run on so far is not grown so either: the longer way says why
+    let end = run_on(&middle, ParamAxis::V, v, high, v.length(), ask)
+        .ok()?
+        .param;
+
+    let rim = (rim_x.square() + rim_y.square()).sqrt();
+    let (cos, sin) = (rim_x / rim, rim_y / rim);
+    let net: Vec<[Ivl; 4]> = net
+        .pts
+        .iter()
+        .zip(&net.w)
+        .map(|(p, &w)| {
+            let [x, y, z] = p.to_array();
+            [w * (cos * x + sin * y), w * (cos * y - sin * x), w * z, w]
+        })
+        .collect();
+    let (lo, hi) = (from.min(end), from.max(end));
+    let (first, last) = knots.ends();
+    let mut breaks = vec![lo];
+    breaks.extend(
+        knots
+            .knots()
             .iter()
-            .zip(n.knots().iter().skip(1))
-            .map(|(a, b)| b - a)
-            .filter(|&w| w > 0.0)
-            .fold(f64::INFINITY, f64::min)
-    };
-    let (was, now) = (c.domain(), longer.domain());
-    let past = (was.min() - now.min()).max(now.max() - was.max()).max(0.0);
-    let degree = c.degree() as f64;
-    let grows = fmath::powf(1.0 + 2.0 * past / shortest(c), degree) * heavy / light;
-    let units = 16.0 * (degree + 1.0) * f64::EPSILON * grows;
-    let mut most = size;
-    for p in longer.points().iter().chain(piece.points()) {
-        for (m, x) in most.iter_mut().zip(p) {
-            *m = m.max(x.abs());
+            .copied()
+            .filter(|&k| lo < k && k < hi && first < k && k < last),
+    );
+    breaks.push(hi);
+    breaks.dedup();
+
+    // the length the solve meets, at most
+    let run = Ivl::from(distance) * (Ivl::from(1.0) + Ivl::from(super::ACROSS_STOP));
+    let mut parts = 1;
+    while parts <= PARTS {
+        if let Some(s) = Stretch::read(&knots, &net, &breaks, parts)
+            && s.length >= run.hi
+        {
+            let least = Ivl::from(s.least_x);
+            let turns = Ivl::from(s.y_goes) * least + Ivl::from(s.most_y) * run;
+            let allowed = Ivl::from(super::ACROSS_STOP) * Ivl::from(distance) * least;
+            return Some(s.least_x > 0.0 && turns.hi <= allowed.lo);
         }
+        parts *= 2;
     }
-    Some(most.map(|m| m * units))
+    None
+}
+
+/// `v` over its length, enclosed; the whole line in each coordinate where the length may be 0.
+fn unit(v: Vec3<Ivl>) -> Vec3<Ivl> {
+    let [x, y, z] = v.to_array();
+    let length = (x.square() + y.square() + z.square()).sqrt();
+    v.map(|c| c / length)
+}
+
+/// What [`on_meridian`] reads of the stretch run on, each a bound on the safe side.
+struct Stretch {
+    /// At most its length.
+    length: f64,
+    /// At least the way `y` goes in all.
+    y_goes: f64,
+    /// At least the largest `|y|`.
+    most_y: f64,
+    /// At most the least `x`.
+    least_x: f64,
+}
+
+impl Stretch {
+    /// The stretch of the curve on `knots` with the homogeneous control points `net`, between
+    /// `breaks` (its ends and the knots inside), each span read in `parts`. `None` where a weight
+    /// may be 0 or below, or a part has no length in the parameter.
+    fn read(knots: &KnotVector, net: &[[Ivl; 4]], breaks: &[f64], parts: u32) -> Option<Self> {
+        let zero = Ivl::from(0.0);
+        let (mut length, mut y_goes) = (zero, zero);
+        let (mut most_y, mut least_x) = (0.0_f64, f64::INFINITY);
+        for (&a, &b) in breaks.iter().zip(breaks.iter().skip(1)) {
+            let at = |k: u32| {
+                if k == parts {
+                    b
+                } else {
+                    a + (b - a) * (f64::from(k) / f64::from(parts))
+                }
+            };
+            for k in 0..parts {
+                let mut points = Vec::with_capacity(knots.degree() + 1);
+                for [x, y, z, w] in enclosed_piece(knots, net, at(k), at(k + 1))? {
+                    if !w.is_positive() {
+                        return None;
+                    }
+                    points.push([x / w, y / w, z / w]);
+                }
+                let (&[x0, y0, z0], &[x1, y1, z1]) = (points.first()?, points.last()?);
+                let chord = (x1 - x0).square() + (y1 - y0).square() + (z1 - z0).square();
+                length = length + chord.sqrt();
+                for (p, q) in points.iter().zip(points.iter().skip(1)) {
+                    y_goes = y_goes + Ivl::from((q[1] - p[1]).mag());
+                }
+                for [x, y, _] in &points {
+                    most_y = most_y.max(y.mag());
+                    least_x = least_x.min(x.lo);
+                }
+            }
+        }
+        (length.is_finite() && y_goes.is_finite()).then_some(Self {
+            length: length.lo,
+            y_goes: y_goes.hi,
+            most_y,
+            least_x,
+        })
+    }
 }

@@ -147392,10 +147392,11 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   what it turns round the axis there, at most `V + Y d / X` (`V` the way its control points go off the half-plane through its
   point on the parallel, `Y` the farthest, `X` the least distance out, `d` the distance), is within the `1e-9 d` the
   distance is solved to. The pin's slack is 1e-10 of `1 + size`, the size read from the origin, for the whole generator:
-  far out, or at a small parallel, it takes a ruling skew to the axis for a meridian. The generator is put in the
-  coordinates out, off and along the axis, from its own point and directions, before it is run on and cut
-  (`Revolution::generator_in`), so a lean is not lost beside where the pair stands, and what rounding can still hide is charged. Unsure is no: the geodesics then
-  find the same edge.
+  far out, or at a small parallel, it takes a ruling skew to the axis for a meridian. All of it is read in intervals: the
+  control points from the axis point (`Revolution::generator_in`), in a frame square to the axis by construction, only turned
+  towards the rim, and the stretch's as their blossoms (`scx_nurbs::piece_bounds::enclosed_piece`). That the stretch is as long
+  as the distance is shown by its chords, no longer than it, not by its control polygon. Unsure is no: the geodesics then find the same
+  edge.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
