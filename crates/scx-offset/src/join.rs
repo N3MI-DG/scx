@@ -1610,7 +1610,7 @@ pub(crate) fn gate_since(
     for f in scx_check::faces_since(body, input) {
         match plane_loops_hold(body, f) {
             Loops::Undecided => {}
-            read => loop_verdict(f, read)?,
+            read => loop_verdict(f, &read)?,
         }
     }
     let met = prior_pairs(body, || Ok(()))?;
@@ -1632,7 +1632,7 @@ pub(crate) fn pairs_cross(
     body: &Brep,
     mut pairs: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
-) -> Result<Result<BTreeSet<(FaceId, FaceId)>, [FaceId; 2]>, OffsetError> {
+) -> Result<Read, OffsetError> {
     for met in prior_pairs(body, || Ok(()))? {
         pairs.remove(&met);
     }
@@ -1641,14 +1641,14 @@ pub(crate) fn pairs_cross(
         Finding::FacesCross { a, b, .. } => Some([*a, *b]),
         _ => None,
     }) {
-        return Ok(Err(through));
+        return Ok(Read::Through(through));
     }
     for u in &open {
         if let Undecided::FacesCross { a, b, .. } = u {
             pairs.remove(&(*a.min(b), *a.max(b)));
         }
     }
-    Ok(Ok(pairs))
+    Ok(Read::Clear(pairs))
 }
 
 /// Whether a pair of faces was left undecided, owed on `body` as a whole
@@ -1750,17 +1750,20 @@ fn loops_hold(
 ) -> Result<(), OffsetError> {
     for face in body.faces() {
         visit(face)?;
-        loop_verdict(face.id(), plane_loops_hold(body, face.id()))?;
+        loop_verdict(face.id(), &plane_loops_hold(body, face.id()))?;
     }
     Ok(())
 }
 
 /// The refusal of plane face `face`, its loops read as `read`: loops that touch or cross, or
 /// whose region is not settled.
-fn loop_verdict(face: FaceId, read: Loops) -> Result<(), OffsetError> {
+fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
     match read {
         Loops::Hold => Ok(()),
-        Loops::Touch(contact) => Err(OffsetError::WallsTouch { face, contact }),
+        Loops::Touch(contact) => Err(OffsetError::WallsTouch {
+            face,
+            contact: *contact,
+        }),
         Loops::Fail | Loops::Undecided => Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges { faces: vec![face] },
         )),
@@ -2801,7 +2804,9 @@ mod tests {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
-        let mut made = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
+        let block = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
+        let none = scx_brep::Changes::default();
+        let mut made: Done<Offset> = Done::new(block.body, none, Report::empty(0));
         let ids: Vec<FaceId> = made.body.faces().map(|f| f.id()).collect();
         let open = Undecided::FacesCross {
             a: ids[0],
@@ -2810,7 +2815,11 @@ mod tests {
             allowed: Length::from_mm(1e-3),
             why: scx_check::Why::Tangent,
         };
-        let edges: Vec<_> = made.body.edges().map(|e| e.accuracy()).collect();
+        let edges: Vec<String> = made
+            .body
+            .edges()
+            .map(|e| format!("{:?}", e.accuracy()))
+            .collect();
         let mark = cx.scratch.owed_mark();
         owe_open(&[], &mut made.body, cx);
         assert!(made.body.noted().is_empty());
@@ -2822,7 +2831,11 @@ mod tests {
                 owed: Owed::CrossPairs
             }
         )));
-        let after: Vec<_> = made.body.edges().map(|e| e.accuracy()).collect();
+        let after: Vec<String> = made
+            .body
+            .edges()
+            .map(|e| format!("{:?}", e.accuracy()))
+            .collect();
         assert_eq!(edges, after);
     }
 

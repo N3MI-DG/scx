@@ -1082,7 +1082,7 @@ pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
 pub fn faces_since(body: &Brep, base: &Brep) -> Vec<FaceId> {
     match body.changed_since(base) {
         Some(since) => crate::touched_faces(body, &since),
-        None => body.faces().map(|f| f.id()).collect(),
+        None => body.faces().map(scx_brep::Face::id).collect(),
     }
 }
 

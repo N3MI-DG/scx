@@ -132,12 +132,7 @@ pub(crate) fn read<K>(
     if pairs.is_empty() {
         return Ok(clear);
     }
-    Ok(
-        match crate::join::pairs_cross(body, &done.body, pairs, cx)? {
-            Err(through) => Read::Through(through),
-            Ok(clear) => Read::Clear(clear),
-        },
-    )
+    crate::join::pairs_cross(body, &done.body, pairs, cx)
 }
 
 /// The move `asks` of `body` whose stitched body passes through itself at the faces `through`
