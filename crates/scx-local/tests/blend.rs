@@ -442,4 +442,17 @@ fn a_lone_nurbs_round_has_no_rails() {
     )
     .unwrap();
     assert_eq!(why(&sheet.body, sheet.faces), NotAFillet::NoRails);
+    // An incomplete reading is distinct from the completed negative
+    // above. A caller must not use it to decide where a chain ends.
+    let short = identify(
+        &sheet.body,
+        sheet.faces,
+        &mut PlainCx::with_budget(0).cx(&doc()),
+    );
+    let err = short.unwrap_err();
+    assert_eq!(
+        err,
+        scx_local::LocalError::RailProjectionExhausted(sheet.faces)
+    );
+    assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted);
 }

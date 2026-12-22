@@ -43,6 +43,8 @@ pub enum LocalError {
     Unsupported(LocalCause),
     /// A stage of the operation failed its own exact postcondition: a bug.
     Defect(LocalDefect),
+    /// A NURBS fillet scan ran out of work while projecting a point onto a candidate rail.
+    RailProjectionExhausted(FaceId),
     /// The caller's stop flag was set.
     Stopped,
     /// A Boolean the operation runs did not finish, its own cause as it is (a cancelled one
@@ -206,6 +208,7 @@ impl LocalError {
                 | LocalDefect::Surface(SurfaceError::Exhausted(_)),
             ) => ErrorKind::Exhausted,
             Self::Defect(_) => ErrorKind::Defect,
+            Self::RailProjectionExhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
@@ -405,6 +408,10 @@ impl fmt::Display for LocalError {
                     "{face}: the holes named change nothing and no outer boundary was asked for"
                 )
             }
+            Self::RailProjectionExhausted(face) => write!(
+                f,
+                "{face}: the budget ran out while identifying the fillet rails"
+            ),
             Self::Unsupported(LocalCause::WireOrVertex) => {
                 f.write_str("the body has a wire edge or a lone vertex")
             }
@@ -1040,6 +1047,7 @@ impl scx_brep::Located for LocalError {
             Self::Defect(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::Stitch(c0) => c0.loci(),
+            Self::RailProjectionExhausted(face) => face.loci(),
             Self::Stopped => Vec::new(),
         }
     }
