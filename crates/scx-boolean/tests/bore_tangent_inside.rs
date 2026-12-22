@@ -78,44 +78,57 @@ fn holds(out: &Brep, want: f64) {
     assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
 }
 
+/// The bores' and the rod's seams, on the touch line, off it and across from it, each beside
+/// each.
+fn seams() -> impl Iterator<Item = [f64; 2]> {
+    [0.0, SEAM, 180.0]
+        .into_iter()
+        .flat_map(|bore| [0.0, SEAM, 180.0].map(|rod| [bore, rod]))
+}
+
+/// The union either way round, each of volume `want`.
+fn joins(a: &Brep, b: &Brep, want: f64) {
+    holds(&run(a, b, BooleanOp::Union), want);
+    holds(&run(b, a, BooleanOp::Union), want);
+}
+
 /// The plug filling a bore tangent inside a wider, shallower one joins into one solid, the
-/// touch line kept (radial contacts), the volume the closed form's.
+/// touch line kept (radial contacts), the volume the closed form's, whichever operand is first
+/// and wherever the seams stand, the wider bore's off the touch line (on it the union still
+/// refuses: the draft does not close).
 #[test]
 fn a_plug_filling_a_bore_tangent_inside_a_wider_one_joins() {
     let slab = slab();
-    let part = run(
-        &slab,
-        &cyl([0.0, 0.0, 15.0], 8.0, 6.0, SEAM),
-        BooleanOp::Subtract,
-    );
-    let part = run(
-        &part,
-        &cyl([5.0, 0.0, 8.0], 3.0, 13.0, SEAM),
-        BooleanOp::Subtract,
-    );
-    let out = run(
-        &part,
-        &cyl([5.0, 0.0, 8.0], 3.0, 12.0, SEAM),
-        BooleanOp::Union,
-    );
-    holds(&out, 120_000.0 - 275.0 * PI);
+    for [wide, narrow] in seams().filter(|&[wide, _]| wide != 0.0) {
+        let part = run(
+            &slab,
+            &cyl([0.0, 0.0, 15.0], 8.0, 6.0, wide),
+            BooleanOp::Subtract,
+        );
+        let part = run(
+            &part,
+            &cyl([5.0, 0.0, 8.0], 3.0, 13.0, narrow),
+            BooleanOp::Subtract,
+        );
+        let plug = cyl([5.0, 0.0, 8.0], 3.0, 12.0, narrow);
+        joins(&part, &plug, 120_000.0 - 275.0 * PI);
+    }
 }
 
 /// A closed bore of radius 8, 10 deep inside the block, and a rod of radius 3 as tall standing
-/// in it, touching its wall along a line, both seams on that line: the rims' long arcs run
-/// between the touch's vertices as the short ones do, and the cavity round the rod stays,
-/// `120000 - (64 - 9) 10 pi`.
+/// in it, touching its wall along a line: where both seams are on that line, the rims' long
+/// arcs run between the touch's vertices as the short ones do. The cavity round the rod stays,
+/// `120000 - (64 - 9) 10 pi`, whichever operand is first and wherever the seams stand.
 #[test]
 fn a_rod_touching_the_wall_of_a_closed_bore_leaves_the_cavity_round_it() {
-    let part = run(
-        &slab(),
-        &cyl([0.0, 0.0, 5.0], 8.0, 10.0, 0.0),
-        BooleanOp::Subtract,
-    );
-    let out = run(
-        &part,
-        &cyl([5.0, 0.0, 5.0], 3.0, 10.0, 0.0),
-        BooleanOp::Union,
-    );
-    holds(&out, 120_000.0 - 550.0 * PI);
+    let slab = slab();
+    for [wall, rod] in seams() {
+        let part = run(
+            &slab,
+            &cyl([0.0, 0.0, 5.0], 8.0, 10.0, wall),
+            BooleanOp::Subtract,
+        );
+        let rod = cyl([5.0, 0.0, 5.0], 3.0, 10.0, rod);
+        joins(&part, &rod, 120_000.0 - 550.0 * PI);
+    }
 }

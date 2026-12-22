@@ -11452,13 +11452,33 @@ fn rim_edges(
     Ok((on, gap, owed))
 }
 
+/// A piece of a curve: the curve, its parameters over the piece and its recorded accuracy.
+pub(crate) type Run<'c> = (&'c Curve, &'c Extent1d, Option<Accuracy>);
+
+/// Whether two pieces between the same two `ends` (each a point and its gap) are proved one
+/// place: every point of each within their coincidence of the other, or of an end within that
+/// and its gap. Both ways ([`Curve::proved_together`]): an arc shorter than the balls at its
+/// ends lies in them whole, so it is near the rest of its own circle too, which runs between
+/// the same two ends and is nowhere near it.
+pub(crate) fn one_run(
+    ops: Operands<'_>,
+    [(p, over_p, acc_p), (q, over_q, acc_q)]: [Run<'_>; 2],
+    ends: &[(Point3, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, scx_curve::CurveError> {
+    let reach = ops.coincidence(acc_p, acc_q);
+    let balls: Vec<(Point3, f64)> = ends.iter().map(|&(at, gap)| (at, reach + gap)).collect();
+    p.proved_together(over_p, q, over_q, reach, &balls, budget, stop)
+}
+
 /// The indices in `lying` of an opened mouth's closing arcs beside a lying twin: a piece inside
 /// the face (no `along`) of an edge bounding a face opened with the face it lies on, beside
 /// another piece of the same operand on that face, of an edge bounding no face opened with it,
-/// between the same two merged points and proved within their coincidence of it, the two
-/// points' balls (each its reach and gap) taken at the ends. The twin closes the mouth on that
-/// face; the arc is no cut of its own.
-// perf: a scan of the lying pieces per opened pair; nothing where no pair was opened.
+/// between the same two merged points and proved one place with it over the two pieces
+/// ([`one_run`]). The twin closes the mouth on that face; the arc is no cut of its own.
+// perf: one table of the lying pieces, and two curve proofs per closing arc and twin on its
+// ends; nothing where no pair was opened.
 fn closing_twins(
     ops: Operands<'_>,
     lying: &[Lying],
@@ -11487,8 +11507,19 @@ fn closing_twins(
         let [a, b] = x.ends;
         [a.min(b), a.max(b)]
     };
+    let mut inside: BTreeMap<(Side, FaceId, [usize; 2]), Vec<&Lying>> = BTreeMap::new();
+    for l in lying.iter().filter(|l| l.along.is_none()) {
+        inside
+            .entry((l.side, l.face, ends_of(l)))
+            .or_default()
+            .push(l);
+    }
     for (i, l) in lying.iter().enumerate() {
-        if l.along.is_some() || !opens(l.side, l.edge, l.face) {
+        if l.along.is_some() {
+            continue;
+        }
+        let beside = inside.get(&(l.side, l.face, ends_of(l)));
+        if beside.is_none_or(|b| b.len() < 2) || !opens(l.side, l.edge, l.face) {
             continue;
         }
         let Some(el) = ops.of(l.side).edge(l.edge) else {
@@ -11497,14 +11528,14 @@ fn closing_twins(
         let EdgeShape::Curve { curve: cl, .. } = el.shape() else {
             continue;
         };
-        for m in lying {
-            if m.side != l.side
-                || m.face != l.face
-                || m.edge == l.edge
-                || m.along.is_some()
-                || ends_of(m) != ends_of(l)
-                || opens(m.side, m.edge, m.face)
-            {
+        let ends: Vec<(Point3, f64)> = l
+            .ends
+            .iter()
+            .filter_map(|&j| merged(points, j))
+            .map(|q| (q.at, q.gap))
+            .collect();
+        for m in beside.into_iter().flatten() {
+            if m.edge == l.edge || opens(m.side, m.edge, m.face) {
                 continue;
             }
             let Some(em) = ops.of(m.side).edge(m.edge) else {
@@ -11513,16 +11544,17 @@ fn closing_twins(
             let EdgeShape::Curve { curve: cm, .. } = em.shape() else {
                 continue;
             };
-            let reach = ops.coincidence(recorded(el.accuracy()), recorded(em.accuracy()));
-            let balls: Vec<(Point3, f64)> = l
-                .ends
-                .iter()
-                .filter_map(|&j| merged(points, j))
-                .map(|q| (q.at, reach + q.gap))
-                .collect();
-            let near = cl
-                .proved_near(&l.t, cm, &m.t, reach, &balls, budget, stop)
-                .map_err(|e| curve_failed(e, l.edge, l.side))?;
+            let near = one_run(
+                ops,
+                [
+                    (cl, &l.t, recorded(el.accuracy())),
+                    (cm, &m.t, recorded(em.accuracy())),
+                ],
+                &ends,
+                budget,
+                stop,
+            )
+            .map_err(|e| curve_failed(e, l.edge, l.side))?;
             if near {
                 out.insert(i);
                 break;
@@ -12693,6 +12725,103 @@ fn lying(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod one_run_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::f64::consts::TAU;
+
+    use scx_brep::Document;
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::{Operands, one_run};
+
+    /// The unit circle, turning about `z`.
+    fn circle(z: Vec3) -> Curve {
+        let f = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+    }
+
+    /// Whether the pieces, `p`'s ends the vertices, are proved one place: the same either way
+    /// round.
+    fn one(p: (&Curve, [f64; 2]), q: (&Curve, [f64; 2])) -> bool {
+        let made = block(
+            &Frame::WORLD,
+            [Length::from_mm(1.0); 3],
+            &Document::default(),
+        )
+        .unwrap();
+        let ops = Operands {
+            a: &made.body,
+            b: &made.body,
+        };
+        let ext = |[a, b]: [f64; 2]| Extent1d::new(a, b).unwrap();
+        let ends = p.1.map(|t| (p.0.point(t), 0.0));
+        let ask = |x: (&Curve, [f64; 2]), y: (&Curve, [f64; 2])| {
+            one_run(
+                ops,
+                [(x.0, &ext(x.1), None), (y.0, &ext(y.1), None)],
+                &ends,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let got = ask(p, q);
+        assert_eq!(got, ask(q, p), "{:?} {:?}", p.1, q.1);
+        got
+    }
+
+    /// The two arcs of one circle between the same two points are never one place, the short
+    /// one a zone and a half long and so whole inside the balls at its ends, or longer.
+    #[test]
+    fn the_two_arcs_of_a_circle_are_two_places() {
+        let c = circle(Vec3::Z);
+        for cut in [1.5e-5, 1e-3, 1.0, 3.0] {
+            assert!(!one((&c, [0.0, cut]), (&c, [cut, TAU])), "{cut}");
+        }
+    }
+
+    /// Why one way is not enough: the short arc alone is proved near the long one, every point
+    /// of it in a ball at its ends.
+    #[test]
+    fn an_arc_inside_its_ends_balls_is_near_the_rest_of_its_circle() {
+        let c = circle(Vec3::Z);
+        let [short, long] =
+            [[0.0, 1.5e-5], [1.5e-5, TAU]].map(|[a, b]| Extent1d::new(a, b).unwrap());
+        let balls = [short.min(), short.max()].map(|t| (c.point(t), 1e-5));
+        let near = |x: &Extent1d, y: &Extent1d| {
+            c.proved_near(
+                x,
+                &c,
+                y,
+                1e-5,
+                &balls,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(near(&short, &long));
+        assert!(!near(&long, &short));
+    }
+
+    /// An arc and the same arc run the other way are one place, short or long.
+    #[test]
+    fn an_arc_and_its_reverse_are_one_place() {
+        let (c, back) = (circle(Vec3::Z), circle(-Vec3::Z));
+        for [a, b] in [[0.0, 1.5e-5], [0.2, 1.7], [1.5e-5, TAU]] {
+            assert!(one((&c, [a, b]), (&back, [TAU - b, TAU - a])), "{a} {b}");
+        }
+    }
 }
 
 #[cfg(test)]

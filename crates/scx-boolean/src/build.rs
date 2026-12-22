@@ -60,7 +60,7 @@ use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::{FaceFace, poles};
+use crate::faceface::{FaceFace, one_run, poles};
 use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
@@ -534,8 +534,8 @@ fn crevice_roof(
         let inside = |e: EdgeId| ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)));
         // A mouth's closing arc is one place with its lying twin (the stage dropped the arc's
         // piece on the other face for it, `faceface::closing_twins`): an edge between the same
-        // two crevice vertices as an edge where the operands meet, and proved within
-        // coincidence of it, is met through that twin. The ends alone do not say it: the rest
+        // two crevice vertices as an edge where the operands meet, and proved one place with
+        // it both ways, is met through that twin. The ends alone do not say it: the rest
         // of the arc's own rim runs between the same two vertices, round a bore the crevice
         // only touches.
         let sorted = |e: EdgeId| ends(e).map(|[a, b]| if a <= b { [a, b] } else { [b, a] });
@@ -546,7 +546,7 @@ fn crevice_roof(
             }
         }
         let mut twinned: BTreeSet<EdgeId> = BTreeSet::new();
-        // perf: one curve proof per edge of one operand beside a meeting edge on its ends.
+        // perf: two curve proofs per edge of one operand beside a meeting edge on its ends.
         for &e in edge_faces.keys().filter(|&&e| !met(e) && inside(e)) {
             for &t in sorted(e)
                 .and_then(|v| meeting.get(&v))
@@ -603,8 +603,8 @@ fn crevice_roof(
     Ok(out)
 }
 
-/// Whether the draft edge `e` is proved to run within coincidence of the edge `t`, which has
-/// the same two end vertices, those vertices' own balls taken at the ends.
+/// Whether the draft edges `e` and `t`, which have the same two end vertices, are proved one
+/// place, each near the other ([`one_run`]).
 fn one_place(
     ops: Operands<'_>,
     draft: &Draft,
@@ -627,22 +627,26 @@ fn one_place(
     else {
         return Ok(false);
     };
-    let reach = ops.coincidence(
-        recorded(ge.accuracy.as_deref()),
-        recorded(gt.accuracy.as_deref()),
-    );
-    let balls: Vec<(Point3, f64)> = ge
+    let ends: Vec<(Point3, f64)> = ge
         .ends
         .iter()
         .filter_map(|&v| draft.vertex(v))
         .map(|v| {
             let held = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
-            (v.point(), reach + held)
+            (v.point(), held)
         })
         .collect();
-    curve
-        .proved_near(interval, other, over, reach, &balls, budget, stop)
-        .map_err(|err| crate::faceface::curve_failed(err, e, Side::A))
+    one_run(
+        ops,
+        [
+            (curve, interval, recorded(ge.accuracy.as_deref())),
+            (other, over, recorded(gt.accuracy.as_deref())),
+        ],
+        &ends,
+        budget,
+        stop,
+    )
+    .map_err(|err| crate::faceface::curve_failed(err, e, Side::A))
 }
 
 /// Where a recorded removal lies, for a shortened edge's piece to be held by it (PF3794): a
