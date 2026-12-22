@@ -1055,39 +1055,162 @@ fn a_dense_sheet_rebuilds_within_its_tolerance() {
     }
 }
 
-/// The pin's `a_box_corner_pushed_through_its_bottom_is_refused`: the top of a 2 x 3 x 1 box
-/// with a corner control point moved down to z = -3, through the bottom, would no longer bound
-/// a solid: the move is refused, not built. Moved down to z = 0.5, within the box, it is kept,
-/// the body is a clean solid, and its volume is the box's less the corner's drop (0.5) times a
-/// quarter of the top's area (6 / 4): 6 - 0.75.
-#[test]
-#[ignore = "scx keeps a face move that turns the solid inside out; filed as a PF row (sc-delta-d9)"]
-fn a_box_corner_pushed_through_its_bottom_is_refused() {
+/// The 2 x 3 x 1 box, its bottom on its own plane or refitted as a bilinear NURBS face.
+fn flat_box(nurbs_bottom: bool, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     let m = scx_make::block(
         &frame,
         [2.0, 3.0, 1.0].map(scx_num::units::Length::from_mm),
-        &mut PlainCx::new().cx(&Document::default()),
+        cx,
     )
     .unwrap();
-    let (b, top) = (m.body, m.faces.top);
-    let net = with_cx(|cx| face_net(&b, top, cx)).unwrap();
-    let pts = net.surface.points();
-    let corner = (0..pts.nrows())
-        .flat_map(|i| (0..pts.ncols()).map(move |j| (i, j)))
-        .find(|&(i, j)| {
-            let p = pts.get(i, j).unwrap();
-            p[0].abs() < 1e-9 && p[1].abs() < 1e-9 && (p[2] - 1.0).abs() < 1e-9
-        })
-        .expect("the corner (0, 0, 1)");
-    let through = with_cx(|cx| move_face_cvs(&b, top, &[(corner, [0.0, 0.0, -3.0])], cx));
-    assert!(
-        through.is_err(),
-        "a corner pushed through the bottom was kept"
-    );
-    let kept = with_cx(|cx| move_face_cvs(&b, top, &[(corner, [0.0, 0.0, 0.5])], cx)).unwrap();
-    let found = with_cx(|cx| scx_check::check(&kept.body, cx, Scope::Full).unwrap());
-    assert!(found.is_clean(), "{:?}", found.list);
+    let (top, bottom) = (m.faces.top, m.faces.bottom);
+    if !nurbs_bottom {
+        return (m.body, top);
+    }
+    let refit = rebuild_face(&m.body, bottom, (1, 1), (1, 1), 1e-6, cx).unwrap();
+    let surface = refit.done.body.face(bottom).unwrap().surface();
+    assert!(matches!(surface, Surface::Nurbs(_)));
+    (refit.done.body, top)
+}
+
+/// `f` for each proofs mode and each form of the box's bottom.
+fn each_box(f: impl Fn(&Brep, FaceId, &mut Cx<'_>)) {
+    let d = Document::default();
+    for proofs in [scx_num::cert::Proofs::Sample, scx_num::cert::Proofs::Prove] {
+        for nurbs_bottom in [false, true] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let (b, top) = flat_box(nurbs_bottom, &mut cx);
+            f(&b, top, &mut cx);
+        }
+    }
+}
+
+/// `b` is a solid with nothing found by the full check and of volume `want`.
+fn clean_solid(b: &Brep, want: f64, cx: &mut Cx<'_>) {
+    let found = scx_check::check(b, cx, Scope::Full).unwrap();
+    assert!(found.is_clean(), "{:?} {:?}", found.list, found.undecided);
     assert_eq!(found.class, Class::Solid);
-    assert!((volume_of(&kept.body) - 5.25).abs() < 1e-9);
+    let v = volume_of(b);
+    assert!((v - want).abs() < 1e-9, "{v}, not {want}");
+}
+
+/// The pin's `a_box_corner_pushed_through_its_bottom_is_refused`: the top of a 2 x 3 x 1 box
+/// with a corner control point moved down to height `z`. The top is then the bilinear patch
+/// over the box's floor plan, so the solid is the region between the two while `z > 0`, of
+/// volume 6 less the corner's drop times a quarter of the floor's area, `6 - 1.5 (1 - z)`. At
+/// `z = 0` the corner is the bottom's own; below it the top passes through the bottom,
+/// whatever the sign of the volume between them (zero at `z = -3`). Each is refused by name.
+#[test]
+fn a_box_corner_pushed_through_its_bottom_is_refused() {
+    each_box(|b, top, cx| {
+        let net = face_net(b, top, cx).unwrap();
+        let pts = net.surface.points();
+        let corner = (0..pts.nrows())
+            .flat_map(|i| (0..pts.ncols()).map(move |j| (i, j)))
+            .find(|&(i, j)| {
+                near(
+                    Point3::from_array(*pts.get(i, j).unwrap()),
+                    [0.0, 0.0, 1.0],
+                    1e-9,
+                )
+            })
+            .expect("the corner (0, 0, 1)");
+        for z in [0.0, 5e-6] {
+            let met = move_face_cvs(b, top, &[(corner, [0.0, 0.0, z])], cx);
+            assert!(
+                matches!(
+                    met,
+                    Err(LocalError::Refused(LocalRefusal::Net(
+                        NetRefusal::VerticesMeet { .. }
+                    )))
+                ),
+                "z {z}: {met:?}"
+            );
+        }
+        for z in [-0.001, -0.5, -1.0, -2.9, -3.0, -3.1, -6.0] {
+            let through = move_face_cvs(b, top, &[(corner, [0.0, 0.0, z])], cx);
+            assert!(
+                matches!(
+                    through,
+                    Err(LocalError::Refused(LocalRefusal::Net(
+                        NetRefusal::LoopsCross { .. }
+                    )))
+                ),
+                "z {z}: {through:?}"
+            );
+        }
+        for z in [0.001, 0.5, 2.0] {
+            let kept = move_face_cvs(b, top, &[(corner, [0.0, 0.0, z])], cx).unwrap();
+            clean_solid(&kept.body, 6.0 - 1.5 * (1.0 - z), cx);
+        }
+    });
+}
+
+/// The box's top as one bicubic Bezier patch, and the place of its inner point (1, 1), over
+/// (2/3, 1) or its mirror, with the sign of the way in x to the wall nearest it.
+fn cubic_top(b: &Brep, top: FaceId, cx: &mut Cx<'_>) -> (Brep, [f64; 3], f64) {
+    let b = rebuild_face(b, top, (3, 3), (1, 1), 1e-6, cx)
+        .unwrap()
+        .done
+        .body;
+    let net = nurbs_of(&b, top);
+    assert_eq!((net.points().nrows(), net.points().ncols()), (4, 4));
+    let at = *net.points().get(1, 1).unwrap();
+    (b, at, if at[0] < 1.0 { -1.0 } else { 1.0 })
+}
+
+/// Whether an edit is refused because two faces of its solid would pass through each other.
+fn crosses<T>(r: &Result<T, LocalError>) -> bool {
+    matches!(
+        r,
+        Err(LocalError::Refused(LocalRefusal::Net(
+            NetRefusal::FacesCross { .. } | NetRefusal::EdgeCrossed { .. }
+        )))
+    )
+}
+
+/// The box's bicubic top, its inner point (1, 1) moved down by `d`: no edge moves, and the
+/// top dips by `d B1(u) B1(v)`, at most `(4/9)^2 d` (at `u = v = 1/3`), so it reaches the
+/// bottom, 1 below, at `d = 81/16 = 5.0625`. Up to that and at it, where the two faces touch
+/// at one point as the pin allows them to, the body is a solid of volume `6 - 6 d / 16`; past
+/// it the volume is still positive but the top runs through the bottom, and the move is
+/// refused (PF5257).
+#[test]
+fn a_box_top_dipped_through_its_bottom_is_refused() {
+    each_box(|b, top, cx| {
+        let (b, [x, y, _], _) = cubic_top(b, top, cx);
+        for d in [2.0, 5.0, 81.0 / 16.0] {
+            let kept = move_face_cvs(&b, top, &[((1, 1), [x, y, 1.0 - d])], cx).unwrap();
+            clean_solid(&kept.body, 6.0 - 6.0 * d / 16.0, cx);
+        }
+        for d in [5.1, 8.0] {
+            let through = move_face_cvs(&b, top, &[((1, 1), [x, y, 1.0 - d])], cx);
+            assert!(crosses(&through), "d {d}: {through:?}");
+        }
+    });
+}
+
+/// The box's bicubic top, its inner point moved `s` towards the wall x = 0 and to height `z`
+/// (PF6870). At `v = 1/3` the top's `x` is `2 u - (4/9) s B1(u)`, whose slope at the wall is
+/// `2 - (4/3) s`: past `s = 1.5` the top leaves the box through the wall below the edge the
+/// two share, where `z < 1`. Above the box (`z = 2`) it only leans out over the wall, and
+/// crosses nothing: at one `v` the points of one height are at different `x`. Moving in x
+/// changes no volume, `6 + 6 (z - 1) / 16`.
+#[test]
+fn a_box_top_pushed_out_through_its_wall_is_refused() {
+    each_box(|b, top, cx| {
+        let (b, [x, y, _], out) = cubic_top(b, top, cx);
+        let volume = |z: f64| 6.0 + 6.0 * (z - 1.0) / 16.0;
+        for (z, s) in [(0.5, 1.4), (-1.0, 1.4), (2.0, 1.4), (2.0, 14.0 / 3.0)] {
+            let kept = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, z])], cx).unwrap();
+            clean_solid(&kept.body, volume(z), cx);
+        }
+        for (z, s) in [(0.5, 1.55), (0.5, 2.0), (-1.0, 1.55), (-1.0, 2.0)] {
+            let through = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, z])], cx);
+            assert!(crosses(&through), "z {z} s {s}: {through:?}");
+        }
+    });
 }
