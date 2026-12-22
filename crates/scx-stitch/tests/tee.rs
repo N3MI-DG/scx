@@ -23,6 +23,7 @@ use scx_check::Scope;
 use scx_curve::{Curve, Line};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -70,7 +71,7 @@ impl Place {
             90.0 => (1.0, 0.0),
             180.0 => (0.0, -1.0),
             270.0 => (-1.0, 0.0),
-            d => d.to_radians().sin_cos(),
+            d => fmath::sin_cos(d.to_radians()),
         };
         self.at + self.along * x + (self.side * c + self.up * s) * r
     }
@@ -124,7 +125,7 @@ impl Fin {
                 let j = (i + 1) % 4;
                 let shape = EdgeShape::Curve {
                     curve: Curve::Line(Line::new(p[i], p[j] - p[i]).unwrap()),
-                    interval: Extent1d::new(0.0, (p[j] - p[i]).length()).unwrap(),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
                 };
                 let e = d.add_edge(EdgeGeom::new(shape, [vs[i], vs[j]])).unwrap();
                 EdgeUse::new(e, Sense::Forward, UseGeom::Point(Point2::ORIGIN))
