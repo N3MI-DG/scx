@@ -1651,14 +1651,16 @@ fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
             assert_eq!((centre, radius), (p(100.0 + sx, 0.0), 20.0));
         }
     }
-    // Under unequal scales it is an ellipse arc, whose gap, at angle 0, is as wide as the scale in
-    // y makes it.
-    for (sx, sy, gap, closes) in [
-        (1.0, 2.0, 0.000_8, true),
-        (-1.0, 2.0, 0.000_8, true),
-        (10.0, 2.0, 0.000_8, true),
-        (1.0, 10.0, 0.004, false),
+    // Under unequal scales it is an ellipse arc. Its chord in the block, 0.0004 long, leans from the
+    // y axis by half the angle left out, whose sine is 0.00002; the scales stretch its two parts.
+    for (sx, sy, closes) in [
+        (1.0_f64, 2.0, true),
+        (-1.0, 2.0, true),
+        (10.0, 2.0, true),
+        (1.0, 10.0, false),
     ] {
+        let lean = 0.000_02_f64;
+        let gap = 0.000_4 * fmath::hypot(sx * lean, sy * (1.0 - lean * lean).sqrt());
         let ins = insert("B", (0.0, 0.0), sx, sy, 0.0, vec![]);
         let d = ok(&file(vec![], block("B", (0.0, 0.0), body.clone()), ins));
         let mut e = expand(&d).entities.remove(0);
