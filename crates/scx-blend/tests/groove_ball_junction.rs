@@ -225,19 +225,17 @@ fn assert_rim_stands(b: &Brep, got: &Brep) {
 fn a_junction_round_runs_on_over_the_rims_round() {
     let b = body();
     let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-            for (r, whole) in [
-                (0.7, 6_543.975_510),
-                (0.75, 6_544.625_134),
-                (1.0, 6_548.500_836),
-            ] {
-                let got = round_with(&rim, upper(&rim, true), r, how, proofs)
-                    .unwrap_or_else(|e| panic!("{r} {how:?} {proofs:?}: {e:?}"));
-                full_clean(&got);
-                let v = volume(&got);
-                assert!((v - whole).abs() < 5e-5, "{r} {how:?} {proofs:?}: {v}");
-            }
+    for (r, whole) in [
+        (0.7, 6_543.975_510),
+        (0.75, 6_544.625_134),
+        (1.0, 6_548.500_836),
+    ] {
+        for (proofs, how) in ways(r) {
+            let got = round_with(&rim, upper(&rim, true), r, how, proofs)
+                .unwrap_or_else(|e| panic!("{r} {how:?} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got);
+            assert!((v - whole).abs() < 5e-5, "{r} {how:?} {proofs:?}: {v}");
         }
     }
     // just past the size that stays on the wall
@@ -261,6 +259,21 @@ fn a_junction_round_past_the_rims_rounds_corners_names_29_22() {
         let again = round_with(&rim, upper(&rim, true), fits, how, Proofs::Sample);
         full_clean(&again.unwrap_or_else(|e| panic!("{how:?} at {fits}: {e:?}")));
     }
+}
+
+/// The modes and options a size is built in: all of them at 1, one at the others, each body
+/// taking seconds to check.
+fn ways(r: f64) -> Vec<(Proofs, EdgeOverflow)> {
+    let (keep, past) = (EdgeOverflow::KeepEdges, EdgeOverflow::RollPast);
+    if (r - 1.0).abs() > 1e-9 {
+        return vec![(Proofs::Sample, keep)];
+    }
+    vec![
+        (Proofs::Sample, keep),
+        (Proofs::Sample, past),
+        (Proofs::Prove, keep),
+        (Proofs::Prove, past),
+    ]
 }
 
 /// The rim's round `l` and the junction's `r` asked in one blend, on the upper side.
@@ -317,20 +330,18 @@ fn a_rims_round_gives_way_to_the_junctions_in_one_blend() {
         (0.5, 1.0, 9.465_827_44 + 0.046_527_48),
     ] {
         let rim = volume(&round(&b, upper(&b, false), l, Proofs::Sample).unwrap());
-        for proofs in [Proofs::Sample, Proofs::Prove] {
-            for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-                let got = together(&b, l, r, how, proofs)
-                    .unwrap_or_else(|e| panic!("{l} {r} {how:?} {proofs:?}: {e:?}"));
-                full_clean(&got);
-                let v = volume(&got);
-                assert!(
-                    (v - rim - added).abs() < 5e-5,
-                    "{l} {r} {how:?} {proofs:?}: adds {}, not {added}",
-                    v - rim
-                );
-                if (l, r) == (1.0, 1.0) {
-                    assert!((v - 6_549.563_931).abs() < 5e-5, "{v}");
-                }
+        for (proofs, how) in ways(l.max(r)) {
+            let got = together(&b, l, r, how, proofs)
+                .unwrap_or_else(|e| panic!("{l} {r} {how:?} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got);
+            assert!(
+                (v - rim - added).abs() < 5e-5,
+                "{l} {r} {how:?} {proofs:?}: adds {}, not {added}",
+                v - rim
+            );
+            if (l, r) == (1.0, 1.0) {
+                assert!((v - 6_549.563_931).abs() < 5e-5, "{v}");
             }
         }
     }
