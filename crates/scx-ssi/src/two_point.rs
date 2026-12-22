@@ -35,7 +35,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
 
-use crate::general::PIN_SPAN_TURN;
+use crate::general::{PIN_SPAN_TURN, node_direction};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -488,26 +488,29 @@ impl Pair<4> for Surfaces<'_> {
         else {
             return Ok(None);
         };
-        let normals = au
-            .cross(av)
-            .cross(bu.cross(bv))
-            .normalized()
-            .map(scx_num::math::UnitVec3::as_vec);
-        // at a tangent node end ([`Surfaces::node_end`]) the normals' line, where it keeps
-        // to the branch within the pin's span turn; beside the node it is rounding and turns
-        // off the branch, and the direction is the branch's own, `along` moved into the
-        // first surface's tangent plane (as `general::sampled` ends a branch at a tangent
-        // node, row PT13f)
-        let t = if self.node_end(x)
-            && normals
-                .is_none_or(|c| c.dot(along).abs() < along.length() * fmath::cos(PIN_SPAN_TURN))
-        {
-            let n = au.cross(av);
-            (along - n * (along.dot(n) / n.dot(n)))
+        // at a tangent node end ([`Surfaces::node_end`]) the normals' line is their rounding,
+        // or their fits' angle, in any direction (row PF6450: up to 14 degrees off the rib on
+        // a cube and ball's nets). The pin makes the end a tangent point and takes its curve's
+        // direction from the two surfaces' shapes there (`compute_singularity_point`,
+        // `adv_surface_intersector.rs`): the branch the relative second fundamental form gives
+        // ([`node_direction`]), within the pin's span turn of `along`. Where the form gives
+        // none, `along` moved into the first surface's tangent plane (as `general::sampled`
+        // ends a branch at a tangent node, row PT13f).
+        let t = if self.node_end(x) {
+            let least = along.length() * fmath::cos(PIN_SPAN_TURN);
+            node_direction(self.s, [a, b], along)
+                .filter(|d| d.dot(along) >= least)
+                .or_else(|| {
+                    let n = au.cross(av);
+                    (along - n * (along.dot(n) / n.dot(n)))
+                        .normalized()
+                        .map(scx_num::math::UnitVec3::as_vec)
+                })
+        } else {
+            au.cross(av)
+                .cross(bu.cross(bv))
                 .normalized()
                 .map(scx_num::math::UnitVec3::as_vec)
-        } else {
-            normals
         };
         let Some(t) = t else {
             return Ok(None);
@@ -1456,6 +1459,56 @@ mod tests {
         assert!(!on(past, 0.0));
         assert!(on(past, 1e-6));
         assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
+    }
+
+    /// A trace that ends on a tangent node of the two surfaces ends along the branch their
+    /// shapes give there, not along their normals' line (row PF6450, two round nets at the
+    /// corner of a cube and ball): a floor and the saddle `z = (u - 5) v / 10` cross along the
+    /// x axis and along `u = 5`, tangent at `(5, 0, 0)`; the saddle tilted by `1e-7`, a fit's
+    /// angle, about a line 10 degrees off the axis, the normals' line at the node.
+    #[test]
+    fn a_trace_into_a_tangent_node_ends_along_its_branch() {
+        let (s, c) = fmath::sin_cos(10.0_f64.to_radians());
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let (saddle, se) =
+            quad(|u, v| [u, v, (u - 5.0) * v / 10.0 + 1e-7 * (v * c - (u - 5.0) * s)]);
+        let got = Proofs::Sample
+            .fork_decision(
+                DecisionSite::MitreTwoPointTrace,
+                &mut (),
+                (),
+                |(), ()| Ok(Err(BetweenMiss::Miss)),
+                |(), lic, ()| {
+                    Ok::<_, core::convert::Infallible>(
+                        match between_points(
+                            lic,
+                            &floor,
+                            &fe,
+                            &saddle,
+                            &se,
+                            [Point2::new(1.0, 0.0); 2],
+                            [Point2::new(5.0, 0.0); 2],
+                            true,
+                            1e-6,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        ) {
+                            Ok(u) => u.map(Ok),
+                            Err(e) => lic.unproved(Err(e)),
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|never| match never {})
+            .settle_with(|_| ())
+            .unwrap();
+        // the branch lies within 2e-6 of the axis up to a tenth of a millimetre from the node
+        let dom = got.curve.domain();
+        for i in 0..=200 {
+            let t = dom.min() + dom.length() * f64::from(i) / 200.0;
+            let p = got.curve.point(t, Approach::Above).unwrap();
+            assert!(p[1].abs() <= 1e-5 && p[2].abs() <= 1e-6, "{p:?}");
+        }
     }
 
     /// A trace whose curve comes to its known point and turns back short of its end row (row

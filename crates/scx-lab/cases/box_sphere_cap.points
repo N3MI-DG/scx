@@ -104,7 +104,6 @@ point small_ball
 
 point small_ball_nurbs
   note NURBS twin of small_ball: The sphere smaller (R 14.5): the corner triangles larger, rounded 1.
-  row PF6450
   mode sample
   param R 14.5
   param blend round
@@ -115,10 +114,7 @@ point small_ball_nurbs
   param y 0.0
   param z 0.0
   pin {"area":2231.1594864593567,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.129432926693}
-  expect known
-  scx {"area":2231.15993186472,"edges":84,"faces":38,"outcome":"invalid","rank":1,"vertices":48,"volume":7807.129385996961}
-  twin scx PF6450 verdict right=analytic
-  equivalence required the images are the same faces, so the round is one solid: the pin builds it both ways, scx builds it from the images with an edge off its face
+  expect match
 
 point chamfer_too_big
   note Chamfer 2: past 1.180340 the chamfers from the two ends of each cube edge use it up, as in corners_collide; both kernels refuse. The body exists: 7652.154258649 (the body less the six rings' cuts).

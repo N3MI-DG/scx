@@ -457,20 +457,7 @@ impl<'a> Side<'a> {
 
     /// The second-order jet at `uv`, from the pieces `side` names on each axis.
     fn eval_from(&self, uv: Point2, side: [Approach; 2]) -> Option<Eval> {
-        let j = self.s.jet::<2>(uv, side);
-        let e = Eval {
-            p: j.point().to_point(),
-            su: j.get(1, 0)?,
-            sv: j.get(0, 1)?,
-            suu: j.get(2, 0)?,
-            suv: j.get(1, 1)?,
-            svv: j.get(0, 2)?,
-        };
-        let ok = e.p.is_finite()
-            && [e.su, e.sv, e.suu, e.suv, e.svv]
-                .iter()
-                .all(|v| v.is_finite());
-        ok.then_some(e)
+        Eval::of(self.s, uv, side)
     }
 }
 
@@ -500,6 +487,24 @@ struct Eval {
 }
 
 impl Eval {
+    /// The second-order jet of `s` at `uv`, from the pieces `side` names on each axis.
+    fn of(s: &Surface, uv: Point2, side: [Approach; 2]) -> Option<Self> {
+        let j = s.jet::<2>(uv, side);
+        let e = Self {
+            p: j.point().to_point(),
+            su: j.get(1, 0)?,
+            sv: j.get(0, 1)?,
+            suu: j.get(2, 0)?,
+            suv: j.get(1, 1)?,
+            svv: j.get(0, 2)?,
+        };
+        let ok = e.p.is_finite()
+            && [e.su, e.sv, e.suu, e.suv, e.svv]
+                .iter()
+                .all(|v| v.is_finite());
+        ok.then_some(e)
+    }
+
     /// The uv velocity of the unit tangent `t` (least squares on `[S_u S_v]`).
     fn velocity(&self, t: Vec3) -> Option<Vec2> {
         let (a, b, c) = (
@@ -1546,6 +1551,17 @@ fn null_directions(st: &State) -> Option<([Vec3; 4], f64)> {
         (dir(1.0, q / c)?, dir(1.0, a / q)?)
     };
     Some(([d1, -d1, d2, -d2], least))
+}
+
+/// The direction nearest `along` of the branches that cross where the surfaces `s` are tangent,
+/// at their parameters `uv` ([`null_directions`]), unit; `None` where no two branches cross
+/// there (the relative form is not indefinite) or a surface has no second-order jet.
+pub(crate) fn node_direction(s: [&Surface; 2], uv: [Point2; 2], along: Vec3) -> Option<Vec3> {
+    let at = [Approach::Above; 2];
+    let j = [Eval::of(s[0], uv[0], at)?, Eval::of(s[1], uv[1], at)?];
+    let (dirs, _) = null_directions(&State::new(uv, &j))?;
+    dirs.into_iter()
+        .max_by(|a, b| a.dot(along).total_cmp(&b.dot(along)))
 }
 
 /// A march both ways from one seed, as runs in one direction: `bwd` reversed, then `fwd`,
