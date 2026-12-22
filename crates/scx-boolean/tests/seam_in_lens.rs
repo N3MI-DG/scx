@@ -198,7 +198,7 @@ fn off_by_in(
 
 /// Whether nothing is found against the body, and all the check leaves open is whether the two arcs of
 /// a lens's end are one edge: a lens exactly the resolution deep, whose arcs stand that far apart, which
-/// neither rounding nor a search tells from less (D103 keeps the lens; it is not a clean one). Where a
+/// neither rounding nor a search tells from less, so the gap found holds the resolution itself (D103 keeps the lens; it is not a clean one). Where a
 /// parting of one wall ends on its arc, the other arc is asked against the two pieces, a chain.
 fn at_the_zone_alone(found: &Findings) -> bool {
     found.list.is_empty()
@@ -209,6 +209,7 @@ fn at_the_zone_alone(found: &Findings) -> bool {
                 Undecided::EdgesWithinCoincidence { why: Why::AtAllowance, gap, allowed, .. }
                 | Undecided::EdgeAlongChain { why: Why::AtAllowance, gap, allowed, .. }
                     if (allowed.mm() - 1e-5).abs() < 1e-12
+                        && (gap.lower()..=gap.upper()).contains(&allowed.mm())
                         && gap.lower() > 9.99e-6
                         && gap.upper() < 1.0001e-5
             )

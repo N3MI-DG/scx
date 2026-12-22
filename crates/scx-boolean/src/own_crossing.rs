@@ -34,7 +34,7 @@
 //! where the two rims meet: on the lines. The rim and the chamfer are apart, and so are the
 //! chamfer's own edges and corners and the wall, as a seam is.
 
-use core::f64::consts::{FRAC_PI_2, TAU};
+use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
@@ -44,6 +44,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{Contact, Intersection, Rims};
 use scx_surface::{Closed, Cylinder, Surface};
@@ -414,49 +415,43 @@ fn past<'a>(body: &'a Brep, e: Edge<'_>, f: FaceId) -> Vec<Face<'a>> {
         .collect()
 }
 
-/// Whether the face `g`, a cone or a round (a torus) about the axis of `own` to `slack`, leaves
-/// the level `at` (a point on that axis's plane there, and the unit vector of the axis on the side
-/// it leaves to) for good: one end of its `v` range is at the level, no other `v` of it is, and its
-/// other end is more than `reach` past it.
+/// Whether the part of `surface` over the `v` range `[lo, hi]`, of a cone or a round (a torus) about
+/// the axis of the wall `own` to `slack`, leaves the level `at` (a point on that axis's plane there,
+/// and the unit vector of the axis on the side it leaves to) for good from `own`'s rim: one end of
+/// the range is that rim, no other `v` of it is as low, and its other end is more than `reach` past
+/// the level.
 ///
-/// Its points at the level are then one circle about the axis, the one its rim there lies on, or
+/// Its points at the level are then one circle about the axis, the one `own`'s rim there lies on, or
 /// a part of it. A round that turns back to the level (half a tube's lip, whose outer and inner rims
 /// are both at it) meets it in a second circle, which that rim says nothing of.
 fn leaves_level(
-    g: Face<'_>,
+    surface: &Surface,
+    [lo, hi]: [f64; 2],
     own: &Cylinder,
     (at, up): (Point3, Vec3),
     reach: f64,
     slack: f64,
 ) -> bool {
-    let Some(uv) = g.uv_box() else {
-        return false;
-    };
-    let (lo, hi) = (uv.min().y, uv.max().y);
-    // the heights in the surface's own frame: of both ends, and the lowest and highest
-    let (frame, size, ends, most) = match g.surface() {
-        Surface::Cone(c) => (c.frame(), c.radius().mm(), [lo, hi], [lo, hi]),
-        Surface::Torus(t) => {
-            let r = t.minor().mm();
-            // whether the arc passes the angle `v`
-            let holds = |v: f64| lo + (v - lo).rem_euclid(TAU) <= hi;
-            let [p, q] = [lo, hi].map(|v| r * fmath::sin(v));
-            let least = if holds(-FRAC_PI_2) { -r } else { p.min(q) };
-            let most = if holds(FRAC_PI_2) { r } else { p.max(q) };
-            (t.frame(), t.major().mm() + r, [p, q], [least, most])
-        }
+    let (frame, size, round) = match surface {
+        Surface::Cone(c) => (c.frame(), c.radius().mm(), false),
+        Surface::Torus(t) => (t.frame(), t.major().mm() + t.minor().mm(), true),
         _ => return false,
     };
-    let (w, z) = (frame.origin() - at, frame.z().as_vec());
-    if z.cross(up).length() * size > slack || off(own, own.frame().origin(), frame.origin()) > slack
+    if frame.z().as_vec().cross(up).length() * size > slack
+        || off(own, own.frame().origin(), frame.origin()) > slack
     {
         return false;
     }
-    let past = |h: f64| w.dot(up) + h * z.dot(up);
-    let [p, q] = ends.map(past);
-    let [x, y] = most.map(past);
-    // the lowest of all is that end and nothing below it, so the other end is the only way back
-    p.min(q).abs() <= slack && x.min(y) >= p.min(q) && p.max(q) > reach
+    let point = |v: f64| surface.point(Point2::new(0.0, v));
+    let past = |v: f64| (point(v) - at).dot(up);
+    let (p, q) = (past(lo), past(hi));
+    let (rim, low, far) = if p <= q { (lo, p, q) } else { (hi, q, p) };
+    // Between its ends a cone's height runs one way. A round's `v` is a turn over one, in quarter
+    // arcs: its height turns round only at one quarter and at three, and is no lower between.
+    let turns = [0.25, 0.75].map(|x| x + (lo - x).ceil());
+    let returns = round && turns.into_iter().any(|x| x < hi && past(x) < low);
+    let on_rim = (off(own, own.frame().origin(), point(rim)) - own.radius().mm()).abs() <= slack;
+    low.abs() <= slack && on_rim && !returns && far > reach
 }
 
 /// The faces of `body` on the cylinder `wall`, where each is a whole rectangle of its chart
@@ -734,7 +729,9 @@ impl<'a> Walls<'a> {
                 }
                 for g in &p.faces {
                     let from = (o + z * p.level, if up { z } else { -z });
-                    if !leaves_level(*g, axis, from, self.reach, self.slack) {
+                    let uv = g.uv_box()?;
+                    let v = [uv.min().y, uv.max().y];
+                    if !leaves_level(g.surface(), v, axis, from, self.reach, self.slack) {
                         return None;
                     }
                 }
@@ -847,4 +844,50 @@ fn seam_gap(ed: Edge<'_>, across: &Cylinder) -> Option<f64> {
     };
     let p = curve.point(interval.min());
     Some((off(across, across.frame().origin(), p) - across.radius().mm()).abs())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_surface::Torus;
+
+    use super::*;
+
+    /// A round of tube radius 1 about a ring of radius 4, whose heights at `v` of 0, 1/4, 1/2 and
+    /// 3/4 are 0, 1, 0 and -1, beside the wall of radius 5 or 3 that ends at its middle's level.
+    #[test]
+    fn a_round_leaves_its_rim_s_level_only_where_it_does_not_come_back() {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vec3::X).unwrap();
+        let [one, four] = [1.0, 4.0].map(Length::from_mm);
+        let ring = Surface::Torus(Torus::new(frame, four, one, Sense::Forward).unwrap());
+        let leaves = |v: [f64; 2], r: f64, up: f64| {
+            let own = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let from = (Point3::new(0.0, 0.0, 0.0), z * up);
+            leaves_level(&ring, v, &own, from, 1e-5, 1e-12)
+        };
+        for lift in [-1.0, 0.0, 1.0, 3.0] {
+            let at = |lo: f64, hi: f64| [lo + lift, hi + lift];
+            // the half lip, from either rim's wall, over the ring and under it
+            for r in [5.0, 3.0] {
+                assert!(!leaves(at(0.0, 0.5), r, 1.0), "{lift} {r}");
+                assert!(!leaves(at(0.5, 1.0), r, -1.0), "{lift} {r}");
+            }
+            // it dips under the level before it rises, or falls back most of the way
+            assert!(!leaves(at(-0.1, 0.25), 5.0, 1.0), "{lift}");
+            assert!(!leaves(at(0.0, 0.5 - 1e-7), 5.0, 1.0), "{lift}");
+            assert!(!leaves(at(0.0, 0.75), 5.0, 1.0), "{lift}");
+            // a quarter leaves for good, on its own side and from its own rim alone
+            assert!(leaves(at(0.0, 0.25), 5.0, 1.0), "{lift}");
+            assert!(leaves(at(0.0, 0.4), 5.0, 1.0), "{lift}");
+            assert!(leaves(at(0.25, 0.5), 3.0, 1.0), "{lift}");
+            assert!(leaves(at(0.75, 1.0), 5.0, -1.0), "{lift}");
+            assert!(!leaves(at(0.0, 0.25), 5.0, -1.0), "{lift}");
+            assert!(!leaves(at(0.0, 0.25), 3.0, 1.0), "{lift}");
+            assert!(!leaves(at(0.25, 0.5), 5.0, 1.0), "{lift}");
+        }
+    }
 }
