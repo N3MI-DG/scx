@@ -1318,7 +1318,7 @@ fn a_sewn_pieces_names_are_the_input_bodys_entities_of_that_piece() {
                 assert!(holds(op, Entity::Vertex(v)), "{what}: member {op:?} {v:?}");
             }
         }
-        for (_, &e) in &sewn.inputs {
+        for &e in sewn.inputs.values() {
             assert!(g.edge(e).is_some(), "{what}: input {e:?}");
         }
     }
