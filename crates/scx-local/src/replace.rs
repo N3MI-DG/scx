@@ -6689,6 +6689,7 @@ mod reach_extent_tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
     use scx_num::vector3d::Vec3;
 
@@ -6761,14 +6762,22 @@ mod reach_extent_tests {
         assert_eq!(cylinder_far(walls.iter().rev(), &points), Some(want));
     }
 
-    /// The steps at the ring `at` (r, z) of the solid of revolution of `profile`, its face of
-    /// kind `open` a shell's open face and its torus moved `t` into the material (row PF6248).
-    fn ring_steps(
+    /// A solid of revolution with a torus wall to move beside a face to open (row PF6248).
+    struct Ringed {
+        body: Brep,
+        ring: EdgeId,
+        open: FaceId,
+        moved: (FaceId, Surface),
+    }
+
+    /// The solid of revolution of `profile`, its ring at `at` (r, z), its face of kind `open`,
+    /// and its torus moved `t` into the material.
+    fn ringed(
         profile: Vec<scx_planar::Segment>,
         at: [f64; 2],
         open: fn(&Surface) -> bool,
         t: f64,
-    ) -> usize {
+    ) -> Ringed {
         let doc = Document::default();
         let frame = Frame::new(
             Point3::ORIGIN,
@@ -6813,11 +6822,28 @@ mod reach_extent_tests {
             tube.sense(),
         )
         .unwrap();
-        let res = doc.resolution();
+        let open = face(open).0;
+        Ringed {
+            ring: rings[0],
+            open,
+            moved: (wall, Surface::Torus(moved)),
+            body,
+        }
+    }
+
+    /// The steps at the ring of [`ringed`], its open face a shell's.
+    fn ring_steps(
+        profile: Vec<scx_planar::Segment>,
+        at: [f64; 2],
+        open: fn(&Surface) -> bool,
+        t: f64,
+    ) -> usize {
+        let r = ringed(profile, at, open, t);
+        let res = Document::default().resolution();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut work = Work {
-            body: &body,
-            new: BTreeMap::from([(wall, Surface::Torus(moved))]),
+            body: &r.body,
+            new: BTreeMap::from([r.moved]),
             res,
             tol: res.xsect().mm(),
             budget: &mut budget,
@@ -6840,12 +6866,36 @@ mod reach_extent_tests {
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
-            open: BTreeSet::from([face(open).0]),
+            open: BTreeSet::from([r.open]),
             inverts: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         };
-        work.steps(&BTreeSet::from([rings[0]])).unwrap().len()
+        work.steps(&BTreeSet::from([r.ring])).unwrap().len()
+    }
+
+    /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:
+    /// the profile and the ring's (r, z).
+    fn tiny_ring(degrees: f64) -> (Vec<scx_planar::Segment>, [f64; 2]) {
+        use scx_planar::Segment;
+        let (bore, round) = (1e-4, 0.02);
+        let p = Point2::new;
+        let (sin, cos) = scx_num::fmath::sincosd(degrees);
+        let centre = p(bore + round * cos, round * sin);
+        let top = centre.y + round;
+        let profile = vec![
+            Segment::line(p(bore, -1.0), p(1.0, -1.0)),
+            Segment::line(p(1.0, -1.0), p(1.0, top)),
+            Segment::line(p(1.0, top), p(centre.x, top)),
+            Segment::arc(centre, p(centre.x, top), p(bore, 0.0), Sense::Forward),
+            Segment::line(p(bore, 0.0), p(bore, -1.0)),
+        ];
+        (profile, [bore, 0.0])
+    }
+
+    /// The bore's wall: the plate's rim is a cylinder too, told apart by its radius.
+    fn is_bore(s: &Surface) -> bool {
+        matches!(s, Surface::Cylinder(c) if c.radius().mm() < 0.5)
     }
 
     /// Row PF6248: how small a ring is says nothing of the crease along it. A bore of radius
@@ -6853,24 +6903,42 @@ mod reach_extent_tests {
     /// off it, where the two normals part by only 9e-6 over the radius, it is none.
     #[test]
     fn a_crease_round_a_tiny_ring_is_no_step() {
-        use scx_planar::Segment;
-        let (bore, round) = (1e-4, 0.02);
-        let p = Point2::new;
         for (degrees, want) in [(0.0, 1), (5.0, 0)] {
-            let (sin, cos) = scx_num::fmath::sincosd(degrees);
-            let centre = p(bore + round * cos, round * sin);
-            let top = centre.y + round;
-            let profile = vec![
-                Segment::line(p(bore, -1.0), p(1.0, -1.0)),
-                Segment::line(p(1.0, -1.0), p(1.0, top)),
-                Segment::line(p(1.0, top), p(centre.x, top)),
-                Segment::arc(centre, p(centre.x, top), p(bore, 0.0), Sense::Forward),
-                Segment::line(p(bore, 0.0), p(bore, -1.0)),
-            ];
-            // the plate's rim is a cylinder too: the bore is opened by its radius
-            let open = |s: &Surface| matches!(s, Surface::Cylinder(c) if c.radius().mm() < 0.5);
-            let got = ring_steps(profile, [bore, 0.0], open, -0.005);
-            assert_eq!(got, want, "{degrees} degrees");
+            let (profile, at) = tiny_ring(degrees);
+            assert_eq!(
+                ring_steps(profile, at, is_bore, -0.005),
+                want,
+                "{degrees} degrees"
+            );
+        }
+    }
+
+    /// The tiny ring's budget spent in the tangency proof across it is the operation's
+    /// ([`ErrorKind::Exhausted`]), not a defect a retry could stand in for (row PF6248).
+    #[test]
+    fn a_budget_spent_on_a_tiny_rings_tangency_is_exhausted() {
+        for degrees in [0.0, 5.0] {
+            let (profile, at) = tiny_ring(degrees);
+            let r = ringed(profile, at, is_bore, -0.005);
+            for limit in [0, 1, 2] {
+                let doc = Document::default();
+                let mut plain = PlainCx::with_budget(limit);
+                let e = replace_faces_opened(
+                    &r.body,
+                    std::slice::from_ref(&r.moved),
+                    (BTreeMap::new(), BTreeMap::new()),
+                    (BTreeMap::new(), Vec::new(), BTreeMap::new()),
+                    BTreeMap::new(),
+                    Offsetting::Body {
+                        open: &BTreeSet::from([r.open]),
+                        inset: true,
+                    },
+                    &mut plain.cx(&doc),
+                )
+                .unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{degrees}, {limit}: {e:?}");
+                assert!(e.spent(), "{degrees}, {limit}: {e:?}");
+            }
         }
     }
 

@@ -151,7 +151,8 @@ use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
     UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_curve::{Circle, Curve, CurveError, Ellipse, Line};
+use scx_num::budget::Exhausted;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -1255,6 +1256,9 @@ impl Work<'_, '_> {
         match tangent_all_along(self.body, e, SMOOTH_ANGLE, self.budget, self.stop) {
             Ok(t) => Ok(matches!(t, Tangency::Tangent { .. })),
             Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+            Err(BodyqError::Exhausted { limit }) => {
+                Err(CurveError::Exhausted(Exhausted { limit }).into())
+            }
             Err(other) => Err(LocalDefect::Tangency(other).into()),
         }
     }

@@ -145764,4 +145764,7 @@ offset was taken to be as near. It moves along the base's normal, not the quadri
   `a_round_beside_an_open_ball_is_read_whichever_way_a_face_is_recorded`,
   `a_cusp_between_a_ball_and_a_tube_is_no_round_running_on`, `a_crease_round_a_tiny_ring_is_no_step`,
   `a_ball_and_a_tube_leaving_a_ring_on_one_side_are_no_step`.
-- sampled: none. retries: none. slow-downs: cost not measured.
+- A budget spent in the tangency proof is the operation's (`ErrorKind::Exhausted`), as is one spent in any body query a local
+  defect carries (`LocalError::kind`), so no retry stands in for it: `a_budget_spent_on_a_tiny_rings_tangency_is_exhausted`.
+- sampled: none. retries: none. slow-downs: the shell alone, 21 M instructions before, 36.5 M now, with one wall more in the
+  body (the pin: 8.6 to 10.3 G).
