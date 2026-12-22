@@ -285,7 +285,7 @@ mod tests {
             let t = 0.002 * f64::from(i);
             let along = r * fmath::cos(t);
             let (x, y) = (10.0 - r * cos + along * cos, r * fmath::sin(t));
-            assert!((x.hypot(y) - 10.0).abs() <= 1e-7, "{t}");
+            assert!((fmath::hypot(x, y) - 10.0).abs() <= 1e-7, "{t}");
         }
         assert!(!about_axis(&tilted, &cylinder, zone));
         // the sphere's own tilted circles are parallels of it; one off its centre's axis is not
