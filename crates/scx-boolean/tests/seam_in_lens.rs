@@ -431,47 +431,52 @@ fn a_cap_s_frame_changes_nothing() {
     );
 }
 
-/// A rod with its top edge chamfered, sunk into a plain one by the zone, their seams away from
-/// the lens: the chamfer starts at the lens's end, and every operation keeps the lens's volume.
+/// A rod ending in a cone from its rim up, sunk into a plain one that ends flat at that rim: a
+/// chamfer of 45 degrees, and a flat one. The cone comes nearer the other rod's rim than the wall does
+/// (`depth / sqrt 2`, and a tenth of the depth), and meets it only where the two rims cross: every
+/// operation keeps the lens of the walls, whichever rod is first and wherever the seams stand.
 #[test]
 fn a_chamfered_rod_shares_the_same_lens() {
-    let (p, q) = rods(1e-5, [5.0; 2], [1.0; 2], [-30.0; 2], [60.0; 2]);
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let top = made::cone(
-        &Frame::new(
-            Point3::new(p.x, 0.0, p.z + p.h),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(fmath::cos(p.turn), fmath::sin(p.turn), 0.0),
-        )
-        .unwrap(),
-        [p.r, 4.0].map(Length::from_mm),
-        Length::from_mm(1.0),
-        &doc,
-    )
-    .unwrap()
-    .body;
-    let a = boolean(&p.body(doc), &top, BooleanOp::Union, &mut cx)
-        .unwrap()
-        .body;
-    let b = q.body(doc);
-    // the frustum's volume: pi h (R^2 + R r + r^2) / 3
-    let whole = p.volume() + core::f64::consts::PI * 61.0 / 3.0;
-    let lens = shared_area(p, q) * p.h;
-    for (x, y, op, want, tol) in [
-        (&a, &b, BooleanOp::Union, whole + q.volume() - lens, 1e-8),
-        (&b, &a, BooleanOp::Union, whole + q.volume() - lens, 1e-8),
-        (&a, &b, BooleanOp::Intersect, lens, lens * 1e-7),
-        (&b, &a, BooleanOp::Intersect, lens, lens * 1e-7),
-        (&a, &b, BooleanOp::Subtract, whole - lens, 1e-8),
-        (&b, &a, BooleanOp::Subtract, q.volume() - lens, 1e-8),
-    ] {
-        let got = boolean(x, y, op, &mut cx).unwrap();
-        let v = volume(&got.body);
-        assert!((v - want).abs() <= tol, "{op:?}: {v} for {want}");
-        scx_check::contract(&got.body, &mut cx, Contacts::Refused).unwrap();
+    let mut bad = Vec::new();
+    for (top, rise) in [(4.0, 1.0), (2.0, 0.3)] {
+        for depth in [1e-5, 1.2e-5, 1.4e-5, 2e-5] {
+            for turns in [[1.0, 1.0], [0.0, 1.0], [1.0, 1e-3], [1e-3, -5e-4]] {
+                let (p, q) = rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2]);
+                let frame = Frame::new(
+                    Point3::new(p.x, 0.0, p.z + p.h),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(fmath::cos(p.turn), fmath::sin(p.turn), 0.0),
+                )
+                .unwrap();
+                let radii = [p.r, top].map(Length::from_mm);
+                let cone = made::cone(&frame, radii, Length::from_mm(rise), &doc)
+                    .unwrap()
+                    .body;
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let a = boolean(&p.body(doc), &cone, BooleanOp::Union, &mut cx)
+                    .unwrap()
+                    .body;
+                let b = q.body(doc);
+                // the frustum: pi h (R^2 + R r + r^2) / 3
+                let frustum =
+                    core::f64::consts::PI * rise * (p.r * p.r + p.r * top + top * top) / 3.0;
+                let lens = shared_area(p, q) * p.h;
+                let (a, b) = ((&a, p.volume() + frustum), (&b, q.volume()));
+                for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                    for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                        if let Some(why) = off_by(two, lens, op) {
+                            bad.push(format!(
+                                "cone to {top} {depth:e} {turns:?} {op:?} {order}: {why}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// What the rods share is their two walls between the two lines and the two flat ends, however
