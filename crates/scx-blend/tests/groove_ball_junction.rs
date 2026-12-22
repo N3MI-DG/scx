@@ -471,7 +471,7 @@ fn one_nurbs_flat() -> Brep {
                         .all(|v| (v.point().x - 10.0).abs() < 1e-6 && v.point().z > 0.0)
                 })
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(side.len(), 1);
     let twin = scx_bodyq::nurbs_twin_of(&b, &side).unwrap();
