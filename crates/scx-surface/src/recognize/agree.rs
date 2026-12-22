@@ -326,6 +326,10 @@ struct Poles(Vec<PoleLine>);
 /// piece's part of the extent's area.
 const STRIP: f64 = 1.0 / (1_u64 << (2 * ANGLE_SPLITS)) as f64;
 
+/// The same for a cone's own apex: as wide as a last piece, so that no piece is much longer than
+/// its distance from the apex and the box of its points stays clear of it.
+const APEX_STRIP: f64 = 1.0 / (1_u64 << ANGLE_SPLITS) as f64;
+
 impl Poles {
     fn of(given: &Surface, over: &Extent2d) -> Self {
         let (lo, hi) = (over.min(), over.max());
@@ -377,21 +381,22 @@ impl Poles {
     }
 }
 
-/// `over` drawn in by a strip ([`STRIP`]) from each end where `given` is drawn to a point no claim of
+/// `over` drawn in by a strip ([`STRIP`], [`APEX_STRIP`]) from each end where `given` is drawn to a point no claim of
 /// the side can reach: one that is a point to rounding only, whose normals may turn within that
 /// rounding, or, with `apex`, any (a cone's own apex, where the cone has no normal).
 pub(super) fn clear_of_poles(given: &Surface, over: &Extent2d, apex: bool) -> Extent2d {
     let (mut lo, mut hi) = (over.min(), over.max());
-    let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+    let strip = if apex { APEX_STRIP } else { STRIP };
+    let (w, h) = ((hi.x - lo.x) * strip, (hi.y - lo.y) * strip);
     for l in Poles::of(given, over).0 {
         if l.exact && !apex {
             continue;
         }
         match (l.along, l.low) {
-            (ParamAxis::U, true) => lo.y = lo.y.max(l.at + STRIP * h),
-            (ParamAxis::U, false) => hi.y = hi.y.min(l.at - STRIP * h),
-            (ParamAxis::V, true) => lo.x = lo.x.max(l.at + STRIP * w),
-            (ParamAxis::V, false) => hi.x = hi.x.min(l.at - STRIP * w),
+            (ParamAxis::U, true) => lo.y = lo.y.max(l.at + h),
+            (ParamAxis::U, false) => hi.y = hi.y.min(l.at - h),
+            (ParamAxis::V, true) => lo.x = lo.x.max(l.at + w),
+            (ParamAxis::V, false) => hi.x = hi.x.min(l.at - w),
         }
     }
     Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap_or(*over)
