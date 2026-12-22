@@ -147791,3 +147791,13 @@ alone, and a round end meets the notch's walls tangent.
   33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
 - Limit, the pin's too: on an analytic face the working box ends at `3 d` or a full turn, so a long extension stays at the
   middle (sphere from 4, cone from 15) though the surface goes on.
+
+## PF6780 slice 1 as built (12-23, area-emboss-wide-13): no gap searched for a face that is plainly no crevice
+
+`scx_boolean::build::lens::crevice` bounds a face's spread off its neighbour's cylinder by the lesser of a closed form and of the boundary's gaps plus the turn of the two axes over the face's height. The closed form is now
+read first. Where it and the turn alone are both at the bar or past it, no gap can bring the spread under, so none is searched; the answer is the one the search gave. A raised letter's cap beside the cylinder its side stands on
+is such a face, the axes square.
+
+Cost, the emboss alone, 1e9 instructions, release, `Proofs::Sample`, raised, before and after: disc of radius 10 on a rod of 30, wall in 2 faces, 1.074 / 0.821; wall in 256 faces, 4.221 / 3.489. Sunk, over a hole, and under Prove
+nothing moves. Measured with PF6779 under it.
+sampled: none new. retries: none. slow-downs: none. No new test: no result changes, and the crevice tests hold the answers.
