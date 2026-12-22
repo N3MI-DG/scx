@@ -1426,7 +1426,7 @@ mod tests {
     /// The unit square `(u, v, 0)` with four equal weights `w` is the same surface at any `w`.
     /// Continued past `u = 1`, its last points are at the new end exactly; what is certified of
     /// the continuation holds that, down to weights of the least subnormal, where the point is
-    /// 1/4 off (a bound of 0 before): there nothing is.
+    /// 1/4 off (a bound of 0 before, in every continuity): there nothing is.
     #[test]
     fn equal_weights_of_any_size_are_never_certified_wrongly() {
         use crate::extend_exact::{ExactContinuity, Growth, SideRows};
@@ -1467,6 +1467,23 @@ mod tests {
                         by.is_none() && other == Growth::WeightNotPositive,
                         "{other:?}"
                     ),
+                }
+                // the straight continuations: the same ends, `5 w / 4` and `7 w / 4` exact
+                // from four least subnormals up
+                for how in [
+                    ExactContinuity::Tangent,
+                    ExactContinuity::Curvature,
+                    ExactContinuity::Ruled,
+                ] {
+                    match rows.grown(how, end - 1.0).unwrap() {
+                        Growth::Grown(x) => {
+                            let off = off(&x.surface, end);
+                            assert!(off <= x.extension, "2^{k} {how:?}: {off}");
+                            assert!(x.extension > 0.0 && x.extension < 1e-13, "2^{k} {how:?}");
+                            assert!(k >= 2, "2^{k} {how:?}");
+                        }
+                        other => assert!(k < 2 && other == Growth::Unproved, "{k} {other:?}"),
+                    }
                 }
             }
         }
