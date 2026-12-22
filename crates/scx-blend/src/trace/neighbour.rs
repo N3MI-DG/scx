@@ -300,6 +300,7 @@ pub(super) fn on_neighbour(
             proofs: tracer.proofs,
             grown: None,
             planned: None,
+            far_edge: [None; 2],
         };
         let reading = Reading {
             faces,

@@ -21,6 +21,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -4186,6 +4187,9 @@ struct Tracer<'a> {
     vanish: [Option<(f64, VertexId)>; 2],
     /// The rails on their supports continued past their faces ([`trace_past`]).
     past: [bool; 2],
+    /// The rails that lie on their faces' far edges along their whole length
+    /// ([`along_far_edge`]): on their faces at every station.
+    far_edge: [Option<FarEdge>; 2],
     /// Per support, the axis and length of the seam its face's surface was unrolled
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
@@ -5646,6 +5650,7 @@ fn run<R: Reach>(
         entry: None,
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
+        far_edge: [None; 2],
         unrolled,
         swapped,
         ruled,
@@ -7722,10 +7727,7 @@ fn first_solved<S>(
 /// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
 /// the edge's point, or outside the face (at an end of the edge, `at_end`, outside by more
 /// than the tolerance: [`on_boundary`]). `None` where both feet are on their faces.
-///
-/// So is a held chamfer's foot at any station (row PF1992): a chamfer as deep as its wall has
-/// its foot on the wall's far edge all the way along, a rounding error either side of it (a
-/// round pocket in a cylinder chamfered as deep as it is, PF6410), and takes the wall whole.
+/// A rail along its face's far edge is on it ([`along_far_edge`], decided before).
 fn feet_off(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
@@ -7735,20 +7737,221 @@ fn feet_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
-    let held = matches!(tracer.blend.size(), DefSize::Chords(_));
     for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
         if !((*foot - reading.p).length() <= reach) {
             return Ok(Some(face));
         }
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
         if tracer.point_side(k, uv)? == UvSide::Outside
-            && !((at_end || held) && on_boundary(tracer, face, *foot, budget, stop)?)
+            && !(at_end && on_boundary(tracer, face, *foot, budget, stop)?)
             && !on_smooth_seam(tracer, reading, k, *foot, budget, stop)?
         {
             return Ok(Some(face));
         }
     }
     Ok(None)
+}
+
+/// Row `PF1992`: per support, how the rail of a held chamfer joined at both ends lies along its
+/// face's far edge, `None` where it does not. A chamfer as deep as its wall has its rail there
+/// (a round pocket in a cylinder chamfered as deep as it is, PF6410), the feet a rounding error
+/// either side of the edge. So it is decided once here and the march reads the rail on its face
+/// throughout: read foot by foot, the rail left the wall and came back by rounding, and its
+/// ends had no vertex.
+///
+/// Known ([`parallel`]) where the rail and one far edge are lines, or circles on one axis, and
+/// the rail's feet at the run's ends and its first station lie within the tracer's tolerance of
+/// that edge. Elsewhere by samples ([`FarEdge::Sampled`], [`Owed::ExitSamples`] on the run): a
+/// foot at each break of the face's other edges and at three stations between each two, each
+/// within the tolerance of such an edge, so that a wall that widens or narrows within one of its
+/// edges' pieces is met by the feet in it. A station that does not solve leaves the rail to the
+/// march.
+// perf: two nearest-edge reads on a joined held chamfer's link; the other stations only where
+// the first foot lies on the boundary
+fn along_far_edge(
+    tracer: &Tracer<'_>,
+    first: &Station,
+    [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<FarEdge>; 2], TraceError> {
+    let mut out = [None; 2];
+    for (k, (slot, face)) in out.iter_mut().zip(tracer.faces).enumerate() {
+        let foot = |s: &Station| s.feet().get(k).copied();
+        let mut far = |foot: Option<Point3>, budget: &mut Budget| {
+            Ok(match foot {
+                Some(p) => edge_within(tracer.body, face, p, tracer.tol, budget, stop)?
+                    .filter(|x| *x != tracer.edge),
+                None => None,
+            })
+        };
+        let Some(edge) = far(foot(first), budget)? else {
+            continue;
+        };
+        let mut at_ends = true;
+        for t in [lo, hi] {
+            let p = station_at_edge(tracer, t, budget, stop)?
+                .as_ref()
+                .and_then(foot);
+            at_ends &= match p {
+                Some(p) => {
+                    let (curve, span) = curve_of(tracer.body, edge)?;
+                    near_run(curve, span, p, tracer.tol, budget, stop)?
+                }
+                None => false,
+            };
+        }
+        if at_ends && parallel(tracer, k, edge)? {
+            *slot = Some(FarEdge::Known);
+            continue;
+        }
+        let mut all = true;
+        for t in far_edge_samples(tracer, face, [lo, hi], budget, stop)? {
+            let p = station_at_edge(tracer, t, budget, stop)?
+                .as_ref()
+                .and_then(foot);
+            if far(p, budget)?.is_none() {
+                all = false;
+                break;
+            }
+        }
+        *slot = all.then_some(FarEdge::Sampled);
+    }
+    Ok(out)
+}
+
+/// How a rail is known to lie along its face's far edge ([`along_far_edge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FarEdge {
+    /// By the rail's and the edge's kinds: their distance is known all along.
+    Known,
+    /// By feet at samples of the run.
+    Sampled,
+}
+
+/// Whether the rail on support `k` and the far edge `edge` are at a distance known from their
+/// feet at the run's two ends and one between: both lines (a held distance from a line on a
+/// plane; the distance from a line's segment is convex along another), or both circles about
+/// one axis (from a circle, on a plane square to its axis or a cylinder about it).
+fn parallel(tracer: &Tracer<'_>, k: usize, edge: EdgeId) -> Result<bool, TraceError> {
+    let (far, _) = curve_of(tracer.body, edge)?;
+    let Some(wall) = tracer.blend.supports().get(k).map(Support::surface) else {
+        return Ok(false);
+    };
+    let Some(own) = tracer.blend.spine().single() else {
+        return Ok(false);
+    };
+    let one_axis = |a: &scx_num::frame::Frame, b: &scx_num::frame::Frame| {
+        let (z, off) = (a.z().as_vec(), b.origin() - a.origin());
+        z.cross(b.z().as_vec()).length() <= EFF_ZERO && z.cross(off).length() <= EFF_ZERO
+    };
+    Ok(match (own, far, wall) {
+        (Curve::Line(_), Curve::Line(_), Surface::Plane(_)) => true,
+        (Curve::Circle(a), Curve::Circle(b), Surface::Plane(w)) => {
+            one_axis(a.frame(), b.frame())
+                && a.frame()
+                    .z()
+                    .as_vec()
+                    .cross(w.frame().z().as_vec())
+                    .length()
+                    <= EFF_ZERO
+        }
+        (Curve::Circle(a), Curve::Circle(b), Surface::Cylinder(w)) => {
+            one_axis(a.frame(), b.frame()) && one_axis(a.frame(), w.frame())
+        }
+        _ => false,
+    })
+}
+
+/// The blend's station at `t`, its feet sought from the spine's own point there on each
+/// support; `None` where it does not solve.
+fn station_at_edge(
+    tracer: &Tracer<'_>,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Station>, TraceError> {
+    let p = tracer.blend.spine().jet::<1>(t, Approach::Above).point;
+    let mut seeds = [Point2::ORIGIN; 2];
+    for (seed, s) in seeds.iter_mut().zip(tracer.blend.supports()) {
+        budget.charge(1)?;
+        *seed = match s.surface().invert(p, None, None, budget, stop) {
+            Ok(inv) => inv.foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => return Ok(None),
+        };
+    }
+    budget.charge(1)?;
+    Ok(tracer.blend.station_from(t, seeds).ok())
+}
+
+/// Whether `p` lies within `tol` of `curve` over `span`; not where its inversion is refused.
+fn near_run(
+    curve: &Curve,
+    span: [f64; 2],
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let runs = [(curve, Extent1d::new(span[0], span[1]).ok(), ())];
+    match crate::geom::nearest_run(runs, p, budget, stop) {
+        Ok(n) => Ok(n.nearest.is_some_and(|(d, ())| d <= tol)),
+        Err(Halt::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(Halt::Stopped) => Err(TraceError::Stopped),
+    }
+}
+
+/// The spine parameters inside `(lo, hi)` [`along_far_edge`] reads a foot at: beside each end and
+/// break (knot) of `face`'s edges other than the blended one, by the spine's nearest point, and
+/// at three more between each two and between them and the run's ends.
+fn far_edge_samples(
+    tracer: &Tracer<'_>,
+    face: FaceId,
+    [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, TraceError> {
+    let own = tracer.blend.spine().own();
+    let over = Extent1d::new(lo, hi).ok();
+    let mut breaks = vec![lo, hi];
+    let edges = (tracer.body.face(face).into_iter()).flat_map(|f| {
+        f.loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(|u| u.record().edge)
+    });
+    for x in edges.filter(|x| *x != tracer.edge) {
+        let Ok((curve, [a, b])) = curve_of(tracer.body, x) else {
+            continue;
+        };
+        let mut at = vec![a, b];
+        if let Curve::Nurbs(n) = curve {
+            at.extend(
+                n.knots()
+                    .breakpoints()
+                    .map(|(k, _)| k)
+                    .filter(|k| a < *k && *k < b),
+            );
+        }
+        for s in at {
+            budget.charge(1)?;
+            match own.invert_within(curve.point(s), over.as_ref(), budget, stop) {
+                Ok(inv) => breaks.push(inv.foot().at),
+                Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                Err(_) => {}
+            }
+        }
+    }
+    breaks.retain(|t| lo <= *t && *t <= hi);
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    let ends = breaks.iter().zip(breaks.iter().skip(1));
+    Ok(ends
+        .flat_map(|(&a, &b)| [a, 0.75 * a + 0.25 * b, 0.5 * (a + b), 0.25 * a + 0.75 * b])
+        .filter(|t| *t > lo)
+        .collect())
 }
 
 /// Row `PF3798`: whether `foot`, the foot on `reading.faces[k]` that the face's region tells
@@ -8038,6 +8241,20 @@ fn march_run<R: Reach>(
     if let Some(out) = R::solved(reading.faces, first, &tracer.blend) {
         return Ok(out);
     }
+    // row PF1992: a rail along its face's far edge is on the face, decided once
+    let along_far;
+    let tracer =
+        if matches!(tracer.blend.size(), DefSize::Chords(_)) && joins.iter().all(Option::is_some) {
+            along_far = Tracer {
+                blend: tracer.blend.clone(),
+                far_edge: along_far_edge(tracer, &first, tracer.edge_t, budget, stop)?,
+                sides: tracer.sides.clone(),
+                ..*tracer
+            };
+            &along_far
+        } else {
+            tracer
+        };
     // a station at an end of the edge (row PF2222): a foot on the boundary there is on
     let at_end = tracer.edge_t.contains(&tm);
     if let Some(face) = feet_off(tracer, reading, &first, reach, at_end, budget, stop)? {
@@ -8305,7 +8522,10 @@ fn march_run<R: Reach>(
         closes: [bwd.close, fwd.close],
         past: tracer.past,
         sampled: tracer.sampled,
-        exits: tracer.exits,
+        // row PF1992: a rail read along its face's far edge by samples owes the same proof
+        exits: tracer.exits.or_else(|| {
+            (tracer.far_edge.contains(&Some(FarEdge::Sampled))).then_some(Owed::ExitSamples)
+        }),
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
@@ -10176,8 +10396,14 @@ impl<'a> Tracer<'a> {
         Ok(wrapped(self.face(j)?, cell, unrolled))
     }
 
+    /// Whether rail `j` is read on its face at every station: continued past it
+    /// ([`trace_past`]) or along its far edge ([`along_far_edge`]).
+    fn on_throughout(&self, j: usize) -> bool {
+        self.past.get(j) == Some(&true) || self.far_edge.get(j).is_some_and(Option::is_some)
+    }
+
     fn point_side(&self, j: usize, uv: Point2) -> Result<UvSide, TraceError> {
-        if self.past.get(j).copied().unwrap_or(false) {
+        if self.on_throughout(j) {
             return Ok(UvSide::Inside);
         }
         self.region_side(j, uv)
@@ -10198,7 +10424,7 @@ impl<'a> Tracer<'a> {
     }
 
     fn cell_side(&self, j: usize, cell: Extent2d) -> Result<UvSide, TraceError> {
-        if self.past.get(j).copied().unwrap_or(false) {
+        if self.on_throughout(j) {
             return Ok(UvSide::Inside);
         }
         let c = self.wrap(j, cell)?;
@@ -12854,7 +13080,7 @@ impl<'a> Tracer<'a> {
         uv: [Point2; 2],
         rims: &mut Option<Vec<Extent3d>>,
     ) -> Result<bool, TraceError> {
-        if self.past.get(j).copied().unwrap_or(false) {
+        if self.on_throughout(j) {
             return Ok(false);
         }
         let Some(s) = self.blend.supports().get(j) else {
@@ -14354,6 +14580,62 @@ mod tests {
             proofs: Proofs::Prove,
             grown: None,
             planned: None,
+            far_edge: [None; 2],
+        }
+    }
+
+    /// Row PF1992: a chamfer held 1 from the edge `y = 1` on a floor 1 wide has its rail along
+    /// the floor's far edge, known where that is one line. With a bump in it the rail is read by
+    /// feet at its breaks: on the edge where the bump is half the tolerance, not where it is
+    /// three times it, either way, however narrow the bump and wherever the first foot stands.
+    #[test]
+    fn a_rail_on_its_walls_far_edge_is_told_from_one_a_little_off_it() {
+        let (round, _) = cornered(false);
+        let mm = Length::from_mm;
+        let blend = Blend::new(
+            round.supports().clone(),
+            round.spine().clone(),
+            DefSize::Chords([mm(1.0), mm(0.25)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let told = |outline: &[[f64; 2]]| {
+            let (body, face) = floor(outline);
+            let edge = (body.face(face).unwrap().loops())
+                .flat_map(scx_brep::Loop::uses)
+                .map(|u| u.record().edge)
+                .find(|x| {
+                    let (c, [a, b]) = curve_of(&body, *x).unwrap();
+                    [a, b].iter().all(|t| (c.point(*t).y - 1.0).abs() < 1e-12)
+                })
+                .unwrap();
+            let wall = (body.edge(edge).unwrap().fins())
+                .map(|f| f.face)
+                .find(|f| *f != face)
+                .unwrap();
+            let mut t = bare(&body, face, blend.clone());
+            t.edge = edge;
+            t.faces = [face, wall];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let first = station_at_edge(&t, 3.3, &mut budget, &stop)
+                .unwrap()
+                .unwrap();
+            assert!((first.feet()[0].y).abs() < 1e-9, "{:?}", first.feet());
+            along_far_edge(&t, &first, [0.0, 10.0], &mut budget, &stop).unwrap()
+        };
+        let straight = [[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 1.0]];
+        assert_eq!(told(&straight), [Some(FarEdge::Known), None]);
+        let bumped = |h: f64| {
+            let [a, b, c, d] = straight;
+            told(&[a, [5.10, 0.0], [5.11, h], [5.12, 0.0], b, c, d])
+        };
+        for (h, want) in [
+            (5e-6, Some(FarEdge::Sampled)),
+            (-5e-6, Some(FarEdge::Sampled)),
+            (3e-5, None),
+            (-3e-5, None),
+        ] {
+            assert_eq!(bumped(h), [want, None], "bump {h}");
         }
     }
 
@@ -15597,6 +15879,7 @@ mod tests {
             proofs: Proofs::Prove,
             grown: None,
             planned: None,
+            far_edge: [None; 2],
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

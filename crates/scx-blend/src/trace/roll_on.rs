@@ -1022,6 +1022,7 @@ fn march_piece(
         past: [false, false],
         grown: None,
         planned: None,
+        far_edge: [None; 2],
     };
 
     // the first station: the same ball as the run's (the round is tangent to the face it

@@ -230,6 +230,7 @@ fn march_joined(
         proofs: first.proofs,
         grown: None,
         planned: None,
+        far_edge: [None; 2],
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span

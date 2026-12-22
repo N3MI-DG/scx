@@ -28,16 +28,17 @@
     clippy::panic
 )]
 
+use std::cell::Cell;
 use std::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Scope, check};
-use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -52,8 +53,14 @@ const HEIGHT: f64 = 2.0;
 /// The chamfered pocket's volume (module doc).
 const POCKET: f64 = 0.044_416_221_719_623;
 
+thread_local! {
+    /// The documents' resolution, in mm: the default unless a test sets it.
+    static RES: Cell<f64> = const { Cell::new(1e-5) };
+}
+
 fn doc() -> Document {
-    Document::default()
+    let at = Length::from_mm(RES.with(Cell::get));
+    Document::with_resolution(Resolution::new(at).unwrap())
 }
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
@@ -85,6 +92,21 @@ fn volume(b: &Brep) -> f64 {
     )
     .unwrap()
     .volume
+}
+
+/// How far the kernel's own claims let the volume of `out` lie from that of its exact faces:
+/// each face the blend made (one `body` lacks) off by its claimed distance over its area.
+fn claimed_off(out: &Brep, body: &Brep) -> f64 {
+    let zone = out.resolution().zone().mm();
+    out.faces()
+        .filter(|f| body.face(f.id()).is_none())
+        .map(|f| {
+            let claim = f.accuracy().map_or(zone, |a| a.length().mm().max(zone));
+            let (mut s, mut b, stop) = (Scratch::new(), Budget::unlimited(), Stop::new());
+            let accuracy = RelAccuracy::new(1e-11).unwrap();
+            claim * face_area(f, accuracy, &mut s, &mut b, &stop).unwrap().value
+        })
+        .sum()
 }
 
 /// The cylinder with the pocket sunk into it, its outline split at `a` and the point across.
@@ -173,4 +195,43 @@ fn a_round_pocket_split_at_its_sides_chamfered_as_deep_as_it_is_loses_its_wall()
 #[test]
 fn a_round_pocket_split_at_its_top_chamfered_as_deep_as_it_is_loses_its_wall() {
     uses_the_wall_up([0.0, 1.0]);
+}
+
+/// Row PF1992: the same chamfer at finer resolutions, both splits. The rail on the wall lies on
+/// the rim all the way round, its feet a rounding error either side of it, so whether the wall
+/// is used up may not depend on them: each builds six faces, a clean body, and a volume off
+/// by no more than its faces' claimed distances.
+#[test]
+fn a_round_pocket_chamfered_as_deep_as_it_is_loses_its_wall_at_every_resolution() {
+    let whole = PI * R * R * HEIGHT;
+    let mut failed = Vec::new();
+    for a in [[0.0, 1.0], [1.0, 0.0]] {
+        for res in [1e-5, 5e-6, 2e-6, 1e-6] {
+            RES.with(|r| r.set(res));
+            let pocket = pocket(a);
+            let ask = BlendAsk {
+                edges: floor_edges(&pocket),
+                size: Size::Chamfer(Chamfer::Equal(Length::from_mm(DEPTH))),
+                section: Section::Chord,
+            };
+            let body = match with_cx(|cx| blend(&pocket, &[ask], cx)) {
+                Ok(b) => b.done.body.clone(),
+                Err(e) => {
+                    failed.push(format!("{a:?} at {res:e}: {e:?}"));
+                    continue;
+                }
+            };
+            let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
+            let miss = whole - volume(&body) - POCKET;
+            let fit = claimed_off(&body, &pocket) + 1e-12 * whole;
+            let faces = body.faces().len();
+            if faces != 6 || !found.list.is_empty() || miss.abs() > fit {
+                let list = &found.list;
+                failed.push(format!(
+                    "{a:?} at {res:e}: {faces} faces, off {miss:e} of {fit:e}, {list:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
