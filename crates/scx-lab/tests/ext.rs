@@ -651,6 +651,14 @@ fn bad_picks_and_options_are_refused() {
             r#"round(b, between(b, s), 0.1, #{ overflow: "x" });"#,
             "is not",
         ),
+        (
+            "round(b, between(b, s), 0.1, #{ setback: 0.0 });",
+            "not above 0",
+        ),
+        (
+            "round(b, between(b, s), 0.1, #{ setback: 1.0, law: [[1.0, 0.2]], start: [0.0, 0.0, 0.0] });",
+            "does not go with a radius law",
+        ),
     ] {
         let e = load(&format!("{base}{tail}"), &Point::new()).err();
         assert!(
@@ -1282,5 +1290,26 @@ fn one_touch_at_most(case: &scx_lab::Case) {
     assert!(
         shared.any(|v| at.distance(v.point()) <= zone.mm()),
         "{at:?}"
+    );
+}
+
+/// Row PF6565, `flat_disc_corner`: the disc with a flat, its rim, the flat's top edge and both
+/// uprights rounded, both corners set back beside the cylinder (`#{ setback: .. }`). The solid
+/// is the same however far below its bottom the cylinder starts, so the rounded body is one:
+/// before the row the corners followed the cylinder's origin, 0.1 mm^3 each from 0 to 10. And
+/// the option reaches the kernel: a setback of 4 gives another body.
+#[test]
+fn flat_disc_corner_is_one_body_however_it_is_drawn() {
+    const FLAT: &str = include_str!("../cases/flat_disc_corner.rhai");
+    let (want, faces) = built(FLAT, &[]);
+    for drawn in [1.0, 10.0, 100.0, 1000.0] {
+        let (v, n) = built(FLAT, &[("drawn", Value::Num(drawn))]);
+        assert!((v - want).abs() <= 1e-6, "drawn {drawn}: {v} is not {want}");
+        assert_eq!(n, faces, "drawn {drawn}");
+    }
+    let (further, _) = built(FLAT, &[("s", Value::Num(4.0))]);
+    assert!(
+        (further - want).abs() > 1e-3,
+        "the setback changes nothing: {further}, {want}"
     );
 }
