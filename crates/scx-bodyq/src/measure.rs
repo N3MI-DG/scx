@@ -522,14 +522,21 @@ pub fn face_plane_normal(
     let f = body.face(face).ok_or_else(|| no_face(face))?;
     let planar = match f.surface() {
         Surface::Plane(_) => true,
-        s @ Surface::Nurbs(_) => flat_over(body, f, s, budget, stop)?,
+        s @ Surface::Nurbs(_) => match f.uv_box() {
+            Some(over) => flat_over(body, f, s, &over, budget, stop)?,
+            None => false,
+        },
         // A revolution, extrusion or blend (SolidCraft's revolved and blend records): its
         // exact NURBS image over the face, in the same uv, recognized as a NURBS surface is
         // (KC-6, SolidCraft's `sketch_plane_of_face` asks the pin's `IsPlanar` of these too).
         // A procedural surface whose net is a fit (a sweep, an offset or in-volume image) is
         // not planar.
         Surface::Procedural(_) => match crate::iso_line::exact_image(f)? {
-            Some(net) => flat_over(body, f, &Surface::Nurbs(Arc::new(net)), budget, stop)?,
+            // Read over the box the image holds (its knots, as rounded from the face's).
+            Some(net) => {
+                let over = net.domain();
+                flat_over(body, f, &Surface::Nurbs(Arc::new(net)), &over, budget, stop)?
+            }
             None => false,
         },
         _ => false,
@@ -557,19 +564,17 @@ pub fn face_plane_normal(
         .map(|n| n.as_vec() * sign))
 }
 
-/// Whether `surface` (the face's own, or its exact net) is recognized as a plane over the
-/// face's uv box within the face's accuracy, the body's resolution where none is recorded (the
+/// Whether `surface` (the face's own, or its exact net) is recognized as a plane over `over`
+/// within the face's accuracy, the body's resolution where none is recorded (the
 /// pin's `IsPlanar` at the face's tolerance).
 fn flat_over(
     body: &Brep,
     f: scx_brep::Face<'_>,
     surface: &Surface,
+    over: &Extent2d,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
-    let Some(over) = f.uv_box() else {
-        return Ok(false);
-    };
     // A face with no recorded accuracy is within the body's resolution. The face's own
     // accuracy: its edges' and vertices' records are not about its surface (research 98,
     // PF2329 S3).
@@ -578,7 +583,7 @@ fn flat_over(
         None => scx_num::units::Accuracy::new(body.resolution().zone())
             .unwrap_or(scx_num::units::Accuracy::ZERO),
     };
-    Ok(recognize(surface, &over, accuracy, budget, stop)
+    Ok(recognize(surface, over, accuracy, budget, stop)
         .map_err(|e| BodyqError::of_surface(e, f.id()))?
         .is_some_and(|r| matches!(r.surface, Surface::Plane(_))))
 }

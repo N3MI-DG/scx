@@ -426,8 +426,15 @@ pub(crate) fn exact_image(face: Face<'_>) -> Result<Option<NurbsSurface<3>>, Bod
         return Ok(None);
     }
     let id = face.id();
-    let over = face
+    let bx = face
         .uv_box()
+        .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: id }))?;
+    // The image is a net cut at each periodic direction's base: the loops' enclosures of a
+    // face that runs the whole turn pass that cut by a rounding, which the image does not hold.
+    let d = p.domain();
+    let (u0, u1) = d.u.up_to_cut(bx.min().x, bx.max().x);
+    let (v0, v1) = d.v.up_to_cut(bx.min().y, bx.max().y);
+    let over = Extent2d::from_bounds(u0, v0, u1, v1)
         .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: id }))?;
     p.to_nurbs(&over)
         .map(Some)
