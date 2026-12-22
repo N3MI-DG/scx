@@ -142152,3 +142152,29 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - same: the pin's own expected values, in its tests ported here. Unit directions are correctly rounded, so
   a last bit can differ from the pin's quotient.
 - tests: `scx-num` `motion2`, `motion3`, `tests/app_vocabulary.rs`; `scx-algo` `paper_line`.
+## PF5072 as built (12-22): cad-geom slice S6, `chain` and `run` (research 107)
+
+SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a872481) onto scx types.
+
+- `scx_algo::geom::chain` (new): `tangent_chain_order` over `CurveEnds` (a tangent is a `UnitVec3`, a walked curve a
+  `Step`), `joined`, and the path joints make: `Chain::of` over `Piece`s, its refusals typed (`NotOnePath`), then
+  `Chain::{shares, point, place}` (the pin's `chain_stretches`, `chain_point`, `chain_place`), which read the lengths
+  the chain keeps instead of taking them again.
+- `stretch_count` and `gap_probe` moved down from `scx_weld::joints`: `scx_weld::stretches` reads its joints through the
+  first; `scx_weld::gap_probe` is gone, with no caller but its test.
+- `scx_weld::JointRun` (new module `joint_run`): the pin's `run` and `gap` pairs as one value with `part`, `cut`,
+  `across`, `beside`, `corner_standoff` and `moved`. A face is its unit normal, not two directions in it, so the pin's
+  "a plane that is no direction" cannot be asked. `across` has a direction down to scx's zero (1e-12), the pin's down to
+  1e-9.
+- **Differs, scx right** (docs/12 `pin-chain-misses-a-branch`, `pin-run-piece-of-no-length`): a tangent chain that comes
+  round to a curve it has walked where another also goes on is `Branches`; joints with more than two ends at one point
+  are no path in any order; a piece of no length is none of a run, not all of it.
+- `Chain::of` counts no end of a joint no longer than the reach towards a branch, and takes such a joint before a longer
+  one that meets the same end, so a short joint is never passed over. An end that is not finite is refused.
+- Same bits otherwise: a probe ran the pin's two files beside these on random runs, joints and curves (200,000,
+  200,000 and 2,000,000), every answer equal to the bit but the branches above.
+- Not ported: `even_steps` (one expression).
+- Ledger: the 24 `cad_geom::{chain, run}::*` keys.
+- tests: scx-algo `chains.rs`, scx-weld `joint_run.rs`: every pin test of the two modules, and closed forms for
+  `Chain`, `part`, `cut` and `beside`, which the pin does not test.
+- sampled: none. retries: none. slow-downs: none (the branch check compares every pair of a path's joints, a handful).

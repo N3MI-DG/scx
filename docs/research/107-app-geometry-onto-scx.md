@@ -116,7 +116,7 @@ marks a module research 95 already mapped item by item, with the `PF1591` items 
 | `placement3` | 382 | 4 / 382 | 1 | math/placement3.rs | `scx_dxf::place` (OCS, units, wireframe placement) | ledger: APP |
 | `path` | 804 | 4 / 163 | 5 | math/path.rs | `scx_paths::space_path::PathSeg` (the pin's `PathSpan`); `DashPhase`: `scx_drawing::line_family` | `SpaceBezier`/`PathSeg` exist; `PathSpan` sketch-curve span, `carried`, `DashPhase` not |
 | `lean_geom` | 150 | 4 / 150 | 1 | feature-route/lean_wall.rs | `scx_paths` (a cable path leaning on walls) | ledger: APP |
-| `chain` (+`tangent_chain`) | 257 | 3 / 92 | 3 | math/chain.rs, tangent_chain.rs; weld run maths | `scx_algo::geom::chain` (tangent runs from ends, `stretches`, `gap_probe`) | ledger: 3 ported to `scx_weld::joints` (a family crate: move down) |
+| `chain` (+`tangent_chain`) | 257 | 3 / 92 | 3 | math/chain.rs, tangent_chain.rs; weld run maths | `scx_algo::geom::chain` (tangent runs from ends, `stretches`, `gap_probe`) | as built (PF5072): `scx_algo::geom::chain` |
 | `chord_step` | 343 | 3 / 343 | 1 | math/chord_step.rs | `scx_paths` (copies along a path by a chord) | ledger: APP |
 | `loop_flatten` | 294 | 3 / 294 | 1 | math/loop_flatten.rs | `scx_algo::geom::fit` (plane fit) + new `scx_algo::geom::loop_flatten` | ledger: APP |
 | `rolling_circle` | 292 | 3 / 292 | 1 | feature-cam/rolling_circle.rs | `scx_planar::offset` (a closed path's offset and where it crosses itself) | ledger: APP |
@@ -141,7 +141,7 @@ marks a module research 95 already mapped item by item, with the `PF1591` items 
 | `extrude`, `frame`, `eigen`, `hash`, `exact`, `endpoint_incidence`, `ray_frame`, `values`, `box2`, `aabb2`, `rigid`, `planar`, `ring`, `bezier` | small | 0-5 | | math/* | scx-num, scx-algo, scx-forms, scx-paths, scx-nurbs | ledger and 95: replaced or ported; check only |
 | `blend_groups` | 188 | 1 | 1 (pin kernel) | (none) | `scx_blend` (groups apart, from face boxes) | ledger: replaced/APP |
 | `surf` | 366 | 0 | 4 | (kernel-services) | `scx_surface` (a face's surface with its outward side) | ledger: APP |
-| `run` | 295 | 0 | 1 | feature-weld | `scx_weld::run` | ledger: APP |
+| `run` | 295 | 0 | 1 | feature-weld | `scx_weld::JointRun`; `joined` in `scx_algo::geom::chain` | as built (PF5072) |
 | `arc_fit` | 222 | 0 | 2 | (none) | `scx_paths` (tangent arcs and biarcs as path spans) | ledger: APP |
 | `mesh_qualification`, `retained_triangle` | 437+176 | 0 | 3+4 | (gpu crate) | `scx_mesh` | render-pipeline maths (`crates/gpu`); last (S13) |
 
@@ -232,6 +232,7 @@ lines to read. They are judgement, not measurement.
 | S5 | `interval` (+`rounded`, `box3`): check main's 183babe244e (rounding near zero) against `scx_num::interval`; ray bounds onto `Extent3d` | `scx_num` | ~500 | 8: feature-shaft-spline 7, geom `mesh.rs` |
 | S5 as built (PF5071, 12-22) | `scx_num::interval` (near-zero product, `Ivl::square`), `Vec3<Ivl>::norm_squared`, `Extent3d::can_meet_ray` | research 88 "PF5071 as built" | | |
 | S6 | `chain` + `tangent_chain` + weld `run` maths | `scx_algo::geom::chain`, `scx_weld::run` | ~550 | 3 + 1: doc `construct.rs`, feature-weld |
+| S6 as built (PF5072, 12-22) | `scx_algo::geom::chain` (`tangent_chain_order`, `Chain`, `joined`, `stretch_count`, `gap_probe`), `scx_weld::JointRun` (its own module, `joint_run`: `run` is the bead's) | research 88 "PF5072 as built" | | |
 | S7 | the vocabulary: `affine`, `vec_geom`, `vector`, `rigid`, `planar`, `aabb2`/`box2`, `values`, `det` (six functions into fmath) | `scx_num` | ~1,200 | det 774, values 222, aabb2 104, vec_geom 101, rigid 23, box2 19, vector 9, affine 4 |
 | S7 as built (PF5073, 12-22) | the six functions in `scx_num::fmath`; `Affine::{turned_about_line, eased_towards}` (`motion3`), `Similarity2::preimage`, `Rigid2::along`, `Extent2d::{centred_within, relative}`, `Extent3d::min_distance_to_point`, `Vec2::length_and_unit`, `Vec3::{any_perp, is_parallel_within, square_or_parallel_to_any}`; `scx_algo::geom::paper_line`. The rest was here under scx names (ledger). Left: `Aabb3::{may_penetrate, inflated_outward}` with PF5754 | `scx_num`, `scx_algo::geom` | ~600 | as S7 |
 | S8 | `loop_corner`, `loop_flatten`, `rolling_circle`, `cylinder`, `circle_points` (three points) | `scx_planar`, `scx_algo::geom`, `scx_surface`, `scx_curve` | ~1,300 | 1 + 1 + 1 + 3 + 3 |
