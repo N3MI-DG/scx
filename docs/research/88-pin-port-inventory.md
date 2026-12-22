@@ -143816,3 +143816,19 @@ Retries: none.
   contract).
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.
+
+## PF6514 as built (2026-12-22)
+
+A closed face on a procedural surface of revolution is read from where it is cut open, as `PF6373` reads the other
+kinds: `seam::cut_of` takes the surface's `seam_frame`, proves the face's own cuts on one half-plane of it, and else
+starts the surface at the cut by the rigid turn about its axis (`Rotation::surface`, the map `turned_surface` already
+used for this kind). A cut not proved on one half-plane is refused with `CutShape`: the frame of such a revolution has
+no one angle for its seam. `spread_on` now reads every curve kind: an ellipse as a circle, by the exact ranges of
+its two coordinates, an arc of a parabola or a hyperbola by the triangle of its ends' tangents.
+
+`CutShape` never reaches a user as an operation's error. Every caller (the offset's and the replacement's turns clear
+of the loops, the Boolean's seam lift, the blend's turns off a seam) leaves a seam it cannot turn where it is and goes
+on, as for every other refusal of a turn.
+
+Test: `seam_turn::a_revolved_wall_s_seam_is_turned_from_where_it_is_cut`, an elliptic ring at five starts of its
+surface, judged by Pappus's volume, the seam's place and the turn back; the same seam bent off its half-plane refuses.

@@ -480,6 +480,12 @@ impl Rotation {
         let t = ov - (cx * ov.x + cy * ov.y + cz * ov.z);
         Affine::from_axes(cx, cy, cz, t.to_point())
     }
+
+    /// The turned surface, by the map: a procedural one's, whose start no frame holds.
+    fn surface(&self, surface: &Surface, face: FaceId) -> Result<Surface, SeamError> {
+        let err = |cause| SeamError::Surface { face, cause };
+        Ok(surface.transformed(&self.affine()).map_err(err)?.0)
+    }
 }
 
 /// `surface` with its seam turned by `by` turns about its axis: the same point set.
@@ -491,8 +497,7 @@ fn turned_surface(
 ) -> Result<Surface, SeamError> {
     let rot = Rotation::new(*frame, by);
     if matches!(surface, Surface::Procedural(_)) {
-        let cause = |cause| SeamError::Surface { face, cause };
-        return Ok(surface.transformed(&rot.affine()).map_err(cause)?.0);
+        return rot.surface(surface, face);
     }
     let to = Frame::from_axes(frame.origin(), rot.x(), frame.z().as_vec())
         .map_err(|_| SeamError::NoAxis { face })?;
@@ -1002,15 +1007,12 @@ fn read_record(
 /// the cuts' point farthest off the axis; each cut is then proved to lie on that half-plane
 /// whole ([`spread_on`]). So is a face whose cuts stand off `u = 0` within their reach, where
 /// they lie on one half-plane exactly; where they lie on none exactly, what they stand off by
-/// is carried into every test of the turned seam ([`cut_spread_of`]). Only a cylinder, a cone, a
-/// sphere and a torus are read so: any other surface is taken from its own `u = 0`, unproved.
+/// is carried into every test of the turned seam ([`cut_spread_of`]). A surface with no
+/// [`seam_frame`] (a plane, a closed B-spline, an extrusion) has no half-plane to measure from:
+/// its callers refuse it by that frame, or read it as a spline.
 fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
-    let frame = match surface {
-        Surface::Cylinder(c) => *c.frame(),
-        Surface::Cone(c) => *c.frame(),
-        Surface::Sphere(c) => *c.frame(),
-        Surface::Torus(c) => *c.frame(),
-        _ => return Cut::AtStart,
+    let Ok(frame) = seam_frame(surface, face) else {
+        return Cut::AtStart;
     };
     let cuts: Vec<(&FaceEdge, &Curve, Extent1d)> = edges
         .iter()
@@ -1054,12 +1056,31 @@ fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
         // Within their reach of `u = 0`, and on no half-plane exactly.
         (Ok(_), Err(_)) => Cut::AtStart,
         (Ok(_), Ok((_, s))) if !s.on => Cut::AtStart,
-        (_, Ok((to, _))) => on_frame(surface, to, face).map_or_else(
+        (_, Ok((to, _))) => started_at(surface, &frame, to, face).map_or_else(
             |_| own.map_or_else(Cut::Unplaced, |_| Cut::AtStart),
             Cut::Off,
         ),
         (Err(_), Err(edge)) => Cut::Unplaced(edge),
     }
+}
+
+/// `surface`, whose [`seam_frame`] is `frame`, with its angle started at `to`'s x axis.
+fn started_at(
+    surface: &Surface,
+    frame: &Frame,
+    to: Frame,
+    face: FaceId,
+) -> Result<Surface, SeamError> {
+    if !matches!(surface, Surface::Procedural(_)) {
+        return on_frame(surface, to, face);
+    }
+    let x = to.x().as_vec();
+    let rot = Rotation {
+        frame: *frame,
+        c: x.dot(frame.x().as_vec()),
+        s: x.dot(frame.y().as_vec()),
+    };
+    rot.surface(surface, face)
 }
 
 /// How far a cut may stand to either side of a half-plane from the axis ([`spread_on`]).
@@ -1092,8 +1113,10 @@ impl Spread {
 /// How far `curve` over `over` may stand to either side of `frame`'s half-plane from its axis
 /// through its x axis, where it is proved to lie within `reach` of it: `|y| <= reach` and
 /// `x >= -reach`, a convex set. A line lies in the set with its ends, a NURBS curve with
-/// positive weights with its control points over the interval (its hull), a circle where the
-/// ranges of its two coordinates do. `None` where that is not proved, and for any other curve.
+/// positive weights with its control points over the interval (its hull), a circle or an ellipse
+/// where the ranges of its two coordinates do, an arc of a parabola or a hyperbola with the
+/// triangle of its ends' tangents ([`triangle`]). `None` where that is not proved, and for any
+/// other curve.
 ///
 /// The rounding of a coordinate is that of its own terms, point by point: a distance along the
 /// axis counts only by the axis's part in that coordinate, and a far end of a cut says nothing
@@ -1120,6 +1143,23 @@ fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option
         }
         Some(all)
     };
+    // The circle or ellipse about `own`'s origin with signed semi-axes `axes` along its x and y.
+    let round = |own: &Frame, axes: [f64; 2]| {
+        let (left, _) = round_along(own, axes, over, o, x);
+        let (lo, hi) = round_along(own, axes, over, o, y);
+        let [a, b] = axes.map(f64::abs);
+        let terms = sizes(own.origin().to_vec())
+            + sizes(o.to_vec())
+            + sizes(own.x().as_vec()) * a
+            + sizes(own.y().as_vec()) * b;
+        let pad = |dir: Vec3| ROUNDING * (a.max(b) + terms.dot(sizes(dir)));
+        let side = hi.max(-lo);
+        let most = side + pad(y);
+        (left - pad(x) >= -reach && most <= reach).then_some(Spread {
+            most,
+            on: side <= pad(y),
+        })
+    };
     match curve {
         Curve::Line(l) => {
             let (from, d) = (l.origin(), l.direction());
@@ -1133,18 +1173,22 @@ fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option
             )
         }
         Curve::Circle(c) => {
-            let (left, _) = circle_along(c, over, o, x);
-            let (lo, hi) = circle_along(c, over, o, y);
-            let (own, r) = (c.frame(), c.radius().mm());
-            let centre = sizes(own.origin().to_vec()) + sizes(o.to_vec());
-            let arms = sizes(own.x().as_vec()) + sizes(own.y().as_vec());
-            let pad = |dir: Vec3| ROUNDING * (r + (centre + arms * r).dot(sizes(dir)));
-            let side = hi.max(-lo);
-            let most = side + pad(y);
-            (left - pad(x) >= -reach && most <= reach).then_some(Spread {
-                most,
-                on: side <= pad(y),
-            })
+            let r = c.radius().mm();
+            round(c.frame(), [r, r * c.sense().sign()])
+        }
+        Curve::Ellipse(e) => round(
+            e.frame(),
+            [e.semi_x().mm(), e.semi_y().mm() * e.sense().sign()],
+        ),
+        Curve::Parabola(_) | Curve::Hyperbola(_) => {
+            let centre = match curve {
+                Curve::Parabola(c) => c.frame().origin(),
+                Curve::Hyperbola(c) => c.frame().origin(),
+                _ => return None,
+            };
+            let corners = triangle(curve, over.min(), over.max())?;
+            let terms = (corners.iter()).fold(sizes(centre.to_vec()), |t, p| t + sizes(p.to_vec()));
+            hull(&mut corners.into_iter().map(|p| (p, terms)), ROUNDING)
         }
         Curve::Nurbs(n) => {
             let points = |n: &scx_nurbs::NurbsCurve<3>, terms: Option<Vec3>, rounding: f64| {
@@ -1181,17 +1225,22 @@ fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option
     }
 }
 
-/// The range of the coordinate from `origin` along `dir` on circle `c` over the angles `over`:
+/// The range of the coordinate from `origin` along `dir`, over the angles `over`, on the circle
+/// or ellipse about `own`'s origin with signed semi-axes `axes` along its x and y:
 /// `m + a cos t + b sin t`, whose extremes are at the interval's ends and where `t` is the
 /// angle of `(a, b)`, or opposite it, inside the interval. An extreme that rounding leaves in
 /// doubt is taken to be inside: the range is never short of it by more than the arithmetic of
 /// the coordinate itself.
-fn circle_along(c: &scx_curve::Circle, over: Extent1d, origin: Point3, dir: Vec3) -> (f64, f64) {
-    let centre = c.frame().origin();
-    let m = (centre - origin).dot(dir);
-    let r = c.radius().mm();
-    let a = r * c.frame().x().as_vec().dot(dir);
-    let b = r * c.sense().sign() * c.frame().y().as_vec().dot(dir);
+fn round_along(
+    own: &Frame,
+    axes: [f64; 2],
+    over: Extent1d,
+    origin: Point3,
+    dir: Vec3,
+) -> (f64, f64) {
+    let m = (own.origin() - origin).dot(dir);
+    let a = axes[0] * own.x().as_vec().dot(dir);
+    let b = axes[1] * own.y().as_vec().dot(dir);
     let at = |t: f64| {
         let (s, c) = fmath::sin_cos(t);
         m + a * c + b * s
@@ -1218,8 +1267,7 @@ fn circle_along(c: &scx_curve::Circle, over: Extent1d, origin: Point3, dir: Vec3
 ///
 /// # Errors
 ///
-/// `CutShape` for a seam not proved within its reach of the half-plane, on a surface whose
-/// cuts are read ([`cut_of`]).
+/// `CutShape` for a seam not proved within its reach of the half-plane.
 fn cut_spread_of(
     read: &FaceRead,
     frame: &Frame,
@@ -1233,14 +1281,7 @@ fn cut_spread_of(
         };
         match spread_on(curve, *interval, frame, e.reach) {
             Some(s) => all = all.and(s),
-            None if matches!(
-                read.surface,
-                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
-            ) =>
-            {
-                return Err(SeamError::CutShape { face, edge: e.id });
-            }
-            None => {}
+            None => return Err(SeamError::CutShape { face, edge: e.id }),
         }
     }
     Ok(all)
