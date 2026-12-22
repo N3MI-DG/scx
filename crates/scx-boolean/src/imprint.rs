@@ -4699,3 +4699,67 @@ mod met_tests {
         assert!(at >= 1e-3, "{at}");
     }
 }
+
+#[cfg(test)]
+mod loops_error_tests {
+    use std::collections::BTreeSet;
+
+    use scx_brep::{EdgeId, Entity, FaceId, PcurveWriteError};
+
+    use super::loops_error;
+    use crate::boolean::Interference;
+    use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
+    use crate::faceface::FaceFace;
+    use crate::geom::Side;
+
+    /// A refusal after a foot says where the foot is and, inside, the defect it stands for:
+    /// the face whose loop the writer refused and the writer's reason (PF5102: a pipe's corner
+    /// after an arc, whose rim stands 1.4e-5 off the next run's cylinder, said only "after a
+    /// foot"). Both stages that refuse so are asked.
+    #[test]
+    fn a_refusal_after_a_foot_holds_the_loop_the_writer_refused() {
+        let (foot, face) = (EdgeId::from_raw(20), FaceId::from_raw(3));
+        let written = PcurveWriteError::OffSurface {
+            edge: EdgeId::from_raw(21),
+            at: 1.75,
+            miss: 1.4e-5,
+        };
+        let defect = loops_error(&written, Side::B.operand(), face);
+        let feet = BTreeSet::from([(Side::A, foot)]);
+        let ff = FaceFace {
+            feet: feet.clone(),
+            ..FaceFace::default()
+        };
+        let found = Interference {
+            pairs: Vec::new(),
+            points: Vec::new(),
+            spans: Vec::new(),
+            touched: crate::contact::Touched::default(),
+            feet,
+            ranged: BTreeSet::new(),
+            readings: crate::reading::Readings::default(),
+            tangent: Vec::new(),
+            pinch: None,
+            links: None,
+            touches: Vec::new(),
+            shortened: Vec::new(),
+        };
+        for e in [ff.after_feet(defect), found.after_feet(defect)] {
+            assert_eq!(
+                e,
+                BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    operand: Side::A.operand(),
+                    at: Entity::Edge(foot),
+                    site: NurbsSite::AfterFoot(BooleanDefect::Loops {
+                        operand: Side::B.operand(),
+                        face,
+                        cause: "pcurve_off_surface",
+                    }),
+                })
+            );
+            let said = e.to_string();
+            assert!(said.contains("pcurve_off_surface"), "{said}");
+            assert!(said.contains(&face.to_string()), "{said}");
+        }
+    }
+}
