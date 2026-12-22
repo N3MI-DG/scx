@@ -1122,8 +1122,8 @@ fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
         &mut PlainCx::new().cx(&doc),
     )
     .map_err(|e| match &e.site {
-        Some(at) => format!("scx_open_{} at {at:?}", e.name()),
-        None => format!("scx_open_{}", e.name()),
+        Some(at) => format!("scx_open_{} at {at:?}: {}", e.name(), e.cause),
+        None => format!("scx_open_{}: {}", e.name(), e.cause),
     })
 }
 

@@ -148475,3 +148475,9 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   profile has none there.
 - The report names why a pin body does not open in scx: the cause's own name and the record entity.
 - Rounds on the cap edges of the arc sweep are refused by the kernel: PF7124, not changed here.
+- Rounds along the arc against the derived volume, 16 settings (rp 9, 10, 12, 30), Sample: at most 3.2e-5 off (rp 12, roots). Six of
+  the eight root bands there are fitted, not exact tori, and stand up to 4.7e-6 mm off them, inside the body's resolution: over their
+  area that is 3.13e-5 of the 3.17e-5. The volume's stated error, 2.6e-7, is the integration's alone, as `scx_mass::volume` says.
+- With `nurbs` on the same rounds are refused: PF7160.
+- A pin body with its roots rounded does not open in scx at rp 9, 10 and 12: the reader cannot bound one use's pcurve against its
+  edge (`4.6e-8 to inf mm`). Evaluated on the face's stored net at 2001 points the two are 4.8e-8 mm apart at most: the pin's edge is on its face.

@@ -435,6 +435,8 @@ fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
 /// round is a torus and the body a turned section, V = th times the integral of |x - rp| over the
 /// section with a plain fillet in each corner. The tip past the axis (rp 9) counts on its far
 /// side as well; the tip on it (rp 10) sweeps no edge.
+/// The allowance is the bands' fit: at rp 12 those of the roots stand up to 4.7e-6 mm off the
+/// exact tori, inside the body's 1e-5 resolution, 3.1e-5 of volume in all.
 #[test]
 fn rounds_along_an_arc_are_tori_about_its_axis() {
     let s = star(10.0, 2.0, 6.0);
