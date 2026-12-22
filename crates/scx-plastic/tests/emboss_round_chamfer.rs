@@ -11,7 +11,8 @@
 //! at any point holds the radial line there, which is the wall's own ruling. The wall's section
 //! is that ruling, 0.2 long from the edge to the rim, so the foot 0.2 up the wall is on the rim
 //! all the way round and the wall is used up: no strip is left. The floor's foot is where the
-//! plane meets the floor 0.2 from the edge. The pocket's volume, 0.0444162016113, is the
+//! plane's section of the floor, a cylinder of radius 29.8, has run 0.2 from the edge, measured
+//! along it (0.2 straight gives 0.044416201611). The pocket's volume, 0.0444162217196, is the
 //! divergence theorem's integral over the rim's patch, the ruled chamfer and the floor (Fourier
 //! derivatives round the outline, Gauss-Legendre along the chords; 32 x 8 and 128 x 16 agree to
 //! 2e-15). A chamfer 0.2 off both faces instead (its spine at radius 30) would stop up to
@@ -33,7 +34,7 @@ use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Scope, check};
-use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
+use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -49,7 +50,7 @@ const DEPTH: f64 = 0.2;
 const RADIUS: f64 = 0.36;
 const HEIGHT: f64 = 2.0;
 /// The chamfered pocket's volume (module doc).
-const POCKET: f64 = 0.044_416_201_611_259;
+const POCKET: f64 = 0.044_416_221_719_623;
 
 fn doc() -> Document {
     Document::default()
@@ -84,23 +85,6 @@ fn volume(b: &Brep) -> f64 {
     )
     .unwrap()
     .volume
-}
-
-/// How far the kernel's own claims let the volume of `out` lie from that of its exact faces:
-/// each face the blend made (one `body` lacks) off by its claimed distance over its area.
-fn claimed_off(out: &Brep, body: &Brep) -> f64 {
-    let zone = out.resolution().zone().mm();
-    out.faces()
-        .filter(|f| body.face(f.id()).is_none())
-        .map(|f| {
-            let claim = f.accuracy().map_or(zone, |a| a.length().mm().max(zone));
-            let (mut s, mut b, stop) = (Scratch::new(), Budget::unlimited(), Stop::new());
-            claim
-                * face_area(f, RelAccuracy::new(1e-11).unwrap(), &mut s, &mut b, &stop)
-                    .unwrap()
-                    .value
-        })
-        .sum()
 }
 
 /// The cylinder with the pocket sunk into it, its outline split at `a` and the point across.
@@ -171,13 +155,9 @@ fn uses_the_wall_up(a: [f64; 2]) {
     assert!(found.list.is_empty(), "{a:?}: {:?}", found.list);
     let whole = PI * R * R * HEIGHT;
     let removed = whole - volume(&body);
-    // the chamfer's faces are nets fitted to the held sections: off by their claimed distance
-    // over their area at most, about 3e-6 (the volume a strip would leave is 1.6e-4 more), and
     // the mass's own accuracy, 1e-12 of the whole cylinder
-    let fit = claimed_off(&body, &pocket);
-    assert!(fit < 1e-5, "{a:?}: the fit's claim {fit}");
     assert!(
-        (removed - POCKET).abs() <= fit + 1e-12 * whole,
+        (removed - POCKET).abs() <= 1e-12 * whole,
         "{a:?}: pocket {removed}, want {POCKET}"
     );
     assert_eq!(body.faces().len(), 6, "{a:?}");
