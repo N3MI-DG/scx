@@ -147370,7 +147370,7 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
 - The pcurve of a curve that runs so near the limit is a spike (the uv runs to -418 at 0.999 on the ball below). Fitted from one
   span it swings past the uv where the net's weights vanish, and the search halved about that point to the rounding
   (`Missed`). The search now starts from spans over which the net's weight changes by no more than a factor 16
-  (`CurveFn::ln_weight`, `WEIGHT_RATIO` in scx-nurbs `fit/within.rs`), chosen from the curve before any fit and by the halvings the search
+  (`CurveFn::weight`, `WEIGHT_RATIO` in scx-nurbs `fit/within.rs`), chosen from the curve before any fit and by the halvings the search
   itself makes. A ball of plain quarter arcs changes its weight by at most 1.38, so a pole starts from one span as before (a measure by the
   parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):

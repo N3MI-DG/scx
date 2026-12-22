@@ -750,8 +750,8 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
         self.source.keeps_to()
     }
 
-    fn ln_weight(&self, t: f64) -> Option<f64> {
-        self.source.ln_weight(t)
+    fn weight(&self, t: f64) -> Option<f64> {
+        self.source.weight(t)
     }
 }
 
@@ -2387,7 +2387,7 @@ impl CurveFn<2> for InverseSource<'_> {
 
     /// The net's own weight at the edge's uv, a procedural face's the net its feet are found on.
     /// `None` for a net without weights, and where it does not stand above zero.
-    fn ln_weight(&self, t: f64) -> Option<f64> {
+    fn weight(&self, t: f64) -> Option<f64> {
         if !self.net.is_rational() {
             return None;
         }
@@ -2398,7 +2398,7 @@ impl CurveFn<2> for InverseSource<'_> {
             Approach::Below
         };
         let w = self.net.weight(uv, [side; 2]).ok()?;
-        (w > 0.0 && w.is_finite()).then(|| w.ln())
+        (w > 0.0 && w.is_finite()).then_some(w)
     }
 
     /// At a parameter, the nearest point's uv. The inverse is a search taken at points: over
