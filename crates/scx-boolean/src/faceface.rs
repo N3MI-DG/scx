@@ -10981,7 +10981,7 @@ pub(crate) fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
 /// crossings 2e-4 either side; `FacesCross`). Within the reach the corner is where the curve
 /// is. Where the crossings are not plainly that corner's the oblique cut stands: so it does
 /// where another hit lies within the reach of the nearest along the curve, for which of the
-/// two came first would hang on the curve's direction. Other oblique cuts are not hits: one
+/// two came first would hang on the curve's direction, or where another is at `t`. Other oblique cuts are not hits: one
 /// between the two crossings changes nothing here.
 pub(crate) fn cut_off(
     faces: [Face<'_>; 2],
@@ -10995,6 +10995,11 @@ pub(crate) fn cut_off(
         return false;
     };
     if p.at.distance(curve.point(t)) <= reach + p.gap {
+        return false;
+    }
+    // Another hit at `t` itself is on neither side: it stands between the two crossings.
+    let centred = |u: f64| u.partial_cmp(&t).is_none_or(core::cmp::Ordering::is_eq);
+    if hits.iter().any(|&(u, j)| j != i && centred(u)) {
         return false;
     }
     // The nearest hit on one side of `t`, where it is on the curve and stands alone.

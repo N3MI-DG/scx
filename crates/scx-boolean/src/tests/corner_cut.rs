@@ -184,6 +184,48 @@ fn two_hits_at_one_place_leave_the_corner_s_cut_either_way_along() {
     }
 }
 
+/// A hit that has nothing to do with the corner, held by its gap at the very place on the section
+/// where the corner's oblique cut is, is on neither side of it: the cut stands, whichever way
+/// the section runs. Without that hit the same two crossings cut the corner off.
+#[test]
+fn a_hit_at_the_corner_s_own_place_leaves_the_corner_s_cut() {
+    let body = unit(Document::default());
+    let bottom = face_of(&body, 0, 1);
+    let [x, y] = [0, 1].map(|i| axis_edge(&body, i));
+    let d = 4e-5;
+    let corner = point(
+        pt([0.0; 3]),
+        On::Vertex(vertex_at(&body, pt([0.0; 3]))),
+        0.0,
+    );
+    let on_x = point(pt([d, 0.0, 0.0]), inside(x, d), 0.0);
+    let on_y = point(pt([0.0, d, 0.0]), inside(y, d), 0.0);
+    // Straight above the corner, square to the line: the foot is the corner's own.
+    let up = pt([0.0, 0.0, 1.5 * REACH]);
+    let ends = [pt([2.0 * d, -d, 0.0]), pt([-d, 2.0 * d, 0.0])];
+    for (way, ends) in [("one way", ends), ("the other", [ends[1], ends[0]])] {
+        let line = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
+        let t = foot(&line, corner.at);
+        assert_eq!(foot(&line, up).to_bits(), t.to_bits(), "{way}");
+        let centred = point(
+            up,
+            On::Face {
+                face: bottom.id(),
+                uv: Point2::new(0.5, 0.5),
+            },
+            up.distance(line.point(t)),
+        );
+        let off = |hits: &[Point]| line_cuts_off([bottom, bottom], ends, &corner, hits);
+        assert!(off(&[on_x.clone(), on_y.clone()]), "{way}");
+        for hits in [
+            [on_x.clone(), on_y.clone(), centred.clone()],
+            [centred, on_y.clone(), on_x.clone()],
+        ] {
+            assert!(!off(&hits), "{way}");
+        }
+    }
+}
+
 /// A slab whose top is a disc of radius 2 cut by a chord: one edge an arc of nearly the whole
 /// circle, the other the chord from its end back to its start, the corner `(0, tip)`.
 fn bowed(tip: f64) -> (Brep, [Point3; 3]) {

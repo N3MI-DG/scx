@@ -145133,7 +145133,7 @@ refused (row PF6725). At 1e-4 inside the cone it is unfinished
   true cuts and the ones held by a point's gap, lies one each on the two edges bounding that corner (`cut_off`, `cuts_off_corner`):
   consecutive uses of one of the pair's two faces meeting at the vertex, one crossing on each. The curve is then one edge between the two
   crossings. Within the reach the corner stays the cut. Two hits at one place on the curve (within the reach along it) compete, and the
-  oblique cut stands, whichever way the curve runs. It also stands for two crossings of one bowed edge, crossings on edges of
+  oblique cut stands, whichever way the curve runs, as it does with another hit at its own place. It also stands for two crossings of one bowed edge, crossings on edges of
   two different corners at the vertex, or one crossing on each operand. Other oblique cuts are not hits.
 - **Against the pin** (4ea5c83307, run on three of the wedges): with the tip `5e-5` past the line it cuts the tip off, the same
   9 vertices and volume. At `2e-5` it keeps the tip as a vertex of its own, held by its tolerance, beside one of the two crossings, and its
