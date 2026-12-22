@@ -143628,3 +143628,27 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - Left: `scx-brep`'s `between_bound` still drops a gap within a thousandth of the zone, and `scx-mesh`'s `certified` one inside it (PF818).
   Under Sample a rail of the tee's round records 1.1e-15 and stands 1.2e-7 off; the volume closes that strip at the width it finds.
 - sampled: none. retries: none.
+
+## PF6641 as built (2026-12-22)
+
+A chamfer held from the edge whose chord crosses one of its own faces' sections short of its foot is refused
+(`TraceError::ChordCrosses`), where it was built with its flat through the face.
+
+- Cause: each foot stands its distance along its face's section, however the face bends on the way, and nothing read
+  what lies between the spine's point and the foot. Where a face falls away and rises again, a foot past the valley
+  sees the other one through the face. The wedge at the edge and at the feet are both sound there.
+- `Blend::chord_crosses` (`blend/station/chord.rs`): both sections stay on the spine's point's side of the chord's line
+  up to their feet, read at the nodes the section's length is read at and at both ends, with their slopes, by the cubic
+  between each two; at the foot the slope decides. Over a seam the two legs are read in turn. Asked at every knot of a
+  run beside its own edge (`trace::chord_clear`); past the edge's end the next link's run is asked.
+- `section_arc`'s walk (`walk_section`) and `led_arc`'s seam point (`seam_point`) are shared, their arithmetic as before.
+- The caller's budget and stop go through the walk and through the inversion of a seam's point: a spent budget or a
+  stop comes out as itself (`ChordError`), not as a section with no answer. The length's own inversion (`led_arc`)
+  still runs on a budget of its own: the station solver above it takes neither.
+- The leg not cleared is named (`ChordCrossing`): before the seam it is on the face rolled off, not the one the foot is
+  on. The text says the read is sampled, and that a chord touching the face or too near it to tell is refused too.
+- Control: the quartic top of `tests/rim_curved_away.rs`. By sections traced apart from the kernel the chord leaves the
+  foot along the top's tangent at 8.2663: 8.2 builds at its sections' volume, 8.3 is refused.
+- sampled: `Owed::ChamferAlong` (pending), as the length: a crossing between two knots, or between two nodes where the
+  cubic does not show it, is not found. retries: none. slow-downs: the read itself, `// perf:` in `trace.rs`.
+- The pin was not run on this body: the case lab cannot state it.

@@ -27,9 +27,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
-    Blend, BlendError, EndTurn, ExactRound, ExtensionLimit, FeetNear, JointEnd, Law, Measure,
-    NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize, Spine,
-    Station, StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
+    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, JointEnd, Law,
+    Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize,
+    Spine, Station, StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -8062,6 +8062,9 @@ fn march_run<R: Reach>(
         section,
     )
     .map_err(|cause| TraceError::Blend { cause })?;
+    // beside the edge itself no foot has rolled off a face ([`held_past_end`])
+    let feet_on = (reading.faces, [None; 2]);
+    chord_clear(&blend, feet_on, &spans, rails, tracer, budget, stop)?;
     let exact = blend.exact();
     Ok(R::ran(Run {
         edge: e,
@@ -8108,6 +8111,92 @@ fn march_run<R: Reach>(
             .collect(),
         seam_station: None,
     }))
+}
+
+/// Row `PF6641`: that the chord of a chamfer held from the edge ([`DefSize::Chords`]) is clear of
+/// both faces' sections short of its feet ([`chord_clear_at`]), at every knot of `spans` where
+/// both rails run (`rails`) beside the edge itself. A run past the edge's end is not asked:
+/// what the body keeps of it lies beside the next link, whose own run is asked there.
+///
+/// perf: two sections read once more at each knot (ten points each), beside the dozen or more
+/// Newton reads there.
+///
+/// # Errors
+///
+/// [`chord_clear_at`]'s, at the first knot that has one.
+fn chord_clear(
+    blend: &Blend,
+    feet_on: ([FaceId; 2], [Option<FaceId>; 2]),
+    spans: &[RailSpan],
+    rails: [[f64; 2]; 2],
+    tracer: &Tracer<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TraceError> {
+    if !blend.held_along() {
+        return Ok(());
+    }
+    let [[a0, z0], [a1, z1]] = rails;
+    let [ta, tb] = tracer.edge_t;
+    let lo = a0.max(a1).max(ta.min(tb));
+    let hi = z0.min(z1).min(ta.max(tb));
+    let starts = spans.iter().map(|s| {
+        let [[p, ..], [q, ..]] = s.controls();
+        (s.t()[0], [p, q])
+    });
+    let end = spans.last().map(|s| {
+        let [[.., p], [.., q]] = s.controls();
+        (s.t()[1], [p, q])
+    });
+    for (t, uv) in starts.chain(end) {
+        if t < lo || t > hi {
+            continue;
+        }
+        chord_clear_at(
+            blend,
+            tracer.edge,
+            feet_on,
+            (t, uv),
+            tracer.tol,
+            budget,
+            stop,
+        )?;
+    }
+    Ok(())
+}
+
+/// [`chord_clear`] at the station at `t` with its feet at `uv`, on `faces`; `rolled` are the faces
+/// they rolled off, where one did.
+///
+/// # Errors
+///
+/// [`TraceError::ChordCrosses`] on the face of the leg not cleared; [`TraceError::Station`] where
+/// a section does not read; the budget's and the stop's.
+fn chord_clear_at(
+    blend: &Blend,
+    edge: EdgeId,
+    (faces, rolled): ([FaceId; 2], [Option<FaceId>; 2]),
+    (t, uv): (f64, [Point2; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TraceError> {
+    let crossed = blend
+        .chord_crosses(t, uv, tol, budget, stop)
+        .map_err(|cause| match cause {
+            ChordError::Station(cause) => TraceError::Station { edge, cause },
+            ChordError::Exhausted(e) => TraceError::Exhausted(e),
+            ChordError::Stopped => TraceError::Stopped,
+        })?;
+    let Some(at) = crossed else {
+        return Ok(());
+    };
+    let face = if at.rolled_off {
+        rolled.get(at.support).copied().flatten()
+    } else {
+        faces.get(at.support).copied()
+    };
+    Err(TraceError::ChordCrosses { edge, face, t })
 }
 
 /// Row PF5338: the valleys of `run` with those of `leg`, which runs on past its end `end`,
@@ -13033,6 +13122,81 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Row `PF6641`: a chamfer held from the `x` axis, between a wall below it and a level face its
+    /// foot rolled onto at `y = 3` off a sheet that falls away and rises again: its chord, from 1
+    /// below the edge to `y = 4` on the level face, stands at -0.75 over `y = 1`, where the sheet is
+    /// at -1.78. The face named is the sheet's, not the one the foot is on, and none where the sheet's
+    /// is not known; a stop, and a budget spent while the seam is inverted on the sheet, come out as
+    /// themselves.
+    #[test]
+    fn a_chord_not_clear_before_the_seam_names_the_face_rolled_off() {
+        use scx_curve::{Line, Line2};
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        use scx_surface::Plane;
+        use scx_surface::blend::RolledOff;
+
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let plane = |n| {
+            let f = Frame::new(Point3::ORIGIN, n, x).unwrap();
+            Arc::new(Surface::Plane(Plane::new(f)))
+        };
+        let line = |y| Curve::Line(Line::new(Point3::new(0.0, y, 0.0), x).unwrap());
+        let rail = || Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+        let mut net = Vec::new();
+        for x in [-5.0, 5.0] {
+            net.extend([[x, 0.0, 0.0], [x, 1.0, -4.0], [x, 2.0, 0.0], [x, 3.0, 0.0]]);
+        }
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let sheet = NurbsSurface::new(u, v, Net::new(2, 4, net).unwrap(), None).unwrap();
+        let lead = RolledOff {
+            surface: Arc::new(Surface::Nurbs(Arc::new(sheet))),
+            seam: line(3.0),
+            span: [-5.0, 5.0],
+            seed: Point2::new(0.5, 0.9),
+            past: None,
+        };
+        let level = plane(Vec3::new(0.0, 0.0, 1.0));
+        let wall = plane(Vec3::new(0.0, 1.0, 0.0));
+        let blend = Blend::new(
+            [
+                Support::new(level, Side::Front, rail()).led_by(lead),
+                Support::new(wall, Side::Front, rail()),
+            ],
+            line(0.0),
+            DefSize::Chords([Length::from_mm(4.0), Length::from_mm(1.0)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let edge = EdgeId::from_raw(7);
+        let [on, down, off] = [1, 2, 3].map(FaceId::from_raw);
+        let at = |rolled, budget: &mut Budget, stop: &Stop| {
+            let uv = [Point2::new(0.3, 4.0), Point2::new(0.3, 1.0)];
+            chord_clear_at(
+                &blend,
+                edge,
+                ([on, down], rolled),
+                (0.3, uv),
+                1e-6,
+                budget,
+                stop,
+            )
+        };
+        let named = |face| Err(TraceError::ChordCrosses { edge, face, t: 0.3 });
+        let free = Stop::new();
+        let mut all = Budget::unlimited();
+        assert_eq!(at([Some(off), None], &mut all, &free), named(Some(off)));
+        assert_eq!(at([None; 2], &mut all, &free), named(None));
+        let spent = at([Some(off), None], &mut Budget::new(1), &free);
+        assert_eq!(spent, Err(TraceError::Exhausted(Exhausted { limit: 1 })));
+        let set = Stop::new();
+        set.set();
+        let stopped = at([Some(off), None], &mut all, &set);
+        assert_eq!(stopped, Err(TraceError::Stopped));
+    }
 
     /// Row `PF101`: across seams, a link joined at one end only is tried a quarter in from its
     /// join, then a quarter in from its open end, then at its join; one joined at both ends at
