@@ -4477,7 +4477,7 @@ fn open_arc(
 
 /// The range of periodic `c` from where `stops` ends on to where `starts` begins, and how far
 /// past that beginning it is written: whole periods. `None` for a curve with no period, an arc
-/// that is empty or a whole turn, and ranges so many turns from zero that their parameters
+/// that is empty or a whole turn to `tol`, and ranges so many turns from zero that their parameters
 /// cannot hold a step of `tol`.
 fn arc_between(
     c: &Curve,
@@ -4486,16 +4486,15 @@ fn arc_between(
     tol: f64,
 ) -> Option<(Extent1d, f64)> {
     let per = c.domain().period()?;
-    if ![stops, starts]
-        .iter()
-        .all(|i| holds_step(i, param_tol(c, i, tol)))
-    {
+    if ![stops, starts].iter().all(|i| holds_step(c, i, tol)) {
         return None;
     }
     let (stop, start) = (stops.max(), starts.min());
     let end = from_on(start, stop, per);
     Extent1d::new(stop, end)
-        .filter(|_| end > stop && end < stop + per)
+        .filter(|i| {
+            i.length() > param_tol(c, stop, tol) && i.length() < per - param_tol(c, start, tol)
+        })
         .map(|ivl| (ivl, end - start))
 }
 

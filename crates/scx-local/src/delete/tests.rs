@@ -1244,6 +1244,31 @@ fn an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at() {
             near(on, went);
         }
     }
+    // Taken in the other order the arc is the 3.9 or so left on the other side, `TAU - 5.9`.
+    let (a, b) = (over(0.2, 2.9, 0.0), over(3.3, 6.1, 0.0));
+    let (ivl, on) = arc_between(&circle, &b, &a, 1e-5).unwrap();
+    assert_eq!((ivl.min(), on), (6.1, ivl.max() - 0.2));
+    assert!((ivl.max() - (0.2 + TAU)).abs() < 1e-14);
+    // The pieces of the arc past the seam go back by the same turns, to run on into the edge.
+    let mid = ivl.min() + 0.75 * ivl.length();
+    assert!((mid - on - (0.2 - 0.25 * ivl.length())).abs() < 1e-14);
+    assert!((ivl.max() - on - 0.2).abs() < 1e-14);
+    // An arc that starts where it stops is empty, or the whole turn: neither is given, on
+    // either side of the written end and however many turns off it is written.
+    for turns in [0.0, 1.0, -1.0, 2.0, -3.0, 1.0e3, -1.0e3, 1.0e6, -1.0e6] {
+        for stop in [0.1, 0.2, 2.9] {
+            let end = stop + turns * TAU;
+            for start in [end, end.next_up(), end.next_down()] {
+                let stops = over(stop - 1.0, stop, 0.0);
+                let starts = over(start, start + 1.0, 0.0);
+                assert_eq!(
+                    arc_between(&circle, &stops, &starts, 1e-5),
+                    None,
+                    "{stop} {turns}"
+                );
+            }
+        }
+    }
     // Out where the parameter cannot hold the tolerance there is no arc to give.
     let home = over(0.2, 2.9, 0.0);
     for far in [1.0e17, -1.0e17] {

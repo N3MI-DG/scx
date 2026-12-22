@@ -143799,13 +143799,18 @@ Retries: none.
 - Case: an edge on a circle whose range lies many turns from zero. `scx_local` moved a foot into that range a period at a
   time, so the work grew with the turns, each step rounded, and where the parameter no longer holds a period the loop
   never ended.
-- Now: `turns.rs` has the two moves (`from_on` to the half-open range from a value on, `past` to the one just after it),
-  each one floored division. A parameter already there keeps its bits. Every such loop of the crate uses them: five in
+- Now: `turns.rs` has the four half-open turns, each told from the end its caller holds: `from_on` `[from, from + per)`,
+  `past` `(from, from + per]`, `before` `[to - per, to)`, `up_to` `(to - per, to]`. That end is exact, so a turn back from `t`
+  is never read as `(t - per) + per`, which can lie a step past `t`. The shift is the difference of two exact remainders,
+  so no turn is lost at any size; a parameter written one period from the end is that end, and the result never leaves the
+  turn. A parameter already there keeps its bits. Every such loop of the crate uses them: five in
   `extend.rs`, two in `delete.rs`, two in `replace.rs`.
 - Where a loop starts from an edge's own range (`Grow::grown_round`, `delete::arc_between`) and that range cannot hold a
-  step of the tolerance, the edge is not taken: `ExtendUnsupported::Curve`, and no open arc for the mouth. The other loops
+  step of the tolerance at both its ends, each by the curve's own speed there (an ellipse's differ), the edge is not taken: `ExtendUnsupported::Curve`, and no open arc for the mouth. A mate that
+  trims the edge back asks the same first. An open arc no longer than the tolerance, or short of the turn by no more, is none. The other loops
   in `delete.rs` and `replace.rs` start from a foot on the same curve, within a turn already; they changed for one rule only.
-- tests: `turns.rs` (values to 1e300); `an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at` (a million turns
-  both ways, and none given at 1e17); `tests/extend.rs`: parallels across their seam in both senses, and two picks that
+- tests: `turns.rs` (five periods: the written ends and the parameters next to them, shifts to 1e300 both ways with their
+  phase, an ellipse from its slow tip to its fast quarter); `an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at` (a million turns
+  both ways, the pieces past the seam taken back, the ranges the other way round, empty and whole arcs, and none at 1e17); `tests/extend.rs`: parallels across their seam in both senses, and two picks that
   meet at a pole or an apex, which scx refuses and the pin builds one after the other (PF6644).
 - sampled: none. retries: none. slow-downs: none by count (a division for a loop of one or two steps), not measured.

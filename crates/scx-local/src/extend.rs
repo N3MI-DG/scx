@@ -157,7 +157,7 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
-use crate::turns::{from_on, holds_step, param_tol, past};
+use crate::turns::{before, from_on, holds_step, param_tol, past, up_to};
 
 mod curved;
 mod each_other;
@@ -1804,7 +1804,7 @@ impl Grow<'_, '_> {
         // Back is against `out`: below `t` where `k` runs out, above it otherwise.
         if let Some(per) = k.domain().period() {
             tf = if ahead {
-                from_on(tf, t - per, per)
+                before(tf, t, per)
             } else {
                 past(tf, t, per)
             };
@@ -1991,11 +1991,15 @@ impl Grow<'_, '_> {
             // The old curve grown at its ends. A mate may trim the curve back: ends inside the
             // old interval stay there.
             if self.mating.is_some() {
-                let eps = param_tol(old, interval, tol);
+                if !holds_step(old, interval, tol) {
+                    return Err(ExtendUnsupported::Curve(e).into());
+                }
+                let from = interval.min() - param_tol(old, interval.min(), tol);
+                let to = interval.max() + param_tol(old, interval.max(), tol);
                 let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-                let into = |t: f64| from_on(t, interval.min() - eps, per);
+                let into = |t: f64| from_on(t, from, per);
                 let (a, b) = (into(t0), into(t1));
-                let inside = |t: f64| t <= interval.max() + eps;
+                let inside = |t: f64| t <= to;
                 if inside(a) && inside(b) && b > a {
                     return Ok((
                         old.clone(),
@@ -2072,14 +2076,14 @@ impl Grow<'_, '_> {
         per: f64,
         [p0, p1]: [Point3; 2],
     ) -> Result<Extent1d, LocalError> {
-        let eps = param_tol(old, was, self.work.tol);
-        if !holds_step(was, eps) {
+        let tol = self.work.tol;
+        if !holds_step(old, was, tol) {
             return Err(ExtendUnsupported::Curve(e).into());
         }
         let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-        let t0 = past(t0, was.min() + eps - per, per);
-        let t1 = from_on(t1, was.max() - eps, per);
-        if t1 - t0 >= per - eps {
+        let t0 = up_to(t0, was.min() + param_tol(old, was.min(), tol), per);
+        let t1 = from_on(t1, was.max() - param_tol(old, was.max(), tol), per);
+        if t1 - t0 >= per - param_tol(old, t1, tol) {
             return Err(ExtendRefusal::Wraps(e).into());
         }
         match Extent1d::new(t0, t1) {
