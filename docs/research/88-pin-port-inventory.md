@@ -144994,3 +144994,52 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
 - sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over
   the continuation too: that test's operation takes 1.87 times the instructions, moved out as well (row PF6906).
 - Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's (row PF6863).
+## PF3990 slice 2b as built (12-22, area-cone-rod-7 and -8): a crossing apart from the crescent is its own curve
+
+**Cause.** A rod turned by w about a cone's ruling crosses the cone on the ruling and along a rational
+cubic. A rod past both ends of the cone holds two pieces of that cubic inside both walls: one beside
+the ruling, across the crescent PF3410 reads as one touch with it, and one round the far side of the
+cone. The class answered only where every piece was near, so the pair was traced whole, down the middle
+of the crescent, and the differences refused (`ThinnerThanResolution`, `NonManifold`, a defect at 1e-6).
+
+**The split (`Reach::Parted`).** The near pieces and the ruling are one touch, as before. Each far piece is
+answered by itself. The two are told apart only where the far pieces' least distance from the ruling passes
+the near ones' most by more than twice the tolerance and the rounding of both. A piece neither near nor
+apart leaves the pair to the tracer. So does a near piece beside part of the ruling only
+(`Generator::covered`): the contact along one ruling is decided once.
+
+**The far piece (`generator/far.rs`).** The exact cubic as a NURBS curve, two Bezier halves. Its distance from
+both stored walls is bounded in interval arithmetic, and its distance from the walls' true section by
+that bound over the sine of the angle they cross at. The sine is read off the stored curve too: both
+walls' gradients are enclosed over runs of its control points, halved until they tell it. The bound is
+recorded on the edge however small it is. A piece no longer than the tolerance is a point.
+
+**Where a face does not hold the ruling.** A cone's face that stops 1e-4 before the ruling
+holds the far crossing and maybe part of the near one, and no ruling. The touch's line was clipped to
+nothing there and the pair came out empty, the far crossing lost. The generator's own runs inside both
+extents are now asked (`Clip::runs`): with none beside a far piece the pair is traced. Each run has to
+have a near piece beside it over more than the tolerance, and each near piece a run; the allowance at a
+run's ends does not pay for a whole run. A run no longer than the tolerance is a point, as where a
+piece of the rod's wall ends at the cone's rim on the ruling (the unions here). Near pieces with no
+far one stay the touch they were, also on a face that does not hold the ruling: two bodies cut 1e-3
+beside a rod's touch (`a_cut_beside_a_turned_rods_four_fin_edge_splits_the_union`) hold such a crossing,
+their walls within the tolerance of each other up to it, and traced it would be a finding of Full.
+
+**The grid.** 25 operations that were refused build: 18 of the rod less the cone and 7 of the cone less
+the rod, on the cones of radii 1 to 2.5 and 4 to 1 with the rod past both ends. Each has the volume of the
+neighbouring turns and the face and edge counts of the unturned rod. None that built is refused. Sample
+gives the same bodies as Prove on the whole grid.
+
+**Full on a turned and moved body.** The four results of the unmoved bodies are decided at every turn, but for
+the tangent tie of 2a. The same bodies turned in space and moved leave one pair undecided, the cone's wall
+and the rod's in the union and in the cone less the rod (`SsiRefused`, or `FacesCross` at 3e-5), at w 0 too
+and before this slice (measured on the cone of radii 1 to 2.5).
+The box Full asks over is the hull of the pcurves' enclosures (`Face::uv_box`); the cone's end circle,
+charted through turned frames, is enclosed loosely, so the box starts 0.263 below the cone's narrow
+end. Past that end the cubic runs on into the crescent, and the two are one piece again.
+`Face::uv_enclosure` is the tight box; `cross::asked_box` takes it for a torus only. Row PF6786.
+
+**Left.** The slender cone (radii 0.5 to 0.05 over 9, with a rod of radius 0.5): past both ends its crescent
+runs into the far piece and the walls part by 1.56e-4 there, so it is no touch and stays traced and
+refused (row PF6725). At 1e-4 inside the cone it is unfinished
+(row PF6787).
