@@ -145018,4 +145018,16 @@ goes on refusing there.
   what the body claims.
 - Truth: the section `d` outside the outline has the area `A0 + P d + (pi / 2 + 2) d^2`; inside, an integral.
 - Tests: `sc_b24_draft.rs`, the lens about the bottom, middle and top, both ways, and half of it beside a kept flat.
-- Sampled: none. Retries: none. Slow-downs: one foot on each of the two faces per crease, and a longer net to fit.
+- Sampled: none. Retries: none. Slow-downs: one foot on each of the two faces per crease, and a longer net to fit. The
+  draft alone, release, millions of instructions (Sample / Prove), +5 degrees about the height given; the pin's beside it:
+
+  | case | before | after | pin |
+  |---|---|---|---|
+  | lens, 1.5 | 911 / 1,746 (6 faces) | 677 / 1,501 | 6,636 |
+  | lens, 0 | 909 / 1,706 | 898 / 1,640 | 8,949 |
+  | lens, 3 | refused, 337 / 604 | 972 / 1,809 | 5,417 |
+  | half lens, 1.5 | refused, 131 / 268 | 310 / 717 | 3,093 |
+  | half lens, 0 | 399 / 798 | 462 / 824 | 3,465 |
+  | half lens, 3 | refused, 127 / 259 | 465 / 859 | 2,978 |
+
+  The half lens about 0 built right before and now costs 16% more in Sample and 3% more in Prove.
