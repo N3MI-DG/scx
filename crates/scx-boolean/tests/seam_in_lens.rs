@@ -309,9 +309,9 @@ fn a_longer_rod_s_seam_in_the_lens_runs_through_the_shorter_one_s_caps() {
             rods(depth, [5.0; 2], [0.0, 1.0], [-30.0, -10.0], [60.0, 20.0]),
             [6, 12],
         ),
-        // Flush at the top, one face there: the longer rod's rim and its seam below the lens, the
-        // other's lower rim, the two lines, one arc in two pieces, and the top's rim in two arcs
-        // and the short rod's seam between them and its lower rim.
+        // Flush at the top, one face there. Edges: the longer rod's lower rim and its seam below
+        // the lens, the other's lower rim, the two lines, that end's arc in the seam's two pieces,
+        // and the top's two arcs. The short rod's seam parts one open wall and goes.
         // 0.2 of the lens's half angle.
         (
             rods(
@@ -321,7 +321,7 @@ fn a_longer_rod_s_seam_in_the_lens_runs_through_the_shorter_one_s_caps() {
                 [-30.0, -50.0],
                 [60.0, 80.0],
             ),
-            [5, 10],
+            [5, 9],
         ),
     ];
     sweep(pairs.map(|(rods, _)| rods));
