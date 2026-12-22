@@ -656,6 +656,11 @@ impl Walk<'_, '_> {
                 self.chain_push(end)?;
                 return Ok(());
             };
+            // The chart and the triangulation's plane differ on whether they cross: the lines may
+            // then meet outside either, even at a point already there, which is on neither.
+            if !sure {
+                return Err(self.arrangement());
+            }
             let spot = Spot {
                 from: ua,
                 off: [fraction * (ub.x - ua.x), fraction * (ub.y - ua.y)],
@@ -669,8 +674,6 @@ impl Walk<'_, '_> {
             // crossing is a point already there but for that, it is that point.
             let middle = match self.known(spot)? {
                 Some(k) => k,
-                // The chart and the triangulation's plane differ on whether they cross.
-                None if !sure => return Err(self.arrangement()),
                 None => self.add(spot)?,
             };
             if middle != at && middle != end && !nearer(self.uv(middle)?, ua, ub, self.scale) {
@@ -1800,6 +1803,38 @@ mod tests {
                     assert_eq!(guide[..], path.map(|p| surface.point(on(p))), "{u} {v}");
                 }
             }
+        }
+    }
+
+    /// Two guides 5/sqrt(218) of a unit in the last place apart, whose lines meet at an end of
+    /// one, outside the other. The triangulation's plane, the chart scaled by 4/3 and rounded,
+    /// has them cross: refused whichever comes first, not joined at that end.
+    #[test]
+    fn guides_that_cross_only_in_the_rounded_plane_are_refused() {
+        let (body, top) = block(true);
+        let far = FAR / 8.0;
+        let chart = [far, far + 0.75];
+        let b = recharted(&flattened(&body, top), top, chart, chart);
+        let at = |k: f64| far + 0.25 + k / 32768.0;
+        let ab = [[0.0, 0.0], [7.0, 13.0]];
+        let cd = [[2.0, 3.0], [6.0, 9.0]];
+        for paths in [[ab, cd], [cd, ab]] {
+            let guides = paths.map(|path| DisplayGuide {
+                face: face_index(top),
+                points: path
+                    .map(|[x, y]| DisplayGuidePoint::Surface(Point2::new(at(x), at(y))))
+                    .to_vec(),
+            });
+            for alone in &guides {
+                run(&b, core::slice::from_ref(alone)).unwrap();
+            }
+            assert_eq!(
+                run(&b, &guides),
+                Err(TessError::Unsupported(TessUnsupported::GuideArrangement {
+                    face: face_index(top),
+                })),
+                "{paths:?}"
+            );
         }
     }
 
