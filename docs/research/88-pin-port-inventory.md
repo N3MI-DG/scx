@@ -142548,3 +142548,17 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF6689 as built (2026-12-22): the nearest point of an ellipse arc at the joint of two pieces
+
+- `Segment::closest_param` solves an ellipse arc in pieces of at most a quarter turn. The two pieces that meet at a joint round the one value
+  there each its own way, so a place within that rounding of the joint could lie outside both, and an end was answered: 0.009 mm off for the
+  middle of an arc 0.018 mm long and 2.1e-5 high.
+- Every joint belongs to a piece now. A piece reports an end whose value is 0, and a place inside where its ends differ in sign. If neither
+  piece reports the joint, their values there are not 0; where the two differ in sign, the joint itself is the place, and it is added.
+  Where they agree nothing was missed. The joint is not added always: within 1e-12 of the nearest distance the lower parameter wins, and a
+  joint just before the true place would take its answer.
+- The pin samples 64 places and refines: on the same arc, held as its conic, it answers 0.5 and a distance of 1e-17 (pin 54472e42f5).
+- Tests: scx-planar `general_segments.rs` `a_point_nearest_at_the_joint_of_two_pieces_is_found`: that arc both ways round, and every joint
+  of 600 arcs of two to four pieces.
+- sampled: none. retries: none. slow-downs: one sign compared a joint, not measured.
