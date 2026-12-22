@@ -343,6 +343,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-closed-shell-invalid`](#law-round-closed-shell-invalid): a closed inward shell of a cone whose rim has a varying rolling-ball law round gives the right volume in a body that fails solidcore's own check.
 - [`law-round-shell-wall-folds`](#law-round-shell-wall-folds): a closed inward shell thicker than a varying rim round's least radius is refused, where the cavity is sharp there.
 - [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
+- [`pin-nurbs-nose-round-end-refused`](#pin-nurbs-nose-round-end-refused): a round that ends on a half-round nose is refused when the faces are exact NURBS, and built on the analytic faces.
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 - [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
@@ -5399,7 +5400,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: every one of them built, Full clean, within 2e-12 of the `face_mid` volume at the same size, in both modes.
 - Where the Turn's mitre lies on the seam (2 x 8, round 0.5, the seam on the 8-long face `a` of the way from its middle to the corner, the mitre at `a = 0.75`, either turn; t2 review 1218zzDZ): the pin `NoRoom` at every `a` from 0.74999 to 0.91 (builds 13/36/25 at the truth at 0.6); scx builds 11/29/19 at the truth for `a` within 5e-6 of 0.75 (the mitre within the zone of the seam), 11/30/20 elsewhere, both modes, and refuses (`Trim`) at 7e-6 and 1e-5 past it (built again at 1e-4), the seam crossing the next round's rail within the reach of the mitre but beyond the zone.
 - Row: PF5718 (scx's own refusal there, `blend_trim`, fixed). Evidence: scx-blend `tests/sphere_box_seam_corner.rs`; coord sweeps note `seam-corner-1.md`.
-- Seen: pin bbb1e5b47b.
+- solidcore (pin 4ea5c83307, case lab `sphere_box`): `corner` at 6 x 4, round 1 now builds at the truth; on the NURBS images of the same faces it is still refused (`Status`, point `corner_nurbs`). The other sizes and `face_near_corner` were not run at this pin; at 54472e42f5 `face_near_corner` was still `NoRoom` at eight of nine sizes.
+- Seen: pin bbb1e5b47b; 4ea5c83307 (NURBS faces).
 
 ### `sphere-seam-at-box-corner-round-volume`
 
@@ -5410,7 +5412,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 4239.461283779326, 10 faces, 22 edges, 13 vertices (the box's top and sides, the sphere, four tori mitred at the corners, the seam ending at the mitre), Full clean; within 1.1e-10 of the truth at every sweep point.
 - Row: none (scx right). Evidence: scx-blend `tests/sphere_box_seam_corner.rs` `a_sphere_seam_through_a_square_box_corner_meets_the_mitre`; coord picture `PF5718/corner-4x4.png`.
 - solidcore (pin 784a872481, the case lab's pin runner, Prove, 12-21 CI): the 4 x 4 box, round 0.5 now builds at the truth (volume within 5.3e-11 of scx's), 13 faces, 31 edges, 19 vertices, the shape the same as scx's split at the seam (`same_shape_split`): the volume is fixed upstream; the seam's extra faces stay (`pin-sphere-seam-adds-a-blend-face`). The case lab's `small_square_corner` expects the truth (row PF5975).
-- Seen: pin bbb1e5b47b.
+- solidcore (pin 4ea5c83307, case lab, Sample): the 4 x 4 corner is at the truth on analytic faces (4239.461283779); on their NURBS images it is still 6.7e-4 over (4239.461955488, point `small_square_corner_nurbs`).
+- Seen: pin bbb1e5b47b; 4ea5c83307 (NURBS faces).
 
 ### `sphere-box-capped-foot-round-refused`
 
@@ -5662,6 +5665,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Where it applies (both inputs): the end face F is a cylinder tangent to the plane P (through the vertex, square to the edge) along a sharp junction with one support W, and F's other edge at the vertex, its trace on the other support S, leaves on W's open side. Where that trace runs into the round's side, F is a wall standing across S's strip the round runs on (a boss over a top face, SolidCraft's WR-302; the #851 plate's concave R21 arc wall; a still ball's earlier round), and the round runs on to F as on both kernels. scx test `run_out::a_rail_s_end_past_its_side_circle_s_vertex_is_proved` (#556 at r 0.5) now ends on y = 8 too.
 - Row: PF6133 / PF6134 for scx; none for the pin. Seen: pin 040be9a512.
 
+### `pin-nurbs-nose-round-end-refused`
+
+**solidcore refuses to round the edge that ends on a half-round nose when the solid's faces are held as exact NURBS surfaces, though it rounds the same edge of the same solid held as cylinders and planes.**
+- Input (case lab `cylinder_out_of_nowhere`, `nurbs` on: every face of the second round's input an exact NURBS surface; the solid is that of `pin-round-end-follows-nose-cylinder`): `design_nurbs` (round 9), `arc_f2_3_nurbs` (the nose one face, round 3), `drafted_f2_3_nurbs` (that nose tilted 5 degrees, round 3).
+- Truth: the same solid in either form, so the same rounded body, ended on the nose's tangent plane: 135360.308292653, 135669.334937361 and 134035.450234 (closed forms, as in `pin-round-end-follows-nose-cylinder`).
+- solidcore (pin 4ea5c83307, Sample): `BlendFailed` at all three. On the analytic faces it builds the end on the continued cylinder. At pin 040be9a512 it built the two rounds of 3, at 135669.249806 and 134035.366609. `f2_3_nurbs` (the nose split along its top line, round 3) it builds, as the analytic one.
+- scx: builds the ledge at `design_nurbs` and `arc_f2_3_nurbs`; refuses `drafted_f2_3_nurbs` (`blend_finish`, row PF6135).
+- Row: none for the pin. Evidence: the case's points file.
+- Seen: pin 4ea5c83307.
+
 ### `pin-closing-groove-chamfer-end-set-by-box`
 
 **solidcore ends the chamfer of a narrow closing groove's two rims where its into-walls retry's construction box puts the end, not where the chamfer closes: at half 5 it leaves both rims sharp for the last 1.5 mm before each tip and cuts each chamfer off on a plane square to the opposite wall, one size along it from the root's end.**
@@ -5689,7 +5702,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 040be9a512, `scx-lab-pin run`, nurbs off): `Status` at 100 to 104, 258 and 260; `BlendFailed` at 92, 97, 98, 99 and 262; builds 4304.522871 at 94, 95, 96, 105 and beyond. With nurbs on it refuses from 85 to 104 and 258 to 265 (`TooLarge`, `NoRoom`, `BlendFailed`, `Status`), and at 120 (`BlendFailed`). Its open-round seam turn (#24782, `chain_seams::seam_turns_for_open_round`) is taken for a single edge only; for a chain it turns only cylinders none of whose other edges meet the chain, after a pass that failed across the seam, and the post's top rim meets the chain.
 - scx (PF6107): the open round's seam turn taken for the chain too (one connected, unbranched chain of one radius, an open path or a closed cycle: the post's two cut edges share both ends on the top rim; the seam turned to the middle of the widest gap clear of the chain and of the wall's other loops), decided before the blend, and a rail that still crosses such a seam refused (`SeamAcross`) rather than returned: Full clean at every seam (0 to 355 by 5, and 92 to 108, 256 to 268 by 1 or 2), 4304.522869, 6 faces. Before PF6107 scx returned an invalid body (`LoopsCross` x2) at 100 to 104, 256, 258 and 260, and refused (`blend_trim`) at 95, 98, 99, 262 and 265. The NURBS twin still refuses in the band (`blend_corner_solve`, as before; the twin's wall records no period, so its seam is not turned; row PF6147, its twin points `known PF6147`).
 - Row: none for the pin. Evidence: scx-blend `tests/seam_in_band.rs`; the case's points `seam_100`, `seam_260`; coord pictures `PF6107/post_cross_cut_seam-seam_100.png`.
-- Seen: pin 040be9a512.
+- Seen: pin 040be9a512; 4ea5c83307 builds the seam at 90 degrees on analytic faces (it refused `NoRoom` at 64e7045992) and still refuses it on NURBS faces (point `seam_90_nurbs`).
 
 ### `round-past-rod-end-refused`
 
@@ -5929,7 +5942,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the same solid in either form, so the same rounded body.
 - solidcore: `BlendFailed` (`Unported` for the constant law on the arc) on the twin of 31 points whose analytic form it builds.
 - scx: builds most of the twins as the analytic form; those it refuses are known failures with rows in `variable_fillets.points`.
-- Row: none for the pin. Seen: pin 784a872481.
+- solidcore (pin 4ea5c83307): it now builds 15 of them, each agreeing with its analytic form in the case lab; 16 points are still refused.
+- Row: none for the pin. Seen: pin 784a872481; 4ea5c83307 (fewer points).
 
 ### `log-of-a-whole-power`
 

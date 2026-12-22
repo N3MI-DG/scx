@@ -1,5 +1,5 @@
 points 1
-pin 3be001b3ab
+pin 4ea5c83307
 
 point groove_only
   note The V-groove in the sphere, no blend.
@@ -814,7 +814,7 @@ point rod_plane
   param s 0.3
   param tilt 0.0
   param zA 8.0
-  pin {"area":3759.81566539977,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027855}
+  pin {"area":3759.8156653997703,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027858}
   expect known
   scx {"area":3765.2412020512534,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.790712705912}
 
@@ -831,7 +831,7 @@ point rod_plane_nurbs
   param s 0.3
   param tilt 0.0
   param zA 8.0
-  pin {"area":3759.8154050031358,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027857}
+  pin {"area":3759.8154050031358,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027855}
   expect known
   scx {"area":3765.2412945196334,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.790712705915}
 
@@ -848,7 +848,7 @@ point rod_plane_prove
   param s 0.3
   param tilt 0.0
   param zA 8.0
-  pin {"area":3759.81566539977,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027855}
+  pin {"area":3759.8156653997703,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027858}
   expect known
   scx {"area":3765.2413128408703,"edges":6,"faces":4,"outcome":"clean","rank":4,"vertices":4,"volume":15078.790726430845}
 
@@ -865,7 +865,7 @@ point rod_plane_prove_nurbs
   param s 0.3
   param tilt 0.0
   param zA 8.0
-  pin {"area":3759.815407628166,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027848}
+  pin {"area":3759.8154076281585,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027846}
   expect known
   scx {"area":3765.2412945196334,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.790712705915}
 
@@ -882,7 +882,7 @@ point rod_plane_5
   param s 0.3
   param tilt 0.0
   param zA 8.0
-  pin {"area":3175.577062750721,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.45448286732}
+  pin {"area":3175.57706275072,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.454482867319}
   expect known
   scx {"area":3176.4551528106463,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":12783.883296560096}
 
@@ -899,7 +899,7 @@ point rod_plane_5_nurbs
   param s 0.3
   param tilt 0.0
   param zA 8.0
-  pin {"area":3175.5767668753556,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.454482867319}
+  pin {"area":3175.5767668753565,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.454482867319}
   expect known
   scx {"area":3176.4552157460757,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":12783.883296560087}
 
