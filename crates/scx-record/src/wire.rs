@@ -96,7 +96,16 @@ use crate::tag::{SlotKind, Tag};
 ///   so a support of theirs with a lead is refused (`ReadCause::FirstLeadOnly`) rather than
 ///   read as another definition; so are the two tags in a record of any version. A support
 ///   with no lead reads as before.
-pub const FORMAT_VERSION: u16 = 24;
+/// - 27: (25 and 26 are rows PF6347 and PF6359, which land first)
+///   records more of each lead, behind the side tags 10 and 11 (`front_leads_sided`,
+///   `back_leads_sided`), whose list holds a chain per lead: its length, then each lead of it
+///   outermost first (row PF1992: `RolledOff::before`, a roll-on piece that rolls on again).
+///   Each lead of a chain has the side of its seam its face lies on after the seam's interval
+///   (row PF5695: `RolledOff::fin`, a sense), and after the lead whether its seam ends at a
+///   vertex a station passes through (row PF5629: `RolledOff::vertex`) and, if so, the
+///   station's spine parameter and whether the vertex is the seam span's end. Version 24's
+///   lists (tags 4 and 5) wrote no side, so they are refused (`ReadCause::UnsidedLead`).
+pub const FORMAT_VERSION: u16 = 27;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

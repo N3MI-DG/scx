@@ -39,12 +39,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
     Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit,
-    NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, Section, Side, Size, SmoothOrder,
-    SpanClaim, Spine, Support, Undecided,
+    NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section, Side, Size,
+    SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
-use crate::error::{ReadCause, ReadError, WriteError};
+use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, surface_at};
 use crate::tag::Tag;
 use crate::tags;
@@ -61,11 +61,17 @@ tags! {
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
-        /// Since format version 24: a list of the faces rolled off, at least one, in the
-        /// order [`Support::led_by`] added them (row `PF6336`).
+        /// Format version 24: a list of every face rolled off, with no side of its seam
+        /// ([`RolledOff::fin`], row `PF5695`), so refused on read ([`ReadCause::UnsidedLead`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
         BackLeads = 5, "back_leads";
+        /// Since format version 27: a list of the faces rolled off, at least one, in the
+        /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
+        /// itself rolled off after ([`put_chain`], row `PF1992`).
+        FrontLeadsSided = 10, "front_leads_sided";
+        /// [`SideTag::FrontLeadsSided`] on the back.
+        BackLeadsSided = 11, "back_leads_sided";
     }
 }
 
@@ -122,18 +128,19 @@ tags! {
 }
 
 fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
-    WriteError::new(w.at(), crate::error::WriteCause::NoRecord { record })
+    WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 
-/// The surface, the side's tag, then the rail; on a led support ([`SideTag::FrontLeads`],
-/// [`SideTag::BackLeads`]) the list of every face rolled off after it ([`put_lead`]), in
-/// order (row `PF6336`: before, only the first was written, and a link led past both its
+/// The surface, the side's tag, then the rail; on a led support
+/// ([`SideTag::FrontLeadsSided`], [`SideTag::BackLeadsSided`]) the list of every face rolled
+/// off after it ([`put_chain`]), in order (row `PF6336`: before, only the first was written, and a link led past both its
 /// ends read back led past one). A lead whose surface or seam has no record refuses with
-/// [`crate::error::WriteCause::NoRecord`], so a cache replays the operation rather than store
+/// [`WriteCause::NoRecord`], so a cache replays the operation rather than store
 /// a support without it (row `PF5550`). Format versions 21 to 23's one lead
 /// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) is refused whatever the record's version
 /// ([`ReadCause::FirstLeadOnly`]): it may be the first of several, and a list of one is the
-/// one spelling of a support with one lead. An empty list is no writer's spelling and is
+/// one spelling of a support with one lead; version 24's list ([`SideTag::FrontLeads`],
+/// [`SideTag::BackLeads`]) is refused likewise ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is
 /// refused ([`ReadCause::NonCanonical`]).
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
@@ -142,14 +149,14 @@ impl Record for Support {
         w.tag(match (self.side(), leads.is_empty()) {
             (Side::Front, true) => SideTag::Front,
             (Side::Back, true) => SideTag::Back,
-            (Side::Front, false) => SideTag::FrontLeads,
-            (Side::Back, false) => SideTag::BackLeads,
+            (Side::Front, false) => SideTag::FrontLeadsSided,
+            (Side::Back, false) => SideTag::BackLeadsSided,
         });
         self.rail().put(w)?;
         if leads.is_empty() {
             Ok(())
         } else {
-            w.list(leads, |w, lead| put_lead(w, lead))
+            w.list(leads, |w, lead| put_chain(w, lead))
         }
     }
 
@@ -162,8 +169,11 @@ impl Record for Support {
             SideTag::FrontLed | SideTag::BackLed => {
                 return Err(ReadError::new(at, ReadCause::FirstLeadOnly));
             }
-            SideTag::FrontLeads => (Side::Front, true),
-            SideTag::BackLeads => (Side::Back, true),
+            SideTag::FrontLeads | SideTag::BackLeads => {
+                return Err(ReadError::new(at, ReadCause::UnsidedLead));
+            }
+            SideTag::FrontLeadsSided => (Side::Front, true),
+            SideTag::BackLeadsSided => (Side::Back, true),
         };
         let rail = Curve2::take(r)?;
         let support = Self::new(Arc::new(surface), side, rail);
@@ -171,7 +181,7 @@ impl Record for Support {
             return Ok(support);
         }
         let at = r.at();
-        let leads = r.list(take_lead)?;
+        let leads = r.list(take_chain)?;
         if leads.is_empty() {
             return Err(ReadError::new(
                 at,
@@ -185,13 +195,15 @@ impl Record for Support {
 }
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
-/// the seam's parameter interval, the seed's `uv`, then whether it is rolled off only past a
-/// joint and, if so, the joint's spine parameter and whether past means after it.
+/// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
+/// a sense, row `PF5695`, format version 27), the seed's `uv`, then whether it is rolled off
+/// only past a joint and, if so, the joint's spine parameter and whether past means after it.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     lead.surface.put(w)?;
     lead.seam.put(w)?;
     w.f64(lead.span[0])?;
     w.f64(lead.span[1])?;
+    crate::geom::put_sense(w, lead.fin);
     w.f64(lead.seed.x)?;
     w.f64(lead.seed.y)?;
     w.bool(lead.past.is_some());
@@ -200,6 +212,77 @@ fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
         w.bool(after);
     }
     Ok(())
+}
+
+/// The most leads in one chain ([`RolledOff::before`]) a record is read with: a roll-on
+/// chains at most eight pieces (scx-blend's `MOST_PIECES`), each one lead more; a longer
+/// chain is refused ([`ReadCause::TooMany`]) before anything is read of it.
+const MOST_LEADS: u32 = 16;
+
+/// One entry of a support's leads (row `PF1992`): the length of its chain
+/// ([`RolledOff::before`]; 1 where the spine's point lies on its face), then each lead
+/// outermost first ([`put_lead`]), each followed by whether a vertex follows
+/// ([`RolledOff::vertex`]) and, if so, its spine parameter and end. A chain past
+/// [`MOST_LEADS`] is refused ([`WriteCause::TooMany`], t2 1218zzBX): its reader refuses it,
+/// so written it would be a record that does not read back. Collecting stops at the lead
+/// past the cap.
+fn put_chain<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+    let mut chain = vec![lead];
+    while let Some(earlier) = chain.last().and_then(|l| l.before.as_deref()) {
+        chain.push(earlier);
+        if u32::try_from(chain.len()).map_or(true, |n| n > MOST_LEADS) {
+            return Err(WriteError::new(
+                w.at(),
+                WriteCause::TooMany {
+                    count: chain.len(),
+                    limit: MOST_LEADS,
+                },
+            ));
+        }
+    }
+    w.count(chain.len())?;
+    for l in chain {
+        put_lead(w, l)?;
+        w.bool(l.vertex.is_some());
+        if let Some(v) = l.vertex {
+            w.f64(v.t)?;
+            w.bool(v.at_end);
+        }
+    }
+    Ok(())
+}
+
+/// The chain [`put_chain`] wrote, its leads linked innermost first; a chain longer than
+/// [`MOST_LEADS`] or of no lead is refused ([`ReadCause::TooMany`], [`ReadCause::Truncated`]).
+fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let at = r.at();
+    let count = r.u32()?;
+    if count > MOST_LEADS {
+        return Err(ReadError::new(
+            at,
+            ReadCause::TooMany {
+                count,
+                limit: MOST_LEADS,
+            },
+        ));
+    }
+    let mut leads = Vec::new();
+    for _ in 0..count {
+        let mut lead = take_lead(r)?;
+        if r.bool()? {
+            lead.vertex = Some(SeamVertex {
+                t: r.f64()?,
+                at_end: r.bool()?,
+            });
+        }
+        leads.push(lead);
+    }
+    let mut inner: Option<RolledOff> = None;
+    while let Some(mut lead) = leads.pop() {
+        lead.before = inner.take().map(Arc::new);
+        inner = Some(lead);
+    }
+    inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
 /// The face rolled off [`put_lead`] wrote; an inverted seam interval is refused
@@ -212,6 +295,7 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     if span[0] > span[1] {
         return Err(ReadError::new(at, ReadCause::BadInterval));
     }
+    let fin = crate::geom::take_sense(r)?;
     let seed = Point2::new(r.f64()?, r.f64()?);
     let past = if r.bool()? {
         Some((r.f64()?, r.bool()?))
@@ -222,8 +306,11 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
         surface: Arc::new(surface),
         seam,
         span,
+        fin,
         seed,
         past,
+        vertex: None,
+        before: None,
     })
 }
 

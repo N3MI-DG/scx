@@ -29,12 +29,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_record::{
-    Limits, ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer,
+    Limits, ReadCause, ReadError, Reader, Record, Sink, Source, TextReader, TextWriter, WriteCause,
+    WriteError, Writer,
 };
 use scx_surface::blend::{
     Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
-    RolledOff, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support,
-    Undecided,
+    RolledOff, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache,
+    Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, Surface,
@@ -360,8 +361,11 @@ fn held(lead: Option<bool>) -> Blend {
         surface: Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, 1.0))),
         seam: x_line(Point3::ORIGIN),
         span: [-2.0, 12.0],
+        fin: Sense::Forward,
         seed: Point2::new(0.25, -0.5),
         past: past.then_some((5.0, true)),
+        vertex: None,
+        before: None,
     };
     Blend::new(
         [a.led_by(off), b],
@@ -440,8 +444,11 @@ fn held_past_both_ends() -> Blend {
         surface: Arc::new(plane(Point3::ORIGIN, normal)),
         seam: x_line(Point3::ORIGIN),
         span,
+        fin: Sense::Forward,
         seed,
         past: Some(past),
+        vertex: None,
+        before: None,
     };
     Blend::new(
         [
@@ -467,7 +474,7 @@ fn held_past_both_ends() -> Blend {
 }
 
 /// Row `PF6336`: a support led past both its ends ([`Support::leads`], row `PF6113`) keeps
-/// both leads, in order, through a record (format version 24), in both encodings, so the
+/// both leads, in order, through a record (since format version 24), in both encodings, so the
 /// blend read is the blend built. Before, only the first lead was written, silently: the
 /// support read back led past its start alone, another definition (past 5 its stations
 /// were the plain chamfer's).
@@ -493,28 +500,72 @@ fn a_support_led_past_both_ends_keeps_both_leads() {
     }
 }
 
+/// A lead as format versions 21 to 24 wrote it: no side of its seam, no vertex, no chain.
+fn put_unsided<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+    lead.surface.put(w)?;
+    lead.seam.put(w)?;
+    for x in [lead.span[0], lead.span[1], lead.seed.x, lead.seed.y] {
+        w.f64(x)?;
+    }
+    w.bool(lead.past.is_some());
+    if let Some((joint, after)) = lead.past {
+        w.f64(joint)?;
+        w.bool(after);
+    }
+    Ok(())
+}
+
+/// The bytes and words of a led support spelled with the side tag `tag` (`word`) and its
+/// leads unsided: all of them behind their count where `counted` (format version 24), else
+/// the first alone (versions 21 to 23, row `PF6336`).
+fn unsided(s: &Support, tag: u8, word: &str, counted: bool) -> (Vec<u8>, String) {
+    fn leads<S: Sink>(w: &mut S, s: &Support, counted: bool) {
+        if counted {
+            w.list(s.leads(), |w, l| put_unsided(w, l)).unwrap();
+        } else {
+            put_unsided(w, s.lead().unwrap()).unwrap();
+        }
+    }
+    let mut w = Writer::new();
+    leads(&mut w, s, counted);
+    let bytes = [bin(s.surface()), vec![tag], bin(s.rail()), w.finish()].concat();
+    let mut w = TextWriter::new();
+    leads(&mut w, s, counted);
+    let tail = w.finish();
+    let text = [&words(s.surface()), word, &words(s.rail()), tail.trim_end()].join(" ");
+    (bytes, text)
+}
+
 /// The bytes and words format versions 21 to 23 wrote for a led support (row `PF6336`): its
 /// first lead alone, behind the side tags 2 and 3 (`front_led`, `back_led`), with no count.
 fn first_lead_only(s: &Support) -> (Vec<u8>, String) {
-    let one = Support::new(s.shared().clone(), s.side(), s.rail().clone())
-        .led_by(s.lead().unwrap().clone());
-    let (tag, new, old) = match s.side() {
-        Side::Front => (2, "front_leads", "front_led"),
-        Side::Back => (3, "back_leads", "back_led"),
-    };
-    let mut bytes = bin(&one);
-    let at = bin(s.surface()).len();
-    let count = at + 1 + bin(s.rail()).len();
-    assert_eq!(bytes[at], tag + 2);
-    bytes[at] = tag;
-    assert_eq!(
-        bytes.drain(count..count + 4).collect::<Vec<_>>(),
-        [1, 0, 0, 0]
-    );
-    let (now, rail) = (words(&one), words(s.rail()));
-    let new = format!("{new} {rail} 1 ");
-    assert_eq!(now.matches(&new).count(), 1, "{now}");
-    (bytes, now.replacen(&new, &format!("{old} {rail} "), 1))
+    match s.side() {
+        Side::Front => unsided(s, 2, "front_led", false),
+        Side::Back => unsided(s, 3, "back_led", false),
+    }
+}
+
+/// Row `PF5695`: format version 24 wrote every lead but not the side of its seam each face lies
+/// on ([`RolledOff::fin`]), behind the side tags 4 and 5. Two supports that differ in that side
+/// alone have the same bytes there, so they are refused by name in both encodings.
+#[test]
+fn a_support_of_version_24_with_unsided_leads_is_refused() {
+    let two = held_past_both_ends();
+    let front = two.supports()[0].clone();
+    let back = Support::new(front.shared().clone(), Side::Back, front.rail().clone())
+        .led_by_all(front.leads().to_vec());
+    for (s, tag, word) in [(&front, 4, "front_leads"), (&back, 5, "back_leads")] {
+        let (bytes, old) = unsided(s, tag, word, true);
+        let at = [bin(s.surface()).len(), words(s.surface()).len() + 1];
+        for (e, at) in [
+            (from_bin::<Support>(&bytes).unwrap_err(), at[0]),
+            (from_txt::<Support>(&format!("{old}\n")).unwrap_err(), at[1]),
+        ] {
+            assert!(matches!(e.cause, ReadCause::UnsidedLead), "{e:?}");
+            assert_eq!((e.name(), e.at), ("unsided_lead", at));
+        }
+        assert_eq!(&from_bin::<Support>(&bin(s)).unwrap(), s);
+    }
 }
 
 /// Row `PF6336`: format versions 21 to 23 wrote a led support's first lead alone, so a support
@@ -561,7 +612,7 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
         assert_eq!(&from_bin::<Support>(&bin(s)).unwrap(), s);
         assert_eq!(&from_txt::<Support>(&txt(s)).unwrap(), s);
         let (now, rail) = (words(s), words(s.rail()));
-        let cut = now.find(&format!("_leads {rail} 1 ")).unwrap() + "_leads ".len();
+        let cut = now.find(&format!("_leads_sided {rail} 1 ")).unwrap() + "_leads_sided ".len();
         let none = format!("{}{rail} 0\n", &now[..cut]);
         let e = from_txt::<Support>(&none).unwrap_err();
         assert!(
@@ -574,6 +625,210 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
             "{e:?}"
         );
     }
+}
+
+/// Row `PF5695`: a lead keeps the side of its seam its face lies on ([`RolledOff::fin`]: the
+/// length along a led section is signed by it) through a record, in both encodings, either
+/// sense (format version 27, side tags 10 and 11).
+#[test]
+fn a_lead_keeps_its_side_of_the_seam() {
+    for fin in [Sense::Forward, Sense::Reversed] {
+        let led = held(Some(false));
+        // the unled supports: `led_by` adds a lead (row PF6113)
+        let [a, b] = held(None).supports().clone();
+        let mut lead = led.supports()[0].lead().unwrap().clone();
+        lead.fin = fin;
+        let blend = Blend::new(
+            [a.led_by(lead), b],
+            led.spine().clone(),
+            led.size(),
+            led.section(),
+        )
+        .unwrap();
+        round_trip(&blend);
+        let t = txt(&blend);
+        assert_eq!(t.matches("front_leads_sided").count(), 1, "{t}");
+        for back in [
+            from_bin::<Blend>(&bin(&blend)).unwrap(),
+            from_txt::<Blend>(&t).unwrap(),
+        ] {
+            assert_eq!(back.supports()[0].lead().map(|l| l.fin), Some(fin));
+        }
+    }
+}
+
+/// Format version 22's body of the leaning wall's held chamfer (lean -3, row PF5550: the top
+/// link's foot rolled off the round, its support led with side tag 2, `front_led`, and no
+/// side), written in text and binary by main f08d0fc324 before the side was recorded.
+const FORMAT_22_LEAD_TEXT: &str = include_str!("data/body_v22_held_lead.txt");
+const FORMAT_22_LEAD_HEX: &str = include_str!("data/body_v22_held_lead.hex");
+
+/// Rows `PF5695` and `PF6336` (t2 1221zzOP: real historical headers): a body main wrote at
+/// format version 22 with a lead is refused, `ReadCause::FirstLeadOnly`, from its own text and bytes,
+/// headers and all, not read as another definition (whether
+/// there were more leads, and which side the led length is signed by, are not in the record).
+#[test]
+fn a_version_22_body_with_a_lead_is_refused() {
+    let text = FORMAT_22_LEAD_TEXT;
+    let hex = FORMAT_22_LEAD_HEX.trim();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    assert!(text.starts_with("SCXB 22 "), "{}", &text[..12]);
+    assert_eq!(&bytes[4..6], &22_u16.to_le_bytes());
+    assert!(
+        text.contains("front_led") || text.contains("back_led"),
+        "no lead in the record"
+    );
+    let doc = Document::default();
+    for (what, read) in [
+        ("text", scx_record::read_text(text, &doc, Limits::default())),
+        (
+            "binary",
+            scx_record::decode(&bytes, &doc, Limits::default()),
+        ),
+    ] {
+        let e = read.unwrap_err();
+        assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{what}: {e:?}");
+        assert_eq!(e.name(), "first_lead_only", "{what}");
+    }
+}
+
+/// Row `PF5629`: a lead whose seam ends at a vertex a station passes through
+/// ([`SeamVertex`]: the roll-on piece's End plane at an open end on the seam's vertex, where the
+/// section has nothing on the face rolled off) keeps that vertex through a record (format
+/// version 27), in both encodings: dropped, the station there would read
+/// the seam again and refuse, another definition. Either end of the span, either side.
+#[test]
+fn a_lead_ending_at_a_seam_vertex_round_trips() {
+    for at_end in [false, true] {
+        let led = held(Some(false));
+        // the unled supports: `led_by` adds a lead (row PF6113)
+        let [a, b] = held(None).supports().clone();
+        let mut lead = led.supports()[0].lead().unwrap().clone();
+        lead.vertex = Some(SeamVertex { t: 12.0, at_end });
+        let blend = Blend::new(
+            [a.led_by(lead), b],
+            led.spine().clone(),
+            led.size(),
+            led.section(),
+        )
+        .unwrap();
+        round_trip(&blend);
+        let t = txt(&blend);
+        for back in [
+            from_bin::<Blend>(&bin(&blend)).unwrap(),
+            from_txt::<Blend>(&t).unwrap(),
+        ] {
+            assert_eq!(back.supports()[0].lead(), blend.supports()[0].lead());
+            assert_eq!(
+                back.supports()[0].lead().and_then(|l| l.vertex),
+                Some(SeamVertex { t: 12.0, at_end })
+            );
+        }
+    }
+}
+
+/// Row `PF1992`: a lead rolled off a face that was itself rolled off another
+/// ([`RolledOff::before`]: a roll-on piece that rolls on again) keeps its whole chain through
+/// a record (format version 27), in both encodings, each lead's vertex
+/// with it: dropped, the station would measure from the face rolled off alone, another
+/// definition.
+#[test]
+fn a_chain_of_leads_round_trips() {
+    let led = held(Some(false));
+    // the unled supports: `led_by` adds a lead (row PF6113)
+    let [a, b] = held(None).supports().clone();
+    let first = led.supports()[0].lead().unwrap().clone();
+    let mut earliest = first.clone();
+    earliest.vertex = Some(SeamVertex {
+        t: -2.0,
+        at_end: false,
+    });
+    let middle = RolledOff {
+        span: [0.0, 10.0],
+        before: Some(Arc::new(earliest)),
+        ..first.clone()
+    };
+    let outer = RolledOff {
+        seed: Point2::new(0.5, -1.0),
+        before: Some(Arc::new(middle)),
+        ..first
+    };
+    let blend = Blend::new(
+        [a.led_by(outer), b],
+        led.spine().clone(),
+        led.size(),
+        led.section(),
+    )
+    .unwrap();
+    round_trip(&blend);
+    let t = txt(&blend);
+    for back in [
+        from_bin::<Blend>(&bin(&blend)).unwrap(),
+        from_txt::<Blend>(&t).unwrap(),
+    ] {
+        assert_eq!(back.supports()[0].lead(), blend.supports()[0].lead());
+        let depth = core::iter::successors(back.supports()[0].lead(), |l| l.before.as_deref());
+        assert_eq!(depth.count(), 3);
+    }
+}
+
+/// t2 1218zzBX: a chain of leads is written only where it reads back. Sixteen leads (the
+/// reader's cap, a roll-on of eight pieces each one lead more) round-trip in both encodings;
+/// seventeen are refused by both writers (`WriteCause::TooMany`), not written into a record
+/// whose readers refuse it (`ReadCause::TooMany`).
+#[test]
+fn a_chain_of_leads_past_the_cap_is_not_written() {
+    let led = held(Some(false));
+    // the unled supports: `led_by` adds a lead (row PF6113)
+    let [a, b] = held(None).supports().clone();
+    let first = led.supports()[0].lead().unwrap().clone();
+    let chain = |n: usize| {
+        let mut lead = first.clone();
+        for _ in 1..n {
+            lead = RolledOff {
+                before: Some(Arc::new(lead)),
+                ..first.clone()
+            };
+        }
+        Blend::new(
+            [a.clone().led_by(lead), b.clone()],
+            led.spine().clone(),
+            led.size(),
+            led.section(),
+        )
+        .unwrap()
+    };
+    let at_cap = chain(16);
+    round_trip(&at_cap);
+    for back in [
+        from_bin::<Blend>(&bin(&at_cap)).unwrap(),
+        from_txt::<Blend>(&txt(&at_cap)).unwrap(),
+    ] {
+        let depth = core::iter::successors(back.supports()[0].lead(), |l| l.before.as_deref());
+        assert_eq!(depth.count(), 16);
+    }
+    let past = chain(17);
+    let mut w = Writer::new();
+    let e = past.put(&mut w).unwrap_err();
+    assert_eq!(
+        e.cause,
+        WriteCause::TooMany {
+            count: 17,
+            limit: 16
+        }
+    );
+    let mut w = TextWriter::new();
+    let e = past.put(&mut w).unwrap_err();
+    assert_eq!(
+        e.cause,
+        WriteCause::TooMany {
+            count: 17,
+            limit: 16
+        }
+    );
 }
 
 /// Row `PF5550`: format version 20 wrote a held chamfer (`Size::Chords`, size tag 6) with no

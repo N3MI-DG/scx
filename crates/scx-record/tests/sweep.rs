@@ -863,7 +863,7 @@ fn a_parallel_carry_written_before_pf5873_keeps_its_meaning() {
 const FORMAT_22_SWEEP_TEXT: &str = include_str!("data/body_v22_sweep_parallel_start.txt");
 const FORMAT_22_SWEEP_HEX: &str = include_str!("data/body_v22_sweep_parallel_start.hex");
 
-/// t2 1221zzOP: version 24 keeps version 22's sweep carry readable. The body main wrote at
+/// t2 1221zzOP: today's version keeps version 22's sweep carry readable. The body main wrote at
 /// format version 22 reads from its own text and bytes, headers and all, and writes the same
 /// record again under today's header.
 #[test]
