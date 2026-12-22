@@ -120,13 +120,13 @@ fn a_round_past_the_base_is_refused() {
 }
 
 /// The chamfers fit until the arc's foot reaches the base at the wall's highest place: the wall
-/// is `(3 - 0.3 y) / cos 20` = 8.639 long there. Volumes by one ball, as below.
+/// is `(3 - 0.3 y) / cos 20` = 8.635 long there. Volumes by one ball, as below.
 #[test]
 fn chamfers_build_to_the_walls_length() {
     let b = body();
     let both = edges(&b, &picks());
     let most = picks()[0][2] / fmath::cos(20f64.to_radians());
-    assert!((most - 8.639).abs() < 5e-4, "{most}");
+    assert!((most - 8.635).abs() < 5e-4, "{most}");
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for (d, truth) in [(4.0, 3_071.548_4), (8.0, 1_837.331_1)] {
             let out = blended(&b, &both, flat(d), proofs).unwrap();
