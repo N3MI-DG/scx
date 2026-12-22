@@ -38,7 +38,7 @@ pub struct Jets<'a, const D: usize, const N: usize> {
 #[derive(Debug, Clone, Default)]
 struct Bases<const N: usize> {
     /// Each basis is written once: the others say its place here.
-    bases: Vec<BasisJet<N>>,
+    read: Vec<BasisJet<N>>,
     /// The last one computed.
     last: Option<((u64, Approach), usize)>,
     /// Those kept, by parameter bits and side.
@@ -90,16 +90,16 @@ impl<const N: usize> Bases<N> {
         } else {
             // The last basis's span is where a walk or a quadrature's next node most often
             // lies: tried first, it spares the search.
-            let near = self.last.and_then(|(_, at)| self.bases.get(at));
+            let near = self.last.and_then(|(_, at)| self.read.get(at));
             let b = match near {
                 Some(l) => s.basis_jet_near::<N>(axis, t, side, l.span())?,
                 None => s.basis_jet_at::<N>(axis, t, side)?,
             };
-            let at = self.bases.len().min(KEPT);
-            if let Some(past) = self.bases.get_mut(at) {
+            let at = self.read.len().min(KEPT);
+            if let Some(past) = self.read.get_mut(at) {
                 *past = b;
             } else {
-                self.bases.push(b);
+                self.read.push(b);
             }
             if at < KEPT {
                 self.kept.insert(key, at);
@@ -107,7 +107,7 @@ impl<const N: usize> Bases<N> {
             self.last = Some((key, at));
             at
         };
-        self.bases.get(at).ok_or(NurbsSurfaceError::Defect {
+        self.read.get(at).ok_or(NurbsSurfaceError::Defect {
             why: "a basis just kept was not found",
         })
     }
