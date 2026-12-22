@@ -22,7 +22,7 @@ use scx_brep::{
     Brep, Document, FaceId,
     op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings, WarningKind},
 };
-use scx_local::Motion;
+use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal};
 use scx_num::{
     Accuracy,
     budget::{Budget, Stop},
@@ -612,7 +612,7 @@ fn a_chamfer_moved_out_past_its_ridge_closes() {
 /// second ball's own farthest point toward the chamfer is past the chamfer's plane, but the
 /// recess is not: it opens through the side wall by a whole circle, in two arcs at the
 /// ball's seam. Raised to open through the top as well, by part of a circle, it is not read
-/// there, and the move is refused or right.
+/// there, and the move is right or refused for the gap it leaves, never for another cause.
 #[test]
 fn a_chamfer_closes_beside_a_second_recess_that_does_not_reach_it() {
     let doc = Document::default();
@@ -651,13 +651,18 @@ fn a_chamfer_closes_beside_a_second_recess_that_does_not_reach_it() {
                 let ask = Motion::Offset(mm(1.2 + 0.5_f64.sqrt() + past));
                 let done = match direct::move_faces(&inward.body, &[*lid], ask, cx) {
                     Ok(done) => done,
-                    Err(e) => {
-                        assert!(!whole, "{at}: {e:?}");
+                    Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                        ReplaceRefusal::GapDoesNotClose { .. },
+                    )))) if !whole => {
                         continue;
                     }
+                    Err(e) => panic!("{at}: {e:?}"),
                 };
                 let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
-                assert!(c.is_clean(), "{at}: {c:?}");
+                assert!(
+                    c.is_clean() && c.class == scx_check::Class::Solid,
+                    "{at}: {c:?}"
+                );
                 assert!(done.changes.faces.kept(*lid).is_empty(), "{at}");
                 let v = volume(&done.body);
                 assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");

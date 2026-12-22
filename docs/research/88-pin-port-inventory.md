@@ -144364,7 +144364,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
   recess 1.55x, the breakthroughs 68x of main; all below the pin).
 
-## PF6506 as built (12-22, area-bevel-close-3): a chamfer moved out to its ridge or past it closes
+## PF6506 as built (12-22, area-bevel-close-4): a chamfer moved out to its ridge or past it closes
 
 - Main's `direct::vanish` (PR #211) closes a chamfer no recess touches, by deleting it. `direct::return_bevel` closes one
   that meets a ball recess (the prism up to the ridge less the ball, joined to the body), and now also one with the
