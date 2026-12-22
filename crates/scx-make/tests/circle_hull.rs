@@ -348,7 +348,7 @@ fn just_inside_the_limits_it_is_made() {
         });
         pairs.push(Pair {
             a: [0.0, 10.0 - d, 10.0],
-            b: [8.0, 0.0, 10.0],
+            b: [10.0, 0.0, 10.0],
             lean: 1.3,
         });
         pairs.push(Pair {
@@ -359,7 +359,12 @@ fn just_inside_the_limits_it_is_made() {
     }
     for p in pairs {
         let [a, b] = [p.a, p.b];
-        let nested = b[0] - b[2] > a[0] - a[2] && b[0] + b[2] < a[0] + a[2];
+        let ends = |c: [f64; 3]| {
+            let half = (c[2] * c[2] - c[1] * c[1]).sqrt();
+            [c[0] - half, c[0] + half]
+        };
+        let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
+        let nested = b0 > a0 && b1 < a1;
         if nested {
             assert!(matches!(
                 shape_of(&p.circles()),

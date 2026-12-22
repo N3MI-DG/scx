@@ -366,6 +366,26 @@ fn row(arc: &Arc, cubics: &[Cubic], ends: [Point3; 2]) -> Row {
         }
     }
     let [first, last] = ends.map(|p| [p.x, p.y, p.z]);
+    // Where the contact stands still the first two control points are one point, exactly: a
+    // difference left by rounding would be read as a direction there.
+    let rests = |q: Option<&Cubic>, at: [usize; 2]| {
+        q.is_some_and(|q| {
+            at.map(|i| q.get(i))
+                .windows(2)
+                .all(|w| w.first() == w.last())
+        })
+    };
+    if rests(cubics.first(), [0, 1])
+        && let (Some(p), Some(w)) = (out.points.get_mut(1), out.weights.get_mut(1))
+    {
+        (*p, *w) = (first, 1.0);
+    }
+    if rests(cubics.last(), [2, 3])
+        && let Some(n) = out.points.len().checked_sub(2)
+        && let (Some(p), Some(w)) = (out.points.get_mut(n), out.weights.get_mut(n))
+    {
+        (*p, *w) = (last, 1.0);
+    }
     if let Some(p) = out.points.first_mut() {
         *p = first;
     }
