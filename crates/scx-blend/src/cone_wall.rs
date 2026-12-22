@@ -314,7 +314,7 @@ pub(crate) fn cone_wall(
             let far = (face.rails().iter())
                 .filter_map(FaceRail::bound)
                 .fold(0.0, f64::max);
-            match crate::crease_sheet::record_sampled(done.body, basis, far, &made, cx)? {
+            match crate::crease_sheet::record_sampled(&done.body, basis, far, &made, cx)? {
                 Some(b) => b,
                 None => return Ok(None),
             }
