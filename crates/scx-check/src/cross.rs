@@ -2036,7 +2036,7 @@ fn pair<'n, 'b: 'n>(
         // side and the intersector refuses it (row PF6567). A witness lies within the
         // allowance of each face, and each face's rim within it of the rim's edges.
         if check_contact && at_corners.is_empty() {
-            match parted::parted([a, b], [ea, eb], 4.0 * allowed, budget, stop) {
+            match parted::parted([a, b], [ea, eb], 4.0 * allowed, parted::PAIRS, budget, stop) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(h) => return halt(h, open, out),
