@@ -18,7 +18,7 @@ use scx_brep::op::PlainCx;
 
 use common::{
     class, doc, edge_through, mm, one_area, parabola_arc, parabola_sheet_to, plain, procedural_box,
-    procedural_sheet, rel, round_blend, total_area, with_cx,
+    procedural_sheet, rel, round_blend, stepped, total_area, with_cx,
 };
 use scx_brep::op::Done;
 use scx_brep::{Brep, EdgeId, EdgeShape};
@@ -2443,18 +2443,17 @@ fn two_walls(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> Brep {
     out
 }
 
-/// PF5242 (c), SolidCraft's `extend_both_sloping_tops_of_two_whole_box_flat_walls` (the pin's
-/// corner solve, `trim_extend::corner::corner_distances`): wall A's top falls from (0, 0, 8) to
-/// (0, 20, 2) (0.3 a unit), B's from (0, 0, 8) to (20, 0, 4) (0.2 a unit). Each top moved 5
-/// across its plane carries the seam (the z axis) up by 5 times the secant of its slope's angle:
-/// A to 8 + 5√1.09, B to 8 + 5√1.04. The farther wins: A moves 5, B moves on through
-/// (0, 0, 8 + 5√1.09), its distance that rise over √1.04. Each wall gains its width (20) times
-/// the rise, so the sheet's area goes from 100 + 120 to 220 + 40 · 5√1.09; A's far end rises to
-/// 2 + 5√1.09 and B's to 4 + 5√1.09. Two faces, the same edges and vertices, in every
-/// continuation (a plane's is itself).
+/// PF6811 (D108) on PF5242 (c), SolidCraft's `extend_both_sloping_tops_of_two_whole_box_flat_walls`
+/// (the pin's corner solve, `trim_extend::corner::corner_distances`): wall A's top falls from
+/// (0, 0, 8) to (0, 20, 2) (0.3 a unit), B's from (0, 0, 8) to (20, 0, 4) (0.2 a unit). Each top
+/// moved 5 across its plane carries the seam (the z axis) up by 5 times the secant of its slope's
+/// angle: A to 8 + 5√1.09, B to 8 + 5√1.04. All along, each wall gains its width (20) times its own
+/// rise, the seam is shared to B's height and the rest of A's side is a free edge: one edge and one
+/// vertex more. At the middle the farther wins, as the pin has it: B moves on too, and the sheet's
+/// area goes from 220 to 220 + 40 · 5√1.09. The same in every continuation (a plane's is itself).
 #[test]
-fn sloping_tops_of_two_walls_meet_at_the_farther_corner() {
-    let rise = 5.0 * 1.09f64.sqrt();
+fn sloping_tops_of_two_walls_end_in_a_step_or_meet_at_the_farther_corner() {
+    let (a, z) = (5.0 * 1.09f64.sqrt(), 5.0 * 1.04f64.sqrt());
     let b = two_walls([[20.0, 2.0], [0.0, 8.0]], [[20.0, 4.0], [0.0, 8.0]]);
     assert!((total_area(&b) - 220.0).abs() < 1e-9, "{}", total_area(&b));
     let tops = [
@@ -2469,37 +2468,47 @@ fn sloping_tops_of_two_walls_meet_at_the_farther_corner() {
         let out = run(&b, &tops, 5.0, how)
             .unwrap_or_else(|e| panic!("{how:?}: {e}"))
             .body;
-        assert_eq!(counts(&out), (2, 7, 6), "{how:?}");
-        let want = 220.0 + 40.0 * rise;
-        assert!(
-            (total_area(&out) - want).abs() < 1e-9 * want,
-            "{how:?}: {} vs {want}",
-            total_area(&out)
-        );
-        for p in [
-            [0.0, 0.0, 8.0 + rise],
-            [0.0, 20.0, 2.0 + rise],
-            [20.0, 0.0, 4.0 + rise],
-        ] {
+        assert_eq!(counts(&out), (2, 8, 7), "{how:?}");
+        let want = 220.0 + 20.0 * (a + z);
+        assert!(rel(total_area(&out), want) < 1e-9, "{how:?}");
+        for p in [[0.0, 20.0, 2.0 + a], [20.0, 0.0, 4.0 + z]] {
             assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
         }
-        assert!((vbox(&out)[5] - (8.0 + rise)).abs() < 1e-9, "{how:?}");
+        stepped(&out, [0.0, 0.0, 8.0 + z], [0.0, 0.0, 8.0 + a]);
+    }
+    let out = all_at_middle(&b, &tops, 5.0).unwrap().body;
+    assert_eq!(counts(&out), (2, 7, 6));
+    assert!(rel(total_area(&out), 220.0 + 40.0 * a) < 1e-9);
+    for p in [
+        [0.0, 0.0, 8.0 + a],
+        [0.0, 20.0, 2.0 + a],
+        [20.0, 0.0, 4.0 + a],
+    ] {
+        assert!(has_vertex(&out, p), "no vertex at {p:?}");
     }
 }
 
-/// PF5242 (c), SolidCraft's `extend_refuses_a_face_that_must_move_on_with_a_second_pick`: the
-/// walls above with B's far end (x = 20, z 0 to 4) picked too. B must move on to meet A's
-/// corner, and it grows once past both its edges, so its far end would move on with it:
-/// refused as the pin's corner solve refuses it (`TWO`), naming B.
+/// PF6811 (D108) on PF5242 (c), SolidCraft's
+/// `extend_refuses_a_face_that_must_move_on_with_a_second_pick`: the walls above with B's far end
+/// (x = 20, z 0 to 4) picked too. All along no face moves on: B, a trapezoid from x = 0 to 25 whose
+/// top runs from 8 + 5√1.04 down 0.2 a unit, is 25 (8 + 5√1.04 − 2.5), A is 100 + 20 · 5√1.09. At
+/// the middle B must move on to meet A's corner, and it grows once past both its edges, so its far
+/// end would move on with it: refused as the pin's corner solve refuses it (`TWO`), naming B.
 #[test]
-fn a_face_that_must_move_on_with_a_second_pick_is_refused() {
+fn a_face_with_a_second_pick_steps_and_is_refused_where_it_must_move_on() {
+    let (a, z) = (5.0 * 1.09f64.sqrt(), 5.0 * 1.04f64.sqrt());
     let b = two_walls([[20.0, 2.0], [0.0, 8.0]], [[20.0, 4.0], [0.0, 8.0]]);
     let edges = [
         edge_through(&b, [0.0, 10.0, 5.0]),
         edge_through(&b, [10.0, 0.0, 6.0]),
         edge_through(&b, [20.0, 0.0, 2.0]),
     ];
-    let err = run(&b, &edges, 5.0, Continuation::Natural).unwrap_err();
+    let out = run(&b, &edges, 5.0, Continuation::Natural).unwrap().body;
+    assert_eq!(counts(&out), (2, 8, 7));
+    let want = 100.0 + 20.0 * a + 25.0 * (8.0 + z - 2.5);
+    assert!(rel(total_area(&out), want) < 1e-9, "{}", total_area(&out));
+    stepped(&out, [0.0, 0.0, 8.0 + z], [0.0, 0.0, 8.0 + a]);
+    let err = all_at_middle(&b, &edges, 5.0).unwrap_err();
     assert!(
         matches!(
             err,
@@ -2636,27 +2645,21 @@ fn cylinder_corner(far: f64) -> Brep {
     out
 }
 
-/// PF5255, the pin's `a_trimmed_cylinder_moves_on_to_meet_a_slanted_wall` (the corner solve's
-/// secant arm, `trim_extend::corner::reach`, on a curved face that falls short): the half
-/// cylinder's level top beside a flat wall whose top falls 0.5 a unit away from the corner (to
-/// (30, 0, 5)). Alone the wall, moved 5 across its plane, carries the ruling up 5√1.25 = 2.5√5
-/// and the cylinder (its top level, moved straight up its rulings) 5: the wall sets the corner
-/// and the cylinder moves on 2.5√5 (its corner rises exactly as far as it moves, so the secant's
-/// first step is exact). The cylinder becomes 10π (15 + 2.5√5) (half of 2π r h), the wall grows
-/// from 200 by 20 · 2.5√5, the corner at (10, 0, 15 + 2.5√5) and the cylinder's far ruling's
-/// top at (-10, 0, 15 + 2.5√5). Two faces, the same edges and vertices, in every continuation
-/// (an analytic surface's is itself); Full clean.
+/// PF6811 (D108) on PF5255, the pin's `a_trimmed_cylinder_moves_on_to_meet_a_slanted_wall` (the
+/// corner solve's secant arm, `trim_extend::corner::reach`, on a curved face that falls short): the
+/// half cylinder's level top beside a flat wall whose top falls 0.5 a unit away from the corner (to
+/// (30, 0, 5)). Moved 5 across its plane the wall carries the ruling up 5√1.25 = 2.5√5, and the
+/// cylinder (its top level, moved straight up its rulings) 5. All along, the cylinder becomes
+/// 10π · 20 (half of 2π r h), the wall grows from 200 by 20 · 2.5√5, and from 20 to 15 + 2.5√5 the
+/// ruling is the wall's alone. At the middle the wall sets the corner and the cylinder moves on
+/// 2.5√5 (its corner rises exactly as far as it moves, so the secant's first step is exact), to
+/// 10π (15 + 2.5√5). Every continuation (an analytic surface's is itself); Full clean.
 #[test]
-fn a_level_cylinder_top_moves_on_to_meet_a_sloping_wall() {
+fn a_level_cylinder_top_and_a_sloping_wall_step_or_meet() {
     let rise = 2.5 * 5f64.sqrt();
     let b = cylinder_corner(5.0);
     let was = counts(&b);
-    let want0 = 150.0 * PI + 200.0;
-    assert!(
-        (total_area(&b) - want0).abs() < 1e-9 * want0,
-        "{}",
-        total_area(&b)
-    );
+    assert!(rel(total_area(&b), 150.0 * PI + 200.0) < 1e-9);
     let tops = [
         edge_through(&b, [0.0, 10.0, 15.0]),
         edge_through(&b, [20.0, 0.0, 10.0]),
@@ -2669,27 +2672,32 @@ fn a_level_cylinder_top_moves_on_to_meet_a_sloping_wall() {
         let out = run(&b, &tops, 5.0, how)
             .unwrap_or_else(|e| panic!("{how:?}: {e}"))
             .body;
-        assert_eq!(counts(&out), was, "{how:?}");
-        let want = 10.0 * PI * (15.0 + rise) + 200.0 + 20.0 * rise;
-        assert!(
-            (total_area(&out) - want).abs() < 1e-9 * want,
-            "{how:?}: {} vs {want}",
-            total_area(&out)
-        );
-        for p in [
-            [10.0, 0.0, 15.0 + rise],
-            [-10.0, 0.0, 15.0 + rise],
-            [30.0, 0.0, 5.0 + rise],
-        ] {
+        assert_eq!(counts(&out), (was.0, was.1 + 1, was.2 + 1), "{how:?}");
+        let want = 200.0 * PI + 200.0 + 20.0 * rise;
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-9, "{how:?}: {got} vs {want}");
+        for p in [[-10.0, 0.0, 20.0], [30.0, 0.0, 5.0 + rise]] {
             assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
         }
-        let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
-        assert!(
-            found.is_clean() && found.class == Class::Sheet,
-            "{how:?}: {:?}",
-            found.list
-        );
+        stepped(&out, [10.0, 0.0, 20.0], [10.0, 0.0, 15.0 + rise]);
     }
+    let out = all_at_middle(&b, &tops, 5.0).unwrap().body;
+    assert_eq!(counts(&out), was);
+    let want = 10.0 * PI * (15.0 + rise) + 200.0 + 20.0 * rise;
+    assert!(rel(total_area(&out), want) < 1e-9);
+    for p in [
+        [10.0, 0.0, 15.0 + rise],
+        [-10.0, 0.0, 15.0 + rise],
+        [30.0, 0.0, 5.0 + rise],
+    ] {
+        assert!(has_vertex(&out, p), "no vertex at {p:?}");
+    }
+    let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+    assert!(
+        found.is_clean() && found.class == Class::Sheet,
+        "{:?}",
+        found.list
+    );
 }
 
 /// The plane through `at` with normal `n`.
@@ -2773,20 +2781,20 @@ fn slanted_cylinder_corner() -> Brep {
     out
 }
 
-/// PF5302, the pin's `a_level_wall_moves_on_to_meet_a_slanted_cylinder` (the corner solve on a
-/// sheet grown face by face: SolidCraft's `continued` over `one_face`): the half cylinder cut
+/// PF6811 (D108) on PF5302, the pin's `a_level_wall_moves_on_to_meet_a_slanted_cylinder` (a sheet
+/// grown face by face: SolidCraft's `continued` over `one_face`): the half cylinder cut
 /// by z = 15 - y / 2 beside a level wall (top at 15), both tops picked. The cylinder's top, an
 /// ellipse, grows its trim on the cylinder (the pin's `extend_trim_on_surface`); alone, moved
 /// 5, it carries the ruling at (10, 0) up to 15 + 2.5√5 (unrolled, the top leaves the ruling
-/// falling 1/2, so the ruling rises 5√1.25), higher than the wall's 20: the cylinder sets the
-/// corner and moves 5, and the wall moves exactly 2.5√5 (a straight edge of a plane, the
-/// pin's `through_distance`), to 20 (15 + 2.5√5) = 300 + 50√5. The cylinder grown 5 is
+/// falling 1/2, so the ruling rises 5√1.25), higher than the wall's 20. All along, the wall is
+/// 20 · 20 and the ruling above 20 the cylinder's alone; at the middle the wall moves exactly 2.5√5
+/// (a straight edge of a plane, the pin's `through_distance`), to 300 + 50√5. The cylinder grown 5 is
 /// `a_slanted_trimmed_top_of_a_half_cylinder_grows_up_its_cylinder`'s 150π - 100 + 5 L -
 /// 25 atan(1/2) + 12.5 (L the old top's length, Simpson's rule on 4096 spans), its two carried
 /// ends added. Two faces, the corner at (10, 0, 15 + 2.5√5), every continuation (an analytic
 /// surface's is itself), Full clean.
 #[test]
-fn a_level_wall_moves_on_to_meet_a_slanted_cylinder() {
+fn a_level_wall_and_a_slanted_cylinder_step_or_meet() {
     let rise = 2.5 * 5f64.sqrt();
     let b = slanted_cylinder_corner();
     let was = counts(&b);
@@ -2802,7 +2810,6 @@ fn a_level_wall_moves_on_to_meet_a_slanted_cylinder() {
     }
     let l = 10.0 * sum * h / 3.0;
     let cylinder = 150.0 * PI - 100.0 + 5.0 * l - 25.0 * fmath::atan(0.5) + 12.5;
-    let want = cylinder + 300.0 + 50.0 * 5f64.sqrt();
     let tops = [
         edge_through(&b, [0.0, 10.0, 10.0]),
         edge_through(&b, [20.0, 0.0, 15.0]),
@@ -2815,19 +2822,75 @@ fn a_level_wall_moves_on_to_meet_a_slanted_cylinder() {
         let out = run(&b, &tops, 5.0, how)
             .unwrap_or_else(|e| panic!("{how:?}: {e}"))
             .body;
-        assert_eq!(counts(&out), (was.0, was.1 + 2, was.2 + 2), "{how:?}");
-        let got = total_area(&out);
+        assert_eq!(counts(&out), (was.0, was.1 + 3, was.2 + 3), "{how:?}");
+        let (got, want) = (total_area(&out), cylinder + 400.0);
         assert!(rel(got, want) < 1e-6, "{how:?}: {got} vs {want}");
-        for p in [[10.0, 0.0, 15.0 + rise], [30.0, 0.0, 15.0 + rise]] {
-            assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
-        }
-        let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
-        assert!(
-            found.is_clean() && found.class == Class::Sheet,
-            "{how:?}: {:?}",
-            found.list
-        );
+        assert!(has_vertex(&out, [30.0, 0.0, 20.0]), "{how:?}");
+        stepped(&out, [10.0, 0.0, 20.0], [10.0, 0.0, 15.0 + rise]);
     }
+    let out = all_at_middle(&b, &tops, 5.0).unwrap().body;
+    assert_eq!(counts(&out), (was.0, was.1 + 2, was.2 + 2));
+    let (got, want) = (total_area(&out), cylinder + 300.0 + 50.0 * 5f64.sqrt());
+    assert!(rel(got, want) < 1e-6, "{got} vs {want}");
+    for p in [[10.0, 0.0, 15.0 + rise], [30.0, 0.0, 15.0 + rise]] {
+        assert!(has_vertex(&out, p), "no vertex at {p:?}");
+    }
+    let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+    assert!(
+        found.is_clean() && found.class == Class::Sheet,
+        "{:?}",
+        found.list
+    );
+}
+
+/// Wall B of the corner below, a cylinder over the cubic `xy` cut by z = 8 - 0.2 x - 0.3 y, unrolled
+/// (arc length s along its foot, z up) and its top moved `d` square to itself: where the moved top
+/// carries the seam s = 0 to (it leaves the seam falling, so it is run on straight to it), and the
+/// area under it as far as the wall's other end, which it passes. Trapezoids on 2^16 steps.
+fn unrolled_wall(xy: [[f64; 2]; 4], d: f64) -> (f64, f64) {
+    let n = 1u32 << 16;
+    let at = |t: f64| {
+        let q = 1.0 - t;
+        let (b, c) = (
+            [q * q * q, 3.0 * q * q * t, 3.0 * q * t * t, t * t * t],
+            [3.0 * q * q, 6.0 * q * t, 3.0 * t * t],
+        );
+        let p = |i: usize| (0..4).map(|k| b[k] * xy[k][i]).sum::<f64>();
+        let v = |i: usize| {
+            (0..3)
+                .map(|k| c[k] * (xy[k + 1][i] - xy[k][i]))
+                .sum::<f64>()
+        };
+        let speed = (v(0) * v(0) + v(1) * v(1)).sqrt();
+        let slope = -(0.2 * v(0) + 0.3 * v(1)) / speed;
+        (speed, 8.0 - 0.2 * p(0) - 0.3 * p(1), slope)
+    };
+    let h = 1.0 / f64::from(n);
+    let mut s = 0.0;
+    let mut moved: Vec<[f64; 2]> = Vec::new();
+    let mut last = at(0.0);
+    let first = 8.0 + d * (1.0 + last.2 * last.2).sqrt();
+    for i in 0..=n {
+        let now = at(h * f64::from(i));
+        if i > 0 {
+            s += 0.5 * h * (last.0 + now.0);
+        }
+        last = now;
+        let long = (1.0 + now.2 * now.2).sqrt();
+        moved.push([s - d * now.2 / long, now.1 + d / long]);
+    }
+    let mut area = 0.0;
+    let mut from = [0.0, first];
+    for to in moved {
+        if to[0] > s {
+            let z = from[1] + (to[1] - from[1]) * (s - from[0]) / (to[0] - from[0]);
+            area += 0.5 * (from[1] + z) * (s - from[0]);
+            break;
+        }
+        area += 0.5 * (from[1] + to[1]) * (to[0] - from[0]);
+        from = to;
+    }
+    (first, area)
 }
 
 /// PF5302, PF5242 (b): SolidCraft's `extend_both_trimmed_tops_of_a_three_face_corner` (#31079)
@@ -2840,13 +2903,14 @@ fn a_level_wall_moves_on_to_meet_a_slanted_cylinder() {
 /// the trapezoid under the top from (0, 0, 8) to (0, 20, 2), 100; B's top is a curve inside
 /// its surface (B is trimmed within it). Both tops moved 5: A's top, falling 0.3 a unit,
 /// carries the seam (the z axis) up to 8 + 5√1.09; B's, all but level where it leaves the
-/// corner, lower: A sets the corner and is what it is alone, 100 + 20 · 5√1.09, its far end
-/// at (0, 20, 2 + 5√1.09); B moves on (the secant rule on its grown trim) to meet it at
-/// (0, 0, 8 + 5√1.09), past its surface's top (10), which is continued along its rulings;
-/// the floor stays. Three faces, Full clean, every continuation. One top picked is refused:
+/// corner (`unrolled_wall`), lower: A is 100 + 20 · 5√1.09, its far end at (0, 20, 2 + 5√1.09),
+/// B what it is unrolled, past its surface's top (10), which is continued along its rulings, and
+/// the seam between the two heights A's alone (PF6811, D108). At the middle B moves on (the secant
+/// rule on its grown trim) to meet A's corner. The floor stays. Three faces, Full clean, every
+/// continuation. One top picked is refused:
 /// the other's edge across the crease is not picked.
 #[test]
-fn both_trimmed_tops_of_a_three_face_corner_meet() {
+fn both_trimmed_tops_of_a_three_face_corner_step_or_meet() {
     use scx_num::frame::Frame;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::KnotVector;
@@ -2903,6 +2967,28 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
     let b_top = edge_between(&b, [0.0, 0.0, 8.0], [20.0, 0.0, 4.0]);
     let err = run(&b, &[a_top], 5.0, Continuation::Natural).unwrap_err();
     assert_eq!(refusal(err), ExtendRefusal::PickAcross(b_top));
+    let (near, b_area) = unrolled_wall(xy, 5.0);
+    let clean = |out: &Brep, corner: f64, want: &[f64]| {
+        assert_eq!(out.faces().count(), 3);
+        let areas: Vec<f64> = out.faces().map(|f| one_area(out, f.id())).collect();
+        for &want in want {
+            assert!(
+                areas.iter().any(|&a| rel(a, want) < 1e-6),
+                "no face of {want} in {areas:?}"
+            );
+        }
+        for p in [[0.0, 0.0, corner], [0.0, 20.0, 2.0 + rise]] {
+            assert!(has_vertex(out, p), "no vertex at {p:?}");
+        }
+        assert!((vbox(out)[5] - (8.0 + rise)).abs() < 1e-6);
+        let found = with_cx(|cx| scx_check::check(out, cx, scx_check::Scope::Full)).unwrap();
+        assert!(
+            found.is_clean() && found.class == Class::Sheet,
+            "{:?}",
+            found.list
+        );
+    };
+    let a_area = 100.0 + 20.0 * rise;
     for how in [
         Continuation::Natural,
         Continuation::Tangent,
@@ -2911,25 +2997,11 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
         let out = run(&b, &[a_top, b_top], 5.0, how)
             .unwrap_or_else(|e| panic!("{how:?}: {e}"))
             .body;
-        assert_eq!(out.faces().count(), 3, "{how:?}");
-        let areas: Vec<f64> = out.faces().map(|f| one_area(&out, f.id())).collect();
-        for want in [100.0 + 20.0 * rise, floor_area] {
-            assert!(
-                areas.iter().any(|&a| rel(a, want) < 1e-9),
-                "{how:?}: no face of {want} in {areas:?}"
-            );
-        }
-        for p in [[0.0, 0.0, 8.0 + rise], [0.0, 20.0, 2.0 + rise]] {
-            assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
-        }
-        assert!((vbox(&out)[5] - (8.0 + rise)).abs() < 1e-6, "{how:?}");
-        let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
-        assert!(
-            found.is_clean() && found.class == Class::Sheet,
-            "{how:?}: {:?}",
-            found.list
-        );
+        clean(&out, near, &[a_area, b_area, floor_area]);
+        stepped(&out, [0.0, 0.0, near], [0.0, 0.0, 8.0 + rise]);
     }
+    let out = all_at_middle(&b, &[a_top, b_top], 5.0).unwrap().body;
+    clean(&out, 8.0 + rise, &[a_area, floor_area]);
 }
 
 /// SolidCraft #32916 (the pin's #33017, `a_lofted_sheet_is_extended_the_distance_all_along_its_edge`)

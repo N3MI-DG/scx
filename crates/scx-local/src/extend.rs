@@ -85,7 +85,11 @@
 //!
 //! - a **seam** (an edge shared by two faces of the sheet) at `v` runs on as its own curve to
 //!   the wall; every boundary edge at `v` is then picked too, so the whole side rises from
-//!   any one pick, and the corner must lie on each of their walls;
+//!   any one pick. Where the two faces' walls meet it at different places, it is shared to the
+//!   nearer, and an edge of the other face alone goes on from there to its own wall
+//!   ([`Measure::AllAlong`]; Brett, D108), unless the two places are within one vertex's and one
+//!   edge's reach, which is one vertex at the nearer; at the middle ([`Measure::AtMiddle`]) the
+//!   nearer's face moves on to the farther;
 //! - a picked **neighbour** meets it where the moved curve crosses the neighbour's wall;
 //! - an unpicked **straight neighbour** is lengthened along its line to the wall (a NURBS
 //!   one within the tolerance of a line on a plane becomes that line);
@@ -378,10 +382,14 @@ pub enum ExtendUnsupported {
 /// `solidcore_ops::extend::Measure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Measure {
-    /// All along the edge, or the extension is refused: a distance someone typed.
+    /// All along the edge, or the extension is refused: a distance someone typed. Two picked
+    /// edges that end at a crease between their faces each move it, though they carry the crease
+    /// on by different lengths: the faces are joined up to the shorter, and the rest of the longer
+    /// face's side is a free edge.
     AllAlong,
     /// At the middle of the side only, the surface grown past it by one step: a distance that is
-    /// only a reach, trimmed back afterwards, and designs saved with that rule.
+    /// only a reach, trimmed back afterwards, and designs saved with that rule. At a crease the
+    /// face that carries it on less moves farther than asked, to end where the other does.
     AtMiddle,
 }
 
@@ -442,7 +450,7 @@ pub fn extend_sheet(
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let stop = cx.stop;
-    let mut x = Grow::new(sheet, res, &mut budget, stop, d, None);
+    let mut x = Grow::new(sheet, res, &mut budget, stop, d, None, measure);
     x.corners = x.corners()?;
     let band = NEAR * x.work.tol;
     let wise = face_wise(sheet, &picked, band);
@@ -491,7 +499,8 @@ pub fn extend_sheet(
         let free = core::mem::take(&mut x.free);
         if !free.is_empty() {
             // perf: one face taken alone per face and an intersection per pair, only where a side
-            // runs on free past a corner (a case that was refused before).
+            // runs on free past a corner: one the pin's `runs_free` reads (refused before), or the
+            // longer face's at a step (D108).
             crosses_nothing_now(&made, &free, cx)?;
         }
         (made, changes)
@@ -552,7 +561,15 @@ pub fn mate_sheet_edge(
     ) || one_procedural(sheet);
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let mut x = Grow::new(sheet, res, &mut budget, cx.stop, 0.0, Some(mating.clone()));
+    let mut x = Grow::new(
+        sheet,
+        res,
+        &mut budget,
+        cx.stop,
+        0.0,
+        Some(mating.clone()),
+        Measure::AllAlong,
+    );
     let plan = if on_net {
         x.mated_net(edge, face, mating)?
     } else {
@@ -608,6 +625,74 @@ struct Grow<'a, 'b> {
     along: BTreeSet<VertexId>,
     /// Which of the sheet's seams are smooth, as far as they were asked.
     seams: Seams,
+    /// Where the distance is met: all along, two faces that carry a seam on by different
+    /// lengths end in a step ([`Step`]); at the middle, the nearer moves on to the farther
+    /// ([`Grow::meet_corners`], [`Grow::corner_distances`]).
+    measure: Measure,
+}
+
+/// The two faces of a seam carry it on by different lengths (Brett, D108): each has moved its
+/// own edge the distance asked, the seam is shared up to the shorter length, and what the longer
+/// face runs on past it is an edge of that face alone.
+struct Step {
+    /// The seam's new end, where the shorter face's new edge starts.
+    near: Point3,
+    /// The longer face's edge past it, with that face's picked edge moved to its far end.
+    added: Added,
+}
+
+/// The seam at a corner as one face's plan carries it on: the curve over its new interval, and
+/// whether the corner is at the interval's upper end.
+#[derive(Clone)]
+struct Carry {
+    curve: Curve,
+    over: Extent1d,
+    at_max: bool,
+}
+
+impl Carry {
+    /// Where `p` lies on the carried seam short of its new end, or `None`: past that end, or
+    /// farther than `tol` from the curve.
+    fn passes(
+        &self,
+        p: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, LocalError> {
+        let t = self.curve.invert_within(p, None, budget, stop)?.foot().at;
+        let t = match self.curve.domain().period() {
+            Some(per) => past(t, self.over.min(), per),
+            None => t,
+        };
+        let inside = t > self.over.min() && t < self.over.max();
+        Ok((inside && self.curve.point(t).distance(p) <= tol).then_some(t))
+    }
+
+    /// The piece from parameter `t` to the new end, as an edge that leaves the point at `t`.
+    fn rest(&self, t: f64, end: Point3) -> Option<Leg> {
+        let over = if self.at_max {
+            Extent1d::new(t, self.over.max())
+        } else {
+            Extent1d::new(self.over.min(), t)
+        }?;
+        Some(Leg {
+            end,
+            curve: self.curve.clone(),
+            over,
+            back: !self.at_max,
+        })
+    }
+}
+
+/// Whether one vertex at `a` holds an edge that ends at `b`: they are within `tol` (the
+/// vertex's reach and the edge's, a zone each), what rounding the two places can hide charged.
+/// Else an edge from `a` to `b` is longer than both reaches.
+fn one_place(a: Point3, b: Point3, tol: f64) -> bool {
+    let size = [a.x, a.y, a.z, b.x, b.y, b.z]
+        .into_iter()
+        .fold(0.0, |m: f64, c| m.max(c.abs()));
+    a.distance(b) + 8.0 * f64::EPSILON * size <= tol
 }
 
 /// An edge's middle and the directions across it there ([`Grow::outward`]).
@@ -616,6 +701,14 @@ struct Outward {
     o: Vec3,
     n: UnitVec3,
     sense: Sense,
+}
+
+/// Where a curve followed from a corner first meets a wall ([`Grow::first_hit`]).
+struct Hit {
+    /// How far its parameter has gone from the corner's, above 0.
+    gone: f64,
+    t: f64,
+    point: Point3,
 }
 
 /// A picked edge's move.
@@ -740,6 +833,7 @@ impl<'a, 'b> Grow<'a, 'b> {
         stop: &'b Stop,
         d: f64,
         mating: Option<Surface>,
+        measure: Measure,
     ) -> Self {
         Self {
             work: Work {
@@ -781,6 +875,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             free: BTreeSet::new(),
             along: BTreeSet::new(),
             seams: Seams::default(),
+            measure,
         }
     }
 }
@@ -934,8 +1029,9 @@ impl Grow<'_, '_> {
             };
             moved.insert(e, m);
         }
-        // Faces meeting at a corner end on one point of the seam (the pin's corner solve).
-        if self.mating.is_none() {
+        // At the middle, faces meeting at a corner end on one point of the seam (the pin's
+        // corner solve); all along, each keeps its distance and the corner may be a step.
+        if self.mating.is_none() && self.measure == Measure::AtMiddle {
             self.meet_corners(&picked, &mut moved)?;
         }
         // The vertices.
@@ -952,6 +1048,11 @@ impl Grow<'_, '_> {
                     vertices.insert(v, p);
                 }
                 End::Adds(a) => added.push(a),
+                End::Steps(step) => {
+                    vertices.insert(v, step.near);
+                    self.free.insert(step.added.face);
+                    added.push(step.added);
+                }
             }
         }
         // The edges: the picked ones on their new curves, and every edge at a moved vertex
@@ -994,8 +1095,9 @@ impl Grow<'_, '_> {
         })
     }
 
-    /// The pin's corner solve (`trim_extend::corner::corner_distances`, which SolidCraft's
-    /// `continued` reaches through ops' `extend_distances_at_corners`): where the two picked
+    /// [`Measure::AtMiddle`]'s corners, the pin's corner solve
+    /// (`trim_extend::corner::corner_distances`, which SolidCraft's `continued` reaches through
+    /// ops' `extend_distances_at_corners`): where the two picked
     /// edges of a seam's two faces end at one of its vertices (a corner: two walls' tops at
     /// the edge between the walls), each face's wall carries the seam on to its own point, and
     /// a face whose edge is trimmed within its surface generally carries it to another point
@@ -1543,6 +1645,49 @@ impl Grow<'_, '_> {
         }
         let wall_of = |e: EdgeId| moved.get(&e).ok_or_else(|| absent(e.into()));
         match (mine.as_slice(), seams.as_slice(), others.as_slice()) {
+            // Two faces' picked edges at the seam between them, each moved its own distance.
+            (&[a, b], &[s], &[])
+                if self.mating.is_none()
+                    && self.measure == Measure::AllAlong
+                    && wall_of(a)?.face != wall_of(b)?.face =>
+            {
+                let (k, out) = self.carried(s, v)?;
+                let mut on = Vec::with_capacity(2);
+                for e in [a, b] {
+                    let m = wall_of(e)?;
+                    let (wall, keep, face) = (m.wall.clone(), self.filter(m)?, m.face);
+                    let hit = self
+                        .first_hit(&k, old, out, &wall, keep.as_ref())?
+                        .ok_or(ExtendRefusal::NeverMeets(s))?;
+                    on.push((hit, e, face));
+                }
+                // in order along the seam's own curve, not by how far from the old corner
+                on.sort_by(|(x, ..), (y, ..)| x.gone.total_cmp(&y.gone));
+                let [(near, ..), (far, long, face)] = on.as_slice() else {
+                    return Err(ExtendUnsupported::Vertex(v).into());
+                };
+                if one_place(near.point, far.point, self.work.tol) {
+                    return Ok(End::Moves(near.point));
+                }
+                let over = Extent1d::new(near.t.min(far.t), near.t.max(far.t))
+                    .ok_or(ExtendUnsupported::Vertex(v))?;
+                Ok(End::Steps(Step {
+                    near: near.point,
+                    added: Added {
+                        at: v,
+                        to: far.point,
+                        edge: *long,
+                        face: *face,
+                        slot: slot(body, *face, s, *long, v)?,
+                        legs: vec![Leg {
+                            end: far.point,
+                            curve: k,
+                            over,
+                            back: far.t < near.t,
+                        }],
+                    },
+                }))
+            }
             // A seam runs on to the side's walls.
             (&[first, ..], &[s], &[]) => {
                 let (k, out) = self.carried(s, v)?;
@@ -1975,6 +2120,18 @@ impl Grow<'_, '_> {
         {
             return Ok(Some(p));
         }
+        Ok(self.first_hit(k, from, out, wall, on)?.map(|h| h.point))
+    }
+
+    /// The crossing [`Grow::reach`] gives an extension.
+    fn first_hit(
+        &mut self,
+        k: &Curve,
+        from: Point3,
+        out: Vec3,
+        wall: &Surface,
+        on: Option<&Keep>,
+    ) -> Result<Option<Hit>, LocalError> {
         let t = k
             .invert_within(from, None, self.work.budget, self.work.stop)?
             .foot()
@@ -2013,7 +2170,7 @@ impl Grow<'_, '_> {
         )?;
         let tol = self.work.tol;
         let least = tol / vel.length().max(f64::MIN_POSITIVE);
-        let mut best: Option<(f64, Point3)> = None;
+        let mut best: Option<Hit> = None;
         for h in &hits {
             let CurveSurfaceHit::Point { t: th, point, .. } = h else {
                 continue;
@@ -2027,11 +2184,15 @@ impl Grow<'_, '_> {
             {
                 continue;
             }
-            if best.is_none_or(|(g, _)| gone < g) {
-                best = Some((gone, *point));
+            if best.as_ref().is_none_or(|b| gone < b.gone) {
+                best = Some(Hit {
+                    gone,
+                    t: *th,
+                    point: *point,
+                });
             }
         }
-        Ok(best.map(|(_, p)| p))
+        Ok(best)
     }
 
     /// The edge's curve (its new one when given, turned to run as the old one did, as
@@ -2668,7 +2829,8 @@ impl Grow<'_, '_> {
     /// two grown faces meet at a corner, each moves as far as the pin's corner solve says
     /// ([`Grow::corner_distances`]). A face asked to grow past two edges is
     /// [`ExtendUnsupported::NotSide`], as a one-face sheet with two picks is (SolidCraft
-    /// extends such a face once per edge). Every face, edge and vertex is the one it was.
+    /// extends such a face once per edge). Every face, edge and vertex is the one it was. All
+    /// along, each face moves the distance itself and a corner may be a step ([`Grow::step`]).
     fn face_by_face(
         &mut self,
         grow: &BTreeMap<FaceId, BTreeSet<EdgeId>>,
@@ -2681,7 +2843,19 @@ impl Grow<'_, '_> {
         for (&face, edges) in grow {
             picks.insert(face, one_pick(edges)?);
         }
-        let mut made = self.corner_distances(&picks, alone, proofs, how)?;
+        let mut made = match self.measure {
+            Measure::AtMiddle => self.corner_distances(&picks, alone, proofs, how)?,
+            Measure::AllAlong => {
+                let mut each = BTreeMap::new();
+                for (&f, &e) in &picks {
+                    each.insert(f, self.alone_grown(alone, (f, e), self.d, proofs, how)?);
+                }
+                for c in self.corners_between(&picks)? {
+                    self.step(&c, &picks, &mut each)?;
+                }
+                each
+            }
+        };
         let mut plan = Plan {
             vertices: BTreeMap::new(),
             added: Vec::new(),
@@ -2764,7 +2938,7 @@ impl Grow<'_, '_> {
     ) -> Result<(Plan, Vec<Owing>), LocalError> {
         let b = alone.get(&face).ok_or_else(|| absent(face.into()))?;
         let (res, stop) = (self.work.res, self.work.stop);
-        let mut g = Grow::new(b, res, &mut *self.work.budget, stop, d, None);
+        let mut g = Grow::new(b, res, &mut *self.work.budget, stop, d, None, self.measure);
         let plan = g.corners().and_then(|c| {
             g.corners = c;
             g.by_kind(&BTreeSet::from([e]), proofs, how)
@@ -2774,9 +2948,9 @@ impl Grow<'_, '_> {
         Ok((plan?, owed))
     }
 
-    /// The pin's corner solve (`trim_extend::corner::corner_distances`, which SolidCraft's
-    /// `continued` reaches through ops' `extend_distances_at_corners`) for a sheet grown face
-    /// by face: `picks`, each grown face's edge. A corner is a seam two grown faces share,
+    /// [`Measure::AtMiddle`]'s corners, the pin's corner solve
+    /// (`trim_extend::corner::corner_distances`, which SolidCraft's `continued` reaches through
+    /// ops' `extend_distances_at_corners`), for a sheet grown face by face: `picks`, each grown face's edge. A corner is a seam two grown faces share,
     /// at whose vertex both faces' picked edges end (each the seam's neighbour round its
     /// face's loop), one of the faces trimmed within its surface (a plane's trim, a curved
     /// face's, or a NURBS face's trimmed within it: not one grown by its surface's
@@ -2816,39 +2990,8 @@ impl Grow<'_, '_> {
                 trimmed.insert(f);
             }
         }
-        let mut corners: Vec<Corner> = Vec::new();
-        for (&f, &e) in picks {
-            for (seam, v) in next_to(body, f, e)? {
-                if corners.iter().any(|c| c.seam == seam && c.v == v) {
-                    continue;
-                }
-                let sv = body.edge(seam).ok_or_else(|| absent(seam.into()))?;
-                let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
-                    [a, b] if a != b => {
-                        if *a == f {
-                            *b
-                        } else {
-                            *a
-                        }
-                    }
-                    _ => continue,
-                };
-                let Some(&eg) = picks.get(&g) else { continue };
-                if !next_to(body, g, eg)?.contains(&(seam, v)) {
-                    continue;
-                }
-                if !trimmed.contains(&f) && !trimmed.contains(&g) {
-                    continue;
-                }
-                let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-                corners.push(Corner {
-                    seam,
-                    v,
-                    old,
-                    faces: [f, g],
-                });
-            }
-        }
+        let mut corners = self.corners_between(picks)?;
+        corners.retain(|c| c.faces.iter().any(|f| trimmed.contains(f)));
         if corners.is_empty() {
             return Ok(made);
         }
@@ -2903,6 +3046,130 @@ impl Grow<'_, '_> {
             Some(c) => Err(ExtendRefusal::WallsDisagree(c.v).into()),
             None => Ok(made),
         }
+    }
+
+    /// The corners between the faces grown past `picks`: a seam two of them share, at whose
+    /// vertex both faces' picked edges end (each the seam's neighbour round its face's loop).
+    fn corners_between(&self, picks: &BTreeMap<FaceId, EdgeId>) -> Result<Vec<Corner>, LocalError> {
+        let body = self.work.body;
+        let mut corners: Vec<Corner> = Vec::new();
+        for (&f, &e) in picks {
+            for (seam, v) in next_to(body, f, e)? {
+                if corners.iter().any(|c| c.seam == seam && c.v == v) {
+                    continue;
+                }
+                let sv = body.edge(seam).ok_or_else(|| absent(seam.into()))?;
+                let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
+                    [a, b] if a != b => {
+                        if *a == f {
+                            *b
+                        } else {
+                            *a
+                        }
+                    }
+                    _ => continue,
+                };
+                let Some(&eg) = picks.get(&g) else { continue };
+                if !next_to(body, g, eg)?.contains(&(seam, v)) {
+                    continue;
+                }
+                let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                corners.push(Corner {
+                    seam,
+                    v,
+                    old,
+                    faces: [f, g],
+                });
+            }
+        }
+        Ok(corners)
+    }
+
+    /// Corner `c` of two faces each grown alone (`made`), joined ([`Step`]): both lengthen the
+    /// seam, and the one that reaches farther takes the other's length of it and its end, the
+    /// rest of its own an edge added to it alone. Two ends one vertex holds ([`one_place`]) are
+    /// one, the shorter. [`ExtendRefusal::Parts`] where the two do not carry the seam on along
+    /// one curve: neither end lies on the other's, or a face does not lengthen the seam itself but
+    /// adds a piece of its own from its old end.
+    fn step(
+        &mut self,
+        c: &Corner,
+        picks: &BTreeMap<FaceId, EdgeId>,
+        made: &mut BTreeMap<FaceId, (Plan, Vec<Owing>)>,
+    ) -> Result<(), LocalError> {
+        let body = self.work.body;
+        let tol = self.work.tol;
+        let parts = || LocalError::from(ExtendRefusal::Parts(c.seam));
+        let seam = body.edge(c.seam).ok_or_else(|| absent(c.seam.into()))?;
+        let at_max = seam.ends()[1] == c.v;
+        let mut ends = Vec::with_capacity(2);
+        for f in c.faces {
+            let (plan, _) = made.get(&f).ok_or_else(|| absent(f.into()))?;
+            let (Some(&p), Some((curve, over))) =
+                (plan.vertices.get(&c.v), plan.edges.get(&c.seam))
+            else {
+                return Err(parts());
+            };
+            let carry = Carry {
+                curve: curve.clone(),
+                over: *over,
+                at_max,
+            };
+            ends.push((f, p, carry));
+        }
+        let [(fa, pa, ka), (fb, pb, kb)] = ends.as_slice() else {
+            return Err(parts());
+        };
+        // the longer is the one whose seam runs past the other's end
+        let past_b = ka.passes(*pb, tol, self.work.budget, self.work.stop)?;
+        let past_a = kb.passes(*pa, tol, self.work.budget, self.work.stop)?;
+        let one = one_place(*pa, *pb, tol);
+        let ((near, shared), (long, far, carry), t) = match (past_b, past_a) {
+            (Some(t), _) => ((*pb, kb), (*fa, *pa, ka), Some(t)),
+            (None, Some(t)) => ((*pa, ka), (*fb, *pb, kb), Some(t)),
+            (None, None) if one => ((*pa, ka), (*fb, *pb, kb), None),
+            (None, None) => return Err(parts()),
+        };
+        // the shared length lies on the longer face's surface too, as the draft will write it
+        let grown = made.get(&long).and_then(|(p, _)| p.surfaces.get(&long));
+        let surface = match grown {
+            Some(s) => s.clone(),
+            None => self.work.surface_of(long)?.clone(),
+        };
+        if scx_surface::pcurve_of(&shared.curve, &surface, shared.over, self.work.res).is_err() {
+            return Err(parts());
+        }
+        let span = (shared.curve.clone(), shared.over);
+        let rest = if one {
+            None
+        } else {
+            Some(t.and_then(|t| carry.rest(t, far)).ok_or_else(parts)?)
+        };
+        let edge = *picks.get(&long).ok_or_else(|| absent(long.into()))?;
+        let slot = slot(body, long, c.seam, edge, c.v)?;
+        let (plan, _) = made.get_mut(&long).ok_or_else(|| absent(long.into()))?;
+        plan.vertices.insert(c.v, near);
+        plan.edges.insert(c.seam, span);
+        if let Some(leg) = rest {
+            // the moved edge's own carried end, if it has one, goes on from the step's far end
+            match plan
+                .added
+                .iter_mut()
+                .find(|a| a.at == c.v && a.edge == edge)
+            {
+                Some(a) => a.legs.insert(0, leg),
+                None => plan.added.push(Added {
+                    at: c.v,
+                    to: far,
+                    edge,
+                    face: long,
+                    slot,
+                    legs: vec![leg],
+                }),
+            }
+            self.free.insert(long);
+        }
+        Ok(())
     }
 
     /// Face `face`'s edge `e`, moved `from.0` with its corner at `from.1` on corner `c`'s
@@ -3255,6 +3522,8 @@ impl Grow<'_, '_> {
                         fresh.insert(v);
                     }
                     End::Adds(a) => plan.added.push(a),
+                    // two legs of one NURBS face share no corner
+                    End::Steps(_) => return Err(ExtendUnsupported::Vertex(v).into()),
                 }
             }
         }
@@ -3674,6 +3943,7 @@ fn on_curve(
 enum End {
     Moves(Point3),
     Adds(Added),
+    Steps(Step),
 }
 
 /// Below this sine two axes are taken as parallel.
