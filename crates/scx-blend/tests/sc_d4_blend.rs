@@ -880,79 +880,68 @@ fn a_round_rolled_past_a_thin_tilted_discs_side_takes_it_off_whole() {
 
 // ---- rounds either side of a pocket across their edge (#20515, #24996) -------------------
 
-/// The closed polygon `pts` of (r, z) points turned about z, drawn in the YZ plane at y > 0
-/// (the pin's `ring_turned`): its seam in the half-plane x = 0, y > 0.
-fn ring_turned(pts: &[[f64; 2]]) -> Brep {
-    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    revolve_in(&f, crate::sc::polygon(pts))
+/// What a round of radius `r` in the concave edge of [`stepped_block`] adds inside its pocket
+/// (radius 1.3, its axis 1 behind the step's wall) above the step's floor: the fill stands
+/// `h(u) = r - sqrt(r^2 - (r - u)^2)` high at `u` from the wall, and at `y` from the axis the
+/// pocket reaches `w = sqrt(1.3^2 - y^2) - 1`; `h` over `0..w` is exact, `y` by Simpson's rule.
+fn fill_in_pocket(r: f64) -> f64 {
+    let half = f64::sqrt(1.3 * 1.3 - 1.0);
+    let slice = |y: f64| {
+        let w = (f64::sqrt((1.3 * 1.3 - y * y).max(1.0)) - 1.0).min(r);
+        let s = (r - w) / r;
+        r * w - 0.5 * r * r * (PI / 2.0 - fmath::asin(s) - s * f64::sqrt((1.0 - s * s).max(0.0)))
+    };
+    let n = 20_000;
+    let step = half / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let weight = match i {
+                0 => 1.0,
+                i if i == n => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * slice(step * f64::from(i))
+        })
+        .sum();
+    2.0 * sum * step / 3.0
 }
 
-/// What lies above the cone r + z = `c`, up to z = 5.
-fn ring_above(c: f64) -> Brep {
-    ring_turned(&[[0.0, 5.0], [40.0, 5.0], [40.0, c - 40.0], [0.0, c]])
+/// A block 20 x 20 x 12 stepped down to z = 6 for x > 8, with a pocket of radius 1.3 about
+/// (7, 10) down to z = 2 across the step's floor edge.
+fn stepped_block() -> Brep {
+    let step = block([8.0, -1.0, 6.0], [13.0, 22.0, 7.0]);
+    let b = cut(&block([0.0; 3], [20.0, 20.0, 12.0]), &step);
+    cut(&b, &upright([7.0, 10.0, 2.0], 1.3, 11.0))
 }
 
-/// The pin's made-up ring (tangency-labs/solidcraft#20515's shape): the profile (r, z) = (5,
-/// 0), (5, -20), (12, -20), (12, -6), (6, 0) turned about z, less a step for x > 2 above the
-/// cone r + z = 2. Its step's floor edge runs from the bore to the outer wall.
-fn ring_with_step() -> Brep {
-    let disc = ring_turned(&[
-        [5.0, 0.0],
-        [5.0, -20.0],
-        [12.0, -20.0],
-        [12.0, -6.0],
-        [6.0, 0.0],
-    ]);
-    let step = crate::sc::common(
-        &block([2.0, -20.0, -30.0], [20.0, 40.0, 30.0]),
-        &ring_above(2.0),
-    );
-    cut(&disc, &step)
-}
-
-/// The pocket across the step's floor edge: a column of radius 1.3 about (1, 9.5) above the
-/// cone r + z = -2.5.
-fn split_step_pocket() -> Brep {
-    crate::sc::common(&upright([1.0, 9.5, -30.0], 1.3, 30.0), &ring_above(-2.5))
-}
-
-/// The point of the step's floor edge (x = 2 on the cone r + z = 2) at `y`.
-fn step_edge_at(y: f64) -> [f64; 3] {
-    [2.0, y, 2.0 - fmath::hypot(y, 2.0)]
-}
-
-/// The ring less [`split_step_pocket`], its floor edge's two spans rounded `radius`.
-fn round_split_step_edge(radius: f64) -> Result<Brep, InsertError> {
-    let b = cut(&ring_with_step(), &split_step_pocket());
-    let spans = edges_at(&b, &[step_edge_at(7.9), step_edge_at(11.2)]);
-    assert_ne!(spans[0], spans[1], "two spans");
-    let done = round(&b, &spans, radius)?;
-    sound(&format!("split step {radius}"), &done);
-    Ok(done)
-}
-
-/// The pin's `rounds_either_side_of_a_pocket_across_their_edge_run_on_across_it`: the two
-/// spans of the step's floor edge either side of a pocket cut across it, rounded 0.6 and 1,
-/// are the whole floor edge rounded (its tangent chain at 10 degrees) with the pocket's column
-/// cut after; R0.3, ending on the pocket's wall, is the pin's 5674.269312593932.
+/// `PF5115` in planes: the step's floor edge either side of a pocket across it, both spans
+/// rounded at once. The pocket reaches 0.3 past the step's wall, so R0.25 ends on the pocket's
+/// wall (two round faces) and R0.6 and R1 run on past the pocket (one). At every radius the
+/// result is the whole edge rounded, less the pocket. The pin's own part, a cone's step
+/// (`rounds_either_side_of_a_pocket_across_their_edge_run_on_across_it`), is in
+/// `round_past_opening.rs`.
 #[test]
-#[ignore = "PF5115: rounds either side of a pocket are refused Unrolled Leaves"]
-fn rounds_either_side_of_a_pocket_run_on_across_it() {
-    for radius in [0.6, 1.0] {
-        let b = round_split_step_edge(radius).unwrap_or_else(|e| panic!("{radius}: {e:?}"));
-        let ring = ring_with_step();
-        let chain = tangent_chain(
-            &ring,
-            &[edge_at(&ring, [2.0, 6.848, -5.165])],
-            10f64.to_radians(),
+fn rounds_either_side_of_a_pocket_in_a_stepped_block_take_their_closed_form() {
+    let (big, reach) = (1.3f64, 1.0f64);
+    let past = big * big * fmath::acos(reach / big) - reach * f64::sqrt(big * big - reach * reach);
+    let sharp = 20.0 * 20.0 * 12.0 - 12.0 * 20.0 * 6.0;
+    let pocket = 10.0 * (PI * big * big - past) + 4.0 * past;
+    for (r, pieces) in [(0.25, 2), (0.6, 1), (1.0, 1)] {
+        let b = stepped_block();
+        let spans = edges_at(&b, &[[8.0, 4.0, 6.0], [8.0, 16.0, 6.0]]);
+        assert_ne!(spans[0], spans[1], "two spans");
+        let done = round(&b, &spans, r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        sound(&format!("stepped block {r}"), &done);
+        let truth = sharp - pocket + (1.0 - PI / 4.0) * r * r * 20.0 - fill_in_pocket(r);
+        let v = vol(&done);
+        assert!((v - truth).abs() < 1e-6, "{r}: {v} vs {truth}");
+        let rounds = faces_off(
+            &done,
+            |s| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
         );
-        let hand = round(&ring, &chain, radius).unwrap();
-        let expected = cut(&hand, &split_step_pocket());
-        let (v, e) = (vol(&b), vol(&expected));
-        assert!((v - e).abs() < 1e-6, "{radius}: {v} vs {e}");
+        assert_eq!(rounds.len(), pieces, "{r}: {rounds:?}");
     }
-    let v = vol(&round_split_step_edge(0.3).unwrap());
-    assert!((v - 5_674.269_312_593_932).abs() < 1e-6, "{v}");
 }
 
 // ---- two-distance fillets of rims (#15243) ------------------------------------------------
@@ -1058,6 +1047,13 @@ fn a_two_distance_fillet_of_a_cone_rim_revolves_the_conic() {
 }
 
 // ---- a concave chamfer as wide as its floor (#24779) --------------------------------------
+
+/// The closed polygon `pts` of (r, z) points turned about z, drawn in the YZ plane at y > 0
+/// (the pin's `ring_turned`): its seam in the half-plane x = 0, y > 0.
+fn ring_turned(pts: &[[f64; 2]]) -> Brep {
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    revolve_in(&f, crate::sc::polygon(pts))
+}
 
 /// A tube (radii 3 and 6, z from -10 to 0, its seam away from the slot) with a slot x in
 /// [5, 7], z in [-4, 0] cut across it: the slot's floor z = -4 is the circle's segment past
