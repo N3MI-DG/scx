@@ -82,7 +82,7 @@ use scx_brep::op::{
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
     FaceRecord, FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom,
-    VertexId, VertexRecord, between_samples, between_sections, undecided, within_reach,
+    VertexId, VertexRecord, between_samples, between_sections, undecided,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -100,7 +100,8 @@ use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface, SurfaceError,
-    curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, vertex_curve_gap,
+    curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
+    vertex_curve_gap,
 };
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
@@ -20410,8 +20411,10 @@ impl Insert<'_> {
     /// Checks between the samples each new spline edge the body calls exact on its face
     /// ([`between_samples`]): one proved past the zone is refused, and one not decided owes
     /// [`Owed::CurveOnSurface`] on that use. Only [`pcurve_of`]'s forms are looked at: a traced
-    /// or a fitted pcurve came with its own proof, not recorded inside the tolerance, or with
-    /// its own tag.
+    /// or a fitted pcurve came with its own proof or its own tag. A gap proved inside the zone
+    /// is recorded on the use, as any gap past rounding is (01 §2.1): the volume closes a face
+    /// onto its edges only where a record says there is one (row PF6670, two rounds' crossing
+    /// 1.7e-6 off both its faces).
     ///
     /// A plain Join's shared section ([`Insert::joined`], row `PF115`) is the first face's
     /// rib; the second face ends on its own rib's iso. The pin's Join holds the two within the
@@ -20495,7 +20498,7 @@ impl Insert<'_> {
                 }
                 let surface = face.surface();
                 let (between, stamp) = self
-                    .gap_between(surface, (pc, curve, *interval), joined, reach)
+                    .gap_between(surface, (pc, curve, *interval), reach)
                     .into_parts();
                 match (between, stamp.into_basis()) {
                     // seen at samples (BoundSite::PcurveEdgeGap): recorded as seen, Deferred
@@ -20505,9 +20508,17 @@ impl Insert<'_> {
                         }
                     }
                     (between, _) => match between {
-                        Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
-                        // an edge not joined, read only against the zone
-                        Between::Exact | Between::Within(_) | Between::NotHere => {}
+                        // a gap proved is the use's, inside the zone too: a use with none
+                        // recorded reads as exact, and the volume leaks through it by the
+                        // body's pose (01 §2.1, row PF6670)
+                        Between::Within(gap) => stands.push((face.id(), edge, gap.mm())),
+                        Between::Exact(gap) => {
+                            let rounding = standing_rounding(curve, surface, *interval);
+                            if gap.mm() > GAP_ROUNDINGS * rounding {
+                                stands.push((face.id(), edge, gap.mm()));
+                            }
+                        }
+                        Between::NotHere => {}
                         Between::Off(_) => {
                             let face = face.id();
                             return Err(InsertError::Unbounded { edge, face });
@@ -20546,7 +20557,7 @@ impl Insert<'_> {
     /// ([`pcurve_gap_under`], row PF3744).
     ///
     /// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
-    ///   section, [`between_samples`] for a joined spline and [`within_reach`] otherwise.
+    ///   section and [`between_samples`] for a spline.
     /// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
     ///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
     ///   twice the largest distance seen, at least the fine width of an exact use (a
@@ -20557,7 +20568,6 @@ impl Insert<'_> {
         &self,
         surface: &Surface,
         (pc, curve, interval): (&Curve2, &Curve, Extent1d),
-        joined: bool,
         reach: Length,
     ) -> scx_num::cert::Estimate<Between> {
         let zone = self.res.zone();
@@ -20567,12 +20577,10 @@ impl Insert<'_> {
             (surface, pc, curve, &interval),
             reach,
             || {
-                Ok::<_, core::convert::Infallible>(if !spline {
-                    between_sections(surface, pc, curve, interval, zone, reach)
-                } else if joined {
+                Ok::<_, core::convert::Infallible>(if spline {
                     between_samples(surface, pc, curve, interval, zone, reach)
                 } else {
-                    within_reach(surface, pc, curve, interval, zone, reach)
+                    between_sections(surface, pc, curve, interval, zone, reach)
                 })
             },
             // at least the fine width of an exact use, a thousandth of the zone (the width
@@ -25229,6 +25237,11 @@ const SLIP_SAMPLES: u32 = 16;
 /// in `section_trim_on_other_round`, the drop's own tolerance, as `p4::create_uv_curve` drops
 /// a section's ends).
 const SLIP_REACH: f64 = 50.0;
+
+/// How many times its samples' rounding ([`standing_rounding`]) the proof of an exact use may
+/// leave: the certified searches leave up to four, and the image's own is added to that. A
+/// wider one is a gap, and [`Insert::owe_between`] records it.
+const GAP_ROUNDINGS: f64 = 8.0;
 
 /// How far a rib's point may stand from its edge's at the same parameter before the rib is
 /// read as slipping ([`with_rib`]): the pin's [`SLIP_REACH`] tolerances, and at a plain Join

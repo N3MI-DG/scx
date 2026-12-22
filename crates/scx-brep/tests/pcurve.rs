@@ -1914,7 +1914,7 @@ fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
     let pc = pcurve_of(&c, &s, span(0.0, 1.0), doc().resolution()).unwrap();
     let zone = doc().resolution().zone();
     let own = between_samples(&s, &pc, &c, span(0.0, 1.0), zone, zone);
-    assert_eq!(own, Between::Exact);
+    assert!(matches!(own, Between::Exact(_)), "{own:?}");
     let Curve2::Nurbs(n) = &pc else {
         panic!("{pc:?}")
     };
@@ -1927,7 +1927,7 @@ fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
     let hair = Curve2::Nurbs(Arc::new(hair));
     let got = between_samples(&s, &hair, &c, span(0.0, 1.0), zone, zone);
     assert!(
-        matches!(got, Between::Exact | Between::Within(_)),
+        matches!(got, Between::Exact(_) | Between::Within(_)),
         "{got:?}"
     );
     // With a knot of its own the closed form does not apply, and the search decides nothing.
@@ -1972,9 +1972,10 @@ fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
         )
     };
     let (over, zone) = (span(0.0, 1.0), doc().resolution().zone());
-    assert_eq!(
-        between_samples(&s, &side, &row(0.0), over, zone, zone),
-        Between::Exact
+    let on = between_samples(&s, &side, &row(0.0), over, zone, zone);
+    assert!(
+        matches!(on, Between::Exact(d) if d <= zone / 1024.0),
+        "{on:?}"
     );
     let got = between_samples(&s, &side, &row(3e-6), over, zone, zone);
     let Between::Within(d) = got else {
@@ -1994,7 +1995,7 @@ fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
 /// the zone and past it, and where no proof decides. A circle is not looked at.
 #[test]
 fn a_reach_only_search_agrees_with_between_samples() {
-    let near = |b: &Between| matches!(b, Between::Exact | Between::Within(_));
+    let near = |b: &Between| matches!(b, Between::Exact(_) | Between::Within(_));
     let zone = doc().resolution().zone();
     let over = span(0.0, 1.0);
     // `within_reach` decides what `between_samples` does: near, off or undecided alike, or
@@ -2005,7 +2006,7 @@ fn a_reach_only_search_agrees_with_between_samples() {
             within_reach(s, pc, c, over, zone, reach),
         );
         let ok = match full {
-            Between::Exact | Between::Within(_) => near(&short),
+            Between::Exact(_) | Between::Within(_) => near(&short),
             Between::Off(_) => matches!(short, Between::Off(_)),
             Between::Undecided => !matches!(short, Between::Off(_)),
             Between::NotHere => short == Between::NotHere,

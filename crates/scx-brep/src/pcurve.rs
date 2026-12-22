@@ -2560,8 +2560,9 @@ fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Between {
     /// Within a thousandth of the zone of it everywhere, the width a line or conic's own gap
-    /// is searched to.
-    Exact,
+    /// is searched to: proved within this distance. It is a gap all the same where it is past
+    /// rounding, and the use records it (01 §2.1).
+    Exact(Length),
     /// Proved within this distance of it.
     Within(Length),
     /// Proved farther from it than the reach at some point.
@@ -2705,7 +2706,7 @@ fn searched(
     let fine = zone / 1024.0;
     let judge = |upper: f64| {
         if upper <= fine {
-            Some(Between::Exact)
+            Some(Between::Exact(Length::from_mm(upper)))
         } else if upper <= reach {
             Some(Between::Within(Length::from_mm(upper)))
         } else {
@@ -2769,7 +2770,7 @@ fn between_bound(
     let [zone, reach] = [zone, re].map(Length::from_mm);
     match between_samples(surface, pc, curve, interval, zone, reach) {
         // a line or conic's form is bounded where it was made
-        Between::Exact | Between::NotHere => Ok(None),
+        Between::Exact(_) | Between::NotHere => Ok(None),
         Between::Within(gap) => Ok(certified(gap)),
         Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),
         Between::Undecided => Ok(undecided(reach)),
