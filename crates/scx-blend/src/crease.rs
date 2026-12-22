@@ -1610,21 +1610,23 @@ fn unwound(r: &Round, a: f64, to: f64) -> f64 {
 
 /// Whether the stretch `met` of `r`'s rail is covered, but for gaps under `tol` (measured at
 /// the radius `rho`), by the stretches `held` of its run together ([`on_run`]), in any order.
-/// About an axis `met` is read to whole turns: any copy of it covered will do.
+/// About an axis `met` is read to whole turns: any copy of it covered will do. One of `held`
+/// must overlap that copy: a stretch shorter than `tol` is all gap, and nothing held is there.
 fn rail_covered(r: &Round, met: [f64; 2], held: &[[f64; 2]], rho: f64, tol: f64) -> bool {
     let mut held = held.to_vec();
     held.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let turns = if r.turned.is_some() { -3..=3 } else { 0..=0 };
     turns.into_iter().any(|n| {
-        let turn = f64::from(n) * std::f64::consts::TAU;
-        let mut reached = met[0] + turn;
+        let met = met.map(|x| x + f64::from(n) * std::f64::consts::TAU);
+        let mut reached = met[0];
         for [lo, hi] in &held {
             if (lo - reached) * rho > tol {
                 break;
             }
             reached = reached.max(*hi);
         }
-        (met[1] + turn - reached) * rho <= tol
+        let on_held = held.iter().any(|h| h[0].max(met[0]) < h[1].min(met[1]));
+        on_held && (met[1] - reached) * rho <= tol
     })
 }
 
@@ -9778,6 +9780,14 @@ mod tests {
         assert!(!covered(&r, on, &[[0.0, 4.0]], 1.0));
         assert!(!covered(&r, on, &[[5.0, 9.0]], 1.0));
         assert!(!covered(&r, on, &[], 1.0));
+        // a contact shorter than the tolerance is held only where a stretch overlaps it, not by
+        // nothing, by one far off or by one it only meets (t2 1222uQ)
+        let short = [2.0, 2.0 + 0.5 * tol];
+        assert!(covered(&r, short, &[[0.0, 10.0]], 1.0));
+        assert!(covered(&r, short, &[[2.0 + 0.25 * tol, 10.0]], 1.0));
+        for held in [&[][..], &[[6.0, 9.0]], &[[0.0, 1.0]], &[[0.0, 2.0]]] {
+            assert!(!covered(&r, short, held, 1.0), "{held:?}");
+        }
 
         // the edge turned about (0, -10): its rail 0 the circle of radius 11
         let axis = -z;
@@ -9821,6 +9831,17 @@ mod tests {
             assert!(on([4.0 - tau, 5.5 - tau], [0.0, 5.5]));
             assert!(!on([5.0, 5.6], [0.0, 5.5]));
             assert!(!on([-0.1, 0.5], [0.0, 5.5]));
+        }
+        // the same of a short contact on the quarter turn, as read or a turn off
+        let quarter =
+            |met: [f64; 2], held: &[[f64; 2]]| on_a_run(&r, met, held, 11.0, [0.0, 0.5 * PI]);
+        for off in [0.0, -tau, tau] {
+            let short = [1.0 + off, 1.0 + off + 0.5 * tol / 11.0];
+            assert!(quarter(short, &[[0.0, 5.5]]));
+            assert!(quarter(short, &[[0.5 - tau, 1.2 - tau]]));
+            for held in [&[][..], &[[1.3, 5.5]], &[[0.0, 0.5]], &[[2.0, 5.5]]] {
+                assert!(!quarter(short, held), "{held:?}");
+            }
         }
         for off in [
             circle([0.0, -10.0, 0.0], ey, 11.1),
