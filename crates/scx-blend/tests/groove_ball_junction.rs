@@ -386,58 +386,50 @@ fn past_the_rims_corners_names_25_14() {
     }
 }
 
-/// A groove's round asked with the round of a ledge narrower than its ball, whose own far edge
-/// the option decides when it is asked alone. Asked with another edge the ledge is rolled past,
-/// as any such request is, and the groove's rim is neither a reason to keep the ledge's edge
-/// nor crossed for it. The ledge is 1 wide and 10 long, `r` 1.5: rolled past, the round's
-/// section `r - sqrt(r^2 - (r - y)^2)` over `y` in `0..1`.
+/// A groove's round asked with the round of a plate's edge, wider than the plate is thick, whose
+/// far edge the option decides when it is asked alone. Asked with another edge the plate is
+/// rolled past, as any such request is: the groove's rim is no reason to keep the plate's edge,
+/// nor is the plate one to cross the rim. The plate is 3 thick, its edge 10 long, `r` 4; with
+/// `Q(u) = int_0^u sqrt(16 - w^2) dw`, the section taken is `4 xc - Q(xc)`, `xc = sqrt 15`,
+/// where the bottom edge is kept, and `12 - (Q(4) - Q(1))` rolled past.
 #[test]
 fn a_groove_pick_leaves_another_chains_edge_to_its_own_rule() {
     let doc = Document::default();
-    let block = |x: f64, y: f64, z: f64, size: [f64; 3]| {
-        let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
-        made::block(&at, size.map(mm), &doc).unwrap().body
-    };
-    let step = op(
-        &block(100.0, 0.0, 0.0, [10.0, 11.0, 5.0]),
-        &block(100.0, 0.0, 5.0, [10.0, 10.0, 5.0]),
-        BooleanOp::Union,
-    );
-    let b = op(&body(), &step, BooleanOp::Union);
-    let ledge: Vec<EdgeId> = b
+    let at = Frame::new(Point3::new(100.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let plate = made::block(&at, [10.0, 20.0, 3.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let b = op(&body(), &plate, BooleanOp::Union);
+    let edge: Vec<EdgeId> = b
         .edges()
         .filter(|e| {
             [e.start().point(), e.end().point()]
                 .iter()
-                .all(|p| p.x > 50.0 && (p.y - 10.0).abs() < 1e-9 && (p.z - 5.0).abs() < 1e-9)
+                .all(|p| p.x > 50.0 && p.y.abs() < 1e-9 && (p.z - 3.0).abs() < 1e-9)
         })
         .map(scx_brep::Edge::id)
         .collect();
-    assert_eq!(ledge.len(), 1);
+    assert_eq!(edge.len(), 1);
     let base = volume(&b);
-    let r = 1.5_f64;
-    let past = {
-        let under = |s: f64| 0.5 * (s * (r * r - s * s).sqrt() + r * r * (s / r).asin());
-        10.0 * (r - (under(r) - under(r - 1.0)))
-    };
-    let alone =
-        |how| volume(&round_with(&b, ledge.clone(), r, how, Proofs::Sample).unwrap()) - base;
+    let r = 4.0_f64;
+    let q = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * (u / r).asin());
+    let xc = 15.0_f64.sqrt();
+    let (keeps, past) = (10.0 * (r * xc - q(xc)), 10.0 * (12.0 - (q(r) - q(1.0))));
+    let alone = |how| base - volume(&round_with(&b, edge.clone(), r, how, Proofs::Sample).unwrap());
     let (kept, rolled) = (
         alone(EdgeOverflow::KeepEdges),
         alone(EdgeOverflow::RollPast),
     );
+    assert!((kept - keeps).abs() < 1e-5, "{kept}, not {keeps}");
     assert!((rolled - past).abs() < 1e-5, "{rolled}, not {past}");
-    assert!(
-        (kept - rolled).abs() > 1e-2,
-        "the option decides: {kept} {rolled}"
-    );
+    assert!((keeps - past).abs() > 0.1);
     let ask = |edges, r| BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
     let both = |groove: f64| {
-        let asks = [ask(upper(&b, true), groove), ask(ledge.clone(), r)];
+        let asks = [ask(upper(&b, true), groove), ask(edge.clone(), r)];
         with_cx(Proofs::Sample, |cx| {
             blend_with(&b, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
         })
@@ -445,7 +437,7 @@ fn a_groove_pick_leaves_another_chains_edge_to_its_own_rule() {
     let got = both(1.0).unwrap();
     full_clean(&got);
     let v = volume(&got) - base;
-    assert!((v - 9.465_827 - past).abs() < 2e-5, "adds {v}");
+    assert!((v - 9.465_827 + past).abs() < 2e-5, "adds {v}");
     // past the groove's rim beside another kind of chain: refused, never crossed
     let e = both(1.1).unwrap_err();
     assert!(

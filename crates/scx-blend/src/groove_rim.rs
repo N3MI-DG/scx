@@ -38,10 +38,10 @@ pub(crate) struct Groove {
 }
 
 impl Groove {
-    /// The groove of `chain`'s round, whose two supports are read as what they stand for (a
-    /// NURBS face's torus or sphere); `None` where they are not one, or the chain's edges are
-    /// not all between the same two faces.
-    pub(crate) fn of(body: &Brep, chain: &Planned, tol: f64) -> Option<Self> {
+    /// The groove of `chain`'s round, its two faces read as what the plan reads them as (a NURBS
+    /// face's torus or sphere); `None` where they are not one, or the chain's edges are not all
+    /// between the same two faces.
+    pub(crate) fn of(body: &Brep, plan: &Plan, chain: &Planned, tol: f64) -> Option<Self> {
         let faces_at = |e: EdgeId| -> Option<[FaceId; 2]> {
             let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
             let &[a, b] = faces.as_slice() else {
@@ -54,12 +54,7 @@ impl Groove {
         if !links.iter().all(|l| faces_at(l.edge()) == Some(faces)) {
             return None;
         }
-        let supports = chain.trace()?.runs().first()?.blend().supports();
-        let read = |f: &FaceId| {
-            let own = body.face(*f)?.surface();
-            let s = supports.iter().find(|s| s.surface() == own)?;
-            Some((*f, s.analytic().unwrap_or(own)))
-        };
+        let read = |f: &FaceId| Some((*f, plan.surface_of(*f, body.face(*f)?.surface())));
         let [a, b] = [read(&faces[0])?, read(&faces[1])?];
         let (((face, Surface::Torus(torus)), (_, Surface::Sphere(sphere)))
         | ((_, Surface::Sphere(sphere)), (face, Surface::Torus(torus)))) = (a, b)
@@ -134,5 +129,5 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, tol: f64) -> bool {
         && plan
             .chains()
             .iter()
-            .all(|c| c.bend() == Bend::Concave && Groove::of(body, c, tol).is_some())
+            .all(|c| c.bend() == Bend::Concave && Groove::of(body, plan, c, tol).is_some())
 }

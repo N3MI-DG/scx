@@ -46,6 +46,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::blend::{Blend, Section, Support};
 use scx_surface::{
     Contact as Meets, CurveSurfaceHit, PcurveAim, PcurveFit, PcurveFitError, Plane, Surface,
     SurfaceError, Torus, fit_pcurve, intersect_curve,
@@ -275,7 +276,7 @@ pub(crate) fn write(
             return Err(bad);
         };
         let r = r.mm();
-        let groove = Groove::of(body, c, tol).ok_or_else(|| bad.clone())?;
+        let groove = Groove::of(body, plan, c, tol).ok_or_else(|| bad.clone())?;
         // a rim with no flat face along the axis (already rounded or chamfered) is neither rolled
         // past nor rolled on: the size that stays on the wall is looked for
         let flats = flats(body, &groove, tol, budget, cx)?;
@@ -291,11 +292,13 @@ pub(crate) fn write(
             };
             return Err(InsertError::too_large_at(first, named, Some(site)));
         }
-        let blend = c
-            .trace()
-            .and_then(|t| t.runs().first())
-            .map(|run| run.blend().clone())
-            .ok_or_else(|| bad.clone())?;
+        // a round off the wall where its chain starts has no trace: its ball between the wall
+        // continued and the sphere, in closed form
+        let blend = match c.trace().and_then(|t| t.runs().first()) {
+            Some(run) => run.blend().clone(),
+            None => rolled(body, plan, &groove, first, (r, ask.section), budget, cx)
+                .ok_or_else(|| bad.clone())?,
+        };
         let mut w = Work {
             draft: &mut draft,
             tol,
@@ -1526,11 +1529,64 @@ fn middle(body: &Brep, e: EdgeId) -> Option<Point3> {
     }
 }
 
+/// The definition of `g`'s round of radius `r` along the edge `e`, a circle: the ball between
+/// the wall and the sphere, its feet on the two contact circles over the edge's own angles.
+fn rolled(
+    body: &Brep,
+    plan: &Plan,
+    g: &Groove,
+    e: EdgeId,
+    (r, section): (f64, Section),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Option<Blend> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let Curve::Circle(c) = curve else {
+        return None;
+    };
+    let m = Meridian::of(g, r, middle(body, e)?)?;
+    let reading = crate::chain::read(body, e, interval.min(), budget, cx.stop).ok()?;
+    let (sides, _) = crate::chain::decide_sides(body, e, &reading, r).ok()?;
+    let mut supports = Vec::with_capacity(2);
+    for (f, side) in reading.faces.into_iter().zip(sides) {
+        let own = body.face(f)?.surface();
+        let foot = if f == g.face { m.wall } else { m.ball };
+        let at = Frame::new(
+            g.centre + g.axis * foot[1],
+            Vec3::from(c.frame().z()),
+            Vec3::from(c.frame().x()),
+        )?;
+        let rail = Curve::Circle(Circle::new(at, Length::from_mm(foot[0]), c.sense()).ok()?);
+        let on = fit_pcurve(
+            &rail,
+            own,
+            *interval,
+            PcurveAim::within(cx.doc.resolution().approx().mm()),
+            cx.doc.resolution(),
+            budget,
+            cx.stop,
+        )
+        .ok()?
+        .curve();
+        let read = plan.surface_of(f, own);
+        supports.push(if read == own {
+            Support::new(Arc::new(own.clone()), side, on)
+        } else {
+            Support::standing_for(Arc::new(own.clone()), side, on, Arc::new(read.clone()))
+        });
+    }
+    let supports = <[Support; 2]>::try_from(supports).ok()?;
+    let size = scx_surface::blend::Size::Constant(Length::from_mm(r));
+    Blend::new(supports, curve.clone(), size, section).ok()
+}
+
 /// The definition of a face the ball rolls on the sphere and on the kept edge `rim`.
 fn on_rim(
     body: &Brep,
     g: &Groove,
-    blend: &scx_surface::blend::Blend,
+    blend: &Blend,
     first: EdgeId,
     rim: EdgeId,
 ) -> Option<crate::MadeBlend> {
@@ -1539,7 +1595,17 @@ fn on_rim(
         EdgeShape::Collapsed => None,
     };
     let wall = body.face(g.face)?.surface();
-    let support = blend.supports().iter().find(|s| s.surface() != wall)?;
+    // a trace may hold the wall continued: the sphere's is the support on its own face
+    let ball = crate::on_edge::faces_of(body, first)
+        .into_iter()
+        .find(|f| *f != g.face)
+        .and_then(|f| body.face(f))?
+        .surface();
+    let mut supports = blend.supports().iter();
+    let support = supports
+        .clone()
+        .find(|s| s.surface() == ball)
+        .or_else(|| supports.find(|s| s.surface() != wall))?;
     Some(crate::MadeBlend::OnEdge(crate::EdgeRoll {
         support: support.clone(),
         rim,
