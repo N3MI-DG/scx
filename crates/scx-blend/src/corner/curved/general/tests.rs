@@ -190,3 +190,87 @@ fn a_path_needs_two_contact_normals() {
     let lean = (z + x * 1e-3).normalized().unwrap().as_vec();
     assert_eq!(runs([x, y], lean), Err(CrossingMiss::Oblique));
 }
+
+/// Row `PF6266` (t2 review 1221zzUX): a tie, its faces read in either order. At a cube's corner,
+/// its three edges rounded 1, each round clears at the same station (1) on both of its faces:
+/// the first face read keeps the contact the least is taken at. The order changes no least,
+/// and a blind bore of radius 0.3 into one face where its two rounds touch it (`(10, 9, 9)`)
+/// is refused in both: at one station a round has one ball, so its two faces' contacts there
+/// are the same pair whichever face named them.
+#[test]
+fn a_tie_reads_the_same_in_either_order_of_its_faces() {
+    let doc = Document::default();
+    let frame = |o, z| {
+        let across = Vec3::new(0.0, 1.0, 0.0);
+        Frame::new(o, z, across).unwrap()
+    };
+    let up = frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+    let ten = Length::from_mm(10.0);
+    let whole = scx_make::block(
+        &frame(Point3::new(10.0, 0.0, 0.0), up.z().as_vec()),
+        [ten; 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let far = whole
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .max_by(|a, b| (a.x + a.y + a.z).total_cmp(&(b.x + b.y + b.z)))
+        .unwrap();
+    let into = frame(far + Vec3::new(-0.5, -1.0, -1.0), Vec3::new(1.0, 0.0, 0.0));
+    let bore = scx_make::cylinder(
+        &into,
+        Length::from_mm(0.3),
+        Length::from_mm(2.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let bored = scx_boolean::boolean(
+        &whole,
+        &bore,
+        scx_boolean::BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    for (body, clear) in [(&whole, true), (&bored, false)] {
+        let v = body.vertices().find(|v| (v.point() - far).length() < 1e-9);
+        let v = v.unwrap().id();
+        let edges = body.edges().filter(|e| e.ends().contains(&v));
+        let asks = [BlendAsk {
+            edges: edges.map(Edge::id).collect(),
+            size: crate::Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let res = doc.resolution().approx();
+        let plan = crate::plan(body, &asks, res, &mut budget, &stop).unwrap();
+        let corner = plan.corners().iter().find(|c| c.vertex() == v).unwrap();
+        let mut net = net(body, &plan, &asks, corner, &mut budget, &stop).unwrap();
+        for turned in [false, true] {
+            if turned {
+                net.sides.reverse();
+                net.parts.faces.reverse();
+                net.parts.rounds.reverse();
+                for r in &mut net.parts.rounds {
+                    r.faces = r.faces.map(|i| 2 - i);
+                }
+            }
+            match net.least(&mut budget, &stop) {
+                Ok(l) if clear => {
+                    assert_eq!(l.len(), 3);
+                    for d in l {
+                        assert!((d - 1.0).abs() <= 2e-3 * tol(), "turned {turned}: {d}");
+                    }
+                }
+                Err(SetbackError::NoCrossing {
+                    why: CrossingMiss::OffFace,
+                    ..
+                }) if !clear => {}
+                other => panic!("turned {turned}, clear {clear}: {other:?}"),
+            }
+        }
+    }
+}
