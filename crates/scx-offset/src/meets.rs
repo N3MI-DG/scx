@@ -602,7 +602,7 @@ pub(crate) fn meet_surface(
     }
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(n) if along.mm() != 0.0 => {
-            let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+            let fb = face.uv_box_loose().ok_or(OffsetSurfaceError::NoBox)?;
             // A net its certificate proves a plane, cylinder, cone, sphere or torus over its
             // box continues as itself, whatever is asked (row PF1512, the pin's
             // `analytic_extended_sides`): decided once, before anything is extended.
