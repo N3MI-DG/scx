@@ -113,6 +113,7 @@ use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_o
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
+use crate::setback::flat_on::normal_inside;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
 use crate::{
@@ -23518,13 +23519,14 @@ impl Insert<'_> {
                 };
                 let t = interval.mid();
                 let nrec = self.draft.face(*nb).ok_or_else(|| bad.clone())?.record();
-                let here = rec.surface.normal(curve.point(t), ABOVE);
-                let there = nrec.surface.normal(pc.point(t), ABOVE);
+                // from inside each surface: a round's section lies at its net's end
+                let here = normal_inside(&rec.surface, curve.point(t));
+                let there = normal_inside(&nrec.surface, pc.point(t));
                 let (Some(here), Some(there)) = (here, there) else {
                     continue;
                 };
                 let [front, back] = nrec.sides;
-                sides = Some(if Vec3::from(here).dot(Vec3::from(there)) >= 0.0 {
+                sides = Some(if here.dot(there) >= 0.0 {
                     [front, back]
                 } else {
                     [back, front]

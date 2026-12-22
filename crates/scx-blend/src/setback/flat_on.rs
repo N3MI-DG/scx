@@ -216,18 +216,24 @@ pub(crate) fn flat_on(
 /// The angle between the net `surface`'s normal at `uv` and `normal`, measured; `None` where it
 /// has none.
 fn seen_turn(surface: &Surface, [u, v]: [f64; 2], normal: Vec3) -> Option<f64> {
+    let n = normal_inside(surface, Point2::new(u, v))?;
+    Some(scx_num::fmath::atan2(
+        n.cross(normal).length(),
+        n.dot(normal),
+    ))
+}
+
+/// `surface`'s unit normal at `uv`, taken onto its domain and read from inside it: at the far
+/// end of a bounded domain a net has no span beyond to read. `None` where it has none.
+pub(crate) fn normal_inside(surface: &Surface, uv: Point2) -> Option<Vec3> {
     let within = |d: ParamDomain, x: f64| match d {
         ParamDomain::Bounded(e) if x >= e.max() => (e.max(), Approach::Below),
         ParamDomain::Bounded(e) => (x.max(e.min()), Approach::Above),
         _ => (x, Approach::Above),
     };
     let d = surface.domain();
-    let ((u, su), (v, sv)) = (within(d.u, u), within(d.v, v));
-    let n = Vec3::from(surface.normal(Point2::new(u, v), [su, sv])?);
-    Some(scx_num::fmath::atan2(
-        n.cross(normal).length(),
-        n.dot(normal),
-    ))
+    let ((u, su), (v, sv)) = (within(d.u, uv.x), within(d.v, uv.y));
+    surface.normal(Point2::new(u, v), [su, sv]).map(Vec3::from)
 }
 
 /// A net's knot cells.

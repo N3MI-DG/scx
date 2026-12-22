@@ -71,7 +71,6 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, UseGeom, Vert
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Proofs, Recorded};
-use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -92,6 +91,7 @@ pub(crate) use swept::swept_turn;
 use crate::mixed::MixedError;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
+use crate::setback::flat_on::normal_inside;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Overflow,
@@ -1725,14 +1725,7 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
                 Sense::Forward => interval.max(),
                 Sense::Reversed => interval.min(),
             };
-            let uv = curve.point(t);
-            let below = |d: ParamDomain, x: f64| match d {
-                ParamDomain::Bounded(e) if x >= e.max() => Approach::Below,
-                _ => Approach::Above,
-            };
-            let d = s.domain();
-            s.normal(uv, [below(d.u, uv.x), below(d.v, uv.y)])
-                .map(Vec3::from)
+            normal_inside(s, curve.point(t))
         }
         _ => None,
     };
@@ -4895,7 +4888,7 @@ fn within_domain(
     domain: &scx_num::domain::UvDomain,
 ) -> Option<scx_num::extent2d::Extent2d> {
     let meet = |lo: f64, hi: f64, d: &ParamDomain| match d {
-        ParamDomain::Bounded(b) => (lo.max(b.min()), hi.min(b.max())),
+        scx_num::domain::ParamDomain::Bounded(b) => (lo.max(b.min()), hi.min(b.max())),
         _ => (lo, hi),
     };
     let (u0, u1) = meet(e.x_min(), e.x_max(), &domain.u);
