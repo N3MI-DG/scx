@@ -185,8 +185,9 @@ struct Leaning {
 struct EndWall {
     /// The region of the face within which the wall's material lies.
     outline: Vec<Segment>,
-    /// That region with all the blend can run on over past the edge's end ([`run_on`]).
-    past: Vec<Segment>,
+    /// That region with all the blend can run on over past the edge's end ([`run_on`]); `None`
+    /// where the region holds that already.
+    past: Option<Vec<Segment>>,
     /// The wall's plane where it leans, as [`Leaning::walls`].
     plane: Option<(Point3, Vec3)>,
     /// The picked edge, its end on the wall, and its unit direction out of it there.
@@ -225,11 +226,16 @@ impl EndWall {
         );
         Some(Self {
             outline: outline_of(near),
-            past: outline_of(&past),
+            past: (past != *near).then(|| outline_of(&past)),
             plane,
             pick,
             beyond,
         })
+    }
+
+    /// The region within which the wall's material past the edge's end is given back.
+    fn past_outline(&self) -> &[Segment] {
+        self.past.as_ref().unwrap_or(&self.outline)
     }
 
     /// The wall's material within `column`, all of it or `past` the edge's end alone.
@@ -248,7 +254,11 @@ impl EndWall {
             walls: self.plane.into_iter().chain(beyond).collect(),
             convex: true,
         };
-        let outline = if past { &self.past } else { &self.outline };
+        let outline = if past {
+            self.past_outline()
+        } else {
+            &self.outline
+        };
         leaning_solid(column, outline, &walls, cx)
     }
 }
@@ -3007,11 +3017,13 @@ pub(crate) fn blend_into_walls(
                 };
                 returns.push((&end.outline, within, None));
             }
-            if !alone {
+            // a run of one foot gives its whole region back above, which may end short of the
+            // part: a wall across the part has its far side's foot on another face
+            if !alone || end.past.is_some() {
                 let Some(past) = end.solid(column, true, cx)? else {
                     return Ok(None);
                 };
-                returns.push((&end.past, past, Some(end.pick)));
+                returns.push((end.past_outline(), past, Some(end.pick)));
             }
         }
         for (outline, solid, own) in returns {

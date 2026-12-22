@@ -31,7 +31,7 @@
 )]
 use core::f64::consts::PI;
 
-use scx_blend::{Chamfer, Size};
+use scx_blend::{Chamfer, InsertError, Size};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_surface::blend::Section;
 
@@ -1018,6 +1018,94 @@ fn a_leaning_end_wall_short_of_the_part_s_end_gives_back_all_past_it() {
                         let takes = vol(&b) - vol(&got);
                         if (takes - want).abs() >= tol {
                             wrong.push(format!("{what}: {takes} against {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF6714`: as above with the end wall a ridge across the whole part, over x 20..26, so that its
+/// far side stands on another face and its near side's foot is alone in its run. The box that takes
+/// it away takes all of it, and the blend runs on over the edge past it: that is given back to
+/// the part's end, 14 or 100 past the ridge. The near side leaning either way or square, the part
+/// either way round. With the far edge picked too, the closed form or a refusal, never another body.
+#[test]
+fn a_ridge_across_the_part_that_ends_the_edge_keeps_the_edge_past_it() {
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let mut wrong = Vec::new();
+    for (long, lean, back, way) in [
+        (40.0, 1.0, 10.0, 1.0),
+        (40.0, 1.0, 30.0, 1.0),
+        (126.0, 1.0, 10.0, 1.0),
+        (126.0, 1.0, 10.0, -1.0),
+        (40.0, -1.0, 10.0, 1.0),
+        (40.0, 0.0, 10.0, 1.0),
+        (40.0, 0.0, 30.0, 1.0),
+    ] {
+        let over = |a: f64, b: f64, y: [f64; 2], z: [f64; 2]| {
+            let x = (way * a).min(way * b);
+            block([x, y[0], z[0]], [b - a, y[1] - y[0], z[1] - z[0]])
+        };
+        let mut side = [
+            [20.0, 10.0],
+            [26.0, 10.0],
+            [26.0, 14.0],
+            [20.0 + 2.0 * lean, 14.0],
+        ]
+        .map(|[x, z]| [way * x, z]);
+        if way < 0.0 {
+            side.reverse();
+        }
+        let base = over(0.0, long, [0.0, 30.0], [0.0, 10.0]);
+        let b = union(&base, &extrude_in(&f, polygon(&side), vec![], -30.0, 0.0));
+        let b = union(&b, &over(5.0, 15.0, [1.5, back], [10.0, 14.0]));
+        let [near, far] = [16.0, 35.0].map(|x| edge_at(&b, [way * x, 0.0, 10.0]));
+        for d in [2.0_f64, 3.0] {
+            let t = d - 1.5;
+            let flat = 10.0 * d * d - lean * d * d * d / 12.0;
+            let rolled =
+                20.0 * d * d * (1.0 - PI / 4.0) - 0.5 * lean * d * d * d * (5.0 / 6.0 - PI / 4.0);
+            let chord = t * (d * d - t * t).sqrt();
+            let on_a = 10.0 * (d * t - 0.5 * (chord + d * d * scx_num::fmath::asin(t / d)));
+            for picks in [vec![near], vec![near, far], vec![far, near]] {
+                let past = if picks.len() == 2 { long - 26.0 } else { 0.0 };
+                let (cut, arc) = (past * d * d / 2.0, past * d * d * (1.0 - PI / 4.0));
+                for (how, got, want) in [
+                    (
+                        "chamfer under",
+                        chamfer_cut_under(&b, &picks, d),
+                        flat + cut,
+                    ),
+                    (
+                        "chamfer stop",
+                        chamfer(&b, &picks, d),
+                        flat - 5.0 * t * t + cut,
+                    ),
+                    ("round under", round_cut_under(&b, &picks, d), rolled + arc),
+                    ("round stop", round(&b, &picks, d), rolled - on_a + arc),
+                ] {
+                    let what = format!(
+                        "{how} {d}, {long} long, leaning {lean}, A to {back}, way {way}, {} picked",
+                        picks.len()
+                    );
+                    match got {
+                        // the far edge's own band lies in the box that takes the ridge away
+                        Err(why)
+                            if picks.len() == 2
+                                && matches!(
+                                    why,
+                                    InsertError::TooLarge { .. } | InsertError::IntoMaterial { .. }
+                                ) => {}
+                        Err(why) => wrong.push(format!("{what}: {why:?}")),
+                        Ok(got) => {
+                            sound(&what, &got);
+                            let takes = vol(&b) - vol(&got);
+                            if (takes - want).abs() >= 1e-7 {
+                                wrong.push(format!("{what}: {takes} against {want}"));
+                            }
                         }
                     }
                 }

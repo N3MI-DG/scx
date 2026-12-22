@@ -144362,11 +144362,16 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
     own walls, for past them the wall is not there and the blend runs on.
   - A run with more than one foot also gives back, in both settings, what lies on the end wall's material side past the edge's end, to the part's own extent along the edge's line (all of the part for an edge that is not straight): with the walls gone the
     blend runs on there, along an edge that was not picked. Each end is given back for its own pick, less the bands of the others, so a cut on another edge stands.
+  - So does a run of one foot, where the box round that foot stops short of the part's end that way: a ridge across the whole part has its far side's foot on another face, and the edge
+    past the ridge was blended.
+    With the edge past the ridge picked too the pair is still refused (`TooLarge`, or `IntoMaterial` for a stopped chamfer) wherever a wall has to be carried on: the box that takes the
+    ridge away holds the other pick's band. The two asked in turn are not tested.
   - A wall that leans is carried on along its plane: at a lean of `m` along the edge for each 1 up, a chamfer of `d` takes `m d^3 / 6` less than square to the face.
   - This is not the rule for a wall the blend only reaches from the side, which follows the wall-foot setting. A free wall that leans still goes on straight down
     there (`keep_features`), one that runs to the part's side along its own slope; which it should be is row PF6778's.
   - tests: `wall_foot_setting` `a_leaning_wall_that_ends_the_edge_ends_the_blend_in_either_setting`, `an_edge_picked_on_both_sides_of_a_wall_is_blended_up_to_it`;
     `a_leaning_end_wall_short_of_the_part_s_end_gives_back_all_past_it` (the box used to stop 4 sizes past the wall's feet and left the edge beyond chamfered);
+    `a_ridge_across_the_part_that_ends_the_edge_keeps_the_edge_past_it`;
     `chamfer_under_overhang` `a_chamfer_cut_under_walls_still_stops_on_the_overhang_that_ends_its_edge`.
 - The pin: chamfers 40 and 90, its rounds beside A refused naming 1.499. solidcore bugs: `round-cuts-under-a-square-wall-beside-a-leaning-one`.
 - sampled: none new; this foot is not read at points, but the plan's heights and its walls carried on as solids still are. retries: none.
