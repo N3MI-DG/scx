@@ -37,7 +37,9 @@ pub(crate) fn chords(seg: &Seg2, tol: f64) -> Option<Vec<Point2>> {
             }
         }
         Seg2::Cubic { p0, p1, p2, p3 } => bezier(&[p0, p1, p2, p3])?,
-        Seg2::Conic { a, apex, b, w } => Segment::conic(a, apex, b, w)?,
+        // As the rational form it is: its ellipse has no room to turn where the three are in line.
+        Seg2::Conic { a, apex, b, w: 1.0 } => bezier(&[a, apex, b])?,
+        Seg2::Conic { a, apex, b, w } => Segment::rational(a, apex, b, w)?,
         Seg2::Bezier(ref b) => bezier(b.controls())?,
     };
     held.polyline(tol)
@@ -110,6 +112,14 @@ mod tests {
         let straight = chords(&of(&[p(0.0, 0.0), p(3.0, 6.0)]), 1e-3).unwrap();
         assert!(straight.iter().all(|q| (q.y - 2.0 * q.x).abs() < 1e-12));
         assert_eq!(straight.last(), Some(&p(3.0, 6.0)));
+        // A conic whose control point is on its end runs straight there, and no further.
+        let (a, b) = (p(89.8, -5.8), p(0.0, 0.0));
+        for w in [0.5, 1.0, 2.0] {
+            let flat = Seg2::Conic { a, apex: b, b, w };
+            let points = chords(&flat, 1e-2).unwrap();
+            assert!(points.iter().all(|q| (-1e-12..=89.8).contains(&q.x)), "{w}");
+            assert!(points.windows(2).all(|q| q[1].x < q[0].x), "{w}");
+        }
         let lost = Seg2::Cubic {
             p0: p(0.0, 0.0),
             p1: p(f64::NAN, 0.0),
