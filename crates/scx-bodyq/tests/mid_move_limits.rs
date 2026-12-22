@@ -288,6 +288,134 @@ fn a_crossing_is_seen_on_a_sheet_of_any_size() {
     }
 }
 
+/// A sheet `far` long, all of it left of x = 0, with a notch 2 wide at its right end from the top
+/// down to (-3, `tip`). Its bottom, edge 0, is on y = -2.
+fn notched(far: f64, tip: f64) -> [Point3; 7] {
+    [
+        p(-far, -2.0),
+        p(0.0, -2.0),
+        p(0.0, 10.0),
+        p(-2.0, 10.0),
+        p(-3.0, tip),
+        p(-4.0, 10.0),
+        p(-far, 10.0),
+    ]
+}
+
+/// On a sheet 2^57 long a coordinate counted from its far end steps by 32: the notch's corners all
+/// came to lie at one place there, and the bottom moved through the notch crossed nothing.
+#[test]
+fn a_notch_is_crossed_at_the_far_end_of_a_long_sheet() {
+    for far in [16.0, fmath::powi(2.0, 57)] {
+        let sheet = notched(far, -1.0);
+        let l = limits(0.0, 3.0);
+        let got = within(&sheet, 0, &at(0.0), l);
+        assert_eq!(got.moved, Moved::Crosses { edge: 3 }, "{far}");
+        assert_eq!(got.travel, Some([mm(2.0); 2]));
+        assert_eq!(got.limiting, Some(0));
+        assert_eq!(strict(&sheet, 0, &at(0.0)), Moved::Crosses { edge: 3 });
+
+        // Half a millimetre under the notch it is clear.
+        let mut under = sheet.to_vec();
+        (under[0], under[1]) = (p(-far, -1.5), p(0.0, -1.5));
+        let got = within(&sheet, 0, &at(-1.5), l);
+        assert_eq!(got.moved, Moved::Polygon(under.clone()), "{far}");
+        assert_eq!(strict(&sheet, 0, &at(-1.5)), Moved::Polygon(under));
+    }
+}
+
+/// A notch that reaches past the line by the coincidence and no more is touched, not crossed: told
+/// to the last digit at either size.
+#[test]
+fn a_notch_within_the_coincidence_is_touched_at_any_size() {
+    let hair = fmath::powi(2.0, -40);
+    for far in [16.0, fmath::powi(2.0, 57)] {
+        for (tip, crossed) in [(-0.25, false), (-0.25 - hair, true)] {
+            let sheet = notched(far, tip);
+            let got = move_edge_onto_line(&sheet, 0, &at(0.0), mm(0.25)).unwrap();
+            assert_eq!(
+                got == Moved::Crosses { edge: 3 },
+                crossed,
+                "{far} {tip}: {got:?}"
+            );
+            assert_eq!(matches!(got, Moved::Polygon(_)), !crossed);
+        }
+    }
+}
+
+/// The side beside the bottom comes down at 45 degrees from `far` away. Moved down to y = -2 the
+/// bottom draws it out to (2, -2), through a spike of the sheet whose tip is at (-1, -1.2); at
+/// y = -1 it stops short of it.
+#[test]
+fn a_long_side_drawn_out_through_a_spike_crosses_it() {
+    for far in [16.0, fmath::powi(2.0, 57)] {
+        let sheet = [
+            p(0.0, 0.0),
+            p(10.0, 0.0),
+            p(10.0, 20.0),
+            p(20.0, 20.0),
+            p(20.0, -1.2),
+            p(-1.0, -1.2),
+            p(-1.0, -1.4),
+            p(20.0, -1.4),
+            p(20.0, -10.0),
+            p(-far, -10.0),
+            p(-far, far),
+        ];
+        let l = limits(0.0, 3.0);
+        let got = within(&sheet, 0, &at(-2.0), l);
+        assert_eq!(got.moved, Moved::Crosses { edge: 4 }, "{far}");
+        assert_eq!(got.limiting, Some(0));
+        assert_eq!(strict(&sheet, 0, &at(-2.0)), Moved::Crosses { edge: 4 });
+        let got = within(&sheet, 0, &at(-1.0), l);
+        let Moved::Polygon(moved) = &got.moved else {
+            panic!("{far}: {got:?}")
+        };
+        assert!(moved[0].distance(p(1.0, -1.0)) < 1e-12, "{far}: {moved:?}");
+        assert_eq!(moved[1], p(10.0, -1.0));
+    }
+}
+
+/// Beside the bottom a side rises 3 in 1, and the bottom goes down by 2^55: the corner belongs at a
+/// third of that in x, where coordinates step by 2, and no double is within the coincidence of it.
+/// It is refused, not placed beside its line.
+#[test]
+fn a_corner_that_no_coordinate_can_place_is_refused() {
+    let far = fmath::powi(2.0, 57);
+    let steep = [
+        p(0.0, 0.0),
+        p(far, 0.0),
+        p(3.0 * far, 3.0 * far),
+        p(far, 3.0 * far),
+    ];
+    for down in [1.0, 5.0, 7.0] {
+        let line = at(-down * fmath::powi(2.0, 55));
+        let l = limits(0.0, 16.0 * far);
+        for got in [
+            move_edge_onto_line(&steep, 0, &line, coin()),
+            move_edge_onto_line_within(&steep, 0, &line, coin(), &l).map(|m| m.moved),
+        ] {
+            // Told by the two lines' own places for the corner, or by the corner's from them.
+            assert!(
+                matches!(
+                    got,
+                    Err(BodyqError::Refused(
+                        BodyqRefusal::Unplaced | BodyqRefusal::OffPlane
+                    ))
+                ),
+                "{down}: {got:?}"
+            );
+        }
+    }
+    // As small as a wall it is placed.
+    let small = steep.map(|c| p(c.x / far, c.y / far));
+    let got = strict(&small, 0, &at(-0.25));
+    let Moved::Polygon(moved) = &got else {
+        panic!("{got:?}")
+    };
+    assert!(moved[0].distance(p(-0.25 / 3.0, -0.25)) < 1e-15);
+}
+
 /// Two corners farther apart than the largest double: which side of an edge the far one lies on
 /// cannot be read, so the move is refused, not made.
 #[test]

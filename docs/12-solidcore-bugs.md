@@ -5794,3 +5794,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): yes; on the normal the gap is 0, which is more than -1.
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+
+### `moved-edge-crossing-lost-on-a-large-sheet`
+
+**solidcore moves an edge of a very large sheet through a notch and gives the outline that crosses itself.**
+- Input (`surface::mid_joint::move_edge_onto_line`), two sheets:
+  - (0, 0), (10, 0), (10, 10), (6, 10), (4, 4), (3, 10), (0, 10), every coordinate times 2^515; the bottom moved to y = 6 · 2^515.
+  - (-L, -2), (0, -2), (0, 10), (-2, 10), (-3, -1), (-4, 10), (-L, 10) with L = 2^57; the bottom moved to y = 0.
+- Truth: the bottom crosses both flanks of the notch: at y = 6 (of 4 to 10) in the first, at y = 0 (of -1 to 10) in the second. At a scale of 1, and with L = 16, solidcore says so.
+- solidcore (pin 54472e42f5, by reading): the crossed outline, as a move made. `crossed` takes a corner's distance from an edge as a difference of two products of lengths. On the first sheet both products are infinite and their difference is no number, which compares as not apart. On the second it counts places from the moved corner at (-L, 0), where a number steps by 32, and the notch's corners come to one place.
+- scx (PF6411): `Moved::Crosses { edge: 3 }` for both: `crates/scx-bodyq/tests/mid_move_limits.rs` `a_crossing_is_seen_on_a_sheet_of_any_size`, `a_notch_is_crossed_at_the_far_end_of_a_long_sheet`.
+- Row: none (scx right). Seen: pin 54472e42f5.

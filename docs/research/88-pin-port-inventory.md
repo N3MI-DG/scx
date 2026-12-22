@@ -142597,9 +142597,17 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 - A corner's place on the line, or its slide, that a double cannot hold is refused (`NotFinite`), each corner on its own: as
   NaN it passed the fold, crossing and travel checks. The pin has no such check. A negative coincidence is refused
   (`NotPositive`), as a negative slack is.
-- On a sheet of any size: whether a changed edge crosses another is read with the edge's direction made unit first, and an
-  edge's drift and its meeting with the line with every length and sine taken to scale. The products of two lengths,
+- On a sheet of any size: whether a changed edge crosses another is read from the moved corners themselves, each measured
+  from the tested edge's own end with a bound on the rounding, and asked exactly (`Expansion`) where that does not settle
+  it (`PlaneLine`). Counted from the moved corner, as the pin does, the corners of a notch 2^57 mm away round to one
+  place, and a crossing there read as none. A corner that rounds off its two lines by more than the coincidence is
+  refused (`Unplaced`). A slide is measured from the corner that slides, not from the far end of the edge beside it.
+- An edge's drift and its meeting with the line are read with every length and sine taken to scale. The products of two lengths,
   which the pin compares, pass an `f64` on a sheet over about 1e154 mm, and a crossing there read as none. A distance
   that still is no number is refused (`NotFinite`). Tests: `mid_move_limits.rs`
   `a_crossing_is_seen_on_a_sheet_of_any_size`, `a_crossing_that_cannot_be_read_is_refused`,
-  `a_drift_is_read_on_an_edge_of_any_length`.
+  `a_drift_is_read_on_an_edge_of_any_length`, `a_notch_is_crossed_at_the_far_end_of_a_long_sheet`,
+  `a_notch_within_the_coincidence_is_touched_at_any_size`, `a_long_side_drawn_out_through_a_spike_crosses_it`,
+  `a_corner_that_no_coordinate_can_place_is_refused`. Pin: docs/12 `moved-edge-crossing-lost-on-a-large-sheet`.
+- slow-downs: the crossing check now makes one difference and two products of three a corner, where the cost table above has two
+  products of two; not measured.
