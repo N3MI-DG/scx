@@ -10,9 +10,15 @@ use scx_num::vector3d::Vec3;
 
 const ZONE: f64 = 1e-6;
 
+/// [`super::stays_behind`] under no limit.
+fn stays_behind(plane: &Plane, out: f64, curve: &Curve, over: Extent1d, zone: f64) -> bool {
+    let mut budget = Budget::unlimited();
+    super::stays_behind(plane, out, curve, over, zone, &mut budget, &Stop::new()).unwrap()
+}
+
 /// The circular rim `(sin t, 0, -cos t)` over the plane z = 0 (t2 1222iV): its middle is behind
 /// the plane, its ends in front. No piece of it that reaches in front is taken as staying
-/// behind, wherever the rim is split, nor is the whole.
+/// behind, wherever the rim is split, nor is the whole. A piece wholly behind is.
 #[test]
 fn a_rim_on_both_sides_of_the_old_plane_does_not_stay_behind() {
     // x along -z, y along x: at t the point is -cos t in z, sin t in x.

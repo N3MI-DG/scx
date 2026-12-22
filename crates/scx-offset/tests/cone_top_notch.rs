@@ -83,10 +83,13 @@ fn a_cone_top_raised_to_its_notchs_end_is_refused_with_the_limit() {
     for seam in [0.0, 15.0, 195.0, 270.0] {
         for d in [4.0, 8.0] {
             let got = raised(&notched_cone(seam), d, Proofs::Sample);
-            let Err(OffsetError::PastSide { largest, .. }) = got else {
+            let Err(e @ OffsetError::PastSide { largest, .. }) = got else {
                 panic!("seam {seam}, raised {d}: {got:?}");
             };
             assert!((largest.mm() - 4.0).abs() < 1e-9, "{largest:?}");
+            // the limit itself is refused, so the text does not offer it
+            let limit = format!("it can only move less than {} mm", largest.mm());
+            assert!(e.to_string().ends_with(&limit), "{e}");
         }
     }
 }

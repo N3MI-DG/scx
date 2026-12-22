@@ -149,7 +149,7 @@ mod kept;
 mod nodes;
 mod reach;
 #[cfg(test)]
-mod retry_tests;
+pub(crate) mod retry_tests;
 mod saddle_end;
 mod split;
 mod step;

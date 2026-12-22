@@ -15,7 +15,7 @@
 //! so ([`crate::ReplaceRefusal::EndsPassed`]).
 
 use core::f64::consts::TAU;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::seam::{Hull, cut_frame, or_left};
@@ -34,7 +34,7 @@ use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Contact, CurveSurfaceHit, Surface, intersect_curve};
 
-use super::{over_box, unless_spent};
+use super::{Uses, over_box, turn, unless_spent};
 use crate::error::LocalError;
 
 /// A place where a circle about an axis crosses a side's surface.
@@ -85,7 +85,8 @@ fn new_run(lo: &End, hi: &End, eps: f64) -> Option<[f64; 2]> {
 /// one of the rims is not read.
 ///
 /// perf: for a wrapping neighbour whose seam ends between two arcs on a replaced face only, one
-/// closed-form section and two curve-surface intersections for each such end.
+/// closed-form section and two curve-surface intersections for each such end. The wall's edges
+/// are read twice and the asked surfaces once, a unit of `budget` each.
 ///
 /// # Errors
 ///
@@ -93,45 +94,37 @@ fn new_run(lo: &End, hi: &End, eps: f64) -> Option<[f64; 2]> {
 pub(super) fn passed(
     body: &Brep,
     g: FaceId,
+    uses: &Uses,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Hull>, LocalError> {
-    let Some(face) = body.face(g) else {
-        return Ok(None);
-    };
-    let uses: Vec<EdgeId> = face.uses().map(|u| u.record().edge).collect();
-    let is_seam = |e: EdgeId| uses.iter().filter(|&&o| o == e).count() > 1;
     let seam_ends: BTreeSet<VertexId> = uses
+        .seams
         .iter()
-        .filter(|&&e| is_seam(e))
         .filter_map(|&e| body.edge(e))
         .flat_map(Edge::ends)
         .collect();
-    let mut rims = Vec::new();
-    for &f in replaced {
-        let Some((_, new)) = with.iter().find(|(o, _)| *o == f) else {
-            continue;
-        };
-        let on_f = |e: Edge<'_>| e.fins().any(|n| n.face == f);
-        for &v in &seam_ends {
-            let mut arcs = uses.iter().copied().filter(|&e| {
-                body.edge(e)
-                    .is_some_and(|e| on_f(e) && e.ends().contains(&v))
-            });
-            if let (Some(a), Some(b), None) = (arcs.next(), arcs.next(), arcs.next())
-                && a != b
-            {
-                rims.push(Rim {
-                    f,
-                    new,
-                    v,
-                    arcs: [a, b],
-                });
+    // The arcs of each replaced face that end where a seam does.
+    let mut arcs: BTreeMap<(FaceId, VertexId), Vec<EdgeId>> = BTreeMap::new();
+    for &e in &uses.once {
+        turn(budget, cx.stop)?;
+        let Some(edge) = body.edge(e) else { continue };
+        let ends: BTreeSet<VertexId> = edge.ends().into_iter().collect();
+        for &v in ends.intersection(&seam_ends) {
+            for n in edge.fins().filter(|n| replaced.contains(&n.face)) {
+                arcs.entry((n.face, v)).or_default().push(e);
             }
         }
     }
+    let rims: Vec<Rim> = arcs
+        .into_iter()
+        .filter_map(|((f, v), arcs)| {
+            let arcs = <[EdgeId; 2]>::try_from(arcs).ok()?;
+            Some(Rim { f, v, arcs })
+        })
+        .collect();
     if rims.is_empty() {
         return Ok(None);
     }
@@ -141,14 +134,26 @@ pub(super) fn passed(
     let Some(corners) = body.bounding_box().map(|b| b.corners()) else {
         return Ok(None);
     };
+    let mut asked = BTreeMap::new();
+    for (f, s) in with {
+        turn(budget, cx.stop)?;
+        asked.entry(*f).or_insert(s);
+    }
+    let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+    for &e in &uses.once {
+        turn(budget, cx.stop)?;
+        for v in body.edge(e).into_iter().flat_map(Edge::ends) {
+            at.entry(v).or_default().push(e);
+        }
+    }
     let reach = body.resolution().zone().mm() + spread.mm();
     let read = Wall {
         body,
         corners,
         g,
-        uses: &uses,
+        at,
         frame,
-        with,
+        asked,
     };
     let mut hull = Hull::new();
     for rim in &rims {
@@ -161,10 +166,8 @@ pub(super) fn passed(
 }
 
 /// A seam's end `v` between two arcs of the wall's rim on replaced face `f`.
-struct Rim<'a> {
+struct Rim {
     f: FaceId,
-    /// The new surface of `f`.
-    new: &'a Surface,
     v: VertexId,
     arcs: [EdgeId; 2],
 }
@@ -175,11 +178,12 @@ struct Wall<'a> {
     /// The corners of the body's box.
     corners: [Point3; 8],
     g: FaceId,
-    /// Its edges, a seam's twice.
-    uses: &'a [EdgeId],
+    /// Its edges but for its seams, by the vertices they end at.
+    at: BTreeMap<VertexId, Vec<EdgeId>>,
     /// Its seam frame.
     frame: Frame,
-    with: &'a [(FaceId, Surface)],
+    /// The asked surfaces.
+    asked: BTreeMap<FaceId, &'a Surface>,
 }
 
 impl Wall<'_> {
@@ -219,23 +223,26 @@ impl Wall<'_> {
     /// The new circle of `rim`, and its stretch outside the arc's new run.
     fn lost(
         &self,
-        rim: &Rim<'_>,
+        rim: &Rim,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<(Circle, Extent1d)>, LocalError> {
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        let Some(wall) = self.body.face(self.g) else {
+        // a test's stop, set once the scan has begun
+        #[cfg(test)]
+        crate::replace::retry_tests::scanning(budget, cx.stop);
+        turn(budget, cx.stop)?;
+        let (Some(wall), Some(&new)) = (self.body.face(self.g), self.asked.get(&rim.f)) else {
             return Ok(None);
         };
         let Some(on_wall) = self.over_body(wall.surface(), budget, cx)? else {
             return Ok(None);
         };
-        let Some(on_new) = self.over_body(rim.new, budget, cx)? else {
+        let Some(on_new) = self.over_body(new, budget, cx)? else {
             return Ok(None);
         };
         // The new rim, the one curve the new surface cuts the wall in, a circle about its axis.
         let Closed::Solved(Intersection::Pieces { curves, .. }) = analytic::intersect(
-            rim.new,
+            new,
             &on_new,
             wall.surface(),
             &on_wall,
@@ -284,7 +291,7 @@ impl Wall<'_> {
     /// runs there the positive way round.
     fn end(
         &self,
-        rim: &Rim<'_>,
+        rim: &Rim,
         e: EdgeId,
         circle: &Circle,
         budget: &mut Budget,
@@ -308,15 +315,17 @@ impl Wall<'_> {
         }
         let forward = (a == rim.v) == self.runs_forward(arc);
         // The side the arc ends at: the one other face of the wall's next edge there.
-        let sides: BTreeSet<FaceId> = self
-            .uses
-            .iter()
-            .filter(|&&o| o != e && self.uses.iter().filter(|&&u| u == o).count() == 1)
-            .filter_map(|&o| body.edge(o))
-            .filter(|o| o.ends().contains(&far))
-            .flat_map(|o| o.fins().map(|n| n.face).collect::<Vec<_>>())
-            .filter(|&h| h != self.g && h != rim.f)
-            .collect();
+        let mut sides: BTreeSet<FaceId> = BTreeSet::new();
+        for &o in self.at.get(&far).into_iter().flatten() {
+            turn(budget, cx.stop)?;
+            if o != e {
+                let faces = body
+                    .edge(o)
+                    .into_iter()
+                    .flat_map(|o| o.fins().map(|n| n.face));
+                sides.extend(faces.filter(|&h| h != self.g && h != rim.f));
+            }
+        }
         let (Some(&h), 1) = (sides.first(), sides.len()) else {
             return Ok(None);
         };
@@ -331,9 +340,9 @@ impl Wall<'_> {
             return Ok(None);
         };
         // A side that is replaced too: its new surface, whose normal may point the other way.
-        let (new, alike) = match self.with.iter().find(|(o, _)| *o == h) {
+        let (new, alike) = match self.asked.get(&h).copied() {
             None => (old, true),
-            Some((_, new)) => {
+            Some(new) => {
                 let points = crate::replace::side_points(side);
                 let alike = crate::replace::faces_alike(old, new, points, budget, cx.stop);
                 let Some(Some(alike)) = unless_spent(alike)? else {

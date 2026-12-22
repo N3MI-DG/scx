@@ -16,7 +16,7 @@
 //!
 //! A replaced face is not turned: its new surface, the caller's, carries its own seam.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::LocalError;
 use scx_brep::op::{Cx, Done};
@@ -25,8 +25,8 @@ use scx_brep::seam::{
     seam_room_clear_of, turn_back, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
-use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -141,10 +141,14 @@ fn room(
     replaced: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
 ) -> Result<Option<SeamRoom>, LocalError> {
+    let Some(face) = body.face(g) else {
+        return Ok(None);
+    };
     let mut budget = cx.budget();
-    let room = if let Some(band) = lens(body, g, with, replaced, &mut budget, cx)? {
+    let uses = Uses::read(body, face, &mut budget, cx.stop)?;
+    let room = if let Some(band) = lens(body, g, &uses, with, replaced, &mut budget, cx)? {
         seam_room_clear_of(body, g, &band)
-    } else if let Some(band) = rim::passed(body, g, with, replaced, &mut budget, cx)? {
+    } else if let Some(band) = rim::passed(body, g, &uses, with, replaced, &mut budget, cx)? {
         seam_room_beside(body, g, &band)
     } else {
         seam_room(body, g, &Region::Loops)
@@ -152,6 +156,68 @@ fn room(
     Ok(or_left(room, cx.trace)
         .ok()
         .filter(|r| matches!(r, SeamRoom::Turn { .. })))
+}
+
+/// The edges of a wrapping face, its loops counted once for every reader of [`room`].
+struct Uses {
+    /// The edges its loops use once, in their order.
+    once: Vec<EdgeId>,
+    /// The edges they use more than once: its seams.
+    seams: Vec<EdgeId>,
+    /// The faces on those edges.
+    beside: BTreeSet<FaceId>,
+}
+
+impl Uses {
+    /// The uses of `face`, a unit of `budget` each.
+    ///
+    /// # Errors
+    ///
+    /// As [`turn`].
+    fn read(
+        body: &Brep,
+        face: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, LocalError> {
+        let mut order = Vec::new();
+        let mut times: BTreeMap<EdgeId, u32> = BTreeMap::new();
+        let mut beside = BTreeSet::new();
+        for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
+            turn(budget, stop)?;
+            let seen = times.entry(u.edge).or_insert(0);
+            *seen += 1;
+            if *seen == 1 {
+                order.push(u.edge);
+                beside.extend(
+                    body.edge(u.edge)
+                        .iter()
+                        .flat_map(|e| e.fins())
+                        .map(|n| n.face),
+                );
+            }
+        }
+        let (once, seams) = order
+            .into_iter()
+            .partition(|e| times.get(e).is_some_and(|&n| n == 1));
+        Ok(Self {
+            once,
+            seams,
+            beside,
+        })
+    }
+}
+
+/// One turn of a loop over a face's edges or the asked surfaces: polls `stop` and charges a
+/// unit.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], or the spent budget's cause ([`LocalError::spent`]).
+fn turn(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    budget.charge(1).map_err(CurveError::from)?;
+    Ok(())
 }
 
 /// `read`, `None` where it is refused; a stop or a spent budget is passed on.
@@ -308,14 +374,12 @@ fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
 fn lens(
     body: &Brep,
     g: FaceId,
+    uses: &Uses,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Hull>, LocalError> {
-    let Some(face) = body.face(g) else {
-        return Ok(None);
-    };
     let Ok((frame, spread)) = or_left(cut_frame(body, g), cx.trace) else {
         return Ok(None);
     };
@@ -325,14 +389,10 @@ fn lens(
         return Ok(None);
     };
     let m = corners[0].distance(corners[7]);
-    let mut uses: Vec<EdgeId> = Vec::new();
-    for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
-        uses.push(u.edge);
-    }
     let mut hull = Hull::new();
     for (f, s) in with {
-        let on_g = |e: EdgeId| body.edge(e).is_some_and(|e| e.fins().any(|n| n.face == *f));
-        if !replaced.contains(f) || !uses.iter().any(|&e| on_g(e)) {
+        let on_f = |e: EdgeId| body.edge(e).is_some_and(|e| e.fins().any(|n| n.face == *f));
+        if !replaced.contains(f) || !uses.beside.contains(f) {
             continue;
         }
         let Ok(Some(out)) = crate::draft::out_side(body, *f) else {
@@ -360,12 +420,10 @@ fn lens(
             Ok(s.normal(uv, [Approach::Above; 2])
                 .map(|n| (p - s.point(uv)).dot(n.as_vec() * new_out) < -zone))
         };
-        for (i, &e) in uses.iter().enumerate() {
-            // Not the seam (used twice), nor an edge the replaced face moves.
-            if uses.iter().skip(i + 1).any(|&o| o == e)
-                || uses.iter().take(i).any(|&o| o == e)
-                || on_g(e)
-            {
+        // Not the seam (used twice), nor an edge the replaced face moves.
+        for &e in &uses.once {
+            turn(budget, cx.stop)?;
+            if on_f(e) {
                 continue;
             }
             let Some(edge) = body.edge(e) else {
@@ -383,7 +441,7 @@ fn lens(
                 continue;
             };
             if let Surface::Plane(plane) = old.surface()
-                && stays_behind(plane, out, curve, *interval, zone)
+                && stays_behind(plane, out, curve, *interval, zone, budget, cx.stop)?
             {
                 continue;
             }
@@ -423,14 +481,26 @@ fn lens(
 /// Whether `curve` over `interval` is shown to stand behind `plane` (the side `-out` of its
 /// normal) all along: none of it in front by more than `zone`, some of it behind by more. It
 /// may end on the plane, as a pocket's side edges do. Read over the whole edge from the
-/// curve's proved extremes along the normal ([`Curve::ends_along`]), so it hangs neither on
-/// where the edge is cut nor on a sample of it; `false` where they are not proved.
-fn stays_behind(plane: &Plane, out: f64, curve: &Curve, interval: Extent1d, zone: f64) -> bool {
+/// curve's proved extremes along the normal ([`Curve::ends_along_within`]), never from a sample
+/// of it; `false` where they are not proved. An edge that reaches both sides is never taken as
+/// behind. Cut in two on the plane, its part behind is an edge of its own and is.
+///
+/// # Errors
+///
+/// As [`turn`], from a spline's search.
+fn stays_behind(
+    plane: &Plane,
+    out: f64,
+    curve: &Curve,
+    interval: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
     let n = plane.frame().z().as_vec() * out;
     let height = |p: Point3| (p - plane.frame().origin()).dot(n);
-    curve
-        .ends_along(interval.min(), interval.max(), n)
-        .is_some_and(|[low, high]| height(low) < -zone && height(high) <= zone)
+    let ends = curve.ends_along_within(interval.min(), interval.max(), n, budget, stop)?;
+    Ok(ends.is_some_and(|[low, high]| height(low) < -zone && height(high) <= zone))
 }
 
 /// The extent of `s` over the feet of `corners` on it, grown by `m`.
