@@ -61,11 +61,36 @@ fn p3(p: [f64; 3]) -> Point3 {
 /// `region` drawn square to the span at its start (its x axis up, world z), swept plainly
 /// along the cubic of `ctrl`.
 fn along_cubic(region: &Region, ctrl: [[f64; 3]; 4]) -> Brep {
-    let span = SpaceBezier::cubic(ctrl.map(p3)).unwrap();
-    let t = p3(ctrl[1]) - p3(ctrl[0]);
-    let plane = Frame::new(p3(ctrl[0]), t, Vec3::Z).unwrap();
+    along_cubics(region, &[ctrl])
+}
+
+/// The same along cubics joined end to end, each leaving as the one before it arrives.
+fn along_cubics(region: &Region, ctrls: &[[[f64; 3]; 4]]) -> Brep {
+    let (body, basis) = swept(region, ctrls);
+    assert_eq!(
+        basis,
+        Some(Basis::Sampled {
+            owed: Owed::PathSkin
+        })
+    );
+    body
+}
+
+/// The sweep along the cubics and what it stands on.
+fn swept(region: &Region, ctrls: &[[[f64; 3]; 4]]) -> (Brep, Option<Basis>) {
+    let spans = ctrls
+        .iter()
+        .map(|c| PathSeg::Bezier(SpaceBezier::cubic(c.map(p3)).unwrap()))
+        .collect();
+    let t = p3(ctrls[0][1]) - p3(ctrls[0][0]);
+    along_spans(region, spans, t, Vec3::Z)
+}
+
+/// The sweep along `spans`, leaving along `t`, the region's x along `up`.
+fn along_spans(region: &Region, spans: Vec<PathSeg>, t: Vec3, up: Vec3) -> (Brep, Option<Basis>) {
+    let plane = Frame::new(spans[0].start(), t, up).unwrap();
     let path = PointPath {
-        pieces: vec![PathPiece::Segs(vec![PathSeg::Bezier(span)])],
+        pieces: vec![PathPiece::Segs(spans)],
     };
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -79,13 +104,7 @@ fn along_cubic(region: &Region, ctrl: [[f64; 3]; 4]) -> Brep {
         &mut Budget::unlimited(),
     )
     .unwrap();
-    assert_eq!(
-        made.faces.basis,
-        Some(Basis::Sampled {
-            owed: Owed::PathSkin
-        })
-    );
-    made.body
+    (made.body, made.faces.basis)
 }
 
 fn disk(r: f64) -> Region {
@@ -162,6 +181,41 @@ fn a_square_bar_along_a_planar_cubic_keeps_its_sides_upright() {
     clean(&b);
 }
 
+/// The fillet of legs 6 left of the path and up: the frame's x is up, its y to the path's right.
+fn fillet() -> Region {
+    let corners = [(0.0, 0.0), (0.0, -6.0), (6.0, 0.0)].map(|(x, y)| Point2::new(x, y));
+    let sides = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    Region::new(sides, vec![], Document::default().resolution()).unwrap()
+}
+
+/// The cubics' length, each by Simpson's rule on its own derivative.
+fn length_of(ctrls: &[[[f64; 3]; 4]]) -> f64 {
+    let n = 200;
+    let mut length = 0.0;
+    for c in ctrls {
+        let speed = |t: f64| {
+            let d = |j: usize| {
+                let (u, e) = (1.0 - t, |i: usize| c[i + 1][j] - c[i][j]);
+                3.0 * (u * u * e(0) + 2.0 * u * t * e(1) + t * t * e(2))
+            };
+            (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+        };
+        for i in 0..n {
+            let (a, h) = (f64::from(i) / f64::from(n), 1.0 / f64::from(n));
+            length += h / 6.0 * (speed(a) + 4.0 * speed(a + h / 2.0) + speed(a + h));
+        }
+    }
+    length
+}
+
+/// `got` is the fillet's `want` for walls within the resolution, 1e-5, all round its outline.
+fn held(got: f64, want: f64, length: f64) {
+    let slack = 1e-5 * 6.0 * (2.0 + 2f64.sqrt()) * length;
+    assert!((got - want).abs() <= slack, "got {got}, want {want}");
+}
+
 /// SolidCraft's `along_a_sketch_spline_the_weld_follows_its_proved_arcs` (#35311, PF6460): a fillet
 /// of legs 6 to the left of an S-shaped cubic. A section whose centroid stands `m` left of a plane
 /// path sweeps `A (L - m turn)`; this cubic leaves as it arrives, at 45 degrees, so the turn is
@@ -174,35 +228,130 @@ fn a_section_beside_an_s_shaped_cubic_is_its_area_times_the_length() {
         [20.0, -10.0, 0.0],
         [30.0, 0.0, 0.0],
     ];
-    // the frame's x is up and its y to the right of the path
-    let corners = [(0.0, 0.0), (0.0, -6.0), (6.0, 0.0)].map(|(x, y)| Point2::new(x, y));
-    let sides = (0..3)
-        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
-        .collect();
-    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let region = fillet();
     let b = along_cubic(&region, ctrl);
     clean(&b);
-    // c' = 30 (1, 1 - 6 t + 6 t^2), its length by Simpson's rule
-    let speed = |t: f64| {
-        let y = 1.0 - 6.0 * t + 6.0 * t * t;
-        30.0 * (1.0 + y * y).sqrt()
+    let length = length_of(&[ctrl]);
+    held(measures(&b).0, 18.0 * length, length);
+}
+
+/// SolidCraft's `along_a_long_wiggly_spline_the_weld_is_one_body` (#35311, PF6460): the fillet beside
+/// `y = 10 sin(2 pi x / 80)` over 400, drawn as 20 cubics. Five whole waves arrive as they
+/// leave, so the turns add to nothing and the volume is `18 L`.
+#[test]
+fn a_section_beside_five_waves_of_a_spline_is_its_area_times_the_length() {
+    let k = 2.0 * PI / 80.0;
+    let at = |x: f64| [x, 10.0 * scx_num::fmath::sin(k * x), 0.0];
+    let third = |x: f64| {
+        (
+            20.0 / 3.0,
+            20.0 / 3.0 * 10.0 * k * scx_num::fmath::cos(k * x),
+        )
     };
-    let n = 2000;
-    let length = (0..=n)
+    let ctrls: Vec<[[f64; 3]; 4]> = (0..20)
         .map(|i| {
-            let weight = if i == 0 || i == n {
-                1.0
-            } else if i % 2 == 1 {
-                4.0
-            } else {
-                2.0
-            };
-            weight * speed(f64::from(i) / f64::from(n))
+            let (a, b) = (20.0 * f64::from(i), 20.0 * f64::from(i + 1));
+            let ((p, q), (da, db)) = ((at(a), at(b)), (third(a), third(b)));
+            [
+                p,
+                [p[0] + da.0, p[1] + da.1, 0.0],
+                [q[0] - db.0, q[1] - db.1, 0.0],
+                q,
+            ]
         })
-        .sum::<f64>()
-        / (3.0 * f64::from(n));
-    // walls within the resolution, 1e-5, all round the section's 6 (2 + sqrt 2) outline
-    let (got, want) = (measures(&b).0, 18.0 * length);
-    let slack = 1e-5 * 6.0 * (2.0 + 2f64.sqrt()) * length;
-    assert!((got - want).abs() <= slack, "got {got}, want {want}");
+        .collect();
+    let region = fillet();
+    let b = along_cubics(&region, &ctrls);
+    clean(&b);
+    let length = length_of(&ctrls);
+    held(measures(&b).0, 18.0 * length, length);
+}
+
+/// `along_a_nearly_straight_spline_the_weld_is_the_straight_one` (PF6460): a cubic dragged 1e-5 off
+/// a line of 100 carries the fillet as the line does.
+#[test]
+fn a_section_beside_a_cubic_a_hair_off_straight_is_the_prism() {
+    let ctrl = [
+        [0.0, 0.0, 0.0],
+        [33.0, 1e-5, 0.0],
+        [66.0, -1e-5, 0.0],
+        [100.0, 0.0, 0.0],
+    ];
+    let region = fillet();
+    let (b, _) = swept(&region, &[ctrl]);
+    clean(&b);
+    held(measures(&b).0, 1800.0, 100.0);
+}
+
+/// `along_a_flat_3d_spline_the_weld_is_the_sketch_spline_s` (PF6460): the S-shaped cubic on a
+/// plane off the world's axes sweeps what it does on the sketch's.
+#[test]
+fn a_section_beside_a_cubic_on_a_tilted_plane_is_the_flat_one() {
+    let plane = Frame::new(
+        Point3::new(3.0, -4.0, 5.0),
+        Vec3::new(1.0, 2.0, 5.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let ctrl = [(0.0, 0.0), (10.0, 10.0), (20.0, -10.0), (30.0, 0.0)].map(|(x, y)| {
+        let p = plane.origin() + *plane.x() * x + *plane.y() * y;
+        [p.x, p.y, p.z]
+    });
+    let span = PathSeg::Bezier(SpaceBezier::cubic(ctrl.map(p3)).unwrap());
+    let t = p3(ctrl[1]) - p3(ctrl[0]);
+    let (b, _) = along_spans(&fillet(), vec![span], t, *plane.z());
+    clean(&b);
+    let length = length_of(&[ctrl]);
+    held(measures(&b).0, 18.0 * length, length);
+}
+
+/// `along_a_long_drawn_3d_spline_the_weld_has_a_face_a_side`'s closed contour (PF6460): the fillet
+/// inside a wavy ring of eight cubics. One turn to the left, so `18 (L - 2 2 pi)`.
+#[test]
+fn a_section_inside_a_wavy_ring_closes_on_itself() {
+    let step = PI / 4.0;
+    let (sin, cos) = (scx_num::fmath::sin, scx_num::fmath::cos);
+    let radius = |a: f64| 60.0 + 6.0 * cos(4.0 * a);
+    let on = |k: i32| {
+        let a = f64::from(k % 8) * step;
+        [radius(a) * cos(a), radius(a) * sin(a), 0.0]
+    };
+    let third = |k: i32| {
+        let a = f64::from(k % 8) * step;
+        let (r, dr) = (radius(a), -24.0 * sin(4.0 * a));
+        let d = [dr * cos(a) - r * sin(a), dr * sin(a) + r * cos(a)];
+        d.map(|x| x * step / 3.0)
+    };
+    let ctrls: Vec<[[f64; 3]; 4]> = (0..8)
+        .map(|k| {
+            let (p, q, d, e) = (on(k), on(k + 1), third(k), third(k + 1));
+            let (c1, c2) = (
+                [p[0] + d[0], p[1] + d[1], 0.0],
+                [q[0] - e[0], q[1] - e[1], 0.0],
+            );
+            [p, c1, c2, q]
+        })
+        .collect();
+    let (b, _) = swept(&fillet(), &ctrls);
+    clean(&b);
+    let length = length_of(&ctrls);
+    held(measures(&b).0, 18.0 * (length - 4.0 * PI), length);
+}
+
+/// `along_a_sketch_conic_that_is_a_circle_the_weld_is_the_arc_s` (PF6460): a quarter circle of
+/// radius 50 drawn as a conic sweeps `18 48 pi / 2`, as the arc does.
+#[test]
+fn a_section_beside_a_conic_quarter_circle_is_the_arc_s() {
+    let conic = SpaceBezier::weighted(&[
+        (Point3::new(50.0, 0.0, 0.0), 1.0),
+        (
+            Point3::new(50.0, 50.0, 0.0),
+            core::f64::consts::FRAC_1_SQRT_2,
+        ),
+        (Point3::new(0.0, 50.0, 0.0), 1.0),
+    ])
+    .unwrap();
+    let (b, _) = along_spans(&fillet(), vec![PathSeg::Bezier(conic)], Vec3::Y, Vec3::Z);
+    clean(&b);
+    held(measures(&b).0, 18.0 * 48.0 * PI / 2.0, 50.0 * PI / 2.0);
 }
