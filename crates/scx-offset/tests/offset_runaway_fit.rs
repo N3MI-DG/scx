@@ -697,8 +697,9 @@ fn a_loft_thickens_to_just_short_of_its_least_radius() {
         .body;
     let t = 250.0;
     let axis = Point3::new(500.0, 0.0, 0.0);
-    let truth = layer_truth(&base, t, axis, [48, 24]);
-    assert!((truth - 189_122_157.753).abs() < 1e-2, "{truth}");
+    // settled on these cells: twice as many in `u` moves it by 2e-6, half as many in `v` by 1e-2
+    let truth = layer_truth(&base, t, axis, [48, 48]);
+    assert!((truth - 189_122_157.753).abs() < 1e-3, "{truth}");
     let area = layer_truth(&base, 1e-6, axis, [48, 24]) / 1e-6;
     let aim = sheet.resolution().approx().mm();
     for proofs in [Proofs::Prove, Proofs::Sample] {
