@@ -701,7 +701,8 @@ const PIECES: usize = 4096;
 /// The two rounds need not stand clear at one place together: past its own round's end a ball
 /// may touch the other side's surface again (a bar whose ends are arcs of a small cylinder, a
 /// post's four round sides on one cylinder, row `PF6528`), which says nothing of the round. So
-/// each is looked for by itself; the run's middle (its end, for one round alone) is only asked
+/// each is looked for by itself, which also reads a side and its NURBS image alike where the
+/// image ends at its corners and does not come back; the run's middle (its end, for one round alone) is only asked
 /// first because it mostly answers for both.
 ///
 /// # Errors
@@ -1798,7 +1799,7 @@ mod tests {
             bar = scx_boolean::boolean(&bar, &end, op, cx).unwrap().body;
         }
         let net = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
-        for body in [&bar, &net] {
+        for (body, whole) in [(&bar, true), (&net, false)] {
             let corner = |x: f64| {
                 (body.vertices())
                     .find(|v| (v.point() - Point3::new(x, 0.0, 0.0)).length() < 1e-9)
@@ -1827,7 +1828,9 @@ mod tests {
             };
             let (near, far) = (beside(ends[0], 2.0), beside(ends[1], 2.0));
             let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-            for k in 0..=40 {
+            // the whole cylinders come back; the net of an end stops at its corners, and past it
+            // the ball is clear
+            for k in (0..=40).filter(|_| whole) {
                 let s = f64::from(k) / 40.0;
                 let a = near.clear_at(body, s, budget, stop).unwrap();
                 let b = far.clear_at(body, 1.0 - s, budget, stop).unwrap();
@@ -1856,7 +1859,7 @@ mod tests {
                     .is_some()
             );
             let wider = beside(ends[0], 6.5);
-            assert!(!room(body, (&wider, 1e-5), None, budget, stop).unwrap());
+            assert!(!whole || !room(body, (&wider, 1e-5), None, budget, stop).unwrap());
         }
     }
 }
