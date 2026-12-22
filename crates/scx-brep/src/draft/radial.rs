@@ -33,9 +33,15 @@ use crate::radial_tie::CURVATURE_SLACK;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FinOrderError {
-    /// The edge is not live, has no curve or no tangent at its midpoint, or a use of it has
-    /// no pcurve: the caller's draft is not ready to order.
+    /// The edge is not live or has no curve, or a use of it has no pcurve: the caller's draft
+    /// is not ready to order.
     Malformed {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The edge's curve has no direction where the order is read: it stands still there (an
+    /// empty span, all its control points one point), which a valid curve may.
+    Still {
         /// The edge.
         edge: EdgeId,
     },
@@ -48,12 +54,13 @@ pub enum FinOrderError {
 }
 
 impl FinOrderError {
-    /// [`ErrorKind::Defect`] for a malformed draft, [`ErrorKind::Unsupported`] for a tie.
+    /// [`ErrorKind::Defect`] for a malformed draft, [`ErrorKind::Unsupported`] for a
+    /// curve standing still or a tie.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Malformed { .. } => ErrorKind::Defect,
-            Self::Tied { .. } => ErrorKind::Unsupported,
+            Self::Still { .. } | Self::Tied { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -62,6 +69,7 @@ impl FinOrderError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Malformed { .. } => "fin_order_malformed",
+            Self::Still { .. } => "fin_order_still",
             Self::Tied { .. } => "fin_order_tied",
         }
     }
@@ -73,7 +81,13 @@ impl fmt::Display for FinOrderError {
             Self::Malformed { edge } => {
                 write!(
                     f,
-                    "fin order: edge {edge} has no curve, tangent or pcurve to order by"
+                    "fin order: edge {edge} has no curve or pcurve to order by"
+                )
+            }
+            Self::Still { edge } => {
+                write!(
+                    f,
+                    "fin order: the curve of edge {edge} stands still where the order is read"
                 )
             }
             Self::Tied { edge } => {
@@ -189,7 +203,7 @@ impl Draft {
             let along = if c.reversed { -1.0 } else { 1.0 };
             let tan = curve
                 .tangent_dir(c.at, Approach::Above)
-                .ok_or_else(malformed)?
+                .ok_or(FinOrderError::Still { edge: c.edge })?
                 .as_vec()
                 * along;
             for u in e.uses() {
@@ -301,7 +315,7 @@ impl Draft {
 impl crate::Located for FinOrderError {
     fn loci(&self) -> Vec<crate::Locus> {
         match self {
-            Self::Malformed { edge } | Self::Tied { edge } => edge.loci(),
+            Self::Malformed { edge } | Self::Still { edge } | Self::Tied { edge } => edge.loci(),
         }
     }
 }
