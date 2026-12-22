@@ -142548,3 +142548,23 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF4912 as built (2026-12-22)
+
+- Case: an equal chamfer whose edge ends on a flat face narrower than it, that face turning tangentially into a curved
+  wall (half a ring, radii 6 and 11, with a 3 x 5 tab; the tab's top end edge chamfered 4). Main capped it in the narrow
+  face's plane and left a sliver of the wall.
+- Pin: `run_out.rs` `plan_past_narrow_ends`, `narrow_end_into_curve` (#29664, #30526), asked by ops `blend` before the
+  blend.
+- Here: `carry_on` with `Route::NarrowEnd`, asked by `insert::blend_uncut` before the blend. `narrow_into_curve` reads the
+  contact point off the flat face and the wall's normal at the shared edge. A sharp crease into the wall is no such end.
+- A run-out that is planned and that a step cannot build leaves the blend to answer, as in the pin
+  (`Ok(None) | Err(_)`): the result owes `PinRetry`. Limits, stops and defects are the call's own answer.
+- The made faces: the pin takes the face holding the middle of the chamfer. Where a hole passes there (the tab drilled
+  through) no face does, so the faces the prism left on the blend's surface are taken (`build`), for both routes.
+- Truth: `40 - lune(11) + lune(6)` taken (`lune` in the test), less `2 pi r^2` over a hole of radius 0.5 at the
+  middle. A hole of 1.5 there takes the run-out's inside point too and stays refused (`BreaksThrough`), as before.
+- Tests: `chamfer_past_slivers.rs` (the tab square and turned 7.6e-6, the drilled tab), `sc_d2_blend.rs`
+  `narrow_end_meeting_curved_boss_at_sharp_crease_is_not_run_out` no longer ignored.
+- retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
+  beside its edges' ends (`// perf:` at the site).

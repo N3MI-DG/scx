@@ -1223,8 +1223,8 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
 /// gives nothing. The changes are the Booleans' composed, the faces the blends made (those
 /// holding the middle of a blend's face at its edge's middle) made from their edges.
 ///
-/// Under [`Route::NarrowEnd`] it is chosen before the blend is built, and its answer is the
-/// blend's. Under [`Route::PinRetry`] it is the pin's own retry: the blend refused, its blend is tried again as a
+/// Under [`Route::NarrowEnd`] it is chosen before the blend is built; one that a step cannot
+/// build leaves the blend to answer, owing [`Owed::PinRetry`]. Under [`Route::PinRetry`] it is the pin's own retry: the blend refused, its blend is tried again as a
 /// run-out (insert's `blend`, as the pin's ops `blend` calls `blend_running_out` on the
 /// kernel's refusal). Each face it makes is therefore recorded owing [`Owed::PinRetry`] (RD47, PF1234),
 /// on one of its edges that owes nothing else ([`settle`]).
@@ -1332,12 +1332,13 @@ fn run_on(
         return Ok(None);
     };
     let made = build(body, asks, &plans, route, budget, cx)?;
-    match (made, route, each.first()) {
-        // the chosen route's answer: never the blend capped in the narrow face's plane, which
-        // leaves the wall's sliver (the pin goes on to that blend)
-        (None, Route::NarrowEnd, Some(&(edge, _))) => Err(InsertError::RunOut { edge }),
-        (made, ..) => Ok(made),
+    // the pin's fall-through: a chosen run-out a step cannot build leaves the blend, capped in
+    // the narrow face's plane, to answer (`Ok(None) | Err(_) => blend`), its result owing the
+    // retry
+    if made.is_none() && route == Route::NarrowEnd {
+        cx.scratch.owe(Owed::PinRetry, None);
     }
+    Ok(made)
 }
 
 /// `body` with each of `plans` cut or filled in turn ([`run_on`]); `None` where a step gives
@@ -1400,6 +1401,7 @@ fn build(
     };
     // the faces the blends made: those holding the middle of each blend's face
     let mut made = Vec::new();
+    let mut found = Vec::new();
     let faces: Vec<FaceId> = out.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         for p in plans {
@@ -1418,7 +1420,35 @@ fn build(
                 ask: *ask,
                 blend: crate::MadeBlend::Rolled(blend.clone()),
             });
+            found.push(p.edge);
             break;
+        }
+    }
+    // a blend whose face has an opening at its middle (a hole through the band): its faces are
+    // those the prism left there, on the blend's surface
+    for p in plans.iter().filter(|p| !found.contains(&p.edge)) {
+        let Some((edge, ask, blend)) = blends.iter().find(|(e, _, _)| *e == p.edge) else {
+            continue;
+        };
+        for f in out.faces().map(scx_brep::Face::id) {
+            let new = changes.faces.origins(f).is_some_and(|from| {
+                from.iter().next().is_some()
+                    && from.iter().all(|o| matches!(o, Origin::Operand(..)))
+            });
+            if !new || made.iter().any(|m: &MadeFace| m.face == f) {
+                continue;
+            }
+            match face_uv(&out, f, p.face_point, &mut budget, cx.stop) {
+                Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
+                    face: f,
+                    edge: *edge,
+                    chain: made.len(),
+                    ask: *ask,
+                    blend: crate::MadeBlend::Rolled(blend.clone()),
+                }),
+                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+                Ok(_) | Err(_) => {}
+            }
         }
     }
     if made.is_empty() {

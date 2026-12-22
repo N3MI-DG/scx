@@ -125,6 +125,14 @@ fn half_ring_with_tab(skew: f64) -> Brep {
     union(&half, &tab)
 }
 
+/// `int_-1^0 (1 + x)(r - sqrt(r^2 - x^2)) dx`.
+fn lune(r: f64) -> f64 {
+    let q = r * r - 1.0;
+    r / 2.0
+        - (q.sqrt() / 2.0 + r * r / 2.0 * fmath::asin(1.0 / r))
+        - (q * q.sqrt() - r * r * r) / 3.0
+}
+
 /// The pin's `a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it`:
 /// the tab's top outer edge at x = 3 chamfered 4. The tab's face y = 6 is tangent to the inner
 /// wall at (0, 6). The chamfer takes the 4 x 4 triangle along the tab's 5 (40) less what of it
@@ -132,13 +140,6 @@ fn half_ring_with_tab(skew: f64) -> Brep {
 /// `int_-1^0 (1 + x)(6 - sqrt(36 - x^2)) dx`.
 #[test]
 fn a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it() {
-    // int_-1^0 (1 + x)(r - sqrt(r^2 - x^2)) dx
-    let lune = |r: f64| {
-        let q = r * r - 1.0;
-        r / 2.0
-            - (q.sqrt() / 2.0 + r * r / 2.0 * fmath::asin(1.0 / r))
-            - (q * q.sqrt() - r * r * r) / 3.0
-    };
     for skew in [0.0, 7.6e-6] {
         let b = half_ring_with_tab(skew);
         let before = PI * 85.0 / 2.0 * 12.0 + 180.0 - 150.0 * fmath::tan(skew);
@@ -152,4 +153,31 @@ fn a_chamfer_deeper_than_the_face_its_edge_ends_on_runs_on_into_the_wall_past_it
         let v = vol(&done);
         assert!((v - want).abs() < near, "skew {skew}: {v} against {want}");
     }
+}
+
+/// The tab's chamfer 4 where a hole drilled down through the tab (radius 0.5, at x 1, y 8.5)
+/// takes the middle of the chamfer's face: the same cut, less the `x + 1` of it over the hole,
+/// `2 pi r^2`. A hole of 1.5 takes the run-out's inside point too, which it cannot build: the
+/// blend answers, its refusal the one it gave before the run-out was asked.
+#[test]
+fn a_chamfer_past_a_narrow_face_runs_on_beside_a_hole_through_its_middle() {
+    let drilled = |r: f64| {
+        let up = [0.0, 0.0, 1.0];
+        cut(
+            &half_ring_with_tab(0.0),
+            &cylinder([1.0, 8.5, -1.0], up, r, 20.0),
+        )
+    };
+    let blend = |b: &Brep| chamfer(b, &[edge_at(b, [3.0, 8.5, 12.0])], 4.0);
+    let (b, r) = (drilled(0.5), 0.5);
+    let done = blend(&b).unwrap();
+    sound("hole", &done);
+    let want = 40.0 - lune(11.0) + lune(6.0) - 2.0 * PI * r * r;
+    let took = vol(&b) - vol(&done);
+    assert!((took - want).abs() < 1e-6, "{took} against {want}");
+    let refused = blend(&drilled(1.5));
+    assert!(
+        matches!(refused, Err(InsertError::BreaksThrough(_))),
+        "{refused:?}"
+    );
 }
