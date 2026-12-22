@@ -143432,13 +143432,14 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
 - `Curve::area_part` now bounds a rational NURBS curve's part too (the pin gives none): the series of `1 / w²` about the
   middle weight, integrated term by term in Bernstein form, its rest bounded, the piece halved until the rest is below
   rounding. Its other caller, `scx-local`'s cap plane, reads a rational side by it as well, where it refused the cap.
-- The sum is taken in outward-rounded intervals, straight terms and the product with the normal included
-  (`loft::wall_fold::twice_area`). A sign it does not settle is no refusal: the wall stays the skin's piece, owing
+- The sum counts every rounding, straight terms, the sum and the product with the normal included
+  (`loft::wall_fold::twice_area`). A rational part is read to 1e-3 first (`Curve::area_part_to`), to the last digit only where
+  that leaves the sign open. A sign it does not settle is no refusal: the wall stays the skin's piece, owing
   `Owed::FlatWallFold`. A sum shown thinner than the zone over the wall's size is `Folded`, as before.
   `area.rs` `settled` bounds the box from the middle it returns to its farther end.
 - A wall whose curved side passes the side opposite was built the same way, and by the pin
   (docs/12 `loft-sheet-crosses-itself`); only four straight sides were asked whether they cross. Now `Curve::meetings` is asked
-  of each pair (not of two straight neighbours). Proved to meet at shared corners only: the wall is clear. Else a fold is looked
+  of each pair (not of two straight neighbours, nor of two sides whose control hulls stand apart, `wall_fold::apart`). Proved to meet at shared corners only: the wall is clear. Else a fold is looked
   for between the meetings and along them, and proved by the winding number of the sides about a disc one zone wide
   (`loft::wall_fold`): any count but 0 and 1, the area counted positive, is `Folded`. Where neither is proved (a touch, a pass within
   the zone, a shared run) the wall is built and owes `Owed::FlatWallFold`, with what the meetings owe.

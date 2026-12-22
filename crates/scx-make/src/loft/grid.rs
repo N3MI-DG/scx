@@ -702,6 +702,10 @@ fn on_both(m: Point3, [(o0, n0), (o1, n1)]: [(Point3, Vec3); 2]) -> Option<Point
     q.is_finite().then_some(q)
 }
 
+/// How far a rational side's part of a wall's area is first taken ([`Curve::area_part_to`]):
+/// enough for the sign of a wall not much thinner than it is long.
+const ROUGH: f64 = 1.0e-3;
+
 /// Why a flat wall takes no plane: it is proved to have no area, or its sides to cross.
 enum Folded {
     NoArea,
@@ -818,8 +822,14 @@ impl Wall {
         } else {
             self.side_curves()?
         };
-        let area = twice_area(sides, self.straight, &curves, middle, normal);
         let least = zone * zone;
+        let read = |rest| twice_area(sides, self.straight, &curves, middle, normal, rest);
+        // Roughly first: the parts of a rational side cost by how far they are taken, and the
+        // sign is mostly plain.
+        let area = match read(ROUGH) {
+            Some(a) if a.lo <= least && a.hi >= -least && !quad => read(f64::EPSILON),
+            rough => rough,
+        };
         match area {
             Some(a) if a.lo > least => {}
             Some(a) if a.hi < -least => normal = -normal,

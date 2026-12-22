@@ -2,8 +2,10 @@
 //! Whether a loft's flat wall folds over itself, read from the curves of its sides (PF6572).
 //!
 //! - **The area** the sides run round ([`twice_area`]) is enclosed: every term, straight or
-//!   curved, and their sum are taken in outward-rounded intervals.
-//! - **Clear.** [`Curve::meetings`] gives every place where one side comes within the zone of
+//!   curved, and their sum count their roundings. A rational side is read roughly first and to
+//!   the last digit only where that leaves the sign open.
+//! - **Clear.** Two sides whose control points stand apart do not cross ([`apart`]), which settles
+//!   most walls. Else [`Curve::meetings`] gives every place where one side comes within the zone of
 //!   another. Where it proves them to be all, and each is a corner the two sides share, no side
 //!   crosses another by more than the zone.
 //! - **Folded.** Anywhere else a fold is looked for, and proved by the winding number: a wall that
@@ -21,12 +23,13 @@
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::Owed;
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, powi};
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Vec2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
 
 use super::error::{LoftDefect, LoftError};
@@ -79,31 +82,100 @@ pub(super) enum Fold {
 /// Twice the area the sides run round, seen along `normal`: a straight side's part is its
 /// control points' own, a curved side's the integral along the curve ([`Curve::area_part`]), whose
 /// control polygon bounds another area and can cancel where the curve does not. `None` where a
-/// part is not bounded. `curves` may be empty where every side is straight.
+/// part is not bounded. `curves` may be empty where every side is straight. `rest` is how far a
+/// rational side's part is taken ([`Curve::area_part_to`]).
 pub(super) fn twice_area(
     sides: &[Vec<Point3>; 4],
     straight: [bool; 4],
     curves: &[Side],
     about: Point3,
     normal: Vec3,
+    rest: f64,
 ) -> Option<Ivl> {
-    let from = |p: Point3| p.map(Ivl::from) - about.map(Ivl::from);
-    let mut sum = Vec3::splat(Ivl::from(0.0));
+    let (mut twice, mut rounding, mut size, mut terms) = (0.0, 0.0, 0.0, 0_usize);
     for (k, (points, straight)) in sides.iter().zip(straight).enumerate() {
         if straight {
             for (&p, &q) in points.iter().zip(points.iter().skip(1)) {
-                sum = sum + from(p).cross(from(q));
+                let (p, q) = (p - about, q - about);
+                twice += p.cross(q).dot(normal);
+                size += p.length() * q.length();
+                terms += 1;
             }
             continue;
         }
         let side = curves.get(k)?;
-        let part = side.curve.area_part(about, side.over)?;
-        let r = part.rounding;
-        let part = part.twice_area.map(|c| Ivl::checked(c - r, c + r));
-        sum = if side.against { sum - part } else { sum + part };
+        let part = side.curve.area_part_to(about, side.over, rest)?;
+        let along = part.twice_area.dot(normal);
+        twice += if side.against { -along } else { along };
+        rounding += part.rounding;
+        size += part.twice_area.length();
+        terms += 1;
     }
-    let along = sum.dot(normal.map(Ivl::from));
-    (along.lo.is_finite() && along.hi.is_finite()).then_some(along)
+    // Each term is a cross product of two differences, or a part, and its product with the
+    // normal, no more than twelve roundings of its size (twice: the products of a cross stand
+    // against each other); the sum takes one more a term. All of it over the normal's length.
+    let off = (rounding + 2.0 * gamma(terms.saturating_add(16)) * (size + rounding))
+        * normal.length()
+        * (1.0 + gamma(8));
+    let area = Ivl::checked(twice - off, twice + off);
+    (area.lo.is_finite() && area.hi.is_finite()).then_some(area)
+}
+
+/// Whether two sides are shown not to cross by their control points alone, whose hulls hold
+/// them: opposite sides with more than the zone between their hulls across some line, or
+/// neighbours whose hulls part from their corner on either side of a line through it, by more
+/// than the zone over their length. It is [`sides_cross`]' first look, and says nothing where it
+/// is `false`.
+fn apart([a, b]: [&[Point3]; 2], neighbours: bool, frame: &Frame, zone: f64) -> bool {
+    let dots = |side: &[Point3], about: Point3, d: Vec3| {
+        side.iter()
+            .map(|&p| (p - about).dot(d))
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            })
+    };
+    let (Some(&a0), Some(&a1), Some(&b0), Some(&b1)) = (a.first(), a.last(), b.first(), b.last())
+    else {
+        return false;
+    };
+    if !neighbours {
+        return [a1 - a0, b1 - b0]
+            .into_iter()
+            .filter_map(|chord| frame.z().as_vec().cross(chord).normalized())
+            .any(|d| {
+                let ([a_lo, a_hi], [b_lo, b_hi]) =
+                    (dots(a, a0, d.as_vec()), dots(b, a0, d.as_vec()));
+                a_lo - b_hi > zone || b_lo - a_hi > zone
+            });
+    }
+    // the loop runs from one into the other, whichever comes first
+    let corner = if a1.distance(b0) <= b1.distance(a0) {
+        a1
+    } else {
+        a0
+    };
+    // the control points past the corner: the net's own corner is in both sides to the bit
+    let ways = |side: &[Point3]| -> Vec<Vec3> {
+        side.iter()
+            .filter_map(|&p| (p - corner).normalized().map(UnitVec3::as_vec))
+            .collect()
+    };
+    let (ways_a, ways_b) = (ways(a), ways(b));
+    let nearest = ways_a
+        .iter()
+        .flat_map(|&p| ways_b.iter().map(move |&q| (p.dot(q), p - q)))
+        .max_by(|x, y| x.0.total_cmp(&y.0));
+    let Some(d) = nearest.and_then(|(_, d)| d.normalized()) else {
+        return false;
+    };
+    let longest = a
+        .iter()
+        .chain(b)
+        .map(|p| p.distance(corner))
+        .fold(0.0, f64::max);
+    let least = zone / longest;
+    ways_a.iter().all(|w| w.dot(d.as_vec()) > least)
+        && ways_b.iter().all(|w| w.dot(d.as_vec()) < -least)
 }
 
 /// Whether the sides of a flat wall cross (module docs), in the plane of `frame`, about whose `z`
@@ -124,13 +196,16 @@ pub(super) fn sides_cross(
         .zip(straight)
         .enumerate()
         .filter(|(_, ((points, _), _))| !one_point(points, zone))
-        .map(|(i, ((_, side), straight))| (i, side, straight))
+        .map(|(i, ((points, side), straight))| (i, points, side, straight))
         .collect();
     let mut fold = Fold::Clear;
     let mut ring = None;
-    for (k, &(i, a, a_straight)) in real.iter().enumerate() {
-        for &(j, b, b_straight) in real.iter().skip(k + 1) {
+    for (k, &(i, a_points, a, a_straight)) in real.iter().enumerate() {
+        for &(j, b_points, b, b_straight) in real.iter().skip(k + 1) {
             if a_straight && b_straight && j - i != 2 {
+                continue;
+            }
+            if apart([a_points, b_points], j - i != 2, frame, zone) {
                 continue;
             }
             let met = a

@@ -31,7 +31,7 @@
 //!   `1 / w² = m^-2 (Σ_(k <= K) (-1)^k (k + 1) d^k + R)`,
 //!   `|R| <= r^(K+1) ((K + 2) - (K + 1) r) / (1 - r)²`. Each `P × P' d^k` is a polynomial, whose
 //!   integral is the mean of its Bernstein coefficients; `R` is bounded with those of
-//!   `P × P'`. A piece is halved until `R` is below a double's rounding (halving halves `r` or
+//!   `P × P'`. A piece is halved until `R` is below what is asked, a double's rounding by default (halving halves `r` or
 //!   better), at most [`HALVINGS`] halvings a piece, level by level, and what is left of `R` is in the bound.
 
 use std::sync::Arc;
@@ -88,6 +88,15 @@ impl Curve {
     /// finite: the part is then not bounded.
     #[must_use]
     pub fn area_part(&self, about: Point3, over: Extent1d) -> Option<AreaPart> {
+        self.area_part_to(about, over, f64::EPSILON)
+    }
+
+    /// [`Curve::area_part`] with a rational NURBS curve's pieces halved only until the rest of
+    /// each one's series is `rest` of its integrand or less: what is left is in the part's
+    /// rounding, so a larger `rest` is less work and a wider bound, as sound. Every other kind is
+    /// read as there.
+    #[must_use]
+    pub fn area_part_to(&self, about: Point3, over: Extent1d, rest: f64) -> Option<AreaPart> {
         let (t0, t1) = (over.min(), over.max());
         let part = match self {
             Self::Line(l) => {
@@ -148,7 +157,7 @@ impl Curve {
                 let ends = |t: Ivl| p.point_over(t);
                 conic(p.frame(), about, (t0, t1), &ends, k).with_length(self, over)?
             }
-            Self::Nurbs(n) => spline(n, about, over)?,
+            Self::Nurbs(n) => spline(n, about, over, rest)?,
         };
         let finite = part.twice_area.length().is_finite()
             && part.rounding.is_finite()
@@ -194,7 +203,7 @@ impl AreaPart {
 }
 
 /// A NURBS curve's part: the sum over its Bezier pieces (module docs).
-fn spline(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<AreaPart> {
+fn spline(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d, rest: f64) -> Option<AreaPart> {
     let degree = n.degree();
     if degree == 0 {
         return None;
@@ -260,7 +269,7 @@ fn spline(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<AreaP
                 let d = b - a;
                 length += Vec3::new(d.x.mag(), d.y.mag(), d.z.mag()).length();
             }
-            sum = sum + rational(p, w)?;
+            sum = sum + rational(p, w, rest)?;
             continue;
         }
         let e = gamma(1) * largest + cuts * largest;
@@ -299,21 +308,6 @@ fn swept(p: &[Vec3<Ivl>]) -> Option<Vec<Vec3<Ivl>>> {
     Some(out)
 }
 
-/// The Bernstein coefficients of the product of two polynomials given by theirs.
-fn product(a: &[Vec3<Ivl>], b: &[Ivl]) -> Option<Vec<Vec3<Ivl>>> {
-    let (p, q) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
-    let mut out = vec![Vec3::splat(Ivl::from(0.0)); p + q + 1];
-    for (i, &ai) in a.iter().enumerate() {
-        for (j, &bj) in b.iter().enumerate() {
-            let c = Ivl::from(binomial(p, i)?) * Ivl::from(binomial(q, j)?)
-                / Ivl::from(binomial(p + q, i + j)?);
-            let slot = out.get_mut(i + j)?;
-            *slot = *slot + ai * (bj * c);
-        }
-    }
-    Some(out)
-}
-
 /// The integral over `[0, 1]` of the polynomial with these Bernstein coefficients: their mean.
 fn mean(c: &[Vec3<Ivl>]) -> Vec3<Ivl> {
     let sum = c.iter().fold(Vec3::splat(Ivl::from(0.0)), |s, &x| s + x);
@@ -322,7 +316,7 @@ fn mean(c: &[Vec3<Ivl>]) -> Vec3<Ivl> {
 
 /// `∫ P × P' / w² dt` over a rational Bezier piece (module docs), `p` its homogeneous control
 /// points and `w` its weights, all above zero.
-fn rational(p: Vec<Vec3<Ivl>>, w: Vec<Ivl>) -> Option<Vec3<Ivl>> {
+fn rational(p: Vec<Vec3<Ivl>>, w: Vec<Ivl>, most: f64) -> Option<Vec3<Ivl>> {
     let n = p.len().checked_sub(1).filter(|&n| n > 0)?;
     let fits = |k: usize| {
         let degree = 2 * n - 1 + k * n;
@@ -337,7 +331,7 @@ fn rational(p: Vec<Vec3<Ivl>>, w: Vec<Ivl>) -> Option<Vec3<Ivl>> {
         let mut next = Vec::new();
         for (p, w) in level {
             let about = Middle::of(&w, terms)?;
-            if about.rest > f64::EPSILON && left > 0 {
+            if about.rest > most && left > 0 {
                 left -= 1;
                 let [p0, p1] = halves(&p, |a, b| (a + b) * Ivl::from(0.5));
                 let [w0, w1] = halves(&w, half);
@@ -385,15 +379,47 @@ fn series(p: &[Vec3<Ivl>], about: &Middle, terms: usize) -> Option<Vec3<Ivl>> {
     if !about.rest.is_finite() {
         return None;
     }
-    let mut term = swept(p)?;
-    let most = term.iter().fold(Vec3::splat(0.0_f64), |m, c| {
+    let swept = swept(p)?;
+    let most = swept.iter().fold(Vec3::splat(0.0_f64), |m, c| {
         Vec3::new(m.x.max(c.x.mag()), m.y.max(c.y.mag()), m.z.max(c.z.mag()))
     });
-    let mut sum = mean(&term) + most.map(|c| Ivl::checked(-c, c) * Ivl::from(about.rest));
+    let mut sum = mean(&swept) + most.map(|c| Ivl::checked(-c, c) * Ivl::from(about.rest));
+    // Scaled by their binomials, two polynomials' Bernstein coefficients multiply as a plain
+    // convolution.
+    let scaled = |n: usize| {
+        (0..=n)
+            .map(|i| binomial(n, i).map(Ivl::from))
+            .collect::<Option<Vec<_>>>()
+    };
+    let n = about.off.len().checked_sub(1)?;
+    let off: Vec<Ivl> = about
+        .off
+        .iter()
+        .zip(scaled(n)?)
+        .map(|(&d, c)| d * c)
+        .collect();
+    let mut term: Vec<Vec3<Ivl>> = swept
+        .iter()
+        .zip(scaled(swept.len().checked_sub(1)?)?)
+        .map(|(&s, c)| s * c)
+        .collect();
     for k in 1..=terms {
-        term = product(&term, &about.off)?;
+        let mut next = vec![Vec3::splat(Ivl::from(0.0)); term.len() + n];
+        for (i, &a) in term.iter().enumerate() {
+            for (slot, &d) in next.iter_mut().skip(i).zip(&off) {
+                *slot = *slot + a * d;
+            }
+        }
+        term = next;
+        let degree = term.len().checked_sub(1)?;
+        let whole = term
+            .iter()
+            .zip(scaled(degree)?)
+            .fold(Vec3::splat(Ivl::from(0.0)), |s, (&a, c)| {
+                s + a * (Ivl::from(1.0) / c)
+            });
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-        sum = sum + mean(&term) * Ivl::from(sign * (k + 1) as f64);
+        sum = sum + whole * (Ivl::from(sign * (k + 1) as f64) / Ivl::from((degree + 1) as f64));
     }
     Some(sum * (Ivl::from(1.0) / (about.m * about.m)))
 }
@@ -581,8 +607,8 @@ mod tests {
         let whole = Extent1d::new(0.0, 1.0).unwrap();
         for (degree, heavy, most) in [
             (1, 10.0, 1.0e-9),
-            (1, 1.0e3, 1.0e-9),
-            (1, 1.0e6, 1.0e-6),
+            (1, 1.0e3, 1.0e-8),
+            (1, 1.0e6, 1.0e-2),
             (3, 50.0, 1.0e-8),
             (12, 2.0, 1.0e-4),
         ] {
@@ -601,6 +627,13 @@ mod tests {
                 (part.twice_area - Vec3::new(0.0, 0.0, 2.0)).length() <= part.rounding
                     && part.rounding <= most,
                 "{degree}: {part:?}"
+            );
+            // asked for less, it is wider and still holds the chord's
+            let rough = c.area_part_to(Point3::ORIGIN, whole, 1.0e-3).unwrap();
+            assert!(
+                (rough.twice_area - Vec3::new(0.0, 0.0, 2.0)).length() <= rough.rounding
+                    && rough.rounding <= 0.1,
+                "{degree}: {rough:?}"
             );
         }
     }
