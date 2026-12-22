@@ -1504,6 +1504,15 @@ pub enum GeomError {
         /// The joint's spine parameter.
         at: f64,
     },
+    /// A held chamfer's spine joint past the end of one of its rails, whose section does not
+    /// cross the face's end cut at one point (row PF1992): where the section starts on the
+    /// face is not told.
+    JointPastRail {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The joint's spine parameter.
+        at: f64,
+    },
     /// A pcurve on the round or on an end face is refused.
     Pcurve {
         /// The traced edge.
@@ -1557,6 +1566,7 @@ impl GeomError {
             | Self::ValleyInCap { .. }
             | Self::RailOff { .. }
             | Self::JointAtOneFoot { .. }
+            | Self::JointPastRail { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
             Self::RollOn { cause } => cause.kind(),
             Self::Valley { cause, .. } => cause.kind(),
@@ -1602,6 +1612,7 @@ impl GeomError {
             Self::ValleyInCap { .. } => "geom_valley_in_cap",
             Self::RailOff { .. } => "geom_rail_off",
             Self::JointAtOneFoot { .. } => "geom_joint_at_one_foot",
+            Self::JointPastRail { .. } => "geom_joint_past_rail",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::RollOn { cause } => cause.name(),
             Self::Valley { cause, .. } => cause.name(),
@@ -1770,6 +1781,11 @@ impl fmt::Display for GeomError {
                     None => Ok(()),
                 }
             }
+            Self::JointPastRail { at, .. } => write!(
+                f,
+                "the held chamfer's section at its spine joint {at}, past one rail's end, does \
+                 not cross the face's end cut at one point"
+            ),
             Self::JointAtOneFoot { at, .. } => write!(
                 f,
                 "the held chamfer's section at its spine joint {at} meets the face's end at one \
@@ -10533,7 +10549,7 @@ impl Ctx<'_> {
         let mut joints = Vec::new();
         let mut cuts = Vec::new();
         if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
-            let ends = self.body.edge(e).and_then(|x| match x.shape() {
+            let corners = self.body.edge(e).and_then(|x| match x.shape() {
                 scx_brep::EdgeShape::Curve { interval, .. } => Some([
                     (interval.min(), x.start().id()),
                     (interval.max(), x.end().id()),
@@ -10569,8 +10585,11 @@ impl Ctx<'_> {
                         return Err(GeomError::JointAtOneFoot { edge: e, at: t });
                     }
                 }
+                let Some(rib) = self.joint_on_face(rib, (t, own), &rails, &ends, budget)? else {
+                    continue;
+                };
                 cuts.push(t);
-                let vertex = ends
+                let vertex = corners
                     .iter()
                     .flatten()
                     .find(|(at, _)| *at == t)
@@ -10656,6 +10675,143 @@ impl Ctx<'_> {
             joints,
             pieces,
         })
+    }
+
+    /// Row `PF1992`: the part of the held chamfer's joint section `rib` (at spine parameter
+    /// `t`, `own` each foot's rail) that lies on the face. Where an end cut leans across the
+    /// joint, one rail ends before it reaches the joint and the other runs on past it: the
+    /// section's foot on the short rail's line is trimmed away with the corner, and the
+    /// section runs from the end cut instead. It is clipped there, at its crossing with the
+    /// end face's surface, which lies on the cut. `None` where both rails end short of the
+    /// joint at one end and the section does not meet the cut: it is wholly trimmed away.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::JointPastRail`] where the rail ends on no end face's cut, or the crossing
+    /// is not the only one.
+    fn joint_on_face(
+        &self,
+        mut rib: Rib,
+        (t, own): (f64, [Option<usize>; 2]),
+        rails: &[FaceRail; 2],
+        ends: &[FaceEnd; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Rib>, GeomError> {
+        let refused = || GeomError::JointPastRail {
+            edge: self.edge(),
+            at: t,
+        };
+        // the end each foot's rail stops short of the joint at
+        let mut past = [None; 2];
+        for (slot, r) in past.iter_mut().zip(own) {
+            let over = r.and_then(|r| rails.get(r)).ok_or_else(refused)?.over;
+            *slot = if t < over.min() {
+                Some(0)
+            } else if t > over.max() {
+                Some(1)
+            } else {
+                None
+            };
+        }
+        let mut over = [rib.over.min(), rib.over.max()];
+        if let [Some(a), Some(b)] = past
+            && a == b
+        {
+            let end = ends.get(a).ok_or_else(refused)?;
+            return if self
+                .on_end_cut(&rib, end, budget)?
+                .ok_or_else(refused)?
+                .is_empty()
+            {
+                Ok(None)
+            } else {
+                Err(refused())
+            };
+        }
+        for (slot, end) in over.iter_mut().zip(past) {
+            let Some(end) = end.and_then(|k| ends.get(k)) else {
+                continue;
+            };
+            let hits = self.on_end_cut(&rib, end, budget)?.ok_or_else(refused)?;
+            let &[v] = hits.as_slice() else {
+                return Err(refused());
+            };
+            *slot = v;
+        }
+        let [lo, hi] = over;
+        rib.over = Extent1d::new(lo, hi)
+            .filter(|x| x.length() > 0.0)
+            .ok_or_else(refused)?;
+        Ok(Some(rib))
+    }
+
+    /// Where the joint section `rib` crosses the cuts of the face's `end`: its parameters at
+    /// the crossings with each end face's surface that lie on that face's cut, one for each
+    /// point (two cuts meet at one). `None` where the end is no end face's cut.
+    fn on_end_cut(
+        &self,
+        rib: &Rib,
+        end: &FaceEnd,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<f64>>, GeomError> {
+        let cuts: Vec<(FaceId, &Rib)> = match end {
+            FaceEnd::Cut { face, rib, .. }
+            | FaceEnd::Capped {
+                wall: Some(face),
+                rib,
+                ..
+            } => vec![(*face, rib)],
+            FaceEnd::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
+            _ => return Ok(None),
+        };
+        let reach = self.rib_reach();
+        let mut out: Vec<f64> = Vec::new();
+        for (f, cut) in cuts {
+            let Some(face) = self.body.face(f) else {
+                return Ok(None);
+            };
+            let Some(within) = cut
+                .grown
+                .or_else(|| face.uv_box().as_ref().and_then(padded))
+            else {
+                return Ok(None);
+            };
+            let hits = match scx_surface::intersect_curve(
+                &rib.curve,
+                &rib.over,
+                face.surface(),
+                &within,
+                self.res,
+                budget,
+                self.stop,
+            ) {
+                Ok(hits) => hits,
+                Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            for hit in hits {
+                let CurveSurfaceHit::Point { t: v, point, .. } = hit else {
+                    return Ok(None);
+                };
+                let on_cut =
+                    match cut
+                        .curve
+                        .invert_within(point, Some(&cut.over), budget, self.stop)
+                    {
+                        Ok(scx_curve::Inversion::Inside(at)) => at.distance <= reach,
+                        Ok(_) => false,
+                        Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                        Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                        Err(_) => return Ok(None),
+                    };
+                let same = |&w: &f64| (rib.curve.point(w) - point).length() <= reach;
+                if on_cut && !out.iter().any(same) {
+                    out.push(v);
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     /// Row `PF6113`: the surfaces of the pieces a held chamfer's face is split into at its
