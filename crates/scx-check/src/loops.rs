@@ -79,10 +79,20 @@
 //! past a resolution over its start has such a wall), though neither is proved clear of
 //! the other. It must be longer than [`LONG`]` same`. A run that starts or stops because the edges part is none: a tangent
 //! contact, and two edges that leave a vertex at a small angle, are within any allowance
-//! of each other over some length. A vertex splitting an edge does not change that: a run
-//! from a vertex both edges have to an end of one that the other passes is none where the
-//! crossing rules read the two clear over it (`Pair::parts`, row `PF1693`: a seam vertex a
-//! little off a touch).
+//! of each other over some length. A vertex splitting an edge does not change that (row
+//! `PF1693`: a seam vertex a little off a touch), so past each end of a run that one edge has
+//! and the other passes, the face's boundary is read on (`Pair::onward`, row `PF6521`):
+//!
+//! - *the boundary turns there*, by more than the recorded accuracies of the edges on either
+//!   side can (`Pair::turn`): the run ends with both edges still within `same`, the finding,
+//!   however the edges lean (a rail 1e-14 out of line with the side it runs back along);
+//! - *it goes on*, and the two part: over some window of the edges as trimmed, `D'` is clear of
+//!   zero and takes `D` past `same`. A contact, where the crossing rules read the run itself
+//!   clear and `D` changes over it by more than the poles' own rounding ([`ROUNDINGS`]); else
+//!   undecided, as the part along the other edge and the part that leaves it are both there;
+//! - *it goes on to a vertex both have* without parting: the finding as for a contact line
+//!   below, or undecided ([`Why::Contact`]) where the two part and meet again;
+//! - none of these is proved: undecided, at the run's end.
 //!
 //! **The rule for a contact line.** A solid may touch itself along a line (two round holes
 //! that meet along a ruling). The face may then have two edges that lie along each other
@@ -112,6 +122,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -137,6 +148,14 @@ const PIECES: u32 = 4096;
 
 /// The most times one piece is halved.
 const CUTS: u32 = 40;
+
+/// The recorded coordinates are taken as out by this many units in the last place of the
+/// largest: a gap no wider says nothing of which side of one edge the other lies.
+const ROUNDINGS: f64 = 64.0;
+
+/// The sine of a turn no larger than which is none, whatever the edges' accuracies: the
+/// parallel tolerance the makers use (`scx_make::sweep_solid::PARALLEL`).
+const PARALLEL: f64 = 1e-9;
 
 /// The windows a crossing's proof is tried on, each twice the last.
 const WINDOWS: usize = 40;
@@ -178,6 +197,9 @@ struct Bound<'a> {
     lo: f64,
     hi: f64,
     ends: [VertexId; 2],
+    /// The edges the face's loops go on to past each end, and the end of theirs that is there:
+    /// one a use, point edges passed over.
+    next: [Vec<(EdgeId, usize)>; 2],
     bx: Point3<Ivl>,
     reach: f64,
     /// Its recorded accuracy as [`stated`] reads it: the true edge lies within this of the
@@ -256,12 +278,18 @@ impl Bound<'_> {
     /// The parameter of the point nearest `p`, as Newton's steps find it from the nearest of
     /// a few samples: a guess, never part of a proof.
     fn foot(&self, p: Point3) -> f64 {
+        self.foot_in(p, [self.lo, self.hi])
+    }
+
+    /// [`Self::foot`] between two parameters, in either order.
+    fn foot_in(&self, p: Point3, [x, y]: [f64; 2]) -> f64 {
         const SAMPLES: u32 = 16;
-        let w = self.hi - self.lo;
-        let mut s = self.lo;
+        let (lo, hi) = (x.min(y), x.max(y));
+        let w = hi - lo;
+        let mut s = lo;
         let mut best = f64::INFINITY;
         for k in 0..=SAMPLES {
-            let t = self.lo + w * f64::from(k) / f64::from(SAMPLES);
+            let t = lo + w * f64::from(k) / f64::from(SAMPLES);
             let d = self.curve.point(t).distance_squared(p);
             if d < best {
                 (best, s) = (d, t);
@@ -270,13 +298,38 @@ impl Bound<'_> {
         for _ in 0..24 {
             let j = self.curve.jet::<1>(s, Approach::Above);
             let [d] = j.d;
-            let next = (s + (p - j.point).dot(d) / d.dot(d)).clamp(self.lo, self.hi);
+            let next = (s + (p - j.point).dot(d) / d.dot(d)).clamp(lo, hi);
             if next.is_nan() || (next - s).abs() <= 1e-15 * w {
                 break;
             }
             s = next;
         }
         s
+    }
+
+    /// The direction the edge is gone along at its end `i`: into the edge from there, or
+    /// (`out`) out of it. A positive multiple of it: `C'`, or `C''` where the edge stops there
+    /// with zero speed exactly.
+    fn heading(&self, i: usize, out: bool) -> Vec3<Ivl> {
+        let side = if i == 0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let j = self.curve.jet_over::<Ivl, 2>(Ivl::from(self.end(i)), side);
+        let [d, dd] = j.d;
+        let (v, back) = if self.stops.get(i) == Some(&true) {
+            (dd, out)
+        } else {
+            (d, (i == 0) == out)
+        };
+        if back { -v } else { v }
+    }
+
+    /// How far the edge's direction may be out, as a sine: its ends each by its recorded
+    /// accuracy, over its size.
+    fn swing(&self) -> f64 {
+        round_up(2.0 * self.stated / side(&self.bx))
     }
 }
 
@@ -537,6 +590,17 @@ impl Window {
         })
     }
 
+    /// A lower bound on how much `D` changes over the window: between its ends, or from its
+    /// chord where it bends one way.
+    fn changes(&self) -> f64 {
+        let ends = (self.left.0 - self.right.0).mig();
+        let long = round_down(self.hi - self.lo);
+        let sag = self.bend.map_or(0.0, |c| {
+            round_down(round_down(c.mig() * round_down(long * long)) / 8.0)
+        });
+        ends.max(sag)
+    }
+
     /// A lower bound on the distance from an end to the whole of the other piece.
     fn apart(&self, d: Ivl) -> f64 {
         let s = round_up(round_up(1.0 + round_up(self.steep * self.steep)).sqrt());
@@ -669,9 +733,70 @@ enum Settled {
     Open(Why),
 }
 
+/// A place on the face's boundary, and the way it is gone along: `up` the edge's parameter
+/// or down it.
+#[derive(Clone, Copy)]
+struct Strand<'a, 'b> {
+    e: &'b Bound<'a>,
+    at: f64,
+    up: bool,
+}
+
+impl Strand<'_, '_> {
+    /// Which end of the edge is ahead.
+    fn ahead(&self) -> usize {
+        usize::from(self.up)
+    }
+
+    /// Whether nothing of the edge is left ahead but its poles' rounding.
+    fn ended(&self) -> bool {
+        let left = self.e.end(self.ahead()) - self.at;
+        let [d] = self.e.curve.jet::<1>(self.at, Approach::Above).d;
+        left == 0.0 || (left * d.dot(d).sqrt()).abs() <= rounding(&self.e.bx)
+    }
+}
+
+/// How far recorded rounding may put a point in the box ([`ROUNDINGS`]).
+fn rounding(b: &Point3<Ivl>) -> f64 {
+    ROUNDINGS * f64::EPSILON * b.x.mag().max(b.y.mag()).max(b.z.mag())
+}
+
+/// What the face's boundary does past the end of a run ([`Pair::onward`]).
+enum Onward {
+    /// It turns off there, or ends.
+    Turns,
+    /// It goes on and the two edges part.
+    Parts,
+    /// It goes on to a vertex both have, within `same` all the way.
+    Meets,
+    /// Not told.
+    Open(Why),
+}
+
+/// What a run is, read on past its ends ([`Pair::past`]).
+enum Past {
+    /// The edges lie along each other.
+    Stays,
+    /// They touch, and part.
+    Contact,
+    /// Not told, at this parameter of the edge the run is of.
+    Open(f64, Why),
+}
+
+/// What one edge does along another.
+enum Lies {
+    /// No run, or one that is a contact.
+    Off,
+    Along(Run),
+    /// A run not told from a contact, at its end.
+    Open(Point3, Why),
+}
+
 /// Two edges of the face.
 struct Pair<'a, 'b> {
     surface: &'a Surface,
+    /// The face's edges, by id.
+    edges: &'b [Bound<'a>],
     a: &'b Bound<'a>,
     b: &'b Bound<'a>,
     /// `joint[i][j]`: end `i` of `a` is end `j` of `b`.
@@ -686,7 +811,7 @@ struct Pair<'a, 'b> {
     slack: Option<f64>,
 }
 
-impl Pair<'_, '_> {
+impl<'a, 'b> Pair<'a, 'b> {
     /// The one crossing of `a` near `s` and `b` near `t`, over windows doubled while the
     /// proof holds.
     fn settle(&self, f: Frame, s: f64, t: f64, budget: &mut Budget) -> Settled {
@@ -1330,7 +1455,7 @@ impl Pair<'_, '_> {
     }
 
     /// The run of one edge along the other from an end to an end, if there is one.
-    fn overlap(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<Run>, CheckError> {
+    fn overlap(&self, budget: &mut Budget, stop: &Stop) -> Result<Lies, CheckError> {
         let (a, b) = (self.a, self.b);
         // The ends of either edge on the other: the parameters, and whether both end there.
         let mut marks: Vec<(f64, f64, bool)> = Vec::new();
@@ -1374,19 +1499,21 @@ impl Pair<'_, '_> {
                 .map(|(p, q)| (*p, *q))
         };
         let (Some((p, q)), Some((u, v))) = (far(|m| m.0), far(|m| m.1)) else {
-            return Ok(None);
+            return Ok(Lies::Off);
         };
         for (on, other, (lo, hi), (from, to), shared) in [
             (a, b, (p.0, q.0), (p.1, q.1), [p.2, q.2]),
             (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]),
         ] {
             if let Some((length, gap)) = self.run_along(on, other, lo, hi, budget, stop)? {
-                // From a vertex both edges have, the edges part however slowly: a contact.
                 let joints = shared == [true; 2];
-                if !joints && self.parts(on, other, [lo, hi], [from, to], shared) {
-                    continue;
+                let ends = [(lo, from, shared[0]), (hi, to, shared[1])];
+                match self.past(on, other, ends, budget) {
+                    Past::Contact => continue,
+                    Past::Open(w, why) => return Ok(Lies::Open(on.curve.point(w), why)),
+                    Past::Stays => {}
                 }
-                return Ok(Some(Run {
+                return Ok(Lies::Along(Run {
                     ends: [on.curve.point(lo), on.curve.point(hi)],
                     length,
                     gap,
@@ -1394,38 +1521,203 @@ impl Pair<'_, '_> {
                 }));
             }
         }
-        Ok(None)
+        Ok(Lies::Off)
     }
 
-    /// Whether a run of `on` over `run` along `other` (from `over` on it), from a vertex both
-    /// have at one end to an end of one that the other passes at the other, is a contact:
-    /// over one window in the frame at the shared vertex, the crossing rules read the two
-    /// clear (module doc, **Clear**: `D` leaves the vertex one way, or bends one way and
-    /// stays within the allowance), so the edges part from the vertex and do not lie along
-    /// each other, as they would were the edge not split there (module doc, the run; row
-    /// `PF1693`: a seam vertex a little off a touch). Edges that lie along each other give
-    /// `D` no sign, slope or bend to read, and stay an overlap.
-    fn parts(
+    /// Reads a run of `on` along `other` on past each of its ends (the parameter on either edge,
+    /// and whether both edges end there), module doc, **An overlap**.
+    fn past(
         &self,
-        on: &Bound<'_>,
-        other: &Bound<'_>,
-        run: [f64; 2],
-        over: [f64; 2],
-        shared: [bool; 2],
-    ) -> bool {
-        let (s, t) = match shared {
-            [true, false] => (run[0], over[0]),
-            [false, true] => (run[1], over[1]),
-            _ => return false,
-        };
-        let Some(f) = Frame::new(self.surface, on, s, other, t) else {
+        on: &'b Bound<'a>,
+        other: &'b Bound<'a>,
+        [first, last]: [(f64, f64, bool); 2],
+        budget: &mut Budget,
+    ) -> Past {
+        if first.2 && last.2 {
+            return Past::Stays;
+        }
+        // The end the edges are read to part at.
+        let mut parts = None;
+        for ((v, over_v, _), (w, over_w, shared)) in [(first, last), (last, first)] {
+            if shared {
+                continue;
+            }
+            let strand = |e, v: f64, w: f64| Strand {
+                e,
+                at: w,
+                up: w > v,
+            };
+            match self.onward(strand(on, v, w), strand(other, over_v, over_w), budget) {
+                Onward::Turns => return Past::Stays,
+                Onward::Open(why) => return Past::Open(w, why),
+                Onward::Parts => parts = Some(w),
+                Onward::Meets => {}
+            }
+        }
+        let apart = self.apart(on, other, [first.0, last.0], [first.1, last.1]);
+        match (parts, apart) {
+            (Some(_), true) => Past::Contact,
+            (Some(w), false) => Past::Open(w, Why::Precision),
+            (None, true) => Past::Open(if last.2 { first.0 } else { last.0 }, Why::Contact),
+            (None, false) => Past::Stays,
+        }
+    }
+
+    /// Whether `on` over `run` and `other` over `over` are two edges and not one line: over one
+    /// window in the frame at the run's start the crossing rules read the two clear (module
+    /// doc, **Clear**: `D` goes one way, or bends one way and stays within the allowance), and
+    /// `D` changes over it by more than the recorded points' own rounding. `D` is read to the
+    /// last bit, so two edges on one line whose poles differ by a rounding have a slope or a
+    /// bend of one sign too (row `PF6521`: 1.4e-14 over 20 mm).
+    fn apart(&self, on: &Bound<'_>, other: &Bound<'_>, run: [f64; 2], over: [f64; 2]) -> bool {
+        let Some(f) = Frame::new(self.surface, on, run[0], other, over[0]) else {
             return false;
         };
         let (Some(ga), Some(gb)) = (piece(on, run, f), piece(other, over, f)) else {
             return false;
         };
-        Window::new(&ga, &gb)
-            .is_some_and(|w| matches!(look(&w, self.allowed, self.end), Look::Clear))
+        Window::new(&ga, &gb).is_some_and(|w| {
+            matches!(look(&w, self.allowed, self.end), Look::Clear)
+                && w.changes() > round_up(rounding(&on.bx) + rounding(&other.bx))
+        })
+    }
+
+    /// What the face's boundary does past the end of a run, from `p` on one edge and `q`
+    /// abreast of it on the other, one of them at its edge's end (module doc, **An overlap**).
+    /// Both are followed from edge to edge while neither turns, over windows of the edges as
+    /// trimmed: the rest of the two edges, halved until the window says one thing. `D` within
+    /// `same` all over it: on to its far end. `D'` clear of zero and `D` past `same` at the
+    /// far end: they part. Two budget units a window, at most [`PIECES`] windows.
+    fn onward(&self, mut p: Strand<'a, 'b>, mut q: Strand<'a, 'b>, budget: &mut Budget) -> Onward {
+        let (mut cuts, mut share) = (0, 1.0);
+        for _ in 0..PIECES {
+            let (p_ends, q_ends) = (p.ended(), q.ended());
+            if p_ends || q_ends {
+                // Both at one vertex, or as good as: the vertex ahead of both, within reach.
+                let ahead = |s: &Strand<'_, '_>| s.e.ends.get(s.ahead()).copied();
+                let left = |s: &Strand<'_, '_>| {
+                    s.e.curve
+                        .point(s.at)
+                        .distance(s.e.curve.point(s.e.end(s.ahead())))
+                };
+                if ahead(&p) == ahead(&q) && left(&p).max(left(&q)) <= self.same {
+                    return Onward::Meets;
+                }
+                for (s, ends) in [(&mut p, p_ends), (&mut q, q_ends)] {
+                    if ends {
+                        match self.turn(s) {
+                            Ok(next) => *s = next,
+                            Err(told) => return told,
+                        }
+                    }
+                }
+                (cuts, share) = (0, 1.0);
+                continue;
+            }
+            if budget.charge(2).is_err() {
+                return Onward::Open(Why::Exhausted);
+            }
+            // The first's rest, or a part of it, and the second's as far as abreast of that.
+            let (p_end, q_end) = (p.e.end(p.ahead()), q.e.end(q.ahead()));
+            let mut to = p.at + (p_end - p.at) * share;
+            let over = q.e.foot_in(p.e.curve.point(to), [q.at, q_end]);
+            if over.to_bits() == q_end.to_bits() {
+                to = p.e.foot_in(q.e.curve.point(q_end), [p.at, to]);
+            }
+            match self.part(p, q, to, over) {
+                Some(true) => return Onward::Parts,
+                Some(false) => {
+                    (p.at, q.at) = (to, over);
+                    (cuts, share) = (0, 1.0);
+                }
+                None if cuts < CUTS => (cuts, share) = (cuts + 1, 0.5 * share),
+                None => return Onward::Open(Why::Precision),
+            }
+        }
+        Onward::Open(Why::Exhausted)
+    }
+
+    /// Over the pieces from `p` to its edge's `to` and from `q` to `over`: whether the two
+    /// part (`true`), or lie within `same` all the way (`false`); `None` where neither is told.
+    fn part(&self, p: Strand<'_, '_>, q: Strand<'_, '_>, to: f64, over: f64) -> Option<bool> {
+        let f = Frame::new(self.surface, p.e, p.at, q.e, q.at)?;
+        let (ga, gb) = (piece(p.e, [p.at, to], f)?, piece(q.e, [q.at, over], f)?);
+        // Both go one way in the frame.
+        if (ga.up == p.up) != (gb.up == q.up) {
+            return None;
+        }
+        let w = Window::new(&ga, &gb)?;
+        let ahead = ga.up == p.up;
+        let far = if ahead { w.right.0 } else { w.left.0 };
+        let grows = clear(w.slope) && (((w.slope.lo > 0.0) == ahead) == (far.lo > 0.0));
+        if grows && clear(far) && w.apart(far) > self.same {
+            return Some(true);
+        }
+        if w.all.mag() > self.same {
+            return None;
+        }
+        // Side by side in the frame's plane, and apart along its normal at the far end.
+        let height = |e: &Bound<'_>, t: f64| f.at(f.up, e.curve.point_over(Ivl::from(t)));
+        let off = round_down((height(p.e, to) - height(q.e, over)).mig() * (1.0 - FRAME));
+        Some(off > self.same)
+    }
+
+    /// The strand past the end of `s`'s edge, where every loop that passes there goes on to one
+    /// edge and the same way. It turns where the sine of the angle between the two directions
+    /// is past what the two edges' recorded accuracies leave open ([`Bound::swing`]), or they
+    /// do not go forward at all. An edge its own accuracy leaves with no direction is passed
+    /// over, as a point is.
+    fn turn(&self, s: &Strand<'a, 'b>) -> Result<Strand<'a, 'b>, Onward> {
+        let nexts = |e: &'b Bound<'a>, i: usize| e.next.get(i).map_or(&[][..], Vec::as_slice);
+        let d = s.e.heading(s.ahead(), true);
+        let mut on: Option<(&'b Bound<'a>, usize)> = None;
+        let mut open = false;
+        for start in nexts(s.e, s.ahead()) {
+            let (mut id, mut i) = *start;
+            // Past the edges of no direction, at most all of them.
+            let mut left = self.edges.len();
+            let next = loop {
+                let Some(e) = self.edge(id) else {
+                    break None;
+                };
+                if e.swing() < 1.0 {
+                    break Some(e);
+                }
+                left = left.saturating_sub(1);
+                match nexts(e, 1 - i) {
+                    [one] if left > 0 => (id, i) = *one,
+                    _ => break None,
+                }
+            };
+            let Some(e) = next else {
+                open = true;
+                continue;
+            };
+            let c = e.heading(i, false);
+            let dot = d.dot(c);
+            let sine = d.cross(c).norm() / (d.norm() * c.norm());
+            let most = PARALLEL.max(round_up(s.e.swing() + e.swing()));
+            if dot.hi <= 0.0 || sine.lo > most {
+                return Err(Onward::Turns);
+            }
+            open |=
+                !(dot.lo > 0.0 && sine.hi <= most) || on.is_some_and(|(o, k)| (o.id, k) != (id, i));
+            on = Some((e, i));
+        }
+        match on {
+            Some((e, i)) if !open => Ok(Strand {
+                e,
+                at: e.end(i),
+                up: i == 0,
+            }),
+            None if !open => Err(Onward::Turns),
+            _ => Err(Onward::Open(Why::Precision)),
+        }
+    }
+
+    fn edge(&self, id: EdgeId) -> Option<&'b Bound<'a>> {
+        let k = self.edges.binary_search_by_key(&id, |e| e.id).ok()?;
+        self.edges.get(k)
     }
 
     /// Whether the face goes round its surface from one edge to the other: in uv, where a
@@ -1570,7 +1862,23 @@ fn smooth(c: &Curve, lo: f64, hi: f64) -> bool {
 /// The face's edges with a curve, each once, by id; `Err` the first that has no box.
 fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound<'a>>, EdgeId> {
     let mut out: BTreeMap<EdgeId, Bound<'a>> = BTreeMap::new();
+    let mut nexts: Vec<[(EdgeId, usize); 2]> = Vec::new();
     for (k, l) in f.loops().enumerate() {
+        // Where each use of an edge with a curve starts and ends: the edge and its end.
+        let ways: Vec<[(EdgeId, usize); 2]> = l
+            .uses()
+            .filter(|u| matches!(u.edge().shape(), EdgeShape::Curve { .. }))
+            .map(|u| {
+                let last = usize::from(u.sense() == Sense::Forward);
+                [(u.edge().id(), 1 - last), (u.edge().id(), last)]
+            })
+            .collect();
+        let after = ways.iter().cycle().skip(1);
+        nexts.extend(
+            ways.iter()
+                .zip(after)
+                .map(|([_, out], [into, _])| [*out, *into]),
+        );
         for u in l.uses() {
             let e = u.edge();
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -1600,6 +1908,7 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
                 lo,
                 hi,
                 ends: e.ends(),
+                next: [Vec::new(), Vec::new()],
                 bx,
                 reach: reach(e.accuracy(), body.resolution()),
                 stated: stated(e.accuracy(), body.resolution().zone().mm()),
@@ -1607,6 +1916,13 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
                 stops: [curve.stops_at(lo), curve.stops_at(hi)],
             };
             out.insert(e.id(), bound);
+        }
+    }
+    for [x, y] in nexts {
+        for ((id, i), to) in [(x, y), (y, x)] {
+            if let Some(ends) = out.get_mut(&id).and_then(|b| b.next.get_mut(i)) {
+                ends.push(to);
+            }
         }
     }
     Ok(out.into_values().collect())
@@ -1662,19 +1978,19 @@ fn face<'a>(
         if i == j {
             own(body, f, a, &mut sub, stop, out)?;
         } else {
-            two(body, f, a, b, &mut sub, stop, out)?;
+            two(body, f, [a, b], &edges, &mut sub, stop, out)?;
         }
         budget.record(sub.used().min(share));
     }
     Ok(())
 }
 
-/// One pair of different edges.
-fn two(
+/// One pair of different edges of the face's `edges`.
+fn two<'a>(
     body: &Brep,
-    f: Face<'_>,
-    a: &Bound<'_>,
-    b: &Bound<'_>,
+    f: Face<'a>,
+    [a, b]: [&Bound<'a>; 2],
+    edges: &[Bound<'a>],
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -1691,6 +2007,7 @@ fn two(
         .fold(0.0, f64::max);
     let pair = Pair {
         surface: f.surface(),
+        edges,
         a,
         b,
         joint,
@@ -1700,7 +2017,8 @@ fn two(
         slack: Some(round_up(a.stated + b.stated)),
     };
     let mm = Length::from_mm(allowed);
-    if let Some(run) = pair.overlap(budget, stop)? {
+    let lies = pair.overlap(budget, stop)?;
+    if let Lies::Along(run) = lies {
         let [from, to] = run.ends;
         if run.joints && pair.round() {
             return Ok(());
@@ -1731,7 +2049,12 @@ fn two(
         out.undecided.push(starved(f, a, b, mm));
         return Ok(());
     }
-    report(f, &pair, pair.search(&(a.whole(), b.whole()), budget), out);
+    let (crossings, open) = pair.search(&(a.whole(), b.whole()), budget);
+    let open = match lies {
+        Lies::Open(at, why) => Some((at, why)),
+        _ => open,
+    };
+    report(f, &pair, (crossings, open), out);
     Ok(())
 }
 
@@ -1828,6 +2151,7 @@ fn own(
         let (a, b) = (part(&l), part(&r));
         let pair = Pair {
             surface: f.surface(),
+            edges: &[],
             a: &a,
             b: &b,
             joint: [[false, closed], [true, false]],

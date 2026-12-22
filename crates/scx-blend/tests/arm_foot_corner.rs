@@ -19,7 +19,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -248,16 +248,29 @@ fn a_corner_round_whose_rail_ends_just_past_w_builds() {
 /// that vertex, however far it lies off the vertex within its accuracy, so no crossing and
 /// nothing undecided is found. The closed form of the volume holds too (the input's plus
 /// `5 r4^2 (1 - pi/4)`), so the body asked is the pin's.
+///
+/// The cap edge from R to W, `past` long, is tangent at W to the foot round's edge on the side
+/// and at R to the round's on the top, and turns square away at its other end: under each a tip
+/// `past^2 / (2 r)` thick (r 12.9 and 10.7; 3.9e-6 at 1e-2), within the edges' reach (1e-5) all
+/// along. A tip longer than ten reaches is two edges along each other, one on either face
+/// (row PF6521).
 #[test]
 fn a_corner_round_whose_rail_meets_the_top_next_to_w_has_no_crossing_loops() {
-    for past in [5e-6, 1e-4, 1e-3, 1e-2] {
+    for (past, tips) in [(5e-6, 0), (2e-4, 2), (1e-3, 2), (1e-2, 2)] {
         let r4 = CORNER_ROUND_REACHES_W + past;
         let b = arm_boss_foot();
         let before = vol(&b);
         let got = round("next to W", &b, edge_at(&b, [-36.0, -65.0, 2.5]), r4);
         let found = with_cx(|cx| scx_check::loops_cross(&got, cx)).unwrap();
+        let along = found.list.iter().filter(|f| match f {
+            Finding::EdgesOverlap { length, gap, .. } => {
+                (length.lower() - past).abs() < 1e-3 * past
+                    && gap.upper() < past * past / (2.0 * 10.6) + 1e-8
+            }
+            _ => false,
+        });
         assert!(
-            found.list.is_empty() && found.undecided.is_empty(),
+            along.count() == tips && found.list.len() == tips && found.undecided.is_empty(),
             "past {past}: {:?} {:?}",
             found.list,
             found.undecided
