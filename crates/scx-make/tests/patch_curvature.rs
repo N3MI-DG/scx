@@ -149,8 +149,15 @@ fn across(s: &NurbsSurface<3>, uv: [f64; 2], along_u: bool) -> f64 {
     (l * a * a + 2.0 * m * a * b + nn * b * b) / (e * a * a + 2.0 * f * a * b + gg * b * b)
 }
 
+/// Every number of the net: its points' coordinates, then its weights.
+fn flat(s: &NurbsSurface<3>) -> Vec<f64> {
+    let points = s.points().points().iter().flatten();
+    let weights = s.weights().into_iter().flat_map(|w| w.points());
+    points.chain(weights).copied().collect()
+}
+
 /// A round's cylinder and the sweep of its section along the round's edge are one surface:
-/// the same patch bit for bit and the same proof (the sweep's normal `axis x T` may face
+/// the same patch, to the rounding of the axis's length, and the same proof (the sweep's normal `axis x T` may face
 /// the other way from the cylinder's radial one; `flipped` says which).
 #[test]
 fn a_cylinder_given_as_a_sweep_makes_the_same_patch() {
@@ -159,8 +166,25 @@ fn a_cylinder_given_as_a_sweep_makes_the_same_patch() {
     let a = tangent(&sides, &cylinders);
     let b = tangent(&sides, &sweeps);
     assert!(b.faces.is_g1());
+    // The axes differ by the factor 3 alone, in the sides' leads and twists: `(e . a) / (a . a)
+    // a` rounds three times more there. From them to a control point, at most 72 roundings: 3 +
+    // 2 (an inner side's point) + 2 (an end derivative) + 3 (a cubic) + 8 (the raised mean) + 54
+    // (the blend's 24 products and sums, twice, and its 6). Each is of a term no larger than the
+    // net times a quartic's degree in each direction, 16.
+    let gap = |x: &NurbsSurface<3>, y: &NurbsSurface<3>| {
+        let (p, q) = (flat(x), flat(y));
+        assert_eq!(p.len(), q.len());
+        let size = p.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+        let gap = p
+            .iter()
+            .zip(&q)
+            .fold(0.0_f64, |m, (c, d)| m.max((c - d).abs()));
+        (gap, 2.0 * scx_num::certified::gamma(72) * 16.0 * size)
+    };
     for (x, y) in a.faces.fill.faces.iter().zip(&b.faces.fill.faces) {
-        assert_eq!(nurbs_of(&a.body, *x), nurbs_of(&b.body, *y));
+        let (gap, bound) = gap(&nurbs_of(&a.body, *x), &nurbs_of(&b.body, *y));
+        println!("gap {gap:e}, bound {bound:e}");
+        assert!(gap <= bound, "{gap:e} past {bound:e}");
     }
     for (k, (x, y)) in a.faces.outer.iter().zip(&b.faces.outer).enumerate() {
         let (Tangency::Within { angle: p }, Tangency::Within { angle: q }) =
