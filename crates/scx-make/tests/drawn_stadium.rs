@@ -166,3 +166,71 @@ fn the_walls_silhouette_is_drawn_along_an_upright_left_out() {
         assert!((t - 20.0).abs() < 1e-6, "{tall:?}: {:?}", drawing.lines);
     }
 }
+
+/// An ellipse of semi-axes 100 and 15 in two halves, extruded 5: each wall a NURBS face, an
+/// extrusion along z.
+fn oval(doc: Document) -> Brep {
+    let (a, b) = (Point2::new(100.0, 0.0), Point2::new(-100.0, 0.0));
+    let half = |ends: [Point2; 2]| {
+        Segment::ellipse(
+            Point2::new(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(100.0, 0.0),
+            0.15,
+            ends,
+            scx_num::frame::Sense::Forward,
+        )
+    };
+    let region = Region::new(vec![half([a, b]), half([b, a])], vec![], doc.resolution()).unwrap();
+    extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(5.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// Seen along the extrusion, from above and from below, the walls are edge on and the rim
+/// nearer the eye has nothing in front of it: every span of it is visible, not hidden by the
+/// wall it bounds (SolidCraft's `a_break_cuts_an_oval_outline_with_or_without_a_cached_view`:
+/// an oval plate's top view drew no solid line). The far rim, behind the plate, is never
+/// drawn visible beside it. The stadium's walls are cubics, the oval's rational.
+#[test]
+fn the_near_rim_of_a_free_form_prism_seen_along_it_is_visible() {
+    let doc = Document::default();
+    for (what, body, height) in [("oval", oval(doc), 5.0), ("stadium", stadium(doc), 20.0)] {
+        for (down, near) in [(-1.0, height), (1.0, 0.0)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let scene = scx_hlr::prepare(&[(&body, Frame::WORLD)], &mut cx).unwrap();
+            let view = View::new(Vec3::new(0.0, 0.0, down), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+            let drawing = scene.hidden_lines(&view, &mut cx).unwrap();
+            let mut rims = [0; 2];
+            for line in &drawing.lines {
+                let Source::Edge(e) = line.source else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+                    continue;
+                };
+                let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+                if (p.z - q.z).abs() > 1e-9 {
+                    continue;
+                }
+                let is_near = (p.z - near).abs() < 1e-9;
+                rims[usize::from(is_near)] += 1;
+                for s in &line.spans {
+                    let seen = s.visibility == Visibility::Visible;
+                    let drawn = s.cover == scx_hlr::Cover::Drawn;
+                    assert!(
+                        if is_near { seen } else { !(seen && drawn) },
+                        "{what} from {down}, near {is_near}, {e:?}: {:?}",
+                        line.spans
+                    );
+                }
+            }
+            assert!(rims[1] >= 2, "{what} from {down}: {rims:?}");
+        }
+    }
+}
