@@ -1007,6 +1007,46 @@ fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs, reversed: bool)
         .count();
     assert_eq!(nets, 4, "turned {turn}, {proofs:?}: a round parted");
     same_solid(vol(&out), mitred_truth(3.0, 2.0, 1.0));
+    top_picked_later(&out, proofs, &format!("turned {turn}, {proofs:?}"));
+}
+
+/// Row `PF6495`: a later pick on the grown sides: the four top edges of `out`, the 6 by 4 box's
+/// top, each bounding one of them, rounded 0.5. One round an edge, mitred at the corners, the
+/// sides still one face each. What goes: the top layer's section at `s` above the rounds'
+/// centres is the box's inset by `d = r - sqrt(r^2 - s^2)`, so `2 (w + d) r^2 (1 - pi/4)` less
+/// the corners' `4 r^3 (5/3 - pi/2)`.
+fn top_picked_later(out: &Brep, proofs: Proofs, what: &str) {
+    let z = |v: VertexId| out.vertex(v).unwrap().point().z;
+    let highest = out.vertices().map(|v| v.point().z).fold(0.0, f64::max);
+    let top: Vec<EdgeId> = out
+        .edges()
+        .filter(|e| e.ends().iter().all(|&v| (z(v) - highest).abs() < 1e-9))
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(top.len(), 4, "{what}");
+    let r: f64 = 0.5;
+    let asks = [BlendAsk {
+        edges: top,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let (then, found) = with_cx_unpromoted(proofs, |cx| {
+        let then = blend_with(out, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("{what}, then the top: {e}"))
+            .done
+            .body;
+        let found = scx_check::check(&then, cx, Scope::Full).unwrap();
+        (then, found)
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{what}, then the top: {found:?}"
+    );
+    assert_eq!(then.faces().len(), out.faces().len() + 4, "{what}");
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let gone = 20.0 * r * r * (1.0 - quarter) - 4.0 * r * r * r * (5.0 / 3.0 - 2.0 * quarter);
+    let got = vol(out) - vol(&then);
+    assert!((got - gone).abs() < 1e-6, "{what}: {got} vs {gone}");
 }
 
 /// Row `PF6352` (case-lab point `corner_nurbs`): the box's corner exactly on the seam of the
