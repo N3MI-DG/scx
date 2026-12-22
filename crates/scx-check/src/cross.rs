@@ -552,7 +552,8 @@
 //! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
 //! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
 //! not asked. Separate shells without a shared vertex retain the complete rim in the
-//! general intersector. At a shared vertex the corner strips still bound the pinch
+//! general intersector, unless their cells prove the two faces apart (module `parted`). At a
+//! shared vertex the corner strips still bound the pinch
 //! (row PF2470) and the remaining intersection is scored against the vertex reach.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
@@ -608,6 +609,7 @@ mod corner;
 mod cusp;
 mod fan;
 mod narrow;
+mod parted;
 mod ruling;
 mod side;
 mod wedge;
@@ -2029,6 +2031,17 @@ fn pair<'n, 'b: 'n>(
         // the edge and corner witnesses needed for shell contact.
         // At an existing point joint, keep the corner strips chosen
         // above. A tangency there belongs to the recorded vertex.
+        // Faces proved apart hold no witness of either kind, and are not asked: an ask over a
+        // whole rim can end on the rim's own curve, where the branch only touches the ask's
+        // side and the intersector refuses it (row PF6567). A witness lies within the
+        // allowance of each face, and each face's rim within it of the rim's edges.
+        if check_contact && at_corners.is_empty() {
+            match parted::parted([a, b], [ea, eb], 4.0 * allowed, parted::PAIRS, budget, stop) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(h) => return halt(h, open, out),
+            }
+        }
         let (ia_box, ib_box) = if check_contact && at_corners.is_empty() {
             (ea, eb)
         } else {
