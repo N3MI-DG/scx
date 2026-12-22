@@ -143011,13 +143011,24 @@ crossing was not found as no claim on the edge's room. t2 review 1221zzUX, secti
 - `Round::station` answers one of four (`Along`): behind the vertex, at a length, past the far end, not found. Newton
   as before, each step held between the last point short of the target and the first past it. Both the closed forms and the
   route solved on the faces read it; `foot`, `along` and the old `station` are gone.
-- The station is held to the resolution along the edge, not across it (t2 reviews 1221zzZR item 5, 1222aT section 2). One found
-  inside the edge has the offset from the plane resolved to opposite signs at a point each side, each within the tolerance
-  by a certified arc length; Newton's last step is checked the same way. So the plane holds the target within the tolerance
-  of the station on any curve. A target just off an end (`1e-3` of the tolerance by the offset's rate) is given the end, to
-  first order: there is no edge beyond to read. The rate is `1 - w . k`, `k` the curvature vector, without the parameter's
-  own speeding up. On a circle of radius 10 from (10, 0), the target (0.001, 4e-9) has an offset of 4e-9 at the vertex and
-  its station 4e-5 along; the offset alone read it as the vertex.
+- The station is where the offset from the plane square to the edge falls from ahead to behind, walking from the vertex, and
+  is held to the resolution along the edge, not across it (t2 reviews 1221zzZR item 5, 1222aT section 2, 1222bS). It is taken
+  in one of three ways, each resting on its own evidence:
+  - two signs: resolved ahead at one point and behind at another, each within the tolerance of the station by a certified arc
+    length, the tangent continuous between them (`smooth`: a spline's by its tangent cone, which holds no zero derivative).
+    Newton's last step is checked the same way. A knot of the degree's multiplicity cuts the stretch in two, each read on its own
+    side (`jumps`), so signs opposite only across a bend are no station and the answer is not found;
+  - nothing at an end: the offset at the edge's end, or on one side of such a knot, within its rounding, and falling the other
+    way: the station is that end's to its rounding, not by two signs;
+  - just off an end: the offset at the edge's end resolved on the side off the edge, growing going in, and it and what it is
+    along the edge by its rate both within `1e-3` of the tolerance: the end, to first order, there being no edge beyond to read.
+- An end whose offset is resolved ahead at the vertex (behind at the far end) is never the station by its rate: on
+  `(1e-5 t + t^2, 1e-3 t^2)` the rate at the slow end is past `1e7` in size, and (0.1, 3), 0.1 ahead of that end, has its station
+  0.103 along. The search goes on from there. A target the end's own plane holds, its offset growing from there, has another
+  station further on, so neither is taken (`Unresolved`).
+- The rate is `1 - w . k`, `k` the curvature vector, without the parameter's own speeding up. On a circle of radius 10 from
+  (10, 0), the target (0.001, 4e-9) has an offset of 4e-9 at the vertex and its station 4e-5 along; the offset alone read it
+  as the vertex.
   The rounding is of the points as evaluated, to first order: `2 u |c| + 8 u |p - c|` about a line's origin or a conic's
   centre `c`, so an arc whose far centre cancels is charged for it; a spline's is an estimate, 64 ulps of its largest
   control coordinate. Where that leaves the station past the tolerance there is none (`Unresolved`).
@@ -143034,6 +143045,7 @@ crossing was not found as no claim on the edge's room. t2 review 1221zzUX, secti
   ends), `a_target_far_round_an_arc_is_stationed_at_its_angle` (and the arc's axis, unresolved),
   `a_target_beside_an_arcs_axis_is_stationed_along_it`, `an_arc_far_from_its_centre_is_read_to_its_centres_rounding`,
   `a_station_does_not_follow_the_parameters_speed`,
+  `a_station_inside_an_edge_is_not_its_end`, `an_offset_that_jumps_at_a_bend_is_no_station`,
   `a_crossing_not_found_is_never_no_cut`; `curved_setback.rs` `a_ball_far_round_its_arc_is_measured_there`.
 - Between planes (`clearing`, `room_and_cut`) nothing changes: the least there is the lines' crossing, not clamped.
 - sampled: none new (`CrossingNewton` as before). retries: none (the bisected step is the same solve, inside its bracket).

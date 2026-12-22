@@ -398,13 +398,25 @@ impl Round {
     /// step to the edge and drops whether it settled, so its answer past the edge's end is the
     /// whole edge, and past 90 degrees along an arc zero.
     ///
-    /// What is held to `tol` is the distance along the edge, not how far off the plane `target`
-    /// lies. A station found inside the edge has the offset resolved to opposite signs at a
-    /// point each side of it, each proved within `tol` of it along the edge
-    /// ([`Curve::length_bracket`]): so the edge's plane holds `target` within `tol` of the
-    /// station, on any curve. At an end one side is off the edge: an offset still short of
-    /// nothing there, but within `1e-3 tol` of it by its rate, is taken for the end's, to
-    /// first order.
+    /// The station is where the offset falls from ahead to behind, walking from the vertex: one
+    /// it rises through is where the edge is farthest from `target`, not nearest. What is held to
+    /// `tol` is the distance along the edge, not how far off the plane `target` lies. A station
+    /// is taken in one of three ways:
+    /// - **Two signs.** The offset is resolved ahead at one point and behind at another, each
+    ///   proved within `tol` of the station along the edge ([`Curve::length_bracket`]), and the
+    ///   tangent is continuous between them ([`Self::smooth`]): so the edge's plane holds
+    ///   `target` somewhere between them, on any curve. At a knot where the tangent may jump the
+    ///   stretch is cut in two, each read on its own side: signs opposite only across the jump
+    ///   are no station.
+    /// - **Nothing at an end.** The offset at the edge's end, or on one side of such a knot, is
+    ///   within its rounding, and the point the other way is resolved the way a falling offset
+    ///   has it: the station is that end's, to its rounding.
+    /// - **Just off an end.** The offset at the edge's end is resolved on the side off the edge,
+    ///   it grows going in, and both it and what it is by its rate are within `1e-3 tol`: the end
+    ///   is taken, to first order, there being no edge beyond to read.
+    ///
+    /// A target ahead at the vertex, or behind at the far end, has its station further in: it is
+    /// looked for there, whatever the rate at the end.
     fn station(&self, target: Point3, tol: f64) -> Along {
         let far = if self.forward {
             self.interval.max()
@@ -418,7 +430,9 @@ impl Round {
                 Curve::Nurbs(_) => general::ROUNDING,
                 _ => UNIT,
             } * target.to_vec().length();
-        let read = |t: f64| self.offset(target, t, sign, (fixed, about, share), tol);
+        let read_on =
+            |t: f64, side| self.offset(target, (t, side), sign, (fixed, about, share), tol);
+        let read = |t: f64| read_on(t, self.walked(t));
         // the reading `tol` or a little less along the edge from `at`, towards `to`: the step
         // by the speed and the second derivative there, then proved by the length
         let beside = |at: &Offset, to: f64| -> Option<Offset> {
@@ -433,30 +447,47 @@ impl Round {
             (run.upper <= tol).then(|| read(t)).flatten()
         };
         let walk = |t: f64| self.walk(t, tol).map_or(Along::Unresolved, Along::At);
-        // whether the station is the edge's end `at`, looking in along the edge towards `to`;
-        // `None` where the offsets do not say
-        let ends = |at: &Offset, to: f64| -> Option<bool> {
-            if !at.here {
-                return Some(false);
+        // whether the offset falls through nothing between two points, `to` the farther from the
+        // vertex, cut where the tangent may jump
+        let falls = |from: &Offset, to: &Offset| -> bool {
+            let mut from = *from;
+            for k in self.jumps(from.t, to.t) {
+                let beyond = match self.walked(k) {
+                    Approach::Above => Approach::Below,
+                    Approach::Below => Approach::Above,
+                };
+                let (Some(short), Some(next)) = (read(k), read_on(k, beyond)) else {
+                    return false;
+                };
+                if self.holds(&from, &short) {
+                    return true;
+                }
+                from = next;
             }
-            let inside = beside(at, to)?;
-            if !inside.resolved() {
-                return None;
-            }
-            // nothing at the end, or a crossing within `tol` of it, or one just off the edge
-            Some(
-                !at.resolved()
-                    || at.ahead * inside.ahead < 0.0
-                    || inside.ahead.abs() > at.ahead.abs(),
-            )
+            self.holds(&from, to)
         };
         let Some(first) = read(self.start()) else {
             return Along::Unresolved;
         };
-        match ends(&first, far) {
-            None => return Along::Unresolved,
-            Some(true) => return Along::At(0.0),
-            Some(false) => {}
+        if first.here {
+            let Some(inside) = beside(&first, far) else {
+                return Along::Unresolved;
+            };
+            match (first.lies(), inside.lies()) {
+                (Lies::Ahead | Lies::Level, Lies::Behind) => {
+                    return if falls(&first, &inside) {
+                        Along::At(0.0)
+                    } else {
+                        Along::Unresolved
+                    };
+                }
+                (Lies::Behind, Lies::Behind) if first.just_off && inside.ahead < first.ahead => {
+                    return Along::At(0.0);
+                }
+                // the station is further on, or the target behind the vertex
+                (Lies::Ahead, Lies::Ahead) | (Lies::Behind, Lies::Behind) => {}
+                _ => return Along::Unresolved,
+            }
         }
         if first.ahead < 0.0 {
             // behind the vertex, and further behind along the edge: no cut
@@ -470,10 +501,27 @@ impl Round {
             return Along::Unresolved;
         };
         // `target` lies ahead of every point read: at the edge's end, past it, or not known
-        let past_all = || match ends(&last, self.start()) {
-            Some(true) => walk(far),
-            Some(false) if last.ahead > 0.0 && last.falling => Along::PastEnd,
-            _ => Along::Unresolved,
+        let past_all = || {
+            if last.here {
+                let Some(inside) = beside(&last, self.start()) else {
+                    return Along::Unresolved;
+                };
+                match (inside.lies(), last.lies()) {
+                    (Lies::Ahead, Lies::Level | Lies::Behind) if falls(&inside, &last) => {
+                        return walk(far);
+                    }
+                    (Lies::Ahead, Lies::Ahead) if last.just_off && inside.ahead > last.ahead => {
+                        return walk(far);
+                    }
+                    (Lies::Ahead, Lies::Ahead) => {}
+                    _ => return Along::Unresolved,
+                }
+            }
+            if last.ahead > 0.0 && last.falling {
+                Along::PastEnd
+            } else {
+                Along::Unresolved
+            }
         };
         // the last point short of `target`, and the first past it (or the edge's end)
         let (mut short, mut past) = (self.start(), far);
@@ -496,19 +544,21 @@ impl Round {
                 let (Some(before), Some(after)) = sides else {
                     return Along::Unresolved;
                 };
-                let crosses = before.ahead * after.ahead < 0.0;
-                match (before.resolved(), after.resolved()) {
-                    (true, true) if crosses => return walk(at.t),
-                    // an end's own station, the other side of it off the edge
-                    (true, false) if after.t == far => return walk(at.t),
-                    (false, true) if before.t == self.start() => return walk(at.t),
-                    (true, true) if after.ahead > 0.0 => {
+                match (before.lies(), after.lies()) {
+                    (Lies::Ahead, Lies::Ahead) => {
                         if after.t == far {
                             return past_all();
                         }
                         short = after.t;
                     }
-                    (true, true) => past = before.t,
+                    // behind on both sides, or rising: the fall is nearer the vertex
+                    (Lies::Behind, Lies::Behind | Lies::Ahead) => past = before.t,
+                    // nothing is read as a station only at an end, the edge's other side off it
+                    (Lies::Ahead, Lies::Level) if after.t != far => return Along::Unresolved,
+                    (Lies::Level, Lies::Behind) if before.t != self.start() => {
+                        return Along::Unresolved;
+                    }
+                    _ if falls(&before, &after) => return walk(at.t),
                     _ => return Along::Unresolved,
                 }
                 t = 0.5 * (short + past);
@@ -533,18 +583,62 @@ impl Round {
         Along::Unresolved
     }
 
-    /// How far ahead of the plane square to the edge at `t` `target` lies, walking by `sign`
-    /// ([`Offset`]), the edge's points and `target` out by `strays` ([`Self::strays`], the
-    /// target's added). `None` where the edge has no tangent there or the rounding passes `tol`.
+    /// The knots from `from` on and short of `to`, in the order walked, where the edge's tangent
+    /// may jump: a spline's of its degree's multiplicity or more.
+    fn jumps(&self, from: f64, to: f64) -> Vec<f64> {
+        let Curve::Nurbs(n) = &self.curve else {
+            return Vec::new();
+        };
+        let (lo, hi) = (from.min(to), from.max(to));
+        let knots = n.knots();
+        let inside = knots
+            .get(knots.partition_point(|&k| k < lo)..knots.partition_point(|&k| k <= hi))
+            .unwrap_or_default();
+        let mut out: Vec<f64> = inside
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() >= n.degree())
+            .filter_map(|run| run.first().copied())
+            .filter(|&k| k != to && k != self.start())
+            .collect();
+        if !self.forward {
+            out.reverse();
+        }
+        out
+    }
+
+    /// Whether the offset falls through nothing from `from` to `to`, no knot of [`Self::jumps`]
+    /// between them: from ahead to behind on a continuous tangent, or nothing at one of them.
+    fn holds(&self, from: &Offset, to: &Offset) -> bool {
+        match (from.lies(), to.lies()) {
+            (Lies::Level, Lies::Behind) | (Lies::Ahead, Lies::Level) => true,
+            (Lies::Ahead, Lies::Behind) => self.smooth(from.t, to.t),
+            _ => false,
+        }
+    }
+
+    /// Whether the tangent is proved continuous between two parameters with no knot of
+    /// [`Self::jumps`] between them. A line's and a conic's is; a spline's is where its
+    /// derivative is nowhere nothing, as where a cone narrower than a half space holds it.
+    fn smooth(&self, a: f64, b: f64) -> bool {
+        match &self.curve {
+            Curve::Nurbs(_) => self.curve.tangent_cone(a.min(b), a.max(b)).is_some(),
+            _ => true,
+        }
+    }
+
+    /// How far ahead of the plane square to the edge at `t` (read on `side` of it) `target`
+    /// lies, walking by `sign` ([`Offset`]), the edge's points and `target` out by `strays`
+    /// ([`Self::strays`], the target's added). `None` where the edge has no tangent there or the
+    /// rounding passes `tol`.
     fn offset(
         &self,
         target: Point3,
-        t: f64,
+        (t, side): (f64, Approach),
         sign: f64,
         (fixed, about, share): (f64, Point3, f64),
         tol: f64,
     ) -> Option<Offset> {
-        let j = self.curve.jet::<2>(t, self.walked(t));
+        let j = self.curve.jet::<2>(t, side);
         let [d1, d2] = j.d;
         let square = d1.dot(d1);
         let w = target - j.point;
@@ -566,6 +660,7 @@ impl Round {
             ahead,
             slack,
             here: ahead.abs() <= 1e-3 * tol * rate.abs() + slack,
+            just_off: ahead.abs() <= 1e-3 * tol * rate.min(1.0),
             falling: rate > 0.0 && slack <= tol * rate,
             newton: (slope < 0.0).then(|| t - f / slope),
             speed,
@@ -597,6 +692,9 @@ struct Offset {
     /// Whether the station may be here: the offset is `1e-3` of the tolerance by its rate, or
     /// rounding. To be checked from either side.
     here: bool,
+    /// Whether the offset, and what it is along the edge by its rate, falling, are within `1e-3`
+    /// of the tolerance.
+    just_off: bool,
     /// Whether the offset falls along the edge, resolved.
     falling: bool,
     /// Where Newton steps to, where the offset times the speed falls.
@@ -608,10 +706,28 @@ struct Offset {
 }
 
 impl Offset {
-    /// Whether the offset's sign is known.
-    fn resolved(&self) -> bool {
-        self.ahead.abs() > self.slack
+    /// Which side of the plane the point lies, past the offset's rounding.
+    fn lies(&self) -> Lies {
+        if self.ahead > self.slack {
+            Lies::Ahead
+        } else if self.ahead < -self.slack {
+            Lies::Behind
+        } else {
+            Lies::Level
+        }
     }
+}
+
+/// Which side of the plane square to an edge a point lies, walking from the vertex
+/// ([`Offset::lies`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lies {
+    /// Further along the edge.
+    Ahead,
+    /// On the plane, to the offset's rounding.
+    Level,
+    /// Back along it.
+    Behind,
 }
 
 /// Where along a round's edge the plane square to it holds a point ([`Round::station`]).
