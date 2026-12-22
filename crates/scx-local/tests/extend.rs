@@ -1792,10 +1792,52 @@ fn a_one_face_offset_grows_by_its_base() {
     let b = procedural_sheet(&s, bx);
     assert!(rel(total_area(&b), 80.0) < 1e-12, "{}", total_area(&b));
     let side = edge_through(&b, [5.0, 8.0, 2.0]);
-    let out = natural(&b, side, 3.0);
+    let grown = run(&b, &[side], 3.0, Continuation::Natural).unwrap();
+    assert!(grown.report.warnings().is_empty());
+    let out = grown.body;
     assert!(rel(total_area(&out), 110.0) < 1e-9, "{}", total_area(&out));
     edge_through(&out, [5.0, 11.0, 2.0]);
     assert_eq!(class(&out), Class::Sheet);
+}
+
+/// The quarter cylinder of radius 10 and height 8 as a rational NURBS, offset 2: a quarter
+/// cylinder of radius 12 or 8. Its rows are one row moved square to itself, so one step past
+/// its straight side or its round one is one distance all along (row `PF6493`): the straight
+/// side grown 3 adds `3 x 8`, the round one a quarter turn's arc times 3, and nothing is said.
+#[test]
+fn an_offset_quarter_cylinder_grows_the_distance_all_along() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let pts = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 8.0]])
+        .collect();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(3, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let o =
+        scx_surface::Offset::new(net.into(), mm(2.0), bx, 1e-9, &mut budget, &Stop::new()).unwrap();
+    let s: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let b = procedural_sheet(&s, bx);
+    let r = s.point(Point2::new(0.0, 0.0)).x;
+    assert!((r - 12.0).abs() < 1e-9 || (r - 8.0).abs() < 1e-9, "{r}");
+    let quarter = r * PI / 2.0;
+    assert!(rel(total_area(&b), quarter * 8.0) < 1e-9);
+    for (at, more) in [
+        ([0.0, r, 4.0], 3.0 * 8.0),
+        ([r * h, r * h, 8.0], 3.0 * quarter),
+    ] {
+        let out = run(&b, &[edge_through(&b, at)], 3.0, Continuation::Natural).unwrap();
+        assert!(out.report.warnings().is_empty(), "{at:?}");
+        let area = total_area(&out.body);
+        assert!(rel(area, quarter * 8.0 + more) < 1e-7, "{at:?}: {area}");
+        assert_eq!(counts(&out.body), (1, 4, 4), "{at:?}");
+    }
 }
 
 /// PF1883 / test gap (ledger-surface-4): a one-face blend sheet grows by its definition

@@ -31,8 +31,8 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Plane, Procedural, Revolution,
-    SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
+    Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
+    Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
     extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
     extend_sides_over_by,
@@ -2560,4 +2560,17 @@ fn distance_is_uniform_on_every_kind_and_side() {
         &natural,
     );
     says("askew", &turned(Point3::new(2.0, 1.0, 1.0)), unit, &none);
+
+    // an offset is as its base is
+    let moved = |base: Surface| {
+        let mut budget = Budget::unlimited();
+        let o = Offset::new(base, mm(0.25), unit, 1e-9, &mut budget, &Stop::new()).unwrap();
+        Surface::from(Procedural::new(o).unwrap())
+    };
+    says("offset parabola", &moved(parabola()), unit, &every);
+    let twisted = two_rows(
+        [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        [[0.0, 1.0, 0.0], [0.5, 1.0, 0.25], [1.0, 1.0, 0.5]],
+    );
+    says("offset twist", &moved(twisted), unit, &none);
 }

@@ -2629,7 +2629,7 @@ impl Grow<'_, '_> {
     /// grown sheet, or what stopped the edge's offset, where the caller grows the surface by one
     /// step instead, the distance met at the edge's middle ([`Grow::by_kind`]).
     ///
-    /// The pin's own retry (ops' `all_along`, solidcore#33017), `Owed::PinRetry`: a refusal of
+    /// The pin's own retry (ops' `all_along`, solidcore#33017), `Owed::PinRetry` (RD108): a refusal of
     /// the offset route (it folds, leaves the surface, does not meet the edges beside it, does
     /// not settle, or its trim is refused once built) is answered by the step, never by a
     /// refusal of what the step builds. Which of them stops the offset is not read off the
