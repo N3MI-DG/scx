@@ -843,6 +843,100 @@ fn a_lead_inside_another_supports_surface_is_read_by_the_same_rule() {
     }
 }
 
+/// The held chamfers' supports of `body` that hold a lead.
+fn led_supports(body: &Brep) -> Vec<Support> {
+    let mut led = Vec::new();
+    for f in body.faces() {
+        if let Surface::Procedural(p) = f.surface()
+            && let Definition::Blend(b) = p.definition()
+        {
+            let supports = b.base().blend().supports();
+            led.extend(supports.iter().filter(|s| !s.leads().is_empty()).cloned());
+        }
+    }
+    led
+}
+
+/// Row `PF6768`: bodies as the old code wrote them, a block whose leaning wall meets the top in
+/// a round of 3, its front edge chamfered by 1 across the round. Leaning in by 1.5 the round's
+/// link is led past its start, leaning out by 3 the top's past its far end. Main 7129faf8b3 wrote
+/// them in version 22, whose one lead each way is read whoever is named. Main 9b90592fe9 wrote
+/// them in version 23: refused with no writer stated; with main stated the far lead is read and
+/// the start one refused. What is read is written in the current format and reads back with the
+/// same lead.
+#[test]
+fn bodies_the_old_versions_wrote_read_their_one_lead() {
+    let start = (
+        &include_bytes!("data/led_v22_start.bin")[..],
+        include_str!("data/led_v22_start.txt"),
+        &include_bytes!("data/led_v23_start.bin")[..],
+        include_str!("data/led_v23_start.txt"),
+    );
+    let far = (
+        &include_bytes!("data/led_v22_far.bin")[..],
+        include_str!("data/led_v22_far.txt"),
+        &include_bytes!("data/led_v23_far.bin")[..],
+        include_str!("data/led_v23_far.txt"),
+    );
+    let (doc, limits) = (Document::default(), Limits::default());
+    let read = |bytes: &[u8], text: &str, by: WrittenBy| {
+        [
+            scx_record::decode_written_by(bytes, &doc, limits, by),
+            scx_record::read_text_written_by(text, &doc, limits, by),
+        ]
+    };
+    let one_lead = |body: &Brep, after: bool| {
+        let led = led_supports(body);
+        assert_eq!(led.len(), 1);
+        assert_eq!(led[0].leads().len(), 1);
+        assert_eq!(led[0].leads()[0].past.map(|p| p.1), Some(after));
+        let bytes = scx_record::encode(body).unwrap();
+        let again = scx_record::decode(&bytes, &doc, limits).unwrap();
+        assert_eq!(led_supports(&again), led);
+        assert_eq!(scx_record::encode(&again).unwrap(), bytes);
+    };
+    for ((b22, t22, b23, t23), after) in [(start, false), (far, true)] {
+        assert_eq!((b22[4], b23[4]), (22, 23));
+        for by in [WrittenBy::Unstated, WrittenBy::ScxMain] {
+            for body in read(b22, t22, by) {
+                one_lead(&body.unwrap(), after);
+            }
+        }
+        for e in read(b23, t23, WrittenBy::Unstated) {
+            let e = e.unwrap_err();
+            assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+        }
+        for body in read(b23, t23, WrittenBy::ScxMain) {
+            if after {
+                one_lead(&body.unwrap(), after);
+            } else {
+                let e = body.unwrap_err();
+                assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+            }
+        }
+    }
+}
+
+/// Row `PF6768`: a support main 9b90592fe9 held with two leads, past its start and past its far
+/// end (a hole's rim, x = 12, chamfered by 4 over a round of 10: scx-blend's
+/// `rim_tangent_chamfer`), as that commit wrote it: the start lead alone. It is refused at its
+/// tag whoever is named, rather than read as a support led past one end.
+#[test]
+fn a_support_version_23_lost_a_lead_of_is_refused() {
+    let bytes = include_bytes!("data/led_v23_two.bin");
+    let text = include_str!("data/led_v23_two.txt");
+    for by in [WrittenBy::Unstated, WrittenBy::ScxMain] {
+        let b = Support::take(&mut Reader::new(bytes).written_by(by)).unwrap_err();
+        let t = Support::take(&mut TextReader::new(text).written_by(by)).unwrap_err();
+        assert!(matches!(b.cause, ReadCause::FirstLeadOnly), "{b:?}");
+        assert!(matches!(t.cause, ReadCause::FirstLeadOnly), "{t:?}");
+    }
+    let mut r = Reader::new(bytes);
+    let surface = Surface::take(&mut r).unwrap();
+    assert_eq!(r.at(), bin(&surface).len());
+    assert!(matches!(bytes[r.at()], 2 | 3));
+}
+
 /// Row `PF5550`: format version 20 wrote a held chamfer (`Size::Chords`, size tag 6) with no
 /// support's lead, so its bytes do not tell a led support from a plain one, nor the
 /// definition its net was built from. Its blend and its face are refused, the net sampled or

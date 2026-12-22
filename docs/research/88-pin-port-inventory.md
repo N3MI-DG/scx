@@ -144205,7 +144205,10 @@ code that wrote it, which the record does not name.
 - Tests, scx-record: `a_support_of_version_21_or_22_reads_its_one_lead`,
   `a_support_of_version_23_reads_a_lead_that_no_other_followed`,
   `naming_the_writer_skips_no_other_check`,
-  `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
+  `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`; and on bytes the old code
+  wrote (main 7129faf8b3 for version 22, 9b90592fe9 for 23)
+  `bodies_the_old_versions_wrote_read_their_one_lead`,
+  `a_support_version_23_lost_a_lead_of_is_refused`.
 
 ## PF6565 as built (12-22, area-lab-setback-spring-1): a set-back corner's edge on a cylinder is its ends' alone
 
