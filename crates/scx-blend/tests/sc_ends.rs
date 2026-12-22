@@ -97,7 +97,7 @@ fn a_blend_runs_into_a_cylinder_at_its_end() {
                     &out,
                     p3(39.75, y, 0.03),
                     &mut scx_num::budget::Budget::unlimited(),
-                    &scx_num::budget::Stop::new()
+                    &Stop::new()
                 )
                 .unwrap(),
                 scx_bodyq::PointClass::In(r) if r != scx_brep::RegionId::OUTSIDE
@@ -768,7 +768,7 @@ fn stepped_plate_outline_chamfers_through_a_near_tangent_kink() {
     stepped_run(&kinked, &all, perim, "kinked", 2e-3);
     // each mitre on a cone chamfer's generator (row PF3039) stands off the plane by about
     // r k^2, so both its uses record the bound, within the resolution's approximation
-    let approx = scx_brep::Document::default().resolution().approx().mm();
+    let approx = Document::default().resolution().approx().mm();
     let explicit = chamfer(&kinked, &all, 0.5).unwrap();
     let mut found = 0;
     for f in explicit.faces() {
