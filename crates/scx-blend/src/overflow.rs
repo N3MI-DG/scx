@@ -273,9 +273,14 @@ pub enum SeamsHeld {
     /// A rail leaves only past the round's planar end face, and the chain cut there does not
     /// plan.
     NotRunOut,
+    /// The round is off a face there too: wider than the face all across.
+    Off {
+        /// The face.
+        face: FaceId,
+    },
     /// The round meets or leaves a face there.
     Meets {
-        /// The face it runs onto, or is off.
+        /// The face it runs onto.
         face: FaceId,
         /// Where, if it is at a point.
         at: Option<Point3>,
@@ -292,9 +297,8 @@ impl SeamsHeld {
                 at: Some(leave.point()),
             },
             Overflow::Crosses { face, at, .. } => Self::Meets { face, at: Some(at) },
-            Overflow::Off { face, .. } | Overflow::End { face, .. } => {
-                Self::Meets { face, at: None }
-            }
+            Overflow::Off { face, .. } => Self::Off { face },
+            Overflow::End { face, .. } => Self::Meets { face, at: None },
         }
     }
 }
@@ -515,6 +519,11 @@ impl fmt::Display for RollWhy {
                     f,
                     "the round runs on across a smooth seam and past its end face, and cut there \
                      it is not planned"
+                ),
+                SeamsHeld::Off { .. } => write!(
+                    f,
+                    "the round is wider than its face, and where it runs on across a smooth seam \
+                     it is still off a face"
                 ),
                 SeamsHeld::Meets { at: Some(at), .. } => write!(
                     f,
@@ -2929,7 +2938,7 @@ impl scx_brep::Located for RollWhy {
         match self {
             Self::NotPlane { face }
             | Self::AcrossSeams {
-                held: SeamsHeld::Meets { face, .. },
+                held: SeamsHeld::Meets { face, .. } | SeamsHeld::Off { face },
             }
             | Self::TracedWall { face }
             | Self::NotStrip { face }

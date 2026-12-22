@@ -7516,14 +7516,15 @@ fn runs_out_first(
             _ => Ok(false),
         };
     }
-    // the routed path: its setback corners' fills come first, and a refusal with an edge at
-    // two end faces, or at a plane turn, is named by the corner
+    // the routed path: its setback corners' fills come first, and a refusal at a plane turn is
+    // named by the corner. An end on two end faces (`two`) always takes this path, whose roll
+    // refuses the leave all the same, so it runs out there too, whichever chain that end is of
+    // (row PF6638: a wall's foot rounded with a rib's, the rib's notch such an end)
     let plane = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
         *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
             && crate::turn::plane_turn(body, plan, c)
     });
-    Ok(!two
-        && !plane
+    Ok(!plane
         && !routes
             .iter()
             .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. })))

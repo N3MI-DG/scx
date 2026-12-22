@@ -143804,6 +143804,9 @@ Retries: none.
   there the first plan has not. `insert.rs` `across_seams` dropped it, and the first plan's refusal (`RollWhy::Chain`)
   was seen. The rib's end face cuts the round before that leave (`Plan::beyond`), so the plan now runs out there.
   Only the leaves the first plan has not run out so; another chain's own stays, for the route that takes it.
+- A wall beside the rib, its foot rounded 1.7 in the same call, was refused though each builds alone. Its own leave past its
+  end is in the first pass's plan, and `runs_out_first` never ran a leave out where any corner ends on two end faces, as the
+  rib's notch does. The routed path taken there refuses that leave anyway, so it runs out there too.
 - A plan across seams that is made and not taken says what held it back (`RollWhy::AcrossSeams`), in place of the
   refusal that no roll takes the chain. A roll that was tried and failed keeps its own reason.
 - Open: proved from r 1.998 on, the Full check leaves one pair undecided (`SsiRefused`, unresolved): the slope, by then
