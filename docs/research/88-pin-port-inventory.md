@@ -144903,3 +144903,15 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   vertex, split (square, or refused `Crowded`); the same wall over a fan of planes (refused, the pin builds).
 - pin-shape: none. sampled: none new. retries: none. slow-downs: at an end with four or more other edges between two cliffs, one of its end
   faces curved, one face-holds-edge check; with three other edges that check is now made once, not each time the end is read.
+
+
+
+## PF6829 as built (12-22, area-lab-tilted-cone-2): a cone cut across its base, both cut edges chamfered
+
+- Case: a cone cut by a slanted plane that crosses its base, so the cut has an arc on the wall and a sharp straight edge on the base (16.7 degrees), meeting at two corners. Each edge chamfered alone built; the two together were refused `blend_corner` (0.05 and 0.5 asked). The pin builds them to 3.7.
+- Cause: at each corner a plane chamfer (the straight edge's) meets a chord net (the arc's) on the cut's plane, their side rails reaching the sharp edge apart. `corner::mitre` has solved that pair with `turn::net_side_turn` since PF5596, but `chord_corner` did not admit it: a net and an analytic chamfer were taken only where the rails close, or on a curved shared support (`turn::stepped`).
+- Fix: `turn::chamfer_net_side_turn`, read off the plan before anything is solved: one analytic chamfer, one chord-section net, one plane shared, rails apart. Pin route: `FilletCorner::adjust_topology_nx2_with` (`fillet_corner/p3.rs`), whatever the two faces are.
+- Size law: unchanged, row PF1992's. Both kernels chamfer with the chord of one ball; the test holds scx to that body's own integral and carries the held size's volume beside it (docs/12 `equal-chamfer-distance-held-at-one-station`).
+- Rounds: the pair was refused under Sample at 0.5, 1, 1.5 and 2 on 8d6311f7eb; main before this branch builds them. Held to an integral here; no round code changed.
+- The pin's extra faces (6 to 8 against 5) are the same round body: its volume is 3505.833814 with the seam at +x and at +y, with 8 and 6 faces.
+- sampled: no new site (`net_side_turn`'s). retries: none. pin-shape: none. splits: none.
