@@ -568,15 +568,7 @@ pub(crate) fn meet_surface(
         && !tube_closed(face)
         && extension_margins(face, distances, zone).is_some_and(|m| m.parted[2] || m.parted[3]);
     let s = if ruled_torus {
-        // The face's enclosure, not its uv box: the box is the hull of the pcurves' enclosures,
-        // which may pass the region (1.0042 turns for a face of one turn with its seam at 0.0989
-        // of a turn, #32441), and a torus has no image over more than a turn. The enclosure
-        // still holds the whole face: a face's region lies within its loops, `uv_extent` is the
-        // hull of their pcurves with each side short of the true extreme by at most the extent
-        // search's tolerance, and `uv_enclosure` grows it by that tolerance on every side and
-        // cuts it only by the uv box, which holds the region too. Where the region is not
-        // proved, the extent is the uv box itself.
-        let fb = round_the_axis(face.uv_enclosure().ok_or(OffsetSurfaceError::NoBox)?);
+        let fb = round_the_axis(torus_box(face).ok_or(OffsetSurfaceError::NoBox)?);
         let net = face.surface().to_nurbs(&fb).map_err(surface_error)?;
         // a whole turn keeps its period, so the face's seam lies on the net's: proved on the
         // net's own end rows ([`NurbsSurface::with_period`]), since the face's box spans a turn
@@ -610,10 +602,8 @@ pub(crate) fn meet_surface(
     }
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(n) if along.mm() != 0.0 => {
-            // A torus's image is made over the face's enclosure ([`round_the_axis`]), so its
-            // tube continues from where the face ends, not from its pcurves' looser box.
             let fb = if ruled_torus {
-                face.uv_enclosure()
+                torus_box(face)
             } else {
                 face.uv_box()
             }
@@ -918,6 +908,19 @@ fn tube_closed(face: Face<'_>) -> bool {
     face.record()
         .made_box()
         .is_some_and(|b| b.y_max() - b.y_min() >= 1.0)
+}
+
+/// The box a parted torus face's image is made over: its uv box, but round the axis (`u`) its
+/// uv enclosure. The uv box is the hull of the pcurves' enclosures, which may pass the region
+/// (1.0042 turns for a face of one turn with its seam at 0.0989 of a turn, #32441), and a torus
+/// has no image over more than a turn. The enclosure still holds the whole face: the region lies
+/// within its loops, `uv_extent` is the hull of their pcurves with each side short of the true
+/// extreme by at most the extent search's tolerance, and `uv_enclosure` grows it by that
+/// tolerance on every side and cuts it only by the uv box, which holds the region too. Where
+/// the region is not proved, the extent is the uv box itself.
+fn torus_box(face: Face<'_>) -> Option<Extent2d> {
+    let (loose, tight) = (face.uv_box()?, face.uv_enclosure()?);
+    Extent2d::from_bounds(tight.x_min(), loose.y_min(), tight.x_max(), loose.y_max())
 }
 
 /// A parted torus face's box `fb` round its axis (`u`) as the pin's shell takes it: a face
