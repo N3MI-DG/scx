@@ -148426,3 +148426,26 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   unit, `smooth::tests`: the edge's own parameter either way, a wave of 0.001 between two stations on either side and either order,
   unlike moves and unlike margins, a deferred fit.
 - slow-downs: up to four gap bounds an edge, asked only of a tangent spline edge that nothing else carried, which was refused before.
+
+## PF5371 as built (2026-12-22): a bend's legs mitred past its axis, one boundary
+
+Rows `PF5371`, `PF6903`, `PF6904`. A profile that reaches `e` past the axis of a bend of turn `T` between two straight legs. Past
+the axis the bend sweeps nothing the legs do not cover, so the legs are met there on the plane through the axis that halves the
+turn, `e tan(T / 2)` along each. The walls module writes this at once (`sweep/walls/past_axis.rs`); no part is built apart and
+nothing is united.
+- **Vertices.** A profile vertex past the axis has one place for both of the bend's sections, where its two rails meet. A segment
+  crossing the axis is cut there at those two sections only; its leg wall stays one face. A crossing within the resolution of the
+  segment's far end is made one with that vertex, and the vertex, the edge and its use on the turned wall record the distance.
+- **Faces.** A line square to the axis sweeps one face over the leg, the bend and the leg, a hole's too. Up to the resolution past the
+  axis it is three faces, as on a bend the profile only touches (the pin's quarter disc, 1.3e-10 past). A wall past the axis has no
+  face of the bend (`Wall::Buried` there) and one on each leg.
+- **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
+  side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
+  mitres at its ends by over the resolution. Any reach over rounding; the band in which the pin turns the edge in place is not used
+  for these. Others keep their route: a free curve across the axis, shorter legs, a bend the path starts in.
+- **Truth**: `A (L1 + L2) + T I_near - 2 tan(T / 2) I_far`, with `I` the integral of the distance to the axis on each side of it.
+  816 cases (square and pointed; 8 radius and turn pairs; `e` 1e-9 to 0.1; at the origin, at x 2000, turned the other way) are
+  within 1e-9 mm3 of it, Full and testkit clean, with nothing left out.
+- **Cost** of the sweep alone, instructions, before and after: square (2, 1, 1e-2) 56.1 M and 1.3 M; pointed (2, 1, 1e-2) 66.8 M and
+  3.1 M; square (1000, 0.3, 1e-4), turned in place before, 1.39 M and 1.28 M. A bend short of its axis 2.011 M and 2.026 M.
+- sampled: none. retries: none.
