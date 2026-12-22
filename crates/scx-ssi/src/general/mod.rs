@@ -1549,8 +1549,12 @@ fn settled(
             };
             survey.plans_with(&mut node, loops::Seeding::of(rule), budget, stop)
         };
-        if let Some(e) = ended {
-            return Err(e);
+        match ended {
+            // The judge ran on the survey's own share of the budget: whose limit ended it, the
+            // caller's or the survey's, is what the survey says.
+            Some(e @ SsiError::Budget(_)) => return Err(planned.err().unwrap_or(e)),
+            Some(e) => return Err(e),
+            None => {}
         }
         (planned?, Vec::new())
     };

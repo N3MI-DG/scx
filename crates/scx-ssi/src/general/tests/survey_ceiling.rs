@@ -17,7 +17,7 @@ use scx_surface::{SpindlePart, Surface, TorusPart};
 
 use super::{acc, res};
 use crate::SsiError;
-use crate::general::{SURVEY_WORK, Survey};
+use crate::general::Survey;
 
 /// The spindle of a circle of radius 109/6 about a point 91/6 across its axis (its tips 10
 /// from the origin, its waist 3), the axis leaning `lean` from z towards x, as its net.
@@ -32,11 +32,14 @@ fn spindle(lean: f64) -> (Surface, Extent2d) {
     )
 }
 
+/// The limit the surveys here are given, in place of the default, which takes over a minute.
+const WORK: u64 = 1 << 18;
+
 /// The plans of two spindles whose axes are `lean` apart, on `budget`.
 fn plans(lean: f64, budget: &mut Budget) -> Result<usize, SsiError> {
     let ((a, ae), (b, be)) = (spindle(0.0), spindle(lean));
     let stop = Stop::new();
-    let survey = Survey::new(&a, &ae, &b, &be, acc(), res(), budget, &stop)?;
+    let survey = Survey::new(&a, &ae, &b, &be, acc(), res(), budget, &stop)?.with_work(WORK);
     survey.plans(budget, &stop).map(|p| p.len())
 }
 
@@ -52,7 +55,7 @@ fn a_survey_of_two_surfaces_a_hair_apart_ends_at_its_own_limit() {
         r => panic!("{r:?}"),
     }
     // The survey's limit, and no more than it beside the cells'.
-    assert!(budget.used() <= SURVEY_WORK + 10_000, "{}", budget.used());
+    assert!(budget.used() <= WORK + 10_000, "{}", budget.used());
 }
 
 #[test]

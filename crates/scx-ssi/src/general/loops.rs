@@ -259,6 +259,8 @@ pub struct Survey<'s> {
     /// every pair it is in (by the valleys, the proofs, the halving), and its jet is the same
     /// bits each time ([`Survey::whole_jet`]).
     jets: ByBox<Jet>,
+    /// The most work units its pairs may take together ([`SURVEY_WORK`]).
+    work: u64,
 }
 
 /// A judge of a pair the critical solve cannot resolve, at the refusal's point and size,
@@ -517,7 +519,15 @@ impl<'s> Survey<'s> {
             found: Candidates::new_kept(a, ae, b, be, acc, res, keep, budget, stop)?,
             surfaces: [a, b],
             jets: ByBox::default(),
+            work: SURVEY_WORK,
         })
+    }
+
+    /// The survey with `work` in place of [`SURVEY_WORK`], for a test of the limit itself.
+    #[cfg(test)]
+    pub(super) const fn with_work(mut self, work: u64) -> Self {
+        self.work = work;
+        self
     }
 
     /// The jet of surface `k`'s patch `patch` over the whole of the piece `uv`: what
@@ -609,7 +619,7 @@ impl<'s> Survey<'s> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
         // What the survey has left of its own limit.
-        let mut left = SURVEY_WORK;
+        let mut left = self.work;
         for &pair in self.found.pairs() {
             let before = budget.used();
             let judge = node.as_deref_mut();
@@ -779,7 +789,7 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
-        self.examined(&pair, None, Seeding::Proved, SURVEY_WORK, budget, stop)
+        self.examined(&pair, None, Seeding::Proved, self.work, budget, stop)
     }
 
     /// [`Survey::examine`], with a refused pair offered to `node` ([`Survey::plans_with`]), on
@@ -844,8 +854,15 @@ impl<'s> Survey<'s> {
             // such as a line where the tangent planes are parallel): no smaller pair
             // isolates it, so the pair is refused unless halving proves it apart.
             Err(e @ SsiError::Unresolved { .. }) => match self.apart_or(p, e, budget, stop) {
-                Err(SsiError::Unresolved { at, size })
-                    if node.is_some_and(|n| n(at, size.mm(), budget)) => {}
+                Err(e @ SsiError::Unresolved { at, size }) => {
+                    let holds = node.is_some_and(|n| n(at, size.mm(), budget));
+                    // The judge answers no when the work ran out in it: that is what ended the
+                    // part, not the refusal.
+                    budget.charge(0)?;
+                    if !holds {
+                        return Err(e);
+                    }
+                }
                 r => r?,
             },
             Err(e) => return Err(e),
@@ -2056,10 +2073,10 @@ const TRIAL: u64 = 256;
 /// ([`Candidates::piece_of_a`]), so the limit bounds the memory too. A stop for a search that
 /// is not getting there, not a tolerance: it refuses, and never changes an answer.
 ///
-/// Chosen, not derived. Two spindles whose axes are 0.023 rad apart are built with between
-/// 2^18 and 2^20 units for the whole Boolean, so the limit leaves at least four times that.
-/// 2^20 units took 3 to 4 s on such pairs.
-pub const SURVEY_WORK: u64 = 1 << 22;
+/// Chosen, not derived: the most the full check grants a pair of faces (`PAIR_WORK` in
+/// `scx-check`, row PF6737), so no survey the check would let run is stopped here. A valid
+/// swept body's check needs over 2^22.
+pub const SURVEY_WORK: u64 = 1 << 24;
 
 /// The most boxes the critical solve outside a flat valley's box may take (module docs, "Flat
 /// contacts"): past it the valley's refusal stands. An isolated contact of order 4 in a pair of
