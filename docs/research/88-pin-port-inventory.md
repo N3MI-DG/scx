@@ -145749,3 +145749,57 @@ offset was taken to be as near. It moves along the base's normal, not the quadri
 - `geom.rs` `chain_past` (PF2359) read a NURBS edge by the control points of its whole curve. An edge on a stretch of a longer curve, such as a net sphere's meridian that ends at a corner below the pole, was judged by points that are not the edge's, so its round was not run on and the crossing past the end of the round's net was missed. It reads the edge's own interval now (`edge_past`). The hull of a stretch is never larger than the whole curve's, so no edge read as past the end before is read otherwise.
 - The seam turned to a corner whose upright is asked is a separate slice, open.
 - tests: `an_edge_is_past_a_plane_by_its_own_stretch_of_its_curve`. sampled: none. retries: none. slow-downs: one trimmed copy of each NURBS shared edge, not measured.
+
+## PF6562 as built (12-22, area-lab-twin-seam-1 to -4): a round's end where a boss's own seam ends, on the NURBS twin
+
+- Case: a block 40 x 30 x 5, a boss of radius 10.5 whose axis stands over the block's front edge, the half of its
+  foot on the block rounded 2 (SolidCraft #4174 in plain values; case lab `boss_over_edge`). The analytic body built; its
+  exact NURBS image was refused `ViaSetback { End(OnEndFace), Crowded }` in both modes, and the pin builds it.
+- Cause: the boss's own seam ends at the vertex where the round ends, and four steps before the blend each read a stored
+  kind or a shape the image does not have. The seam was left in place, and an end with it there is crowded.
+  1. `seam_pieces::whole_section` (the pin's `section_is_whole`) matched a `Cylinder` on a `Plane`. It reads the two
+     faces' normals at the vertex, square to each other.
+  2. The room beside the blend's band was read about a `seam_frame`'s axis. `seam::period_band` reads the band in turns of the
+     period `with_smooth_periods` proves on the net; no period is assumed, and a net that is not proved closed has none.
+  3. The seam ends on the block's front edge, a corner of its rim: an edge off the boss ends there too, so the vertex cannot
+     slide. `spline::lifting` lifts the end off it as off a feature, and where the face's two edges there run on along one
+     parallel it may land on either, as the analytic `lift` already did. `spline::meets` proves a circle's
+     angle map crosses the new place once (`rises_once`: the pieces clear of it, or `u` strictly monotone, one sense).
+  4. The moved rim's use on the top, a flat net, had no exact pcurve (`NeedsFit`). `scx_surface::pcurve_of` carries a
+     spline curve's control points into the `uv` of a net it is given (`on_net`) and takes the result by its bound on
+     `|S(p(t)) - C(t)|` over the whole interval, in interval arithmetic: the controls' own residuals (weights positive), plus the
+     net's largest departure from a map linear in `(u, v)` at its Greville parameters, with `p` proved to stay on the net's
+     domain or within an allowance past it that the bound pays for (`covers`; the allowance is rounded towards the domain,
+     `allowed`). The sum is held to the tolerance; else `NoClosedForm`. The linear map proposes the curve and is not taken for the
+     surface: no net is read as a plane, so the route is one for every net and the promotion switch (PF6194) does not gate it.
+- Review 1222dO: `on_net` first took its curve on the nine samples of the lifting check. A polyline in the net's plane but for one
+  control 0.01 mm off it at `t = 1/16` passed them all as `Exact`.
+- `band` chooses the seam's place from sampled points (one for each dyadic part of a turn). They bound no distance and prove no
+  clearance; the blend is proved on the body the seam is turned on.
+- One rule, no split by kind: an end that is cut by its face's two sectors with the seam between them (PF5293, a lobe's rim
+  round ending on one closed wall) keeps its seam, for every surface kind. `corner::cut_by_two` is the test, read by the corner and
+  by the turn. An edge there whose tangent cannot be read (a repeated end control point) is not known to leave across the round, and
+  the end is not said to be cut (`chain::touch_read`). Turning that seam was what broke `a_round_on_the_lobe_rim_ends_across_its_closed_walls_seam` at r 5.
+  Before, the analytic wall was turned there and a B-spline one was not, by its kind.
+- Changed answer: the arm's rim rounds (`arm_foot_corner`, #15767) keep the boss's seam on x = -36, where the pin has it: one
+  edge and one vertex fewer (16 faces, 38 edges, 23 vertices; 15, 35, 21), volumes unchanged.
+- Results: r 2 16420.338489 (closed form 16420.338489209) on the image under Prove, 2.1e-5 under it under Sample (the fitted
+  round); lab points r 0.5, 2, 4 and their twins match the pin, with one edge more (24 against 23) on both forms.
+- Open: Full, asked in a context of its own with the default settings whatever the blend ran under, may leave one pair undecided
+  on the image rounded under Prove, and no other: the boss's wall against the round along their contact edge
+  (`SsiRefused`, Unresolved). Main has it at the same place on the same boss made with its seam at 225 or 270
+  degrees, which nothing turns: the check's gap (PF6580's kind), not this row's.
+- Tests: scx-blend `sc_ends::a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image`; scx-brep `seam::spline`
+  `an_angle_map_meets_an_iso_line_once`; scx-surface `pcurve_nurbs_iso::a_rational_arc_on_a_skew_flat_net_is_its_image_under_the_affine_map`,
+  `a_spike_between_the_samples_has_no_closed_form_on_a_flat_net`,
+  `a_curve_leaving_a_flat_net_has_no_closed_form_and_one_touching_its_sides_has`, `pcurve`
+  `the_room_past_a_domain_is_no_more_than_the_bound_pays_for`, `a_curve_touching_its_box_is_covered_in_few_pieces`; scx-blend `chain`
+  `an_end_whose_side_edge_has_no_tangent_is_not_said_to_be_cut_by_two`, `sc_ends::only_the_boss_s_wall_against_its_round_unresolved_is_the_known_pair`.
+  Two `drop_truth` tests that need a fit take a twisted net, since the flat one now has the exact form.
+- sampled: none new. retries: none. slow-downs, not measured: a topology read at each asked edge's end that a seam reaches;
+  for each spline curve on a net that is no iso line of it, the net's far corner and then a pass over the net's control points until one stands off the linear
+  map by more than the tolerance, and for a net that is linear the curve's enclosure over the interval,
+  in pieces (at most 1024 for each knot span: `COVER_PIECES_A_SPAN`; read on touching curves, at most 250).
+  `whole_section` reads the image's normals and where the contact stands on the boundary, which it did not ask of a net before;
+  it asks no face's loops at the vertex, searches no face for the contact and fires no ray
+  (`scx_bodyq::outward_normal_near`, `edge_or_vertex_at`).

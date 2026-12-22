@@ -1300,21 +1300,11 @@ fn auto_route(
                 let faces: Vec<FaceId> = body.edge(*e)?.fins().map(|f| f.face).collect();
                 faces.try_into().ok()
             };
-            // two end faces (row BL14h): the round is cut by each, the geometry step's
-            // One face across its own seam (row PF5293) is taken as two end faces only
-            // where the round meets that face across the vertex. At a cusp, where a side
-            // edge leaves along the round's edge, the turn stays refused
-            // (`bug:turned-over-chamfers-at-a-seam-built-together`: the pin builds a wrong
-            // corner there).
+            // two end faces (row BL14h), or one across its own seam (row PF5293): the round
+            // is cut by each, the geometry step's
             let two = match blended {
                 [e] => supports(e)
-                    .and_then(|s| two_end_faces(body, corner.others(), s))
-                    .is_some_and(|(x, [f, g])| {
-                        f != g
-                            || !corner.others().iter().any(|&o| {
-                                o != x && crate::chain::touch(body, *e, o, v).unwrap_or(true)
-                            })
-                    }),
+                    .is_some_and(|s| cut_by_two(body, corner.others(), s, *e, v).is_some()),
                 _ => false,
             };
             // a crowded end whose sides are lines through the feet: the free cap (row BL14i),
@@ -5352,6 +5342,28 @@ pub(crate) fn two_end_faces(
         (&[f, g], &[x]) => Some((x, [f, g])),
         _ => None,
     }
+}
+
+/// [`two_end_faces`] where the end of the round of `e` at `v` is cut by each of the two. One
+/// face across its own seam (row `PF5293`) is taken as two only where the round meets that face
+/// across the vertex: at a cusp, where a side edge leaves along `e`, the turn is refused with
+/// the seam in place (`bug:turned-over-chamfers-at-a-seam-built-together`: the pin builds a
+/// wrong corner there). An edge there with no tangent to read is not known to leave across
+/// `e`, so the end is not said to be cut (row `PF6562`).
+pub(crate) fn cut_by_two(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    e: EdgeId,
+    v: VertexId,
+) -> Option<(EdgeId, [FaceId; 2])> {
+    two_end_faces(body, others, supports).filter(|&(x, [f, g])| {
+        f != g
+            || others
+                .iter()
+                .filter(|&&o| o != x)
+                .all(|&o| matches!(crate::chain::touch_read(body, e, o, v), Ok(Some(false))))
+    })
 }
 
 /// The end faces `[F, G]` the rails leave onto and the edges between them, where faces stand
