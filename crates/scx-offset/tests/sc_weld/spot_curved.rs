@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! SolidCraft's `weld_spot_tests.rs` on curved sheets: the marks, balls and pins of a spot on a
-//! pressed dome, a small pipe and a sheet with a bump, each cut from the faces it lies on.
+//! pressed dome, a small pipe, each cut from the faces it lies on.
 
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
-use scx_make::{Span, Turn, extrude, revolve};
+use scx_make::{Turn, revolve};
 use scx_num::fmath;
 use scx_planar::{Region, Segment};
 
@@ -14,11 +14,9 @@ use super::{
     along, apart, arc, back, column, dish_zone, dished, line, mark_zones, over_disc, side_holding,
     zones,
 };
-use crate::sc_b12::{
-    area, block, common, copy_faces, cut, frame, mm, near, p2, sound, sphere, vol, with_cx,
-};
+use crate::sc_b12::{area, common, copy_faces, cut, frame, mm, near, sound, sphere, vol, with_cx};
 
-/// The spot's diameter on the dome and the bump.
+/// The spot's diameter on the dome.
 const D: f64 = 5.0;
 
 /// The outline `(x, z)` turned about the z axis from the plane y = 0.
@@ -320,106 +318,6 @@ fn marks_in_a_pipe_reach_short_of_its_axis_or_are_refused() {
         near(&case, vol(mark), disc(rho) - disc(inner), 1e-6);
         inner = rho;
     }
-}
-
-/// The bump's top: `z = 1 + 3 t (1 - t)`, `t = (x + 30) / 60`; its slope.
-fn bump(x: f64) -> [f64; 2] {
-    let t = (x + 30.0) / 60.0;
-    [1.0 + 3.0 * t * (1.0 - t), 3.0 * (1.0 - 2.0 * t) / 60.0]
-}
-
-/// `a_spot_on_an_extruded_spline_face_builds_every_look`, its top one cubic: a sheet with a
-/// bump along x on a flat sheet 1.5 thick, the spot picked at x = 4 off the crest, so its line
-/// leans and crosses the flat underside at a slant. The marks on the bump lie between the curve
-/// and its offset, those on the underside are slanted discs of its thickness, and the pin runs
-/// from one to the other.
-#[test]
-fn a_spot_on_an_extruded_spline_face_follows_it() {
-    let lower = block([-30.0, -20.0, -1.5], [60.0, 40.0, 1.5]);
-    let top = Segment::Cubic {
-        start: p2(-30.0, 1.0),
-        c1: p2(-10.0, 2.0),
-        c2: p2(10.0, 2.0),
-        end: p2(30.0, 1.0),
-    };
-    let outline = vec![
-        line([30.0, 0.0], [-30.0, 0.0]),
-        line([-30.0, 0.0], [-30.0, 1.0]),
-        top,
-        line([30.0, 1.0], [30.0, 0.0]),
-    ];
-    let seat = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let upper = with_cx(|cx| {
-        let region = Region::new(outline, Vec::new(), cx.doc.resolution()).unwrap();
-        extrude(&region, &seat, Span::new(mm(-20.0), mm(20.0)), cx)
-            .unwrap()
-            .body
-    });
-    let [z0, slope] = bump(4.0);
-    let c = 1.0 / slope.hypot(1.0);
-    let n = [-slope * c, 0.0, c];
-    let p = [4.0, 3.0, z0];
-    // the height along the line, off the plane square to it at `p`, of the curve `s` out of the
-    // bump, `a` along that plane
-    let height = |s: f64, a: f64| {
-        let at = |x: f64| {
-            let [z, m] = bump(x);
-            let k = 1.0 / m.hypot(1.0);
-            let (dx, dz) = (x - s * m * k - 4.0, z + s * k - z0);
-            [dx * c + dz * slope * c, dz * c - dx * slope * c]
-        };
-        let (mut lo, mut hi) = (-10.0, 18.0);
-        for _ in 0..80 {
-            let mid = 0.5 * (lo + hi);
-            if at(mid)[0] < a { lo = mid } else { hi = mid }
-        }
-        at(0.5 * (lo + hi))[1]
-    };
-    let h = 0.006 * D;
-    let radii = [0.275 * D, 0.5 * D, 0.525 * D];
-    let bump_face = copy_faces(&upper, &[p]);
-    let mut inner = 0.0;
-    for (mark, rho) in mark_zones(&bump_face, p, n, &radii, h, 4.0)
-        .iter()
-        .zip(radii)
-    {
-        let case = format!("on the bump, zone to {rho}");
-        sound(&case, mark);
-        let disc = |rho: f64| over_disc(rho, |a| height(h, a) - height(0.0, a));
-        near(&case, vol(mark), disc(rho) - disc(inner), 1e-6);
-        assert!(apart(mark, &upper), "{case}: inside its sheet");
-        inner = rho;
-    }
-
-    let length = (z0 + 1.5) / c;
-    let q = along(p, n, -length);
-    let under = copy_faces(&lower, &[q]);
-    inner = 0.0;
-    for (mark, rho) in mark_zones(&under, q, back(n), &radii, h, 4.0)
-        .iter()
-        .zip(radii)
-    {
-        let case = format!("on the underside, zone to {rho}");
-        sound(&case, mark);
-        near(
-            &case,
-            vol(mark),
-            PI * (rho * rho - inner * inner) * h / c,
-            1e-6,
-        );
-        inner = rho;
-    }
-
-    let r = 0.275 * D;
-    let mid = along(p, n, -0.5 * length);
-    let mut pin = column(mid, n, r, [-6.0, 6.0]);
-    for (face, at) in [(&bump_face, p), (&under, q)] {
-        let cutter = common(face, &column(at, n, 1.05 * r, [-4.0, 4.0]));
-        pin = side_holding(&pin, &cutter, mid);
-    }
-    sound("pin", &pin);
-    let want = PI * r * r * length + over_disc(r, |a| height(0.0, a));
-    near("pin", vol(&pin), want, 1e-6);
 }
 
 /// The distance `a_spot_near_a_dome_s_rim_is_refused_with_the_distance_to_the_line` names: a

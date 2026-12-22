@@ -17,6 +17,7 @@ mod projection;
 mod seam;
 mod spot;
 mod spot_curved;
+mod spot_spline;
 
 use core::f64::consts::PI;
 

@@ -5,16 +5,17 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanOp, boolean_all};
-use scx_brep::Brep;
+use scx_brep::{Brep, EntityKind};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_offset::Thicken;
 use scx_planar::{Region, Segment, Sense};
 
+use super::spot::met;
 use super::{along, apart, over_disc};
 use crate::sc_b12::{
-    common, copy_faces, cut, frame, mm, near, p2, p3, reach_box, sound, thick, vol, with_cx,
+    block, common, copy_faces, cut, frame, mm, near, p2, p3, reach_box, sound, thick, vol, with_cx,
 };
 
 /// The seam's width, its zones' radii about the path and its marks' height.
@@ -184,6 +185,22 @@ fn seam_marks_are_the_region_about_their_path() {
         let disc = |x: f64| crate::sc_b12::cylinder([x, 0.0, 1.0], [0.0, 0.0, 1.0], r, H);
         united(&[disc(0.0), disc(2.0)])
     };
+    // `spots_apart_are_a_disc_each`
+    let two = R.map(|r| {
+        let disc = |x: f64| crate::sc_b12::cylinder([x, 0.0, 1.0], [0.0, 0.0, 1.0], r, H);
+        united(&[disc(0.0), disc(10.0)])
+    });
+    for (k, solid) in two.iter().enumerate() {
+        let (zone, inner) = if k == 0 {
+            (solid.clone(), 0.0)
+        } else {
+            (cut(solid, &two[k - 1]), R[k - 1])
+        };
+        let case = format!("spots apart, zone {k}");
+        sound(&case, &zone);
+        let want = 2.0 * PI * (R[k] * R[k] - inner * inner) * H;
+        near(&case, vol(&zone), want, 1e-9);
+    }
     let area = |r: f64| {
         let lens = 2.0 * r * r * fmath::acos(1.0 / r) - (4.0 * r * r - 4.0).sqrt();
         2.0 * PI * r * r - lens
@@ -356,75 +373,201 @@ fn a_nugget_is_its_lens_swept_along_the_path() {
     }
 }
 
-/// The marks on the face of `sheet` at `p`, looking out along `out`, within the bands of `R`
-/// about a line of 20 through `p` along `t`, seen along `u`.
-fn marks(sheet: &Brep, p: [f64; 3], out: [f64; 3], t: [f64; 3], u: [f64; 3]) -> [Brep; 3] {
+/// Marks about a straight path: from `from` to `to` along it, the zones' radii, their height.
+struct Strip<'a> {
+    from: f64,
+    to: f64,
+    radii: &'a [f64],
+    h: f64,
+}
+
+const SEAM: Strip<'_> = Strip {
+    from: -10.0,
+    to: 10.0,
+    radii: &R,
+    h: H,
+};
+
+/// The marks on the face of `sheet` at `p`, looking out along `out`, within each radius of the
+/// path through `p` along `t`, seen along `u`.
+fn marks(
+    sheet: &Brep,
+    p: [f64; 3],
+    out: [f64; 3],
+    t: [f64; 3],
+    u: [f64; 3],
+    strip: &Strip<'_>,
+) -> Vec<Brep> {
     let f = frame(p, u, t);
-    let path = [Line([-10.0, 0.0], [10.0, 0.0])];
+    let path = [Line([strip.from, 0.0], [strip.to, 0.0])];
     let column = |r: f64, reach: f64| band(&f, &path, r, [-reach, reach]);
-    let patch = common(&copy_faces(sheet, &[p]), &column(R[2] + H, 4.0));
+    let h = strip.h;
+    let widest = R[2].max(strip.radii[strip.radii.len() - 1]) + h;
+    let patch = common(&copy_faces(sheet, &[p]), &column(widest, 4.0));
     let how = Thicken::Toward {
-        point: p3(along(p, out, H)),
-        thickness: mm(H),
+        point: p3(along(p, out, h)),
+        thickness: mm(h),
     };
     let slab = thick(&patch, how).unwrap_or_else(|e| panic!("marks: {e:?}"));
-    let columns = R.map(|r| column(r, 5.0));
-    [0, 1, 2].map(|k| {
-        let zone = common(&slab, &columns[k]);
-        if k == 0 {
-            zone
-        } else {
-            cut(&zone, &columns[k - 1])
-        }
+    let columns: Vec<Brep> = strip.radii.iter().map(|&r| column(r, 5.0)).collect();
+    columns
+        .iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let zone = common(&slab, c);
+            if k == 0 {
+                zone
+            } else {
+                cut(&zone, &columns[k - 1])
+            }
+        })
+        .collect()
+}
+
+/// The outline `corners`, `(radius, z)`, turned one radian about z from the plane y = 0.
+fn sector(corners: [[f64; 2]; 4]) -> Brep {
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let outline = (0..4)
+        .map(|k| straight(corners[k], corners[(k + 1) % 4]))
+        .collect();
+    with_cx(|cx| {
+        let region = Region::new(outline, Vec::new(), cx.doc.resolution()).unwrap();
+        let turn = Turn::Partial { from: 0.0, to: 1.0 };
+        revolve(&region, &f, turn, cx).unwrap().body
     })
 }
 
-/// `a_seam_along_a_tube_s_axis_has_each_zone_its_closed_form`: a seam of 20 along the axis of two
-/// lapped sheets, R 50 to 51.5 and 51.5 to 52.5, one radian round. At `y` across the path the
-/// marks are `sqrt(b^2 - y^2) - sqrt(a^2 - y^2)` thick along the line, over 20 and a half disc at
-/// each end.
+/// A rolled sheet, one radian round, z -15 to 15.
+fn shell(ri: f64, ro: f64) -> Brep {
+    sector([[ri, -15.0], [ro, -15.0], [ro, 15.0], [ri, 15.0]])
+}
+
+/// The two lapped rolled sheets' outer faces: the sheet, its radius, the way out of it.
+fn lapped() -> [(Brep, f64, f64); 2] {
+    [
+        (shell(51.5, 52.5), 52.5, 1.0),
+        (shell(50.0, 51.5), 50.0, -1.0),
+    ]
+}
+
+/// The marks `h` out (`s` 1 outside, -1 inside) of a cylinder of radius `r` within `rho` of a
+/// line `length` long along its axis: at `y` across they are `sqrt(b^2 - y^2) - sqrt(a^2 - y^2)`
+/// thick along the line of sight, over the length and a half disc at each end.
+fn on_tube(r: f64, s: f64, h: f64, length: f64, rho: f64) -> f64 {
+    let (a, b) = if s > 0.0 { (r, r + h) } else { (r - h, r) };
+    let strip = |b: f64| rho * (b * b - rho * rho).sqrt() + b * b * fmath::asin(rho / b);
+    length * (strip(b) - strip(a))
+        + over_disc(rho, |y| (b * b - y * y).sqrt() - (a * a - y * y).sqrt())
+}
+
+/// `a_seam_along_a_tube_s_axis_has_each_zone_its_closed_form`, a seam of 20 along the axis of two
+/// lapped sheets, R 50 to 51.5 and 51.5 to 52.5; `a_seam_near_a_tube_s_end_is_refused_or_drawn_
+/// without_its_edge_zone`, one whose band ends 0.05 short of the sheets' end, the marks cut from a
+/// footprint the end cuts off; and `an_edge_zone_held_to_a_hair_past_the_band_on_curved_sheets_is_
+/// left_out`, an oval 4 wide and 10 long whose band ends 1e-10 short of it.
 #[test]
 fn seam_marks_along_a_tube_are_shells_between_cylinders() {
     let u = [fmath::cos(0.5), fmath::sin(0.5), 0.0];
     let up = [0.0, 0.0, 1.0];
-    // a ring's sector: turned about z from the plane y = 0
-    let shell = |ri: f64, ro: f64| {
-        let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-        let corners = [[ri, -15.0], [ro, -15.0], [ro, 15.0], [ri, 15.0]];
-        let outline = (0..4)
-            .map(|k| straight(corners[k], corners[(k + 1) % 4]))
-            .collect();
-        with_cx(|cx| {
-            let region = Region::new(outline, Vec::new(), cx.doc.resolution()).unwrap();
-            let turn = Turn::Partial { from: 0.0, to: 1.0 };
-            revolve(&region, &f, turn, cx).unwrap().body
-        })
-    };
-    let strip = |b: f64, r: f64| r * (b * b - r * r).sqrt() + b * b * fmath::asin(r / b);
-    for (sheet, r, s) in [
-        (shell(51.5, 52.5), 52.5, 1.0),
-        (shell(50.0, 51.5), 50.0, -1.0),
-    ] {
-        let (a, b) = if s > 0.0 { (r, r + H) } else { (r - H, r) };
-        let want = |rho: f64| {
-            20.0 * (strip(b, rho) - strip(a, rho))
-                + over_disc(rho, |y| (b * b - y * y).sqrt() - (a * a - y * y).sqrt())
-        };
+    let hair = 13.0 - 1e-10;
+    let strips = [
+        SEAM,
+        Strip {
+            to: 12.45,
+            radii: &R[..2],
+            ..SEAM
+        },
+        Strip {
+            from: hair - 6.0,
+            to: hair,
+            radii: &[1.1, 2.0],
+            h: 0.024,
+        },
+    ];
+    for (sheet, r, s) in lapped() {
         let p = along([0.0; 3], u, r);
-        let mut inner = 0.0;
-        for (zone, rho) in marks(&sheet, p, u.map(|v| s * v), up, u).iter().zip(R) {
-            let case = format!("R {r}, zone to {rho}");
-            sound(&case, zone);
-            near(&case, vol(zone), want(rho) - inner, 1e-6);
-            assert!(apart(zone, &sheet), "{case}: inside its sheet");
-            inner = want(rho);
+        for strip in &strips {
+            let zones = marks(&sheet, p, u.map(|v| s * v), up, u, strip);
+            let mut inner = 0.0;
+            for (zone, &rho) in zones.iter().zip(strip.radii) {
+                let case = format!("R {r}, path to {}, zone to {rho}", strip.to);
+                sound(&case, zone);
+                let want = on_tube(r, s, strip.h, strip.to - strip.from, rho);
+                near(&case, vol(zone), want - inner, 1e-6);
+                assert!(apart(zone, &sheet), "{case}: inside its sheet");
+                inner = want;
+            }
         }
     }
 }
 
+/// How far the line from `from` along `dir` runs to each face of `body`.
+fn depths(body: &Brep, from: [f64; 3], dir: [f64; 3]) -> Vec<f64> {
+    met(body, from, dir, EntityKind::Face, 0.0)
+        .iter()
+        .map(|h| h.depth)
+        .collect()
+}
+
+fn all_near(case: &str, got: &[f64], want: &[f64]) {
+    let same = got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9);
+    assert!(got.len() == want.len() && same, "{case}: {got:?} {want:?}");
+}
+
+/// `a_seam_whose_sheets_part_along_it_is_refused`: the outer sheet's inside is a cone that touches
+/// the inner sheet at z = -10 and lifts 0.01 a mm, so along the seam's line it is 0.2 off at 10.
+#[test]
+fn a_cone_parts_from_a_tube_by_its_slope() {
+    let inside = |z: f64| 51.5 + 0.01 * (z + 10.0);
+    let upper = sector([
+        [inside(-15.0), -15.0],
+        [52.5, -15.0],
+        [52.5, 15.0],
+        [inside(15.0), 15.0],
+    ]);
+    sound("the outer sheet", &upper);
+    let lower = shell(50.0, 51.5);
+    let (c, s) = (fmath::cos(0.5), fmath::sin(0.5));
+    for (z, gap) in [(-10.0, 0.0), (0.0, 0.1), (10.0, 0.2)] {
+        let from = [60.0 * c, 60.0 * s, z];
+        let case = format!("at z {z}");
+        all_near(
+            &case,
+            &depths(&upper, from, [-c, -s, 0.0]),
+            &[7.5, 8.5 - gap],
+        );
+        all_near(&case, &depths(&lower, from, [-c, -s, 0.0]), &[8.5, 10.0]);
+    }
+}
+
+/// `a_path_passing_a_face_edge_is_refused_with_the_width_that_fits` and
+/// `an_edge_zone_near_a_face_edge_is_drawn_only_as_far_as_the_room`: a notch in the upper sheet
+/// 1.5 from the middle of the path, whose ends are 20 from any edge: the path's line passes the
+/// notch's three edges on the faying face at 1.5, and no edge nearer.
+#[test]
+fn a_path_past_a_notch_has_the_room_to_it() {
+    let plate = block([-20.0, -20.0, 1.5], [40.0, 40.0, 1.0]);
+    let sheet = cut(&plate, &block([-2.0, 1.5, 1.0], [4.0, 30.0, 2.0]));
+    sound("notched", &sheet);
+    near("notched", vol(&sheet), 1600.0 - 4.0 * 18.5, 1e-12);
+    let from = [-15.0, 0.0, 1.5];
+    let room: Vec<f64> = met(&sheet, from, [1.0, 0.0, 0.0], EntityKind::Edge, 2.0)
+        .iter()
+        .filter(|h| h.depth < 30.0)
+        .map(|h| h.distance)
+        .collect();
+    // the notch's edge along the path, and the two up from its ends; the top's is farther up
+    let near_ones = room.iter().filter(|d| (*d - 1.5).abs() < 1e-9).count();
+    assert!(
+        near_ones >= 3 && room.iter().all(|d| *d > 1.5 - 1e-9),
+        "{room:?}"
+    );
+}
+
 /// `a_seam_on_a_tilted_sheet_names_the_gap_the_overlap_and_the_tilt`: on a sheet tilted 5 degrees
 /// across or along the path, seen straight down, each zone is the flat one over cos 5, outside
-/// the sheet and on its top.
+/// the sheet and on its top. `a_seam_arc_reads_the_gap_at_its_middle`: its lower face is
+/// `10 tan 5` below the lower sheet's top at x = 10, as much above it at -10, and on it at 0.
 #[test]
 fn seam_marks_on_a_tilted_sheet_are_the_flat_ones_over_its_cosine() {
     let (c, s) = (fmath::cos(PI / 36.0), fmath::sin(PI / 36.0));
@@ -445,10 +588,24 @@ fn seam_marks_on_a_tilted_sheet_are_the_flat_ones_over_its_cosine() {
                 .unwrap()
                 .body
         });
+        for x in [-10.0, 0.0, 10.0] {
+            // the same places along x where the tilt is across it
+            let at = if what == "across" {
+                [x, 0.0, -10.0]
+            } else {
+                [0.0, -x, -10.0]
+            };
+            let low = 11.5 - x * s / c;
+            let case = format!("{what} at {x}");
+            all_near(&case, &depths(&sheet, at, down), &[low, low + 1.0 / c]);
+        }
         // where the line straight up from the middle of the path leaves the sheet
         let p = [0.0, 0.0, 1.5 + 1.0 / c];
         let mut inner = 0.0;
-        for (zone, rho) in marks(&sheet, p, n, [1.0, 0.0, 0.0], down).iter().zip(R) {
+        for (zone, rho) in marks(&sheet, p, n, [1.0, 0.0, 0.0], down, &SEAM)
+            .iter()
+            .zip(R)
+        {
             let case = format!("{what}, zone to {rho}");
             sound(&case, zone);
             let area = smooth(rho, 20.0);

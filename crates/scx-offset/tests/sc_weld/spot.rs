@@ -167,7 +167,7 @@ fn a_ball_held_between_two_faces_is_cut_flush_where_it_reaches_them() {
 }
 
 /// What the ray from `from` along `dir` meets of `body` within `aperture`, nearest first.
-fn met(
+pub fn met(
     body: &Brep,
     from: [f64; 3],
     dir: [f64; 3],
@@ -184,6 +184,22 @@ fn met(
         &Stop::new(),
     )
     .unwrap()
+}
+
+/// `a_sheet_crossed_twice_is_refused`: a sheet of two lumps, one 1.5 over the other, is met by the
+/// spot's line at each lump's two faces.
+#[test]
+fn a_sheet_of_two_lumps_is_met_at_all_four_faces() {
+    let slab = |z: f64| crate::sc_b12::block([-20.0, -20.0, z], [40.0, 40.0, 1.0]);
+    let both = crate::sc_b12::union(&slab(1.5), &slab(4.0));
+    sound("two lumps", &both);
+    near("two lumps", vol(&both), 3200.0, 1e-12);
+    let hits = met(&both, [0.0, 0.0, -1.0], UP, EntityKind::Face, 0.0);
+    let depths: Vec<f64> = hits.iter().map(|h| h.depth).collect();
+    assert_eq!(depths.len(), 4, "{depths:?}");
+    for (got, want) in depths.iter().zip([2.5, 3.5, 5.0, 6.0]) {
+        assert!((got - want).abs() < 1e-9, "{depths:?}");
+    }
 }
 
 /// `a_tilted_face_s_room_is_measured_from_the_line`: a sheet turned 60 degrees about the y axis

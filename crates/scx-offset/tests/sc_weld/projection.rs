@@ -5,10 +5,12 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::Brep;
+use scx_brep::{Brep, Document};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::vector3d::Vec3;
 use scx_offset::Thicken;
 use scx_planar::{Region, Segment, Sense};
 
@@ -210,7 +212,9 @@ fn a_ring_projection_s_zones_are_turned_about_its_middle() {
 /// The ring of `rings_and_ovals_on_curved_sheets_follow_the_faces`: 12 across and 6 inside on
 /// the outside and the inside of a sheet rolled to R 50 to 52.5. Each zone is the marks' shell
 /// between the cylinders about the line that bound it, `sqrt(b^2 - y^2) - sqrt(a^2 - y^2)` thick
-/// along the line.
+/// along the line. The same on the sheet turned 37 degrees about (1, 2, 3), moved by (10, -20, 5)
+/// and read back from its record (`rings_and_ovals_on_curved_sheets_follow_them_turned_and_read_
+/// back`).
 #[test]
 fn a_ring_projection_on_a_tube_is_a_shell_between_cylinders() {
     let (d, middle) = (3.0, 4.5);
@@ -227,42 +231,60 @@ fn a_ring_projection_on_a_tube_is_a_shell_between_cylinders() {
         let turn = Turn::Partial { from: 0.0, to: 1.0 };
         revolve(&region, &f, turn, cx).unwrap().body
     });
-    for (radius, s) in [(52.5, 1.0), (50.0, -1.0)] {
-        let p = along([0.0; 3], u, radius);
-        let (a, b) = if s > 0.0 {
-            (radius, radius + h)
-        } else {
-            (radius - h, radius)
-        };
-        let disc = |rho: f64| over_disc(rho, |y| (b * b - y * y).sqrt() - (a * a - y * y).sqrt());
-        let tube = |out: f64, inner: f64, reach: f64| {
-            let span = [-reach, reach];
-            cut(
-                &column(p, u, out, span),
-                &column(p, u, inner, [span[0] - 1.0, span[1] + 1.0]),
-            )
-        };
-        let patch = common(
-            &copy_faces(&sheet, &[p]),
-            &tube(middle + r[3] + h, middle - r[3] - h, 2.0),
-        );
-        let how = Thicken::Toward {
-            point: p3(along([0.0; 3], u, radius + s * h)),
-            thickness: mm(h),
-        };
-        let slab = thick(&patch, how).unwrap_or_else(|e| panic!("R {radius}: {e:?}"));
-        for k in 0..3 {
-            for [lo, hi] in across(r, k) {
-                let case = format!("R {radius}, zone {k} from {lo} to {hi}");
-                let zone = common(&slab, &tube(middle + hi, middle + lo, 3.0));
-                sound(&case, &zone);
-                near(
-                    &case,
-                    vol(&zone),
-                    disc(middle + hi) - disc(middle + lo),
-                    1e-6,
-                );
-                assert!(apart(&zone, &sheet), "{case}: inside its sheet");
+    let turn =
+        Affine::rotation(p3([0.0; 3]), Vec3::new(1.0, 2.0, 3.0), 37f64.to_radians()).unwrap();
+    let map = Affine::translation(Vec3::new(10.0, -20.0, 5.0)) * turn;
+    let moved = {
+        let doc = Document::default();
+        let mut draft = sheet.edit();
+        draft.transform(&map, &doc).unwrap();
+        let bytes = scx_record::encode(&draft.finish(&doc).unwrap().0).unwrap();
+        scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+    };
+    let v = map.apply_vec(Vec3::new(u[0], u[1], u[2]));
+    let places = [
+        ("as made", &sheet, [0.0; 3], u),
+        ("moved", &moved, [10.0, -20.0, 5.0], [v.x, v.y, v.z]),
+    ];
+    for (what, sheet, o, u) in places {
+        for (radius, s) in [(52.5, 1.0), (50.0, -1.0)] {
+            let p = along(o, u, radius);
+            let (a, b) = if s > 0.0 {
+                (radius, radius + h)
+            } else {
+                (radius - h, radius)
+            };
+            let disc =
+                |rho: f64| over_disc(rho, |y| (b * b - y * y).sqrt() - (a * a - y * y).sqrt());
+            let tube = |out: f64, inner: f64, reach: f64| {
+                let span = [-reach, reach];
+                cut(
+                    &column(p, u, out, span),
+                    &column(p, u, inner, [span[0] - 1.0, span[1] + 1.0]),
+                )
+            };
+            let patch = common(
+                &copy_faces(sheet, &[p]),
+                &tube(middle + r[3] + h, middle - r[3] - h, 2.0),
+            );
+            let how = Thicken::Toward {
+                point: p3(along(o, u, radius + s * h)),
+                thickness: mm(h),
+            };
+            let slab = thick(&patch, how).unwrap_or_else(|e| panic!("{what}, R {radius}: {e:?}"));
+            for k in 0..3 {
+                for [lo, hi] in across(r, k) {
+                    let case = format!("{what}, R {radius}, zone {k} from {lo} to {hi}");
+                    let zone = common(&slab, &tube(middle + hi, middle + lo, 3.0));
+                    sound(&case, &zone);
+                    near(
+                        &case,
+                        vol(&zone),
+                        disc(middle + hi) - disc(middle + lo),
+                        1e-6,
+                    );
+                    assert!(apart(&zone, sheet), "{case}: inside its sheet");
+                }
             }
         }
     }
