@@ -105,10 +105,10 @@ const PARTS: u32 = 64;
 ///   cancels wherever the generator stands), `e2` the axis crossed with `e1`. The pair is turned
 ///   towards the rim by a rotation. Which rotation is only a choice: the bound holds in the
 ///   half-plane it gives, and is least in the rim's.
-/// - The generator's control points are enclosed in that frame, from the axis point
-///   ([`Revolution::generator_in`]), and the stretch's are the blossoms of those
-///   ([`enclosed_piece`]), the last span's polynomial past the end. They are divided by weights
-///   whose enclosures are positive.
+/// - The generator's control points are enclosed in that frame, from the axis point, as `(w P, w)`
+///   and as every reader of the curve takes them ([`Revolution::generator_in`]), and the stretch's
+///   are the blossoms of those ([`enclosed_piece`]), the last span's polynomial past the end. Only
+///   these are divided by their weights, whose enclosures are positive.
 /// - The stretch is long enough where the chords between its parts' ends add up to the distance:
 ///   a curve is no shorter than its chords. (The control polygon is no shorter than the curve, and
 ///   shows nothing.) The parts are halved until they do, or [`PARTS`] are not enough.
@@ -131,15 +131,17 @@ fn keeps_to_meridian(r: &Revolution, v: Extent1d, high: bool, distance: f64) -> 
     let z = unit(axis.map(Ivl::from));
     let e1 = unit(z.cross(least.map(Ivl::from)));
     let e2 = z.cross(e1);
-    let mut net = r.generator_in([e1, e2, z])?;
-    let knots = KnotVector::new(net.degree, core::mem::take(&mut net.knots)).ok()?;
+    let (degree, knots, net) = r.generator_in([e1, e2, z])?;
+    let knots = KnotVector::new(degree, knots).ok()?;
 
     // Where to look: how the half-plane is turned and how far the stretch goes are read off the
     // middles of the enclosures, and proved below.
     let middle = NurbsCurve::new(
         knots.clone(),
-        net.pts.iter().map(|p| p.to_array().map(Ivl::mid)).collect(),
-        Some(net.w.iter().map(|w| w.mid()).collect()),
+        net.iter()
+            .map(|&[x, y, z, w]| [x, y, z].map(|c| (c / w).mid()))
+            .collect(),
+        Some(net.iter().map(|[_, _, _, w]| w.mid()).collect()),
     )
     .ok()?;
     let [rim_x, rim_y, _] = middle.point(from, Approach::Above).ok()?.map(Ivl::from);
@@ -153,13 +155,8 @@ fn keeps_to_meridian(r: &Revolution, v: Extent1d, high: bool, distance: f64) -> 
     let rim = (rim_x.square() + rim_y.square()).sqrt();
     let (cos, sin) = (rim_x / rim, rim_y / rim);
     let net: Vec<[Ivl; 4]> = net
-        .pts
         .iter()
-        .zip(&net.w)
-        .map(|(p, &w)| {
-            let [x, y, z] = p.to_array();
-            [w * (cos * x + sin * y), w * (cos * y - sin * x), w * z, w]
-        })
+        .map(|&[x, y, z, w]| [cos * x + sin * y, cos * y - sin * x, z, w])
         .collect();
     let (lo, hi) = (from.min(end), from.max(end));
     let (first, last) = knots.ends();

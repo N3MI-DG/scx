@@ -2754,7 +2754,8 @@ fn a_lean_past_a_knot_is_met_wherever_the_axis_is_placed() {
 }
 
 /// Row `PF6493`: an ordinary meridian is proved one, whatever its axis and wherever it stands: a
-/// line, a circle and a spline with inner knots, each in a half-plane of the axis.
+/// line, a circle and a spline with inner knots, without weights and with, each in a half-plane of
+/// the axis.
 #[test]
 fn an_ordinary_meridian_is_even_about_any_axis() {
     for x in [0.0, 2000.0] {
@@ -2774,13 +2775,18 @@ fn an_ordinary_meridian_is_even_about_any_axis() {
                 (10.0, 6.0),
                 (12.0, 8.0),
             ];
-            let points = net.iter().map(|&(r, h)| at(r, h).to_array()).collect();
-            let spline = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None);
+            let points: Vec<_> = net.iter().map(|&(r, h)| at(r, h).to_array()).collect();
+            // weighted by 1 + 0.3 t^2, positive however far it is run on
+            let spline = |weights: Option<Vec<f64>>| {
+                let knots = KnotVector::new(3, knots.clone()).unwrap();
+                Curve::from(NurbsCurve::new(knots, points.clone(), weights).unwrap())
+            };
             let slope = out.as_vec() * 0.6 + z * 0.8;
             for (c, top) in [
                 (Curve::from(Line::new(at(10.0, 0.0), slope).unwrap()), 5.0),
                 (Curve::from(circle), 1.2),
-                (Curve::from(spline.unwrap()), 3.0),
+                (spline(None), 3.0),
+                (spline(Some(vec![1.0, 1.0, 1.2, 2.1, 3.1, 3.7])), 3.0),
             ] {
                 let r = Revolution::new(&c, Extent1d::new(0.0, top).unwrap(), o, axis).unwrap();
                 let v = r.range();
@@ -2801,6 +2807,97 @@ fn an_ordinary_meridian_is_even_about_any_axis() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Row `PF6493`, review 1222sE: a net with weights states its points twice, `w P` and `P`, each the
+/// other rounded, and is a meridian only where both are.
+///
+/// Three points of a line up beside the axis, `h = 2^-13` apart, the last of weight 5:
+/// - about z through (0, K, 0), `K = 0.6 2^30`, every `P` is on `y = K`, but `5 K` rounds, so the
+///   curve's points leave that plane by `2^-23 / 5` in `h`;
+/// - about z through (k, k, 0), `k = 2^29`, every `w P` is on the half-plane of (1, 3), but the
+///   last `P` rounds off it by `2^-23 / sqrt(10)`, and with it the derivatives.
+///
+/// A distance of 1e-4 allows 1e-13. The same two where nothing rounds are even, as far out.
+#[test]
+fn a_rational_generator_is_a_meridian_only_where_both_its_nets_are() {
+    let even = |c: &NurbsCurve<3>, at: [f64; 2], d: f64| {
+        let over = Extent1d::new(0.0, 2.0).unwrap();
+        let o = Point3::new(at[0], at[1], 0.0);
+        let r = Revolution::new(&Curve::from(c.clone()), over, o, Vec3::Z).unwrap();
+        let s = Surface::from(Procedural::new(r).unwrap());
+        let unit = boxed(0.0, 0.0, 1.0, 1.0);
+        distance_is_uniform(&s, unit, Boundary::VMax, d, ContinueAs::Natural).unwrap()
+    };
+    let h = 1.0 / 8192.0;
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let weights = vec![1.0, 1.0, 5.0];
+
+    let far = 0.6 * 1_073_741_824.0;
+    let points = vec![[1.0, far, -h], [1.0, far, 0.0], [1.0, far, h]];
+    let c = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
+    assert_eq!(c.weighted_points().unwrap()[2][1], 3_221_225_472.0);
+    assert!(c.point(1.234_375, Approach::Above).unwrap()[1] > far);
+    assert!(!even(&c, [0.0, far], 1e-4), "the points lean");
+
+    let far = 536_870_912.0;
+    let points = vec![[1.0, far, -h], [1.0, far, 0.0], [1.0, far, h]];
+    let c = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
+    assert!(even(&c, [0.0, far], 1e-4), "5 K is exact");
+    let ruled = |more: f64| {
+        let (x, y) = (5.0 + more, 3.0 * (5.0 + more));
+        let first = [far + 1.0, far + 3.0];
+        let weighted = vec![
+            [first[0], first[1], -h],
+            [first[0], first[1], 0.0],
+            [5.0 * far + x, 5.0 * far + y, 5.0 * h],
+        ];
+        NurbsCurve::from_homogeneous(knots(), weighted, weights.clone()).unwrap()
+    };
+    assert!(even(&ruled(0.0), [far, far], 1e-4), "P is exact");
+    let c = ruled(1.0 / 524_288.0);
+    let [x, y, _] = c.weighted_points().unwrap()[2];
+    assert_eq!(y - 5.0 * far, 3.0 * (x - 5.0 * far), "no lean in w P");
+    let [x, y, _] = c.points()[2];
+    assert_eq!((y - far) - 3.0 * (x - far), 1.0 / 8_388_608.0);
+    assert!(!even(&c, [far, far], 1e-4), "the derivatives lean");
+}
+
+/// Row `PF6493`, review 1222sE: a meridian weighted by 1 + t^2, `P` and `w P` both exact, about an
+/// axis through (2000.5, -1000.25, 0). Both readers keep it on `y = -1000.25`, and it is even.
+#[test]
+fn an_exact_rational_meridian_is_even_far_from_the_origin() {
+    let o = Point3::new(2000.5, -1000.25, 0.0);
+    let points = [(10.0, 0.0), (12.5, 1.0), (11.0, 3.0), (13.0, 5.0)];
+    let points = points.map(|(r, z)| [o.x + r, o.y, z]).to_vec();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let c = NurbsCurve::new(knots, points, Some(vec![1.0, 1.0, 3.0, 5.0])).unwrap();
+    let weights = c.weights().unwrap().iter();
+    for ((p, q), w) in c
+        .points()
+        .iter()
+        .zip(c.weighted_points().unwrap())
+        .zip(weights)
+    {
+        assert_eq!((p[1], q[1]), (o.y, w * o.y));
+    }
+    for k in 0..=64 {
+        let t = f64::from(k) / 32.0;
+        let y = c.point(t, Approach::Above).unwrap()[1];
+        let (p, [d]) = c.jet::<1>(t, Approach::Above).unwrap();
+        assert!((y - o.y).abs() < 1e-12 && (p[1] - o.y).abs() < 1e-12);
+        assert!(d[1].abs() < 1e-11, "{t}: {d:?}");
+    }
+    let over = Extent1d::new(0.0, 2.0).unwrap();
+    let r = Revolution::new(&Curve::from(c), over, o, Vec3::Z).unwrap();
+    let s = Surface::from(Procedural::new(r).unwrap());
+    for side in [Boundary::VMin, Boundary::VMax] {
+        for d in [0.1, 1.0, 4.0] {
+            let how = ContinueAs::Natural;
+            let even = distance_is_uniform(&s, boxed(0.0, 0.0, 1.0, 2.0), side, d, how);
+            assert!(even.unwrap(), "{side:?} by {d}");
         }
     }
 }

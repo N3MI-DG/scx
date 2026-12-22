@@ -147397,6 +147397,8 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   towards the rim, and the stretch's as their blossoms (`scx_nurbs::piece_bounds::enclosed_piece`). That the stretch is as long
   as the distance is shown by its chords, no longer than it, not by its control polygon. Unsure is no: the geodesics then find the same
   edge.
+  A net with weights states its points twice, each the other rounded: a point is read from the stored `w P`, a derivative from
+  `P`. Both are enclosed, and nothing is divided by a weight before the stretch's own points are.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a

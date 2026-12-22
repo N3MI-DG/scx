@@ -70,6 +70,7 @@ use scx_curve::Curve;
 use scx_curve::arcs::{ArcTrig, Arcs};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::eft::two_prod;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -538,6 +539,10 @@ pub(crate) struct Controls<T> {
     pub(crate) pts: Vec<Point3<T>>,
     pub(crate) w: Vec<T>,
 }
+
+/// The degree, knots and enclosed control points `(w P, w)` of a generator
+/// ([`Revolution::generator_in`]).
+pub(crate) type HomogeneousControls = (usize, Vec<f64>, Vec<[Ivl; 4]>);
 
 /// The cosine and sine of `k` quarter turns, exactly.
 const fn quarter_turn(k: i64) -> (f64, f64) {
@@ -1210,24 +1215,44 @@ impl Revolution {
     }
 
     /// The generator over its range in the coordinates `f . (p - origin)`, one for each `f` of
-    /// `frame`, every control point and weight enclosed. The axis point is taken off what the
-    /// definition states, a line's or conic's origin or a net's control points, before anything
-    /// is added to it, so a lean too small to show in the coordinates of points far from the
-    /// world's origin is kept. `None` for a screw's section, which no revolution has.
-    pub(crate) fn generator_in(&self, frame: [Vec3<Ivl>; 3]) -> Option<Controls<Ivl>> {
-        if matches!(self.profile.shape, Shape::Meridian(_)) {
-            return None;
-        }
+    /// `frame`: its degree, its knots, and its control points `(w x, w y, w z, w)`, all enclosed.
+    ///
+    /// The axis point is taken off what the definition states, a line's or conic's origin or a
+    /// net's control points, before anything is added to it, so a lean too small to show in the
+    /// coordinates of points far from the world's origin is kept. A net with weights states its
+    /// points twice: a point of the curve is read from the stored `w P`
+    /// ([`NurbsCurve::weighted_points`]), its derivatives from the stored `P`, and each is the
+    /// other rounded. What is returned holds both, `w P - w origin` and `w (P - origin)`.
+    /// `None` for a screw's section, which no revolution has.
+    pub(crate) fn generator_in(&self, frame: [Vec3<Ivl>; 3]) -> Option<HomogeneousControls> {
         let from = self.origin.map(Ivl::from);
+        let stored = match &self.profile.shape {
+            Shape::Meridian(_) => return None,
+            Shape::Nurbs(n) => n.weights().zip(n.weighted_points()).unwrap_or_default(),
+            Shape::Closed(_) => Default::default(),
+        };
         let root_half = Ivl::from(0.5).sqrt();
-        let mut c = self.profile.controls_from(root_half, None, |p| {
+        let c = self.profile.controls_from(root_half, None, |p| {
             Point3::from_array((p.map(Ivl::from) - from).to_array())
         });
-        for p in &mut c.pts {
-            let v = Vec3::from_array(p.to_array());
-            *p = Point3::from_array(frame.map(|f| f.dot(v)));
+        let mut pts: Vec<_> = c
+            .pts
+            .iter()
+            .zip(&c.w)
+            .map(|(p, &w)| (p.to_array().map(|x| w * x), w))
+            .collect();
+        for ((p, _), (&w, q)) in pts.iter_mut().zip(stored.0.iter().zip(stored.1)) {
+            for ((x, &h), o) in p.iter_mut().zip(q).zip(self.origin.to_array()) {
+                // the product with its error, exactly: far out an enclosure of it hides any lean
+                let (whole, rest) = two_prod(w, o);
+                *x = x.hull(Ivl::from(h) - Ivl::from(whole) - Ivl::from(rest));
+            }
         }
-        Some(c)
+        let framed = pts.into_iter().map(|(p, w)| {
+            let [x, y, z] = frame.map(|f| f.dot(Vec3::from_array(p)));
+            [x, y, z, w]
+        });
+        Some((c.degree, c.knots, framed.collect()))
     }
 
     /// The unit radial direction `g` of the half-plane of the axis that holds the NURBS
