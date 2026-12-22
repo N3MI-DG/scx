@@ -252,6 +252,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`polygon-cell-pitch`](#polygon-cell-pitch): the pitch of a grid of odd-sided polygon cells.
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
 - [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
+- [`chamfer-under-a-narrowing-ledge-refused`](#chamfer-under-a-narrowing-ledge-refused): a chamfer along a ledge that thins to a point is refused, though it cuts only what is under the ledge.
 - [`step-round-past-its-face-at-a-reflex-corner-refused`](#step-round-past-its-face-at-a-reflex-corner-refused): a round wider than the face it rolls on, meeting a smaller round at a reflex corner, is refused, though the body has a closed form.
 - [`fin-top-round-refused-at-seam-section`](#fin-top-round-refused-at-seam-section): a fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.
 - [`pin-extension-from-stored-extent`](#pin-extension-from-stored-extent): the feature executive refuses an extension distance of 0 or 0.001, though the distance only sizes its working extension.
@@ -2446,6 +2447,17 @@ Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright
 ### `cliff-overflow-round-into-wall-refused`
 
 **A convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.** The stepped bar of WR-631 is the profile (0,0) (10,0) (10,5) (7,5) (7,10) (0,10) swept 20. Its convex edge at (10, 5) rounded by 4 runs past the 3 wide step, and its rail there would run on under the wall at x = 7. solidcore refuses it (`RoundIntoMaterial`). Its cliff overflow builds the same kind of round where the rail stays clear (radius 6 at (10, 0), radius 2 here): the body less the corner region outside the ball's circle, clipped to the faces. scx applies that rule here too and builds the body less the region `{0 <= u <= 3, 0 <= v <= 4}` outside the circle, trimmed at the wall: volume `1700 - 20 * 3.3915630998811643 = 1632.1687380023768`, the closed form of the pin's own `removed_area`. The concave round of 8 at the step's foot (7, 5) is refused by both: the ball rolled on the step's rim has its foot above the wall's top (scx `RollWhy::OffFace`). Evidence: `crates/scx-blend/tests/rails_off_faces.rs` (`the_stepped_bar_overflows_as_the_pin_builds`, `a_concave_round_past_both_rims_is_refused`); research 88, "blend-solver port slice 1 as built" and "slice 2". The same holds where the wall stands on the face as a boss astride the round's contact line (row PF1559): the 40 x 30 x 20 block with a 4 x 4 x 5 box boss at (18, 6, 20), its front top edge rounded 8. In the edge's middle the rail on the top (y 8) lies under the boss, off the top there. solidcore refuses it (`TooLarge`, 5.99, `RunsIntoMaterial`, its `!on_face` judgement in `rails_fit_their_faces_judged`: the top's edge nearest the rail's foot is the boss's concave foot). Pin 6ead6f50ca builds it (12-18 probe): the round stopped on the boss's column carried down, 23531.292359, 12 faces, wherever the boss stands along the edge, and scx builds the same (row PF5551, `crates/scx-blend/tests/keep_features.rs`, `a_boss_astride_the_contact_line_stands_whole_on_its_column`; scx before built the round under the boss, 23530.619, 13 faces, at x = 18). A wall whose foot crosses the rail partway along the edge (`Overflow::Leaves`, a boss's foot circle) stays refused as solidcore refuses it (PF1375). Current pin.
+
+### `chamfer-under-a-narrowing-ledge-refused`
+
+**A chamfer along a ledge that thins to a point is refused, though it cuts only what is under the ledge.**
+
+- Input: the square [-10, 10]^2 cut by the parabola of control points (-12.5, -12.5), (12.5, -12.5), (12.5, 12.5), 10 high, under the square cut by the parabola of (-10, -10), (10, -10), (10, 10), 10 more. The ledge between them at z = 10 thins to nothing at (-10, -10). Its straight rim, y = -10, chamfered by 1.
+- Truth: the upper wall goes on down to the chamfer where the ledge is narrower than 1. A slice of ledge w wide loses w - w^2 / 2, one of 1 or more a half: 3.52397047183 in all, by Simpson's rule.
+- solidcore: refuses (`NoRoom`, the rail leaving its face), as SolidCraft's own test `a_chamfer_ending_where_its_face_comes_to_a_point_is_refused_with_a_reason` asserts.
+- scx: builds it, one face more, Full check clean, 3.52397047184 removed.
+- Evidence: `crates/scx-blend/tests/sc_smlib_ops_blend.rs` `a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge`.
+- Seen: 784a872481.
 
 ### `step-round-past-its-face-at-a-reflex-corner-refused`
 
