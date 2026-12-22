@@ -555,7 +555,7 @@ pub(crate) fn meet_surface(
     face: Face<'_>,
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
-    (aim, proofs): (f64, Proofs),
+    (mut aim, proofs): (f64, Proofs),
     (zone, ruled, room): (f64, bool, SideMargins),
     budget: &mut Budget,
     stop: &Stop,
@@ -590,13 +590,21 @@ pub(crate) fn meet_surface(
     };
     let ruled_torus = parted_torus.is_some();
     let s = if let Some(torus) = parted_torus {
-        let t = turn_of(face).ok_or(OffsetSurfaceError::NoBox)?;
+        // the zone round the axis, on the torus's longest circle there
+        let near = zone / (core::f64::consts::TAU * (torus.major().mm() + torus.minor().mm()));
+        let t = turn_of(face, near).ok_or(OffsetSurfaceError::NoBox)?;
         if !t.holds(face, zone) {
             return Ok(Meet::No(NetWhy::Turn));
         }
-        let net = torus
-            .to_nurbs_within(&t.image, zone)
+        // An end a hair past a quarter arc runs on by the arc before it, off the torus at the
+        // same `uv` by what is spent here, the face's surface and its offset alike. A carried use
+        // keeps its pcurve on the offset, so that comes off what the offset's own fit may take:
+        // the two stay within `aim`, and the fit keeps half of it at least. The continuation
+        // owes nothing: it leaves from the torus's own point and normal at the box's end.
+        let (net, spent) = torus
+            .to_nurbs_within(&t.image, 0.5 * aim, along.mm())
             .map_err(surface_error)?;
+        aim -= spent;
         // a whole turn keeps its period, so the face's seam lies on the net's: proved on the
         // net's own end rows ([`NurbsSurface::with_period`]), since the face's box spans a turn
         // only to its rounding (1 + 2e-15 on row PF5101's rim round), not the domain's exact
@@ -973,11 +981,15 @@ struct Turn {
 /// `uv_extent` is the hull of their pcurves with each side short of the true extreme by at most
 /// the extent search's tolerance, and `uv_enclosure` grows it by that tolerance on every side
 /// and cuts it only by the uv box, which holds the region too. Where the region is not proved,
-/// the extent is the uv box itself.
-fn turn_of(face: Face<'_>) -> Option<Turn> {
+/// the extent is the uv box itself. The tube's end is so the loops' own but for that tolerance,
+/// `1e-12` of a turn: a continuation leaves within `7e-12` of its reach of the end's tangent.
+///
+/// `near` is the zone round the axis, in the parameter ([`round_the_axis`]).
+fn turn_of(face: Face<'_>, near: f64) -> Option<Turn> {
     Some(round_the_axis(
         face.uv_enclosure()?,
         face.uv_extent()?.x_min(),
+        near,
     ))
 }
 
@@ -997,7 +1009,12 @@ fn turn_of(face: Face<'_>) -> Option<Turn> {
 /// ends left out are the tolerance alone where the loops span no more than a turn, which
 /// [`Turn::holds`] asks. The turn is then the face's box too: the image's own box, which the
 /// extension grows from and the fold and the normal are proved over.
-fn round_the_axis(fb: Extent2d, from: f64) -> Turn {
+///
+/// A turn that would start within `near` of a quarter arc's end starts there: from beside it the
+/// image would have a sliver span at one of its ends, whose rows are apart by little more than
+/// their rounding. What that leaves out, within the zone, is read a whole turn on, exactly, since
+/// the turn closes; so no arc of a turn runs on past its end.
+fn round_the_axis(fb: Extent2d, from: f64, near: f64) -> Turn {
     let kept = Turn {
         face: fb,
         image: fb,
@@ -1008,7 +1025,16 @@ fn round_the_axis(fb: Extent2d, from: f64) -> Turn {
         return kept;
     }
     let over = |lo: f64, hi: f64| Extent2d::from_bounds(lo, fb.y_min(), hi, fb.y_max());
+    let at_break = |lo: f64| {
+        let quarter = 0.25 * (4.0 * lo).round();
+        if (lo - quarter).abs() <= near {
+            quarter
+        } else {
+            lo
+        }
+    };
     if open < 0.0 {
+        let from = at_break(from);
         return over(from, from + 1.0).map_or(kept, |turn| Turn {
             face: turn,
             image: turn,
@@ -1016,7 +1042,14 @@ fn round_the_axis(fb: Extent2d, from: f64) -> Turn {
         });
     }
     let to = fb.x_max() + 0.5 * open;
-    over(to - 1.0, to).map_or(kept, |image| Turn { image, ..kept })
+    let start = at_break(to - 1.0);
+    // the turn from the break where that still holds the box
+    let image = if start != to - 1.0 && start <= fb.x_min() && start + 1.0 >= fb.x_max() {
+        over(start, start + 1.0)
+    } else {
+        over(to - 1.0, to)
+    };
+    image.map_or(kept, |image| Turn { image, ..kept })
 }
 
 impl Turn {
@@ -1041,7 +1074,7 @@ impl Turn {
             // within a quarter turn the chord grows with the arc
             past <= 0.0 || (past < 0.25 && (at(end) - at(cut)).length() <= zone)
         };
-        reach.x_min() >= self.image.x_min() && within(self.image.x_max(), reach.x_max())
+        within(reach.x_min(), self.image.x_min()) && within(self.image.x_max(), reach.x_max())
     }
 }
 
@@ -1311,7 +1344,7 @@ mod tests {
             for pad in [1e-12, 1e-6, 0.02] {
                 let what = format!("seam {seam} pad {pad}");
                 let fb = Extent2d::from_bounds(seam - 3.0 * pad, v0, seam + 1.0 + pad, v1);
-                let t = round_the_axis(fb.unwrap(), seam);
+                let t = round_the_axis(fb.unwrap(), seam, 0.0);
                 assert!(t.cut, "{what}");
                 assert_eq!(t.image.x_min(), seam, "{what}");
                 assert_eq!(t.image.x_max(), seam + 1.0, "{what}");
@@ -1369,7 +1402,7 @@ mod tests {
     fn a_box_within_a_turn_leaves_none_of_the_face_out() {
         for (lo, hi, image) in [(0.1, 0.9, [0.0, 1.0]), (0.2, 0.6, [0.2, 0.6])] {
             let fb = Extent2d::from_bounds(lo, 0.0, hi, 0.25).unwrap();
-            let t = round_the_axis(fb, lo);
+            let t = round_the_axis(fb, lo, 0.0);
             assert!(!t.cut && t.face == fb, "{t:?}");
             let got = [t.image.x_min(), t.image.x_max()];
             assert!((got[0] - image[0]).abs() < 1e-15, "{t:?}");
@@ -1489,7 +1522,7 @@ mod tests {
         let Surface::Torus(t) = face.surface() else {
             panic!("not a torus");
         };
-        let zone = body.resolution().zone().mm();
+        let aim = body.resolution().approx().mm();
         // the tube's end at the hole's side: the torus's inner circle, radius 5
         let end = 0.5;
         let at = t.point(Point2::new(0.2, end)) - Point3::new(0.0, 0.0, 17.0);
@@ -1497,7 +1530,8 @@ mod tests {
         for (past_u, past_v) in [(0.0, 3.9e-11), (3.9e-11, 0.0), (1e-9, 1e-9)] {
             let what = format!("past {past_u} {past_v}");
             let fb = Extent2d::from_bounds(0.1, 0.3, 0.25 + past_u, end + past_v).unwrap();
-            let net = t.to_nurbs_within(&fb, zone).unwrap();
+            let (net, spent) = t.to_nurbs_within(&fb, 0.5 * aim, 0.5).unwrap();
+            assert!(spent < 1e-15, "{what}: {spent:e}");
             for axis in [ParamAxis::U, ParamAxis::V] {
                 let k = net.knots(axis);
                 assert!(
@@ -1551,6 +1585,147 @@ mod tests {
                 let n = t.normal(uv);
                 let off = offset.point(uv) - (t.point(uv) + Vec3::from(n) * d);
                 assert!(off.length() < 1e-6, "{what}: {off:?} at {uv:?}");
+            }
+        }
+    }
+
+    /// Row PF5101: a tube of radius 0.006, whose zone is a hundredth of its quarter arc, ending up
+    /// to the cap past the quarter's end, continued 20 mm straight past it. The run-on arc still
+    /// ends on the torus's own point and normal, so the line and its offset stay on the torus's
+    /// tangent there and the line beside it, to rounding (a run-on by the arc's own formula parts
+    /// from them by 1.66e-5 at the cap); and at every `uv` of the box the image, and the offset
+    /// retained, are within what is said to be spent, and the fit, of the torus's.
+    #[test]
+    fn a_thin_tube_continued_far_leaves_from_its_own_end() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector3d::Vec3;
+        use scx_surface::Torus;
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+        let t = Torus::new(f, mm(5.006), mm(0.006), Sense::Forward).unwrap();
+        let (aim, d, long) = (5e-6, 0.5, 20.0);
+        let quarter = 0.25;
+        // the parameter past the end, along the tube and round the axis; the cap is 2.5e-4
+        for (past_u, past_v) in [(0.0, 3.9e-11), (0.0, 1e-5), (0.0, 2.49e-4), (1e-5, 2.49e-4)] {
+            let what = format!("past {past_u} {past_v}");
+            let fb = Extent2d::from_bounds(0.1, 0.3, quarter + past_u, 0.5 + past_v).unwrap();
+            let (net, spent) = t.to_nurbs_within(&fb, 0.5 * aim, d).unwrap();
+            assert!(spent <= 0.5 * aim, "{what}: {spent:e}");
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let k = net.knots(axis);
+                assert!(
+                    k.windows(2).all(|w| w[0] == w[1] || w[1] - w[0] > 0.01),
+                    "{what}: {k:?}"
+                );
+            }
+            let image = Surface::Nurbs(Arc::new(net));
+            let margins = SideMargins {
+                v_max: long,
+                ..SideMargins::default()
+            };
+            let (grown, to, _) = scx_surface::extend_ruled_past(
+                &image,
+                fb,
+                margins,
+                [false, false, false, true],
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let offset = revolved(
+                &grown,
+                mm(d),
+                (aim - spent, Proofs::Prove),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .unwrap()
+            .0
+            .surface;
+            let moved = |uv: Point2| t.point(uv) + Vec3::from(t.normal(uv)) * d;
+            for i in 0..=20 {
+                let k = f64::from(i) / 20.0;
+                let u = 0.1 + (quarter + past_u - 0.1) * k;
+                // on the box: near the break too, where the arc run on is off the most
+                for v in [0.3 + (0.2 + past_v) * k, 0.5 - past_v * k, 0.5 + past_v * k] {
+                    let uv = Point2::new(u, v);
+                    let off = (grown.point(uv) - t.point(uv)).length();
+                    assert!(off <= spent + 1e-13, "{what}: {off:e} at {uv:?}");
+                    let off = (offset.point(uv) - moved(uv)).length();
+                    assert!(off <= aim, "{what}: {off:e} at {uv:?}");
+                }
+                // past it: off the plane of the end's normal, and the offset off the one beside it
+                let v = fb.y_max() + (to.y_max() - fb.y_max()) * k;
+                let uv = Point2::new(fb.x_min(), v);
+                let end = Point2::new(fb.x_min(), fb.y_max());
+                let n = Vec3::from(t.normal(end));
+                let off = (grown.point(uv) - t.point(end)).dot(n);
+                assert!(off.abs() < 1e-9, "{what}: {off:e} at {uv:?}");
+                let off = (offset.point(uv) - moved(end)).dot(n);
+                assert!(off.abs() <= aim, "{what}: {off:e} at {uv:?}");
+            }
+            let far = grown.point(Point2::new(fb.x_min(), to.y_max()))
+                - t.point(Point2::new(fb.x_min(), fb.y_max()));
+            assert!(far.length() > 0.99 * long, "{what}: {:e}", far.length());
+        }
+    }
+
+    /// Row PF5101: a turn whose seam lies within the zone of a quarter arc's end starts at that
+    /// end, with no sliver span, and closes; beside it by more, at the seam; and the rim round
+    /// moves the same with its seam there.
+    #[test]
+    fn a_turn_beside_a_quarter_starts_at_it() {
+        use scx_num::vector3d::Vec3;
+        let (body, round) = rim_round(0.0);
+        let torus = body.face(round).unwrap().surface().clone();
+        let near = 1.4e-7;
+        for quarter in [0.0, 0.25, 0.75] {
+            for (by, at_it) in [(1e-9, true), (-1e-7, true), (1e-6, false), (-1e-5, false)] {
+                let what = format!("{quarter} {by}");
+                let seam = quarter + by;
+                let fb = Extent2d::from_bounds(seam - 1e-12, 0.3, seam + 1.0 + 1e-12, 0.45);
+                let t = round_the_axis(fb.unwrap(), seam, near);
+                assert_eq!(
+                    t.image.x_min(),
+                    if at_it { quarter } else { seam },
+                    "{what}"
+                );
+                let Surface::Torus(torus) = &torus else {
+                    panic!("not a torus");
+                };
+                let (net, spent) = torus.to_nurbs_within(&t.image, 2.5e-6, 0.5).unwrap();
+                assert_eq!(spent, 0.0, "{what}");
+                let spans = if at_it { 4 } else { 5 };
+                assert_eq!(net.points().nrows(), 2 * spans + 1, "{what}");
+                let closes = Closes {
+                    along: [true; 2],
+                    cut: t.cut,
+                };
+                let net = Surface::Nurbs(Arc::new(closed_round(net, closes).unwrap()));
+                for u in [seam, seam + 0.4, quarter, seam + 1.0] {
+                    let uv = Point2::new(u, 0.4);
+                    let off = (net.point(uv) - torus.point(uv)).length();
+                    assert!(off < 1e-11, "{what}: {off:e} at {uv:?}");
+                }
+            }
+        }
+        for by in [1e-8, -1e-8, 1e-6, -1e-6] {
+            let (body, round) = rim_round(0.25 + by);
+            let face = body.face(round).unwrap();
+            let (along, meet) = moved_rim(&body, round, 0.5).unwrap();
+            let Meet::Exact(net) = meet else {
+                panic!("seam {by} past the quarter: not the turned meridian");
+            };
+            let own = face.uv_extent().unwrap();
+            for i in 0..=8 {
+                let uv = Point2::new(
+                    own.x_min() + own.x_interval().length() * f64::from(i) / 8.0,
+                    own.y_interval().mid(),
+                );
+                let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2]);
+                let moved = face.surface().point(uv) + Vec3::from(normal.unwrap()) * along.mm();
+                let off = (net.point(uv) - moved).length();
+                assert!(off < 5e-6, "seam {by}: {off:e} at {uv:?}");
             }
         }
     }

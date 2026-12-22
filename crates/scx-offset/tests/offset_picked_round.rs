@@ -646,7 +646,15 @@ fn a_hole_rim_round_taking_its_side_shells_straight_past_its_tube_end() {
 /// `NoBox` before the box was the face's own enclosure).
 #[test]
 fn a_hole_rim_round_shells_the_same_wherever_its_seam_lies() {
-    for turn in [0.098_937_707_704_096_4, 0.3, 0.5, 0.77] {
+    // the last two within a zone of a quarter arc's end, on either side of it
+    for turn in [
+        0.098_937_707_704_096_4,
+        0.3,
+        0.5,
+        0.77,
+        0.25 - 1e-8,
+        0.25 + 1e-8,
+    ] {
         rim_round_shells(turn);
     }
 }
