@@ -144690,3 +144690,32 @@ Slow-downs: none.
   second recess 83.1M and 81.2M. Main refuses both, at 4.7M and 5.2M. The pin's cost of refusing was not measured. A chamfer no
   recess touches (1.12M) and one that notches a recess (2.64M) cost what they do without this row.
 - sampled: none new. retries: none.
+
+## PF6102 as built (2026-12-22): a chamfer's end arc above the face it uncovers
+
+Case-lab `sphere_box`, `edges_vertical_chamfer_nurbs`: a 10 x 10 box out of a sphere of radius 10, its uprights chamfered 3,
+every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGeneral`; the analytic input builds.
+
+- Cause: the chamfer takes a corner of the box off the sphere, so the sphere's face grows. The chamfer's arc on it bows to
+  `z = sqrt(75.5)` = 8.689, above the junction's top `sqrt(75)` = 8.660, though both its ends lie below. The certified cut was
+  traced in the face's old uv box, which cut the arc in two, and the march, which found the whole arc, was dropped for leaving
+  that box. The analytic sphere's closed form gives the whole circle whatever the box. A 6 x 4 box chamfered 1 bows less and
+  built already.
+- Change (`geom` `Ctx::uncovers`, `uncovered_box`): where the blend is convex and both side edges at its end are concave, the
+  end face, unless a plane, has its cut and its march run in the face's old box and every point of its surface the blend itself
+  can meet: the whole bounded domain, one turn, or along an open ruling as far as the blend's box is, each side brought in
+  while the strip it gives up is certified clear of the blend's certified box. No factor is chosen. Decided from the geometry
+  before any cut; every curved end face takes it, nets and analytic alike.
+- The box never passes a domain's side, a pole there included, nor takes a second turn. An arc over a pole is cut in two
+  there, no piece holds both its ends.
+- Which arc: a piece is kept only where both rail ends, the new corners on the side edges, lie on it, and only between them.
+  A second branch in the box holds neither.
+- The pin's `calc_end_edge_geom` marches the end edge with no box of the face.
+- Not held: an arc past the end of a net. A net twin may end at its face's own edge (a cone's does); the net is not run on for
+  the arc, and the end is refused as before (t2's 1222iG: a continuation has to be certified regular and connected up to the
+  rib first). A concave blend's end (`fills`, PF3215) keeps its rule.
+- Tests: `scx-blend` `sphere_box_upright_chamfer`, on both forms and in both modes at the volume's closed form or integral, Full
+  clean: the lab's box; the same turned onto the sphere's seam; 6 x 4; a box on a cone (hyperbolas; its net twin refused); a post across a ball's
+  cavity, both ends on one face, so two branches lie in each end's box; an arc 0.354 from the pole, clear of the
+  seam. An arc through the pole, or beside it across the net's seam, is only held to be right where it builds.
+- sampled: no new site. retries: none new (the march after a refused cut is as before).
