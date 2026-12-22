@@ -209,6 +209,14 @@ impl From<UnitVec2> for Vec2 {
     }
 }
 
+/// The reverse direction, still unit.
+impl Neg for UnitVec2 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self(-self.0)
+    }
+}
+
 impl<T> Vec2<T> {
     /// Creates a vector from its components (`SmVector2d(dX, dY)`, `Set`).
     #[must_use]

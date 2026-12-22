@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use scx_algo::geom::datum::sketch_plane;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, sin_cos};
 use scx_num::hash::FixedState;
@@ -88,19 +89,15 @@ impl Plane3 {
         origin.is_finite().then_some(Self { origin, x, y })
     }
 
-    /// The plane through `origin` with normal `n`, its in-plane axes chosen deterministically:
-    /// horizontal planes keep world X as sketch x; others use the horizontal direction `Z × n`.
+    /// The plane through `origin` with normal `n`, its axes by the app's rule ([`sketch_plane`]).
     #[must_use]
     pub fn from_normal(origin: Point3, n: Vec3) -> Option<Self> {
-        let n = Vec3::from(n.normalized()?);
-        let z = Vec3::new(0.0, 0.0, 1.0);
-        let cand = if n.dot(z).abs() > 0.9 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            z.cross(n)
-        };
-        let x = Vec3::from((cand - n * cand.dot(n)).normalized()?);
-        Self::new(origin, x, n.cross(x))
+        let frame = sketch_plane(origin, n).ok()?;
+        Some(Self {
+            origin,
+            x: *frame.x(),
+            y: *frame.y(),
+        })
     }
 
     /// The unit normal `x × y`.

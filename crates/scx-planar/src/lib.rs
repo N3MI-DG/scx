@@ -45,6 +45,9 @@
 //!   [`circle_plane`], [`project_control`], [`project_fit`], [`project_arcs`] and
 //!   [`classify_pieces`]: projecting sketch geometry onto another sketch plane, with the
 //!   pin's fixed sketch tolerances (research 86 IN3, research 88 R10K2).
+//! - [`sketch_geom`]: what a sketch's dimensions and tools read off lines and circles: the
+//!   side of a click, the gap to a circle's near or far edge, and a loop's ends put onto an axis
+//!   (PF5069).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -91,6 +94,7 @@ mod segment_curve;
 mod segment_measure;
 mod segment_piece;
 mod segment_point;
+pub mod sketch_geom;
 mod sketch_projection;
 mod slab_fill;
 pub mod spline;
