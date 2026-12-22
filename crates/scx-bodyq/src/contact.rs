@@ -66,7 +66,9 @@ use core::cmp::Ordering;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UseGeom, UvSide};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UseGeom, UvSide,
+};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Decision, DecisionSite, MarkSampled, Proofs, Site};
@@ -816,18 +818,12 @@ fn arc_box(k: &Circle, t0: f64, t1: f64) -> Point3<Ivl> {
     let coord = |xi: f64, yi: f64, oi: f64, e0: Ivl, e1: Ivl| {
         let (a, b) = (r * Ivl::from(xi), r * Ivl::from(s * yi));
         let amp = (a * a + b * b).sqrt();
-        let phi = scx_num::fmath::atan2(s * yi, xi);
-        // whether `at + 2 k pi` may lie in `t0..t1` for some whole `k`
-        let slack = 1e-9 * (1.0 + t0.abs().max(t1.abs()));
-        let hits = |at: f64| {
-            let k = ((t0 - slack - at) / core::f64::consts::TAU).ceil();
-            at + k * core::f64::consts::TAU <= t1 + slack
-        };
+        let [top, bottom] = peaks([xi, s * yi], [t0, t1]);
         let mut v = e0.hull(e1);
-        if hits(phi) {
+        if top {
             v = v.hull(Ivl::from(oi) + amp);
         }
-        if hits(phi + core::f64::consts::PI) {
+        if bottom {
             v = v.hull(Ivl::from(oi) - amp);
         }
         v
@@ -837,6 +833,18 @@ fn arc_box(k: &Circle, t0: f64, t1: f64) -> Point3<Ivl> {
         coord(x.y, y.y, o.y, ends[0].y, ends[1].y),
         coord(x.z, y.z, o.z, ends[0].z, ends[1].z),
     )
+}
+
+/// Whether `a cos t + b sin t` may reach its greatest, and its least, over `t0..t1`: whether the
+/// angle of either falls in it, to well past rounding.
+fn peaks([a, b]: [f64; 2], [t0, t1]: [f64; 2]) -> [bool; 2] {
+    let phi = scx_num::fmath::atan2(b, a);
+    // whether `at + 2 k pi` may lie in `t0..t1` for some whole `k`
+    let slack = 1e-9 * (1.0 + t0.abs().max(t1.abs()));
+    [phi, phi + core::f64::consts::PI].map(|at| {
+        let k = ((t0 - slack - at) / core::f64::consts::TAU).ceil();
+        at + k * core::f64::consts::TAU <= t1 + slack
+    })
 }
 
 /// The cell of `face`'s whole uv box, its box cut to `hint` (the face's own box); `None`
@@ -858,6 +866,19 @@ fn face_cell<'a>(
 /// face, `query::contact::trim_boxes`). The answers are [`Face::side_of_cell`]'s, bit for bit.
 #[derive(Default)]
 struct Sides<'a>(BTreeMap<FaceId, scx_brep::CellSides<'a>>);
+
+/// Each edge's [`ends`], worked out once a search for one body: every projection onto a face
+/// that falls outside it asks its edges' ends, and a collapsed edge's are read from the boxes of
+/// its uses.
+#[derive(Default)]
+struct Ends(BTreeMap<EdgeId, [Option<Spot>; 2]>);
+
+impl Ends {
+    /// [`ends`] of `edge`.
+    fn of(&mut self, edge: Edge<'_>) -> [Option<Spot>; 2] {
+        *self.0.entry(edge.id()).or_insert_with(|| ends(edge))
+    }
+}
 
 impl<'a> Sides<'a> {
     /// [`Face::side_of_cell`] of `uv`.
@@ -1484,6 +1505,7 @@ fn onto(
     face: Face<'_>,
     p: Point3,
     start: Point2,
+    ends: &mut Ends,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Spot>, BodyqError> {
@@ -1503,7 +1525,7 @@ fn onto(
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
-        let Some(foot) = onto_edge(u.edge(), p, None, budget, stop)? else {
+        let Some(foot) = onto_edge(u.edge(), p, None, ends, budget, stop)? else {
             continue;
         };
         let d = foot.point.distance(p);
@@ -1523,10 +1545,11 @@ fn onto_edge(
     edge: Edge<'_>,
     p: Point3,
     start: Option<f64>,
+    ends: &mut Ends,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Spot>, BodyqError> {
-    Ok(onto_edge_at(edge, p, start, budget, stop)?.map(|(spot, _)| spot))
+    Ok(onto_edge_at(edge, p, start, ends, budget, stop)?.map(|(spot, _)| spot))
 }
 
 /// [`onto_edge`] with the curve parameter of the point where it is the curve's foot (`None`
@@ -1535,6 +1558,7 @@ fn onto_edge_at(
     edge: Edge<'_>,
     p: Point3,
     start: Option<f64>,
+    ends: &mut Ends,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Spot, Option<f64>)>, BodyqError> {
@@ -1577,7 +1601,7 @@ fn onto_edge_at(
         edge_foot(edge, p, budget, stop)?.map(|(t, q, d)| (d, q, t))
     };
     let mut best = foot.map(|(d, q, t)| (d, Spot::body(Entity::Edge(edge.id()), q), Some(t)));
-    for spot in ends(edge).into_iter().flatten() {
+    for spot in ends.of(edge).into_iter().flatten() {
         let d = spot.point.distance(p);
         if best.is_none_or(|(e, _, _)| d < e) {
             best = Some((d, spot, None));
@@ -1655,12 +1679,13 @@ fn ends(edge: Edge<'_>) -> [Option<Spot>; 2] {
 fn onto_part(
     part: &Part<'_>,
     p: Point3,
+    ends: &mut Ends,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Spot>, BodyqError> {
     match part {
         Part::Node(_) => Ok(None),
-        Part::Cell(c) => onto(c.face, p, c.uv.mid(), budget, stop),
+        Part::Cell(c) => onto(c.face, p, c.uv.mid(), ends, budget, stop),
         Part::Piece(Piece {
             of: Of::Edge(edge),
             span,
@@ -1669,6 +1694,7 @@ fn onto_part(
             *edge,
             p,
             span.map(|(_, t0, t1)| 0.5 * (t0 + t1)),
+            ends,
             budget,
             stop,
         ),
@@ -1696,10 +1722,11 @@ fn witness(
     pa: &Part<'_>,
     pb: &Part<'_>,
     best: &mut Best,
+    [ends_a, ends_b]: &mut [Ends; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BodyqError> {
-    let start = |p: &Part<'_>| match p {
+    let start = |p: &Part<'_>, ends: &mut Ends| match p {
         Part::Cell(c) => {
             let m = c.uv.mid();
             (c.side == UvSide::Inside || c.face.contains_uv(m) == Some(UvSide::Inside))
@@ -1718,7 +1745,7 @@ fn witness(
                 })
             }
             (None, Of::Edge(edge)) => {
-                let [at, _] = ends(edge);
+                let [at, _] = ends.of(edge);
                 at
             }
             (None, Of::Probe(..)) => None,
@@ -1727,20 +1754,25 @@ fn witness(
     };
     // the nearest pair found before this witness ran
     let before = best.upper;
-    let (here, from_a) = match (start(pa), start(pb)) {
+    let (here, from_a) = match (start(pa, ends_a), start(pb, ends_b)) {
         (Some(s), _) => (s, true),
         (None, Some(s)) => (s, false),
         (None, None) => return Ok(()),
     };
     // (the part projected onto from the start's side, the start's own part)
     let (other, own) = if from_a { (pb, pa) } else { (pa, pb) };
+    let (ends_other, ends_own) = if from_a {
+        (ends_b, ends_a)
+    } else {
+        (ends_a, ends_b)
+    };
     let keep = |s: Spot, t: Spot, best: &mut Best| keep_pair(from_a, s, t, best);
     // one round from a start-side point: its foot on the other part and the distance
-    let round = |s: Spot,
-                 best: &mut Best,
-                 budget: &mut Budget|
+    let mut round = |s: Spot,
+                     best: &mut Best,
+                     budget: &mut Budget|
      -> Result<Option<(Spot, f64)>, BodyqError> {
-        let Some(t) = onto_part(other, s.point, budget, stop)? else {
+        let Some(t) = onto_part(other, s.point, ends_other, budget, stop)? else {
             return Ok(None);
         };
         Ok(Some((t, keep(s, t, best))))
@@ -1751,10 +1783,15 @@ fn witness(
         let Some((t, _)) = round(s, best, budget)? else {
             return Ok(());
         };
-        let Some(back) = onto_part(own, t.point, budget, stop)? else {
+        let Some(back) = onto_part(own, t.point, ends_own, budget, stop)? else {
             return Ok(());
         };
         let _ = keep(back, t, best);
+        // back where it started, to rounding: the two are square to each other there already, as
+        // everywhere between walls a constant distance apart, and no step along the move helps
+        if back.point.distance(s.point) <= ROUND * back.point.to_vec().max_dimension() {
+            return Ok(());
+        }
         starts.push(back);
         s = back;
     }
@@ -1776,8 +1813,8 @@ fn witness(
         return Ok(());
     }
     // f(k) is the gap from the start stepped k moves on, put back on its part
-    let f = |k: f64, best: &mut Best, budget: &mut Budget| -> Result<f64, BodyqError> {
-        let Some(s) = onto_part(own, s3.point + m1 * k, budget, stop)? else {
+    let mut f = |k: f64, best: &mut Best, budget: &mut Budget| -> Result<f64, BodyqError> {
+        let Some(s) = onto_part(own, s3.point + m1 * k, ends_own, budget, stop)? else {
             return Ok(f64::INFINITY);
         };
         Ok(round(s, best, budget)?.map_or(f64::INFINITY, |(_, d)| d))
@@ -1982,6 +2019,7 @@ fn search<'a>(
     let mut stuck = f64::INFINITY;
     // each body's cells' sides, kept for the search
     let (mut sides_a, mut sides_b) = (Sides::default(), Sides::default());
+    let mut ends = [Ends::default(), Ends::default()];
     let reached = |heap: &BinaryHeap<Pair<'a>>, best: &Best, stuck: f64| {
         let floor = heap
             .peek()
@@ -2041,11 +2079,11 @@ fn search<'a>(
         let step = (|| -> Result<(), BodyqError> {
             stop.check()?;
             budget.charge(1)?;
-            let seen = |best: &mut Best, budget: &mut Budget| {
+            let mut seen = |best: &mut Best, budget: &mut Budget| {
                 if matches!(top.a, Part::Node(_)) || matches!(top.b, Part::Node(_)) {
                     return Ok(());
                 }
-                witness(&top.a, &top.b, best, budget, stop)
+                witness(&top.a, &top.b, best, &mut ends, budget, stop)
             };
             // the first witness of all comes before the split: the pairs are dropped against it
             let first = best.witness.is_none();

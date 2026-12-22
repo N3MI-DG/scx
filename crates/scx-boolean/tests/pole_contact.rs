@@ -138,9 +138,35 @@ fn an_apex_touches() {
     all_right(&asked("apex", &|g| [cone.clone(), over(g)]));
 }
 
+/// The least `x` of the edges `b` stores, all arcs and lines in planes along the axes: at an end
+/// or half way.
+fn reach(b: &Brep) -> f64 {
+    let mut least = f64::INFINITY;
+    for e in b.edges() {
+        if let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() {
+            for t in [interval.min(), interval.mid(), interval.max()] {
+                least = least.min(curve.point(t).x);
+            }
+        }
+    }
+    least
+}
+
+/// Where the boolean stores the rim asked for at `d`: there, but for a rim one zone from an edge
+/// that runs through the ball's seam or its poles, which stands for the rim within the edge's own
+/// accuracy, the zone. That edge, at `x = 0`, is then the face's bound.
+fn stored(name: &str, chart: &str, d: f64) -> f64 {
+    let onto = matches!(
+        (name, chart),
+        ("quarter", "ZX") | ("half" | "quarter", "YZ")
+    );
+    if onto && d <= A { 0.0 } else { d }
+}
+
 /// The half and the quarter whose rim runs through the pole reach the wall there; those whose rim
 /// stops a zone or two short of the pole do not: a wall 1.5 allowances off the rim is half an
-/// allowance from the pole at `d` one zone, and at two zones past it.
+/// allowance from the pole at `d` one zone, and at two zones past it. The wall stands off the rim
+/// the body stores ([`stored`]).
 #[test]
 fn a_pole_past_the_rim_is_no_point_of_the_face() {
     let mut bad = Vec::new();
@@ -148,8 +174,10 @@ fn a_pole_past_the_rim_is_no_point_of_the_face() {
         for d in [0.0, A, 2.0 * A] {
             for (name, lo) in [("half", [d, -BIG, -BIG]), ("quarter", [d, 0.0, -BIG])] {
                 let b = piece(c, lo, [BIG; 3]);
+                let rim = stored(name, c.0, d);
+                assert!((reach(&b) - rim).abs() < 1e-14, "{name} {} {d:e}", c.0);
                 let name = format!("{name} {} rim {d:e}", c.0);
-                bad.extend(asked(&name, &|g| [b.clone(), beside(d - g)]));
+                bad.extend(asked(&name, &|g| [b.clone(), beside(rim - g)]));
             }
         }
     }
@@ -157,19 +185,24 @@ fn a_pole_past_the_rim_is_no_point_of_the_face() {
 }
 
 /// The two caps either side of a strip two zones wide, whose middle holds the pole a zone from
-/// each rim: two allowances apart, not touching.
+/// each rim: two allowances apart, not touching. In the chart whose seam runs half round the rim
+/// both store that half on the seam, at `x = 0` ([`stored`]), and touch along it; the caps of a
+/// strip four zones wide are apart there too.
 #[test]
 fn caps_either_side_of_a_pole_are_apart() {
     for c in CHARTS {
-        let right = piece(c, [A, -BIG, -BIG], [BIG; 3]);
-        let left = piece(c, [-BIG; 3], [-A, BIG, BIG]);
-        for (x, y) in [(&right, &left), (&left, &right)] {
-            let mut budget = Budget::new(2_000_000);
-            let aim = Aim::near_at(A, BIG);
-            let said =
-                scx_bodyq::faces_contact(x, &ids(x), y, &ids(y), aim, &mut budget, &Stop::new());
-            let past = said.as_ref().ok().and_then(|g| g.gap.exceeds(A));
-            assert_eq!(past, Some(true), "{}: {said:?}", c.0);
+        for d in [A, 2.0 * A] {
+            let right = piece(c, [d, -BIG, -BIG], [BIG; 3]);
+            let left = piece(c, [-BIG; 3], [-d, BIG, BIG]);
+            let apart = stored("half", c.0, d) > 0.0;
+            for (x, y) in [(&right, &left), (&left, &right)] {
+                let mut budget = Budget::new(2_000_000);
+                let aim = Aim::near_at(A, BIG);
+                let (fx, fy) = (ids(x), ids(y));
+                let said = scx_bodyq::faces_contact(x, &fx, y, &fy, aim, &mut budget, &Stop::new());
+                let past = said.as_ref().ok().and_then(|g| g.gap.exceeds(A));
+                assert_eq!(past, Some(apart), "{} {d:e}: {said:?}", c.0);
+            }
         }
     }
 }
