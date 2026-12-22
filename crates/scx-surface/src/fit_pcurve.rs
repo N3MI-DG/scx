@@ -1036,7 +1036,7 @@ impl ConeFoot {
         let l = T::lift;
         let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
         let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
-        let along = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let along = |a: Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
         let (px, py) = (along(x), along(y));
         let rho = (px * px + py * py).sqrt();
         let k = self.slope;
@@ -1081,7 +1081,7 @@ impl Meridian {
         let l = T::lift;
         let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
         let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
-        let on = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let on = |a: Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
         let (px, py) = (on(x), on(y));
         let a = px * l(self.along.0) + py * l(self.along.1);
         // On the axis the point is the pole: `cos` taken as 0 there.
@@ -2403,7 +2403,7 @@ impl CurveFn<2> for InverseSource<'_> {
         };
         let c = self.curve.jet::<2>(t, side).d;
         let jet = self.surface.jet::<2>(Point2::new(u, v), [side; 2]);
-        let at = |i, j| jet.get(i, j).copied();
+        let at = |i, j| jet.get(i, j);
         let (su, sv) = (at(1, 0)?, at(0, 1)?);
         let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let det = e * g - f * f;

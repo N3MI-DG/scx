@@ -1504,9 +1504,10 @@ fn a_pcurve_up_to_where_the_parameter_runs_out_is_fitted() {
         )
         .unwrap_or_else(|err| panic!("{d}: {err}"));
         assert!(fit.bound <= within, "{d}: {}", fit.bound);
+        let image = Curve2::Nurbs(Arc::clone(&fit.pcurve));
         for i in 0..=1000 {
             let x = d * f64::from(i) / 1000.0;
-            let off = (s.point(fit.pcurve.point(x)) - Point3::new(x, 1.0, 0.0)).length();
+            let off = (s.point(image.point(x)) - Point3::new(x, 1.0, 0.0)).length();
             assert!(off <= within, "{d} at {x}: {off:e}");
         }
     }
