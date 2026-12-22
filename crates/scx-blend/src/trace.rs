@@ -12264,11 +12264,17 @@ impl<'a> Tracer<'a> {
         // the pin's does (research 80 `SE1j`); a certified one aims its step. A knot past a
         // support's own domain whose station the proof does not read (row PF4119) is halved
         // the same way, within the same tries, as the certified march shortens a step its
-        // proof does not read: the same test at each length, no looser terms
+        // proof does not read: the same test at each length, no looser terms.
+        // The wedge past the edge's end is asked of the span kept (row `PF6216`): it reads the
+        // feet as far round as the span's deviation, and says nothing of the sections over a
+        // span too long (a chamfer of 0.01 whose first span past the end strays 0.014)
         let mut t1 = t1;
         for _ in 0..SAMPLED_HALVINGS {
-            match self.knot_at_once(cur, t1, budget) {
-                Ok((knot, span)) if worst(&span) <= self.tol => return Ok((knot, span)),
+            match self.knot_unheld(cur, t1, budget) {
+                Ok((knot, span)) if worst(&span) <= self.tol => {
+                    self.held(&span, budget)?;
+                    return Ok((knot, span));
+                }
                 Ok(_) => {}
                 Err(TraceError::Station { .. }) if self.past_domains(cur, t1) => {}
                 Err(err) => return Err(err),
@@ -12414,6 +12420,27 @@ impl<'a> Tracer<'a> {
         t1: f64,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
+        let (knot, span) = self.knot_unheld(cur, t1, budget)?;
+        self.held(&span, budget)?;
+        Ok((knot, span))
+    }
+
+    /// The wedge of a chamfer held from the edge past the edge's ends, over `span`
+    /// ([`Tracer::held_past_ends`]).
+    fn held(&self, span: &RailSpan, budget: &mut Budget) -> Result<(), TraceError> {
+        match self.blend.size() {
+            DefSize::Chords(_) => self.held_past_ends(span, span.t(), budget),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Tracer::knot_at_once`] without [`Tracer::held`].
+    fn knot_unheld(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
         let (seed, side) = (cur.ahead(t1 - cur.t()), arriving(t1 - cur.t()));
         let station = |cause| TraceError::Station {
@@ -12464,13 +12491,9 @@ impl<'a> Tracer<'a> {
         .map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
-        match self.blend.size() {
-            DefSize::Setbacks(_) => {
-                budget.charge(2)?;
-                self.in_wedge(&span)?;
-            }
-            DefSize::Chords(_) => self.held_past_ends(&span, span.t(), budget)?,
-            _ => {}
+        if matches!(self.blend.size(), DefSize::Setbacks(_)) {
+            budget.charge(2)?;
+            self.in_wedge(&span)?;
         }
         Ok((knot, span))
     }
@@ -13592,7 +13615,7 @@ mod tests {
         ];
         let points = points.map(|p| [p.x, p.y, p.z]).to_vec();
         let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
-        let faces: Vec<_> = edge.uses().map(|u| u.face()).collect();
+        let faces: Vec<_> = edge.uses().map(scx_brep::Use::face).collect();
         let [f0, f1] = [&faces[0], &faces[1]];
         let (tm, limit) = (0.5 * (ta + tb), tb + 0.4 * (tb - ta));
         let stop = Stop::new();
