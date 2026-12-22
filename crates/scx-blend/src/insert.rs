@@ -24470,7 +24470,10 @@ pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
 /// pin's sampled fit (research 80 `SE1j`, `Owed::TraceAtSeam`). `sampled` is what the
 /// net's samples and the trace measured, not a bound, so the record is `basis` (the face's
 /// [`Basis::Sampled`]), kept even within the tolerance so the body says what it owes.
-fn sampled_bound(sampled: Option<f64>, basis: Basis) -> Result<Option<Arc<Recorded>>, Uncertified> {
+pub(crate) fn sampled_bound(
+    sampled: Option<f64>,
+    basis: Basis,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let s = sampled.ok_or(Uncertified)?;
     let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
     Ok(Some(Arc::new(Recorded { acc, basis })))

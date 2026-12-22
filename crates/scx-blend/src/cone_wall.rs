@@ -31,13 +31,17 @@
 //! trace would run past it), the band ends at the fold, so the march past that end stops
 //! `MARCH_TO` of the way to it.
 //!
-//! Nothing is sampled: the round is the net the insert certifies, the strips and caps exact.
+//! Nothing is sampled for a round: it is the net the insert certifies, the strips and caps
+//! exact. A chamfer's net, held along its faces' sections, is sampled in every mode
+//! (`Owed::ChamferAlong`), as on every route: the rails' uses and the edges of its face on the
+//! body carry that record.
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -223,10 +227,14 @@ pub(crate) fn cone_wall(
         Err(GeomError::Stopped) => return Err(InsertError::Stopped),
         Err(_) => return Ok(None),
     };
-    // a net whose bounds are only sampled is not taken here
-    if face.sampled().is_some() {
-        return Ok(None);
-    }
+    // a net whose bounds are only sampled is not taken here, but a chamfer's held along its
+    // faces' sections, whose net is sampled in every mode (`Owed::ChamferAlong`): its rails and
+    // the edges of its face on the body carry the record
+    let sampled = match face.sampled() {
+        None => None,
+        Some(basis) if run.blend().held_along() => Some(basis),
+        Some(_) => return Ok(None),
+    };
     let (FaceEnd::Capped { rib: rib0, .. }, FaceEnd::Capped { rib: rib1, .. }) =
         (&face.ends()[0], &face.ends()[1])
     else {
@@ -258,6 +266,7 @@ pub(crate) fn cone_wall(
         round: face.surface(),
         rails: face.rails(),
         ribs: [rib0, rib1],
+        sampled,
         mid: 0.5 * (ts + te),
         res: cx.doc.resolution(),
         tol,
@@ -299,7 +308,19 @@ pub(crate) fn cone_wall(
     if made.is_empty() {
         return Ok(None);
     }
-    Ok(Some((done.body, changes, made, Vec::new())))
+    let body = match sampled {
+        None => done.body,
+        Some(basis) => {
+            let far = (face.rails().iter())
+                .filter_map(FaceRail::bound)
+                .fold(0.0, f64::max);
+            match crate::crease_sheet::record_sampled(done.body, basis, far, &made, cx)? {
+                Some(b) => b,
+                None => return Ok(None),
+            }
+        }
+    };
+    Ok(Some((body, changes, made, Vec::new())))
 }
 
 /// What `W` is written from ([`write`]).
@@ -316,6 +337,8 @@ struct Pieces<'a> {
     round: &'a Surface,
     rails: &'a [FaceRail; 2],
     ribs: [&'a Rib; 2],
+    /// What the round's net owes where it is sampled.
+    sampled: Option<Basis>,
     /// A spine parameter inside the edge.
     mid: f64,
     res: Resolution,
@@ -416,7 +439,13 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
         let &(e, forward) = ribs.get(k)?;
         Some(use_of(e, forward == from_rail0, on, None))
     };
-    let rail_bound = |r: &FaceRail| crate::insert::use_bound(r.bound).ok();
+    let rail_bound = |r: &FaceRail| {
+        match p.sampled {
+            Some(basis) => crate::insert::sampled_bound(r.bound, basis),
+            None => crate::insert::use_bound(r.bound),
+        }
+        .ok()
+    };
     let mut faces = Vec::with_capacity(5);
     // the strips: along the edge, out to the rail at the end, back along the rail, in at the
     // start

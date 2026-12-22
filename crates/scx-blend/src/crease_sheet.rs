@@ -1231,6 +1231,18 @@ fn recorded_sampled(
     let Some(owed) = owed else {
         return Ok(Some(body));
     };
+    record_sampled(body, Basis::Sampled { owed }, far, made, cx)
+}
+
+/// `body` with every edge of the faces `made` recorded `basis`, at the larger of the edge's own
+/// accuracy and `far`, the net's sampled distance; `None` where the edit is refused.
+pub(crate) fn record_sampled(
+    body: Brep,
+    basis: Basis,
+    far: f64,
+    made: &[MadeFace],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
     let Some(acc) = Accuracy::new(Length::from_mm(far.max(f64::EPSILON))) else {
         return Ok(None);
     };
@@ -1245,7 +1257,6 @@ fn recorded_sampled(
     }
     edges.sort_unstable();
     edges.dedup();
-    let basis = Basis::Sampled { owed };
     let mut draft = body.edit();
     for e in &edges {
         if let Some(g) = draft.edge_mut(*e) {

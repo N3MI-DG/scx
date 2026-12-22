@@ -302,7 +302,7 @@ fn chamfers_on_the_cone_wall_take_their_held_volumes() {
     ] {
         let v = chamfered(turn, d).unwrap_or_else(|e| panic!("turn {turn} d {d}: {e:?}"));
         assert!(
-            (v - truth).abs() < 1e-9 * truth,
+            (v - truth).abs() < HELD_WITHIN,
             "turn {turn} d {d}: {v} against {truth}"
         );
     }
@@ -389,9 +389,10 @@ fn split_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
 const HELD_1: f64 = 110.972_551_265;
 const HELD_1_5: f64 = 103.758_522_655;
 const HELD_2: f64 = 93.573_467_447;
-/// The held chamfer is a net fitted to its sections, 3e-6 and 5e-6 off at 1 and 1.5; a mean
-/// distance of 1e-6 over its 11 x 1.4 to 11 x 2.8 is 1.5e-5 to 3.1e-5.
-const HELD_WITHIN: f64 = 2e-5;
+/// The held chamfer is a net fitted to its sections within the document's resolution, and its
+/// volume is off by that fit: at resolutions 1e-5, 4e-6, 2e-6 and 1e-6 the chamfer 1 is 3.1e-6,
+/// 1.2e-6, 7.3e-7 and 4.6e-7 over, 1.5 is 3.5e-6, 2.1e-6, 1.3e-6 and 3.8e-7 over.
+const HELD_WITHIN: f64 = 5e-6;
 
 /// Row PF1290: the blend on both pieces of the split ruling is the blend on the whole one
 /// (`wedge`), as in the pin (303f928276, every SolidCraft fix), which builds these at the
