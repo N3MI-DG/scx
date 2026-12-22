@@ -103,6 +103,7 @@ mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_tight;
 mod error;
 mod far_edge;
 mod fill;
