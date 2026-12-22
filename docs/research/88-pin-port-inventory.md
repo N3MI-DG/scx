@@ -142548,3 +142548,22 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF6641 as built (2026-12-22)
+
+A chamfer held from the edge whose chord crosses one of its own faces' sections short of its foot is refused
+(`TraceError::ChordCrosses`), where it was built with its flat through the face.
+
+- Cause: each foot stands its distance along its face's section, however the face bends on the way, and nothing read
+  what lies between the spine's point and the foot. Where a face falls away and rises again, a foot past the valley
+  sees the other one through the face. The wedge at the edge and at the feet are both sound there.
+- `Blend::chord_crosses` (`blend/station/chord.rs`): both sections stay on the spine's point's side of the chord's line
+  up to their feet, read at the nodes the section's length is read at and at both ends, with their slopes, by the cubic
+  between each two; at the foot the slope decides. Over a seam the two legs are read in turn. Asked at every knot of a
+  run beside its own edge (`trace::chord_clear`); past the edge's end the next link's run is asked.
+- `section_arc`'s walk (`walk_section`) and `led_arc`'s seam point (`seam_point`) are shared, their arithmetic as before.
+- Control: the quartic top of `tests/rim_curved_away.rs`. By sections traced apart from the kernel the chord leaves the
+  foot along the top's tangent at 8.2663: 8.2 builds at its sections' volume, 8.3 is refused.
+- sampled: `Owed::ChamferAlong` (pending), as the length: a crossing between two knots, or between two nodes where the
+  cubic does not show it, is not found. retries: none. slow-downs: the read itself, `// perf:` in `trace.rs`.
+- The pin was not run on this body: the case lab cannot state it.

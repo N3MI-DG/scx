@@ -7989,6 +7989,7 @@ fn march_run<R: Reach>(
         section,
     )
     .map_err(|cause| TraceError::Blend { cause })?;
+    chord_clear(&blend, reading.faces, &spans, rails, tracer, budget)?;
     let exact = blend.exact();
     Ok(R::ran(Run {
         edge: e,
@@ -8035,6 +8036,57 @@ fn march_run<R: Reach>(
             .collect(),
         seam_station: None,
     }))
+}
+
+/// Row `PF6641`: that the chord of a chamfer held from the edge ([`DefSize::Chords`]) crosses
+/// neither face's section short of its foot ([`Blend::chord_crosses`]), at every knot of `spans`
+/// where both rails run (`rails`) beside the edge itself. A run past the edge's end is not asked:
+/// what the body keeps of it lies beside the next link, whose own run is asked there.
+///
+/// perf: two sections read once more at each knot (ten points each), beside the dozen or more
+/// Newton reads there.
+///
+/// # Errors
+///
+/// [`TraceError::ChordCrosses`] at the first such knot; [`TraceError::Station`] where a section
+/// does not read; the budget's.
+fn chord_clear(
+    blend: &Blend,
+    faces: [FaceId; 2],
+    spans: &[RailSpan],
+    rails: [[f64; 2]; 2],
+    tracer: &Tracer<'_>,
+    budget: &mut Budget,
+) -> Result<(), TraceError> {
+    if !blend.held_along() {
+        return Ok(());
+    }
+    let edge = tracer.edge;
+    let [[a0, z0], [a1, z1]] = rails;
+    let [ta, tb] = tracer.edge_t;
+    let lo = a0.max(a1).max(ta.min(tb));
+    let hi = z0.min(z1).min(ta.max(tb));
+    let starts = spans.iter().map(|s| {
+        let [[p, ..], [q, ..]] = s.controls();
+        (s.t()[0], [p, q])
+    });
+    let end = spans.last().map(|s| {
+        let [[.., p], [.., q]] = s.controls();
+        (s.t()[1], [p, q])
+    });
+    for (t, uv) in starts.chain(end) {
+        if t < lo || t > hi {
+            continue;
+        }
+        budget.charge(1)?;
+        let crossed = blend
+            .chord_crosses(t, uv, tracer.tol)
+            .map_err(|cause| TraceError::Station { edge, cause })?;
+        if let Some(&face) = crossed.and_then(|k| faces.get(k)) {
+            return Err(TraceError::ChordCrosses { edge, face, t });
+        }
+    }
+    Ok(())
 }
 
 /// Row PF5338: the valleys of `run` with those of `leg`, which runs on past its end `end`,
