@@ -97,13 +97,13 @@ use scx_curve::{Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
-use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, pcurve_of};
+use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
@@ -539,9 +539,10 @@ fn contact_on_face(
 /// is the cliff overflow's, trimmed at its crease; a smooth edge onto the same plane only
 /// splits the face, so the face past it is read in its place.
 ///
-/// An edge runs into the swept band where a point of it does ([`into_band`]): a bound on where
-/// it reaches only rules it out. Whether it is smooth, and how the face beyond curves, is read
-/// where the contact circle crosses it.
+/// An edge is taken for sharp only where that is proved over all of it that may lie in the swept
+/// band ([`open_in_band`]): one can be smooth where the contact crosses it and sharp at its
+/// middle, or the other way round. Two planes' edge has one angle. A bound on where an edge
+/// reaches only rules it out.
 ///
 /// Where every such edge is a line or a circle and every face beyond a cylinder or a sphere
 /// (one curvature all along) curving tighter toward the ball than its radius, no ball rolls
@@ -549,8 +550,8 @@ fn contact_on_face(
 /// flat, not the largest ball there may be: a smaller one can roll on (row PF6888). With `w`
 /// from the rim to the nearest such edge and `h` the height of the wall the ball passes it is
 /// `(w^2 + h^2) / 2h` for a ball through the wall's far edge (`w >= h`), else `w`, the ball
-/// touching both faces. Any other, and an edge whose crossing or smoothness is not read, is a
-/// roll-over this round does not make ([`RollWhy::Rollover`]).
+/// touching both faces. Any other, and an edge not proved sharp nor read smooth, is a roll-over
+/// this round does not make ([`RollWhy::Rollover`]), named at that edge.
 ///
 /// # Errors
 ///
@@ -587,6 +588,8 @@ fn contact_stays(
     // the edge nearest the rim, where all are ones the size is named for: how far it is, the
     // edge and the face it bounds
     let mut nearest: Option<(f64, EdgeId, FaceId)> = None;
+    // the least fold the ball resolves: one less turns it by no more than the zone
+    let fold = crate::join_gap::behind(r, tol, crate::chain::TANGENCY_TOL);
     let mut other: Option<(EdgeId, FaceId)> = None;
     let mut faces = vec![kept];
     let mut next = 0;
@@ -597,66 +600,62 @@ fn contact_stays(
                 continue;
             }
             budget.charge(1)?;
-            let (Some([lo, hi, zl, zh]), Some(EdgeShape::Curve { curve, interval })) = (
-                reach(body, x, (o, a)),
-                body.edge(x).map(scx_brep::Edge::shape),
-            ) else {
+            // an edge collapsed to a point bounds nothing
+            let Some(EdgeShape::Curve { curve, interval }) =
+                body.edge(x).map(scx_brep::Edge::shape)
+            else {
                 continue;
             };
-            let clear = if outer { lo >= rho } else { hi <= rho };
-            if clear {
+            let far = reach(body, x, (o, a));
+            if far.is_some_and(|[lo, hi, ..]| if outer { lo >= rho } else { hi <= rho }) {
                 continue;
             }
             // an edge of one face bounds no face beyond
             let Some(beyond) = faces_of(body, x).into_iter().find(|g| *g != face) else {
                 continue;
             };
-            let (at, read_all) = match into_band(
-                curve,
-                interval,
-                (o, a),
-                (rho, outer),
-                [zl, zh],
-                res,
-                budget,
-                stop,
-            )? {
-                Band::Clear => continue,
-                Band::At(at) => (at, true),
-                Band::Unread => (vec![interval.mid()], false),
-            };
-            // smooth at any place it crosses; `None` where that is not read
-            let mut smooth = Some(false);
-            for &t in &at {
-                match crate::chain::smooth_at(body, x, t, budget, stop) {
-                    Ok(true) => {
-                        smooth = Some(true);
-                        break;
-                    }
-                    Ok(false) => {}
-                    Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                    Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-                    Err(_) => smooth = None,
-                }
-            }
-            if smooth == Some(false) {
+            let surface = body.face(beyond).map(scx_brep::Face::surface);
+            let onto_plane = matches!(surface, Some(Surface::Plane(_)));
+            // two planes meet at one angle all along their line: one reading speaks for it
+            if onto_plane && reads_smooth(body, x, interval.mid(), budget, stop)? == Some(false) {
                 continue;
             }
-            let surface = body.face(beyond).map(scx_brep::Face::surface);
-            if smooth == Some(true) && matches!(surface, Some(Surface::Plane(_))) {
+            // where its faces' normals cannot be read along pcurves nothing proves it sharp
+            let sides = if onto_plane {
+                None
+            } else {
+                crate::wedge::Sides::of(body, x).ok()
+            };
+            let Some(Open { t, inside }) = open_in_band(
+                curve,
+                interval,
+                sides.as_ref(),
+                (o, a),
+                (rho, outer),
+                fold,
+                budget,
+                stop,
+            )?
+            else {
+                continue;
+            };
+            let smooth = reads_smooth(body, x, t, budget, stop)? == Some(true);
+            if smooth && onto_plane {
                 if !faces.contains(&beyond) {
                     faces.push(beyond);
                 }
                 continue;
             }
+            // the plane and a cylinder it runs on into touch along a line, alike all along it, so
+            // the one place speaks for the edge
             let one_curvature = matches!(surface, Some(Surface::Cylinder(_) | Surface::Sphere(_)));
             let exact = matches!(curve, Curve::Line(_) | Curve::Circle(_));
-            let named = read_all && smooth == Some(true) && one_curvature && exact;
-            let no_ball = named && tighter(body, x, beyond, &at, r, budget, stop)?;
-            if !no_ball {
+            let named = inside && smooth && one_curvature && exact;
+            let no_ball = named && tighter(body, x, beyond, t, r, budget, stop)?;
+            let (true, Some([lo, hi, ..])) = (no_ball, far) else {
                 other = other.or(Some((x, face)));
                 continue;
-            }
+            };
             let w = if outer { lo - p.x } else { p.x - hi };
             if nearest.is_none_or(|n| w < n.0) {
                 nearest = Some((w, x, face));
@@ -689,8 +688,29 @@ fn contact_stays(
     ))
 }
 
+/// Whether edge `x`'s faces run on into each other at its parameter `t`
+/// ([`crate::chain::smooth_at`]); `None` where that is not read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn reads_smooth(
+    body: &Brep,
+    x: EdgeId,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    match crate::chain::smooth_at(body, x, t, budget, stop) {
+        Ok(smooth) => Ok(Some(smooth)),
+        Err(crate::TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(crate::TraceError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Whether face `beyond` edge `x` curves tighter toward a ball of radius `r` than the ball at
-/// each of the edge's parameters `at`, read there: the ball inside it, no room to touch it.
+/// the edge's parameter `t`: the ball inside it, no room to touch it.
 ///
 /// # Errors
 ///
@@ -699,7 +719,7 @@ fn tighter(
     body: &Brep,
     x: EdgeId,
     beyond: FaceId,
-    at: &[f64],
+    t: f64,
     r: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -707,26 +727,19 @@ fn tighter(
     let Some(surface) = body.face(beyond).map(scx_brep::Face::surface) else {
         return Ok(false);
     };
-    for &t in at {
-        let rd = match read(body, x, t, budget, stop) {
-            Ok(rd) => rd,
-            Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(false),
+    let rd = match read(body, x, t, budget, stop) {
+        Ok(rd) => rd,
+        Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    Ok((0..2).any(|k| {
+        let (Some(&g), Some(&uv), Some(&n)) = (rd.faces.get(k), rd.uv.get(k), rd.n.get(k)) else {
+            return false;
         };
-        let tight = (0..2).any(|k| {
-            let (Some(&g), Some(&uv), Some(&n)) = (rd.faces.get(k), rd.uv.get(k), rd.n.get(k))
-            else {
-                return false;
-            };
-            g == beyond
-                && r * crate::trace::curvature_toward(surface, uv, -n) > 1.0 + crate::trace::FOCAL
-        });
-        if !tight {
-            return Ok(false);
-        }
-    }
-    Ok(!at.is_empty())
+        g == beyond
+            && r * crate::trace::curvature_toward(surface, uv, -n) > 1.0 + crate::trace::FOCAL
+    }))
 }
 
 /// The point of edge `x` nearest `to`, where it is read.
@@ -751,97 +764,118 @@ fn foot_of(
     }
 }
 
-/// Where a curve runs into the band a contact circle sweeps ([`into_band`]).
-#[derive(Debug, Clone, PartialEq)]
-enum Band {
-    /// It does not.
-    Clear,
-    /// At these parameters it crosses the contact circle; its middle, where it lies in the
-    /// band whole.
-    At(Vec<f64>),
-    /// Its crossings are not decided.
-    Unread,
+/// A place of an edge in the band a contact circle sweeps, where the edge is not proved sharp
+/// ([`open_in_band`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Open {
+    /// The edge's parameter there.
+    t: f64,
+    /// Whether its point is proved in the band; else the search ended before it was decided.
+    inside: bool,
 }
 
-/// Where `curve` over `interval`, square to the axis `(o, a)`, runs to within `rho` of the
-/// axis (`outer`), or past `rho` from it: by the points where it crosses the cylinder of radius
-/// `rho` about the axis (`z` the curve's reach along it), or by an end of it where it crosses
-/// none and lies wholly on one side.
+/// The most pieces [`open_in_band`] reads of one edge.
+const BAND_PIECES: usize = 1 << 14;
+
+/// The first place found where edge `x`, `curve` over `interval`, may lie within `rho` of the
+/// axis `(o, a)` (`outer`), or past `rho` from it, and is not proved sharp; `None` where every
+/// piece of it is proved clear of that band or sharp all along.
+///
+/// The edge is halved until each piece is one or the other. Clear: its distance from the axis
+/// enclosed ([`from_axis`]). Sharp: the angle between its faces, enclosed over the piece from
+/// their normals ([`crate::wedge::Sides::sharp_over`]), stands off a straight angle by the fold
+/// a round of `r` resolves, [`crate::join_gap::behind`]. `sides` is `None` for an edge no such
+/// proof is asked of. A piece whose middle is proved in the band and is not sharp there ends the
+/// search at once: no halving would prove it. So does one that cannot be halved, or the last of
+/// [`BAND_PIECES`]: what is not proved is open.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-#[allow(clippy::too_many_arguments)] // the curve and the band, each read
-fn into_band(
+#[allow(clippy::too_many_arguments)] // the edge and the band, each read
+fn open_in_band(
     curve: &Curve,
     interval: &Extent1d,
+    sides: Option<&crate::wedge::Sides<'_>>,
     (o, a): (Point3, Vec3),
     (rho, outer): (f64, bool),
-    z: [f64; 2],
-    res: Resolution,
+    fold: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Band, InsertError> {
-    let inside = |t: f64| {
-        let d = curve.point(t) - o;
-        let d = (d - a * d.dot(a)).length();
-        if outer { d < rho } else { d > rho }
-    };
-    let ends = [interval.min(), interval.max()];
-    // the cylinder's whole turn: its `u` is the arc's length
-    let (Some(frame), Some(on)) = (
-        Frame::toward_first(o, a, &[Vec3::X, Vec3::Y]),
-        Extent2d::from_corners(
-            Point2::new(0.0, z[0] - 1.0),
-            Point2::new(core::f64::consts::TAU * rho, z[1] + 1.0),
-        ),
-    ) else {
-        return Ok(Band::Unread);
-    };
-    let Ok(c) = Cylinder::new(frame, Length::from_mm(rho), Sense::Forward) else {
-        return Ok(Band::Unread);
-    };
-    let hits = match scx_surface::intersect_curve(
-        curve,
-        interval,
-        &Surface::Cylinder(c),
-        &on,
-        res,
-        budget,
-        stop,
-    ) {
-        Ok(hits) => hits,
-        Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-        Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
-        // an end in the band is a place in it all the same
-        Err(_) => {
-            let at: Vec<f64> = ends.into_iter().filter(|t| inside(*t)).collect();
-            return Ok(if at.is_empty() {
-                Band::Unread
-            } else {
-                Band::At(at)
-            });
+) -> Result<Option<Open>, InsertError> {
+    let rho2 = Ivl::from(rho).square();
+    let clear = |d2: Ivl| {
+        if outer {
+            d2.lo >= rho2.hi
+        } else {
+            d2.hi <= rho2.lo
         }
     };
-    let at: Vec<f64> = hits
-        .iter()
-        .filter_map(|h| match h {
-            CurveSurfaceHit::Point {
-                t,
-                contact: Contact::Crossing,
-                ..
-            } => Some(*t),
-            // a touch, or a run along the circle, within the zone of it
-            _ => None,
-        })
-        .collect();
-    Ok(if !at.is_empty() {
-        Band::At(at)
-    } else if ends.into_iter().any(inside) {
-        Band::At(vec![interval.mid()])
-    } else {
-        Band::Clear
-    })
+    let within = |d2: Ivl| {
+        if outer {
+            d2.hi < rho2.lo
+        } else {
+            d2.lo > rho2.hi
+        }
+    };
+    let mut stack = vec![(interval.min(), interval.max())];
+    let mut read = 0_usize;
+    while let Some((lo, hi)) = stack.pop() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        read += 1;
+        if clear(from_axis(curve, (lo, hi), (o, a))) {
+            continue;
+        }
+        let mut sharp = |lo: f64, hi: f64| match sides {
+            Some(s) => match s.sharp_over(lo, hi, fold, budget) {
+                Ok(sharp) => Ok(sharp),
+                Err(crate::TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+                Err(crate::TraceError::Stopped) => Err(InsertError::Stopped),
+                Err(_) => Ok(false),
+            },
+            None => Ok(false),
+        };
+        if sharp(lo, hi)? {
+            continue;
+        }
+        let t = 0.5 * (lo + hi);
+        let inside = within(from_axis(curve, (t, t), (o, a)));
+        let halves = lo < t && t < hi && read < BAND_PIECES;
+        if !halves || (inside && !sharp(t, t)?) {
+            return Ok(Some(Open { t, inside }));
+        }
+        stack.push((t, hi));
+        stack.push((lo, t));
+    }
+    Ok(None)
+}
+
+/// The square of the distance of `curve`'s points over `[lo, hi]` from the axis `(o, a)`,
+/// enclosed: from their box, met with the mean value form about the middle, whose width falls
+/// with the piece's square where the curve runs round the axis.
+fn from_axis(curve: &Curve, (lo, hi): (f64, f64), (o, a): (Point3, Vec3)) -> Ivl {
+    let lift = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let (oi, ai) = (lift(o.to_vec()), lift(a));
+    let square_to = |p: Point3<Ivl>| {
+        let d = Vec3::new(p.x - oi.x, p.y - oi.y, p.z - oi.z);
+        let along = d.dot(ai);
+        Vec3::new(d.x - ai.x * along, d.y - ai.y * along, d.z - ai.z * along)
+    };
+    let squared = |q: Vec3<Ivl>| q.x.square() + q.y.square() + q.z.square();
+    if lo >= hi {
+        return squared(square_to(curve.point_over(Ivl::from(lo))));
+    }
+    let jet = curve.enclose_jet_over(lo, hi);
+    let q = square_to(jet.point);
+    let boxed = squared(q);
+    // the rate of `|q|^2` is `2 q . c'`, `q` being square to the axis
+    let m = 0.5 * (lo + hi);
+    let rate = q.dot(jet.d[0]) * Ivl::from(2.0);
+    let mean = squared(square_to(curve.point_over(Ivl::from(m))))
+        + rate * (Ivl::new(lo, hi) - Ivl::from(m));
+    let (l, h) = (boxed.lo.max(mean.lo), boxed.hi.min(mean.hi));
+    if l <= h { Ivl::new(l, h) } else { boxed }
 }
 
 /// The ball of `plan`'s lone round touching a face's far edge, where the round keeps it
@@ -2121,24 +2155,25 @@ mod tests {
     }
 
     /// Row PF6114: a quarter circle of radius 15 about the axis, whose box has a corner at
-    /// 21.2, runs past a contact circle at 14.5 and not past one at 19.05, and the other way
-    /// round for a contact swept outward: as an arc and as its rational net. A quarter circle
-    /// off the axis is crossed where it is.
+    /// 21.2, is open in the band past a contact circle at 14.5 and not past one at 19.05 or a
+    /// zone beside it, and the other way round for a contact swept outward: as an
+    /// arc and as its rational net. A quarter circle off the axis, 15 to 22 from it, is open
+    /// past 19.05 at a point that lies there. No proof of sharpness is asked.
     #[test]
-    fn a_curve_runs_into_the_band_only_where_a_point_of_it_does() {
+    fn a_curve_is_open_in_the_band_only_where_a_point_of_it_lies_there() {
         let arc = |x: f64| {
             let f = Frame::new(Point3::new(x, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
             Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(15.0), Sense::Forward).unwrap())
         };
         let over = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
-        let read = |c: &Curve, over: &Extent1d, band: (f64, bool)| {
-            into_band(
+        let open = |c: &Curve, over: &Extent1d, band: (f64, bool)| {
+            open_in_band(
                 c,
                 over,
+                None,
                 (Point3::ORIGIN, Vec3::Z),
                 band,
-                [10.0, 10.0],
-                Resolution::default(),
+                1e-6,
                 &mut Budget::new(1_000_000),
                 &Stop::new(),
             )
@@ -2152,21 +2187,56 @@ mod tests {
             } else {
                 (arc(0.0), over)
             };
-            assert_eq!(read(&c, &over_c, (19.05, false)), Band::Clear, "{net}");
-            assert_eq!(read(&c, &over_c, (14.5, true)), Band::Clear, "{net}");
+            for band in [
+                (19.05, false),
+                (15.0 + 1e-5, false),
+                (14.5, true),
+                (15.0 - 1e-5, true),
+            ] {
+                assert_eq!(open(&c, &over_c, band), None, "{net} {band:?}");
+            }
             for band in [(14.5, false), (19.05, true)] {
-                assert!(matches!(read(&c, &over_c, band), Band::At(_)), "{net}");
+                assert!(
+                    open(&c, &over_c, band).is_some_and(|o| o.inside),
+                    "{net} {band:?}"
+                );
             }
         }
-        // from (22, 0) to (7, 15): 19.05 from the axis once, by the cosine rule
-        let Band::At(at) = read(&arc(7.0), &over, (19.05, false)) else {
-            panic!("not crossed");
-        };
-        let [t] = at.as_slice() else {
-            panic!("{at:?}");
-        };
-        let cos = (19.05 * 19.05 - 49.0 - 225.0) / (2.0 * 7.0 * 15.0);
-        assert!((scx_num::fmath::cos(*t) - cos).abs() < 1e-9, "{t}");
+        let at = open(&arc(7.0), &over, (19.05, false)).unwrap();
+        let q = arc(7.0).point(at.t);
+        assert!(
+            at.inside && scx_num::fmath::hypot(q.x, q.y) > 19.05,
+            "{at:?} {q:?}"
+        );
+        let mut spent = Budget::new(0);
+        assert!(matches!(
+            open_in_band(
+                &arc(0.0),
+                &over,
+                None,
+                (Point3::ORIGIN, Vec3::Z),
+                (14.5, false),
+                1e-6,
+                &mut spent,
+                &Stop::new()
+            ),
+            Err(InsertError::Exhausted(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            open_in_band(
+                &arc(0.0),
+                &over,
+                None,
+                (Point3::ORIGIN, Vec3::Z),
+                (14.5, false),
+                1e-6,
+                &mut Budget::new(100),
+                &stop
+            ),
+            Err(InsertError::Stopped)
+        ));
     }
 
     /// The plate's section (#30466): the top `y = t` kept, the wall `x = 0` left, its rim the

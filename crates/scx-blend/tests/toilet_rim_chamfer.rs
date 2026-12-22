@@ -24,7 +24,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::{block, cylinder};
+use scx_make::{SewEdge, SewFace, SewSurface, block, cylinder, sew};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -1487,5 +1487,278 @@ fn a_rim_round_onto_a_round_wider_where_it_is_met_than_at_its_middle_is_a_roll_o
         .map(|m| vol(&m.done.body))
         .unwrap_err();
         assert!(rolls_over(&e), "{proofs:?}: {e:?}");
+    }
+}
+
+/// A quadratic `k (x - from)^2 + at`, the slope a wall falls away at along its edge.
+#[derive(Clone, Copy)]
+struct Fall {
+    k: f64,
+    from: f64,
+    at: f64,
+}
+
+impl Fall {
+    /// The slope at `x`.
+    fn slope(self, x: f64) -> f64 {
+        self.blossom(x, x)
+    }
+
+    /// The quadratic's middle control value over `[a, b]`.
+    fn blossom(self, a: f64, b: f64) -> f64 {
+        self.k * (a - self.from) * (b - self.from) + self.at
+    }
+}
+
+/// A slab from `y = -40` to 20 with its flat top `z = 10` up to `y = 0` and, past it, the wall
+/// `z = 10 - y f(x)`: its edge with the flat is one spline over the three spans `xs`, `f` of
+/// each span its own quadratic. A hole of radius 5 goes through at `(0, -8)`.
+fn falling_slab(xs: [f64; 4], falls: [Fall; 3]) -> (Brep, Vec<EdgeId>) {
+    let (front, back) = (-40.0, 20.0);
+    let p = Point3::new;
+    let row = |y: f64| {
+        let mut ctrl = vec![p(xs[0], y, 10.0 - y * falls[0].slope(xs[0]))];
+        for (k, f) in falls.iter().enumerate() {
+            let (a, b) = (xs[k], xs[k + 1]);
+            ctrl.push(p(0.5 * (a + b), y, 10.0 - y * f.blossom(a, b)));
+            ctrl.push(p(b, y, 10.0 - y * f.slope(b)));
+        }
+        SewEdge::Chain {
+            degree: 2,
+            ctrl: ctrl.into(),
+        }
+    };
+    let (near, far) = (row(0.0), row(back));
+    let (x0, x1) = (xs[0], xs[3]);
+    let (z0, z1) = (
+        10.0 - back * falls[0].slope(x0),
+        10.0 - back * falls[2].slope(x1),
+    );
+    let line = |a: Point3, b: Point3| SewEdge::Line { a, b };
+    let ring = |ps: &[Point3]| -> Vec<SewEdge> {
+        (0..ps.len())
+            .map(|k| line(ps[k], ps[(k + 1) % ps.len()]))
+            .collect()
+    };
+    let flat = |edges: Vec<SewEdge>| SewFace {
+        loops: vec![edges],
+        surface: SewSurface::Plane,
+        probe: None,
+    };
+    let mid = 0.5 * (xs[1] + xs[2]);
+    let fall = falls[1].slope(mid);
+    let faces = [
+        flat(vec![
+            line(p(x0, front, 10.0), p(x1, front, 10.0)),
+            line(p(x1, front, 10.0), p(x1, 0.0, 10.0)),
+            near.reversed(),
+            line(p(x0, 0.0, 10.0), p(x0, front, 10.0)),
+        ]),
+        SewFace {
+            loops: vec![vec![
+                near.clone(),
+                line(p(x1, 0.0, 10.0), p(x1, back, z1)),
+                far.reversed(),
+                line(p(x0, back, z0), p(x0, 0.0, 10.0)),
+            ]],
+            surface: SewSurface::Ruled {
+                a: near,
+                b: far.clone(),
+            },
+            probe: Some((p(mid, 10.0, 10.0 - 10.0 * fall), Vec3::new(0.0, fall, 1.0))),
+        },
+        flat(ring(&[
+            p(x1, front, 0.0),
+            p(x1, back, 0.0),
+            p(x1, back, z1),
+            p(x1, 0.0, 10.0),
+            p(x1, front, 10.0),
+        ])),
+        flat(ring(&[
+            p(x0, front, 10.0),
+            p(x0, 0.0, 10.0),
+            p(x0, back, z0),
+            p(x0, back, 0.0),
+            p(x0, front, 0.0),
+        ])),
+        flat(ring(&[
+            p(x0, front, 0.0),
+            p(x1, front, 0.0),
+            p(x1, front, 10.0),
+            p(x0, front, 10.0),
+        ])),
+        flat(vec![
+            line(p(x1, back, 0.0), p(x0, back, 0.0)),
+            line(p(x0, back, 0.0), p(x0, back, z0)),
+            far,
+            line(p(x1, back, z1), p(x1, back, 0.0)),
+        ]),
+        flat(ring(&[
+            p(x0, front, 0.0),
+            p(x0, back, 0.0),
+            p(x1, back, 0.0),
+            p(x1, front, 0.0),
+        ])),
+    ];
+    let doc = Document::default();
+    let slab = sew(&faces, mm(1e-6), &PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let hole = cylinder(
+        &up(Point3::new(0.0, -8.0, -1.0)),
+        mm(5.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = boolean(
+        &slab,
+        &hole,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let rim = edges(&b, |q| {
+        (scx_num::fmath::hypot(q.x, q.y + 8.0) - 5.0).abs() < 1e-7 && q.z > 9.0
+    });
+    assert_eq!(rim.len(), 1);
+    (b, rim)
+}
+
+/// What a ball of 10.5 past the slab's thickness takes off the hole's rim there, the round cut
+/// at the slab's own faces: its column height over the ring from the hole to the contact,
+/// summed by midpoints over `n` steps of the ball's own angle and `2 n` round the hole.
+fn off_the_slab(xs: [f64; 4], falls: [Fall; 3], n: u32) -> f64 {
+    let (d, w) = (10.5_f64, 110.0_f64.sqrt());
+    let (dq, da) = (
+        scx_num::fmath::asin(w / d) / f64::from(n),
+        core::f64::consts::PI / f64::from(n),
+    );
+    let mut sum = 0.0;
+    for i in 0..n {
+        let q = (f64::from(i) + 0.5) * dq;
+        let rho = 5.0 + w - d * scx_num::fmath::sin(q);
+        let round = 10.0 - d + d * scx_num::fmath::cos(q);
+        let ring = rho * d * scx_num::fmath::cos(q) * dq * da;
+        for j in 0..2 * n {
+            let t = (f64::from(j) + 0.5) * da;
+            let (x, y) = (
+                rho * scx_num::fmath::cos(t),
+                rho * scx_num::fmath::sin(t) - 8.0,
+            );
+            if x < xs[0] || x > xs[3] {
+                continue;
+            }
+            let k = usize::from(x > xs[1]) + usize::from(x > xs[2]);
+            let top = 10.0 - y.max(0.0) * falls[k].slope(x);
+            sum += (top - round).max(0.0) * ring;
+        }
+    }
+    sum
+}
+
+/// The hole's rim of a [`falling_slab`] rounded 10.5, whose contact circle, 15.49 about the
+/// hole, crosses the line `y = 0` at `x = -13.27` and `13.27`.
+fn falling_rim_round(
+    xs: [f64; 4],
+    falls: [Fall; 3],
+    proofs: Proofs,
+) -> Result<f64, scx_blend::InsertError> {
+    let (b, rim) = falling_slab(xs, falls);
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = blend_with(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Radius(mm(10.5)),
+            section: Section::Circle,
+        }],
+        &BlendOptions {
+            edge_overflow: EdgeOverflow::KeepEdges,
+            ..BlendOptions::default()
+        },
+        &mut cx,
+    )?
+    .done
+    .body;
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{proofs:?}: {report:?}");
+    assert!(report.list.is_empty(), "{proofs:?}: {:?}", report.list);
+    Ok(vol(&b) - vol(&made))
+}
+
+/// No fall: the wall runs straight on from the flat.
+const LEVEL: Fall = Fall {
+    k: 0.0,
+    from: 0.0,
+    at: 0.0,
+};
+
+/// A fall from nothing at `from` to 0.4 at `to`, running smoothly out of [`LEVEL`].
+fn growing(from: f64, to: f64) -> Fall {
+    Fall {
+        k: 0.4 / ((to - from) * (to - from)),
+        from,
+        at: 0.0,
+    }
+}
+
+/// Row PF6114 (t2 1222mB): an edge smooth where the ball meets it and sharp at its middle. The
+/// flat runs on into the wall over the edge's first span and folds past it, so a ball whose
+/// contact crosses that span would roll on: not made, whether the edge's ends lie past the
+/// contact, one of them short of it, or the whole edge (the middle's fold 0.1 rad there).
+#[test]
+fn a_rim_round_onto_a_wall_smooth_where_it_is_met_and_sharp_at_its_middle_is_a_roll_over() {
+    for (what, xs) in [
+        ("ends out", [-30.0, 14.0, 42.0, 70.0]),
+        ("one end in", [-9.0, 14.0, 42.0, 70.0]),
+        ("whole edge in", [-12.0, -4.0, 4.0, 12.0]),
+    ] {
+        let fall = growing(xs[1], xs[3]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let e = falling_rim_round(xs, [LEVEL, fall, fall], proofs).unwrap_err();
+            assert!(rolls_over(&e), "{what} {proofs:?}: {e:?}");
+        }
+    }
+}
+
+/// The controls: an edge sharp all along the part the ball reaches builds, cut at its crease,
+/// Full clean and to the volume summed from the ball's own shape: folded alike all along or by
+/// a fold that varies, its ends past the contact or the whole edge inside; and one whose smooth
+/// span lies past the contact, folded by 3e-3 rad where that crosses it. The varying edge past
+/// the contact has spans of 10, 10 and 20, so its net's speed jumps at a knot in the band.
+#[test]
+fn a_rim_round_over_an_edge_sharp_wherever_it_is_met_is_cut_at_its_crease() {
+    let even = Fall { at: 0.3, ..LEVEL };
+    let varying = Fall {
+        k: 4e-5,
+        from: -80.0,
+        at: 0.0,
+    };
+    let late = growing(-20.0, 60.0);
+    for (what, xs, falls) in [
+        ("even, ends out", [-30.0, 0.0, 30.0, 60.0], [even; 3]),
+        ("even, edge in", [-12.0, -4.0, 4.0, 12.0], [even; 3]),
+        ("varying, ends out", [-20.0, -10.0, 0.0, 20.0], [varying; 3]),
+        ("varying, edge in", [-12.0, -4.0, 4.0, 12.0], [varying; 3]),
+        (
+            "smooth past the contact",
+            [-60.0, -20.0, 20.0, 60.0],
+            [LEVEL, late, late],
+        ),
+    ] {
+        let want = off_the_slab(xs, falls, 1500);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let took = falling_rim_round(xs, falls, proofs).unwrap();
+            assert!(
+                (took - want).abs() < 5e-3,
+                "{what} {proofs:?}: {took} {want}"
+            );
+        }
     }
 }
