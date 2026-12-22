@@ -168,8 +168,8 @@ fn the_rod_cut_by_the_tilted_plane_is_its_closed_form() {
         assert!(off.abs() < 1e-9, "{what}: {off}");
         let rims: Vec<_> = cut
             .loops()
-            .flat_map(|l| l.uses())
-            .map(|u| u.edge())
+            .flat_map(scx_brep::Loop::uses)
+            .map(scx_brep::Use::edge)
             .collect();
         let [rim] = rims.as_slice() else {
             panic!("{what}: {} rim edges", rims.len());
