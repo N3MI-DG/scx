@@ -232,7 +232,7 @@ point seam_260_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid, 4304.522869
 
 point ring_seam_0
-  note Four slots round the wall, the seam ending on the cut's curved edge. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam ending on the cut's curved edge. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx builds, 19 faces, 4233.9457; the pin builds, 19 faces, 4233.9457.
   mode sample
   param blend round
   param nurbs off
@@ -245,7 +245,7 @@ point ring_seam_0
   expect match
 
 point ring_seam_0_nurbs
-  note NURBS twin of ring_seam_0: Four slots round the wall, the seam ending on the cut's curved edge. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_0: Four slots round the wall, the seam ending on the cut's curved edge. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx builds, 19 faces, 4233.9457; the pin builds, 19 faces, 4233.9457.
   mode sample
   param blend round
   param nurbs on
@@ -258,7 +258,7 @@ point ring_seam_0_nurbs
   expect match
 
 point ring_seam_83
-  note Four slots round the wall, the seam at 83 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 83 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -273,7 +273,7 @@ point ring_seam_83
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":11,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point ring_seam_83_nurbs
-  note NURBS twin of ring_seam_83: Four slots round the wall, the seam at 83 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_83: Four slots round the wall, the seam at 83 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7121
   mode sample
   param blend round
@@ -290,7 +290,7 @@ point ring_seam_83_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_84
-  note Four slots round the wall, the seam at 84 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 84 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -305,7 +305,7 @@ point ring_seam_84
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":11,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point ring_seam_84_nurbs
-  note NURBS twin of ring_seam_84: Four slots round the wall, the seam at 84 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_84: Four slots round the wall, the seam at 84 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7121
   mode sample
   param blend round
@@ -322,7 +322,7 @@ point ring_seam_84_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_85
-  note Four slots round the wall, the seam at 85 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 85 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_mitre; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -337,7 +337,7 @@ point ring_seam_85
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point ring_seam_85_nurbs
-  note NURBS twin of ring_seam_85: Four slots round the wall, the seam at 85 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_85: Four slots round the wall, the seam at 85 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses TooLarge.
   row PF6147
   mode sample
   param blend round
@@ -354,7 +354,7 @@ point ring_seam_85_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_86
-  note Four slots round the wall, the seam at 86 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 86 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_mitre; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -369,7 +369,7 @@ point ring_seam_86
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point ring_seam_86_nurbs
-  note NURBS twin of ring_seam_86: Four slots round the wall, the seam at 86 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_86: Four slots round the wall, the seam at 86 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses TooLarge.
   row PF6147
   mode sample
   param blend round
@@ -386,7 +386,7 @@ point ring_seam_86_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_87
-  note Four slots round the wall, the seam at 87 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 87 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_mitre; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -401,7 +401,7 @@ point ring_seam_87
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point ring_seam_87_nurbs
-  note NURBS twin of ring_seam_87: Four slots round the wall, the seam at 87 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_87: Four slots round the wall, the seam at 87 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses TooLarge.
   row PF6147
   mode sample
   param blend round
@@ -418,7 +418,7 @@ point ring_seam_87_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_88
-  note Four slots round the wall, the seam at 88 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 88 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_mitre; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -433,7 +433,7 @@ point ring_seam_88
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point ring_seam_88_nurbs
-  note NURBS twin of ring_seam_88: Four slots round the wall, the seam at 88 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_88: Four slots round the wall, the seam at 88 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses TooLarge.
   row PF6147
   mode sample
   param blend round
@@ -450,7 +450,7 @@ point ring_seam_88_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_91
-  note Four slots round the wall, the seam at 91 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 91 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_trim; the pin refuses BlendFailed.
   row PF7121
   mode sample
   param blend round
@@ -465,7 +465,7 @@ point ring_seam_91
   scx {"area":null,"kind":"defect","name":"blend_trim","node":11,"outcome":"blend_trim","rank":0,"volume":null}
 
 point ring_seam_91_nurbs
-  note NURBS twin of ring_seam_91: Four slots round the wall, the seam at 91 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_91: Four slots round the wall, the seam at 91 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses BlendFailed.
   row PF6147
   mode sample
   param blend round
@@ -480,7 +480,7 @@ point ring_seam_91_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":11,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point ring_seam_93
-  note Four slots round the wall, the seam at 93 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 93 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_trim; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -495,7 +495,7 @@ point ring_seam_93
   scx {"area":null,"kind":"defect","name":"blend_trim","node":11,"outcome":"blend_trim","rank":0,"volume":null}
 
 point ring_seam_93_nurbs
-  note NURBS twin of ring_seam_93: Four slots round the wall, the seam at 93 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_93: Four slots round the wall, the seam at 93 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses BlendFailed.
   row PF6147
   mode sample
   param blend round
@@ -512,7 +512,7 @@ point ring_seam_93_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_95
-  note Four slots round the wall, the seam at 95 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 95 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_trim; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -527,7 +527,7 @@ point ring_seam_95
   scx {"area":null,"kind":"defect","name":"blend_trim","node":11,"outcome":"blend_trim","rank":0,"volume":null}
 
 point ring_seam_95_nurbs
-  note NURBS twin of ring_seam_95: Four slots round the wall, the seam at 95 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_95: Four slots round the wall, the seam at 95 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses Status.
   row PF6147
   mode sample
   param blend round
@@ -544,7 +544,7 @@ point ring_seam_95_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_98
-  note Four slots round the wall, the seam at 98 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 98 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_trim; the pin refuses BlendFailed.
   row PF7121
   mode sample
   param blend round
@@ -559,7 +559,7 @@ point ring_seam_98
   scx {"area":null,"kind":"defect","name":"blend_trim","node":11,"outcome":"blend_trim","rank":0,"volume":null}
 
 point ring_seam_98_nurbs
-  note NURBS twin of ring_seam_98: Four slots round the wall, the seam at 98 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_98: Four slots round the wall, the seam at 98 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses BlendFailed.
   row PF6147
   mode sample
   param blend round
@@ -574,7 +574,7 @@ point ring_seam_98_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":11,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point ring_seam_100
-  note Four slots round the wall, the seam at 100 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 100 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_seam_crossed; the pin refuses Status.
   row PF7121
   mode sample
   param blend round
@@ -589,7 +589,7 @@ point ring_seam_100
   scx {"area":null,"kind":"unsupported","name":"blend_seam_crossed","node":11,"outcome":"blend_seam_crossed","rank":0,"volume":null}
 
 point ring_seam_100_nurbs
-  note NURBS twin of ring_seam_100: Four slots round the wall, the seam at 100 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_100: Four slots round the wall, the seam at 100 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses Status.
   row PF6147
   mode sample
   param blend round
@@ -604,7 +604,7 @@ point ring_seam_100_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":11,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point ring_seam_101
-  note Four slots round the wall, the seam at 101 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 101 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_seam_crossed; the pin refuses Status.
   row PF7121
   mode sample
   param blend round
@@ -619,7 +619,7 @@ point ring_seam_101
   scx {"area":null,"kind":"unsupported","name":"blend_seam_crossed","node":11,"outcome":"blend_seam_crossed","rank":0,"volume":null}
 
 point ring_seam_101_nurbs
-  note NURBS twin of ring_seam_101: Four slots round the wall, the seam at 101 degrees running through the round's band; every line of the wall meets a slot, so no turn clears it. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_101: Four slots round the wall, the seam at 101 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses Status.
   row PF6147
   mode sample
   param blend round
@@ -634,7 +634,7 @@ point ring_seam_101_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":11,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point ring_seam_180
-  note Four slots round the wall, the seam on the far side. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam on the far side. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx builds, 18 faces, 4233.9457; the pin builds, 18 faces, 4233.9457.
   mode sample
   param blend round
   param nurbs off
@@ -647,7 +647,7 @@ point ring_seam_180
   expect match
 
 point ring_seam_180_nurbs
-  note NURBS twin of ring_seam_180: Four slots round the wall, the seam on the far side. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_180: Four slots round the wall, the seam on the far side. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx builds, 18 faces, 4233.9457; the pin builds, 18 faces, 4233.9457.
   mode sample
   param blend round
   param nurbs on
@@ -660,7 +660,7 @@ point ring_seam_180_nurbs
   expect match
 
 point ring_seam_265
-  note Four slots round the wall, the seam at 265 degrees running through the round's band, where both kernels build. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 265 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx builds, 18 faces, 4233.9457; the pin builds, 18 faces, 4233.9457.
   mode sample
   param blend round
   param nurbs off
@@ -673,7 +673,7 @@ point ring_seam_265
   expect match
 
 point ring_seam_265_nurbs
-  note NURBS twin of ring_seam_265: Four slots round the wall, the seam at 265 degrees running through the round's band, where both kernels build. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_265: Four slots round the wall, the seam at 265 degrees, inside the round's band. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses Status.
   row PF6147
   mode sample
   param blend round
@@ -690,7 +690,7 @@ point ring_seam_265_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_272
-  note Four slots round the wall, the seam at 272 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 272 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_mitre; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -705,7 +705,7 @@ point ring_seam_272
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point ring_seam_272_nurbs
-  note NURBS twin of ring_seam_272: Four slots round the wall, the seam at 272 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_272: Four slots round the wall, the seam at 272 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses TooLarge.
   row PF6147
   mode sample
   param blend round
@@ -722,7 +722,7 @@ point ring_seam_272_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_274
-  note Four slots round the wall, the seam at 274 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 274 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_mitre; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -737,7 +737,7 @@ point ring_seam_274
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point ring_seam_274_nurbs
-  note NURBS twin of ring_seam_274: Four slots round the wall, the seam at 274 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_274: Four slots round the wall, the seam at 274 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_corner_solve; the pin refuses TooLarge.
   row PF6147
   mode sample
   param blend round
@@ -754,7 +754,7 @@ point ring_seam_274_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_276
-  note Four slots round the wall, the seam at 276 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 276 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -769,7 +769,7 @@ point ring_seam_276
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":11,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point ring_seam_276_nurbs
-  note NURBS twin of ring_seam_276: Four slots round the wall, the seam at 276 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_276: Four slots round the wall, the seam at 276 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7121
   mode sample
   param blend round
@@ -786,7 +786,7 @@ point ring_seam_276_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_277
-  note Four slots round the wall, the seam at 277 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note Four slots round the wall, the seam at 277 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin builds, 18 faces, 4233.9457.
   row PF7121
   mode sample
   param blend round
@@ -801,7 +801,7 @@ point ring_seam_277
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":11,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point ring_seam_277_nurbs
-  note NURBS twin of ring_seam_277: Four slots round the wall, the seam at 277 degrees ending on the cut's curved edge beside its corner; it is in pieces and is not turned away. The solid is the same at every seam: 4233.945700 mm3, 18 faces.
+  note NURBS twin of ring_seam_277: Four slots round the wall, the seam at 277 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7121
   mode sample
   param blend round
@@ -818,7 +818,7 @@ point ring_seam_277_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_90_5_r1_45
-  note Four slots round the wall, round 1.45, the seam at 90.5 degrees: scx turns it to 96.1, into the round, and the body is invalid. The pin builds 4268.4047.
+  note Four slots round the wall, the round 1.45, the seam at 90.5 degrees. scx turns the seam further into the band. Recorded: scx builds an invalid body, 18 faces, 4268.4047; the pin builds, 18 faces, 4268.4047.
   row PF7144
   mode sample
   param blend round
@@ -833,7 +833,7 @@ point ring_seam_90_5_r1_45
   scx {"area":1877.8853752071802,"edges":39,"faces":18,"outcome":"invalid","rank":1,"vertices":26,"volume":4268.404742697746}
 
 point ring_seam_90_5_r1_45_nurbs
-  note NURBS twin of ring_seam_90_5_r1_45: Four slots round the wall, round 1.45, the seam at 90.5 degrees: scx turns it to 96.1, into the round, and the body is invalid. The pin builds 4268.4047.
+  note NURBS twin of ring_seam_90_5_r1_45: Four slots round the wall, the round 1.45, the seam at 90.5 degrees. Recorded: scx refuses blend_mitre; the pin refuses BlendFailed.
   row PF7144
   mode sample
   param blend round
@@ -851,7 +851,7 @@ point ring_seam_90_5_r1_45_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_90_5_r1_5
-  note Four slots round the wall, round 1.5, the seam at 90.5 degrees: scx turns it into the round and the body is invalid. The pin builds 4265.6977.
+  note Four slots round the wall, the round 1.5, the seam at 90.5 degrees. scx turns the seam further into the band. Recorded: scx builds an invalid body, 18 faces, 4265.6977; the pin builds, 18 faces, 4265.6977.
   row PF7144
   mode sample
   param blend round
@@ -866,7 +866,7 @@ point ring_seam_90_5_r1_5
   scx {"area":1875.9329402951278,"edges":39,"faces":18,"outcome":"invalid","rank":1,"vertices":26,"volume":4265.697746932547}
 
 point ring_seam_90_5_r1_5_nurbs
-  note NURBS twin of ring_seam_90_5_r1_5: Four slots round the wall, round 1.5, the seam at 90.5 degrees: scx turns it into the round and the body is invalid. The pin builds 4265.6977.
+  note NURBS twin of ring_seam_90_5_r1_5: Four slots round the wall, the round 1.5, the seam at 90.5 degrees. Recorded: scx refuses blend_mitre; the pin refuses BlendFailed.
   row PF7144
   mode sample
   param blend round
