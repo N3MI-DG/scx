@@ -117,6 +117,10 @@ pub(crate) struct Found {
     /// record so taken; and (`crate::curves`, row PF4439) the edges whose tests 12 and 14 the
     /// pin's sampled minimiser read under `Proofs::Sample`.
     pub(crate) unchecked: Vec<(EdgeId, Owed)>,
+    /// Whether an item asked for more than its share of the budget, whatever its entry then
+    /// says or if it has none ([`Findings::ran_short`](crate::Findings::ran_short)): the
+    /// boundaries' pairs and the orders about an edge tell it here.
+    pub(crate) short: bool,
 }
 
 /// How [`run`] answers a gap whose record is [`Basis::Deferred`] (module doc).

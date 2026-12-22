@@ -147135,3 +147135,140 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
 - Landed apart from PF6407 (whose branch these figures were measured on; the twin's need it).
 - Test: scx-surface `a_spans_progress_does_not_fall_far_from_the_origin`.
 - sampled: none. retries: none. slow-downs: none.
+
+## PF6901 as built (12-22, torus-slit-1 and -2): the check's band did not see an edge across the period
+
+**The case.** Both rims of the slit round a torus's tube (half 5 degrees, zA 6.15) chamfered just past `s* = 1.412942`, from 1.413 to 1.44: the full check left the torus against each bevel undecided. (At 1.413 the body also had a pcurve off its edge, a separate cause: PF6984.)
+
+- The two bevels' rails pass each other at the tube's lowest line, `2 (s - s*)` apart. On the torus one lies near `u = 0.5` and the other near `1.5`.
+- The band beside a rail is a tube, by its formula about 0.058 mm wide here (not read out). Where that proves at no count, a narrow tube is tried, each piece cut to half its gap to the face's other edges (PF2563). The claims are proved on the periodic cover; the sizing read the other edges only where they are stored. So under a gap of 0.058 mm (s below about 1.442) no piece at the lowest line proved, the pair was asked whole along the rail, and the intersector refused.
+- `narrowed` now reads each other edge at its moves by whole periods too, as the claims do. Sizing only; the proof is unchanged.
+
+**Cost** of the full check of the result (instructions:u, release, best of 3, main / with this and PF6984): Sample 1.42 63.94 / 58.82 G, 1.2 and 1.5 unchanged; Prove 1.413 61.38 / 56.97 G, 1.42 62.31 / 57.43 G. Sample at 1.413 58.27 / 60.03 G (+3 %, two pairs now decided).
+
+Tests: `tube::a_narrow_tube_clears_the_boundary_beside_it_and_shrinks_with_its_piece` (a piece across the period), `groove_on_host::a_slit_torus_past_the_closing_size_is_decided_under_sample`.
+
+sampled: none. retries: none. pin-shape: none.
+
+## PF6831 as built (2026-12-22): a tie by a lens says whether it is proved
+
+- Fault: `scx_brep::radial_tie::lens_tied` orders two faces at an edge of three or more fins by their bends where the lens between them is
+  thinner than the reach. For a torus, a NURBS or a procedural surface the bend's change over the lens is an estimate, and so was the bend's
+  move between the sample and the edge for every surface. It answered yes or no, so Prove rested on estimates that nothing recorded.
+- The move on a quadric is a bound now, derived at `radial_tie`: `(4 + 3 T) k^2 rho` where `k rho (1 + T)^2 <= 1/16`. The allowance is
+  unchanged, so no order changes.
+- `lens_tied` returns `Lens::Proved` or `Lens::Estimated`, and an estimated one owes `LensBends` (81, pending). Recorded:
+  - `Draft::order_fins` and the finish's radial check, at body level (`Brep::noted`), so no edge's record changes a later route;
+  - `Draft::radial_order` returns it, and the Boolean's `sole_links`, which joins shells by the order, notes it on the draft;
+  - scx-check lists the edge in `Findings::unchecked` under every mode; the contract, which gives no warnings, takes such an order only from a
+    body that notes it (`EdgeUndecided` otherwise);
+  - the Boolean's fold of two sections (`walls_in_order`) is the sampled decision `WallsOrder` already, whose proof owed names the lens tie.
+- Not covered: directions within their spread are ordered by their bends with the same allowance (`bend_spread`, the contract's `slack`),
+  an estimate on a torus, NURBS or procedural surface that no reader records.
+- Tests: scx-brep `a_cones_bend_moves_by_less_than_its_allowance_where_it_is_still`, `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`;
+  scx-stitch `a_sheet_ordered_by_an_estimated_lens_owes_its_proof`.
+- sampled: `LensBends` (pending). retries: none. slow-downs: scx-check reads each untied pair's lens once more on an edge of three or more fins.
+- Pin route: none, the pin has no such rule.
+
+## PF6972 as built (2026-12-22): faces within their spread, ordered by an estimate, say so
+
+- Fault: faces round an edge of three or more fins that leave within their spread are ordered by their bends, with an allowance for the
+  bends' move that is an estimate off the quadrics. Nothing recorded it, so Prove rested on it.
+- Shown by a body: a NURBS sheet stitched to a block's edge, leaving along its front face and bending out of it (the third turn of
+  scx-stitch `a_sheet_ordered_by_an_estimated_lens_owes_its_proof`).
+- `scx_brep::radial_tie::spread_tied`: the order is proved where the gap read and the spread together make a lens under the reach by bounds
+  alone (PF6831), and owes `LensBends` anywhere else, on a quadric too. It decides no order, so none changes.
+- Recorded as PF6831 does: by `Draft::radial_order` (so `order_fins` and the Boolean's `sole_links`) and by the finish, at body level. The
+  contract takes such an order only from a body that notes it. Full decides such a pair by the faces' sections, or leaves it undecided, and
+  lists nothing new.
+- Tests: the one above, and scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
+- sampled: `LensBends` (pending). retries: none. slow-downs: one closed form a tied pair on an edge of three or more fins, at the order, the
+  finish and the contract. Pin route: none, the pin has no such rule.
+
+## PF6831, second slice as built (2026-12-22): an order wrong by an estimate is not proved wrong
+
+- Fault (review 1222mS): the basis was carried where the order was found right and dropped where it was found wrong. scx-check's
+  `radial::one` gave `Finding::RadialOrder` for a ring that a lens of estimated bends puts out of order, before it lists what the edge owes;
+  the contract's `structure` answered `Broken(EdgeNotRadial)` before `along` reads the body's note.
+- scx-check: such a ring is `Undecided::RadialOrder` (`Why::Tangent`), under every mode, where the fins may turn once with the estimated pairs
+  read the other way (`may_turn_once`). A ring out of order whichever way they lie, or by a lens proved on quadrics, is found as before.
+- The contract: `is_radial` is `ring` and answers `InOrder`, `Estimated(owed)` or `Out`. An estimated one is `EdgeUndecided`,
+  whatever the body notes (review 1222oQ): a note is the whole body's, and names neither the edge nor the way the estimate went there. So for a
+  lens and for faces within their spread (PF6972). An order found right by an estimate still needs the note. Bends that part by no more than
+  their slack stay `Broken`: the contract asks for an order.
+- A mixed ring: `sides::tie_angles` and `ball::tie_angles` read an untied pair by its directions though it was a lens; they read it by the lens
+  rule now, as the untied ring does. `sections::tie_angles` reads every pair past the band and needs no estimate.
+- The finish still refuses an order its estimate says is wrong, as the build orders by the same one, but says which it is. `check::radial::order`
+  keeps a second lower bound on the turn with each estimated pair at its best (one face just past the other, less the lens's shift of its
+  neighbour's gap). Over a turn by that one too, it is `GeometryCause::RadialOrder`, a proof as before. Over a turn by the first alone, it is
+  `GeometryCause::RadialOrderEstimated` (`radial_order_estimated`) with the edge, the parameter and the proof owed.
+- Tests: scx-check `a_ring_out_of_order_by_an_estimated_lens_is_undecided` (beside the quadric control, three modes),
+  `an_order_wrong_by_an_estimate_alone_is_not_proved_wrong` (lens and spread), `a_lens_beside_a_tie_is_read_by_its_bends` (the mixed ring), and on
+  bodies, `an_order_wrong_by_an_estimated_lens_is_undecided` (the finish's two causes, the contract with and without the note, Full) and
+  `a_note_from_another_edge_decides_no_order`; scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
+- sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.
+
+## PF6158 as built (12-22): every edge of a box on a torus rounded by the ball asked
+
+A torus (20, 5) less the box `|x|, |y| < 16`; in one blend its 16 cut curves rounded `r`, its 4 upright edges `k`. scx cut the
+upright round at a constant height, so its round never had the radius asked (1.2 mm3 over at 1 and 1).
+
+- **Route.** `corner::saddle::rolled` takes the concave edge as the odd one too: the uprights first, then the ball inside the
+  torus rolls along the cut curves and round the upright rounds' cylinders, as a sphere under a box does the other way round
+  (PF6218).
+- **The ask named.** Each pass over a shortened list of asks names its refusal by the caller's list (`insert::asks_as_given`)
+  before a fit is tried on that ask: with the uprights asked first, the curves' refusal named the uprights.
+- **Ribs.** A join's rib is read for slipping at its pcurve's image, not at equal parameters, and also where it is run back along
+  its edge. Where no fit is proved the slipped line stays, as the pin's, for the gap check to judge.
+- **Cut stations.** A station's plane can hold another ball, across a small upright round. A station found a cut is judged again by
+  the ball grown from the edge, from 1/2^10 of the size by the root of 2 (`Judge::edges_own_keeps`).
+- **Seeds past a run's end.** At `r` 0.5, `k` 0.25 Prove refused `Undecided` at a station 1.7e-4 off its root. The march's last
+  span there is 2.1e-15 long, and `leave::seed` read its cubic 1.6e-6 past it: the controls' last bits times (8e8)^3, a start up
+  to 5e11 off the rail. Past a span the seed now goes on along the tangent, as the march's own.
+- **A crossing's window.** The same blend was then refused `Rib`. A run traced again up to the crossing it ended at has a bracket
+  about 3e-16 wide there; the window doubled from that width six times stayed inside the 7e-13 the station encloses its foot to, so
+  no sign was proved and the leave was refused `NoCrossing`. Where a sign at an end is undecided the window now opens by the width
+  of the value's enclosure over its rate along the rail, both the station's own, and no farther than the trace's tolerance
+  (`Leaver::unresolved`). That reach is a local estimate and only proposes where to look: the signs at the window's ends, the root
+  and the crossings' order are still checked.
+- **Sampled knots.** A sampled net's knot takes its series only to the coefficients it stores (`net::sampled_order`).
+- **The ball folds.** The ball's centre needs `2 r <= 25 - 16 sqrt 2 + k (sqrt 2 - 1)`; its round folds before that, where `r`
+  times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls without folding: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
+  at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`: scx does not build it there.
+- **A gap, open** (row PF7108). Between the folding and the size at which no ball stands at the corner, `r <= (25 - sqrt 2 half) / (3 - sqrt 2)`
+  with every edge at one size, a sound body exists: the rounds trimmed against each other in a crease. The pin builds it where `r`
+  times the curvature is little over 1 (volume within 2e-4 of the opening by the ball at six settings, 16.5 / 0.75: 6993.9837). At 1.7 to
+  3.2 times its volume is 0.0015 to 0.9 over. scx built a body of another volume at all nine (0.03 to 8.0 over); it refuses them now.
+- **The size named.** A refusal of one ask's ball names that ask's size; it is built once beside the other asks as asked
+  (`insert::at_named_fit`), where every ask was taken down together, or none was tried when their sizes differed.
+- **Every edge in one ask** (row PF7081). The uprights shrink with the curves, so the ball folds again at the size named, and names a
+  smaller one. Two such answers give the rate the limit falls at; the next size tried is a thousandth under where the two meet
+  (`insert::meeting`), at most 8 builds, and the first that builds is named. That it is the largest is read, not proved. By hand the
+  largest one size is 1.231 at half 16, 0.978 at 16.25, 0.724 at 16.5, 0.468 at 16.75 and 0.211 at 17. Above 17.204 no size rolls without folding: the cut edge
+  itself, with a round as small as wished, bends so that `r` times the curvature stays over 1. The refusal names no size there.
+- **Before** (row PF7081, half 16.5, 1.5): the top's rounds ran through the bottom's, a body with 8 `LoopsCross`. The pin refuses it.
+- **Lab.** `corner_1` and `corner_half` match the pin. `groove_tip_in_sphere` / `chamfer_runs_round_nurbs` is refused
+  `blend_mitre`, not `blend_too_large`: with the second reading of a cut station off it is `blend_too_large` again. No size was too
+  large there (its analytic form builds).
+
+| r / k | mode | volume | rolling ball |
+|---|---|---|---|
+| 0.5 / 0.25 | Sample | held to 1e-8 | 7578.508844199 |
+| 0.5 / 0.25 | Prove | held to 1e-8 | 7578.508844199 |
+| 0.5 / 0.5 | Prove | 7579.967341955 | 7579.967341953 |
+| 0.5 / 1 | Prove | 7585.899909978 | 7585.899909972 |
+| 1 / 0.9 | Prove | 7543.340989584 | 7543.340989579 |
+| 1 / 1 | both | held to 1e-8 | 7545.050625303 |
+| 1 / 1.5 | Prove | 7556.378010286 | 7556.378010283 |
+
+The truth is `2 z dx^dy` over the torus outside the contact and over the arcs between the contacts (Gauss-Legendre).
+
+Cost, Sample (op less no-op, instructions on one performance core, scx release; pin 4ea5c83307 certifying off). The third column
+is without the sampled knots' change, the fourth with it:
+
+| r / k | main 331fde3173 | knots to order 5 | branch | pin | branch / pin |
+|---|---|---|---|---|---|
+| 1 / 1 | 14.79G | 17.06G | 14.16G | 9.08G | 1.56 |
+| 0.5 / 0.5 | 15.37G | 17.99G | 15.07G | 8.52G | 1.77 |
+| 0.5 / 1 | 14.62G | 17.89G | 15.16G | 8.68G | 1.75 |
+| 0.5 / 0.25 | 13.60G | 19.29G | 16.34G | 48.47G, refused | - |

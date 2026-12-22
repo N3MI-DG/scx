@@ -2346,8 +2346,8 @@ fn traced_mitre(
             // Prove and Defer (the march then tried, RD48); under Sample the rib is traced
             // between the side point and the rails' crossing `c` as the pin's intersector
             // traces with "Certify geometry" off (row PF4442), both ends kept as given: the rib
-            // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
-            // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
+            // ends at the middle of `c`'s feet on the two nets, its gap to the shared rails
+            // bounded by the merge reach below
             let tol = within.mm();
             // the branch's way from the side point to the crossing: its derivative there, its
             // sign from which of the two comes first along the branch
@@ -2381,6 +2381,15 @@ fn traced_mitre(
             over = rib.domain();
             let rib = Curve::Nurbs(Arc::new(rib));
             side = rib.point(over.min());
+            // the rib's end is the rails' crossing: both shared rails end there, so neither may
+            // stand farther off it than they may off each other (row `PF6158`)
+            let end = rib.point(over.max());
+            for rail in [n.rails[0][0], n.rails[1][0]] {
+                let (_, off) = rail_foot(rail, end, budget, stop)?;
+                if !(off <= reach) {
+                    return Err(CornerError::Trace(SsiError::Uncertified { at: end }));
+                }
+            }
             retraced = Some((rib, on));
         }
         let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;

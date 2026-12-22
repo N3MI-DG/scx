@@ -390,7 +390,7 @@ point edges_vertical_nurbs
   expect match
 
 point edges_both
-  note The 10 mm square box's junction and vertical edges rounded 3 (was sphere_box_corner both): one convex and two concave rounds at one corner. scx rolls the junction round the upright rounds, the truth 4734.264041871 (docs/12 pin-sphere-box-mixed-corner-not-rolled); the pin's corner patch is 7.9 over. Known until the lab can expect a truth (PF6093).
+  note The 10 mm square box's junction and vertical edges rounded 3 (was sphere_box_corner both): one convex and two concave rounds at a corner. scx rolls the junction round the upright rounds. Truth: edges_all's 4675.087043518 plus what its top rounds take, 144 (1 - pi/4) + 9 pi = 59.176998353. The pin's corner patch is 7.9 over.
   row PF5932
   mode sample
   param angle 0.0
@@ -407,8 +407,7 @@ point edges_both
   param top_fillet 0.5
   param w 10.0
   pin {"area":1472.2941574405306,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148230707}
-  expect known
-  scx {"area":1472.1701739951925,"edges":45,"faces":19,"outcome":"warned","rank":3,"vertices":27,"volume":4734.264043306959}
+  expect truth 4734.264041871 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_nurbs
   note NURBS twin of edges_both: the 10 mm box's junction and vertical edges rounded 3: one convex and two concave rounds at a corner. Truth 4734.264041871, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 7.9 over (docs/12). Known until the lab can expect a truth (PF6093).
@@ -433,7 +432,7 @@ point edges_both_nurbs
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
 
 point edges_all
-  note Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all). scx rolls the junction round the upright rounds, the truth 4675.087043517724 (docs/12 pin-sphere-box-mixed-corner-not-rolled); the pin's corner patch is 7.9 over. Known until the lab can expect a truth (PF6093).
+  note Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all). scx rolls the junction round the upright rounds. Truth derived in docs/12 pin-sphere-box-mixed-corner-not-rolled (the band and the opened box integrated); the pin's corner patch is 7.9 over.
   row PF5932
   mode sample
   param angle 0.0
@@ -450,8 +449,7 @@ point edges_all
   param top_fillet 0.5
   param w 10.0
   pin {"area":1423.418047243129,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941498607595}
-  expect known
-  scx {"area":1423.2940637990396,"edges":57,"faces":27,"outcome":"warned","rank":3,"vertices":31,"volume":4675.087044953884}
+  expect truth 4675.087043517724 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_nurbs
   note NURBS twin of edges_all: every edge of the 10 mm box rounded 3, the top edges in the same blend. Truth 4675.087043517724, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 7.9 over (docs/12). Known until the lab can expect a truth (PF6093).

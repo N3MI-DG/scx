@@ -143,6 +143,21 @@ pub(super) const FOURTH: usize = 4;
 /// The coefficients a span end's series is taken to: those its certificate reads from the
 /// end (`FOURTH..K - 1`; the last, `K - 1`, it takes over the span).
 const KNOT_ORDER: usize = K - 1;
+
+/// The coefficients a sampled span end's series is taken to: it stores the control points and
+/// their first derivative and bounds nothing by a higher one (row `PF6158`). A touch circle's
+/// centre is read by its derivative, whose own first needs the second; a Gⁿ section keeps the
+/// proved order, which its derivatives of the feet read.
+///
+/// perf: all of a torus-box's edges rounded 0.5 (1490 sampled knots) from 17.99G to 15.07G
+/// instructions, 2M a knot.
+fn sampled_order(blend: &Blend, layout: Layout) -> usize {
+    match layout {
+        Layout::Smooth(_) => KNOT_ORDER,
+        _ if blend.touches() => 3,
+        _ => 2,
+    }
+}
 use ser::D1;
 pub(crate) use ser::Ser;
 
@@ -1962,7 +1977,12 @@ fn series_side(
     let c = if let Some(frame) = frame {
         frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
     } else {
-        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
+        let order = if proved {
+            KNOT_ORDER
+        } else {
+            sampled_order(blend, layout)
+        };
+        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, order)?;
         exact_controls(blend, layout, &sol, origin, memo).ok()?
     };
     let enclose = |c: &[Hom<Ser>]| Enclosed {

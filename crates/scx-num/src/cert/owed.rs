@@ -198,4 +198,5 @@ owed_kinds! {
     LensBound = 79, "lens_bound", "none", pending;
     CrossingNewton = 75, "crossing_newton", "none", pending;
     EditPairs = 77, "edit_pairs", "solidcore::topology::brep::local_operation::refuse_unsound", pending;
+    LensBends = 81, "lens_bends", "none", pending;
 }

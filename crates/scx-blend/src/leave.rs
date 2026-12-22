@@ -1562,6 +1562,9 @@ impl<'l> Leaver<'_, 'l> {
             }
             if round == 0 {
                 reach = reach.max(self.shallow(candidates, forms, &s_in, &s_out, budget)?);
+                for (s, g) in [(&s_in, &g_in), (&s_out, &g_out)] {
+                    reach = reach.max(self.unresolved(forms, s, g, budget)?);
+                }
             }
             s_in = self.station(t_in + back * reach.min(room), budget)?;
             // the outside end too: where a sign there is unproved (the rail meets the surface
@@ -1706,6 +1709,63 @@ impl<'l> Leaver<'_, 'l> {
             let back = g_in.mig() / rate;
             if rate > 0.0 && back.is_finite() {
                 reach = reach.max(back);
+            }
+        }
+        Ok(reach)
+    }
+
+    /// How far along the spine from `s` the forms whose sign there is undecided (`None` in
+    /// `signs`) are told from zero by the station's own proof (row `PF6158`): the width of
+    /// the value's enclosure over the least rate it changes at along the rail there, both
+    /// proved at the station. The window's own width says nothing of that: a run traced again up to a
+    /// crossing it ended at has a bracket two roundings wide (2.7e-16) inside the 7e-13 the
+    /// station encloses its foot to, and doubled from there the window never left it.
+    ///
+    /// No farther than the trace's tolerance along the spine: a rail so nearly along the
+    /// surface across that its station does not place the crossing within that has none to
+    /// read here, and the window stays as it was (`0`, as where every sign is decided or the
+    /// rate is not proved away from zero).
+    ///
+    /// The rate is the one at `s`, so the reach only proposes where to look; the window may
+    /// still be doubled from it. What is found there is decided by the checks after it: the
+    /// signs at the window's ends, the root enclosed between them, and that no crossing comes
+    /// before it.
+    ///
+    /// perf: one knot and one rate per undecided sign at a window's ends, before it is widened.
+    fn unresolved(
+        &self,
+        forms: &[(usize, Gauge<'_>)],
+        s: &Station,
+        signs: &[Option<bool>],
+        budget: &mut Budget,
+    ) -> Result<f64, TraceError> {
+        let mut reach: f64 = 0.0;
+        for (&(_, gauge), sign) in forms.iter().zip(signs) {
+            if sign.is_some() {
+                continue;
+            }
+            let Some(g) = self.value(gauge, s, budget)? else {
+                continue;
+            };
+            let knot = match self.knot(s, Approach::Above, budget) {
+                Ok(knot) => knot,
+                // no one rate at the station (a knot line, a rail standing still)
+                Err(TraceError::Rail { .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            let d = knot.velocity_enclosure();
+            let (Some((u, v)), Some(&du), Some(&dv)) =
+                (self.proved(s), d.get(2 * self.j), d.get(2 * self.j + 1))
+            else {
+                continue;
+            };
+            let Some(rate) = self.rate_over(gauge, [u, v], [du, dv], budget)? else {
+                continue;
+            };
+            let far = (g.hi - g.lo) / rate.mig();
+            let speed = self.blend().spine().jet::<1>(s.t(), Approach::Above).d[0].length();
+            if far * speed <= self.run.tolerance() {
+                reach = reach.max(far);
             }
         }
         Ok(reach)
@@ -1980,17 +2040,30 @@ impl<'l> Leaver<'_, 'l> {
         else {
             return Ok(None);
         };
-        let ([u, v], [du, dv]) = (r.uv(), r.slope());
+        Ok(self
+            .rate_over(form, r.uv(), r.slope(), budget)?
+            .map(|d| (d, r)))
+    }
+
+    /// `g'` along the rail, enclosed, where its foot's parameters are in `[u, v]` and move at
+    /// `[du, dv]`; `None` where it is not finite.
+    fn rate_over(
+        &self,
+        form: Gauge<'_>,
+        [u, v]: [Ivl; 2],
+        [du, dv]: [Ivl; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Ivl>, TraceError> {
         let form = match form {
             Gauge::Form(form) => form,
-            // the foot's own parameter's rate along the rail, enclosed by the sweep
+            // the foot's own parameter's rate along the rail
             Gauge::Iso { axis, .. } => {
                 let d = if axis == 0 { du } else { dv };
-                return Ok(d.is_finite().then_some((d, r)));
+                return Ok(d.is_finite().then_some(d));
             }
-            Gauge::Graph(b) => return Ok(b.slope_over([u, v], [du, dv], budget)?.map(|d| (d, r))),
+            Gauge::Graph(b) => return Ok(b.slope_over([u, v], [du, dv], budget)?),
         };
-        // every piece of the support the sweep's box meets (t2 1218y)
+        // every piece of the support the box meets (t2 1218y)
         let Some(jet) = Patch::jet1_over_pieces(self.surface, u, v, budget)? else {
             return Ok(None);
         };
@@ -2001,7 +2074,7 @@ impl<'l> Leaver<'_, 'l> {
         );
         let g = form.grad(jet.p);
         let d = g.x * dp.x + g.y * dp.y + g.z * dp.z;
-        Ok(d.is_finite().then_some((d, r)))
+        Ok(d.is_finite().then_some(d))
     }
 
     /// Whether the rail is proved clear of `c`'s edge over `met`, widened by its own width on
@@ -2309,8 +2382,8 @@ impl<'l> Leaver<'_, 'l> {
     }
 }
 
-/// Both feet's parameters at `t` from the run's spans: the cubic of the span holding `t`
-/// (or of the nearest span), the seed of a station's Newton.
+/// Both feet's parameters at `t` from the run's spans: the span holding `t` (or the nearest
+/// one) read there ([`seed_on`]), the seed of a station's Newton.
 fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
     let span = spans
         .iter()
@@ -2324,15 +2397,31 @@ fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
     let Some(span) = span else {
         return [Point2::ORIGIN; 2];
     };
-    let [a, b] = span.t();
-    let s = if b > a { (t - a) / (b - a) } else { 0.0 };
+    seed_on(span.t(), span.controls(), t)
+}
+
+/// The rails' points at `t` of the span over `[a, b]` with Bezier `controls`: on the span its
+/// cubics; past an end the line on along the cubics' tangent there, the prediction the march
+/// seeds a station with ([`RailKnot::ahead`]).
+///
+/// The cubics themselves are not read past the span (row `PF6158`): the last span of a march
+/// that closes on a face's edge can be a few last places long (2.1e-15), and its cubic 1.6e-6
+/// past it is its controls' last bits times `(8e8)^3`, a start 5e11 off the rail.
+fn seed_on([a, b]: [f64; 2], controls: [[Point2; 4]; 2], t: f64) -> [Point2; 2] {
+    let at = t.clamp(a.min(b), a.max(b));
+    let s = if b > a { (at - a) / (b - a) } else { 0.0 };
     let r = 1.0 - s;
-    span.controls().map(|[p0, p1, p2, p3]| {
+    controls.map(|[p0, p1, p2, p3]| {
         let w = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
-        Point2::new(
+        let on = Point2::new(
             w[0] * p0.x + w[1] * p1.x + w[2] * p2.x + w[3] * p3.x,
             w[0] * p0.y + w[1] * p1.y + w[2] * p2.y + w[3] * p3.y,
-        )
+        );
+        if at == t || b <= a {
+            return on;
+        }
+        let leg = if t < a { p1 - p0 } else { p3 - p2 };
+        on + leg * (3.0 * (t - at) / (b - a))
     })
 }
 
@@ -2421,12 +2510,144 @@ impl scx_brep::Located for Leave {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-    use super::{first_root, iso, outside_next};
+    use super::{first_root, iso, outside_next, seed_on};
+    use core::f64::consts::FRAC_PI_2;
     use scx_curve::Curve2;
     use scx_num::budget::Budget;
+    use scx_num::fmath;
     use scx_num::interval::Ivl;
+    use scx_num::vector2d::Point2;
+
+    /// Row `PF6158`: a rail `(cos t, sin t)` whose last span is 1e-11 long, seeded 1e-2 past
+    /// either end: the tangent's point, within the arc's sagitta `h^2 / 2` and the slope's
+    /// rounding `3 * 2^-53 h / 1e-11` of the rail's. The span's cubic read there is its
+    /// controls' last bits times 1e27.
+    #[test]
+    fn a_seed_past_a_tiny_span_stays_by_the_rail() {
+        let (h, dt) = (1e-2_f64, 1e-11_f64);
+        let on = |t: f64| Point2::new(fmath::cos(t), fmath::sin(t));
+        let (a, b) = (0.43, 0.43 + dt);
+        let to = |t: f64, by: f64| on(t) + (on(t + FRAC_PI_2) - Point2::ORIGIN) * by;
+        let third = (b - a) / 3.0;
+        let rail = [on(a), to(a, third), to(b, -third), on(b)];
+        for t in [a - h, b + h] {
+            for p in seed_on([a, b], [rail; 2], t) {
+                assert!((p - on(t)).length() < 0.5 * h * h + 1e-6, "{t}: {p:?}");
+            }
+        }
+        // on a span, its cubic
+        let mid = seed_on([0.0, 1.0], [rail; 2], 0.5)[0];
+        assert!((mid - on(0.5 * (a + b))).length() < 1e-15, "{mid:?}");
+    }
+
+    /// Row `PF6158`: a block's edge along `x` rounded `2 + deep`, its top notched by a cylinder
+    /// of radius 5 whose lowest line is at `x` 7, 2 from the edge: the rail on top crosses the
+    /// notch at `7 -+ sqrt(10 deep - deep^2)` at a rate that falls with `deep`. Its leave read from a
+    /// bracket two roundings wide on the first crossing, as a run traced again up to its own
+    /// end gives it: the answer, and the first crossing's `x`.
+    fn notched(deep: f64) -> (Result<super::Leave, crate::TraceError>, f64) {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let segs = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, 3.0)),
+            Segment::arc(p(7.0, 7.0), p(10.0, 3.0), p(4.0, 3.0), Sense::Reversed),
+            Segment::line(p(4.0, 3.0), p(4.0, 8.0)),
+            Segment::line(p(4.0, 8.0), p(0.0, 8.0)),
+            Segment::line(p(0.0, 8.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(8.0)), &doc)
+            .unwrap()
+            .body;
+        let edge = body
+            .edges()
+            .find(|e| {
+                e.ends().iter().all(|&v| {
+                    let at = body.vertex(v).unwrap().point();
+                    at.y.abs() < 1e-9 && (at.z - 8.0).abs() < 1e-9
+                })
+            })
+            .unwrap()
+            .id();
+        let radius = 2.0 + deep;
+        let deep = radius - 2.0;
+        let mut budget = Budget::new(10_000_000);
+        let stop = scx_num::budget::Stop::new();
+        let traced = crate::trace(
+            &body,
+            &crate::Chain::new(&body, &[edge]).unwrap(),
+            &crate::Size::Radius(mm(radius)),
+            scx_surface::blend::Section::Circle,
+            mm(1e-4),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let run = &traced.runs()[0];
+        let top = |f| match body.face(f).unwrap().surface() {
+            scx_surface::Surface::Plane(p) => p.frame().z().as_vec().z.abs() > 0.5,
+            _ => false,
+        };
+        let j = usize::from(!top(run.faces()[0]));
+        let x = 7.0 - (10.0 * deep - deep * deep).sqrt();
+        // the edge's line: its parameter at `x`, and the way the rail runs out there
+        let spine = run.blend().spine();
+        let (x0, x1) = (spine.point(0.0).x, spine.point(1.0).x);
+        let t = (x - x0) / (x1 - x0);
+        let out = if x1 > x0 { f64::EPSILON } else { -f64::EPSILON } * t.abs().max(1.0);
+        let end = usize::from(x1 > x0);
+        let got = super::leave(
+            &body,
+            run,
+            j,
+            end,
+            [t - out, t + out],
+            false,
+            &mut budget,
+            &stop,
+        );
+        (got, x)
+    }
+
+    /// The window opens by the station's own bound over the rail's rate: from two roundings
+    /// it finds the crossing, at rates of 0.02 and 6e-4 (doubled from the bracket's own width
+    /// it stayed inside the station's enclosure).
+    #[test]
+    fn a_bracket_two_roundings_wide_is_opened_to_its_crossing() {
+        for deep in [1e-3, 1e-6] {
+            let (got, x) = notched(deep);
+            let l = got.unwrap_or_else(|e| panic!("{deep}: {e:?}"));
+            assert!(
+                (l.point().x - x).abs() < 1e-6 * deep.sqrt(),
+                "{deep}: {l:?} not {x}"
+            );
+        }
+    }
+
+    /// Two crossings 6e-5 down to 6e-7 apart, the last nearer than the window may open, and
+    /// a rail that only touches the notch: the first crossing or a refusal, never the second.
+    #[test]
+    fn an_opened_window_never_reads_the_farther_of_two_crossings() {
+        for deep in [1e-10, 1e-12, 1e-13, 1e-14] {
+            let (got, x) = notched(deep);
+            if let Ok(l) = got {
+                let apart = 2.0 * (7.0 - x);
+                assert!(
+                    (l.point().x - x).abs() < 0.25 * apart,
+                    "{deep}: {l:?} not {x}"
+                );
+            }
+        }
+        let (touches, _) = notched(0.0);
+        assert!(touches.is_err(), "{touches:?}");
+    }
 
     /// A cubic pcurve `(u, v)` over `[0, 1]`, `v` its parameter, `u` from its controls.
     pub(super) fn pcurve(u: [f64; 4]) -> Curve2 {

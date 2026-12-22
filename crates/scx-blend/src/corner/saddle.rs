@@ -119,7 +119,7 @@ pub(crate) struct Saddle {
     pub(crate) rolled: bool,
 }
 
-/// A corner of one convex round and two concave ones of one radius, read for [`rolled`].
+/// A corner of one round and two of one radius that bend the other way, read for [`rolled`].
 struct RolledCorner {
     corner: SaddleCorner,
     /// Whether the one pass builds something else than the rolled ball here.
@@ -128,7 +128,7 @@ struct RolledCorner {
 
 /// What [`rolled`] reads of one corner of the plan.
 enum Read {
-    /// Not one convex round between two concave ones of one radius: it keeps its own route.
+    /// Not one round between two of one radius that bend the other way: it keeps its own route.
     Other,
     /// Such a corner.
     Corner(Box<RolledCorner>),
@@ -136,14 +136,20 @@ enum Read {
     Refused(RollRefusedWhy, bool),
 }
 
-/// The convex rounds first where a convex round ends on a chain of concave ones (row
-/// `PF6218`): a corner of three asked edges, each a ball's circular round, one convex (`odd`)
-/// and two concave of one radius (the pair; the convex radius may differ), its other edges at
-/// the vertex only seams (both sides one face), each side of the convex edge holding one pair
-/// edge, the pair sharing one face (the floor).
-/// The convex round runs between the sides, so once it is built the floor meets it along an
-/// arc tangent to both pair edges' pieces, and the concave ball rolls on along that arc round
-/// the convex round: every edge rounded at its asked radius, the closing of the opened body
+/// The odd rounds first where a round ends on a chain of two that bend the other way (rows
+/// `PF6218` and `PF6158`): a corner of three asked edges, each a ball's circular round, one of
+/// one bend (`odd`) and two of the other of one radius (the pair; the odd radius may differ),
+/// its other edges at the vertex only seams (both sides one face), each side of the odd edge
+/// holding one pair edge, the pair sharing one face (the floor).
+/// Either bend may be the odd one: the body and its complement round alike, a convex round of
+/// the one the concave round of the other. A post on a sphere has the convex edge odd (row
+/// `PF6218`), a torus cut by a box the concave one (row `PF6158`: the box's upright edge filled
+/// first, then the ball inside the torus rolls along the cut curves and round the upright
+/// round's cylinder, its contact there no curve of constant height).
+/// The odd round runs between the sides, so once it is built the floor meets it along an
+/// arc tangent to both pair edges' pieces, and the pair's ball rolls on along that arc round
+/// the odd round: every edge rounded at its asked radius, on a sphere under a box the closing of
+/// the opened body
 /// (a box's edges rounded, then its junction with a sphere, at any turn of the sphere's seam).
 /// The pin's concave N x N patch there (`SmFilletCorner::Create`'s `ConcaveNByN`) is no round
 /// of the asked radius on a sphere and leaves the corner a sharp notch where a seam runs
@@ -151,19 +157,20 @@ enum Read {
 ///
 /// **Which corners** (row `PF6656`). Each corner decides for itself. The one pass's patch is the
 /// ball's own sweep only where it is written as the ring torus ([`one_pass_rolls`]: three
-/// planes, the convex edge square to the floor, below the fold); everywhere else it is a
+/// planes, the odd edge square to the floor, below the fold); everywhere else it is a
 /// patch fitted between the rounds, tangent to them and of another radius inside, also on a flat
 /// floor stored as a net. So a corner needs the two passes unless the one pass is known to give
 /// the same solid; the floor's kind is not asked, and nothing is recognized as a plane that is
 /// not stored as one. A corner of the pair's radii unequal has no ball of one radius and keeps
 /// its patch beside the rolled ones.
 ///
-/// **What goes first**: every run of convex asked edges joined at their vertices
-/// ([`convex_groups`]) that holds a rolled corner's convex edge, whole (a post's uprights with its
-/// top edges, whose corners close in one pass), and the groups with no mixed corner. A group
-/// that also ends on a corner of another kind can go neither first nor second: refused
+/// **What goes first**: every run of asked edges of one bend joined at their vertices
+/// ([`groups`]) that holds the odd edge of a corner that needs it, whole (a post's uprights with
+/// its top edges, whose corners close in one pass), and the runs of that bend with no mixed
+/// corner. A run that also ends on a corner of another kind, or holds a rolled corner's pair
+/// edge (a corner whose odd edge bends the other way), can go neither first nor second: refused
 /// ([`RollRefusedWhy::Shared`]). A corner the one pass would build right is rolled with its
-/// group.
+/// run.
 ///
 /// Room is not foretold: each pair edge must keep ten tolerances after the first pass, read off
 /// the body it built (`crate::insert`'s `room_left`), and a corner without it is refused there
@@ -191,7 +198,8 @@ pub(crate) fn rolled(
     held: &[VertexId],
 ) -> Result<Option<Saddle>, InsertError> {
     let mut found: Vec<RolledCorner> = Vec::new();
-    // the convex edges ending on a corner that is not rolled, and the first such refusal
+    // the asked edges ending on a corner that is not rolled, and the refusals of corners the
+    // one pass builds right
     let mut elsewhere: Vec<EdgeId> = Vec::new();
     let mut refused: Vec<(VertexId, RollRefusedWhy, Vec<EdgeId>)> = Vec::new();
     for c in plan.corners() {
@@ -202,29 +210,36 @@ pub(crate) fn rolled(
             continue;
         }
         let v = c.vertex();
-        let convex = || {
-            c.blended()
-                .iter()
-                .copied()
-                .filter(|&e| super::bend_of(plan, e) == Some(Bend::Convex))
-        };
         match rolled_corner(body, plan, asks, opts, c, held.contains(&v))? {
-            Read::Other => elsewhere.extend(convex()),
+            Read::Other => elsewhere.extend(c.blended()),
             Read::Corner(corner) => found.push(*corner),
             Read::Refused(why, true) => {
                 return Err(InsertError::RollRefused { vertex: v, why });
             }
             // right in one pass, but not to be rolled with its group
-            Read::Refused(why, false) => refused.push((v, why, convex().collect())),
+            Read::Refused(why, false) => refused.push((v, why, c.blended().to_vec())),
         }
     }
-    if !found.iter().any(|c| c.needs) {
+    // the bends of the rounds that go first: both only where corners of either kind need it
+    let firsts: Vec<Bend> = [Bend::Convex, Bend::Concave]
+        .into_iter()
+        .filter(|&bend| {
+            found
+                .iter()
+                .any(|c| c.needs && super::bend_of(plan, c.corner.odd) == Some(bend))
+        })
+        .collect();
+    if firsts.is_empty() {
         return Ok(None);
     }
     let mut first: Vec<EdgeId> = Vec::new();
-    for group in convex_groups(body, plan) {
+    for group in firsts.into_iter().flat_map(|bend| groups(body, plan, bend)) {
         let on = |c: &RolledCorner| group.contains(&c.corner.odd);
-        let other = elsewhere.iter().any(|e| group.contains(e));
+        // a corner that takes these rounds in one pass with others, or after its own odd one
+        let other = elsewhere
+            .iter()
+            .chain(found.iter().flat_map(|c| &c.corner.pair))
+            .any(|e| group.contains(e));
         if let Some(needs) = found.iter().find(|c| c.needs && on(c)) {
             if other {
                 return Err(InsertError::RollRefused {
@@ -285,7 +300,7 @@ fn rolled_corner(
             .collect()
     };
     let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
-    let (&[odd], &[a, b]) = (convex.as_slice(), concave.as_slice()) else {
+    let ((&[odd], &[a, b]) | (&[a, b], &[odd])) = (convex.as_slice(), concave.as_slice()) else {
         return Ok(Read::Other);
     };
     if blended.len() != 3
@@ -308,7 +323,7 @@ fn rolled_corner(
     if floor.next().is_none() || floor.next().is_some() {
         return Ok(Read::Other);
     }
-    // each pair edge's side of the convex edge
+    // each pair edge's side of the odd edge
     let side = |fs: &[FaceId]| -> Option<FaceId> {
         let mut on = fs.iter().copied().filter(|f| fo.contains(f));
         let first = on.next()?;
@@ -343,8 +358,8 @@ fn rolled_corner(
     })))
 }
 
-/// Whether the one pass builds the ball's own sweep at the corner `v`, one convex round `odd` of
-/// radius `R` between two concave ones of one radius `r`: the ring torus of
+/// Whether the one pass builds the ball's own sweep at the corner `c`, one round `odd` of radius
+/// `R` between two of one radius `r` that bend the other way, either way round: the ring torus of
 /// [`crate::mixed::concave_nxn`] (rows `PF2253`, `PF2308`). The two passes would give the same
 /// solid. `false` where it is not certain, and the two passes are taken.
 ///
@@ -381,7 +396,7 @@ pub(crate) fn one_pass_rolls(
             .collect()
     };
     let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
-    let (&[odd], &[a, b]) = (convex.as_slice(), concave.as_slice()) else {
+    let ((&[odd], &[a, b]) | (&[a, b], &[odd])) = (convex.as_slice(), concave.as_slice()) else {
         return false;
     };
     if c.blended().len() != 3
@@ -439,14 +454,14 @@ pub(crate) fn one_pass_rolls(
         && r * sin_t - big_r * (1.0 - sin_t) > (ROOM * tol * sin_t).max(FOLD_MARGIN * r * sin_t)
 }
 
-/// The convex asked edges of `plan`, grouped by the vertices they share: each group's rounds
+/// The asked edges of `plan` that bend `bend`, grouped by the vertices they share: each group's rounds
 /// close on each other, so it is built in one pass.
-fn convex_groups(body: &Brep, plan: &Plan) -> Vec<Vec<EdgeId>> {
+fn groups(body: &Brep, plan: &Plan, bend: Bend) -> Vec<Vec<EdgeId>> {
     let mut groups: Vec<(Vec<EdgeId>, Vec<VertexId>)> = Vec::new();
     let edges = plan
         .chains()
         .iter()
-        .filter(|c| c.bend() == Bend::Convex)
+        .filter(|c| c.bend() == bend)
         .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge));
     for e in edges {
         let mut ends: Vec<VertexId> = body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());

@@ -437,7 +437,7 @@ fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
 }
 
 #[test]
-fn round_the_upright_and_both_landing_rails_in_one_pass() {
+fn round_the_upright_and_both_landing_rails_in_one_request() {
     use scx_num::vector3d::Vec3;
     let p = Point3::new;
     let doc = Document::default();

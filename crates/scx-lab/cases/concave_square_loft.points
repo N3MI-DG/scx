@@ -196,8 +196,8 @@ point rims_nurbs
   expect match
 
 point loft
-  note The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. Which correspondence a mid-arc vertex gives is PF6127.
-  row PF6127
+  note The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. PF7098.
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -217,8 +217,8 @@ point loft
   scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
 
 point loft_nurbs
-  note NURBS twin of loft: The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. Which correspondence a mid-arc vertex gives is PF6127.
-  row PF6127
+  note NURBS twin of loft: The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. PF7098.
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -238,8 +238,8 @@ point loft_nurbs
   scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
 
 point design
-  note Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF6127).
-  row PF6130
+  note Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -259,8 +259,8 @@ point design
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.1910332095395}
 
 point design_nurbs
-  note NURBS twin of design: Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF6127).
-  row PF6130
+  note NURBS twin of design: Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
