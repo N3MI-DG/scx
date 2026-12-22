@@ -2,10 +2,12 @@
 //! A cone and a cylinder read as one touch along the generator they share, a crescent under
 //! the resolution between them and the rest of their section (PF3410, PF3990;
 //! [`scx_ssi::analytic::crescent_generator`]). Stage 2 places a rim's touch on the generator
-//! ([`rim_touch`]), stage 4 answers the pair with it: one reading ([`read`]), over the faces'
-//! own extents and at the pair's coincidence ([`pair_accuracy`]), for both.
+//! ([`rim_touch`]), stage 4 answers the pair with it and keeps the reading
+//! ([`FaceFace::crescents`](crate::faceface::FaceFace)), and the build names what the
+//! selection leaves out along it ([`spans`]): one reading ([`read`]), over the faces' own
+//! extents and at the pair's coincidence ([`pair_accuracy`]), for all three.
 
-use scx_brep::{Edge, Face};
+use scx_brep::{Edge, Face, FaceId};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -15,11 +17,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_ssi::analytic::SharedGenerator;
+use scx_ssi::analytic::{Contact, SharedGenerator};
 use scx_surface::{Contact as HitContact, CurveSurfaceHit, Surface};
 
 use crate::contact::{Touched, pair_accuracy};
 use crate::error::BooleanError;
+use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
 
 /// Whether `a` and `b` are a cone and a cylinder, either way round.
@@ -199,4 +202,92 @@ fn through(line: &SharedGenerator, c: &Circle, end: f64) -> bool {
     let slip = err_x + err_e + gamma(16) * by.length();
     let along = by.dot(z.cross(arm)) / r;
     slip <= EPS_REL * (1.0 + size(o) + r) && along.abs() <= slip
+}
+
+/// The stretches of a pair's shared generator its faces touch along beside a crescent wider
+/// than the slack.
+pub(crate) struct Spans<'a> {
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    pub(crate) line: &'a SharedGenerator,
+    /// The connected stretches, as runs from the generator's `apex` along `d`, in order.
+    pub(crate) runs: Vec<Extent1d>,
+}
+
+/// Each pair of `ff.crescents` whose crescent is wider than the slack, with the stretches of
+/// its generator the faces touch along: its tangent sections on the generator, and the edges
+/// of either operand's two walls lying on the other's along it (a seam on the ruling, where
+/// stage 4 reads the edge and keeps no section, PF3990). Pieces that meet or overlap, the two
+/// operands' seams lying on one another among them, are one stretch.
+///
+/// perf: nothing without such a pair; else one pass over the sections and the lying pieces.
+pub(crate) fn spans<'a>(ops: Operands<'_>, ff: &'a FaceFace) -> Vec<Spans<'a>> {
+    let wide = |line: &SharedGenerator| line.wide.mm() > 0.0;
+    ff.crescents
+        .iter()
+        .filter(|(_, (line, _))| wide(line))
+        .filter_map(|(&faces, (line, reach))| {
+            let mut runs: Vec<[f64; 2]> = ff
+                .sections
+                .iter()
+                .filter(|s| s.faces == faces && s.contact == Contact::Tangent)
+                .filter_map(|s| along(line, &s.curve, s.t, *reach))
+                .collect();
+            for l in &ff.lying {
+                let Some(ed) = ops.of(l.side).edge(l.edge) else {
+                    continue;
+                };
+                let [mine, theirs] = match l.side {
+                    Side::A => faces,
+                    Side::B => [faces[1], faces[0]],
+                };
+                if l.face != theirs || !ed.fins().any(|f| f.face == mine) {
+                    continue;
+                }
+                if let scx_brep::EdgeShape::Curve { curve, .. } = ed.shape() {
+                    runs.extend(along(line, curve, l.t, *reach));
+                }
+            }
+            let runs = joined(runs, *reach);
+            (!runs.is_empty()).then_some(Spans { faces, line, runs })
+        })
+        .collect()
+}
+
+/// The connected stretches of `runs`, in order: pieces no more than `reach` apart are one.
+pub(crate) fn joined(mut runs: Vec<[f64; 2]>, reach: f64) -> Vec<Extent1d> {
+    runs.sort_by(|p, q| p[0].total_cmp(&q[0]));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(runs.len());
+    for [lo, hi] in runs {
+        match out.last_mut() {
+            Some(last) if lo <= last[1] + reach => last[1] = last[1].max(hi),
+            _ => out.push([lo, hi]),
+        }
+    }
+    out.into_iter()
+        .filter_map(|[lo, hi]| Extent1d::new(lo, hi))
+        .collect()
+}
+
+/// The stretch of the generator `line` the straight `curve` runs along over `t`, both its ends
+/// within `reach` of it.
+pub(crate) fn along(
+    line: &SharedGenerator,
+    curve: &Curve,
+    t: Extent1d,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    if !matches!(curve, Curve::Line(_)) {
+        return None;
+    }
+    let mut runs = [0.0; 2];
+    for (run, t) in runs.iter_mut().zip([t.min(), t.max()]) {
+        let w = curve.point(t) - line.apex;
+        *run = w.dot(line.d);
+        if (w - line.d * *run).length() > reach {
+            return None;
+        }
+    }
+    let [p, q] = runs;
+    Some([p.min(q), p.max(q)])
 }

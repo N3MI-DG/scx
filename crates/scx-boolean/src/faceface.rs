@@ -409,6 +409,10 @@ pub(crate) struct FaceFace {
     /// opened pair meets only along its mouth's, which stage 5 reads the same way (PF4183,
     /// `Build::crevice_walls`).
     pub(crate) crossed: BTreeSet<[FaceId; 2]>,
+    /// The cones and cylinders answered as one touch along the generator they share, a
+    /// crescent under the resolution beside it ([`crate::crescent::read`], PF3410), with
+    /// the coincidence each was read at.
+    pub(crate) crescents: BTreeMap<[FaceId; 2], (analytic::SharedGenerator, f64)>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -6717,6 +6721,10 @@ fn pairs<'o>(
         };
         if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
             out.crossed.insert([fa, fb]);
+        }
+        // perf: the pair's class once more, only for a cone and a cylinder.
+        if let Some(line) = crate::crescent::read([face_a, face_b], reach) {
+            out.crescents.insert([fa, fb], (line, reach));
         }
         // The decision site CoincideBudget (PF4645): two nets certified one surface within the
         // pin's budget of exact work under Sample; its mark is recorded on what the pair builds.

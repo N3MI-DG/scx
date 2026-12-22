@@ -1415,6 +1415,70 @@ fn walls_in_order(on: OnRuling, doc: Document) {
 }
 
 #[test]
+fn a_crescent_left_out_along_a_ruling_is_recorded_once_wherever_the_seams_lie() {
+    // PF3990: the rod r 3 past both ends of the cone r 4 to 3.4 over 6, on its inner side,
+    // turned about their ruling: a crescent of it under 3e-10 thick stands out of the cone.
+    // The rod less the cone leaves it out. With both seams on the ruling stage 4 keeps no
+    // section there, and the crescent went without a warning; it is named and recorded once,
+    // as with one seam elsewhere or both. The unturned rod touches the cone along the ruling
+    // and nothing is left out.
+    let doc = Document::default();
+    let opened = scx_brep::op::Removal::Opened;
+    for w in [-4.714e-6, -3e-6, 3e-6, 4.714e-6, 0.0] {
+        for seams in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+            let (cone, rod) = OnRuling {
+                at: [-0.6, 6.6],
+                w,
+                seams,
+                ..NARROWING
+            }
+            .bodies(doc);
+            let done = super::whole::op(&rod, &cone, SUBTRACT, doc).unwrap();
+            let want = usize::from(w != 0.0);
+            let removed = done.body.removed();
+            let tag = format!("{w:e} {seams:?}");
+            assert_eq!(removed.len(), want, "{tag}: {removed:?}");
+            assert!(
+                removed.iter().all(|r| r.how == opened),
+                "{tag}: {removed:?}"
+            );
+            // Each warning names another piece of the two walls.
+            let warned: std::collections::BTreeSet<_> = done
+                .report
+                .warnings
+                .iter()
+                .filter(|x| x.kind == scx_brep::op::WarningKind::FeatureRemoved { how: opened })
+                .map(|x| format!("{:?}", x.entity))
+                .collect();
+            assert_eq!(!warned.is_empty(), want == 1, "{tag}: {warned:?}");
+            assert_eq!(done.body.faces().count(), 6, "{tag}: {warned:?}");
+            assert_eq!(done.report.warnings.len(), warned.len(), "{tag}: twice");
+        }
+    }
+}
+
+#[test]
+fn stretches_of_a_shared_ruling_are_joined_where_they_meet_and_kept_apart_where_not() {
+    // PF3990: the pieces of one generator, a tangent section or either operand's seam: two
+    // copies of one stretch are one, pieces end to end are one, and a piece past a gap wider
+    // than the coincidence is its own, whichever kind the others are.
+    use crate::crescent::joined;
+    let runs = |v: &[[f64; 2]]| {
+        joined(v.to_vec(), 1e-5)
+            .iter()
+            .map(|t| [t.min(), t.max()])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(runs(&[[1.0, 2.0], [1.0, 2.0]]), [[1.0, 2.0]]);
+    assert_eq!(runs(&[[2.0, 3.0], [1.0, 2.0 - 1e-6]]), [[1.0, 3.0]]);
+    assert_eq!(
+        runs(&[[4.0, 5.0], [1.0, 2.0], [1.5, 1.75]]),
+        [[1.0, 2.0], [4.0, 5.0]]
+    );
+    assert_eq!(runs(&[[1.0, 2.0], [2.0 + 2e-5, 3.0]]).len(), 2);
+}
+
+#[test]
 fn a_rims_touch_goes_to_the_ruling_only_where_the_rim_reaches_it() {
     // PF3990: the touch across a crescent, found beside the ruling, is placed where the ruling
     // meets the rim: at the turn of its angle inside the edge's interval, whichever end of a
