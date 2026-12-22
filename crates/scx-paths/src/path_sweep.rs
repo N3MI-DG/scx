@@ -915,7 +915,7 @@ fn swept(
         |_, ()| stations(false),
         |_, lic, ()| sampled::pin_stations(lic, stations),
     )?;
-    let (mut runs, placed, middle, creases, retried) = cx.settle(decided, None);
+    let (mut runs, placed, middle, mut creases, retried) = cx.settle(decided, None);
     if retried.is_some() {
         // RD90: the pin's MAXPTS loop ran (its own retry), recorded on the result as the
         // operation settles its notes
@@ -928,13 +928,23 @@ fn swept(
         walk.clear_of_itself(&runs, plane, start, (reach, &curvature, spread), zone)?;
     }
     // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
-    let smooth = walk.closed && !walk.closes_on_corner();
+    let mut smooth = walk.closed && !walk.closes_on_corner();
     let shifted = if smooth {
         let shift = runs.len() == 1 && matches!(profile, Carried::Region(_));
         close(&mut runs, &loops, zone, shift)?
     } else {
         false
     };
+    // and is one skin all the way round only where nothing cuts it: at its cuts it is split
+    // into runs that meet on them, stitched as at a corner (PF6916)
+    if smooth
+        && let ([run], [cut]) = (runs.as_slice(), creases.as_slice())
+        && !cut.is_empty()
+    {
+        runs = split_round(run, cut, shifted).ok_or(PathSweepCause::Station)?;
+        creases = vec![Vec::new(); runs.len()];
+        smooth = false;
+    }
     let stations = runs.iter().map(Vec::len).sum::<usize>() - (runs.len() - 1);
     let body = match profile {
         Carried::Region(region) => {
@@ -2428,6 +2438,7 @@ impl<'a> Walk<'a> {
         let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
         let mut retried = None;
         let mut run_cuts = Vec::new();
+        let mut cut_at_start = false;
         let mut at: Vec<f64> = if pin_rule && self.pins_stations(laws) {
             // Sample arm (PF3626): the pin's stations; Prove keeps the turn rule below
             let pin = crate::pin_stations::pin_stations(self.segs, &self.lengths, self.total, zone)
@@ -2438,6 +2449,7 @@ impl<'a> Walk<'a> {
             // MAXPTS made again at ten times the tolerance, recorded owing PinRetry.
             retried = pin.coarsened.then_some(Owed::PinRetry);
             run_cuts = pin.cuts;
+            cut_at_start = pin.turns_at_start;
             // a vertex within `zone` of a joint or of the station before stands for it, as
             // the turn rule's do (the pin drops only those within a hundredth of its tolerance)
             let mut kept: Vec<f64> = Vec::with_capacity(pin.at.len());
@@ -2828,6 +2840,16 @@ impl<'a> Walk<'a> {
             let none = vec![Vec::new(); parts.len()];
             return Ok((parts, placed, middle, none, retried));
         }
+        // round a smooth closed path the start is a joint like the others, its cut the run's
+        // first section ([`split_round`])
+        let mut creases = creases;
+        if self.closed
+            && !self.closes_on_corner()
+            && cut_at_start
+            && let [cut] = creases.as_mut_slice()
+        {
+            cut.insert(0, 0);
+        }
         Ok((runs, placed, middle, creases, retried))
     }
 
@@ -2967,19 +2989,6 @@ impl Placed {
     }
 }
 
-/// Brings a closed path's last section onto its first (module docs): the profile, placed on
-/// the closed frame by the laws, must come back within `zone` of itself, or it is
-/// `Refusal::ClosedTurned`. The last station is then the first, and `false` is returned.
-///
-/// The pin's `closing_offset` (`sweep_path.rs`) takes the last section onto the first up to a
-/// cyclic shift of each loop's segments: a square twisted a quarter turn round a closed path
-/// lands each side on the next (the pin's regression `closed_sweep_torus_cut`, #2005). Where
-/// `shift` allows it (one smooth run, a region) and a loop lands only so, the last station is
-/// kept and `true` returned: each loop is then skinned through the stations by
-/// `scx_make::loft::sweep_stations` with joined ends, which takes the last section as the
-/// first started at the joint it lands on, exactly (the pin's `sweep_stations` with
-/// `Ends::Joined`). A loop that lands on itself under no shift is refused, `off` the
-/// unshifted gap.
 /// The sections of `run` (an oblique profile's, along a smooth open path) its skin is cut at,
 /// each at one of the joints `creased` ([`Walk::creased`]; `scx_make::loft::Loft::with_corners`).
 /// The profile is carried by a motion turning at `kappa B`, which jumps where the path's
@@ -3013,6 +3022,39 @@ fn creases(run: &[Placed], joints: &[f64]) -> Vec<usize> {
     out
 }
 
+/// The runs of a smooth closed path's one `run` split at the sections `cut` (increasing; 0 its
+/// start), each piece to be skinned on its own. Where the start is no cut the last piece runs
+/// on through it into the first, so no wall ends there but one whose profile lands on itself
+/// `shifted` round its loops ([`close`]), whose last section is not its first.
+fn split_round(run: &[Placed], cut: &[usize], shifted: bool) -> Option<Vec<Vec<Placed>>> {
+    let inner = cut.iter().copied().filter(|&k| k > 0);
+    let mut parts = Vec::with_capacity(cut.len() + 1);
+    let mut from = 0;
+    for k in inner.chain(core::iter::once(run.len().checked_sub(1)?)) {
+        parts.push(run.get(from..=k)?.to_vec());
+        from = k;
+    }
+    if cut.first() != Some(&0) && !shifted && parts.len() > 1 {
+        let first = parts.remove(0);
+        let on = first.iter().skip(1).map(|p| Placed { u: p.u + 1.0, ..*p });
+        parts.last_mut()?.extend(on);
+    }
+    Some(parts)
+}
+
+/// Brings a closed path's last section onto its first (module docs): the profile, placed on
+/// the closed frame by the laws, must come back within `zone` of itself, or it is
+/// `Refusal::ClosedTurned`. The last station is then the first, and `false` is returned.
+///
+/// The pin's `closing_offset` (`sweep_path.rs`) takes the last section onto the first up to a
+/// cyclic shift of each loop's segments: a square twisted a quarter turn round a closed path
+/// lands each side on the next (the pin's regression `closed_sweep_torus_cut`, #2005). Where
+/// `shift` allows it (one smooth run, a region) and a loop lands only so, the last station is
+/// kept and `true` returned: each loop is then skinned through the stations by
+/// `scx_make::loft::sweep_stations` with joined ends, which takes the last section as the
+/// first started at the joint it lands on, exactly (the pin's `sweep_stations` with
+/// `Ends::Joined`). A loop that lands on itself under no shift is refused, `off` the
+/// unshifted gap.
 fn close(
     runs: &mut [Vec<Placed>],
     loops: &[&[Segment]],
