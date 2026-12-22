@@ -440,7 +440,8 @@ fn the_two_rounds_just_past_meeting() {
 }
 
 /// Sizes a hair off the contact, the wall between the two contacts under 2e-5 wide (four times
-/// the plan's tolerance, within which a round's rail ends are one point) or as much gone: the
+/// the plan's tolerance and the trace's own bound, within which a round's rail ends are one
+/// point) or as much gone: the
 /// same faces as at it, in one operation and in two. Farther off, one face short of it, and
 /// strips rolled past it.
 #[test]
@@ -451,16 +452,19 @@ fn a_hair_off_the_contact_is_the_contact() {
     let count = |b: &Brep| (upper_wall(b).len(), b.faces().count());
     let whole = count(&together(&b, 1.0, 0.5, keep, Proofs::Sample).unwrap());
     for (r, met) in [
-        (0.499_96, false),
-        (0.499_98, true),
-        (0.500_001, true),
-        (0.500_02, true),
-        (0.500_04, false),
+        (0.499_96, [false; 2]),
+        // the rim's trace has a bound in the one blend; the junction's alone is exact
+        (0.499_977, [true, false]),
+        (0.499_98, [true; 2]),
+        (0.500_001, [true; 2]),
+        (0.500_02, [true; 2]),
+        (0.500_04, [false; 2]),
     ] {
-        for (what, got) in [
+        let built = [
             ("one", together(&b, 1.0, r, keep, Proofs::Sample)),
             ("two", round(&rim, upper(&rim, true), r, Proofs::Sample)),
-        ] {
+        ];
+        for ((what, got), met) in built.into_iter().zip(met) {
             let got = got.unwrap_or_else(|e| panic!("{r} {what}: {e:?}"));
             full_clean(&got);
             assert_eq!(count(&got) == whole, met, "{r} {what}: {:?}", count(&got));
