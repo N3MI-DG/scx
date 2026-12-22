@@ -5709,3 +5709,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, `mixed_saddle_plan`, `mixed_saddle.rs` 571-586): 79,539.90, 3.6 per cent short (its formula evaluated in doubles, no body built): `sqrt(1 - lean^2)` and the arc cosine keep half the digits. An 81,000 edge passes both room tests, each corner's and the sum along the edge.
 - scx (PF4949): the sines are lengths of cross products and of their half sum and difference; 82,508.25, taken at the most its rounding leaves it.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `pin-chain-misses-a-branch`
+
+**SolidCraft's two walks along curves joined end to end miss a branch, depending on which curve is picked or how the joints are listed.**
+- Input 1 (`tangent_chain_order`, cosine 0.99, tolerance 1e-6): the unit circle as three arcs from angle 0, and a line from `(1, 0)` to `(1, 5)`, tangent to the circle where the first arc starts.
+- Input 2 (`chain`, reach 1e-6): joints `A` from `(-10, 0)` to the origin, two bent joints of length 8 from the origin to `(0, 5)` and back, and `B` from the origin to `(10, 0)`: four ends meet at the origin.
+- Truth: both functions are documented to refuse a branch (`Branches`, "two curves continue the walk at one point"; `None` for "a gap, a branch"). Coming round the circle the walk can close or go on along the line, whichever arc it started from. The four joints branch in whatever order they are listed.
+- SolidCraft (54472e42f5, `cad-geom` `chain.rs`, run in a probe): input 1 is `Branches` from the second and third arcs and, from the first, a chain of all four curves: the walk leaves out the picked curve when it looks for the ways on. Input 2 is a path for the order `A`, bend, bend, `B` and `None` for `A`, `B`, bend, bend.
+- What a user sees: Plane or Point Along Path with Tangent chain runs on from the circle into the line for one arc and is refused for the others; a weld row over such joints is laid or refused by the order they were picked in.
+- scx (PF5072): `scx_algo::geom::chain::tangent_chain_order` counts curves already walked as ways on; `Chain::of` refuses where more than two ends meet. Every other answer is the pin's to the bit (2,000,000 random tangent chains and 200,000 random sets of joints compared).
+- Evidence: scx-algo `tests/chains.rs` `a_tail_leaving_where_a_circle_closes_is_a_branch_from_every_arc`, `a_path_does_not_depend_on_the_order_its_joints_are_listed_in`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-run-piece-of-no-length`
+
+**SolidCraft's `run::fractions` answers for a piece of no length along a run as it does for the whole run (`None`), so a joint cut to such a piece would be welded along all of it.**
+- Input: the run from the origin to `(10, 0, 0)`, the piece from `(5, 0, 0)` to itself, or one lying past the run's end.
+- Truth: the piece covers none of the run; the function's own text gives `None` for the whole run or a run of no length only.
+- SolidCraft (54472e42f5, `cad-geom` `run.rs`, run in a probe): `None`. Not seen from a design: its one caller passes stretches longer than the tolerance.
+- scx (PF5072): `scx_weld::JointRun::part` answers `RunPart::Nothing`, apart from `RunPart::Whole`.
+- Evidence: scx-weld `tests/joint_run.rs` `a_piece_is_all_some_or_none_of_the_run`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).

@@ -39,10 +39,13 @@
 //! points on a drawing (SolidCraft's `cad_geom::vec_geom`). [`flat_face`] (a flat face's
 //! outline, flush on another or carried onto a plane) and [`plane_gap`] (a shape's distance from
 //! an endless plane) are SolidCraft's `cad_geom::plane_geom` (PF5069), and [`loop_flatten`] (nearly
-//! flat measured loops put onto their planes) its `cad_geom::loop_flatten` (PF5074).
+//! flat measured loops put onto their planes) its `cad_geom::loop_flatten` (PF5074). [`chain`]
+//! joins curves and joints end to end from their ends alone, SolidCraft's `cad_geom::chain` and
+//! `run::joined` (PF5072).
 
 pub mod align_321;
 pub mod ball;
+pub mod chain;
 pub mod cylinder_circle;
 pub mod datum;
 pub mod endpoint_incidence;
