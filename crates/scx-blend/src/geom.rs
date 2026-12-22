@@ -3710,6 +3710,51 @@ fn ready(
             )?;
         }
     }
+    // a round closed by one curved end face where the other support runs on past the vertex (row
+    // PF6777): that support's rail ends where it crosses the end face's surface, continued
+    // beside the vertex, not at its leave further on (the pin's `rail_crossing_nearest`)
+    for (end, v) in [(0, verts.0), (1, verts.1)] {
+        let Some(crate::free_cap::EndHold::Crowded(h)) =
+            plan.corner(v).and_then(crate::Corner::hold)
+        else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (leave(0, end), leave(1, end)) else {
+            continue;
+        };
+        if h.meets != h.on || !h.takes(split_faces(end), [a.onto(), b.onto()]) {
+            continue;
+        }
+        let refused = GeomError::RunOut {
+            edge: e,
+            face: h.face,
+        };
+        let k = usize::from(run.faces().first() != Some(&h.on));
+        let (Some(&span), Some(at)) = (runs.get(k), body.vertex(v)) else {
+            return Err(refused);
+        };
+        let t = crate::runout::end_surface_nearest(
+            run,
+            k,
+            body,
+            h.face,
+            (at.point(), span),
+            budget,
+            stop,
+        )
+        .map_err(|m| match m {
+            crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+            crate::runout::Missed::Stopped => GeomError::Stopped,
+            _ => refused,
+        })?
+        .ok_or(refused)?;
+        if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = t;
+        }
+        if let Some(slot) = crossed_past.get_mut(end) {
+            *slot = true;
+        }
+    }
     for (end, tb) in turned.iter().enumerate() {
         if let Some(tb) = tb {
             if let Some(slot) = runs.get_mut(tb.rail).and_then(|r| r.get_mut(end)) {
