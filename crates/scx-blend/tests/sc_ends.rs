@@ -21,6 +21,7 @@ use crate::sc::b3::{
     with_cx,
 };
 use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
@@ -129,10 +130,27 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
             .body;
         let body = union(&plate, &boss);
         let v0 = vol(&body);
-        for (round, area) in [(true, (1.0 - FRAC_PI_4) * 0.25), (false, 0.125)] {
-            let what = format!("seam {seam:?} radius {r} round {round}");
-            let out = round_or_chamfer(&body, &[p3(40.0, 4.0, 0.0)], 0.5, round).unwrap();
-            full_clean(&out, &what);
+        // its NURBS twin ends the same (row PF6773)
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let (arc, bevel) = ((1.0 - FRAC_PI_4) * 0.25, 0.125);
+        for (body, round, area) in [
+            (&body, true, arc),
+            (&body, false, bevel),
+            (&twin, true, arc),
+            (&twin, false, bevel),
+        ] {
+            let nurbs = std::ptr::eq(body, &raw const twin);
+            let what = format!("seam {seam:?} radius {r} round {round} nurbs {nurbs}");
+            let out = round_or_chamfer(body, &[p3(40.0, 4.0, 0.0)], 0.5, round)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            // the radius 12 twin's top plane against its boss is undecided before the blend too:
+            // the blend adds nothing to that
+            let full = |b: &Brep| with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+            let (was, found) = (full(body), full(&out));
+            assert!(found.list.is_empty(), "{what}: {found:?}");
+            assert_eq!(found.undecided, was.undecided, "{what}");
+            assert!(nurbs || found.is_clean(), "{what}: {found:?}");
+            assert_eq!(found.class, Class::Solid, "{what}");
             let removed = v0 - vol(&out);
             // the run on under the wall would add at least 9e-6 (the round, radius 60)
             assert!(
@@ -140,7 +158,7 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
                 "{what}: {removed} against {}",
                 area * 8.0
             );
-            assert_eq!(faces(&out), faces(&body) + 2, "{what}");
+            assert_eq!(faces(&out), faces(body) + 2, "{what}");
         }
     }
 }

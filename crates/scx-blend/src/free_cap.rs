@@ -2552,14 +2552,17 @@ impl Triangle {
     /// (the pin's adaptive subdivision by an enclosure, as [`Frame::face`]; no retry).
     ///
     /// A face touching the plane along a line near the triangle (a support's spoke) is left
-    /// unproved by its cells: the closed forms of [`Self::clear_of`] take those.
+    /// unproved by its halves, which straddle the line to the last: the closed forms of
+    /// [`Self::clear_of`] take the analytic ones, and where the line is an edge of the face on an
+    /// iso line of its surface (a cylinder's NURBS image beside the wall it is tangent to, row
+    /// PF6773) the cells are cut beside it first ([`Self::cells_beside_edges`]).
     fn clear_over_cells(&self, f: scx_brep::Face<'_>) -> bool {
         let Some(uv) = f.uv_box() else {
             return false;
         };
         let s = f.surface();
         let grow = f.accuracy().map_or(0.0, |x| x.length().mm());
-        let mut cells = vec![uv];
+        let mut cells = self.cells_beside_edges(f, uv);
         let mut left = CELLS;
         while let Some(cell) = cells.pop() {
             if left == 0 {
@@ -2596,6 +2599,66 @@ impl Triangle {
             }
         }
         true
+    }
+
+    /// The box `uv` of face `f` cut either side of each iso line an edge of `f` near the triangle
+    /// runs along, so that the strip holding the line casts a shadow narrower than the
+    /// tolerance and the cells beside it lie on one side of the edge. Where a cut falls decides
+    /// nothing by itself: every cell is proved as any other.
+    fn cells_beside_edges(&self, f: scx_brep::Face<'_>, uv: Extent2d) -> Vec<Extent2d> {
+        let (s, near) = (
+            f.surface(),
+            Extent3d::hull([self.o, self.feet[0], self.feet[1]]),
+        );
+        let mut cuts = [vec![uv.x_min(), uv.x_max()], vec![uv.y_min(), uv.y_max()]];
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                continue;
+            };
+            let meets = near.zip(u.edge().bounding_box());
+            if meets.is_some_and(|(a, b)| a.intersect(b).is_none()) {
+                continue;
+            }
+            let on = curve.enclose_over(interval.min(), interval.max());
+            for (k, (x, cuts)) in [on.x, on.y].into_iter().zip(&mut cuts).enumerate() {
+                let side = if k == 0 { uv.size().x } else { uv.size().y };
+                // an iso line, to the rounding of a pcurve
+                if !(x.hi - x.lo <= 1e-9 * side) {
+                    continue;
+                }
+                let at = curve.point(interval.mid());
+                let h = 1e-6 * side;
+                let moved = if k == 0 {
+                    Point2::new(at.x + h, at.y)
+                } else {
+                    Point2::new(at.x, at.y + h)
+                };
+                let speed = s.point(moved).distance(s.point(at)) / h;
+                let step = 0.25 * self.tol / speed;
+                if step.is_finite() {
+                    cuts.extend([x.lo - step, x.hi + step]);
+                }
+            }
+        }
+        let [us, vs] = cuts.map(|mut c| {
+            c.sort_by(f64::total_cmp);
+            c.dedup();
+            c
+        });
+        let mut cells = Vec::new();
+        for u in us.windows(2) {
+            for v in vs.windows(2) {
+                if let (&[u0, u1], &[v0, v1]) = (u, v)
+                    && u0 >= uv.x_min()
+                    && u1 <= uv.x_max()
+                    && v0 >= uv.y_min()
+                    && v1 <= uv.y_max()
+                {
+                    cells.extend(Extent2d::from_bounds(u0, v0, u1, v1));
+                }
+            }
+        }
+        cells
     }
 
     /// Whether the plane face `f` misses the open triangle, in the box `bx`, by its edges
