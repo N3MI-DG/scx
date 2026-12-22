@@ -1038,7 +1038,7 @@ impl Work<'_, '_> {
             | (Surface::Cone(_), Surface::Cone(_), Surface::Cone(_), Surface::Cone(_)) => {
                 self.ring_on_revolved(circle, [&o0, &o1], [n0, n1])
             }
-            _ => None,
+            _ => self.ring_beside_open(circle, interval, [f0, f1], [(&o0, n0), (&o1, n1)]),
         };
         self.ring_of(e, [f0, f1], v, interval, made)
     }
@@ -1216,6 +1216,11 @@ impl Work<'_, '_> {
             self.normal_rail(circle, old[0], new[0])?,
             self.normal_rail(circle, old[1], new[1])?,
         ];
+        self.between(rails)
+    }
+
+    /// The wall of revolution between two circles about one axis; `None` where they are one.
+    fn between(&self, rails: [Circle; 2]) -> Option<([Curve; 2], RingWall)> {
         let (fa, fb) = (*rails[0].frame(), *rails[1].frame());
         let dh = (fb.origin() - fa.origin()).dot(*fa.z());
         let dr = rails[1].radius().mm() - rails[0].radius().mm();
@@ -1230,6 +1235,90 @@ impl Work<'_, '_> {
             RingWall::Cone(fa, rails[0].radius(), scx_num::fmath::atan(dr / dh))
         };
         Some((rails.map(Curve::Circle), wall))
+    }
+
+    /// A ring between a shell's curved open face and a round or ball wall tangent to it, on a
+    /// circle about both (row PF6248): the open face keeps the circle, the wall's moves along
+    /// its normal onto its offset, and the wall between them is square to both. `sides` are
+    /// each face's old and new surface. The pin bridges such an edge
+    /// (`edgeuse_offset`'s `shell_tangent_gap`): a round is not continued past its own tangent
+    /// line, and `reach::opening_crossing` decides only a plane's, cone's or cylinder's offset
+    /// run straight on across the edge, so every torus and sphere is bridged. A cone or
+    /// cylinder wall is left to the section of the new surfaces.
+    fn ring_beside_open(
+        &self,
+        circle: &Circle,
+        interval: Extent1d,
+        faces: [FaceId; 2],
+        sides: [(&Surface, &Surface); 2],
+    ) -> Option<([Curve; 2], RingWall)> {
+        let [(oa, na), (ob, nb)] = sides;
+        let [fa, fb] = faces;
+        let opens = |open: FaceId, wall: FaceId| {
+            self.open.contains(&open)
+                && !self.new.contains_key(&open)
+                && !self.open.contains(&wall)
+                && self.new.contains_key(&wall)
+        };
+        let round = |s: &Surface| matches!(s, Surface::Torus(_) | Surface::Sphere(_));
+        let open_first = opens(fa, fb) && round(ob);
+        if !(open_first || opens(fb, fa) && round(oa)) {
+            return None;
+        }
+        let at = circle.point(interval.min());
+        let (ma, mb) = (
+            self.meridian_normal(circle, oa, at)?,
+            self.meridian_normal(circle, ob, at)?,
+        );
+        if ma.cross(mb).length() * circle.radius().mm() > self.tol {
+            return None;
+        }
+        let rails = if open_first {
+            [*circle, self.normal_rail(circle, ob, nb)?]
+        } else {
+            [self.normal_rail(circle, oa, na)?, *circle]
+        };
+        self.between(rails)
+    }
+
+    /// The unit normal, to its sign, of the surface of revolution `s` at `at` on `circle`;
+    /// `None` where the circle does not run about its axis on it, or for another surface.
+    fn meridian_normal(&self, circle: &Circle, s: &Surface, at: Point3) -> Option<Vec3> {
+        let about = |frame: &Frame| {
+            let z = *frame.z();
+            let off = circle.frame().origin() - frame.origin();
+            let reach = circle.radius().mm() + off.length();
+            (circle.frame().z().cross(z).length() * reach <= self.tol
+                && off.cross(z).length() <= self.tol)
+                .then_some((frame.origin(), z))
+        };
+        let foot = |o: Point3, z: Vec3| o + z * (at - o).dot(z);
+        match s {
+            Surface::Sphere(b) => {
+                let o = b.frame().origin();
+                let off = circle.frame().origin() - o;
+                if off.cross(*circle.frame().z()).length() > self.tol {
+                    return None;
+                }
+                Some(*(at - o).normalized()?)
+            }
+            Surface::Torus(t) => {
+                let (o, z) = about(t.frame())?;
+                let out = *(at - foot(o, z)).normalized()?;
+                Some(*(at - (o + out * t.major().mm())).normalized()?)
+            }
+            Surface::Cylinder(c) => {
+                let (o, z) = about(c.frame())?;
+                Some(*(at - foot(o, z)).normalized()?)
+            }
+            Surface::Cone(c) => {
+                let (o, z) = about(c.frame())?;
+                let z = z * c.sense().sign();
+                let out = *(at - foot(o, z)).normalized()?;
+                Some(*(out - z * c.slope()).normalized()?)
+            }
+            _ => None,
+        }
     }
 
     /// Whether the spheres `a` and `b` are one sphere: one centre, radius and sense.
@@ -1267,7 +1356,7 @@ impl Work<'_, '_> {
             && a.sense() == b.sense()
     }
 
-    /// The circle `circle` on the sphere or cone `old` moved along its normal onto `new`, the
+    /// The circle `circle` on the sphere, cone or torus `old` moved along its normal onto `new`, the
     /// same surface kind about the same axis (an offset): the sphere's circle scaled about the
     /// centre, the cone's carried along the normal lines through it (they lie in the circle's
     /// meridian planes), closed form. `None` where the circle is not about the surface's
@@ -1314,6 +1403,23 @@ impl Work<'_, '_> {
                 }
                 let d = (b.radius().mm() + b.slope() * vb - r) / den;
                 (frame.origin() + za * (nz * d), r + nd * d)
+            }
+            // The circle about the torus's axis: each point moves along the line from its
+            // tube's centre, which an offset keeps.
+            (Surface::Torus(a), Surface::Torus(b)) => {
+                let (o, z) = (a.frame().origin(), *a.frame().z());
+                let off = frame.origin() - o;
+                let reach = r + a.major().mm() + off.length();
+                if frame.z().cross(z).length() * reach > self.tol
+                    || off.cross(z).length() > self.tol
+                    || b.frame().z().cross(z).length() * reach > self.tol
+                    || b.frame().origin().distance(o) > self.tol
+                    || (b.major().mm() - a.major().mm()).abs() > self.tol
+                {
+                    return None;
+                }
+                let s = b.minor().mm() / a.minor().mm();
+                (o + off * s, a.major().mm() + (r - a.major().mm()) * s)
             }
             _ => return None,
         };

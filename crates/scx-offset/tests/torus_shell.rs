@@ -303,6 +303,39 @@ fn a_torus_and_ball_opened_at_its_bottom_cap_ends_its_walls_on_the_ball() {
     }
 }
 
+/// PF6248: the bottom valley rounded 2, the part opened at its bottom cap alone. The round is
+/// tangent to the opened ball, so its wall ends where the offset round does, on the ball of
+/// radius `10 - t`, and a wall square to both runs from the cap's own edge to it: the whole
+/// cap is open, no lip of it left. The volumes are Green's theorem round the meridian with
+/// exact arcs (the cap's ball to its edge, the square wall's segment, the round's tube of
+/// minor `2 + t`, the tube of minor `9 - t`, the ball of radius `10 - t`), and the pin's.
+#[test]
+fn a_rounded_valley_opened_at_its_ball_ends_its_wall_square_to_the_cap() {
+    let b = fillet(&part(), &[LOW], 2.0);
+    for (t, want) in [
+        (1.0, 3_167.664_198),
+        (2.0, 5_958.974_655),
+        (3.0, 8_401.973_788),
+    ] {
+        let s = shelled(&b, &[CAP], t).unwrap();
+        sound("rounded, open at the cap", &s);
+        close(vol(&s), want, "rounded, open at the cap");
+        assert_eq!(solid_shells(&s), 1, "t {t}");
+        // the cap's own edge: the round's centre circle at rho 6.15, scaled onto the ball
+        let rho = 6.15 * 10.0 / 12.0;
+        for r in [10.0, 10.0 - t] {
+            let at = rho * r / 10.0;
+            assert!(
+                s.vertices().any(|v| {
+                    let p = v.point();
+                    (hypot(p.x, p.y) - at).abs() < 1e-7 && p.z < 0.0
+                }),
+                "t {t}: a vertex on the square wall at rho {at}"
+            );
+        }
+    }
+}
+
 /// PF6241, the user's part (`case_27`, variant `open_botcap`) as plain values: the bottom
 /// valley rounded 2, the top valley chamfered 1, the closed part opened at its bottom cap
 /// and shelled 2, with SolidCraft's Tangent Chain on. The round is tangent to the cap and to
