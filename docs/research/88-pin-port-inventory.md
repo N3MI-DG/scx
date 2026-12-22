@@ -144583,3 +144583,16 @@ the one ball touches the two rounds on two circles through the same two feet. Th
   to one more step of the middle point; not measured.
 - Left: a radius past about 5 has a band of slight laws whose crossing is resolved but under the march's least angle
   (1e-3); it is refused by name (`blend_mitre`).
+
+## PF5372 as built (12-22): a bend's walls beside each other past its axis are refused by name
+
+A profile reaching `e` past the axis of a bend between two stretches is swept by sides and united. The stretches' walls
+past the axis stand `e (1 - cos turn)` apart at the bend's ends. Under the zone the union cannot tell them apart: over a
+grid (radius 2, 50, 1000; 0.05 and 0.2 rad; a square and a pointed profile) every reach there gave a testkit-unclean body,
+`Refused(Turn)`, or a `CornerJoin` defect, and the first reach over it built the truth. `bent::refuse_walls_beside` now
+refuses the whole range up front, `Unsupported::WallsBesideAxis`.
+
+The pin builds one of them (radius 1000, 0.05 rad, `e = 4.5e-4`: 725.39919, the truth), so PF5371 stays open.
+
+Tests: `sweep.rs` `a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name`. Sampled: none. Retries: none.
+Slow-downs: none.
