@@ -238,6 +238,7 @@ lines to read. They are judgement, not measurement.
 | S9 | drawing: `drawing_break`, `annotation`, `dimension`, `view_orientation`, `torus_view`, `circle_points` (radial) | `scx_drawing` | ~2,000 | 1-2 each: doc drawing, feature-drawing, engine |
 | S10 | frames: `plate_layout`, `plate_samples` | `scx_frames` | ~1,600 | 1 + 1: feature-frames |
 | S11 | `placement3` | `scx_dxf::place` | ~380 | 1: io `dxf3d.rs` |
+| S11 as built (PF5077, 12-22) | `scx_dxf::{object_frame, arc_pieces, bulge_middle, WirePlacement}`; `Arc3::extent` in `scx_planar::wire3d` | research 88 "PF5077 as built" | | |
 | S12 | mesh: `mass`, `placed_copy`, `polyline` | `scx_mesh`, `scx_algo::geom::polyline` | ~500 | 1 + 2: geom `mesh.rs`, engine `file.rs`, io `design.rs` |
 | S13 | render: `mesh_qualification`, `retained_triangle` | `scx_mesh` | ~600 | 3 + 4: gpu wavefront |
 | rows | `constraint` (`PF4954`), `ellipse_distance` (`PF4952`), `emboss_patch` + emboss `cylinder` fns (`PF4953`), `symmetry`/`cage_symmetry` (`PF4951`), `numbered`, `blend_groups`, `surf`, `forms` | as §3 | | already rows or replaced: check, then list sites |

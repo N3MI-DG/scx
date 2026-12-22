@@ -5688,3 +5688,30 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, `mixed_saddle_plan`, `mixed_saddle.rs` 571-586): 79,539.90, 3.6 per cent short (its formula evaluated in doubles, no body built): `sqrt(1 - lean^2)` and the arc cosine keep half the digits. An 81,000 edge passes both room tests, each corner's and the sum along the edge.
 - scx (PF4949): the sines are lengths of cross products and of their half sum and difference; 82,508.25, taken at the most its rounding leaves it.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `dxf-arc-angles-not-modulo-a-turn`
+
+**SolidCraft's 3-D DXF reader draws an `ARC` from 0 to 810 degrees as a circle, and one from 0 to -450 as a quarter turn on the wrong side.**
+- Input (`cad_geom::placement3::dxf_arc_pieces`): centre (1, 2, 3), radius 5, angles 0 to 810, and 0 to -450.
+- Truth: a DXF angle is a direction and the arc runs counter-clockwise, so these are the arcs 0 to 90 and 0 to 270.
+- solidcore (pin 784a872481): two half circles; and one arc from (6, 2) through (4.54, -1.54) to (1, -3), clockwise, the quarter the true arc leaves out. It adds at most one turn to the difference of the angles.
+- scx (PF5077): `arc_pieces` reads each angle modulo 360: `crates/scx-dxf/tests/space.rs` `an_arc_s_angles_are_read_modulo_a_turn`.
+- Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
+
+### `dxf-nearly-whole-arc-lost`
+
+**SolidCraft's 3-D DXF reader loses an `ARC` that is a hair short of a whole turn on a small radius.**
+- Input: radius 1, 0 to 360 - 1e-8 degrees. The ends are 1.7e-10 apart.
+- Truth: a circle, to 1.7e-10.
+- solidcore (pin 784a872481, `dxf_arc_pieces`): one three-point arc. The sketch takes ends under 1e-9 apart as one point, so `is_arc` refuses it and the reader puts the 1.7e-10 chord in its place. It is a whole turn there only within 1e-9 degrees.
+- scx (PF5077): two halves where the ends are one point to a sketch: `ends_a_sketch_takes_as_one_point_are_a_whole_turn`.
+- Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
+
+### `dxf-short-extrusion-ignored`
+
+**SolidCraft's 3-D DXF reader ignores an extrusion direction by its length: one of 1e-13 or 1e200 along X is read as Z.**
+- Input (`cad_geom::placement3::ocs_to_world`): the point (1, 2, 3) with extrusion (1e-13, 0, 0) or (1e200, 0, 0).
+- Truth (the reference's arbitrary axis algorithm, which reads a direction): (3, 1, 2), as for (1, 0, 0).
+- solidcore (pin 784a872481): (1, 2, 3). The length is tested against 1e-12, and its square overflows.
+- scx (PF5077): (3, 1, 2): `a_sideways_extrusion_uses_world_z_for_the_x_axis`.
+- Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.

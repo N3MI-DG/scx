@@ -142191,3 +142191,28 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   `Crowded`. The lab turns promotion off and refuses `blend_via_setback`: `PF6017`'s, the general route on NURBS faces.
 - `FeatureRemoved`: at -1e-4 deg the join, not the blend, records 8 pieces under the resolution (`build.rs`
   `shortened_slivers`), each with the area of both whole faces, 800, a loose bound.
+
+## PF5077 as built (12-22): cad-geom slice S11, `placement3` (research 107)
+
+SolidCraft's `cad_geom::placement3` at the pin 784a872481 (the same at 54472e42f5) onto scx types: a DXF
+read as lines in space. No solidcore or new external dependency; trigonometry by `fmath`.
+
+- `scx_dxf::object_frame`: the arbitrary axis algorithm as a `Frame`, made once an entity. The pin works
+  the axes out again for every point. `None` for no direction; the caller names its default.
+- `scx_dxf::arc_pieces`: an `ARC` or `CIRCLE` as three-point arcs, by degree trigonometry, so quarter
+  turns are exact and the halves of a circle meet exactly. Angles are read modulo 360, and ends a sketch
+  takes as one point are a whole turn (docs/12 `dxf-arc-angles-not-modulo-a-turn`,
+  `dxf-nearly-whole-arc-lost`). A value that is not finite gives `None`.
+- `scx_dxf::bulge_middle`: the chord's length cancels, so there is no root and no shortest chord.
+- `scx_dxf::WirePlacement`: pivot, turn, scale, move. The turn is in degrees (the caller has them), exact
+  at a quarter turn. Each point is measured from the pivot first, as in the pin.
+- `scx_planar::wire3d::Arc3::extent`: the box of an arc, `c ± hypot(u, v)` on each axis where that point
+  is on the arc. The pin lists the points.
+- Replaced by what scx had: `is_arc` and `circle_of` (`arc_from_3_points`, the same rule), `xy_bounds`
+  (`Hull3d`), the vector helpers.
+- An extrusion direction of any finite length but 0 is one; the pin ignores one of 1e-12 or less, or
+  whose square overflows (docs/12 `dxf-short-extrusion-ignored`).
+- tests: scx-dxf `space.rs` (the pin's seven tests of the module, and the inputs above), scx-planar
+  `wire3d.rs` (boxes against closed forms and against 4000 points an arc).
+- sampled: none. retries: none. slow-downs: none (new entries, not measured).
+- Ledger: the 13 `cad_geom::placement3::*` keys (`dot` was a duplicate already).
