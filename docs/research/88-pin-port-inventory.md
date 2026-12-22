@@ -141924,6 +141924,15 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
 - sampled: `rolling_circle_cut` reads the caller's path at the caller's samples and narrows between them, as the pin
   does; a plain reading, recorded on no entity, so nothing is owed, and its doc says that "no cut" is what those
   samples show. retries: none. slow-downs: none.
+- Against SolidCraft's module at 54472e42f5, the same random inputs to both (a million calls each,
+  3,000 sets of loops, 300 rolling circles): no call has an answer on one side alone. The same bits
+  throughout: `flatten_closed_loops`, `rolling_circle_cut`, `wall_point`, `spread_three`, `line_ends`.
+  Elsewhere the last bit of the maths libraries shows: `opening_corner` 2e-16 of the largest value,
+  `arc_between` and `wedge_about_axis` 3e-15, `first_off_circle` 6e-14, `moved_corner` 1.3e-13,
+  `circles_cross` 1.7e-13. For `circles_cross` and `first_off_circle` it is `hypot`: where the two sides'
+  distance is the same double, so is every answer; the distance differs in one call in seven, for the
+  centres by one ulp, which a crossing of nearly touching circles enlarges. `moved_corner` was not
+  taken apart so.
 - Call sites for the SolidCraft session: `loop_corner`: kernel-solidcore `build.rs` (`arc_corners`, the section
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
