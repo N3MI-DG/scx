@@ -142560,6 +142560,6 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   the Roll-over once its one call has refused.
 - End to end (a wall flush with a plate's notch) scx refused `RailsCross`, so a notch is read at such a corner too.
 - Volumes: the corner's fill is derived apart from both kernels for slopes 6:2, 5:3 and 6:1.5 (canal integral over its
-  normal sections); at 45 degrees it is the pin's figure, met by an own integral along the slope to 1e-4 of the fill.
+  normal sections); at 45 degrees it is the pin's figure, which the same integral meets to 6e-8 r^3.
 - The refusal of a riser that overhangs the slab's wall (`pin_move_pm1_8c`) stands; it now carries why its Roll-over
   did not build.

@@ -106,10 +106,12 @@ fn runs_on(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
     p.dot(q) < 0.0 && p.cross(q).length() <= fmath::sin(PARALLEL_ANGLE_RAD)
 }
 
-/// The end of `pieces` (what the first pass left of `corner`'s `B2`, on `at`) on the corner's
-/// side of `B2`'s edge on `body`: the piece and its vertex there. The pieces lie on the edge's
-/// own curve, so the end is the one whose parameter is nearest the corner's. `None` where
-/// there is no piece, or one is on another curve or closed.
+/// The outer end of `pieces` (what the first pass left of `corner`'s `B2`, on `at`) on the
+/// corner's side of `B2`'s edge on `body`: the piece and its vertex there. An outer end is a
+/// vertex only one piece ends at (the pin's `degree_1`), so an end two pieces share is none.
+/// The pieces lie on the edge's own curve, so of the outer ends it is the one whose parameter
+/// is nearest the corner's. `None` where there is no outer end, or a piece is on another curve
+/// or closed.
 fn corner_end(
     body: &Brep,
     corner: &RollOver,
@@ -120,12 +122,14 @@ fn corner_end(
     let EdgeShape::Curve { curve, interval } = whole.shape() else {
         return None;
     };
-    let from_start = whole.start().id() == corner.vertex;
-    if whole.start().id() == whole.end().id() || !(from_start || whole.end().id() == corner.vertex)
-    {
-        return None;
-    }
-    let mut best: Option<(f64, EdgeId, VertexId)> = None;
+    let [start, end] = whole.ends();
+    let from = match corner.vertex {
+        _ if start == end => return None,
+        v if v == start => interval.min(),
+        v if v == end => interval.max(),
+        _ => return None,
+    };
+    let mut ends: BTreeMap<VertexId, Vec<(f64, EdgeId)>> = BTreeMap::new();
     for &id in pieces {
         let piece = at.edge(id)?;
         let EdgeShape::Curve {
@@ -135,19 +139,21 @@ fn corner_end(
         else {
             return None;
         };
-        if own != curve || piece.start().id() == piece.end().id() {
+        let [first, last] = piece.ends();
+        if own != curve || first == last {
             return None;
         }
-        let (off, vertex) = if from_start {
-            (over.min() - interval.min(), piece.start().id())
-        } else {
-            (interval.max() - over.max(), piece.end().id())
-        };
-        if best.is_none_or(|(d, ..)| off < d) {
-            best = Some((off, id, vertex));
+        for (v, t) in [(first, over.min()), (last, over.max())] {
+            ends.entry(v).or_default().push(((t - from).abs(), id));
         }
     }
-    best.map(|(_, id, vertex)| (id, vertex))
+    ends.into_iter()
+        .filter_map(|(v, held)| match held.as_slice() {
+            &[(off, id)] => Some((off, id, v)),
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id, v)| (id, v))
 }
 
 /// Whether the second pass's concave `chain` on `at` (grown from `remnants` by
@@ -270,4 +276,57 @@ pub(crate) fn chain_rolls_over(
         value: true,
         retried,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// `B2` split by the first pass: the corner's end is the outer end on its side, from
+    /// either end of the edge, whether its middle piece is left or gone, in any order.
+    #[test]
+    fn a_split_remnant_s_corner_end_is_its_outer_end_on_the_corner_s_side() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx)
+            .unwrap()
+            .body;
+        let edge = body.edges().next().unwrap();
+        let (b2, [start, end]) = (edge.id(), edge.ends());
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("a block's edge is a line");
+        };
+        let at = |x: f64| interval.min() + x * interval.length();
+        let mut draft = body.edit();
+        let (_, last) = draft.split_edge(b2, at(0.6)).unwrap();
+        let (_, middle) = draft.split_edge(b2, at(0.3)).unwrap();
+        let (left, _) = draft.finish(&doc).unwrap();
+        let corner = |vertex| RollOver {
+            vertex,
+            kind: RollKind::Notch,
+            convex: b2,
+            concave: b2,
+        };
+        for pieces in [
+            vec![b2, last],
+            vec![last, b2],
+            vec![b2, middle, last],
+            vec![last, middle, b2],
+        ] {
+            let found = |v| corner_end(&body, &corner(v), &left, &pieces);
+            assert_eq!(found(start), Some((b2, start)), "{pieces:?}");
+            assert_eq!(found(end), Some((last, end)), "{pieces:?}");
+        }
+        // what is left starts short of the corner: its own end there
+        let short = left.edge(middle).unwrap().ends();
+        let found = |v| corner_end(&body, &corner(v), &left, &[middle, last]);
+        assert_eq!(found(start), Some((middle, short[0])));
+        assert_eq!(found(end), Some((last, end)));
+        assert_eq!(corner_end(&body, &corner(start), &left, &[]), None);
+    }
 }

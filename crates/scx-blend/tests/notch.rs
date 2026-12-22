@@ -152,10 +152,15 @@ fn picks(b: &Brep, (sx, sy): (f64, f64), x: f64, z: f64) -> [EdgeId; 2] {
 ///   touches the slope's round;
 /// - from there the ball rolls on the top and on the slope's round, its centre on the quarter
 ///   ellipse `(x0 + 2 r sin t / sin h, 1 - r + 2 r cos t, r)`. What it puts under it, on the
-///   rib's side of the slope's plane, is `corner * r^3`: integrated over the canal's normal
-///   sections and the pocket under the foot's round for the steeper slopes, and for the slope
-///   of 45 degrees over lines along the slope and square to the top (the pin's figures,
-///   `0.003113903742 + 0.008045231` at 0.3, found again here to 1e-4 of themselves).
+///   rib's side of the slope's plane, is `corner * r^3`: integrated along the rays of the
+///   canal's normal sections, from the ball down to the top or the slope's round, and over the
+///   pocket under the foot's round.
+///
+/// At 45 degrees the rays need two more bounds, which move none of the steeper slopes' values:
+/// a ray stops at `y = 1 - r`, past which the slope's plane is rib, and one that crosses the
+/// slope's round goes on in the air behind it (8.6e-5 of the `corner`). So bounded the integral
+/// is 0.41330135. The test uses the pin's `0.003113903742 + 0.008045231` at 0.3 (0.41330129),
+/// whose pocket is taken along lines parallel to the slope.
 fn rounded_volume(top: f64, run: f64, r: f64, corner: f64) -> f64 {
     let slope = fmath::hypot(run, top);
     let area = (1.0 - FRAC_PI_4) * r * r;
