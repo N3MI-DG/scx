@@ -144744,3 +144744,419 @@ Slow-downs: none.
   `a_far_weighted_chain_is_not_moved_past_its_gap_by_raising_its_degree`,
   `a_short_first_span_before_a_knot_of_full_multiplicity_takes_the_whole_bend` (the limitation, in PF6270's notes above).
 - sampled: none new. retries: none.
+
+## PF5745 as built (12-19, area-ellipsoid-seam-1): an ellipsoid whose seam is a bound
+
+SolidCraft's third cut case (#34295): the ball's sphere written as a `SURFACE_OF_REVOLUTION` of a whole ellipse (semi-axes 5 and 3) about its minor axis, cut at `x = 3`, the face bounded by a pole-to-pole slit along the profile and the rim. It waited `Seamless` on face #33.
+
+- `scx_surface::swept_quadric::side_arc` ports the pin's `conic_side_arc` for any circle or ellipse that meets its axis: its arc on the face's side, pole to pole, is revolved (the closed form `s0 + m cos(t - phi) = 0`). Before, such a conic turned whole covered the surface twice, had no poles and ran periodic along the profile, so no slit could be read pole to pole.
+- The side: the radial way at the first bound point off the axis that lies on the profile as written (within the allowance), else the pin's reading (the farthest corner turned onto the profile, else its probes). The build passes a revolution face's edge middles as well as its vertices. Pin shape: the pin reads the middle of its boundary samples, and here that gives the other side (`+x`, through the rim); its surface is a periodic spline, so a bound across its start is no matter. A procedural net holds one turn in its box, and the rim's pcurve across `u = 0` was refused (`PcurveFit`, the span certificate unbounded where the pcurve leaves the box). Where the file draws the seam on the profile, scx starts the turn there. The surface is the same either way.
+- `seam_slit_outer` ports `mark_seam_outer` for placed revolutions: the frame is the axis with `x` toward the profile (`Frame::toward_first`), the turn is the surface's `u` period, and `revolution_meridian` (factored out of `revolution_slit`) checks that the slit lies on one meridian. The angle at its farthest edge middle must be clear of the other loops by the same hull (`hull_about`). The sphere arm (PF5714) is unchanged.
+- Test (scx-step `sc_b20_step`): `a_cut_ellipsoid_with_its_seam_as_a_bound_imports_whole`, cases sc, cs, Sc and sC. Volume `0.6 * 448 pi / 3` to 1e-9 (the pin: 281.4867017616, which is 89.6 pi). Area is the side's quadrature plus the cap's `pi 4 2.4` to 1e-8 (the pin: 222.0369173390). Full clean. Topology `[2, 4, 3, 1, 1, 2]`; the pin counts 2 edges and 3 vertices, because it counts only the edges that have a curve.
+- retries: none. sampled: none. slow-downs: one pcurve read per slit edge on a revolution face that has a slit (`revolution_meridian`); not measured.
+- Not ported: `mark_seam_outer` on spline (NURBS iso) axes; `drop_inner_slits` and round slits on faces that are not spheres.
+
+## PF5811 as built (12-19, area-turn-start-1): a bound across a whole-turn net's start
+
+PF5745's ellipsoid with its slit moved to `+y`, off the profile's plane: the turn then starts on the geometric side (`+x`), and the rim (the cut at `x = 3`) crosses the net's `u = 0`. It waited `PcurveFit` (the rim's fit `Missed`).
+
+- The pin: `face_pcurves` puts a revolution face on its spline form over the face's extent (`kernel::form::surface_within`, `face_quarters`: a whole turn is four quarters from the one the seam starts in), periodic, and SMLib's trims run on across its start. It then turns round an inner bound written the way its outer bound runs (`inner_loops_turned`, "1 inner loops written the way their outer loop runs turned round" on every ellipsoid case, PF5745's too). Pin a04dce878a, fixes on: volume 89.6 pi, area 222.036917339010, both orders.
+- Fit (`scx_surface::fit_pcurve::InverseSource::nearest_foot`): a foot past a procedural net's box in a direction with a recorded period was taken back onto the edge wherever the edge's point lay within `tol` of the curve's (PF3016's rule). Across the start that held the rim's feet up to `tol` off, so the certificate (`pcurve_edge_gap`, closed-form cells: 5e-6 on every piece from the crossing, the aim 5e-6) never met the aim and the fit ran out of room. The edge is now taken only where its point is as near as the foot's, to 64 ulp of the point: a seam's pcurve on the cut keeps to the cut, a curve across it keeps its copy. One behaviour; no new retry. perf: one more surface point per foot past the box in a periodic direction.
+- Loops (`scx_step::assemble::Assembler::write_faces`, `turns_inner`): beside a marked outer bound, an inner bound that alone bounds a region in uv is run the other way, its uses and their pcurves kept (`Note::InnerLoopTurned`), on every kind the pin's `can_turn` takes (plane, cylinder, cone, spline; a procedural face, which the pin reads on its spline form). Sphere and torus faces are left as read, as in the pin. Without it the rim, running the way the slit does on the geometric side's net, was refused `LoopOrientation`. PF5745's drawn-seam start made the rim run clockwise there, so its cases never needed the turn.
+- Not ported: the turn on faces with no marked outer bound (scx picks the outer as the loop that alone bounds a region, so the two would contend); the pin's `seams_only` exception (a seam-only loop bounds no region alone, so it is never turned).
+- Test (scx-step `sc_b20_step`): `a_cut_ellipsoid_whose_rim_crosses_the_turns_start_imports_whole`, sc and cs: sound, volume `0.6 * 448 pi / 3` to 1e-9, area to 1e-8, topology [2, 4, 3, 1, 1, 2].
+- retries: none. sampled: none. slow-downs: one surface point per periodic foot past the box (fit); one certified region sign per inner loop of a face with a marked outer bound and more than one loop (write_faces).
+
+## PF5745 r5 as built (12-19, area-ellipsoid-seam-3): the pin's side reading, no seam-side rule
+
+r2 to r4 (area-ellipsoid-seam-1/-2, never merged) moved a revolved conic's turn start onto the face's drawn seam: first by
+reading the side from a bound point on the profile, then by a mirror-symmetry bound, then by turning the side's arc half a
+turn, keeping an exact-mirror switch. t2 1218zzFT held r4 on orientation: the switch reversed a written trim's normal, and
+the cut ellipsoid turned about y by (12,5)/13, (15,8)/17 and (40,9)/41 was refused (LoopOrientation).
+
+The pin has no such rule. `revolution_of` reads the side from the face's boundary (the middle of its points turned onto the
+profile), `conic_side_arc` takes the arc there, pole to pole, in the conic's own parameter direction, and the turn's start is
+wherever the periodic spline form puts it: its trims run across the start, and `face_pcurves` turns an inner bound written
+the way the outer runs. Both of those are ported by PF5811 (`InverseSource::nearest_foot` keeps a foot's period copy;
+`Assembler::write_faces` turns the inner bound, `Note::InnerLoopTurned`), which lands first on this branch.
+
+- `side_arc` is now the pin's reading only: the face's farthest corner turned onto the profile (scx's reading of the pin's
+  boundary middle, as `open_revolved` already reads it), else the probes; the arc runs the conic's own way. The drawn-seam
+  start, `DrawnSeam`, `seam_way`, `half_turned`, the mirror switch and the build's edge-middle corners are gone (none were on
+  main). Kept from r2/r3 (truth, beyond the pin's `conic_side_arc`): the conic must lie in a plane through the axis (placement-
+  free, t2 1218zzFH) and its arc's ends on the axis, else its whole turn (t2 1218zzFE: an ellipse off the axis).
+- Orientation: one rule over the whole range: the conic's own way on the side where the face is; a written trim's direction
+  is the conic's way or its reverse with the trim's sense, and the face's sense and loops say the rest. No choice between
+  equivalent sheets is made anywhere.
+- Tests: scx-step `sc_b20_step::a_cut_ellipsoid_with_its_seam_as_a_bound_imports_whole` (sc, cs, Sc, sC; the rim's vertex on
+  the profile's plane sc/cs; turned by (4,3)/5, (12,5)/13, (15,8)/17, (40,9)/41 sc/cs: volume 0.6 * 448 pi / 3 to 1e-9, area,
+  topology, Full clean); `a_cut_ellipsoid_whose_profile_is_trimmed_keeps_the_trims_way` (t2's north-to-south trim through +x
+  with sense .F., the south-to-north trim through -x with .T., the generator frame turned half a turn with .F.; sc and cs).
+  scx-surface `swept_quadric::an_ellipse_off_its_axis_keeps_its_whole_turn`,
+  `a_tilted_ellipse_turns_its_own_side_wherever_its_axis_starts` (widest circle at +4.3008/M at h = 0 .. 500000),
+  `an_ellipse_on_or_just_off_its_axis_turns_its_written_arc_its_own_way` (x0 = -4e-6, 0, 4e-6: first point the north pole,
+  last the south pole, middle on +x, highest point the written arc's, the surface's normal there -x).
+- Pin (a04dce878a, fixes on): every case above 281.486701761646 (89.6 pi), area 222.03691733901, f2 e2 v3, closed.
+- retries: none. sampled: none. slow-downs: none added (the side choice does less work than r4). pin-shape: the boundary
+  middle is read as the farthest corner (scx's existing reading). forgone: none. splits: none. solidcore bugs: none.
+
+## PF5745 r6 as built (12-19, area-ellipsoid-side-1): a written piece keeps its side
+
+t2 1218zzGD held r5: a tilted ellipse (5 by 3, reference `(40, 0, 9) / 41`) trimmed north to south through `+x`, turned
+about `z` and cut by `z = 0`, built a reflected solid (pole at `-3.047`, the same volume, Solid, Full clean) when the
+rim's vertex moved one ulp (`x = 4.79868703504135219` against `...308`). `side_arc` let the face's farthest corner override
+the trim's side: at `z = 0` both halves of an ellipse centred on the axis are equally wide, both turnings of the rim's
+vertex land on the conic, and comparing their rounded residuals chose either half.
+
+- `side_arc`: where the file writes the piece used (`SweptCurve::mid`), its side is the radial way at its middle, kept, and
+  the arc is the conic's pole to pole round that middle (the pin's `conic_side_arc` takes the arc round the trimmed range,
+  its `near`). The boundary only has to agree: its farthest corner turned onto the profile's plane off that arc by more
+  than the allowance, and turned onto the other side on the conic, is a boundary on the other half: refused,
+  `SweptError::Side` ("swept_side", Refused; the STEP reader's placement refusal). A whole generator (no piece written)
+  keeps the pin's boundary reading (farthest corner, else the probes). One rule over the whole range.
+- Pin (6b3886e7c2, fixes on): both rim x and both trim writings closed, volume 189.07642557879149, centroid z
+  1.317933715023781, box z 0 to 3.1259. The pin also re-reads its side from the boundary (the same tie), but takes the arc round the
+  trimmed range's middle and clips the trimmed form to it; on this pair it does not flip. No shared bug.
+- Tests: scx-step `sc_b20_step::a_tilted_cut_ellipsoid_keeps_its_written_half_either_side_of_an_ulp` (both rim x, the trim
+  written north to south with the basis and south to north against it: volume and centroid z by Green's theorem in the
+  meridian plane, Simpson 2000 steps, to 1e-9; the north pole vertex at `25215 / (41 sqrt 40729)`; no vertex below the cut;
+  Full clean). scx-surface `swept_quadric::a_written_piece_keeps_its_side_and_a_boundary_on_the_other_half_refuses`
+  (1218zzFH's tilted ellipse: its written half kept for a corner at its widest point at four angles about the axis; the other
+  half's widest point refused `Side`).
+- retries: none. sampled: none. slow-downs: not measured (adds two `parameter_of` calls per trimmed revolved conic face).
+  pin-shape: none. forgone: none. splits: none. solidcore bugs: none.
+
+## PF5745 r7 as built (12-19, area-ellipsoid-side-1): an unwritten side the boundary leaves open
+
+t2 1218zzGS held r6: `TILTED_CUT_ELLIPSOID` with its surface on the whole ellipse (`#8`, no trim) was the upper solid at rim
+x `...308` and the reflected one at `...219` (centroid z -1.3179, `TurnedShell`). `side_arc`'s whole-generator arm ranked
+the farthest corner's two turnings by their rounded residuals; both lie on the conic at the rim's height, so the last bit
+chose, and a shell turn hid the conflict with the cap's written outward normal.
+
+- `side_arc`, no piece written: a half is read from the boundary only where it tells the halves apart, the half whose
+  arc holds every corner turned onto it within the allowance where the other's does not. Where neither holds them, the
+  pin's nearer turning of the farthest corner, as before. Where both hold them: a conic that is its own mirror in the
+  axis (circle, upright ellipse) sweeps one surface on either half, the generator's own side is taken and a shell turn
+  still settles the normal (PF5811's and the seam cases); otherwise the halves are different solids, and
+  `scx_surface::revolved_other_half` gives the other half's middle.
+- `scx_step::build::run_under`: a body with such a face is built on the generator's own half and again with the face on
+  the other half (`geom::cornered_other_half`: that middle as the profile's written piece, r6's path). The build whose
+  shells bound their regions from outside as the file writes the faces' sides stands; the assembler refuses
+  `BuildError::EitherHalf` ("step_either_half") rather than turn a shell holding such a face. Both standing (different
+  solids) or neither: refused `EitherHalf`. This is the global shell sign t2 asked to avoid letting the low bit stand in
+  for: S- is S+ mirrored in the rim's plane, and the loop's local convexity reads the same on both, so the closed
+  shell's sign with the cap is what discriminates; it is read before any turn.
+- Pin (6b3886e7c2, fixes on; the side-1 pin probe, labels corrected: the r6 "face true" case only
+  reversed the trim, #33 stayed .F.): whole #33 .F. upper 189.07642557879149, cz +1.317933715023781 at both x; the
+  faithful mirror (all z negated, #33 .T.) lower, cz -1.3179337150237802; whole #33 .T. lower part of the +x half
+  120.2007604332065, cz -1.0180532100688144, by a shell turn (material below a cap whose outward normal points down).
+  scx builds the -x half's upper part there (same volume, cz +1.018): a parity difference, scx right.
+- Tests: scx-step `sc_b20_step::a_tilted_cut_ellipsoid_on_its_whole_ellipse_keeps_its_side_either_side_of_an_ulp` (both
+  x: upper and the faithful mirror, volume and signed centroid to 1e-9, pole, nothing past the cut, no `TurnedShell`;
+  #33 .T.: the -x half's upper part, `tilted_cut_part` quadrature); scx-surface
+  `swept_quadric::a_whole_ellipse_bounded_where_its_halves_are_equally_wide_lies_on_either` (plus the upright control).
+- retries: one more build of the body per either-half body (both halves are built to tell whether both stand).
+  sampled: none. slow-downs: that second build, only for a whole asymmetric revolved conic whose boundary fits both
+  halves; not measured. pin-shape: the second build (the pin builds once and turns). forgone: none. splits: none.
+  solidcore bugs: the pin's whole #33 .T. answer (above), for main to classify beside PF5864.
+
+## PF5745 r8 as built (12-19, area-ellipsoid-side-2): one decision per face, from its rim's disk
+
+t2 1218zzHF held r7: its two whole-body builds decided by which error came first (an unfinished comparison kept the
+other build), left out mixed choices (a cavity needing the other half from the outer shell's), and still let a shell
+turn settle a symmetric conic's half (`#61 = -X` on the upright ellipse: the lower solid, `TurnedShell`), though the two
+halves' parameterizations give their common locus opposite normals.
+
+- `scx_surface::swept_quadric::side_arc`: where both halves hold the face's boundary (symmetric conics too:
+  `mirrored_in_axis` is gone), both arcs are given. `revolved_halves` returns them as `RevolvedHalf`s;
+  `RevolvedHalf::crossing` says which way along the axis the generator runs where the half crosses a plane square to
+  the axis (one crossing between its poles, at the rim's radius; else nothing).
+- `scx_step::build`: a face on either half waits (`Read::Either`) until its shell is read; the others are added as read (their order matters to the non-manifold joins). Its rim is its edges
+  on one circle about the axis; the way into the face from the rim is the oriented normal crossed with the positive
+  boundary tangent, which for a half's `S_u x S_v = (v x w) x g'` and a rim tangent `s (v x w)` is `s |v x w|^2 g'`
+  with the face's sense. `Reading::half` takes the rim's disk (the one other face using the rim's edges, a plane
+  holding them): its outward normal as written, turned for a reversed shell and again for a void (the region a void's
+  shell bounds is the cavity). The half that runs from the rim into that region is the face's; exactly one must, with
+  both halves answering. Else a face whose bounds use an edge twice (a seam) keeps the generator's side (PF5745's and
+  PF5811's seam cases), and any other refuses `BuildError::EitherHalf`. The face is then made once, its half's middle
+  as the written piece (r6's path). No second build, no shell sign, the same in every proof mode; each face by its own
+  disk, each shell on its own, so a cavity takes the other half. Faces on either half next to each other (no disk) are
+  refused, not searched.
+- Gone: `run_halves`, `Reading::other_half`, `geom::cornered_other_half`, `swept::revolution_other_half`,
+  `revolved_other_half`, the assembler's `either_half` guard on shell turns.
+- Tests: scx-step `sc_b20_step`: `an_upright_cut_ellipsoid_is_its_upper_half_whichever_way_its_reference_points` (`#61`
+  `+-X`, radius and `x` 5: `50 pi`, centroid `z` 1.125, no turn; `+-(1, 0, 1e-7)` at `4.999999999999956` by quadrature);
+  `a_cut_ellipsoid_with_a_cut_ellipsoid_cavity_on_the_other_half_imports` (`BREP_WITH_VOIDS`, 187.1982886970 at both rim
+  `x`); `a_face_on_either_half_under_a_tight_budget_is_the_same_whichever_half_runs_first` (Prove, budgets doubling
+  from 1000, the reference negated too: the solid or a budget refusal, never `EitherHalf`); r7's tests kept. scx-surface
+  `a_whole_ellipse_bounded_where_its_halves_are_equally_wide_lies_on_either` (halves, crossings opposite, upright too).
+- docs/12: `step-whole-revolved-ellipse-material-side-chosen-in-repair` (the pin's whole `#33 .T.` answer).
+- retries: none (r7's second build removed). sampled: none. slow-downs: per either-half face, its shell's faces are held
+  until the shell is read and the rim's edges scanned (no extra surface build; not measured). pin-shape: none (the pin
+  builds one half and turns the shell). forgone: none. splits: none.
+
+## PF5745 r9 as built (12-19, area-ellipsoid-side-2): the rim read from its curves, the disk from its loop
+
+t2 1218zzIA held r8: a plane whose hole is the rim (an annulus closed by a cylinder) passed as the disk, and the whole
+ellipse silently took the recess (`334 pi`) where a dome (`434 pi`) is as valid; the rim was read from probes (the
+first passing edge's level, a quarter-parameter chord for its way, unrecognized edges skipped), and a repeated id was
+taken for a seam.
+
+- `Reading::either`: a seam is an edge the face's bounds use twice, opposed, on one meridian (its points in one
+  half-plane through the axis). Every other use must be a rim arc (`Reading::rim_arc`): its curve a `Curve::Circle`
+  centred on the axis, square to it within the accuracy over its radius, off it, its way about the axis from the
+  circle's own sense and the use's (the angle runs with the edge's interval). All arcs at one height and one radius
+  (spread within the accuracy, so no arc's order matters) and one way. Any other use (a spline, a line, an edge used
+  twice that is not a seam) and the halves say nothing: the seam keep where there is a genuine seam, else `EitherHalf`.
+- `Reading::disk`: the faces' summaries keep their loops of uses (`Seen::loops`). The disk is the one other face of the
+  shell using any rim edge; it must have one loop, that loop the whole rim with each rim edge once and used against the
+  face's use, on a plane square to the axis (within the accuracy over the rim's radius) holding the rim. An annulus
+  (an extra loop) is no disk. A rim split into arcs is admitted.
+- Tests: `sc_b20_step`: `an_annulus_on_a_whole_ellipse_is_refused` (t2's fixture on both references and the plane read
+  first: `EitherHalf` on face 33; the two written pieces as controls, `434 pi` centroid -2.524769585 and `334 pi`
+  centroid -3.280688623); `an_upright_cut_ellipsoid_is_its_upper_half_cap_first_and_with_its_rim_in_two_arcs` (both
+  references); `an_upright_cut_ellipsoid_whose_rim_is_a_nonuniform_rational_circle_is_never_its_lower_half` (knots
+  0, 0.3, 0.35, 1: the upper half or `EitherHalf`). r8's and r7's tests kept.
+
+## PF5745 r10 as built (12-20, area-ellipsoid-side-2): one common rim, a seam by enclosure
+
+t2 1220zzIS held r9 for rim order: two arcs each within the accuracy of the rim but `2d` apart (t2's `#74` centred at
+`(-d, 0, 0)`, radius `5 + d`) built from one starting arc and refused from the other, since r9 took the crossing point,
+the disk's radius and its extra point from the first arc.
+
+- `Reading::either`: each arc gives the band of heights and radii it may reach (its circle's height and radius widened by
+  its tilt and its centre's offset from the axis); the bands together must lie within twice the accuracy, and the common
+  rim is their middle. Each half's crossing is asked at every arc's point on the common rim (each off the axis the way
+  its arc's first point is), and must give one answer for all; otherwise that half says nothing. The disk takes the
+  greatest radius for its squareness and checks coplanarity at every arc's first point, every rim edge's points and the
+  common rim point. No arc is read before another.
+- `Reading::meridian` (a seam's geometry): the edge's NURBS form over its interval (positive weights), every control
+  point on the plane through the axis and the control point farthest off it, none behind the axis: the convex hull
+  encloses the whole trimmed curve, so no spline can leave the half-plane between probes.
+- Tests: `an_upright_cut_ellipsoid_whose_rim_arcs_are_near_one_circle_is_its_upper_half_from_either_arc` (t2's table,
+  `d` 0, 4e-6, 6e-6, 9e-6, both starting arcs: the upper half-ellipsoid each time; Full check at `d = 0` only, the check
+  leaves the cap's meeting with the revolved face undecided when the arcs are off one circle). The rational rim test's
+  knots are now `0.1, 0.2` (the first quarter past 240 degrees).
+
+## PF5745 r11 as built (12-20, area-ellipsoid-side-2): the disk holds the whole common circle
+
+t2 1220zzJK held r10: the disk's coplanarity still took one projected point, the first arc's on the common rim, so a cap
+tilted `1.4e-6` and moved `g = +-5e-6` built from one starting arc and refused from the other.
+
+- `Reading::disk`: the projected point is gone. The common rim's centre `C` (on the axis at the band's middle height) and
+  greatest radius `R` must satisfy `|(C - o) . n| + R |n x v| <= allowance`: the whole common circle within the plane's
+  allowance, wherever the rim is split. The rim edges' own points and every arc's first point must lie on the plane too.
+- `Reading::meridian`: each control point within `acc` of the half-plane as one distance,
+  `hypot(r . n, min(0, r . dir)) <= acc` (r10's slab let a point `1.27 acc` off).
+- Tests: `a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc` (t2's case on both references and both
+  starting arcs: `g = 0` the upper half; `g = +-5e-6` refused `EitherHalf` from either arc). The zzIS offset table's
+  `d > 0` rows are now checked Full, allowing only the one undecided cap/revolved-face pair
+  (`upright_solid_off_one_circle`).
+
+## PF5745 r12 as built (12-20, area-ellipsoid-side-2): the disk bounds every rim arc whole
+
+t2 1220zzJU held r11: with the same circle, plane and senses, where the rim's edges were split decided the disk, since
+the plane was asked only at the points each edge gave (its middle and ends). A rim tilted `1.4e-6` on a cap tilted
+`-1e-6` (gap `1.2e-5` at `+-x`) built when written from `(0, 5, 0)` or split at the diagonals, and was refused when
+written from `(5, 0, -7e-6)` or split at `+-y`.
+
+- `Reading::disk`: each rim arc's whole circle is bounded against the plane in its own frame (`circle_off_plane`: the
+  distance `A + B cos t + D sin t` is at most `|A| + hypot(B, D)`, plus `8 eps` of its size for rounding), as well as
+  the vertex and common-circle checks. Where the rim is split no longer matters.
+- Tests: `a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_however_its_rim_is_split` (t2's four encodings, both
+  starting arcs where split, both references: refused `EitherHalf` alike; on the cap on the rim's own tilt each is the
+  upper half, Full clean or with the one cap/revolved-face pair undecided, PF6028). The offset rows' Full check now
+  pins that pair: faces 0 and 1, `SsiRefused`, `Procedural { operand: 1 }`, two faces. The tilted `g = 0` case is
+  checked strict Full.
+
+## PF5745 r13 as built (12-20, area-ellipsoid-side-2): the disk asks only written vertices and whole circles
+
+t2 1220zzKN held r12: the disk also asked its plane at each rim edge's curve middle, a point made in world space. With
+the part at `z = 10000` and a rim just within the allowance of its cap, the middles of a rim split at `+-y` (at `+-x`)
+rounded past the allowance (`10000 - (10000 - 7e-6)`), so the split was refused where the closed edge built.
+
+- `Reading::disk`: the plane is asked at the rim's written vertices (`Assembler::edge_ends`) and bounds each arc's whole
+  circle in its own frame, and the whole common circle; no curve point in world space. Each rim arc's point
+  (`RimArc::at`, only its direction off the axis is used) is its edge's first written vertex.
+- Tests: `a_cut_ellipsoid_far_from_the_origin_is_decided_alike_however_its_rim_is_split` (t2's case, both references:
+  the closed edge from `(0, 5, 10000)` and the split at `+-y` from either arc are the upper half; the closed edge from
+  its written vertex `(5, 0, 9999.999993)` is refused). The on-tilt control of
+  `a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_however_its_rim_is_split` is strict Full for the two closed edges;
+  the two splits may leave the cap/revolved-face pair undecided as `Unresolved` only (PF6028; both splits show it).
+
+## PF5745 r14 as built (12-20, area-ellipsoid-side-2): the crossing is asked by height and radius over the axis
+
+t2 1220zzKS held r13: each half was still asked at a point made on the common rim off the axis the way each arc's first
+written vertex lies, so a vertex's azimuth (and that point's rounding far from the origin) could decide.
+
+- `RevolvedHalf::crossing` (scx-surface) takes the common rim's height along the axis over the axis's point and its
+  radius, and evaluates the conic relative to that point; the uniqueness and rise tests are kept. Each half is asked
+  once, never at a point on the rim. `RimArc::at` and `Either::centre` are gone; the disk's whole-common-circle test
+  takes the level along the axis. The disk keeps its written-vertex veto and both whole-circle tests.
+- Tests: `a_cut_ellipsoid_far_along_y_is_decided_alike_from_either_vertex` (the part at `y = 0` and `y = 50000`, rim
+  radius `4.9999900000001` within the allowance of the conic, closed from its vertex on `x` or on `y`, or split there in
+  either loop order, both references: the upper half; rim radius `5.000012` with its vertex at `5.000006`, the circle past the allowance of the conic though the vertex is
+  within it: `EitherHalf` in every
+  encoding). The scx-surface crossing test adds a radius `2e-5` off the conic as `None` for both halves.
+
+## PF5745 r15 as built (12-20, area-ellipsoid-side-2): a whole conic's sides are read relative to the axis
+
+t2 1220zzKY held r14: `side_arc` turned each written corner onto a meridian as a world point `c + v h + side r`. With
+the part at `x = 50000` and its rim written from `(50000, 4.9999900000001, 0)`, the gap of `9.99999990014544e-6` to the
+conic rounded to `1.0000003385357559e-5`, so neither half held the corner, `revolved_halves` gave none, and on the `-x`
+reference the face was made on the lower half (`TurnedShell`, the same volume) without the disk's vote.
+
+- `side_arc` (scx-surface): the conic's centre is `f.origin() - c`; its points, the angle recovery (as `parameter_of`),
+  the corners turned onto a meridian (`v h + side r`), the pole distances and the side comparisons are all relative to
+  `c`. The written corners are still the only input. The open-conic range (`open_revolved`, which passes it to `open_range`) still turns its farthest
+  corner as a world point; it is not on this path (`revolved_halves` takes only whole circles and ellipses).
+- Tests: `a_cut_ellipsoid_far_along_x_is_its_upper_half_from_either_vertex` (t2's 16 cases: both references,
+  `C` 0 and 50000, closed from `X` or `Y`, split at both in either loop order: the upper half, centroid `z = +1.125`,
+  no `TurnedShell`).
+
+## PF5745 r16 as built (12-20, area-ellipsoid-side-2): a side is excluded only past the allowance and the rounding
+
+t2 1220zzKZ held r15: with the meridian turned about the axis (`#6 = (-12, 5, 0)`, `#61 = (-5, -12, 0)`) and the rim
+written from `Y = (0, 4.99999, 0)`, `0.426` ulp inside the allowance, the axis-relative vectors of `side_arc` still
+rounded apart by `5e-15`, so neither side held `Y`, the nearer side by rounding was taken (the lower half,
+`TurnedShell`), and the face never reached the disk. One ulp on, both sides held it and the disk chose the upper half.
+
+- `side_arc` (scx-surface): a side is excluded only where a corner is off its arc by more than the allowance plus the
+  rounding of the vectors (`rounding`, 64 ulps of the largest local length: the conic's centre from the axis, its larger
+  semi-axis and the corners' heights and radii). A comparison left within that is not resolved by it, so both sides
+  stay possible, both halves are given, and the disk decides (`Reading::half`); only a choice the disk cannot settle is
+  refused (`EitherHalf`), as before. `RevolvedHalf::crossing` takes the same slack on its radius test. The written-vertex
+  veto and the outside-radius control (`1.2e-5` off) are unchanged.
+- Tests: `a_cut_ellipsoid_is_its_upper_half_wherever_at_the_allowance_its_vertex_lies` (meridians `+x`, `-x`, t2's turned
+  one and its reverse; `C` 0 and 50000; `Y` at `4.99999` and three ulps either side; closed from `X` or `Y` and split
+  at both in either loop order: 224 imports, each the upper half, centroid `z = +1.125`, no `TurnedShell`).
+
+## PF5745 r17 as built (12-20, area-ellipsoid-side-2): local rounding, and a half the rim is off
+
+t2 1220zzL1 held r16. Its rounding slack summed the axis point's distance from the conic, so writing the same axis's
+point at `z = 50000` kept a side the rim misses by `1.0001e-5` (slack `1.4e-9`), whose crossing then said nothing and
+refused a valid tilted cut. At `z = 200000000` the crossing's slack (`2.8e-6`) let a rim `1.2e-5` outside the conic build.
+At the origin, a tilted rim whose other side misses by `6.8e-14` past the allowance was kept by the side test and
+refused, where r15 built it.
+
+- `side_arc` works about the foot of the conic's centre on the axis: the centre's offset from it, `radial(f.origin() -
+  c)`, and the corners from the conic's centre, `(q - f.origin()) + fo`, differenced where written. Its slack is that
+  of these local lengths only.
+- `RevolvedHalf::crossing` returns `Crossing`: `At(rise)` on the rim's circle within the allowance, `Off` where its one
+  crossing is off that circle past the allowance (plus local rounding only), and `Unknown` for none, two, or one along
+  the plane. It reads the conic from the same foot, its height differenced once.
+- `Reading::half`: a possible side is not a confirmed crossing. A half `At` the rim the way the disk says is the face's
+  where the other is `At` the opposite way (as before), or is `Off` (the rim is not on it). `Unknown`, or a disk that
+  disagrees, is still refused (`EitherHalf`). The written-vertex veto and the zzKZ sweep are unchanged.
+- Tests: `a_cut_ellipsoid_is_decided_alike_wherever_its_axis_is_written` (the axis's point at `z` 0, 50000, 20000000
+  and 200000000. t2's two tilted cuts and the upright rims 5 and `4.9999900000001` are the same clean upper solid at
+  each, with no shell turned, the same notes, and nothing fitted but the last. The rims `5.0000100005` and `5.000012`
+  are refused at each). The scx-surface crossing test asks the same rims with the axis's point at `z = +-2e8`.
+
+## PF5745 r18 as built (12-20, area-ellipsoid-side-2): heights and offsets read about the conic's centre
+
+t2 1220zzL3 held r17. Two inputs to the comparison still lost precision with the axis's point:
+- The rim's height was formed from the axis's point and the conic's lift then taken off it. At `z = 2e8`, an exact cut
+  of the flat `5 x 0.002` spheroid at `h = 0.001` came back as `0.0009999871`, a `1.86e-5` miss, and the `5 x 3` rims
+  `9.995e-6` inside and `1.0005e-5` outside swapped build and refuse.
+- The conic's centre was projected off an axis written `(1, 0, 3)` through `(1e7, 0, 3e7)` by the rounded unit axis,
+  `3.7e-9` off where it is on it. One half was found off the rim, the other on it, and the rim `5.0000100005` outside
+  built through the `At + Off` arm.
+
+The changes:
+- `axis_offset` (scx-surface): the offset of a point from an axis, `((u x d) x u) / (u . u)` from the written ratios
+  `u`. `d = p - c` is kept exactly as two parts (`eft::two_sum`) and each product sum is compensated (`Dot2`), so it is
+  good to a few ulps of the offset itself. `conic_centre` gives the conic's centre.
+- `Reading::either` reads the axis once about the foot of the conic's centre, `centre - axis_offset(centre, c, u)`. Each
+  rim arc's height over the conic's centre and its offset from the axis come from `(o - centre) + fo`, differenced where
+  written, before the arcs are combined. The seam's meridian test and the disk's level use the same foot.
+- `side_arc` takes the written ratios and the same offset.
+- `RevolvedHalf::crossing` takes the height over the conic's centre, so no lift is subtracted. It returns `Unknown`
+  before any radius test where the rise does not settle the angle: the height's rounding over the rise must be
+  under `1e-6` and inside the half, away from its poles. Its radius bound adds the root's error (the larger semi-axis
+  times that angle) to the local rounding. The radius slack is not widened otherwise.
+- `revolution_on` (scx-step) makes the half's surface about the same foot, the same line as written, so a far axis's
+  point does not leave the far cut's edges fitted.
+- Tests:
+  - `a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_its_point_is_written` covers t2's two tables. Upright,
+    the axis's point is at `z` 0, 5e4, 2e7 and 2e8; turned onto `(1, 0, 3)`, it is slid to `(6.6e7, 0, 1.98e8)`. The
+    valid cuts are the same solid at each placement, with the same notes and the volume and centroid wanted. The
+    outside rims are refused at each.
+  - The scx-surface test `an_offset_from_an_axis_written_far_away_is_read_from_its_ratios` checks `axis_offset`.
+
+## PF5745 r19 as built
+
+t2 1220zzL4 on r18:
+
+- **Crossings decided against the allowance.** `RevolvedHalf::crossing` encloses both angles where the plane meets the conic: each by its height's miss (plus the rounding of the conic's own size) over half the rise, valid only where the rise cannot fall below half its value across the enclosure (`|h''| <= m`). The two must be apart, one plainly on the half and the other plainly off it. The distance from the axis is bounded over the enclosure (radial slope times the width, curvature times its square, rounding). The result is `At` only within the allowance however the rounding fell, `Off` only beyond it however it fell, and `Unknown` otherwise. A rim wider than the whole surface (the axis offset plus the conic's radial reach) is `Off`. The equator rims `500 x 0.002` at `500.000012` and `5 x 0.002` at `5.0000100002` are refused. The upright `50 x 30` cut `7.8e-13` below its pole is no longer `At` on either half. A rim `1e-13` inside the allowance is within the comparison's rounding and is refused, so the r14, r17 and r18 tests now use `4.99999000001` (`1e-11` inside).
+- **No world foot.** `Either` carries the conic's centre and its offset from the axis. The disk test reads the circle's centre as `centre - fo + level v` term by term against the plane, and `meridian` takes each control point's offset by `axis_offset` from the written point and ratios. `revolution_on` builds about the foot only where that point, as rounded, is within `1e-3` of the allowance of the written axis; otherwise it builds about the written point. The ellipsoid on `(1, 0, 3)` with its centre at `(C, 0, 0)` and its axis point at `C - 2^-33` is the same upper half at `C = 0` and `C = 2^20`.
+- **`axis_offset`'s contract.** The ratios are scaled by a power of two to a largest part in `[1, 2)`, so `(1, 0, 1e155)` no longer overflows. The doc states the absolute part, about `16 eps^2 |p - c|`, and the supported range (parts below `1e150`). `crossing` adds that absolute part to its rounding.
+
+## PF5745 r20 as built
+
+t2 1220zzL6 on r19:
+
+- **Tighter radius comparison, the inside rim restored.** `crossing` keeps separate roundings:
+  - The height's miss (which sets the root enclosure) keeps `64 eps` of its scale.
+  - The distance from the axis gets `16 eps (|fr| + |a| + |b|) + eps R` plus the offset's absolute part, tallied in the code. The subtraction from `R` is exact by Sterbenz.
+  - The rim `4.9999900000001` (inside by `9.985e-14`) is `At` again and builds in the r14, r17 and r18 tests. `4.99999000001` is kept as extra coverage.
+  - Rounding is never counted as allowance.
+- **No width cut-off; a strict enclosure.** The `d < 1e-6` veto is gone.
+  - The rise is bounded down and `m` bounded up by the rounding of `a . v` and `b . v` (`16 eps (|a| + |b|)`). The curvature uses `|a| + |b|`, which holds with or without orthogonality.
+  - Half membership no longer compares against the stored poles. It is the sign of the root's point's offset along the half's side (its middle's radial direction), bounded over the enclosure. One root must be plainly on each side.
+  - `5000 x 0.0002` at its equator gives `[At, At]` (opposite ways).
+- **Side read from the axis as written.**
+  - `revolved` turns a conic generator about the foot of its centre itself and reads the side (`side_arc`) from the written point and ratios.
+  - Its bound grows by twice the foot's displacement from the written axis (`|(I - R) s|`), snapped at the conic's own rounding.
+  - The `1e-3 acc` filter in `geom/swept.rs` is gone; `revolution_on` passes the written axis.
+  - The `2e8` ellipse with the axis point at `C - k 2^-25` turns for `k = 3` and `k = 4`, and for `k = 4` slid to `3e8`.
+- **`axis_offset` and subnormals.** Subnormal ratios are first scaled by `2^64`. The contract states that `p - c` parts below about `1e-290` lose the compensation to underflow, which adds at most `32` of the smallest subnormal.
+
+## PF5745 r21 as built
+
+t2 1220zzL7 on r20:
+
+- **The side is read square to the axis.** `crossing` takes both the root's point and its slope radially before dotting with the half's side. The side is the radial direction of the half's middle. That direction must be plainly off the axis (more than `4` roundings), and its turn with that rounding (`2 er / |middle| + 4 eps`, times the point's distance from the axis) is added to the spread. The slope's own rounding is added over `d`. The `10000 x 1` ellipse on `(3, 0, 4)`, cut just above its steepest height, now gives `[Unknown, Unknown]` rather than `(Off, At)`; `(0, 0, 1)` gives the same.
+- **Ring or spindle from the written offset.** `revolve` takes the written point and ratios. A conic's offset from the axis is `axis_offset`'s, and the sphere test, `big > r` and the torus's major radius all come from it, never from a foot made in world space.
+  - A sphere is made about the foot of the circle's centre on the written axis (`centre = o - w`), not about the circle's own centre: about the centre, turning would be off by up to `2 big` (corrected in r22, t2 1220zzL9).
+  - A torus is made about the foot. A procedural revolution is evaluated about the written point, except where that point is farther from the conic than twice its reach; there it is evaluated about the foot.
+  - The `revolved` wrapper no longer rebases, so a spline that is recognised as a circle follows the same path.
+  - At `C = 2e8`: `d = 2, r = 1.8973666` is a spindle (`Unbounded`), and `d = 3, r = 2.846049889` is a ring.
+- **The foot's slip.** The slip is `|axis_offset(foot)| (1 + 8 eps) + 16 eps^2 |foot - c|`. It is zero only where `on_line` proves the foot exactly on the written line: an exact expansion sum of `u x (p - c)`, which is not proved where a product could underflow. Far-along-axis placements keep their exact `None`.
+  - **Procedural revolution about a far foot:** twice the slip is carried unsnapped in the bound.
+  - **Sphere or torus frame:** twice the slip is added unless `snapped` takes it as the frame's storage rounding, `FLAT` (16 ulps) of the size of the stored numbers (the largest centre coordinate plus both radii).
+- **Why `snapped` covers a quadric frame's storage rounding.**
+  - A sphere's or torus's frame is an `f64` point and unit direction. Its centre generally cannot sit exactly on the written axis, just as its unit direction cannot exactly equal the written ratios, and direction rounding has never been counted.
+  - Counting either would make no oblique torus or sphere exact, so a valid oblique torus `OFFSET_SURFACE` that imports as its closed form today would wait. The two `swept_truth` tests check this and are unchanged.
+  - The convention decides nothing: sphere, ring or spindle, and the radii, now come from `axis_offset` against the written axis before any frame is stored.
+  - It covers nothing else: the procedural far-foot displacement is unsnapped, and the crossing's rounding is separate.
+  - At `C = 128, d = 3, r = 1` the result is a torus with bound `0`. Twice the slip is about `5.4e-15`, under the `4.7e-13` storage rounding of a frame centred near `125`, whose coordinates' own last place is `1.4e-14`.
+
+## PF5745 r22 as built
+
+t2 1220zzL9 on r21:
+
+- **Ring, horn or spindle decided exactly.**
+  - `beyond(o, c, u, r)` gives the exact sign of `|u x (o - c)|^2 - r^2 |u|^2`. `o - c` is kept in two parts (`two_sum`), each product is split (`two_prod`), and the terms are summed and multiplied as Shewchuk expansions (`Exact`). It is unproved (`None`) where a product is below `2^-900` with both factors nonzero, or overflows.
+  - A circle is a ring only where this is `Greater` and its stored major radius is above the minor. Equality (a horn) never takes the ring arm.
+  - In `side_arc`, a circle that is `Equal` or `Greater` keeps its whole turn rather than an arc read from a rounded pole ratio. So the horn is read the same way at both ratio scales, with no model-space tolerance:
+    - without a box, `Unbounded`;
+    - with a box, the procedural revolution of the whole turn, bound `None`;
+    - its `0.1` offset, `Revolved(Periodic)`.
+  - Under r21, the horn circle of radius 24 at `(25, 0, 0)` about `(7, 0, 24)` was a torus with major `24.000000000000004`. About `(35, 0, 120)` it was a pole arc, whose offset refused with `Apex`.
+- **`on_line`** now uses the same expansions. A product that may have underflowed, even to zero, gives "not proved". `(0.25, 0, 0)` against `(1, 2^-1074, 0)` is no longer on the line.
+- **The r21 note on the sphere** is corrected above: the sphere is made about the foot.
+
+## PF5745 r23 as built (12-22, area-ellipsoid-side-3): the ring, horn or spindle sign at every scale
+
+t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 in it).
+
+- **`beyond` and `on_line`** compute with `scx_num::expansion::Expansion`, whose terms carry their own exponents, in place of r22's private `Exact`. No product overflows or underflows, so the sign is exact for every finite input; `None` only for a number that is not finite.
+  - The ring arm still needs `Greater` and a stored major above the minor. `side_arc` splits a circle only where the sign is `Less`: an unknown sign keeps the whole turn.
+  - r22 lost the ring of radius 1 at `(25, 0, -2^-454)` about `(7, 0, 24)` (a term `49 2^-908` under its `2^-900` cutoff) and made two poles of the horn's touch about `(35, 0, 120) 2^501` (a square past the doubles' range).
+- **Tests**
+  - scx-surface `a_side_of_the_axis_is_exact_at_every_scale_of_its_ratios` (unit): radii 1, 23.999, 24 and 24.001, and 24 one unit in the last place either way, at ratios times `2^0`, `2^501`, `2^510`, `2^-501`; the product `0.25 2^-1074`.
+  - scx-surface `a_horn_or_ring_is_the_same_at_every_scale_of_its_axis_ratios`: the horn's whole generator interval and its offset's `Revolved(Periodic)`; the ring and its offset ring, also with a ratio one unit in the last place off.
+  - scx-step `a_horn_or_ring_is_read_alike_however_its_axis_ratios_are_scaled`: the same through STEP, with the ring's centre at `z = 0`, `-2^-454` and `-2^-457`.
+  - scx-step `a_cut_ellipsoid_with_its_seam_as_a_bound_imports_as_solidcraft_asks`: SolidCraft's third case under its importer's own options, Prove and Sample: one clean solid, no face, edge or shell turned over.
+- sampled: none. retries: none.

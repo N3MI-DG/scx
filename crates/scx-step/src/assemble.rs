@@ -164,6 +164,13 @@ mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
+/// Whether a face on `surface` has an inner loop written the way its outer one runs turned
+/// round (the pin's `face_pcurves` `can_turn`: a plane, a cylinder, a cone, a spline, and a
+/// procedural surface, which the pin reads on its spline form).
+fn turns_inner(surface: &Surface) -> bool {
+    !matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
+}
+
 /// `uses` run the other way: reversed in order, each sense turned.
 pub(crate) fn reversed(uses: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
     uses.iter().rev().map(|&(e, s)| (e, s.reversed())).collect()
@@ -638,13 +645,17 @@ impl<'a> Assembler<'a> {
         points
     }
 
+    /// The edge's written vertices' points, its first then its second; `None` for an edge the
+    /// assembler does not hold or a vertex without a point.
+    pub fn edge_ends(&self, edge: EdgeId) -> Option<[Point3; 2]> {
+        let e = self.edges.by_id(edge)?;
+        Some([self.vertex_point(e.ends[0])?, self.vertex_point(e.ends[1])?])
+    }
+
     /// The curve the edge was read on and its interval on it, the curve running from the
     /// edge's first vertex to its second over the interval.
     pub fn edge_run(&self, edge: EdgeId) -> Option<(&Curve, Extent1d)> {
-        self.edges
-            .iter()
-            .find(|e| e.id == edge)
-            .map(|e| (&e.curve, e.interval))
+        self.edges.by_id(edge).map(|e| (&e.curve, e.interval))
     }
 
     /// A box certified to hold every point of the edge: its curve's enclosure over its
@@ -2301,6 +2312,32 @@ impl<'a> Assembler<'a> {
                     &mut fit,
                 )?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
+            }
+            // An inner bound beside a marked outer one that runs the way the outer runs (alone
+            // it bounds a region) is run the other way (the pin's `face_pcurves`: on a face
+            // whose loops close in uv, each loop but the outer runs clockwise). The pin turns
+            // on a plane, a cylinder, a cone and a spline, a revolution there on its spline
+            // form; a sphere's or a torus's loops are left as read (row PF5811).
+            // Its uses and their pcurves are the same, each run the other way.
+            if f.marked && records.len() > 1 && turns_inner(&f.surface) {
+                let mut turned = false;
+                for (k, r) in records.iter_mut().enumerate().skip(1) {
+                    let alone = FaceRecord::new(f.surface.clone(), sides, vec![r.clone()])
+                        .is_bounded_region();
+                    if alone == Some(true)
+                        && let Some(l) = f.loops.get_mut(k)
+                    {
+                        *l = reversed(l);
+                        r.uses.reverse();
+                        for u in &mut r.uses {
+                            u.sense = u.sense.reversed();
+                        }
+                        turned = true;
+                    }
+                }
+                if turned {
+                    self.notes.push(Note::InnerLoopTurned { face: f.entity });
+                }
             }
             // A use a hair past a closed direction's seam, beside uses that end on it, is
             // put on the seam (the pin's `onto_seam`), its certified gap recorded; past the
