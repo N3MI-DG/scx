@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn a_meeting_curve_is_a_shared_edge_only_all_along() {
         let (b, arc) = half_disc();
-        let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
+        let all: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
         let stop = Stop::new();
         let along = |c: &Curve, over: [f64; 2], shared: &[EdgeId]| {
             let mut budget = Budget::new(1_000_000);

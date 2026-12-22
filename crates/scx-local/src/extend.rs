@@ -4440,7 +4440,7 @@ mod tests {
     #[test]
     fn one_place_is_read_the_same_far_from_the_origin() {
         let tol = 2e-5;
-        for x in [0.0, 2f64.powi(33), 2f64.powi(34)] {
+        for x in [0.0, 8_589_934_592.0, 17_179_869_184.0] {
             let at = |z: f64| Point3::new(x, 0.0, z);
             for (gap, want) in [(0.0, true), (8e-6, true), (1.99e-5, true), (2.01e-5, false)] {
                 let (a, b) = (at(13.0), at(13.0 + gap));
