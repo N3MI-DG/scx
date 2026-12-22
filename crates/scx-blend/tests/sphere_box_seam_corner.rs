@@ -46,14 +46,16 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
-use scx_make::{block, sphere};
+use scx_make::{Span, block, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -1187,5 +1189,140 @@ fn a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body() {
         assert_eq!(counts, [10, 27, 18], "{proofs:?}");
         let v = vol(&out);
         assert!((v - truth).abs() <= 1e-6, "{proofs:?}: {v} vs {truth}");
+    }
+}
+
+/// The sphere united with the prism `|x| < 1` whose section in the (y, z) plane is a box of
+/// `|y| < 4` under the roof `roof`, its points from y = 4 down to y = -4: the body, and it
+/// with the foot rounded 1 (built, Full clean).
+fn roofed(roof: &[[f64; 2]], proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
+    let bottom = (R * R - 17.0_f64).sqrt() - 1.0;
+    let pts: Vec<Point2> = [[-4.0, bottom], [4.0, bottom]]
+        .iter()
+        .chain(roof)
+        .map(|p| Point2::new(p[0], p[1]))
+        .collect();
+    let body = with_cx(proofs, |cx| {
+        let segs = (0..pts.len())
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+            .collect();
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let prism = extrude(&region, &f, Span::new(mm(-1.0), mm(1.0)), cx)
+            .unwrap()
+            .body;
+        let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
+        boolean(&ball, &prism, BooleanOp::Union, cx).unwrap().body
+    });
+    let asks = [BlendAsk {
+        edges: junction(&body),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let out = with_cx(proofs, |cx| {
+        blend_with(&body, &asks, &BlendOptions::default(), cx).map(|b| b.done.body)
+    })?;
+    let found = with_cx(proofs, |cx| {
+        scx_check::check(&out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{roof:?}, {proofs:?}: {found:?}"
+    );
+    Ok((body, out))
+}
+
+/// t2 review 1221zzUU (PF6346, A3): only a rim the round's rail really reaches caps it. The
+/// roof is flat at 11.2 up to y = 3 and rises from there to 11.4 at y = 4, so all of it lies
+/// over the long sides' rails, whose highest point is sqrt(117) = 10.817 at y = 0. The rising
+/// strip's plane continued is at 10.6 there, under the rail, and square to the side with the
+/// foot wholly under it: read without its rim it cut the round where nothing ends it. The
+/// round adds what it adds under a flat roof high above it.
+#[test]
+fn a_roof_over_the_foot_round_s_rail_does_not_cap_it() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let added = |roof: &[[f64; 2]]| {
+            let (body, out) = roofed(roof, proofs).unwrap();
+            vol(&out) - vol(&body)
+        };
+        let high = added(&[[4.0, 12.0], [-4.0, 12.0]]);
+        let rising = added(&[[4.0, 11.4], [3.0, 11.2], [-4.0, 11.2]]);
+        assert!(
+            (rising - high).abs() <= 1e-6,
+            "{proofs:?}: {rising} under the rising roof, {high} under the high one"
+        );
+    }
+}
+
+/// As above beside a rim the rails do reach: the roof is flat at 10.5 up to y = 3 and rises
+/// from there to 10.7 at y = 4. The rail leaves the side across the flat part (at
+/// |y| = sqrt(117 - 10.5^2) = 2.598) and passes under the rising strip, so the round is
+/// capped at 10.5 alone and adds what it adds on the box 0.5 above the sphere
+/// ([`capped_truth`]).
+#[test]
+fn a_foot_round_is_capped_by_the_part_of_the_roof_its_rail_crosses() {
+    let truth = capped_truth(1.0, 4.0, R + 0.5, 1.0) - union_truth(1.0, 4.0, R + 0.5);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (body, out) = roofed(&[[4.0, 10.7], [3.0, 10.5], [-4.0, 10.5]], proofs).unwrap();
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - truth).abs() <= 1e-6,
+            "{proofs:?}: {added} vs {truth}"
+        );
+    }
+}
+
+/// What the ridged roof `z = 10.7 - |y| / 10` takes off the 2 x 8 box's foot rounds of 1, which
+/// reach over it on the long sides only: at the distance x from the middle the round's top is
+/// the circle `y^2 + z^2 = lower(x)^2` ([`side`]), over the roof between the roots of
+/// `1.01 y^2 - 2.14 y + 10.7^2 - lower(x)^2`.
+fn over_the_ridge() -> f64 {
+    let (lower, xs) = side(1.0, 1.0);
+    let x = |t: f64| 2.0 - fmath::cos(t);
+    let c2 = |t: f64| lower(x(t)) * lower(x(t));
+    let disc = |t: f64| 2.14 * 2.14 - 4.04 * (10.7 * 10.7 - c2(t));
+    let area = |t: f64| {
+        let root = disc(t).max(0.0).sqrt();
+        let (lo, hi) = (((2.14 - root) / 2.02).max(0.0), (2.14 + root) / 2.02);
+        let under = 10.7 * (hi - lo) - 0.05 * (hi * hi - lo * lo);
+        let over = arc_area(c2(t), hi) - arc_area(c2(t), lo) - under;
+        if disc(t) > 0.0 {
+            over * fmath::sin(t)
+        } else {
+            0.0
+        }
+    };
+    let cuts = smooth(&[&disc, &|t| c2(t) - 10.7 * 10.7], fmath::acos(2.0 - xs));
+    4.0 * cuts
+        .windows(2)
+        .map(|w| integral(&area, w[0], w[1], 1e-11))
+        .sum::<f64>()
+}
+
+/// A ridged roof, 10.3 at |y| = 4 up to 10.7 at y = 0: the ridge stands under the rail, so each
+/// slope's rim ends inside the round. The roof turns down there, so each slope continued past
+/// the ridge lies over the other: the round is kept under both.
+#[test]
+fn a_foot_round_over_a_ridged_roof_is_capped_by_both_slopes() {
+    let truth = capped_truth(1.0, 4.0, TOP, 1.0) - union_truth(1.0, 4.0, TOP) - over_the_ridge();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (body, out) = roofed(&[[4.0, 10.3], [0.0, 10.7], [-4.0, 10.3]], proofs).unwrap();
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - truth).abs() <= 1e-6,
+            "{proofs:?}: {added} vs {truth}"
+        );
+    }
+}
+
+/// A valley, 10.7 at |y| = 4 down to 10.5 at y = 0: each slope continued past the valley runs
+/// under the other, where the box's side goes on, so the two walls do not say what ends the
+/// round. It is refused, not cut by both and not built as if its rail stayed on the side.
+#[test]
+fn a_foot_round_over_a_valley_roof_is_refused() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = roofed(&[[4.0, 10.7], [0.0, 10.5], [-4.0, 10.7]], proofs)
+            .map(|(body, out)| vol(&out) - vol(&body));
+        assert!(made.is_err(), "{proofs:?}: added {made:?}");
     }
 }
