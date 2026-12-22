@@ -841,7 +841,9 @@ pub enum Undecided {
         /// The higher face.
         b: FaceId,
         /// The intersector's refusal (never its budget or its stop: those are
-        /// [`Why::Exhausted`] and [`CheckError::Cancelled`]).
+        /// [`Why::Exhausted`] and [`CheckError::Cancelled`]). Nor any refusal of a pair that
+        /// lost a proof to its share of the caller's budget: that pair is
+        /// [`Undecided::FacesCross`] with [`Why::Exhausted`].
         cause: SsiError,
     },
     /// Two faces that share `edge` and leave it in one direction with bends that tie (the

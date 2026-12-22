@@ -59,9 +59,8 @@
 //! is never decided (`h` meets `R` there, and its points are no image of the pcurve moved
 //! a bounded `s`), so such a pair falls through to the search as before.
 //!
-//! The work is counted on a budget of its own, charged to the pair's only where the pair is
-//! decided: where it is not, the search that follows has the share it had before, so no
-//! verdict changes but undecided to decided.
+//! The work is charged to the pair's budget whether the pair is decided or not, so the search
+//! that follows has what is left, and a charge that fails here leaves the pair out of budget.
 
 use std::collections::BTreeMap;
 
@@ -166,7 +165,7 @@ pub(in crate::cross) fn across_the_box(
 /// edges `shared`, are proved to hold no crossing past `allowed` (module doc); false for any
 /// other pair of kinds and wherever a cell is left undecided. `zone` is the
 /// resolution's; `kept` keeps each NURBS face's whole knot spans for its other pairs
-/// ([`AlongKept`]); `budget` is charged the work only where the pair is decided.
+/// ([`AlongKept`]); `budget` is charged the work whether the pair is decided or not.
 pub(in crate::cross) fn plane_crease_clean<'a>(
     faces: [Face<'a>; 2],
     shared: &[EdgeId],
@@ -196,7 +195,6 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     if !n_len.is_finite() || n_len <= 0.0 {
         return false;
     }
-    let mut own = Budget::new(budget.remaining());
     // The plane's heights over its box and its pcurves on the shared edges ("Heights").
     let mut over = plane_box;
     for u in plane_face.uses() {
@@ -220,7 +218,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     }
     let creases: Option<Vec<Crease<'_>>> = shared
         .iter()
-        .map(|&e| crease(face, plane_face, e, r, n_len, zone, allowed, &mut own))
+        .map(|&e| crease(face, plane_face, e, r, n_len, zone, allowed, budget))
         .collect();
     let Some(creases) = creases.filter(|c| !c.is_empty()) else {
         return false;
@@ -229,9 +227,9 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     // knot-span height and derivative bounds, keeping the original face
     // for the pcurves and the side of each cell.
     let mut decide = |s: &Surface, along: &mut AlongKept<'_>| {
-        cells(face, s, along, uv, n, r, &creases, allowed, &mut own)
+        cells(face, s, along, uv, n, r, &creases, allowed, budget)
     };
-    let decided = if let Surface::Procedural(p) = surface {
+    if let Surface::Procedural(p) = surface {
         let Some(n) = p.exact_shared_net() else {
             return false;
         };
@@ -242,12 +240,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
             .entry(face.id())
             .or_insert_with(|| AlongKept::new(surface));
         decide(surface, along)
-    };
-    if decided {
-        // A share is at most what is left, so this charge fits.
-        budget.record(own.used().min(budget.remaining()));
     }
-    decided
 }
 
 /// The shared edge `e` as the NURBS face `face` reads it ([`Crease`]); `None` where it is
@@ -709,6 +702,27 @@ mod tests {
             &[[13.0, -1.0], [16.0, -1.0], [16.0, 2.0], [0.0, 2.0]],
         );
         assert!(!decided(&body, faces, edge));
+        // Row PF6377: the cells it read are charged to the pair all the same, and a limit
+        // within them is run past, which says the pair lost the proof to its budget.
+        let tried = |limit| {
+            let mut budget = Budget::new(limit);
+            let clean = plane_crease_clean(
+                faces.map(|f| body.face(f).unwrap()),
+                &[edge],
+                1e-5,
+                body.resolution().zone().mm(),
+                &mut BTreeMap::new(),
+                &mut budget,
+            );
+            assert!(!clean);
+            budget.used()
+        };
+        let work = tried(1 << 20);
+        assert!(work > 1, "{work}");
+        for limit in [0, 1, work - 1] {
+            assert_eq!(tried(limit), limit + 1);
+        }
+        assert_eq!(tried(work), work);
         let f = crossings(&body);
         assert!(
             f.list

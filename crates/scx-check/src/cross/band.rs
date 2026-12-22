@@ -282,7 +282,8 @@
 //! `PF2945`); otherwise finer counts are tried, the search stopping at the first that brings
 //! every run within, and the finest proved is taken where none up to [`MAX_PIECES`] does. Those
 //! finer counts are charged to the edge's share of the pair's budget (what is left over the
-//! edges still to band and the asks after them), and the finest proved is taken once it runs
+//! edges still to band and the asks after them), capped by what the counts before them left of
+//! that budget, and the finest proved is taken once it runs
 //! out: a run the bar reaches only far past any count (a shelled disc's flat against its R5
 //! round, whose corner ball is cut to 2.7e-3 by a near edge, run 0.46 at 32 pieces and 0.014
 //! at 2048), searched to [`MAX_FINER`] with the pair's whole budget, left the asks after it
@@ -314,7 +315,7 @@
 //!
 //! The crease's graded proof is optional, like the finer counts: both its
 //! widths together are charged to what is left of the edge's share, capped by what is left of
-//! the pair's budget, skipped where nothing is left, and the finest band the counts proved is
+//! the pair's budget, and the finest band the counts proved is
 //! kept where they run out; nothing is tried again after an exhaustion or a refusal. A smooth
 //! joint's graded proof ("Runs within the ball") is not optional and spends the pair's budget
 //! as before, and its full-width graded tubes, where not proved, are tried narrow too.
@@ -1270,6 +1271,26 @@ impl Finer {
     const fn of(left: u64) -> Self {
         Self { left, short: false }
     }
+
+    /// `prove` on what is left of these proofs' share, capped by what is left of the pair's
+    /// `budget`, which its work is charged to: the proofs before it spend from the pair, not
+    /// from the share, and may leave less than it. `None` as `prove` gives it, or where a
+    /// charge failed, which is noted.
+    fn prove<T>(
+        &mut self,
+        budget: &mut Budget,
+        prove: impl FnOnce(&mut Budget) -> Option<T>,
+    ) -> Option<T> {
+        let room = self.left.min(budget.remaining());
+        let mut sub = Budget::new(room);
+        let got = prove(&mut sub);
+        // The room is at most what is left, so this charge fits.
+        let spent = sub.used().min(room);
+        budget.record(spent);
+        self.left -= spent;
+        self.short |= sub.used() > room;
+        got
+    }
 }
 
 /// Each laid edge's two trims' distances from it, the faces' in order ([`Banded::trims`]).
@@ -1788,14 +1809,7 @@ fn band_of(
                     )
                 };
                 let v = if for_ball {
-                    let mut sub = Budget::new(finer.left);
-                    let v = prove(&mut sub);
-                    // A share is at most what is left, so this charge fits.
-                    let spent = sub.used().min(finer.left);
-                    budget.record(spent);
-                    finer.left -= spent;
-                    finer.short |= v.is_none() && finer.left == 0;
-                    match v {
+                    match finer.prove(budget, prove) {
                         Some(v) => v,
                         None => break,
                     }
@@ -1994,25 +2008,13 @@ fn band_of(
             };
             // A crease's graded proof is optional (module doc, "Runs the corner covers"): both
             // widths are charged together to what is left of the edge's share, capped by the
-            // pair's remaining budget, skipped at none, and the band the counts proved is kept
+            // pair's remaining budget ([`Finer::prove`]), and the band the counts proved is kept
             // where they run out (t2 1218zzGH: a frustum crease at a limit of 2,301 lost its
             // proved band to the graded proof's exhaustion).
             let graded_band = if smooth {
                 graded_proof(budget)?
             } else {
-                let room = finer.left.min(budget.remaining());
-                if room == 0 {
-                    finer.short = true;
-                    return Some(found((tubes, stretches)));
-                }
-                let mut sub = Budget::new(room);
-                let v = graded_proof(&mut sub);
-                // A share is at most what is left, so this charge fits.
-                let spent = sub.used().min(room);
-                budget.record(spent);
-                finer.left -= spent;
-                finer.short |= v.is_none() && spent == room;
-                match v {
+                match finer.prove(budget, graded_proof) {
                     Some(v) => v,
                     None => return Some(found((tubes, stretches))),
                 }
@@ -4422,7 +4424,7 @@ mod tests {
     /// rim, between the wall and the bottom cap, whose tube on the cap drops a run at each end
     /// where the seam ruling comes in at the rim's vertex; the top rim, about `h` away, cuts
     /// the corner's ball to about `h`.
-    fn frustum_crease(h: f64, budget: &mut Budget) -> (Option<[Strip; 2]>, f64) {
+    fn frustum_crease(h: f64, budget: &mut Budget) -> (Option<[Strip; 2]>, f64, bool) {
         use scx_num::units::Length;
         use scx_testkit::bodies::made;
         let doc = scx_brep::Document::default();
@@ -4455,7 +4457,7 @@ mod tests {
         let [e] = shared[..] else { unreachable!() };
         let bounds = faces.map(|f| super::super::bounds(f).unwrap_or_else(|| unreachable!()));
         let allowed = 1e-5;
-        let band = banded(
+        let Banded { bands, short, .. } = banded(
             body,
             faces,
             surfaces,
@@ -4471,11 +4473,8 @@ mod tests {
             &mut KeptBoxes::default(),
             Lifts::SEARCHED,
             budget,
-        )
-        .bands
-        .into_iter()
-        .next()
-        .map(|(_, b)| b);
+        );
+        let band = bands.into_iter().next().map(|(_, b)| b);
         // The farthest a run may reach at the edge's ends: half the widest ball there.
         let edge = body.edge(e).unwrap_or_else(|| unreachable!());
         let bar = [edge.start().id(), edge.end().id()]
@@ -4493,7 +4492,7 @@ mod tests {
             })
             .into_iter()
             .fold(f64::INFINITY, f64::min);
-        (band, bar)
+        (band, bar, short)
     }
 
     /// The longest run a band drops at either end of its edge.
@@ -4516,7 +4515,7 @@ mod tests {
     #[test]
     fn a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share() {
         let mut wide = Budget::unlimited();
-        let (band, bar) = frustum_crease(5.0, &mut wide);
+        let (band, bar, _) = frustum_crease(5.0, &mut wide);
         let band = band.unwrap_or_else(|| panic!("the 5 mm frustum's rim is banded"));
         assert!(
             band.iter().any(|s| matches!(s, Strip::Tube(..))),
@@ -4530,14 +4529,14 @@ mod tests {
         );
 
         let mut whole = Budget::unlimited();
-        let (band, bar) = frustum_crease(0.01, &mut whole);
+        let (band, bar, _) = frustum_crease(0.01, &mut whole);
         let band = band.unwrap_or_else(|| panic!("the 0.01 mm frustum's rim is banded"));
         let finest = longest_run(&band);
         assert!(bar < 0.05 && finest <= bar, "{finest} past {bar}");
         let mut runs = Vec::new();
         for limit in [2_301, 13_000, whole.used() * 3 / 4] {
             let mut part = Budget::new(limit);
-            let (coarse, _) = frustum_crease(0.01, &mut part);
+            let (coarse, ..) = frustum_crease(0.01, &mut part);
             let coarse = coarse.unwrap_or_else(|| panic!("banded on the edge's share at {limit}"));
             // The reserve: at least a third of the limit is left for the asks after the band.
             assert!(
@@ -4551,6 +4550,45 @@ mod tests {
         }
         // The counts' exit (128 pieces) leaves a longer run than the graded proof's (512).
         assert!(runs[0] > runs[1], "{runs:?}");
+    }
+
+    /// Row PF6377: the finer counts at a frustum's rim spend no more than the first count left
+    /// of the pair's budget, though the edge's share is more than that: from the least limit
+    /// that proves the first band to twice it, where the share (half the limit) is more than
+    /// what is left, the band stands, the budget is not run past, and the finer proof lost to
+    /// it is told. With budget to spare the counts end at their own ceiling, which is not told
+    /// as a shortage.
+    #[test]
+    fn the_finer_counts_spend_no_more_than_the_first_left() {
+        let at = |limit| {
+            let mut budget = Budget::new(limit);
+            let (band, _, short) = frustum_crease(0.01, &mut budget);
+            (band.is_some(), short, budget.used())
+        };
+        // The least limit at which the first count proves its band.
+        let (mut low, mut first) = (0, 2_301);
+        assert!(!at(low).0 && at(first).0);
+        while first - low > 1 {
+            let mid = low.midpoint(first);
+            if at(mid).0 {
+                first = mid;
+            } else {
+                low = mid;
+            }
+        }
+        // The first count itself run out: no band, and a charge failed on the pair's budget.
+        let (banded, _, used) = at(first - 1);
+        assert!(!banded && used > first - 1, "{used} of {}", first - 1);
+        for k in 0..8 {
+            let limit = first + k * first / 8;
+            let left = limit - first;
+            assert!(left < limit / 2);
+            let (banded, short, used) = at(limit);
+            assert!(banded && short, "{limit}: {banded} {short}");
+            assert!(used <= limit, "{used} of {limit}");
+        }
+        let (banded, short, used) = at(1 << 40);
+        assert!(banded && !short && used < 1 << 40, "{banded} {short}");
     }
 
     /// Row PF2396: a pair refused at its first ask whatever its bands (a procedural face

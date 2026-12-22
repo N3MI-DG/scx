@@ -144302,6 +144302,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 ## PF6377 as built (12-22, area-offset-recess-5a): a move that breaks through a face behind it
 
 ## PF6377 as built (12-22, area-offset-recess-6a): a move that breaks through a face behind it
+## PF6377 as built (12-22, area-offset-recess-7a): a move that breaks through a face behind it
 
 - Case: a block 21 x 23.5 x 20 less a ball that opens through a side wall, the edge beside it chamfered, the chamfer
   face then moved in by a direct edit. The local edit keeps the topology it is given, so from the point where the moved
@@ -144321,10 +144322,14 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - The caller's work limit is not such a pair: a search it cut short ends the edit as `Exhausted`, in the reading and in the
   gate alike (`join::crossings`), before anything is chosen, owed or searched again (docs/01, "Budget and `Stop`"). So does
   the deletion on the winding route, whose exhaustion or stop read as a pocket that cannot be filled. `scx_check` now says
-  which limit left a pair open: `Why::Exhausted` is the caller's (every failed charge leaves the pair's share with nothing,
-  and a band's optional finer proof that ran out of its part of the share counts), and `Why::Ceiling`, new, is a search's
-  own (65,536 pieces, a solve's branches). More work settles the first and not the second. Every check that reads pairs
-  of faces reports by it.
+  which limit left a pair open. `Why::Exhausted` is the caller's: a charge failed on the pair's share of the budget, or on
+  the part of it a band's optional finer proof has. It then holds for every way the pair is left open, a refusal by the
+  intersector for a band that was not proved and a tied fold among them. `Why::Ceiling`, new, is a search's own limit
+  (65,536 pieces, a solve's branches). More work settles the first and not the second. A refusal with no charge failed
+  stays what it was, and is owed. Every check that reads pairs of faces reports by it.
+- What a proof spends is charged to the pair whether it succeeds or not: a band's finer counts are capped by what the
+  counts before them left of the pair's budget, and the plane crease's proof, whose misses were free, is charged for them
+  (up to 4,096 units a pair).
 - Corners first (`polygons`): a face with straight edges lies in the hull of its corners. A convex solid of plane faces is
   passed from its corners alone, and in any other body a pair with one face wholly on one side of the other's plane, and a
   convex loop of lines, are passed without the search. The convex reading takes two faces that share one side, one corner
@@ -144351,6 +144356,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Tests: `scx-offset/tests/recess_breakthrough.rs` (closed forms, both proofs), `polygons` and `direct` unit tests
   (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work). Budget sweeps in both
   modes: a breakthrough, a clear edit beside the ball, and a touch at the allowance, which owes `EditPairs` at any limit
-  that fits its search.
+  that fits its search. On the band's own path: a lifted pair that loses its band to the budget
+  (`scx-make` `a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused`), a first count that leaves less than
+  the finer share and a local ceiling with budget left (`scx-check` `the_finer_counts_spend_no_more_than_the_first_left`).
 - sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
   recess 1.55x, the breakthroughs 68x of main; all below the pin).

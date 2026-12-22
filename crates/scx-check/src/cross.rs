@@ -533,7 +533,8 @@
 //! **Verdict** (74 R2): a lower bound past `allowed` is [`Finding::FacesCross`] with its
 //! witness; an upper bound within it is clean; a bracket that closes to within
 //! [`NEAR`]` allowed` still holding it is [`Why::AtAllowance`]; a piece that cannot be cut
-//! finer is [`Why::Precision`]; a share of the budget spent is [`Why::Exhausted`]; [`PIECES`]
+//! finer is [`Why::Precision`]; a proof lost to the pair's share of the budget is
+//! [`Why::Exhausted`], whatever the pair was then left open or refused for; [`PIECES`]
 //! pieces held, or another limit of a search's own reached with budget left, is
 //! [`Why::Ceiling`] ([`name_the_limit`], row `PF6377`).
 //!
@@ -770,7 +771,7 @@ pub(crate) fn run_pairs_lifted(
         let share = (budget.remaining() / (n - i) as u64).min(PAIR_WORK);
         let mut sub = Budget::new(share);
         let before = out.undecided.len();
-        out.short = false;
+        out.asked = crate::gaps::PairAsked::default();
         let result = pair(
             body,
             fa,
@@ -793,27 +794,40 @@ pub(crate) fn run_pairs_lifted(
         // Also settle work done before a cancellation in this pair.
         budget.record(sub.used().min(share));
         result?;
-        let short = out.short;
+        // A charge that fails is recorded, so it leaves more used than the share holds.
+        let lost = out.asked.short || sub.used() > share;
+        let allowed = out.asked.allowed;
         for u in out.undecided.iter_mut().skip(before) {
-            name_the_limit(u, sub.remaining() == 0, short);
+            name_the_limit(u, lost, allowed);
         }
     }
     Ok(out)
 }
 
-/// Names whose limit left a pair of faces open. Every charge that fails, on the pair's own
-/// share or on a part of it cut to what was left, leaves the share with nothing (`spent`), so
-/// an [`Why::Exhausted`] with units left is a search's own limit: [`Why::Ceiling`]. A pair
-/// that lost an optional proof to a part of its share (`short`) is open for want of budget,
-/// whatever its last question said.
-fn name_the_limit(open: &mut Undecided, spent: bool, short: bool) {
-    let Undecided::FacesCross { why, .. } = open else {
-        return;
-    };
-    if short {
-        *why = Why::Exhausted;
-    } else if *why == Why::Exhausted && !spent {
-        *why = Why::Ceiling;
+/// Names whose limit left a pair of faces open. A pair that lost any proof to its share of the
+/// caller's budget (`lost`: a charge failed, on the share or on a part of it) is open for want
+/// of budget, whatever its last question said: more budget may prove what was lost, a band
+/// whose absence refuses the pair among it. With no charge failed, an [`Why::Exhausted`] is a
+/// search's own limit, [`Why::Ceiling`], and every other cause stands.
+fn name_the_limit(open: &mut Undecided, lost: bool, allowed: f64) {
+    match open {
+        Undecided::FacesCross { why, .. } | Undecided::ShellsTouch { why, .. } => {
+            if lost {
+                *why = Why::Exhausted;
+            } else if *why == Why::Exhausted {
+                *why = Why::Ceiling;
+            }
+        }
+        Undecided::SsiRefused { a, b, .. } | Undecided::FacesTangent { a, b, .. } if lost => {
+            *open = Undecided::FacesCross {
+                a: *a,
+                b: *b,
+                depth: whole(),
+                allowed: Length::from_mm(allowed),
+                why: Why::Exhausted,
+            };
+        }
+        _ => {}
     }
 }
 
@@ -1107,8 +1121,8 @@ fn read_as(
     };
     let mut own = Budget::new(budget.remaining());
     let found = recognize_kinds(face.surface(), &over, accuracy, kinds, &mut own, stop);
-    // A share is at most what is left, so this charge fits.
-    budget.record(own.used().min(budget.remaining()));
+    // Whole, so a charge that failed on it has failed on the pair's budget too.
+    budget.record(own.used());
     // None proved (none within the bound, or the recognition refused): not of the kind.
     match found {
         Ok(Some(r)) if r.owed.is_empty() && r.deviation.mm() <= bound => Some(r.surface),
@@ -1156,8 +1170,8 @@ fn on_partner(
     };
     let mut own = Budget::new(budget.remaining());
     let proof = on_analytic(&net, &kind, tol, &mut own, stop);
-    // A share is at most what is left, so this charge fits.
-    budget.record(own.used().min(budget.remaining()));
+    // Whole, so a charge that failed on it has failed on the pair's budget too.
+    budget.record(own.used());
     matches!(proof, Ok(Proof::Proved { bound: b }) if b.mm() <= bound)
 }
 
@@ -1705,6 +1719,7 @@ fn pair<'n, 'b: 'n>(
             .fold(0.0, |m: f64, x| m.max(x.abs()))
     });
     let allowed = coincidence_reach_3d(res, accs[0], accs[1], size).mm();
+    out.asked.allowed = allowed;
     let open = |why| Undecided::FacesCross {
         a: ia,
         b: ib,
@@ -2163,7 +2178,7 @@ fn pair<'n, 'b: 'n>(
                 budget,
             )
         };
-        out.short |= short;
+        out.asked.short |= short;
         // A face read on its definition past its net's room (`lifted`, above) leaves the pair
         // to its bands: where a shared edge is not banded the pair is refused as before,
         // decided from the bands before anything is asked (row PF2580).
@@ -8271,30 +8286,49 @@ mod tests {
         assert_eq!(bound(&inside), None);
     }
 
-    /// Row PF6377: a pair left open is out of budget only where its share is spent, or where an
-    /// optional proof of it ran out of a part of the share; a search's own limit is named as
+    /// Row PF6377: a pair left open is out of budget wherever a charge failed on its share or a
+    /// part of it, a refusal and a tie too; with none failed a search's own limit is named as
     /// that, and every other cause is kept.
     #[test]
     fn a_pair_left_open_names_the_limit_that_left_it() {
-        let named = |why, spent, short| {
-            let mut open = Undecided::FacesCross {
-                a: FaceId::from_raw(0),
-                b: FaceId::from_raw(1),
-                depth: whole(),
-                allowed: Length::from_mm(1e-5),
-                why,
-            };
-            name_the_limit(&mut open, spent, short);
-            match open {
-                Undecided::FacesCross { why, .. } => why,
-                other => panic!("{other:?}"),
-            }
+        let (a, b) = (FaceId::from_raw(0), FaceId::from_raw(1));
+        let allowed = Length::from_mm(1e-5);
+        let cross = |why| Undecided::FacesCross {
+            a,
+            b,
+            depth: whole(),
+            allowed,
+            why,
         };
-        assert_eq!(named(Why::Exhausted, true, false), Why::Exhausted);
-        assert_eq!(named(Why::Exhausted, false, false), Why::Ceiling);
-        assert_eq!(named(Why::AtAllowance, true, false), Why::AtAllowance);
-        assert_eq!(named(Why::AtAllowance, false, true), Why::Exhausted);
-        assert_eq!(named(Why::Exhausted, false, true), Why::Exhausted);
+        let touch = |why| Undecided::ShellsTouch { a, b, allowed, why };
+        let refused = Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Procedural { operand: 1 },
+        };
+        let tied = Undecided::FacesTangent {
+            a,
+            b,
+            edge: EdgeId::from_raw(0),
+        };
+        let named = |mut open: Undecided, lost| {
+            name_the_limit(&mut open, lost, 1e-5);
+            open
+        };
+        for open in [
+            cross(Why::Exhausted),
+            cross(Why::AtAllowance),
+            refused,
+            tied,
+        ] {
+            assert_eq!(named(open, true), cross(Why::Exhausted));
+        }
+        assert_eq!(named(touch(Why::Tangent), true), touch(Why::Exhausted));
+        assert_eq!(named(cross(Why::Exhausted), false), cross(Why::Ceiling));
+        assert_eq!(named(touch(Why::Exhausted), false), touch(Why::Ceiling));
+        for open in [cross(Why::AtAllowance), refused, tied] {
+            assert_eq!(named(open, false), open);
+        }
     }
 
     /// Row PF2446: a branch whose certificate claims a third of its claim past the allowance
