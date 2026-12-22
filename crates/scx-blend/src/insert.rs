@@ -1957,9 +1957,10 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// that names the size below which it fits: a face too tight or a ball folding, a ball as
 /// wide as its face or past an end, a rail below the resolution or past its axis, a blend
 /// run on into the part, a run-out rail past its side edge or end face) names it only where
-/// the blend builds at it: the fit is built once, every ask at it (a cause of one ask's own
-/// ball: that ask alone, the others as asked, whatever their sizes), and where that build is
-/// refused the refusal names no size, never one not shown to build (the pin's
+/// the blend builds at it: the fit is built with every ask at it (a cause of one ask's own
+/// ball: that ask alone, the others as asked, whatever their sizes), once, or up to
+/// [`REFOLDS`] times where a ball folds round rounds of its own ask (row `PF7081`), and where
+/// no build succeeds the refusal names no size, never one not shown to build (the pin's
 /// `blend_impl`, #27797, whose `TooLarge` carries every one of those causes;
 /// [`fit_named_if_built`], rows `PF3038`, `PF3315`, `PF3343`); under
 /// [`NamedFit::Estimated`](crate::NamedFit::Estimated) it names the estimate unbuilt (row
@@ -2302,8 +2303,8 @@ enum FitIn {
 /// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
 /// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
 /// named in), or the refusal is one ask's own ([`at_named_fit`]), and `refused` names a fit
-/// under it in that size ([`named_fit`]), the blend is built once with every ask, or that ask
-/// alone, at that fit (the same options). Where it builds, `refused`
+/// under it in that size ([`named_fit`]), the blend is built with every ask, or that ask
+/// alone, at that fit (the same options): once, but for the case below. Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
 /// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
@@ -2320,8 +2321,8 @@ enum FitIn {
 /// a box, half 16: 1.5 names 1.325 beside uprights of 1.5, and 1.325 names 1.265 beside uprights
 /// of 1.325). Two such answers give the rate the limit falls at, so the next size tried is where
 /// the two would meet, a thousandth under it ([`meeting`]), until one builds: that is the size
-/// named. It is shown to build. That it is the largest is not proved: it is where the limits read
-/// say the ask's own is. After [`REFOLDS`] builds, or where they meet at no size, none is named.
+/// named. It is a size tested, not a maximum: a larger one may build, and nothing is claimed of
+/// every smaller one. After [`REFOLDS`] builds, or where they meet at no size, none is named.
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
 // on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a

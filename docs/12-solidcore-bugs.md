@@ -19,6 +19,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
 - [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
@@ -367,6 +368,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
 
 ## Wrong solids
+
+### `pin-torus-box-corner-folded-round`
+
+**solidcore builds a corner round that folds over itself and passes the body as a sound solid, where a rolled round has to be cut at a crease.**
+- Input (case-lab `torus_box_corner`, row PF7108): a torus (radii 20 and 5 about z) less the box `|x|, |y| < half`; its 16 cut curves and 4 upright edges rounded `r` in one blend.
+- Truth: the centre curve bends tighter than `r` at the corner's diagonal, so the ball's envelope crosses itself on the diagonal plane, inside the round, and the body is the envelope cut there. Two derivations agree to 5e-5: the opening of the part by the ball, searched over the balls that fit inside; and `z dx^dy` over the round cut at the crease and the torus outside its rail.
+
+| half / r | truth | solidcore | over by |
+|---|---|---|---|
+| 15.75 / 1.5 | 7747.77620 | 7747.77612 | -0.00008 |
+| 16 / 1.25 | 7509.27786 | 7509.27779 | -0.00007 |
+| 16.25 / 1 | 7257.93830 | 7257.93827 | -0.00003 |
+| 16.5 / 0.75 | 6993.98375 | 6993.98375 | +0.00000 |
+| 16.75 / 0.5 | 6717.47510 | 6717.47511 | +0.00001 |
+| 17 / 0.25 | 6428.37325 | 6428.37325 | +0.00000 |
+| 17.25 / 0.25 | 6121.06323 | 6121.06480 | +0.00157 |
+| 17 / 0.5 | 6412.22471 | 6412.23995 | +0.01524 |
+| 16.25 / 1.25 | 7208.87910 | 7209.77749 | +0.89839 |
+
+- solidcore (pin 6fc7c8262c, certifying off): builds all nine, 28 faces as below the folding size, no edge on the diagonal, `check_solid` passes. On its own faces, sampled 160 by 160, rows across the corner cross the diagonal plane three times at all nine and the normal turns over between; once at `half` 16, `r` 1, which does not fold. Its volume is the uncut envelope's to 1e-4, so the first six are near the truth only because the fold there holds next to nothing. At `half` 16.5 it builds `r` 1.049 too (6948.5714, the truth 6945.4167) and refuses 1 and 1.06 to 1.5 (`NotSolidBecause(Invalid)`).
+- scx (PF7081): refuses `BallFolds` at all nine and names a size that builds.
+- Row: PF7108 (scx to build the crease). Seen: pin 6fc7c8262c.
 
 ### `parallel-cylinders-zone-overlap-two-lumps`
 
