@@ -401,6 +401,16 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         assert!(matches!(s, Segment::Arc { .. }), "{a0} to {a1}: {s:?}");
         assert_ne!(s.start(), s.end());
     }
+    // However many turns an angle holds, it is one direction: 30 degrees, exactly.
+    for (far, near) in [
+        ((0.0, 360_000_000_000_030.0), (0.0, 30.0)),
+        ((360_000_000_000_030.0, 0.0), (30.0, 0.0)),
+        ((-f64::MAX, f64::MAX), (-128.0, 128.0)),
+    ] {
+        let [got, want] = [far, near].map(|(a0, a1)| segs(&ok(&arc(a0, a1, 4.0, 1.0)), 0));
+        assert_eq!(got, want, "{far:?}");
+        assert!(matches!(got[0], Segment::Arc { .. }), "{far:?}: {got:?}");
+    }
 }
 
 #[test]
