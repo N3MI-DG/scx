@@ -424,8 +424,7 @@ fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
             let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), p, arc_path(10.0, 90.0));
             show(round(b, at_corner(sweep_edges(b, "along"), {corner}), 0.2));"#
         );
-        let case =
-            scx_lab::script::load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
+        let case = load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
         let n = case.nodes.len() - 1;
         let got = blend_targets(&case, n, Mode::Sample).map(|(_, e)| e.len());
         assert_eq!(got.map_err(|e| e.name), Err(name.to_string()), "{corner}");

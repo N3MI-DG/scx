@@ -1092,7 +1092,8 @@ fn read(record: Record) -> (Read, Option<OpenedIds>) {
 }
 
 /// The pin's record as the `SCBREP05` file the pin writes, read by scx's reader and opened
-/// exactly; `Err` names the stage that refused it.
+/// exactly; `Err` names the stage that refused it, and for the opening its cause and the
+/// record entity it names.
 fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
     let saved = Saved {
         solid: record,
@@ -1120,7 +1121,10 @@ fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
         scx_import_sc::Trust::Exact,
         &mut PlainCx::new().cx(&doc),
     )
-    .map_err(|e| format!("scx_open_{}", variant_name(&format!("{:?}", e.cause))))
+    .map_err(|e| match &e.site {
+        Some(at) => format!("scx_open_{} at {at:?}", e.name()),
+        None => format!("scx_open_{}", e.name()),
+    })
 }
 
 /// Builds `case` on the pin and reports on its shown shape, its parts timed by `clock`
