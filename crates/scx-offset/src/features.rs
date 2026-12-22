@@ -43,7 +43,11 @@
 //! back wall inset ended at the round's step under the opening, a wall thinner than asked
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
 //!
-//! **Where.** It is tried only where the shell's offset refuses with `TopologyChanges` and
+//! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
+//! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
+//! `crate::landing`); the rest of the body keeps the ordinary offset and its gate.
+//!
+//! **Where.** Otherwise it is tried only where the shell's offset refuses with `TopologyChanges` and
 //! the shell's other routes declined. An open shell takes it too (row `PF1485`): its cavity
 //! opens through the open faces, so `A`'s cavity is `A`'s offset with the same faces open
 //! (`offset_faces_opened`), and the identity holds because no feature has an open face (a
@@ -68,6 +72,7 @@ use scx_num::units::Length;
 
 use crate::error::OffsetError;
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
+use crate::landing::Landed;
 use crate::shell::{Shelled, solid_boolean};
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
@@ -93,9 +98,17 @@ fn hole_of(body: &Brep, face: FaceId, lp: usize) -> bool {
 }
 
 /// One feature of the body: its faces, and whether it runs through to a far rim.
+#[derive(Clone)]
 pub(crate) struct Feature {
     faces: Vec<FaceId>,
     through: bool,
+}
+
+impl Feature {
+    /// Its faces.
+    pub(crate) fn faces(&self) -> &[FaceId] {
+        &self.faces
+    }
 }
 
 /// The faces of each feature of `body` (module docs); empty where there is none. `None` where
@@ -376,6 +389,45 @@ fn cavity(
         .into_iter()
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
         .collect();
+    split(body, opened, thickness, join, pieces, &[], cx)
+}
+
+/// The cavity of `body`'s inward shell by `thickness` (negative), open through `opened`, split
+/// off the features `landed` alone (`crate::landing`): every other feature stays in `A`, whose
+/// offset passes the ordinary gate. `None` where a step refuses, or where the made offsets show
+/// a landed feature's grown material near a face it does not own ([`Landed::apart`]), or
+/// where nothing of the cavity stays.
+///
+/// # Errors
+///
+/// [`OffsetError::WallsTouch`] where `A`'s offset is pinched: no landed feature reaches that
+/// place, so the shell's is too. [`OffsetError::Stopped`], an exhausted budget and a defect from
+/// any step.
+pub(crate) fn cavity_less(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    landed: &[Landed],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let pieces = landed.iter().map(|l| l.feature.clone()).collect();
+    match split(body, opened, thickness, Join::Extend, pieces, landed, cx) {
+        Err(OffsetError::NoSolid) => Ok(None),
+        made => made,
+    }
+}
+
+/// [`cavity`] less the features `pieces`; `landed` are those of them chosen up front
+/// ([`cavity_less`]), empty where the offset's refusal chose the split.
+fn split(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    join: Join,
+    pieces: Vec<Feature>,
+    landed: &[Landed],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| match scx_local::delete_faces(body, faces, cx)
     {
         Ok(d) => Ok(Some(d)),
@@ -406,7 +458,7 @@ fn cavity(
     let filled: Done<Offset> = filled.kind();
     // perf: per pocket a deletion, a Boolean, an offset and a Boolean, and one offset of `A`
     // (and for a shell a Boolean), against the one offset (and Boolean) of the own route;
-    // taken only where that route refused (`TopologyChanges`).
+    // taken only where that route refused (`TopologyChanges`) or is known to (`crate::landing`).
     let a = &filled.body;
     let a_asks: Vec<(FaceId, Length)> = a
         .faces()
@@ -416,12 +468,16 @@ fn cavity(
         .collect();
     let inner = match offset_faces_opened(a, &a_asks, opened, join, cx) {
         Ok(o) => o.done,
+        Err(e @ OffsetError::WallsTouch { .. }) if !landed.is_empty() => return Err(e),
         Err(e) => return kept(e),
     };
     let inner = match crate::apex::capped(a, &a_asks, join, inner, cx) {
         Ok(o) => o,
         Err(e) => return kept(e),
     };
+    if !landed.iter().all(|l| l.apart(&inner.body, -thickness.mm())) {
+        return Ok(None);
+    }
     let mut made = filled.then(inner);
     let out = Length::from_mm(-thickness.mm());
     // Each pocket grown alone: grown pockets may run into each other, which their union

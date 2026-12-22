@@ -147002,3 +147002,31 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
 - Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
   first; a setback asked at an Auto turn on nets is not honoured.
+
+
+
+
+## PF5723 as built (12-22): a slot's moved floor landing on the face below it
+
+SolidCraft's `issue_32553` and `issue_32555` (`shell_barrel.rs`): a plate with rounded uprights and a rounded bottom
+edge, a slot cut down into its front, shelled open at its top. scx refused 11 of their walls.
+
+- **The geometry.** The front wall's offset runs from the moved slot floor (`h - t`) down to the moved bottom round's top
+  (`r`), or past the round's radius (`t >= r`, the round dropped from the cavity's source) to the moved bottom (`t`). Where
+  the two heights agree that strip has no width: the wall's one loop runs along itself. Past it the loop crosses itself.
+- **The split, chosen up front** (`crate::landing`). The heights are read from the body's supports before anything is
+  offset, on the body (`shell::hollow`) and on the source a round was dropped from (`drop::hollow_dropped`). A slot that lands
+  or passes is split off alone: the offset of the body with it filled, less its material grown out. It is taken only for a
+  feature of planes square to each other, whose strip's foot reaches past it on both sides, and with every other face more
+  than two walls behind it; anything else keeps the ordinary route.
+- **What stays refused.** Every other feature stays in the filled body, whose offset passes the ordinary gate, so a pinch
+  the slot has no part in (a round-ended notch tangent to the back wall, a hole tangent to a side) is refused there as it is
+  alone, whichever loop or face it is on. That refusal is the shell's. No contact read from an offset admits the split.
+- Tests: `scx-offset` `repin_c6_offset.rs` (the 11 walls, two of them ignored tests before; both landings from 1e-2 to 1e-9
+  on either side; a flat notch and a slot alone, turned too; both beside each kind of pinch, in either order; a round-ended
+  notch tangent to the back, still refused).
+- The pin (784a872481) builds the 11 walls and those at 1.99 and 2.01, 2.99, 3 and 3.01 beside the landings, each at the
+  closed form these tests hold scx to, to 1e-9. It refuses every pinch above, with a landed cut beside it or not. A flat notch or
+  slot in a plain block it refuses at the landing itself and builds past it (docs/12
+  `shell-cut-end-landing-on-the-wall-behind-refused`).
+- sampled: none. retries: `Owed::ScxRetry` only where the split of a landed slot declines and the ordinary route then builds.

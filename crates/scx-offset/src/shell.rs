@@ -113,6 +113,7 @@ use crate::error::{
     ShellWhy, WallLimit,
 };
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
+use crate::landing::Landing;
 use crate::pinch::Pinched;
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
@@ -456,7 +457,7 @@ fn owing(mut done: Done<Shelled>, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark)
 /// route [`hollow`] took after the faces' offset refused, or the Boolean after the direct
 /// writer's faces passed through each other. Removal (RD54): choose the route up front,
 /// from the body and the wall, before any offset runs.
-fn fell_back(
+pub(crate) fn fell_back(
     made: Result<Done<Shelled>, OffsetError>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
@@ -624,12 +625,48 @@ pub(crate) fn hollow(
         if !dropped.is_empty() {
             return hollow_dropped(body, &opened, pair.region, &dropped, thickness, cx);
         }
+        // A slot whose moved floor lands on the moved face below it, or passes it, is split off
+        // the cavity's source, decided up front from the faces' supports (row `PF5723`,
+        // `crate::landing`).
+        match crate::landing::cavity(body, &opened, thickness, cx)
+            .map_err(|e| wall(e, thickness, body))?
+        {
+            Landing::Built(other) => {
+                return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
+            }
+            // Owed::ScxRetry: the ordinary route after the split of a landed slot declined.
+            Landing::Declined => {
+                let made = by_offset(body, open, &opened, asks, pair, thickness, join, cx);
+                return fell_back(made, cx);
+            }
+            Landing::None => {}
+        }
     }
+    by_offset(body, open, &opened, asks, pair, thickness, join, cx)
+}
+
+/// [`hollow`] past the routes chosen up front: the faces' offset, and the routes its refusals
+/// take.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what `hollow` has read of its asks, handed on"
+)]
+fn by_offset(
+    body: &Brep,
+    open: &[FaceId],
+    opened: &BTreeSet<FaceId>,
+    asks: Vec<(FaceId, Length)>,
+    pair: Pair,
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    let t = thickness.mm();
     // An open face's step along a round run on past an edge whose offsets part: the cavity's
     // source is the body rewired as the offset's topology stands (the pin's open lens,
     // `crate::open_lens`), decided up front in closed form.
     let lensed = if join == Join::Extend {
-        crate::open_lens::rewired(body, &opened, thickness, cx)?
+        crate::open_lens::rewired(body, opened, thickness, cx)?
     } else {
         None
     };
@@ -637,7 +674,7 @@ pub(crate) fn hollow(
     // Faces split on one surface are one face of the cavity's source: a sliver the wall
     // consumes goes with its split (the pin's merged offset, row PF3906, `crate::unsplit`).
     let unsplit = if t < 0.0 && join == Join::Extend {
-        crate::unsplit::unsplit(source, &opened, cx)
+        crate::unsplit::unsplit(source, opened, cx)
     } else {
         None
     };
@@ -659,7 +696,7 @@ pub(crate) fn hollow(
         None
     };
     let source = recharted.as_ref().unwrap_or(source);
-    let other = match crate::join::offset_faces_opened(source, &asks, &opened, join, cx) {
+    let other = match crate::join::offset_faces_opened(source, &asks, opened, join, cx) {
         Ok(gated) => gated,
         // The walls just meet: the cavity is flat, a set of no volume, thinner than the
         // resolution at every point, and the body less it is the body (research 74 §93; the
@@ -673,7 +710,7 @@ pub(crate) fn hollow(
         Err(OffsetError::Collapses { short }) if 2.0 * short < body.resolution().zone().mm() => {
             return Ok(cavity_left_out(
                 body,
-                &opened,
+                opened,
                 Entity::Region(pair.region),
                 NotHonoured::ShellWallsMeet,
             ));
@@ -685,13 +722,13 @@ pub(crate) fn hollow(
         // whatever the offsets do to the topology (research 74 §95, `CO17`).
         Err(e) if join == Join::Round => {
             let route = if reshapes(&e) || collapses(&e) {
-                by_regions(body, &opened, t, Route::Erosion, cx)?
+                by_regions(body, opened, t, Route::Erosion, cx)?
             } else {
                 None
             };
             let made = match route {
                 Some(done) => Ok(done),
-                None => by_features(body, &opened, thickness, join, e, cx),
+                None => by_features(body, opened, thickness, join, e, cx),
             };
             return fell_back(made, cx);
         }
@@ -702,7 +739,7 @@ pub(crate) fn hollow(
             // where a certificate reads it, `cavity_gone`).
             let regions = by_regions(
                 body,
-                &opened,
+                opened,
                 t,
                 Route::Sides {
                     empty_refuses: false,
@@ -714,17 +751,17 @@ pub(crate) fn hollow(
                 // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`);
                 // a body with a concave edge is read as a union of terms of its sides
                 // (research 80 `OF15`, `terms`).
-                None => match shell_without_pins(body, &opened, thickness, cx)? {
+                None => match shell_without_pins(body, opened, thickness, cx)? {
                     Some(done) => Ok(done),
                     // A protrusion beyond a shoulder the wall consumes (`consumed`, the pin's
                     // regularized inner source).
-                    None => match shell_without_consumed(body, &opened, thickness, cx)? {
+                    None => match shell_without_consumed(body, opened, thickness, cx)? {
                         Some(done) => Ok(done),
-                        None => match by_terms(body, &opened, t, cx)? {
+                        None => match by_terms(body, opened, t, cx)? {
                             Some(done) => Ok(done),
                             // A pocket whose grown walls break through the body's own
                             // offset (`crate::features`, PF1277).
-                            None => by_features(body, &opened, thickness, join, e, cx),
+                            None => by_features(body, opened, thickness, join, e, cx),
                         },
                     },
                 },
@@ -740,7 +777,7 @@ pub(crate) fn hollow(
         Err(e) if collapses(&e) => {
             let regions = by_regions(
                 body,
-                &opened,
+                opened,
                 t,
                 Route::Sides {
                     empty_refuses: true,
@@ -749,9 +786,9 @@ pub(crate) fn hollow(
             )?;
             let done = match regions {
                 Some(done) => Some(done),
-                None => match shell_without_pins(body, &opened, thickness, cx)? {
+                None => match shell_without_pins(body, opened, thickness, cx)? {
                     Some(done) => Some(done),
-                    None => shell_without_consumed(body, &opened, thickness, cx)?,
+                    None => shell_without_consumed(body, opened, thickness, cx)?,
                 },
             };
             return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
@@ -761,7 +798,7 @@ pub(crate) fn hollow(
         // (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature` reads `Folds`;
         // #31523). The pin's own retry: Owed::PinRetry.
         Err(e) if opened.is_empty() && t < 0.0 && screw_folds(&e) => {
-            return match shell_without_pins(body, &opened, thickness, cx)? {
+            return match shell_without_pins(body, opened, thickness, cx)? {
                 Some(done) => {
                     cx.scratch.owe(Owed::PinRetry, None);
                     Ok(done)
@@ -848,7 +885,7 @@ pub(crate) fn hollow(
                 {
                     Ok(cavity_left_out(
                         body,
-                        &opened,
+                        opened,
                         Entity::Region(pair.region),
                         NotHonoured::ShellWallsMeet,
                     ))
@@ -905,10 +942,10 @@ pub(crate) fn hollow(
         crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness, body))?;
     // A rounded wall adds faces the direct writer does not copy: the Boolean takes it.
     if join == Join::Round {
-        return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
+        return by_boolean(body, &other, opened, t, Report::empty(0), cx);
     }
-    let Some(rims) = direct(body, &other, &opened, t < 0.0) else {
-        return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
+    let Some(rims) = direct(body, &other, opened, t < 0.0) else {
+        return by_boolean(body, &other, opened, t, Report::empty(0), cx);
     };
     let mut draft = body.edit();
     let copies = if t < 0.0 {
@@ -938,7 +975,7 @@ pub(crate) fn hollow(
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
         Err(e) if e.changes_topology() => fell_back(
-            by_boolean(body, &other, &opened, t, Report::empty(0), cx),
+            by_boolean(body, &other, opened, t, Report::empty(0), cx),
             cx,
         ),
         Err(e) => Err(e),
