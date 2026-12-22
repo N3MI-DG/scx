@@ -2526,6 +2526,12 @@ impl Plan {
         self.analytic.get(&face).map_or(own, StandIn::surface)
     }
 
+    /// What `face` stands for with the scope that was proved over, where [`Self::surface_of`]
+    /// gives another surface than its own.
+    pub(crate) fn stand_in_of(&self, face: FaceId) -> Option<&StandIn> {
+        self.analytic.get(&face)
+    }
+
     /// Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face
     /// or a roll-on piece rolls on again; only [`plan_across_seams`] plans either.
     #[must_use]

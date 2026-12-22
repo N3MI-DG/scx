@@ -1623,11 +1623,10 @@ fn rolled(
             Err(PcurveFitError::Stopped) => return Err(InsertError::Stopped),
             Err(_) => return Ok(None),
         };
-        let read = plan.surface_of(f, own);
-        supports.push(if read == own {
-            Support::new(Arc::new(own.clone()), side, on)
-        } else {
-            Support::standing_for(Arc::new(own.clone()), side, on, Arc::new(read.clone()))
+        let own = Arc::new(own.clone());
+        supports.push(match plan.stand_in_of(f) {
+            None => Support::new(own, side, on),
+            Some(claim) => Support::standing_for(own, side, on, claim.clone()),
         });
     }
     let Ok(supports) = <[Support; 2]>::try_from(supports) else {
