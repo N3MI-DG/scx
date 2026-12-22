@@ -18,6 +18,9 @@
 //!
 //! The third is the second with `(s - 0.5)^4`: a touch with no curvature towards the inside, which
 //! the march's second-order reading takes for a crossing.
+//!
+//! The last pair crosses along a segment between one and four coincidences long, with a knot of
+//! both patches at its middle ([`a_short_segment_is_whole_whatever_its_knots`]).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -31,7 +34,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::super::{End, Ends, SsiError, intersect};
+use super::super::{End, Ends, SsiError, intersect, intersect_sampled};
 
 /// The biquadratic net on `ku` and `[0, 0, 0, 1, 1, 1]` of the points `f(blossom u, blossom v)`,
 /// each parameter given as its knot pair.
@@ -185,4 +188,86 @@ fn a_flat_touch_of_an_edge_is_refused_with_its_place() {
             );
         }
     }
+}
+
+/// The surfaces `(u, t, 0.1 t^2)` and `(L - w, 0.1 s^2, s)`, `t = v - 1/2` and `s = j - 1/2`, over
+/// the unit squares: they cross along `x` from 0 to `L` and nowhere else. A knot of both at the
+/// crossing's middle puts the survey's first seed there, and it stood for both ends, as each is
+/// within the coincidence of it where `L` is under two: the crossing was answered as one touch.
+/// Either surface with its knot or without, and with `u` or `w` run the other way.
+#[test]
+fn a_short_segment_is_whole_whatever_its_knots() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let half = |x: [f64; 2]| (mean(x) - 0.5, 0.1 * (x[0] - 0.5) * (x[1] - 0.5));
+    let mut wrong = Vec::new();
+    let mut run = 0;
+    for long in [1.5e-5, 1.9e-5, 2.1e-5, 3.25e-5] {
+        for case in 0..16 {
+            let [ku, kw, ru, rw] = [1, 2, 4, 8].map(|bit| case & bit != 0);
+            // the surface over its first parameter from the edge of the crossing, which is the
+            // parameter's low end, or its high end when `back`
+            let patch = |knot: bool, back: bool, at: &dyn Fn(f64, [f64; 2]) -> [f64; 3]| {
+                let k = if back { 1.0 - 0.5 * long } else { 0.5 * long };
+                let mut ks = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+                if knot {
+                    ks.insert(3, k);
+                }
+                net(&ks, |u, v| {
+                    at(if back { 1.0 - mean(u) } else { mean(u) }, v)
+                })
+            };
+            let a = patch(ku, ru, &|u, v| {
+                let (t, tt) = half(v);
+                [u, t, tt]
+            });
+            let b = patch(kw, rw, &|w, j| {
+                let (s, ss) = half(j);
+                [long - w, ss, s]
+            });
+            for (flip, [p, q]) in [(false, [&a, &b]), (true, [&b, &a])] {
+                for sampled in [false, true] {
+                    run += 1;
+                    let (acc, res) = ([Accuracy::ZERO; 2], Resolution::DEFAULT);
+                    let aim = Length::from_mm(5e-6);
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let got = if sampled {
+                        intersect_sampled(p, &e, q, &e, acc, res, aim, &mut budget, &stop)
+                            .map(|(t, _)| t)
+                    } else {
+                        intersect(p, &e, q, &e, acc, res, aim, &mut budget, &stop)
+                    };
+                    let case = format!(
+                        "{long:e} knots {ku} {kw} back {ru} {rw} flip {flip} sampled {sampled}"
+                    );
+                    let t = match got {
+                        Ok(t) => t,
+                        Err(e) => {
+                            wrong.push(format!("{case}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    let mut ends: Vec<[f64; 2]> = Vec::new();
+                    for br in &t.branches {
+                        let k = br.curve.knots();
+                        let mut x = [k[0], k[k.len() - 1]]
+                            .map(|t| br.curve.point(t, Approach::Above).unwrap()[0]);
+                        x.sort_by(f64::total_cmp);
+                        ends.push(x);
+                    }
+                    // each end on its edge, to the corrector's quarter coincidence
+                    let whole = matches!(ends[..], [[x, y]] if x.abs() < 2.5e-6 && (y - long).abs() < 2.5e-6);
+                    if !(whole && t.touches.is_empty() && t.nodes.is_empty()) {
+                        let (n, m) = (t.touches.len(), t.nodes.len());
+                        wrong.push(format!("{case}: arcs {ends:?}, touches {n}, nodes {m}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {run}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }

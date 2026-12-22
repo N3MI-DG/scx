@@ -4964,6 +4964,57 @@ mod rim_end_tests {
         }
     }
 
+    /// Row PF6573, t2's second control: the planes `z = 0` and `y = 0` over `x` from 0 and up to
+    /// `L`, a crossing between one and four coincidences long, seeded inside it, alone and with its
+    /// ends in any order. A seed can be within the coincidence of both ends where they are not
+    /// within it of each other: read as a grazed corner, the crossing was lost to a touch.
+    #[test]
+    fn a_seed_near_both_ends_of_a_longer_segment_is_not_a_grazed_corner() {
+        let floor = quad([-1.0, 1.0], |u, v| [u, v, 0.0]);
+        let e = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        for long in [1.1, 1.5, 1.9, 2.1, 3.25] {
+            let long = long * TOL;
+            let wall = quad([-1.0, 1.0], |w, s| [long - w, 0.0, s]);
+            for flip in [false, true] {
+                let (p, q) = if flip {
+                    (&wall, &floor)
+                } else {
+                    (&floor, &wall)
+                };
+                for picks in [
+                    &[0.5][..],
+                    &[0.4],
+                    &[0.6],
+                    &[0.5, 0.0, 1.0],
+                    &[0.5, 1.0],
+                    &[0.0, 0.5],
+                    &[1.0, 0.5, 0.0],
+                ] {
+                    let seeds: Vec<Seed> = picks
+                        .iter()
+                        .map(|&f: &f64| {
+                            let x = f * long;
+                            let mut uv = [Point2::new(x, 0.0), Point2::new(long - x, 0.0)];
+                            if flip {
+                                uv.reverse();
+                            }
+                            Seed::found(Point3::new(x, 0.0, 0.0), uv, Site::Interior)
+                        })
+                        .collect();
+                    for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                        let got = arcs_of([p, q], [&e, &e], &seeds, rule).unwrap();
+                        assert!(
+                            got.len() == 1
+                                && got[0][0].abs() < 1e-3 * TOL
+                                && (got[0][1] - long).abs() < 1e-3 * TOL,
+                            "{long} flip {flip} {picks:?} {rule:?}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The wall `y = (x - 1/2)^4` touches the floor's edge `y = 0` to the fourth order: the seed at
     /// the touch reads as on an edge its curve runs along.
     #[test]
