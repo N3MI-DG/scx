@@ -39,6 +39,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::crease_trim::Creased;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, fronted_region};
+use crate::unroll::Moves;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerKind, FaceEnd, FaceRail, InsertError, JoinKind,
     MadeFace, Overflow, Plan, Rib,
@@ -399,12 +400,11 @@ impl Draft {
         self.edges.len() - 1
     }
 
-    /// `sides` put in order round their ring and each turned to run along it. `None` where
-    /// they are not one ring.
-    fn ring(&self, mut sides: Vec<Side>) -> Option<Vec<RegionUse>> {
+    /// `sides` put in order round their ring from vertex `from` back to it, each turned to run
+    /// along it. `None` where they are not one ring through it.
+    fn ring(&self, mut sides: Vec<Side>, from: usize) -> Option<Vec<RegionUse>> {
         let mut out = Vec::with_capacity(sides.len());
-        let first = self.edges.get(sides.first()?.0)?.ends;
-        let mut at = first[0];
+        let mut at = from;
         while !sides.is_empty() {
             let k = sides
                 .iter()
@@ -424,7 +424,7 @@ impl Draft {
                 bound,
             });
         }
-        (at == first[0]).then_some(out)
+        (at == from).then_some(out)
     }
 
     fn face(
@@ -434,7 +434,8 @@ impl Draft {
         front: Sense,
         round: Option<EdgeId>,
     ) -> Option<()> {
-        let uses = self.ring(sides)?;
+        let from = self.edges.get(sides.first()?.0)?.ends[0];
+        let uses = self.ring(sides, from)?;
         self.faces.push(RegionFace { surface, uses });
         self.fronts.push(front);
         self.rounds.push(round);
@@ -525,19 +526,82 @@ fn record(f: &BlendFace, r: &FaceRail) -> Step<Option<Arc<Recorded>>> {
     got.map_err(|_| Halt::Not)
 }
 
-/// A rail in `W`: its edges, in order, split where it crosses an upright.
+/// A rail in `W`: its edges, in order, split where it crosses an upright or the base's seam.
 struct Railed {
-    edges: Vec<(usize, Extent1d)>,
-    on_support: Curve2,
+    pieces: Vec<Piece>,
     bound: Option<Arc<Recorded>>,
+}
+
+/// An edge of a rail, with its pcurve on the support in the support's own domain.
+struct Piece {
+    edge: usize,
+    over: Extent1d,
+    on: Curve2,
+    /// The whole periods the pcurve was moved by to lie there, for a support that closes and a
+    /// rail that runs on past where it does.
+    moved: Option<Moves>,
 }
 
 impl Railed {
     fn sides(&self) -> impl Iterator<Item = Side> + '_ {
-        self.edges
+        self.pieces
             .iter()
-            .map(|(e, _)| (*e, self.on_support.clone(), self.bound.clone()))
+            .map(|p| (p.edge, p.on.clone(), self.bound.clone()))
     }
+}
+
+/// The base's own seam, where it ends on the foot.
+struct Seam {
+    at: VertexId,
+    curve: Curve,
+    over: Extent1d,
+    /// The curve's parameter at the foot.
+    from: f64,
+    bound: Option<Arc<Recorded>>,
+    /// Its two pcurves on the base.
+    uses: [Curve2; 2],
+}
+
+/// The one seam of the base that ends on the foot, at one of `ends`: the base closes round the
+/// boss, so its loops meet across it. `None` where there is not one.
+fn base_seam(body: &Brep, base: FaceId, ends: &BTreeMap<VertexId, usize>) -> Option<Seam> {
+    let mut found: Option<Seam> = None;
+    let mut uses: BTreeMap<EdgeId, Vec<Curve2>> = BTreeMap::new();
+    for u in body.face(base)?.uses() {
+        if let UseGeom::Pcurve { curve, .. } = u.geom() {
+            uses.entry(u.record().edge).or_default().push(curve.clone());
+        }
+    }
+    for (edge, uses) in uses {
+        let (Ok(uses), Some(e)) = (<[Curve2; 2]>::try_from(uses), body.edge(edge)) else {
+            continue;
+        };
+        let [a, b] = e.ends();
+        let (at, start) = match (ends.contains_key(&a), ends.contains_key(&b)) {
+            (true, false) => (a, true),
+            (false, true) => (b, false),
+            _ => continue,
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let seam = Seam {
+            at,
+            curve: curve.clone(),
+            over: *interval,
+            from: if start {
+                interval.min()
+            } else {
+                interval.max()
+            },
+            bound: e.accuracy().map(|r| Arc::new(*r)),
+            uses,
+        };
+        if found.replace(seam).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// The filled foot of the boss `plan` rounds (the module docs); `None` where the plan is no
@@ -931,6 +995,10 @@ fn write(
         }
     }
     d.part = FootPart::Rails;
+    let seam = some(base_seam(body, foot.base, &at_foot))?;
+    // where the seam meets the rails: at their crossing over the foot's vertex it ends at, or
+    // short of it on one of them (a stepped or oblong corner), which is split there
+    let mut seam_to: Option<usize> = None;
     // the shorter rounds' rails split at the uprights
     let mut railed: BTreeMap<(EdgeId, FaceId), Railed> = BTreeMap::new();
     let mut slivers: BTreeMap<VertexId, (EdgeId, FaceId, usize)> = BTreeMap::new();
@@ -961,28 +1029,51 @@ fn write(
                     }
                 }
             }
+            let support = some(body.face(r.face()))?.surface();
+            if r.face() == foot.base
+                && let Some((t, _)) = crate::insert::crossing(
+                    &seam.curve,
+                    &seam.over,
+                    r,
+                    support,
+                    reach,
+                    Some(seam.from),
+                    budget,
+                    cx.stop,
+                )?
+                && stops
+                    .iter()
+                    .all(|(e, _)| (r.curve().point(*e) - r.curve().point(t)).length() > reach)
+            {
+                let x = d.vertex(r.curve().point(t));
+                if seam_to.replace(x).is_some() {
+                    return Err(Halt::Not);
+                }
+                stops.push((t, x));
+            }
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));
             let acc = record(f, r)?;
-            let mut edges = Vec::new();
+            let mut pieces = Vec::new();
             for (a, b) in stops.iter().zip(stops.iter().skip(1)) {
                 let over = some(Extent1d::new(a.0, b.0))?;
-                edges.push((
-                    d.edge(r.curve().clone(), over, [a.1, b.1], acc.clone()),
+                let on = r.on_support();
+                let (_, moved) = crate::unroll::home(support, on.point(over.mid()));
+                let on = match moved {
+                    Some((m, periods)) => some(scx_brep::pcurve::shifted(on, m, periods))?,
+                    None => on.clone(),
+                };
+                pieces.push(Piece {
+                    edge: d.edge(r.curve().clone(), over, [a.1, b.1], acc.clone()),
                     over,
-                ));
+                    on,
+                    moved,
+                });
             }
             for (v, high) in cut_at {
-                let e = if high { edges.last() } else { edges.first() };
-                slivers.insert(v, (f.edge, r.face(), some(e)?.0));
+                let e = if high { pieces.last() } else { pieces.first() };
+                slivers.insert(v, (f.edge, r.face(), some(e)?.edge));
             }
-            railed.insert(
-                (f.edge, r.face()),
-                Railed {
-                    edges,
-                    on_support: r.on_support().clone(),
-                    bound: acc,
-                },
-            );
+            railed.insert((f.edge, r.face()), Railed { pieces, bound: acc });
         }
     }
     for v in foot.uprights.keys() {
@@ -1009,8 +1100,8 @@ fn write(
         let mut sides: Vec<Side> = Vec::new();
         for r in f.rails() {
             let bound = record(f, r)?;
-            for (e, _) in &some(railed.get(&(f.edge, r.face())))?.edges {
-                sides.push((*e, r.on_blend().clone(), bound.clone()));
+            for p in &some(railed.get(&(f.edge, r.face())))?.pieces {
+                sides.push((p.edge, r.on_blend().clone(), bound.clone()));
             }
         }
         for end in f.ends() {
@@ -1044,15 +1135,35 @@ fn write(
         some(d.face(f.surface().clone(), sides, front, Some(f.edge)))?;
         // the box of this round's part of the fill
         let rail = some(railed.get(&(f.edge, foot.base)))?;
-        let r = some(f.rails().iter().find(|r| r.face() == foot.base))?;
-        let uv = some(uv_box(&own(f.edge, foot.base)?.1, *interval))?
-            .union(some(uv_box(&rail.on_support, r.over()))?);
-        let uv = match base.surface() {
-            Surface::Nurbs(n) => some(uv.intersect(n.domain()))?,
-            _ => uv,
-        };
-        let round = some(f.surface().box_over(some(round_box(f))?))?;
-        boxes.push(round.union(some(base.surface().box_over(uv))?));
+        let own_foot = own(f.edge, foot.base)?.1;
+        let mut held = some(f.surface().box_over(some(round_box(f))?))?;
+        for p in &rail.pieces {
+            let uv = some(uv_box(&p.on, p.over))?;
+            // a piece past the seam lies between its rail and the seam from the foot's vertex
+            // there; every other one between its rail and the foot's edge
+            let uv = if let Some((m, [pu, pv])) = p.moved {
+                let k = some(e.ends().iter().position(|v| *v == seam.at))?;
+                let t = if k == 0 {
+                    interval.min()
+                } else {
+                    interval.max()
+                };
+                let q = own_foot.point(t);
+                let (x, y) = (
+                    q.x + m[0] * pu.unwrap_or(0.0),
+                    q.y + m[1] * pv.unwrap_or(0.0),
+                );
+                uv.union(some(Extent2d::from_bounds(x, y, x, y))?)
+            } else {
+                uv.union(some(uv_box(&own_foot, *interval))?)
+            };
+            let uv = match base.surface() {
+                Surface::Nurbs(n) => some(uv.intersect(n.domain()))?,
+                _ => uv,
+            };
+            held = held.union(some(base.surface().box_over(uv))?);
+        }
+        boxes.push(held);
     }
     let aim = scx_surface::PcurveAim::within(tol);
     let mut fitted = |d: &Draft, e: usize, s: &Surface| -> Step<Side> {
@@ -1121,7 +1232,7 @@ fn write(
                 });
             let cut = some(cut)?;
             let sides = vec![
-                (*piece, rail.on_support.clone(), rail.bound.clone()),
+                some(rail.sides().find(|(e, ..)| e == piece))?,
                 (
                     *some(side_cuts.get(v))?,
                     some(cut.on_face.clone())?,
@@ -1136,57 +1247,40 @@ fn write(
     // the ball under the fill: the foot, the rails, and the base's own seam where the foot
     // crosses it
     let mut sides: Vec<RegionUse> = Vec::new();
-    let mut seam = None;
-    for v in on_base.keys().filter(|v| !foot.uprights.contains_key(v)) {
-        let e = some(body.vertex(*v))?
-            .edges()
-            .find(|e| e.fins().len() == 2 && e.fins().all(|f| f.face == foot.base))
-            .map(|e| (*v, e.id()));
-        if let Some(e) = e
-            && seam.replace(e).is_some()
-        {
-            return Err(Halt::Not);
-        }
-    }
-    let (v0, seam) = some(seam)?;
+    let seam_to = match seam_to {
+        Some(x) => x,
+        None => *some(on_base.get(&seam.at))?,
+    };
     let seam_edge = {
-        let e = some(body.edge(seam))?;
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return Err(Halt::Not);
-        };
-        let to = *some(on_base.get(&v0))?;
-        let q = *some(d.vertices.get(to))?;
-        let foot_t = if e.ends()[0] == v0 {
-            interval.min()
-        } else {
-            interval.max()
-        };
-        let t = match curve.invert_within(q, Some(interval), budget, cx.stop) {
+        let q = *some(d.vertices.get(seam_to))?;
+        let t = match seam
+            .curve
+            .invert_within(q, Some(&seam.over), budget, cx.stop)
+        {
             Ok(f) if f.foot().distance <= reach => f.foot().at,
             Err(scx_curve::CurveError::Exhausted(x)) => return Err(x.into()),
             Err(scx_curve::CurveError::Stopped) => return Err(Halt::End(InsertError::Stopped)),
             _ => return Err(Halt::Not),
         };
-        let from = *some(at_foot.get(&v0))?;
-        let over = some(Extent1d::new(foot_t.min(t), foot_t.max(t)))?;
-        let ends = if foot_t < t { [from, to] } else { [to, from] };
-        d.edge(
-            curve.clone(),
-            over,
-            ends,
-            e.accuracy().map(|r| Arc::new(*r)),
-        )
+        let from = *some(at_foot.get(&seam.at))?;
+        let over = some(Extent1d::new(seam.from.min(t), seam.from.max(t)))?;
+        let ends = if seam.from < t {
+            [from, seam_to]
+        } else {
+            [seam_to, from]
+        };
+        d.edge(seam.curve.clone(), over, ends, seam.bound.clone())
     };
     let mut turn: Vec<Side> = Vec::new();
     for f in all.iter().flatten() {
         turn.push(own(f.edge, foot.base)?);
     }
-    let inner = some(open_run(d, turn, *some(at_foot.get(&v0))?))?;
+    let inner = some(d.ring(turn, *some(at_foot.get(&seam.at))?))?;
     let mut turn: Vec<Side> = Vec::new();
     for f in all.iter().flatten() {
         turn.extend(some(railed.get(&(f.edge, foot.base)))?.sides());
     }
-    let outer = some(open_run(d, turn, *some(on_base.get(&v0))?))?;
+    let outer = some(d.ring(turn, seam_to))?;
     // the seam's two uses, each where its pcurve goes on from the foot's end
     let tip = |u: &RegionUse, end: bool| -> Option<Point2> {
         let o = d.edges.get(u.edge)?.over;
@@ -1198,13 +1292,7 @@ fn write(
         )
     };
     let leaves = some(inner.last().and_then(|u| tip(u, true)))?;
-    let mut two: Vec<Curve2> = Vec::new();
-    for u in base.uses().filter(|u| u.record().edge == seam) {
-        if let UseGeom::Pcurve { curve, .. } = u.geom() {
-            two.push(curve.clone());
-        }
-    }
-    let up = if some(d.edges.get(seam_edge))?.ends[0] == *some(at_foot.get(&v0))? {
+    let up = if some(d.edges.get(seam_edge))?.ends[0] == *some(at_foot.get(&seam.at))? {
         Sense::Forward
     } else {
         Sense::Reversed
@@ -1215,9 +1303,7 @@ fn write(
         pcurve: Some(c.clone()),
         bound: None,
     };
-    let [a, b] = two.as_slice() else {
-        return Err(Halt::Not);
-    };
+    let [a, b] = &seam.uses;
     let gap = |c: &Curve2| tip(&used(up, c), false).map(|q| (q - leaves).length());
     let (out_by, back_by) = if some(gap(a))? <= some(gap(b))? {
         (a, b)
@@ -1266,15 +1352,6 @@ fn round_box(f: &BlendFace) -> Option<Extent2d> {
         _ => None,
     };
     net.map_or(Some(held), |n| held.intersect(n.domain()))
-}
-
-/// `sides` in order round the ring from vertex `from` back to it.
-fn open_run(d: &Draft, mut sides: Vec<Side>, from: usize) -> Option<Vec<RegionUse>> {
-    let k = sides
-        .iter()
-        .position(|(e, ..)| d.edges.get(*e).is_some_and(|e| e.ends[0] == from))?;
-    sides.swap(0, k);
-    d.ring(sides)
 }
 
 /// Whether everything the body holds but the boss's own foot, uprights and top edges, and the
