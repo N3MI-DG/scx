@@ -477,6 +477,11 @@ pub fn emboss(
         _ => vec![e.face],
     };
     let slab = slab::slab(body, &wall, e.depth, cx)?;
+    let flat = if e.depth < 0.0 {
+        slab::flat(body, e.face, cx)?
+    } else {
+        None
+    };
 
     if let Surface::Cylinder(c) = face.surface() {
         let (o, a, r) = (
@@ -634,13 +639,14 @@ pub fn emboss(
         // Sunk text takes the material past the wall's edge too, where the next face is not square.
         let mut more = None;
         if e.depth < 0.0 {
-            let leaning = under::leaning(body, face.surface(), &slab, (&piece, &faces), d, zone)
+            let leaning = under::leaning(body, flat.as_ref(), &slab, (&piece, &faces), d, zone)
                 .map_err(|e| fail(Stage::Make, EmbossCause::Fit(e)))?;
             let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
-            if matches!(face.surface(), Surface::Plane(_)) {
-                let past = under::falling(body, &wall, &leaning, prism, (i + 1, d, zone), cx)?;
+            if let Some(on) = &flat {
+                let past =
+                    under::falling(body, (&wall, on), &leaning, prism, (i + 1, d, zone), cx)?;
                 if !past.faces.is_empty() {
-                    let slab = slab::sunk_past(&past.body, &wall, &past.faces, d, cx)?;
+                    let slab = slab::sunk_past(&past.body, (&wall, on), &past.faces, d, cx)?;
                     piece = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
                         .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
                         .body;

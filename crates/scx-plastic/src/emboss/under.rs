@@ -18,7 +18,7 @@ use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -31,11 +31,11 @@ use super::{EmbossCause, EmbossError, fail};
 use crate::error::Stage;
 
 /// The faces beside the wall that `piece`, a profile's part of `slab`, runs out to and that do not
-/// stand square to the wall there. Read over the stretch the profile covers, the slab's side it cuts
+/// stand square to the wall there, `flat` its plane where it is flat. Read over the stretch the profile covers, the slab's side it cuts
 /// out, for the slab's whole `depth`: a face within `tol` of that side is square.
 pub(super) fn leaning(
     body: &Brep,
-    wall: &Surface,
+    flat: Option<&Frame>,
     slab: &Slab,
     (piece, faces): (&Brep, &Labels),
     depth: f64,
@@ -50,7 +50,7 @@ pub(super) fn leaning(
             let Some(beside) = body.face(by) else {
                 continue;
             };
-            let square = match (beside.surface(), wall) {
+            let square = match (beside.surface(), flat) {
                 (Surface::Plane(p), _) => {
                     let n = Vec3::from(p.frame().z());
                     let height = p.frame().origin().to_vec().dot(n);
@@ -58,8 +58,8 @@ pub(super) fn leaning(
                     h.lo >= height - tol && h.hi <= height + tol
                 }
                 // Its lines go off from the wall's normal by this much over the depth.
-                (Surface::Cylinder(c), Surface::Plane(p)) => {
-                    let (a, n) = (Vec3::from(c.frame().z()), Vec3::from(p.frame().z()));
+                (Surface::Cylinder(c), Some(on)) => {
+                    let (a, n) = (Vec3::from(c.frame().z()), Vec3::from(on.z()));
                     depth * a.cross(n).length() <= tol * a.dot(n).abs()
                 }
                 _ => false,
@@ -88,7 +88,7 @@ fn lean(face: Face<'_>, n: Vec3, slack: f64) -> Lean {
         let out = slab::outward(face)?;
         let round = |centre: Point3, radius: f64, sense: f64| {
             // The normal is the way from the centre: its share along `n` is the point's height over it.
-            let h = face_range_along(face, n).ok()?;
+            let h = heights(face, n).ok()?;
             let at = centre.to_vec().dot(n);
             let (a, b) = (
                 out * sense * (h.lo - at) / radius,
@@ -106,6 +106,11 @@ fn lean(face: Face<'_>, n: Vec3, slack: f64) -> Lean {
             }
             Surface::Cylinder(c) if across(c.frame().z().into()) => {
                 round(c.frame().origin(), c.radius().mm(), c.sense().sign())
+            }
+            Surface::Cylinder(c) => {
+                // No normal of it leans further than its axis does from `n`.
+                let turn = Vec3::from(c.frame().z()).cross(n).length();
+                Some((-turn, turn))
             }
             Surface::Sphere(s) => round(s.frame().origin(), s.radius().mm(), s.sense().sign()),
             Surface::Torus(t) if along(t.frame().z().into()) => {
@@ -147,8 +152,29 @@ fn lean(face: Face<'_>, n: Vec3, slack: f64) -> Lean {
     }
 }
 
-/// The heights `face` spans along `n`.
+/// The heights `face` spans along `n`. A cylinder's are its arc's and its length's, each to rounding: the
+/// box of a short arc turned from its frame's axes reaches well past the arc.
 fn heights(face: Face<'_>, n: Vec3) -> Result<Ivl, EmbossError> {
+    if let (Surface::Cylinder(c), Some(uv)) = (face.surface(), face.uv_box()) {
+        let turn = c.arcs();
+        let arc = scx_curve::Circle::new(*c.frame(), c.radius(), Sense::Forward)
+            .ok()
+            .and_then(|c| {
+                scx_curve::Curve::Circle(c).ends_along(
+                    turn.angle(uv.min().x),
+                    turn.angle(uv.max().x),
+                    n,
+                )
+            });
+        if let Some([least, farthest]) = arc {
+            let along = Vec3::from(c.frame().z()).dot(n) * c.sense().sign();
+            let long = [along * uv.min().y, along * uv.max().y];
+            return Ok(Ivl::new(
+                least.to_vec().dot(n) + long[0].min(long[1]),
+                farthest.to_vec().dot(n) + long[0].max(long[1]),
+            ));
+        }
+    }
     face_range_along(face, n).map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))
 }
 
@@ -236,19 +262,14 @@ pub(super) struct Falling {
 /// [`EmbossCause::Turns`] for a face that is not told to fall or to rise and cannot be parted.
 pub(super) fn falling(
     body: &Brep,
-    wall: &[FaceId],
+    (wall, on): (&[FaceId], &Frame),
     leaning: &BTreeSet<FaceId>,
     reach: &Brep,
     (profile, depth, tol): (usize, f64, f64),
     cx: &mut Cx<'_>,
 ) -> Result<Falling, EmbossError> {
-    let none = || fail(Stage::Params, EmbossCause::NoWall);
-    let first = wall.first().and_then(|&f| body.face(f)).ok_or_else(none)?;
-    let Surface::Plane(plane) = first.surface() else {
-        return Err(none());
-    };
-    let n = Vec3::from(plane.frame().z()) * slab::outward(first).ok_or_else(none)?;
-    let top = plane.frame().origin().to_vec().dot(n);
+    let n = Vec3::from(on.z());
+    let top = on.origin().to_vec().dot(n);
     // Two faces this near one another in direction part by less than `tol` over the depth.
     let slack = (tol / depth).min(0.5);
     let reach = reach.bounding_box();
@@ -373,7 +394,9 @@ pub(super) fn on_top(
         return Ok(piece);
     }
     // perf: one more Boolean for each profile sunk where another face of the body is as near as its depth.
-    let met = boolean(&piece, body, BooleanOp::Intersect, cx)
+    // Of two faces that lie on one another the first body's stands: the body goes first, so that its top
+    // is still known.
+    let met = boolean(body, &piece, BooleanOp::Intersect, cx)
         .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
     let label = |f: Face<'_>| {
         let of = if top.contains(&f.id()) {
@@ -384,18 +407,11 @@ pub(super) fn on_top(
         (f.id(), of)
     };
     let own: Labels = piece.faces().map(|f| (f.id(), From::Sketch)).collect();
-    let faces = traced(&met.changes, &own, &[&body.faces().map(label).collect()]);
-    // The slab starts at the wall, so there the wall lies on the piece's own face.
-    let mut patches: BTreeSet<FaceId> = faces
+    let faces = traced(&met.changes, &body.faces().map(label).collect(), &[&own]);
+    let kept: BTreeSet<RegionId> = faces
         .iter()
         .filter(|(_, from)| **from == From::Wall)
-        .map(|(&f, _)| f)
-        .collect();
-    let on = met.changes.faces.coincident.iter();
-    patches.extend(on.filter(|c| top.contains(&c.entity)).map(|c| c.onto));
-    let kept: BTreeSet<RegionId> = patches
-        .into_iter()
-        .filter_map(|f| met.body.face(f))
+        .filter_map(|(&f, _)| met.body.face(f))
         .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
         .filter(|r| r.is_solid())
         .map(Region::id)

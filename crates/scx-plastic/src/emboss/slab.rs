@@ -91,23 +91,49 @@ pub(super) fn slab(
     drilled(whole, &holes, &beside, cx)
 }
 
+/// The plane of a flat wall, its z out of the material: a plane's own, or the one a face held as another
+/// surface is proved to lie in. `None` for a wall that is not flat.
+pub(super) fn flat(body: &Brep, face: FaceId, cx: &Cx<'_>) -> Result<Option<Frame>, EmbossError> {
+    let f = body
+        .face(face)
+        .ok_or_else(|| fail(Stage::Params, EmbossCause::NoFace))?;
+    let (from, z, x) = if let Surface::Plane(p) = f.surface() {
+        let Some(out) = outward(f) else {
+            return Err(fail(Stage::Params, EmbossCause::NoWall));
+        };
+        let on = p.frame();
+        (on.origin(), Vec3::from(on.z()) * out, on.x().as_vec())
+    } else {
+        let found = scx_bodyq::face_sketch_plane(body, face, &mut cx.budget(), cx.stop)
+            .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?;
+        let Some(p) = found else {
+            return Ok(None);
+        };
+        (p.point, p.outward, across(p.outward))
+    };
+    let on = Frame::new(from, z, x).ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
+    Ok(Some(on))
+}
+
+/// The world axis least along `d`.
+fn across(d: Vec3) -> Vec3 {
+    [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .min_by(|a, b| a.dot(d).abs().total_cmp(&b.dot(d).abs()))
+        .unwrap_or(Vec3::X)
+}
+
 /// The solid under a flat wall and the faces of `past`, `depth` deep from the wall's plane: the outline
 /// of them together, seen square to the wall, sunk. `past` holds only faces that fall away from the
 /// wall, so nothing of it lies over the outline. A hole drilled through the wall goes on through.
 pub(super) fn sunk_past(
     body: &Brep,
-    wall: &[FaceId],
+    (wall, on): (&[FaceId], &Frame),
     past: &BTreeSet<FaceId>,
     depth: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Slab, EmbossError> {
     let wall: BTreeSet<FaceId> = wall.iter().copied().collect();
-    let first = wall.first().and_then(|&f| body.face(f));
-    let (Some(Surface::Plane(plane)), Some(out)) =
-        (first.map(scx_brep::Face::surface), first.and_then(outward))
-    else {
-        return Err(fail(Stage::Params, EmbossCause::NoWall));
-    };
     let rims: Vec<Edge<'_>> = body
         .edges()
         .filter(|e| e.fins().filter(|f| wall.contains(&f.face)).count() == 1)
@@ -120,14 +146,9 @@ pub(super) fn sunk_past(
             .any(|e| beside.get(e).is_some_and(|f| past.contains(f)))
     });
     let all: BTreeSet<FaceId> = wall.union(past).copied().collect();
-    let region = outline(body, &all, &holes, plane.frame(), cx)?;
-    let (a, b) = if out > 0.0 {
-        (-depth, 0.0)
-    } else {
-        (0.0, depth)
-    };
-    let span = scx_make::Span::new(Length::from_mm(a), Length::from_mm(b));
-    let made = scx_make::extrude(&region, plane.frame(), span, cx)
+    let region = outline(body, &all, &holes, on, cx)?;
+    let span = scx_make::Span::new(Length::from_mm(-depth), Length::from_mm(0.0));
+    let made = scx_make::extrude(&region, on, span, cx)
         .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
         .body;
     let whole = Slab {
@@ -268,11 +289,7 @@ fn drilled(
     let mut drills = Vec::new();
     let mut labels = Vec::new();
     for h in holes {
-        let x = [Vec3::X, Vec3::Y, Vec3::Z]
-            .into_iter()
-            .min_by(|a, b| a.dot(h.along).abs().total_cmp(&b.dot(h.along).abs()))
-            .unwrap_or(Vec3::X);
-        let frame = Frame::new(h.from, h.along, x)
+        let frame = Frame::new(h.from, h.along, across(h.along))
             .ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
         let (r, l) = (Length::from_mm(h.radius), Length::from_mm(h.length));
         let drill = scx_make::cylinder(&frame, r, l, cx)
