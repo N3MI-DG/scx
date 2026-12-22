@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, Entity, FaceId, Origin};
+use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 
 use crate::by_shell::{cavities, cavity_solid, outer};
@@ -187,8 +188,16 @@ fn wound(
     }
     let picks: Vec<FaceId> = asked.iter().copied().collect();
     // A pocket its neighbours cannot close over has no filled body to cut.
-    let Ok(filled) = scx_local::delete_faces(body, &picks, cx) else {
-        return Ok(None);
+    // A deletion the budget or the stop ended says nothing of the pocket.
+    let filled = match scx_local::delete_faces(body, &picks, cx) {
+        Ok(filled) => filled,
+        Err(e) => {
+            return match e.kind() {
+                ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+                ErrorKind::Cancelled => Err(OffsetError::Stopped),
+                _ => Ok(None),
+            };
+        }
     };
     let hole =
         solid_boolean(&filled.body, body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;

@@ -533,8 +533,9 @@
 //! **Verdict** (74 R2): a lower bound past `allowed` is [`Finding::FacesCross`] with its
 //! witness; an upper bound within it is clean; a bracket that closes to within
 //! [`NEAR`]` allowed` still holding it is [`Why::AtAllowance`]; a piece that cannot be cut
-//! finer is [`Why::Precision`]; a share of the budget spent, or [`PIECES`] pieces held, is
-//! [`Why::Exhausted`].
+//! finer is [`Why::Precision`]; a share of the budget spent is [`Why::Exhausted`]; [`PIECES`]
+//! pieces held, or another limit of a search's own reached with budget left, is
+//! [`Why::Ceiling`] ([`name_the_limit`], row `PF6377`).
 //!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
@@ -647,7 +648,7 @@ fn asked_box(f: Face<'_>) -> Option<Extent2d> {
 const PAIR_WORK: u64 = 1 << 24;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
-/// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
+/// ([`Why::Ceiling`]), whatever budget is left. A curve that runs along another
 /// face's boundary without sharing its edge keeps `f` near zero over its whole length and
 /// would otherwise be cut to the allowance (lengths over `2^16` allowances).
 pub(crate) const PIECES: usize = 1 << 16;
@@ -768,6 +769,8 @@ pub(crate) fn run_pairs_lifted(
         };
         let share = (budget.remaining() / (n - i) as u64).min(PAIR_WORK);
         let mut sub = Budget::new(share);
+        let before = out.undecided.len();
+        out.short = false;
         let result = pair(
             body,
             fa,
@@ -790,8 +793,28 @@ pub(crate) fn run_pairs_lifted(
         // Also settle work done before a cancellation in this pair.
         budget.record(sub.used().min(share));
         result?;
+        let short = out.short;
+        for u in out.undecided.iter_mut().skip(before) {
+            name_the_limit(u, sub.remaining() == 0, short);
+        }
     }
     Ok(out)
+}
+
+/// Names whose limit left a pair of faces open. Every charge that fails, on the pair's own
+/// share or on a part of it cut to what was left, leaves the share with nothing (`spent`), so
+/// an [`Why::Exhausted`] with units left is a search's own limit: [`Why::Ceiling`]. A pair
+/// that lost an optional proof to a part of its share (`short`) is open for want of budget,
+/// whatever its last question said.
+fn name_the_limit(open: &mut Undecided, spent: bool, short: bool) {
+    let Undecided::FacesCross { why, .. } = open else {
+        return;
+    };
+    if short {
+        *why = Why::Exhausted;
+    } else if *why == Why::Exhausted && !spent {
+        *why = Why::Ceiling;
+    }
 }
 
 /// Each face's surface as asked ([`as_asked`]) and its pad, made once for all its pairs.
@@ -2108,6 +2131,7 @@ fn pair<'n, 'b: 'n>(
         let band::Banded {
             bands,
             trims: banded_trims,
+            short,
         } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
             band::Banded::default()
         } else {
@@ -2139,6 +2163,7 @@ fn pair<'n, 'b: 'n>(
                 budget,
             )
         };
+        out.short |= short;
         // A face read on its definition past its net's room (`lifted`, above) leaves the pair
         // to its bands: where a shared edge is not banded the pair is refused as before,
         // decided from the bands before anything is asked (row PF2580).
@@ -8244,6 +8269,32 @@ mod tests {
         assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
         let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
         assert_eq!(bound(&inside), None);
+    }
+
+    /// Row PF6377: a pair left open is out of budget only where its share is spent, or where an
+    /// optional proof of it ran out of a part of the share; a search's own limit is named as
+    /// that, and every other cause is kept.
+    #[test]
+    fn a_pair_left_open_names_the_limit_that_left_it() {
+        let named = |why, spent, short| {
+            let mut open = Undecided::FacesCross {
+                a: FaceId::from_raw(0),
+                b: FaceId::from_raw(1),
+                depth: whole(),
+                allowed: Length::from_mm(1e-5),
+                why,
+            };
+            name_the_limit(&mut open, spent, short);
+            match open {
+                Undecided::FacesCross { why, .. } => why,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(named(Why::Exhausted, true, false), Why::Exhausted);
+        assert_eq!(named(Why::Exhausted, false, false), Why::Ceiling);
+        assert_eq!(named(Why::AtAllowance, true, false), Why::AtAllowance);
+        assert_eq!(named(Why::AtAllowance, false, true), Why::Exhausted);
+        assert_eq!(named(Why::Exhausted, false, true), Why::Exhausted);
     }
 
     /// Row PF2446: a branch whose certificate claims a third of its claim past the allowance

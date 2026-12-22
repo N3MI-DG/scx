@@ -11,7 +11,7 @@
 //!
 //! Not upstream: the pin asks its crossing search of every pair.
 
-use scx_brep::{Brep, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::Recorded;
 use scx_num::tol::zone_reach_3d;
@@ -67,7 +67,8 @@ fn corners(body: &Brep, face: Face<'_>) -> Option<Vec<(VertexId, Point3)>> {
 /// corner off a face is behind it by more than the reach. Then no two faces meet but at the
 /// edges and corners they share, and no loop meets itself: an edge of a face lies on its
 /// neighbour's plane, with every other corner of the face behind that plane, so the loop's
-/// edges are the sides of the corners' hull.
+/// edges are the sides of the corners' hull. That takes two faces to share one side, one
+/// corner or nothing ([`meet_once`]); any other body is left to the search.
 pub(crate) fn convex(body: &Brep) -> bool {
     if body.vertices().len() > CORNERS {
         return false;
@@ -76,7 +77,8 @@ pub(crate) fn convex(body: &Brep) -> bool {
     // perf: a body of straight edges reaches no farther than its corners. Its box would make
     // every face's, which nothing here reads.
     let reach = reach_of(body, all.iter().map(|&(_, p)| p));
-    body.faces().all(|face| {
+    let mut rings: Vec<Ring> = Vec::new();
+    let apart = body.faces().all(|face| {
         let Some((at, n)) = outward_plane(face) else {
             return false;
         };
@@ -98,6 +100,38 @@ pub(crate) fn convex(body: &Brep) -> bool {
                     _ => false,
                 }
             })
+            && {
+                rings.push(
+                    face.loops()
+                        .flat_map(scx_brep::Loop::uses)
+                        .map(|u| (u.edge().id(), u.start().id()))
+                        .collect(),
+                );
+                true
+            }
+    });
+    apart && meet_once(&rings)
+}
+
+/// A face's one loop: each side's edge and the corner it starts from, in order.
+type Ring = Vec<(EdgeId, VertexId)>;
+
+/// Whether every two of the loops `rings` share nothing, one corner, or one side and its two
+/// ends: no two sides, joined or apart, and no corner off the side they share.
+fn meet_once(rings: &[Ring]) -> bool {
+    rings.iter().enumerate().all(|(i, a)| {
+        rings.iter().skip(i + 1).all(|b| {
+            let sides = a
+                .iter()
+                .filter(|(e, _)| b.iter().any(|(o, _)| o == e))
+                .count();
+            let corners = a
+                .iter()
+                .filter(|(_, v)| b.iter().any(|(_, o)| o == v))
+                .count();
+            // A side brings its two ends, so with one side two corners are its own.
+            matches!((sides, corners), (0, 0 | 1) | (1, 2))
+        })
     })
 }
 
@@ -239,6 +273,34 @@ mod tests {
                 .body;
             assert!(!convex(&cut), "less a block at {at:?}");
         }
+    }
+
+    /// The loops of a cube share one side or nothing. A neighbour with two of a face's sides,
+    /// apart or joined, or with a corner off the side they share, is not read by corners.
+    #[test]
+    fn faces_that_share_more_than_one_side_are_left_to_the_search() {
+        let ring = |at: &[(u32, u32)]| -> Ring {
+            at.iter()
+                .map(|&(e, v)| (EdgeId::from_raw(e), VertexId::from_raw(v)))
+                .collect()
+        };
+        let face = ring(&[(0, 0), (1, 1), (2, 2), (3, 3)]);
+        let beside = |other: &[(u32, u32)]| meet_once(&[face.clone(), ring(other)]);
+        // apart, at one corner, along the side 0-1
+        assert!(beside(&[(10, 10), (11, 11), (12, 12)]));
+        assert!(beside(&[(10, 2), (11, 11), (12, 12)]));
+        assert!(beside(&[(0, 1), (10, 0), (11, 11), (12, 12)]));
+        // the sides 0-1 and 2-3, and nothing between them
+        assert!(!beside(&[(0, 1), (10, 0), (2, 3), (11, 2)]));
+        // the sides 0-1 and 1-2, joined at 1
+        assert!(!beside(&[(1, 2), (0, 1), (10, 0), (11, 11)]));
+        // the side 0-1 and the corner 2 off it; two corners and no side
+        assert!(!beside(&[(0, 1), (10, 0), (11, 2), (12, 12)]));
+        assert!(!beside(&[(10, 0), (11, 11), (12, 1), (13, 13)]));
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cube = block([0.0; 3], [1.0; 3], &mut plain.cx(&doc));
+        assert!(convex(&cube));
     }
 
     /// A notch in the top along y and one in the bottom along x: their walls stand across each

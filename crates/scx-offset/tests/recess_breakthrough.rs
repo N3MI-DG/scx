@@ -20,18 +20,21 @@ use std::f64::consts::{PI, SQRT_2};
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
     Brep, Document, FaceId,
-    op::{Cx, NoTrace, PlainCx, Scratch, Settings},
+    op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings, WarningKind},
 };
 use scx_local::Motion;
 use scx_num::{
+    Accuracy,
     budget::{Budget, Stop},
-    cert::Proofs,
+    cert::{Owed, Proofs},
+    error::ErrorKind,
     frame::Frame,
     math::Affine,
+    tol::coincidence_reach_3d,
     units::Length,
     vector3d::{Point3, Vec3},
 };
-use scx_offset::{Join, direct};
+use scx_offset::{Join, OffsetError, direct};
 use scx_surface::{Surface, blend::Section};
 
 const R: f64 = 3.;
@@ -294,15 +297,9 @@ fn a_direct_offset_onto_a_tangency_is_sound_or_refused() {
     }
 }
 
-/// The same with planes alone: an undercut slot, its mouth `y` 5 to 7 through the side face
-/// `x = 10.5` and its chamber `x` 7 to 9.5, `y` 5 to 9 behind it, both `z` -2 to 2. The
-/// chamfer moved onto `x + y = 18` passes outside the mouth (its corner is at 17.5) and cuts
-/// the chamber's corner (18.5) off, a triangle of legs 0.5.
-#[test]
-fn a_direct_offset_through_an_undercut_slot_opens_it() {
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
+/// The block less an undercut slot, its mouth `y` 5 to 7 through the side face `x = 10.5` and
+/// its chamber `x` 7 to 9.5, `y` 5 to 9 behind it, both `z` -2 to 2, chamfered as [`stock`].
+fn slotted(cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let mut b = scx_make::block(
         &frame(-10.5, -11.75, -10.),
         [mm(21.), mm(23.5), mm(20.)],
@@ -317,7 +314,18 @@ fn a_direct_offset_through_an_undercut_slot_opens_it() {
             .unwrap()
             .body;
     }
-    let (body, lid) = chamfered(&b, cx);
+    chamfered(&b, cx)
+}
+
+/// The same with planes alone, the block of [`slotted`]. The
+/// chamfer moved onto `x + y = 18` passes outside the mouth (its corner is at 17.5) and cuts
+/// the chamber's corner (18.5) off, a triangle of legs 0.5.
+#[test]
+fn a_direct_offset_through_an_undercut_slot_opens_it() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (body, lid) = slotted(cx);
     let d = (18. - 21.25) / SQRT_2;
     let done = direct::move_faces(&body, &[lid], Motion::Offset(mm(d)), cx).unwrap();
     let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
@@ -389,4 +397,138 @@ fn every_offset_found_past_a_recess_rim_is_the_closed_form() {
             }
         }
     }
+}
+
+/// The move of `lid` by `d` on a budget of `limit`, and the work it charged.
+fn within(
+    body: &Brep,
+    lid: FaceId,
+    d: f64,
+    proofs: Proofs,
+    limit: u64,
+) -> (Result<Done<scx_local::Moved>, OffsetError>, u64) {
+    let doc = Document::default();
+    let set = Settings::new().with_proofs(proofs).with_budget(limit);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+    let made = direct::move_faces(body, &[lid], Motion::Offset(mm(d)), cx);
+    (made, scratch.charged())
+}
+
+fn owes_a_pair(done: &Done<scx_local::Moved>) -> bool {
+    done.report.warnings.iter().any(|w| {
+        matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::EditPairs
+            }
+        )
+    })
+}
+
+/// Over limits from nothing to plenty, under both proofs, the move of `lid` by `d` is
+/// `right` or out of budget, never another body and never another refusal, and the last limit
+/// too small is one short of one that is enough.
+fn every_limit_is_enough_or_exhausted(
+    body: &Brep,
+    lid: FaceId,
+    d: f64,
+    right: impl Fn(&Done<scx_local::Moved>, &str),
+) {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (whole, work) = within(body, lid, d, proofs, u64::MAX);
+        right(&whole.unwrap(), &format!("{proofs:?} without a limit"));
+        let enough = |limit: u64| {
+            let at = format!("{proofs:?} limit {limit}, {work} without one");
+            match within(body, lid, d, proofs, limit).0 {
+                Ok(done) => {
+                    right(&done, &at);
+                    true
+                }
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "{at}: {e:?}");
+                    false
+                }
+            }
+        };
+        // A pair's share is an even part of what is left, so the move can need more than it
+        // spends.
+        let (mut short, mut most) = (0, work.max(1) * 256);
+        assert!(!enough(short) && enough(most), "{proofs:?}: {work}");
+        for k in 1..24 {
+            enough(work * k / 16);
+        }
+        while most - short > 1 {
+            let mid = short + (most - short) / 2;
+            if enough(mid) {
+                most = mid;
+            } else {
+                short = mid;
+            }
+        }
+        assert!(!enough(most - 1) && enough(most), "{proofs:?}: {most}");
+    }
+}
+
+/// A limit the breakthrough's searches do not fit in ends the move, and never returns the
+/// chamfer standing whole through the ball.
+#[test]
+fn a_breakthrough_on_a_short_budget_is_exhausted() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (body, lid) = stock(cx);
+    let d = d_rim() + 1e-4;
+    every_limit_is_enough_or_exhausted(&body, lid, d, |done, at| {
+        assert!(!owes_a_pair(done), "{at}");
+        holds(&done.body, d, 2, &mut PlainCx::new().cx(&doc));
+    });
+}
+
+/// The chamfer moved short of the ball: every pair is proved clear, or the limit ended it.
+#[test]
+fn a_clear_edit_beside_a_ball_on_a_short_budget_is_exhausted() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (body, lid) = stock(cx);
+    let d = -1.3;
+    let cap = |h: f64| PI * h * h * (3. * R - h) / 3.;
+    let leg = 1. - d * SQRT_2;
+    let want = 21. * 23.5 * 20. - 10. * leg * leg - (4. / 3. * PI * R * R * R - cap(0.5));
+    every_limit_is_enough_or_exhausted(&body, lid, d, |done, at| {
+        assert!(!owes_a_pair(done), "{at}");
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+        assert!(c.is_clean(), "{at}: {c:?}");
+        let v = volume(&done.body);
+        assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
+    });
+}
+
+/// The chamfer's plane past the corner of the undercut chamber by the very distance two places
+/// may be apart and be one: no budget settles whether the corner is cut, so the body stands
+/// and owes the pair, and only a limit too small for the search ends the move.
+#[test]
+fn a_touch_at_the_allowance_is_owed_and_not_exhausted() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (body, lid) = slotted(cx);
+    // The chamber's corner is on x + y = 18.5; its walls are cut `reach` from it.
+    let exact = Accuracy::ZERO;
+    let reach = coincidence_reach_3d(body.resolution(), exact, exact, 11.75).mm();
+    let d = (18.5 - reach - 21.25) / SQRT_2;
+    let leg = 1. - d * SQRT_2;
+    let want = 21. * 23.5 * 20. - 10. * leg * leg - (40. + 8.);
+    every_limit_is_enough_or_exhausted(&body, lid, d, |done, at| {
+        assert!(owes_a_pair(done), "{at}: {:?}", done.report.warnings);
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+        assert!(c.list.is_empty(), "{at}: {c:?}");
+        let v = volume(&done.body);
+        assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
+    });
 }

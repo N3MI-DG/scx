@@ -1193,9 +1193,12 @@ pub(super) fn banded(
         // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
         out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
-        if let Some(b) = band_of(
-            body, faces, surfaces, bounds, l, allowed, kept, &mut links, share, budget,
-        ) {
+        let mut finer = Finer::of(share);
+        let band = band_of(
+            body, faces, surfaces, bounds, l, allowed, kept, &mut links, &mut finer, budget,
+        );
+        out.short |= finer.short;
+        if let Some(b) = band {
             out.bands.push((e, b));
             continue;
         }
@@ -1220,7 +1223,9 @@ pub(super) fn banded(
                 lifts,
                 budget,
             )
-            && let Some(b) = band_of(
+        {
+            let mut finer = Finer::of(share);
+            let band = band_of(
                 body,
                 faces,
                 surfaces,
@@ -1229,11 +1234,11 @@ pub(super) fn banded(
                 allowed,
                 kept,
                 &mut links,
-                share,
+                &mut finer,
                 budget,
-            )
-        {
-            out.bands.push((e, b));
+            );
+            out.short |= finer.short;
+            out.bands.extend(band.map(|b| (e, b)));
         }
     }
     out
@@ -1249,6 +1254,22 @@ pub(super) struct Banded {
     /// edges"), a certified bound on its pcurve's image's distance from the edge over its
     /// whole span (row PF2541).
     pub(super) trims: Trims,
+    /// An edge's optional finer proof ran out of its share of the caller's budget
+    /// ([`Finer`]), so a larger budget may prove more.
+    pub(super) short: bool,
+}
+
+/// What an edge's optional finer proofs may still spend (module doc, "Runs the corner
+/// covers"), and whether one ran out of it.
+struct Finer {
+    left: u64,
+    short: bool,
+}
+
+impl Finer {
+    const fn of(left: u64) -> Self {
+        Self { left, short: false }
+    }
 }
 
 /// Each laid edge's two trims' distances from it, the faces' in order ([`Banded::trims`]).
@@ -1584,7 +1605,7 @@ fn band_of(
     allowed: f64,
     kept: &mut KeptBoxes,
     links: &mut KeptLinks,
-    share: u64,
+    finer: &mut Finer,
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
     let Laid {
@@ -1698,9 +1719,6 @@ fn band_of(
     } else {
         [None; 2]
     };
-    // What is left of the edge's share for the finer counts a run past its corner's ball asks
-    // for (module doc, "Runs the corner covers").
-    let mut finer_left = share;
     // The search over counts, at the tubes' width as `sides` lays them.
     let mut search =
         |sides: &[Side<'_>; 2],
@@ -1770,12 +1788,13 @@ fn band_of(
                     )
                 };
                 let v = if for_ball {
-                    let mut sub = Budget::new(finer_left);
+                    let mut sub = Budget::new(finer.left);
                     let v = prove(&mut sub);
                     // A share is at most what is left, so this charge fits.
-                    let spent = sub.used().min(finer_left);
+                    let spent = sub.used().min(finer.left);
                     budget.record(spent);
-                    finer_left -= spent;
+                    finer.left -= spent;
+                    finer.short |= v.is_none() && finer.left == 0;
                     match v {
                         Some(v) => v,
                         None => break,
@@ -1981,8 +2000,9 @@ fn band_of(
             let graded_band = if smooth {
                 graded_proof(budget)?
             } else {
-                let room = finer_left.min(budget.remaining());
+                let room = finer.left.min(budget.remaining());
                 if room == 0 {
+                    finer.short = true;
                     return Some(found((tubes, stretches)));
                 }
                 let mut sub = Budget::new(room);
@@ -1990,7 +2010,8 @@ fn band_of(
                 // A share is at most what is left, so this charge fits.
                 let spent = sub.used().min(room);
                 budget.record(spent);
-                finer_left -= spent;
+                finer.left -= spent;
+                finer.short |= v.is_none() && spent == room;
                 match v {
                     Some(v) => v,
                     None => return Some(found((tubes, stretches))),
@@ -4124,7 +4145,7 @@ mod tests {
                 allowed,
                 &mut KeptBoxes::default(),
                 &mut KeptLinks::default(),
-                budget.remaining(),
+                &mut Finer::of(budget.remaining()),
                 &mut budget,
             );
             assert_eq!(got.is_some(), banded, "{apart:e}");

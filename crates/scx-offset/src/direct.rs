@@ -872,9 +872,12 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let mut alone = PlainCx::new();
     let local = scx_local::move_faces(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
     assert!(crate::polygons::convex(&local.body));
-    // The routes that decline it first read the face.
+    // The searches that decline it first read the face: for a patch that vanishes, then each
+    // route's own.
     let request = Request::Motion(by);
     let mut scan = PlainCx::new();
+    let mut unmetered = scx_num::budget::Budget::unlimited();
+    assert!(!vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered).unwrap());
     let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();

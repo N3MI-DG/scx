@@ -628,8 +628,11 @@ pub enum TrimFault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Why {
-    /// The item's share of the budget ran out (74 R6).
+    /// The item's share of the caller's budget ran out (74 R6): more budget may settle it.
     Exhausted,
+    /// A pair of faces' search reached a limit of its own (the pieces it holds, the branches a
+    /// solve takes) with budget left: more budget does not settle it.
+    Ceiling,
     /// The pieces that keep the bracket open cannot be cut finer in floating point.
     Precision,
     /// The bracket closed to within [`gaps::NEAR`] of the allowance and still holds it: the
@@ -658,6 +661,7 @@ impl core::fmt::Display for Why {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Exhausted => "the budget ran out",
+            Self::Ceiling => "the search reached its own limit with budget left",
             Self::Precision => "the pieces that keep the bracket open cannot be cut finer",
             Self::AtAllowance => "the gap is the allowance, to the width the bracket closed to",
             Self::Enclosure => "the enclosure cannot be made tighter by its own cuts",
@@ -2287,6 +2291,7 @@ impl scx_brep::Located for Why {
         match self {
             Self::TangentCorner { vertex } => vertex.loci(),
             Self::Exhausted
+            | Self::Ceiling
             | Self::Precision
             | Self::AtAllowance
             | Self::Enclosure

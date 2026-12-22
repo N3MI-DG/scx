@@ -144301,6 +144301,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   (its face was not meshed before).
 ## PF6377 as built (12-22, area-offset-recess-5a): a move that breaks through a face behind it
 
+## PF6377 as built (12-22, area-offset-recess-6a): a move that breaks through a face behind it
+
 - Case: a block 21 x 23.5 x 20 less a ball that opens through a side wall, the edge beside it chamfered, the chamfer
   face then moved in by a direct edit. The local edit keeps the topology it is given, so from the point where the moved
   plane reaches the ball behind the wall (about -1.4194) to the rim it left the chamfer whole through the ball: a body
@@ -144315,14 +144317,23 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   could do it, only that it would work out the same trims.
 - Walls brought to touch (a grown pocket's side on the moved side) are refused as `WallsTouch`, as before, and not opened.
 - What the gate cannot settle is owed, not refused: the body stands with `Owed::EditPairs` and its typed warning, under
-  Prove too. That includes a pair left open because the caller's work limit ran out in the gate. The pin's gate samples.
+  Prove too. The pin's gate samples.
+- The caller's work limit is not such a pair: a search it cut short ends the edit as `Exhausted`, in the reading and in the
+  gate alike (`join::crossings`), before anything is chosen, owed or searched again (docs/01, "Budget and `Stop`"). So does
+  the deletion on the winding route, whose exhaustion or stop read as a pocket that cannot be filled. `scx_check` now says
+  which limit left a pair open: `Why::Exhausted` is the caller's (every failed charge leaves the pair's share with nothing,
+  and a band's optional finer proof that ran out of its part of the share counts), and `Why::Ceiling`, new, is a search's
+  own (65,536 pieces, a solve's branches). More work settles the first and not the second. Every check that reads pairs
+  of faces reports by it.
 - Corners first (`polygons`): a face with straight edges lies in the hull of its corners. A convex solid of plane faces is
   passed from its corners alone, and in any other body a pair with one face wholly on one side of the other's plane, and a
-  convex loop of lines, are passed without the search. Bodies and loops of up to 64 corners; it changes the cost only.
-- Sweep of six ball placements, chamfers 1 and 2.5, both modes, 2,228 edits, on the final code: the 16 that built a
+  convex loop of lines, are passed without the search. The convex reading takes two faces that share one side, one corner
+  or nothing, and leaves any other body to the search. Bodies and loops of up to 64 corners; it changes the cost only.
+- Sweep of six ball placements, chamfers 1 and 2.5, both modes, 2,228 edits, on the slice's first form (area-offset-recess-5a,
+  before the work limit was kept and the convex reading narrowed; not run again): the 16 that built a
   body failing Full are clean at the truth and no other outcome changed. All 1,464 bodies built are within 2e-14 of
   the truth. 764 are refused, all of them on main too; the pin was not asked those.
-- Cost, op only, instructions:u on one P-core, best of 3 (scx: dev profile, debug assertions off; pin: release, single
+- Cost, on that same first form, not measured again: op only, instructions:u on one P-core, best of 3 (scx: dev profile, debug assertions off; pin: release, single
   run, the first op of its process):
 
 | Case | main Sample | Sample | main Prove | Prove | pin |
@@ -144338,6 +144349,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 
 - Main's two breakthrough figures buy only the local edit; for the recess that is the body that fails Full.
 - Tests: `scx-offset/tests/recess_breakthrough.rs` (closed forms, both proofs), `polygons` and `direct` unit tests
-  (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work).
+  (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work). Budget sweeps in both
+  modes: a breakthrough, a clear edit beside the ball, and a touch at the allowance, which owes `EditPairs` at any limit
+  that fits its search.
 - sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
   recess 1.55x, the breakthroughs 68x of main; all below the pin).

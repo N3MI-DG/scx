@@ -1600,10 +1600,12 @@ pub(crate) fn gate_keeping_contacts(
 /// `refuse_unsound`). Chosen from the records before any pair is asked.
 ///
 /// Only a crossing found refuses. A pair the search cannot settle is no crossing and no proof
-/// of none: the body stands, owing [`Owed::EditPairs`]. A plane face whose region the certified arithmetic cannot settle
-/// is left to the full check, as a face the planar read does not take is. The pairs `clear`
-/// are already proved not to cross, and [`crate::polygons::beside`] proves the ordinary pairs
-/// of plane faces from their corners.
+/// of none: the body stands, owing [`Owed::EditPairs`]. A search the caller's budget cut short
+/// has not asked its question, so it ends the edit as [`OffsetError::Exhausted`]
+/// ([`crossings`]). A plane face whose region the certified arithmetic cannot settle is left
+/// to the full check, as a face the planar read does not take is. The pairs `clear` are
+/// already proved not to cross, and [`crate::polygons::beside`] proves the ordinary pairs of
+/// plane faces from their corners.
 // perf: PF6377: the searches of the touched pairs, which the local edit alone did not pay for.
 pub(crate) fn gate_since(
     input: &Brep,
@@ -1660,21 +1662,27 @@ pub(crate) fn pairs_cross(
         }
         return Ok(Read::Through(through));
     }
-    for u in &open {
-        if let Undecided::FacesCross { a, b, .. } = u {
-            pairs.remove(&(*a.min(b), *a.max(b)));
-        }
+    for (a, b) in open.iter().filter_map(left_open) {
+        pairs.remove(&(a.min(b), a.max(b)));
     }
     Ok(Read::Clear(pairs))
+}
+
+/// The pair of faces `u` leaves open: whether they cross, a crease of theirs whose bends tie
+/// (the pair is then not asked), or an intersection of theirs the intersector refused.
+const fn left_open(u: &Undecided) -> Option<(FaceId, FaceId)> {
+    match *u {
+        Undecided::FacesCross { a, b, .. }
+        | Undecided::SsiRefused { a, b, .. }
+        | Undecided::FacesTangent { a, b, .. } => Some((a, b)),
+        _ => None,
+    }
 }
 
 /// Whether a pair of faces was left undecided, owed on `body` as a whole
 /// ([`scx_brep::op::note_owed`]): recorded on no edge, whose accuracy the pair says nothing of.
 fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
-    if open
-        .iter()
-        .any(|u| matches!(u, Undecided::FacesCross { .. }))
-    {
+    if open.iter().any(|u| left_open(u).is_some()) {
         let mark = cx.scratch.owed_mark();
         cx.scratch.owe(Owed::EditPairs, None);
         // The operation's own settle warns of the body's notes.
@@ -1814,6 +1822,11 @@ fn check_pairs(
 
 /// What the search of [`check_pairs`]'s pairs finds: the crossings, less the contacts `input`
 /// records, and the pairs it leaves undecided.
+///
+/// The pairs of [`Asked::Of`] choose a construction or are owed, so a pair of them the
+/// caller's budget left open ([`scx_check::Why::Exhausted`], not a search's own limit) ends
+/// the call as [`OffsetError::Exhausted`] whatever the others gave (docs/01, "Budget and
+/// `Stop`"): nothing is chosen, owed or searched again on it.
 fn crossings(
     body: &Brep,
     asked: Asked<'_>,
@@ -1875,6 +1888,18 @@ fn crossings(
             _ => OffsetError::Exhausted,
         })?;
     let found = cx.settle(found, None);
+    let cut = |u: &Undecided| {
+        matches!(
+            u,
+            Undecided::FacesCross {
+                why: scx_check::Why::Exhausted,
+                ..
+            }
+        )
+    };
+    if matches!(asked, Asked::Of(_)) && found.undecided.iter().any(cut) {
+        return Err(OffsetError::Exhausted);
+    }
     let list = found
         .list
         .into_iter()

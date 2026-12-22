@@ -97,6 +97,9 @@ pub(crate) struct Found {
     /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]):
     /// the face pairs' alone.
     pub(crate) touches: Vec<VanishingTouch>,
+    /// The pair of faces now asked lost an optional proof to a share of the caller's budget
+    /// (`cross::band::Banded::short`): left open, it is open for want of budget.
+    pub(crate) short: bool,
     /// The edges whose gap was taken from a [`Basis::Deferred`] record unproved
     /// ([`DeferredRecords::TakeStated`]), with the proof each owes: one entry per use
     /// record so taken; and (`crate::curves`, row PF4439) the edges whose tests 12 and 14 the

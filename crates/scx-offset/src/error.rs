@@ -960,6 +960,7 @@ impl fmt::Display for OffsetError {
                 "faces {a} and {b} of the offset could not be shown not to cross: {}",
                 match why {
                     Why::Exhausted => "the search's share of the budget ran out",
+                    Why::Ceiling => "the search reached its own limit",
                     Why::Precision => "the search cannot cut finer in floating point",
                     Why::AtAllowance => "their depth is the allowance, to the search's width",
                     Why::Enclosure => "a boundary could not be enclosed",
