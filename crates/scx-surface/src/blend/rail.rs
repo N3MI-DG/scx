@@ -43,6 +43,7 @@
 use core::fmt;
 use std::sync::Arc;
 
+use scx_algo::krawczyk::Invert;
 use scx_curve::arcs::HomeArc;
 use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::error::ErrorKind;
@@ -73,7 +74,15 @@ const PROBE: f64 = 1.0 / 1024.0;
 
 /// The relative step of the central differences a sampled rail knot takes its derivative
 /// by ([`Blend::rail_knot_sampled`]).
-const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
+pub(super) const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
+
+/// The rounding of a sampled rate per unit of the terms its solve sums: the march's own
+/// allowance on a knot line, `1024 eps` ([`Blend::sampled_rate`]).
+const RATE_ROUNDING: f64 = 1024.0 * f64::EPSILON;
+
+/// A sampled station's rate, its system's columns in the feet, and the rate's rounding
+/// ([`Blend::sampled_rate`]).
+type ReadRate = ([f64; 4], [[f64; 4]; 4], [f64; 4]);
 
 /// Where across a span a sampled rail span solves the station it measures its deviation
 /// against ([`Blend::rail_span_sampled`]).
@@ -417,6 +426,14 @@ impl fmt::Display for RailError {
 }
 
 impl std::error::Error for RailError {}
+
+/// `+1` above, `-1` below: the way along `t` `side` reads.
+fn side_sign(side: Approach) -> f64 {
+    match side {
+        Approach::Above => 1.0,
+        Approach::Below => -1.0,
+    }
+}
 
 fn at4<T: Copy + Default>(x: [T; 4], i: usize) -> T {
     x.get(i).copied().unwrap_or_default()
@@ -1769,26 +1786,23 @@ impl Blend {
     /// The feet at `t` (Newton from `seed`, [`Blend::feet_from`]) and their derivative along
     /// `t`, the spine read from `side`, in `f64` with no proof: the middle of the station's
     /// series at the point where its box test holds there ([`Blend::rail_knot`]'s derivative,
-    /// without the knot's contraction probe), else differences of feet solved [`SAMPLED_STEP`]
-    /// away, as [`Blend::rail_knot_sampled`] reads them (one-sided by a turning spine knot). What a rail's
+    /// without the knot's contraction probe), else the rate the station's equations give at
+    /// the feet, as [`Blend::rail_knot_sampled`] reads it ([`Blend::sampled_rate`]). What a rail's
     /// pcurve laid on a net's knots reads at each (the pin's uv curves on the net's stations,
     /// row PF2940); the pcurve's gap is measured after, so nothing here is claimed.
     ///
     /// # Errors
     ///
-    /// [`Blend::feet_from`]'s where the feet or a neighbour's are not found.
+    /// [`Blend::feet_from`]'s where the feet are not found; [`StationError::Undecided`] where
+    /// their rate is not.
     pub fn feet_jet(
         &self,
         t: f64,
         seed: [Point2; 2],
         side: Approach,
     ) -> Result<([f64; 4], [f64; 4]), StationError> {
-        let near = |u: f64, seed: [Point2; 2]| -> Result<[f64; 4], StationError> {
-            let f = self.feet_from(u, seed)?;
-            let [p, q] = f.uv;
-            Ok([p.x, p.y, q.x, q.y])
-        };
-        let x = near(t, seed)?;
+        let [p, q] = self.feet_from(t, seed)?.uv;
+        let x = [p.x, p.y, q.x, q.y];
         let series = station::over_met(self, Ivl::from(t), side, x)
             .ok()
             .and_then(|ov| feet_coefficients(self, Ivl::from(t), x, &ov, side, 2).ok())
@@ -1803,13 +1817,9 @@ impl Blend {
         if let Some(dx) = series {
             return Ok((x, dx));
         }
-        let at = |v: [f64; 4]| {
-            [
-                Point2::new(at4(v, 0), at4(v, 1)),
-                Point2::new(at4(v, 2), at4(v, 3)),
-            ]
-        };
-        let dx = self.sampled_dx(t, x, side, |u| near(u, at(x)))?;
+        let dx = self
+            .sampled_rate(t, x, side)
+            .ok_or(StationError::Undecided { t, residual: None })?;
         Ok((x, dx))
     }
 
@@ -1889,7 +1899,7 @@ impl Blend {
         let f = self.feet_from(t, seed)?;
         let [p, q] = f.uv;
         let mut x = [p.x, p.y, q.x, q.y];
-        let mut near = breaks::knots_near(self, x);
+        let mut near = breaks::knots_near(self, t, x);
         // an identified contact names the line its unknown is read against where `t` lies in
         // its window: the line, not the foot's place on it, which the enclosures below decide
         // like any other (t2 1218zzEK (c): a window holds the crossing, not every node in it)
@@ -2077,49 +2087,123 @@ impl Blend {
         })
     }
 
-    /// The feet's derivative along `t` at `t` (feet `x` there) by differences of the feet
-    /// `near` solves at [`SAMPLED_STEP`] steps, in `f64` with no proof: central differences
-    /// either side, but one-sided where a spine knot the feet turn at
-    /// ([`Blend::turning_knot_between`]) lies within two steps, so the difference never reads
-    /// across the turn (row PF4411): on the piece `t` lies on (at the knot, `side`'s), by the
-    /// rule the net's knots follow there ([`breaks::one_sided`], row PF4398).
-    fn sampled_dx<E>(
-        &self,
-        t: f64,
-        x: [f64; 4],
-        side: Approach,
-        near: impl Fn(f64) -> Result<[f64; 4], E>,
-    ) -> Result<[f64; 4], E> {
-        let d = SAMPLED_STEP * (1.0 + t.abs());
-        // which way the difference reads: +1 above a turning knot (or at it from above),
-        // -1 below it, none (central) away from one
-        let one_sided = self
-            .turning_knot_between(t - 2.0 * d, t + 2.0 * d)
-            .map(|k| {
-                if t > k || (t == k && side == Approach::Above) {
-                    1.0
-                } else {
-                    -1.0
-                }
+    /// The feet's rate along `t` at `t` (feet `x` there, not proved), in `f64` with no proof:
+    /// the station's equations `F(x, t) = 0` differentiated along the root, `J x' = -F_t`, with
+    /// `J` their Jacobian in the feet at `x` ([`station::linearised`]) and `F_t` their change
+    /// along `t` with the feet held at `x` ([`station::drift`]: only the spine and the size
+    /// move). As the pin's `ComputePointValues` reads a trace point's tangents at the point
+    /// (the normals' cross product, dropped onto each offset surface's partials), the rate
+    /// reads the supports at the feet alone, on the piece each lies on ([`Patch::at`]'s home,
+    /// the one above a knot line).
+    ///
+    /// Row PF6126: the rate was a difference of feet solved [`SAMPLED_STEP`] either side. At a
+    /// foot on a support's crease (a loft face's base rim, where its ruled extension joins it
+    /// at most `C1`) that difference read across the crease, and in any case it carried each
+    /// Newton root's error over the step: `concave_square_loft`'s seam rounds, their rails
+    /// leaving the loft's base rim, read rates off by a few percent there, and the Hermite of
+    /// a span cut a hair past the march's last knot hooked (radius `1e-3` in uv against
+    /// `2e-3`), on the section loop orders where the last step fell so. Here no two roots are
+    /// differenced (as [`Blend::feet_sides`] reads a net's stations, row PF5616).
+    ///
+    /// A foot on a crease of its support (a line where its second partials take two values,
+    /// [`breaks::knots_near`]) has a rate on each piece beside it: the foot is held on the line
+    /// and read on each combination of the creased lines' pieces, and the first (all above
+    /// first) whose rate does not point out of the pieces it was read on (from `side`: above,
+    /// into them; below, from them) is the rate, as [`Blend::feet_sides`] picks a crease's
+    /// piece (row PF5616). The pieces' systems differ in the creased unknowns' columns alone,
+    /// so where every pick's Jacobian has one sign (no piece folds at the ball's radius)
+    /// exactly one pick's rate agrees, up to the rounding of a rail running along the line.
+    /// For that rail alone a pick may point out by what its rate is uncertain: the rounding of
+    /// its solve (the march's allowance on a knot line, `1024 eps`, of the terms summed) and
+    /// what holding the foot on the line moved it by. The one pointing out least is then the
+    /// rate; a pick pointing out by more is no rate of the feet's (t2 1221zzXC).
+    ///
+    /// `None` where a foot or a value is missing, `J` is singular, or no pick agrees.
+    pub(super) fn sampled_rate(&self, t: f64, x: [f64; 4], side: Approach) -> Option<[f64; 4]> {
+        let creased: Vec<(usize, f64)> = breaks::knots_near(self, t, x)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.filter(|&(_, crease)| crease).map(|(k, _)| (i, k)))
+            .collect();
+        let rate = |x: [f64; 4], pieces: [Approach; 4]| -> Option<ReadRate> {
+            let (_, columns) = station::linearised(self, t, x, pieces)?;
+            let ft = station::drift(self, t, x, pieces, side)?;
+            let inv = columns.inverse_of_columns()?;
+            let dx: [f64; 4] = core::array::from_fn(|i| {
+                inv.get(i).map_or(f64::NAN, |row| {
+                    -row.iter().zip(&ft).map(|(a, b)| a * b).sum::<f64>()
+                })
             });
-        let Some(s) = one_sided else {
-            let (lo, hi) = (near(t - d)?, near(t + d)?);
-            return Ok(core::array::from_fn(|i| {
-                (at4(hi, i) - at4(lo, i)) / (2.0 * d)
-            }));
+            let mut terms = ft.map(f64::abs);
+            for (column, d) in columns.iter().zip(dx) {
+                for (m, c) in terms.iter_mut().zip(column) {
+                    *m += (c * d).abs();
+                }
+            }
+            let rounding = inv.map(|row| {
+                RATE_ROUNDING
+                    * row
+                        .iter()
+                        .zip(&terms)
+                        .map(|(r, m)| r.abs() * m)
+                        .sum::<f64>()
+            });
+            dx.iter()
+                .all(|v| v.is_finite())
+                .then_some((dx, columns, rounding))
         };
-        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
-            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
-        };
-        // as the net's knots (row PF4398): the piece's own side, of the first order where
-        // the farther feet are not found, the other side's where its own are not
-        let side_of = |s: f64| {
-            near(t + s * d).map(|n| {
-                let far = near(t + 2.0 * s * d).ok();
-                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
-            })
-        };
-        side_of(s).or_else(|e| side_of(-s).map_err(|_| e))
+        let home = [Approach::Above; 4];
+        if creased.is_empty() {
+            return rate(x, home).map(|(dx, ..)| dx);
+        }
+        let mut on = x;
+        for &(i, k) in &creased {
+            if let Some(xi) = on.get_mut(i) {
+                *xi = k;
+            }
+        }
+        let sign = side_sign(side);
+        // the pick whose rate points out of its pieces least, by no more than its uncertainty
+        let mut least: Option<(f64, [f64; 4])> = None;
+        for pick in 0..1_usize << creased.len() {
+            let mut pieces = home;
+            for (bit, &(i, _)) in creased.iter().enumerate() {
+                if let Some(p) = pieces.get_mut(i) {
+                    *p = piece_of(pick, bit);
+                }
+            }
+            let Some((dx, columns, rounding)) = rate(on, pieces) else {
+                continue;
+            };
+            // how far out of its piece each creased unknown runs
+            let out = |bit: usize, i: usize| {
+                (-sign * side_sign(piece_of(pick, bit)) * at4(dx, i)).max(0.0)
+            };
+            let mut each = creased.iter().enumerate();
+            if each.all(|(bit, &(i, _))| out(bit, i) == 0.0) {
+                return Some(dx);
+            }
+            let Some((off, ..)) = rate(x, pieces) else {
+                continue;
+            };
+            let mut each = creased.iter().enumerate();
+            if !each.all(|(bit, &(i, _))| {
+                out(bit, i) <= at4(rounding, i) + (at4(off, i) - at4(dx, i)).abs()
+            }) {
+                continue;
+            }
+            // in the system's own units, one for every unknown
+            let speed = |i: usize| at4(columns, i).iter().map(|c| c * c).sum::<f64>().sqrt();
+            let most = creased
+                .iter()
+                .enumerate()
+                .map(|(bit, &(i, _))| out(bit, i) * speed(i))
+                .fold(0.0_f64, f64::max);
+            if least.is_none_or(|(o, _)| most < o) {
+                least = Some((most, dx));
+            }
+        }
+        least.map(|(_, dx)| dx)
     }
 
     /// The rail's end at the station `s`: the feet's parameters and their derivative along
@@ -2256,8 +2340,10 @@ impl Blend {
             Approach::Above => Approach::Below,
         };
         match &k.station {
-            _ if self.feet_turn_smoothly(k.t()) => Ok(RailKnot { side, ..*k }),
+            // a sampled knot is read again on that side: off the spine's knots it may stand
+            // on a support's crease, whose pieces give the rate a value per side
             _ if k.sampled => self.knot_sampled(k.station, side),
+            _ if self.feet_turn_smoothly(k.t()) => Ok(RailKnot { side, ..*k }),
             KnotAt::Proved(s) => self.rail_knot(s, side),
             // a knot solved by Newton alone is always sampled
             KnotAt::Sampled { .. } => self.knot_sampled(k.station, side),
@@ -2309,6 +2395,34 @@ impl Blend {
             let d = s.surface().domain();
             d.u.holds(uv.x) && d.v.holds(uv.y)
         })
+    }
+
+    /// The first crease of a NURBS support ([`breaks::is_crease`]: a line where the feet's
+    /// derivative along `t` takes two values) that the feet cross on the straight run from
+    /// `from` to `to` (`u1, v1, u2, v2`), by the share of the way: the unknown and the knot.
+    /// The one crease `from`, the station at `t`, stands on ([`breaks::lines_at`]) is not
+    /// crossed. Where a span of the trace the caller samples ends (row PF6126).
+    #[must_use]
+    pub fn crease_between(&self, t: f64, from: [f64; 4], to: [f64; 4]) -> Option<(usize, f64)> {
+        breaks::crease_between(self, t, from, to)
+    }
+
+    /// Whether a foot of the station `x` at `t` stands on a crease of its support
+    /// ([`breaks::knots_near`]): a sampled knot there has a rate per side
+    /// ([`Blend::rail_knot_across`]).
+    #[must_use]
+    pub fn on_crease(&self, t: f64, x: [f64; 4]) -> bool {
+        breaks::knots_near(self, t, x)
+            .iter()
+            .any(|n| n.is_some_and(|(_, crease)| crease))
+    }
+
+    /// Whether the foot of unknown `i` (`u1, v1, u2, v2`) of the station `x` at `t` stands on
+    /// its support's knot line `k` ([`breaks::lines_at`]): where a step aimed at the line
+    /// [`Blend::crease_between`] names has met it.
+    #[must_use]
+    pub fn on_line(&self, t: f64, x: [f64; 4], (i, k): (usize, f64)) -> bool {
+        at4(breaks::lines_at(self, t, x), i) == Some(k)
     }
 
     /// The step `h` from the knot `k` (of either sign along the spine) cut where either
@@ -2364,15 +2478,8 @@ impl Blend {
     }
 
     /// [`Blend::rail_knot_sampled`] at `at`, the spine read from `side`. The derivative is
-    /// one central difference of the feet [`SAMPLED_STEP`] either side, except where a knot
-    /// of the spine at which the feet's derivative has two values ([`Blend::rail_knot_across`])
-    /// lies within two steps of `t`: a central difference there mixes both pieces' values
-    /// (row PF4411: hell.sc F20's roll-on piece along the spine run on past its edge's end,
-    /// the derivative 2.8e-5 either side of the knot off by the feet's turn there, so every
-    /// sampled span across the knot met the tolerance and the march crept to a stall).
-    /// The difference is then one-sided, of the second order (`(4 x1 - 3 x0 - x2) / 2d`,
-    /// mirrored below), on the piece `t` lies on, and at the knot itself on `side`'s, as the
-    /// certified knot reads its derivative from that side ([`Blend::sampled_dx`]).
+    /// the feet's rate the station's equations give at the feet ([`Blend::sampled_rate`]), as
+    /// the pin's `ComputePointValues` reads its trace point's tangents from the point itself.
     fn knot_sampled(&self, at: KnotAt, side: Approach) -> Result<RailKnot, RailError> {
         let near = match &at {
             KnotAt::Proved(s) => s.near(),
@@ -2380,16 +2487,9 @@ impl Blend {
         };
         let t = near.t;
         let x = feet_x(&near);
-        // the neighbours solved as the pin's are, in `f64` with no proof (row PF3856)
-        let near = |u: f64| {
-            station::feet_from(self, u, x)
-                .map(|st| feet_x(&st))
-                .map_err(|_| RailError::NoBox { t: [t, t] })
-        };
-        let dx = self.sampled_dx(t, x, side, near)?;
-        if !dx.iter().all(|v| v.is_finite()) {
-            return Err(RailError::NoBox { t: [t, t] });
-        }
+        let dx = self
+            .sampled_rate(t, x, side)
+            .ok_or(RailError::NoBox { t: [t, t] })?;
         Ok(RailKnot {
             station: at,
             side,

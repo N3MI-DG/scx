@@ -490,7 +490,9 @@ fn a_sampled_knot_by_a_turning_spine_knot_reads_its_own_side() {
 
 /// Row PF3856: the sampled rail reads its stations as the pin's sampled trace does, Newton's
 /// feet with no proof. Where the proofs hold they are the proved stations' values, so the
-/// knots' rates and the spans' deviations are those read from proved stations.
+/// spans' deviations are those read from proved stations; row PF6126: the knots' rates are
+/// the station's equations' own (`J x' = -F_t` at the feet), the proved knots' to the
+/// rounding of `F_t`'s difference along the spine (`1e-16` over a step of `1e-6`).
 #[test]
 fn a_sampled_rail_reads_the_proved_stations_values() {
     let b = corner(knotted(1, 1.0));
@@ -501,11 +503,10 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
     for t in ts {
         let s = station::solve(&b, t).unwrap();
         let k = b.rail_knot_sampled(&s, Approach::Above).unwrap();
-        let d = super::SAMPLED_STEP * (1.0 + t.abs());
-        let (lo, hi) = (proved(t - d, x(&s)), proved(t + d, x(&s)));
+        let exact = b.rail_knot(&s, Approach::Above).unwrap();
         for i in 0..4 {
-            let dx = (hi[i] - lo[i]) / (2.0 * d);
-            assert_eq!(k.dx[i].to_bits(), dx.to_bits(), "{t} {i}");
+            let gap = (k.dx[i] - exact.dx[i]).abs();
+            assert!(gap <= 1e-8 * (1.0 + exact.dx[i].abs()), "{t} {i} {gap:e}");
         }
         knots.push(k);
     }
@@ -1272,21 +1273,34 @@ fn a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors
 /// `[0, d]` and `z = -y` times half the squared distance to that interval outside: `C1`
 /// across both simple knots, its second partials differing there.
 fn quadratic_creased_floor(d: f64) -> Surface {
-    let mut pts = Vec::new();
-    for (x, c) in [
+    quadratic_creased_floor_from(d, 0.0, false)
+}
+
+/// [`quadratic_creased_floor`] with every `u` knot moved by `h`, the same points, and with
+/// `twice` its knot at `h` put in twice, the same surface.
+fn quadratic_creased_floor_from(d: f64, h: f64, twice: bool) -> Surface {
+    let mut rows = vec![
         (-1.0, -0.5),
         (-0.5, 0.0),
         (0.5 * d, 0.0),
         (0.5 * (1.0 + d), 0.0),
         (1.0, -0.5 * (1.0 - d) * (1.0 - d)),
-    ] {
+    ];
+    let mut knots = vec![-1.0, -1.0, -1.0, 0.0, d, 1.0, 1.0, 1.0];
+    if twice {
+        // the point of the surface on the line
+        rows.insert(2, (0.0, 0.0));
+        knots.insert(3, 0.0);
+    }
+    let mut pts = Vec::new();
+    for &(x, c) in &rows {
         for y in [-1.0, 2.0] {
             pts.push([x, y, c * y]);
         }
     }
-    let u = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, d, 1.0, 1.0, 1.0]).unwrap();
+    let u = KnotVector::new(2, knots.iter().map(|k| h + k).collect()).unwrap();
     let v = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
-    let n = NurbsSurface::new(u, v, Net::new(5, 2, pts).unwrap(), None).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(rows.len(), 2, pts).unwrap(), None).unwrap();
     Surface::Nurbs(Arc::new(n))
 }
 
@@ -1465,23 +1479,45 @@ fn quadratic_floor(shift: f64, a: f64) -> Surface {
 /// strictly above the knot, where the upper piece's enclosure fails near the offset's fold
 /// (`dt/dq = 1 - a / w^3`, about `-1.94e-8`); the lower piece proves a root `0.0813` away,
 /// strictly below. Its rate `+1` was returned at Newton's upper foot with `moved` `0.0813`.
-/// No pick reads Newton's piece there, so the station is unresolved; at t2's second `q` both
-/// pieces prove a root inside and it is unresolved as well.
+/// No pick reads Newton's piece there, so the station is unresolved.
+///
+/// At t2's second `q` the upper piece proves its root. The foot is settled there to an ulp,
+/// `2.4e-7`, and stands `0.0808` off the line, so it stands on no line (row PF6126: the
+/// pin's margin, over `1` at this `K`, had put it on the knot, both pieces' roots were read
+/// and the station was unresolved). The upper piece's own rate at that root,
+/// `1 / (1 - a / w^3)`, is the answer, not the lower's `+1`.
 #[test]
 fn a_station_does_not_take_its_rate_from_a_root_across_a_knot_from_newtons_foot() {
     let (shift, a) = (1_073_741_824.0, 1.01);
     let b = on_the_x_axis(quadratic_floor(shift, a));
-    for q in [0.080_774_068_832_397_46, 0.080_773_353_576_660_16] {
+    let at = |q: f64| {
         let w = (1.0 + a * a * q * q).sqrt();
         let t = q - a * q / w;
         let seed = [
             Point2::new(shift + q, 1.0),
             Point2::new(t, -0.5 * a * q * q - 1.0 / w),
         ];
-        let got = b.feet_sides_bounded(t, seed, [true, true], None);
+        b.feet_sides_bounded(t, seed, [true, true], None)
+    };
+    let got = at(0.080_774_068_832_397_46);
+    assert!(
+        matches!(got, Err(super::super::StationError::SideOffPiece { .. })),
+        "{got:?}"
+    );
+    let q = 0.080_773_353_576_660_16;
+    let got = at(q).unwrap();
+    // the foot is Newton's, moved by about its own ulp
+    assert!(
+        (got.x[0] - (shift + q)).abs() <= f64::EPSILON * shift,
+        "{got:?}"
+    );
+    assert!(got.moved[0] <= 2.0 * f64::EPSILON * shift, "{got:?}");
+    let w = (1.0 + a * a * q * q).sqrt();
+    let rate = 1.0 / (1.0 - a / (w * w * w));
+    for (side, spread) in got.sides.iter().zip(got.spread) {
         assert!(
-            matches!(got, Err(super::super::StationError::SideOffPiece { .. })),
-            "q {q}: {got:?}"
+            side[0] < 0.0 && (side[0] - rate).abs() <= spread[0],
+            "{rate}: {got:?}"
         );
     }
 }
@@ -1762,5 +1798,279 @@ fn a_cubic_whose_controls_cancel_is_enclosed() {
         assert!(y.lo < -want && -want < y.hi, "{y:?} {want}");
         // no wider than its operations' roundings on numbers of 1e9
         assert!(x.hi - x.lo < 1e-5, "{x:?}");
+    }
+}
+
+/// The round of radius 1 along the x axis between [`quadratic_creased_floor`] (`d = 1/4`:
+/// creases at `u = 0` and `1/4`) and the plane `y = 0`.
+fn over_two_creases() -> Blend {
+    over_two_creases_from(0.0, false)
+}
+
+/// [`over_two_creases`] on [`quadratic_creased_floor_from`]`(1/4, h, twice)`.
+fn over_two_creases_from(h: f64, twice: bool) -> Blend {
+    let spine =
+        Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let wall = plane(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let floor = quadratic_creased_floor_from(0.25, h, twice);
+    blend([floor, wall], spine, 1.0)
+}
+
+/// Row PF6126: the crease a sampled step ends at is the first one on its way, in either
+/// direction, not one the step starts on, one it does not reach, or a line of a support with
+/// none. A foot starts on a line where it stands by it within `1e-9` of the span beside it
+/// (here `1/4` wide) or its own uncertainty; the station at `t` here has its foot at `u = t`,
+/// so a foot `5e-10` past the line stands off it at `t = 5e-10`, where it is settled, and on it at
+/// `t = -1e-9`, where Newton's next step, `1.5e-9`, takes it over the line.
+#[test]
+fn a_step_meets_the_first_crease_on_its_way() {
+    let b = over_two_creases();
+    let at =
+        |t: f64, from: f64, to: f64| b.crease_between(t, [from, 1.0, t, -1.0], [to, 1.0, t, -1.0]);
+    let run = |from: f64, to: f64| at(from, from, to);
+    assert_eq!(run(-0.5, 0.75), Some((0, 0.0)));
+    assert_eq!(run(0.75, -0.5), Some((0, 0.25)));
+    assert_eq!(run(-0.5, 0.0), Some((0, 0.0)), "ends on it");
+    for on in [0.0, 2e-10, -2e-10] {
+        assert_eq!(run(on, 0.75), Some((0, 0.25)), "starts on the first: {on}");
+        assert_eq!(run(on, -0.5), None, "leaves the first back: {on}");
+    }
+    assert_eq!(run(5e-10, -0.5), Some((0, 0.0)), "starts past it");
+    assert_eq!(
+        at(-1e-9, 5e-10, -0.5),
+        None,
+        "starts on it for all it is settled"
+    );
+    assert_eq!(run(-5e-9, 0.75), Some((0, 0.0)), "starts short of it");
+    assert_eq!(run(0.0625, 0.1875), None, "between the two");
+    assert_eq!(run(0.5, 0.5), None, "no way");
+    // the floor's other direction and the plane have no crease
+    assert_eq!(
+        b.crease_between(0.5, [0.5, -0.5, -3.0, -3.0], [0.5, 1.5, 3.0, 3.0]),
+        None
+    );
+    for (u, on) in [(0.0, true), (0.25, true), (1e-6, false), (0.125, false)] {
+        assert_eq!(b.on_crease(u, [u, 1.0, u, -1.0]), on, "{u}");
+    }
+}
+
+/// Row PF6126: a sampled knot on a support's crease has each side's own rate. The floor's
+/// foot runs at `du/dt = 1` over its flat span `[0, 1/4]` and at `1/2` just outside
+/// ([`a_stations_sides_stop_at_a_quadratic_supports_simple_knots`]), so at `u = 0` it is
+/// `1/2` read from below and `1` from above, and at `u = 1/4` the other way round; the
+/// difference across the crease read `3/4` at both. [`Blend::rail_knot_across`] reads the
+/// other side.
+#[test]
+fn a_sampled_knot_on_a_crease_has_a_rate_per_side() {
+    let b = over_two_creases();
+    for (t, rates) in [(0.0, [0.5, 1.0]), (0.25, [1.0, 0.5])] {
+        let seed = [Point2::new(t, 1.0), Point2::new(t, -1.0)];
+        for (side, other, [want, across]) in [
+            (Approach::Below, Approach::Above, rates),
+            (Approach::Above, Approach::Below, [rates[1], rates[0]]),
+        ] {
+            let k = b.rail_knot_sampled_from(t, seed, side).unwrap().unwrap();
+            assert!((k.x()[0] - t).abs() < 1e-12, "{t}: {:?}", k.x());
+            let far = b.rail_knot_across(&k).unwrap();
+            assert_eq!(far.side(), other, "{t}");
+            for (k, want) in [(&k, want), (&far, across)] {
+                for (got, want) in k.velocity().iter().zip([want, 0.0, 1.0, 0.0]) {
+                    assert!(
+                        (got - want).abs() < 1e-8,
+                        "{t} {side:?}: {:?}",
+                        k.velocity()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// t2 1221zzXC: the line a foot stands on does not depend on where the parameter starts. With
+/// every `u` knot of [`over_two_creases`] and the foot's seed moved by `h`, the pin's margin
+/// `1e-9 (1 + |k|)` grows past the flat span (to `1` at `h = 1e9`): a station well inside the
+/// span read the rate across the nearer line (`1/2`, not `1`), and no crease was found on a
+/// step's way. The rates and the lines are the unmoved support's, in either direction, with
+/// the line at `h` a simple knot or put in twice.
+#[test]
+fn a_foots_line_is_the_same_wherever_its_parameter_starts() {
+    use Approach::{Above, Below};
+    for h in [0.0, 1.0, 1e6, 1e9, -1e9] {
+        for twice in [false, true] {
+            let b = over_two_creases_from(h, twice);
+            let what = format!("h {h} twice {twice}");
+            let rate = |t: f64, side| {
+                let seed = [Point2::new(h + t, 1.0), Point2::new(t, -1.0)];
+                let k = b.rail_knot_sampled_from(t, seed, side).unwrap().unwrap();
+                k.velocity()[0]
+            };
+            for (t, side, want) in [
+                // inside the flat span, by either line
+                (0.0625, Below, 1.0),
+                (0.0625, Above, 1.0),
+                (0.1875, Below, 1.0),
+                (0.1875, Above, 1.0),
+                // on each line, each side its own piece's
+                (0.0, Below, 0.5),
+                (0.0, Above, 1.0),
+                (0.25, Below, 1.0),
+                (0.25, Above, 0.5),
+            ] {
+                let got = rate(t, side);
+                assert!((got - want).abs() < 1e-6, "{what} t {t} {side:?}: {got}");
+            }
+            let run = |from: f64, to: f64| {
+                b.crease_between(from, [h + from, 1.0, from, -1.0], [h + to, 1.0, to, -1.0])
+            };
+            for (from, to, want) in [
+                (0.125, 0.5, Some(0.25)),
+                (0.125, -0.5, Some(0.0)),
+                (0.0625, 0.1875, None),
+                (0.0, 0.5, Some(0.25)),
+                (0.0, -0.5, None),
+                (0.25, -0.5, Some(0.0)),
+                (0.25, 0.5, None),
+                (-0.5, 0.5, Some(0.0)),
+            ] {
+                let want = want.map(|k| (0, h + k));
+                assert_eq!(run(from, to), want, "{what} {from} to {to}");
+            }
+        }
+    }
+}
+
+/// t2 1221zzXC: an end of a support's domain is no line of it: the end span's polynomial runs
+/// on past it, so a foot there has the one rate, the incident span's, read from either side,
+/// and a step over the end meets no crease there.
+#[test]
+fn a_foot_at_its_domains_end_has_the_end_spans_rate() {
+    let b = over_two_creases();
+    let feet = |t: f64, u: f64| {
+        let f = b
+            .feet_from(t, [Point2::new(u, 1.0), Point2::new(u, -1.0)])
+            .unwrap();
+        [f.uv[0].x, f.uv[0].y, f.uv[1].x, f.uv[1].y]
+    };
+    for end in [-1.0, 1.0] {
+        // the station whose foot is at the end, by the secant
+        let (mut t0, mut t1) = (1.2 * end, 1.4 * end);
+        let (mut g0, mut g1) = (feet(t0, end)[0] - end, feet(t1, end)[0] - end);
+        for _ in 0..20 {
+            if g1 == g0 || g1.abs() < 1e-14 {
+                break;
+            }
+            let t = t1 - g1 * (t1 - t0) / (g1 - g0);
+            (t0, g0, t1, g1) = (t1, g1, t, feet(t, end)[0] - end);
+        }
+        let x = feet(t1, end);
+        assert!((x[0] - end).abs() < 1e-12, "{end}: {x:?}");
+        let d = 1e-5;
+        let (lo, hi) = (feet(t1 - d, end), feet(t1 + d, end));
+        let want = (hi[0] - lo[0]) / (2.0 * d);
+        let below = b.sampled_rate(t1, x, Approach::Below).unwrap();
+        let above = b.sampled_rate(t1, x, Approach::Above).unwrap();
+        assert_eq!(below, above, "{end}");
+        assert!((below[0] - want).abs() < 1e-6, "{end}: {below:?} {want}");
+        assert!(!b.on_crease(t1, x), "{end}");
+        let on = |u: f64| [u, x[1], x[2], x[3]];
+        let out = b.crease_between(t1, on(end), on(1.5 * end));
+        assert_eq!(out, None, "{end}");
+    }
+}
+
+/// The feet of [`over_two_creases_from`]`(h, false)`'s station at `t`, both sides read, with a
+/// contact naming the line at `h + k` in its window, if any.
+fn sides_over_two_creases(
+    h: f64,
+    t: f64,
+    named: Option<f64>,
+) -> Result<super::StationSides, super::StationError> {
+    let contact = named.map(|k| super::Contact {
+        unknown: 0,
+        knot: h + k,
+        window: [-1.0, 1.0],
+    });
+    let seed = [Point2::new(h + t, 1.0), Point2::new(t, -1.0)];
+    over_two_creases_from(h, false).feet_sides_bounded(t, seed, [true, true], contact)
+}
+
+/// Row PF6126 (review 1222aA): a contact names a line for its unknown and no more. With the
+/// parameter started at `1e9` the pin's margin about a knot is 1, so both creases, `1/4` apart,
+/// are within it wherever the foot stands between or on them; the farther one named in the
+/// window, the foot is read on its own piece or refused, never on the named line's.
+#[test]
+fn a_farther_line_named_in_the_window_is_not_the_foots() {
+    for h in [0.0, 1e6, 1e9, -1e9] {
+        for (t, named, want) in [
+            // in the flat span, by the line that is not named
+            (0.0625, 0.25, [1.0, 1.0]),
+            (0.1875, 0.0, [1.0, 1.0]),
+            // on the line that is not named
+            (0.0, 0.25, [0.5, 1.0]),
+            (0.25, 0.0, [1.0, 0.5]),
+        ] {
+            let what = format!("h {h} t {t} named {named}");
+            match sides_over_two_creases(h, t, Some(named)) {
+                Ok(s) => {
+                    assert!((s.x[0] - (h + t)).abs() <= 1e-6, "{what}: {:?}", s.x);
+                    for (side, want) in s.sides.iter().zip(want) {
+                        assert!((side[0] - want).abs() < 1e-6, "{what}: {:?}", s.sides);
+                    }
+                }
+                Err(e) => {
+                    // only where the line the foot stands on is not the one named
+                    assert!(t == 0.0 || t == 0.25, "{what}: {e:?}");
+                    assert!(
+                        matches!(e, super::StationError::SideOffPiece { .. }),
+                        "{what}: {e:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Row PF6126 (review 1222aA): a foot is held on a line only where its enclosure meets the
+/// line, though at `1e9` the pin's margin of 1 holds the line throughout. The foot 0 to 64 units
+/// in the last place off the crease, on either side: on it, held; a few units off, held with
+/// `moved` covering the distance, read on its own piece on both sides, or refused, as the
+/// rounding falls; well off, never held. (Below the crease every odd distance is refused, to 64
+/// at least: a refusal the margin causes, not a wrong side.)
+#[test]
+fn a_foot_whose_enclosure_just_excludes_the_line_is_not_held_on_it() {
+    let h = 1e9_f64;
+    let ulp = h.next_up() - h;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+    for (sign, own) in [(1.0, 1.0), (-1.0, 0.5)] {
+        // per distance: held, own piece, refused, or a wrong answer
+        let read: String = (0..=64_u32)
+            .map(|n| {
+                let t = sign * f64::from(n) * ulp;
+                match sides_over_two_creases(h, t, None) {
+                    Ok(s) => {
+                        let [below, above] = s.sides.map(|x| x[0]);
+                        if near(below, own) && near(above, own) {
+                            'o'
+                        } else if near(below, 0.5) && near(above, 1.0) && s.moved[0] >= t.abs() {
+                            'h'
+                        } else {
+                            'X'
+                        }
+                    }
+                    Err(super::StationError::SideOffPiece { .. }) => 'r',
+                    Err(_) => 'X',
+                }
+            })
+            .collect();
+        assert!(!read.contains('X'), "{sign}: {read}");
+        assert!(read.starts_with('h'), "{sign}: {read}");
+        let far: Vec<char> = read.chars().skip(33).collect();
+        assert!(!far.contains(&'h'), "{sign}: {read}");
+        let told = far.iter().filter(|&&c| c == 'o').count();
+        assert!(told >= 16, "{sign}: {read}");
     }
 }

@@ -142251,3 +142251,39 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   (scx-nurbs).
 - sampled: none. retries: none. slow-downs: two surface points for each moved NURBS end, and a cut and a bound for each
   knot within the zone of it; not measured.
+
+## PF6126 as built (12-22, area-concave-loft-9): a sampled rail knot's rate is its station's own
+
+- Case: a 20 x 20 square of four concave arcs (sag 2, radius 26) lofted to a circle of radius 5 at height 20, leaves of
+  15 and 30 degrees, its four side seams rounded 2. The same solid drawn from another corner or the other way round (8
+  loop orders) refused in four of the eight, a rail's trim with a corner where the wall's rim meets its ruled extension.
+- Cause: a sampled rail's knot took its derivative along the spine from a difference of stations. By a knot line of the
+  wall the difference spanned two pieces, or a knot 2e-8 short of the line carried one piece's rate onto the other
+  (-13.6 against -1.3 in `spline_prism_rim`).
+- Built:
+  - `station::drift` and `linearised`: the rate solves the station's own system, `J x' = -F_t`, each foot read on the
+    piece it moves into.
+  - `trace::up_to_a_crease`: a sampled step ends where a foot meets a crease of its support, a knot line across which the
+    second partials may differ; the next step reads its rate on the far side.
+  - `breaks::lines_at`: the one test of which knot line a foot stands on, asked by the net's knots, the rate, the end of a
+    step and the start of the next. On the line means within 1e-9 of the shorter span beside the knot, or within the
+    foot's own uncertainty and under half that span; never past the pin's 1e-9 (1 + |k|).
+- Difference from the pin: `sm_FeetOnKnots` takes 1e-9 (1 + |k|) alone, which grows with the parameter's origin. At a
+  parameter of 1e9 it put a foot 0.081 off a knot on its line. `Blend::runs_along`, the identified contact's window and
+  the held root's bound in `feet_sides_bounded` still use that margin.
+- With PF6047 (a tangent end read past its knot line): `Blend::end_on_line` still finds the lines an end may stand on
+  with the pin's margin and places the foot on one only by distances in space. A foot it places is exactly on that knot,
+  which `lines_at` reads as on the line; one it keeps is read by `lines_at` alone.
+- Result: all eight orders build the same solid, Full clean, volume 5168.781108 (pin 5168.779839).
+- Tests: `loft_seam_orders.rs`, one per order. `a_foots_line_is_the_same_wherever_its_parameter_starts` is the test that
+  fails with the margin that grows with the parameter; it runs origins 0, 1, 1e6, 1e9 and
+  -1e9, and no other shift is tested. `a_farther_line_named_in_the_window_is_not_the_foots` and
+  `a_foot_whose_enclosure_just_excludes_the_line_is_not_held_on_it` hold two of the sites left on the pin's margin.
+  `the_folded_top_s_round_is_the_same_wherever_its_parameter_starts` (valley_lune) does not reproduce that bug: it also
+  passes before the change at every origin it can run, up to 2^18. From 2^20 the fit of the rail's pcurve refuses, before
+  and after (row PF6603).
+- Cost, op only, Sample proofs, measured on an earlier tip (pin 784a872481): crossed ellipses rounded 9.99 and 5, 8.73 G and 4.45 G against the pin's
+  206.08 G and 74.91 G; a parabola wall of 1 and 400 spans, cubic 0.19 G and 0.24 G against 2.80 G and 10.13 G,
+  quadratic 0.18 G and 0.32 G against 2.63 G and 9.44 G. Main before the change, in the same order: 9.59 G and 4.48 G;
+  0.81 G and 0.85 G; 0.72 G and 0.73 G.
+- sampled: the rail's knots, under the tags they had. retries: none.

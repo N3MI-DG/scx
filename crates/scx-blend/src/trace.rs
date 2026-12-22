@@ -10977,7 +10977,8 @@ impl<'a> Tracer<'a> {
             // sampled traces step across as they did)
             if (!here.sampled() || here.knots_by_newton())
                 && cur.side() == arriving(dir)
-                && here.blend.at_spine_knot(cur.t())
+                && (here.blend.at_spine_knot(cur.t())
+                    || here.knots_by_newton() && here.blend.on_crease(cur.t(), cur.x()))
             {
                 budget.charge(1)?;
                 last = None;
@@ -11121,7 +11122,8 @@ impl<'a> Tracer<'a> {
             // formula lines it reads across as anywhere (research 80 `SE1j`)
             let asked = (t1 - cur.t()).abs();
             let t1 = if here.knots_by_newton() {
-                here.towards_spine_knot(cur.t(), t1, limit, true)
+                let t1 = here.towards_spine_knot(cur.t(), t1, limit, true);
+                here.up_to_a_crease(&cur, t1, budget)?
             } else if here.sampled() {
                 t1
             } else {
@@ -11910,6 +11912,50 @@ impl<'a> Tracer<'a> {
                 if self.blend.at_spine_knot(t1) && past.abs() <= LINE_CLEAR * arc {
                     return Ok(t1);
                 }
+                return Ok(t);
+            }
+            let next = t - g * (t - ta) / (g - ga);
+            (ta, ga, t) = (t, g, next);
+        }
+        Ok(t1)
+    }
+
+    /// Where a step of the trace the caller samples from `cur` towards `t1` ends: where a
+    /// foot meets a crease of its support ([`Blend::crease_between`]: a line where the feet's
+    /// derivative along `t` takes two values, such as a face's rim past which its support
+    /// runs on as its ruled extension), else `t1`. The knot there stands on the line, and
+    /// the march reads its rate again on the far side ([`Blend::rail_knot_across`]), so no
+    /// cubic Hermite span runs across the line with one side's rate at both ends (row
+    /// PF6126: on `spline_prism_rim`'s cubic wall a knot 2e-8 short of the wall's rim carried
+    /// the wall's rate, -13.6, onto the extension, where it is -1.3). As
+    /// [`Tracer::up_to_a_break`] finds a formula line: a few stations by the secant along the
+    /// foot's coordinate, here solved by Newton alone, as the trace's knots are (row
+    /// PF3872); where they do not reach the line ([`Blend::on_line`]) the step is `t1`.
+    fn up_to_a_crease(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<f64, TraceError> {
+        let (x0, t0) = (cur.x(), cur.t());
+        let uvs = |[p, q]: [Point2; 2]| [p.x, p.y, q.x, q.y];
+        let Some((i, line)) = self.blend.crease_between(t0, x0, uvs(cur.ahead(t1 - t0))) else {
+            return Ok(t1);
+        };
+        let at = |x: [f64; 4]| x.get(i).copied().unwrap_or(f64::NAN) - line;
+        let (mut ta, mut ga) = (t0, at(x0));
+        let mut t = t0 - ga / cur.velocity().get(i).copied().unwrap_or(f64::NAN);
+        for _ in 0..LINE_STEPS {
+            if !((t - t0) * (t1 - t) > 0.0) {
+                return Ok(t1);
+            }
+            budget.charge(1)?;
+            let Ok(near) = self.blend.feet_from(t, cur.ahead(t - t0)) else {
+                return Ok(t1);
+            };
+            let g = at(uvs(near.uv));
+            // as the march's next knot there reads it ([`Blend::on_crease`]): on this line
+            if self.blend.on_line(t, uvs(near.uv), (i, line)) {
                 return Ok(t);
             }
             let next = t - g * (t - ta) / (g - ga);

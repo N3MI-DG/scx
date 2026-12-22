@@ -18,7 +18,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
 use super::breaks;
-use super::rail::{KnotCrossing, KnotLine};
+use super::rail::{KnotCrossing, KnotLine, SAMPLED_STEP};
 use super::{Blend, FeetNear, Measure, Size, Station, StationError};
 use crate::Surface;
 use crate::patch::{Jet, Patch};
@@ -528,7 +528,13 @@ fn value_finite<T: Ranged>(v: &Value<T>) -> bool {
 
 /// A surface's jet at `uv` in `f64`, `None` where a partial is missing.
 fn jet_at(s: &Surface, uv: Point2) -> Option<Jet<f64>> {
-    let j = s.jet::<2>(uv, ABOVE);
+    jet_on(s, uv, ABOVE)
+}
+
+/// [`jet_at`] on the pieces `pieces` (`u`, then `v`) of a NURBS surface's knot lines `uv`
+/// lies on.
+fn jet_on(s: &Surface, uv: Point2, pieces: [Approach; 2]) -> Option<Jet<f64>> {
+    let j = s.jet::<2>(uv, pieces);
     Some(Jet {
         p: j.get(0, 0)?,
         su: j.get(1, 0)?,
@@ -604,9 +610,6 @@ fn root_near(
     (c, d): (Vec3, Vec3),
     settle: Settle,
 ) -> Result<[f64; 4], StationError> {
-    let [s1, s2] = blend.supports();
-    let surfaces = [s1.surface(), s2.surface()];
-    let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
     // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
@@ -618,50 +621,161 @@ fn root_near(
     } else {
         settle
     };
-    let mut no_foot = None;
-    let mut no_section = None;
+    let mut missing = None;
     let Ok(root) = newton_until(start, settle, |x| {
-        let mut feet = [None, None];
-        let each = surfaces.iter().zip(signs).zip(uvs(x));
-        for (k, (out, ((s, sign), uv))) in feet.iter_mut().zip(each).enumerate() {
-            let f = jet_at(s, uv).map(|j| foot(&j, sign));
-            match f {
-                Some(f) if vec_finite(f.m) && vec_finite(f.mu) && vec_finite(f.mv) => {
-                    *out = Some(f);
-                }
-                _ => {
-                    no_foot = Some(k);
-                    return Ok::<_, Infallible>(None);
-                }
+        Ok::<_, Infallible>(match linearised_with(blend, t, x, (c, d), [ABOVE; 2]) {
+            Ok(v) => Some(v),
+            Err(m) => {
+                missing = m;
+                None
             }
-        }
-        let [Some(a), Some(b)] = feet else {
-            return Ok(None);
-        };
-        let at = size_at(size, t);
-        let SizeAt::Chords(d1, d2) = at else {
-            let v = system(&a, &b, at, c, d);
-            return Ok(value_finite(&v).then_some((v.f, v.columns)));
-        };
-        let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x)) {
-            Ok(held) => held,
-            Err(k) => {
-                no_section = Some(k);
-                return Ok(None);
-            }
-        };
+        })
+    });
+    match missing {
+        Some(Missing::Foot(support)) => return Err(StationError::NoFoot { t, support }),
+        Some(Missing::Section(support)) => return Err(StationError::NoSection { t, support }),
+        None => {}
+    }
+    root.ok_or(StationError::Undecided { t, residual: None })
+}
+
+/// The station's system's value and its Jacobian's columns in the feet ([`linearised`]).
+pub(super) type System = ([f64; 4], [[f64; 4]; 4]);
+
+/// What [`linearised_with`] did not find at the feet asked for: a support's foot, or a
+/// held chord's section on a support.
+#[derive(Clone, Copy)]
+enum Missing {
+    Foot(usize),
+    Section(usize),
+}
+
+/// The supports' feet at the parameters `x`, each read on the pieces `pieces` of the knot
+/// lines it lies on ([`jet_on`]).
+fn feet_on(
+    blend: &Blend,
+    x: [f64; 4],
+    pieces: [[Approach; 2]; 2],
+) -> Result<[Foot<f64>; 2], Option<Missing>> {
+    let [s1, s2] = blend.supports();
+    let [x1, x2] = uvs(x);
+    let [on1, on2] = pieces;
+    let read = |k: usize, s: &super::Support, uv, on| {
+        jet_on(s.surface(), uv, on)
+            .map(|j| foot(&j, s.side().sign()))
+            .filter(|f| vec_finite(f.m) && vec_finite(f.mu) && vec_finite(f.mv))
+            .ok_or(Some(Missing::Foot(k)))
+    };
+    Ok([read(0, s1, x1, on1)?, read(1, s2, x2, on2)?])
+}
+
+/// The station's system at `t` and the feet's parameters `x` (no solve) and its Jacobian's
+/// columns in `x`, as Newton reads them ([`root_near`]); `c` and `d` are the spine's point and
+/// derivative at `t`, each support read on the pieces `pieces` of the knot lines its foot lies
+/// on ([`jet_on`]). `Err(None)` where a value is not finite.
+fn linearised_with(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    (c, d): (Vec3, Vec3),
+    pieces: [[Approach; 2]; 2],
+) -> Result<System, Option<Missing>> {
+    let [a, b] = feet_on(blend, x, pieces)?;
+    let at = size_at(blend.size(), t);
+    let v = if let SizeAt::Chords(d1, d2) = at {
+        let [(short1, g1), (short2, g2)] =
+            held_lengths(blend, t, c, d, uvs(x)).map_err(|k| Some(Missing::Section(k)))?;
         let (h1, h2) = (d1 - short1, d2 - short2);
         let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
         held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
-        Ok(value_finite(&v).then_some((v.f, v.columns)))
-    });
-    if let Some(support) = no_foot {
-        return Err(StationError::NoFoot { t, support });
+        v
+    } else {
+        system(&a, &b, at, c, d)
+    };
+    if value_finite(&v) {
+        Ok((v.f, v.columns))
+    } else {
+        Err(None)
     }
-    if let Some(support) = no_section {
-        return Err(StationError::NoSection { t, support });
+}
+
+/// The station's system at `t` and the feet's parameters `x` (no solve) and its Jacobian's
+/// columns in `x`: [`linearised_with`] at the spine's heading there, each foot read on the
+/// pieces `pieces` (`u1, v1, u2, v2`) of the knot lines it lies on. `None` where a foot, a held
+/// section or a value is missing.
+pub(super) fn linearised(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    pieces: [Approach; 4],
+) -> Option<System> {
+    if !t.is_finite() {
+        return None;
     }
-    root.ok_or(StationError::Undecided { t, residual: None })
+    let [a, b, c, d] = pieces;
+    linearised_with(blend, t, x, heading(blend, t), [[a, b], [c, d]]).ok()
+}
+
+/// The change along `t` of [`linearised`]'s system with the feet held at `x`, the spine read
+/// from `side`: only the spine and the size move, so it is closed in the spine's second
+/// jet. With `C'` and `D'` the changes of the spine's point and heading, `r_k'` the
+/// offsets' and `v_k = p_k + m_k r_k` the offset points, the rows are
+/// `m_1 r_1' - m_2 r_2'` and `(m_1 r_1' - C') . D + (v_1 - C) . D'`; a chamfer held by its
+/// feet's distances `h_k` has `(p_k - C) . D' - C' . D` and `h_k s_k' - (p_k - C) . C'`, with
+/// `s_k` what the bend takes off each distance ([`held_lengths`]), whose change is a central
+/// difference along the spine's tangent motion (no closed form: a section's arc length).
+/// `None` where a foot, a held section or a value is missing.
+pub(super) fn drift(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    pieces: [Approach; 4],
+    side: Approach,
+) -> Option<[f64; 4]> {
+    if !t.is_finite() {
+        return None;
+    }
+    let sj = blend.spine().jet::<2>(t, side);
+    let c = sj.point - Point3::ORIGIN;
+    let [c1, c2] = sj.d;
+    let (d, d1) = match blend.lead_at(t) {
+        Some(l) => {
+            let l = l.jet::<1>(t);
+            (l.point - Point3::ORIGIN, pick1(&l.d))
+        }
+        None => (c1, c2),
+    };
+    let [pu, pv, qu, qv] = pieces;
+    let [a, b] = feet_on(blend, x, [[pu, pv], [qu, qv]]).ok()?;
+    let size = blend.size();
+    let at = size_at(size, t);
+    let f = if let SizeAt::Chords(w1, w2) = at {
+        let short = |s: f64| held_lengths(blend, t, c + c1 * s, d + d1 * s, uvs(x)).ok();
+        let s = SAMPLED_STEP * (1.0 + t.abs());
+        let ([(l1, _), (l2, _)], [(h1, _), (h2, _)]) = (short(-s)?, short(s)?);
+        let row = |foot: &Foot<f64>, w: f64, lo: f64, hi: f64| {
+            let e = foot.p - c;
+            (
+                e.dot(d1) - c1.dot(d),
+                (w - 0.5 * (lo + hi)) * (hi - lo) / (2.0 * s) - e.dot(c1),
+            )
+        };
+        let ((f0, f1), (f2, f3)) = (row(&a, w1, l1, h1), row(&b, w2, l2, h2));
+        [f0, f1, f2, f3]
+    } else {
+        let [v1, _] = system(&a, &b, at, c, d).centres;
+        // the offsets' own change: a law's rate, over the normals' gap for a width
+        let rate = match size {
+            Size::Law(law) => match law.measure() {
+                Measure::Radius => law.rate(t),
+                Measure::ChordWidth => law.rate(t) / (a.m - b.m).length(),
+            },
+            _ => 0.0,
+        };
+        let g = (a.m - b.m) * rate;
+        [g.x, g.y, g.z, (a.m * rate - c1).dot(d) + (v1 - c).dot(d1)]
+    };
+    f.iter().all(|v| v.is_finite()).then_some(f)
 }
 
 /// The held distances' change with the feet in [`chords`]' Jacobian `columns` (row `PF5609`):
@@ -1158,50 +1272,63 @@ pub(super) fn homes_on(x: [f64; 4], lines: Lines) -> [Home; 2] {
     })
 }
 
-/// How near a foot's coordinate stands to the knot `k` to stand on its line: the pin's
-/// margin, `sm_FeetOnKnots`'s `1e-9 (1 + |k|)`.
+/// The farthest a foot's coordinate may stand from the knot `k` and still be on its line: the
+/// pin's margin, `sm_FeetOnKnots`'s `1e-9 (1 + |k|)`. Which line a foot is on is
+/// [`breaks::lines_at`]'s answer, within this.
 pub(super) fn on_knot(k: f64) -> f64 {
     1.0e-9 * (1.0 + k.abs())
 }
 
-/// Which feet of the station `x` stand on a knot line of their support, and the side each is
-/// read on (the pin's `sm_FeetOnKnots`, c5b6bb7): a coordinate within the pin's margin
-/// `1e-9 (1 + |k|)` of an interior knot `k` where the support's partials to `order` differ on
-/// the line's two sides (it is `C^(p - multiplicity)` there) is taken on the piece it moves
-/// into as `t` grows (the sign of `rate`'s, the feet's derivative along `t`, read only where
-/// some foot is on such a line), or with `approach` [`Approach::Below`] the one it comes
-/// from. [`OFF_LINES`] where no foot is, or `rate` gives nothing.
+/// How far each of the feet's parameters `x` of the station at `t` is uncertain: Newton's next
+/// step from `x` (the system's residual there, which its last iterates only turn over), and
+/// what the rounding of the system's own arguments moves the root by, `x_i`'s and `t`'s,
+/// `J^-1 (|J| |x| + |F_t| |t|)` units in the last place taken all one way. Nothing where the
+/// system is not read or `J` is singular: the parameter's span then decides alone.
+pub(super) fn uncertainty(blend: &Blend, t: f64, x: [f64; 4]) -> [f64; 4] {
+    let read = || {
+        let (f, columns) = linearised(blend, t, x, [Approach::Above; 4])?;
+        let ft = drift(blend, t, x, [Approach::Above; 4], Approach::Above)?;
+        Some((f, columns, columns.inverse_of_columns()?, ft))
+    };
+    let Some((f, columns, inv, ft)) = read() else {
+        return [0.0; 4];
+    };
+    let mut moves = ft.map(|v| (v * t).abs());
+    for (column, xi) in columns.iter().zip(x) {
+        for (m, c) in moves.iter_mut().zip(column) {
+            *m += (c * xi).abs();
+        }
+    }
+    let mut out = [0.0; 4];
+    for ((o, row), xi) in out.iter_mut().zip(&inv).zip(x) {
+        let step: f64 = row.iter().zip(&f).map(|(r, v)| r * v).sum();
+        let spread: f64 = row.iter().zip(&moves).map(|(r, m)| r.abs() * m).sum();
+        *o = step.abs() + f64::EPSILON * (xi.abs() + spread);
+    }
+    out
+}
+
+/// Which feet of the station `x` at `t` stand on a knot line of their support
+/// ([`breaks::lines_at`]), and the side each is read on (the pin's `sm_FeetOnKnots`, c5b6bb7):
+/// a foot on a line where the support's partials to `order` differ on its two sides (it is
+/// `C^(p - multiplicity)` there) is taken on the piece it moves into as `t` grows (the sign of
+/// `rate`'s, the feet's derivative along `t`, read only where some foot is on such a line),
+/// or with `approach` [`Approach::Below`] the one it comes from. [`OFF_LINES`] where no foot
+/// is, or `rate` gives nothing.
 pub(super) fn feet_on_lines(
     blend: &Blend,
+    t: f64,
     x: [f64; 4],
     approach: Approach,
     order: usize,
     rate: impl FnOnce() -> Option<[f64; 4]>,
 ) -> Lines {
     let mut on = Vec::new();
-    for (s, support) in blend.supports().iter().enumerate() {
-        let Surface::Nurbs(n) = support.surface() else {
-            continue;
-        };
-        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
-            let q = 2 * s + c;
-            let Some(xq) = x.get(q).copied() else {
-                continue;
-            };
-            let kv = n.knot_vector(axis);
-            let dom = kv.domain();
-            let all = kv.knots();
-            let near = all
-                .iter()
-                .copied()
-                .find(|&k| k > dom.min() && k < dom.max() && (xq - k).abs() <= on_knot(k));
-            let Some(k) = near else {
-                continue;
-            };
-            let mult = all.iter().filter(|&&kj| kj == k).count();
-            if order + mult > kv.degree() {
-                on.push((s, c, q, k));
-            }
+    for (q, line) in breaks::lines_at(blend, t, x).into_iter().enumerate() {
+        if let Some(k) = line
+            && breaks::breaks_to(blend, q, k, order)
+        {
+            on.push((q / 2, q % 2, q, k));
         }
     }
     if on.is_empty() {

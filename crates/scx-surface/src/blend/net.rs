@@ -1851,13 +1851,14 @@ fn knot(
         let origin = s.centre - Point3::ORIGIN;
         (s, x, origin)
     };
-    let lines = |a| {
-        if at_spine {
-            knot_lines(blend, t, a, x)
-        } else {
-            OFF_LINES
-        }
-    };
+    // a foot on a knot line of its support is read on its side's piece at any knot, not only at
+    // the spine's (the pin's `sm_FeetOnKnots`, asked at every point its net solves): read off
+    // the line, Newton's root of the system on the other piece leaves the home piece, the
+    // series is not reached, and the difference's step spans the rail's turn (row PF6126: the
+    // seam of an ellipse's wall, where the run starts and ends)
+    let lines = |a| knot_lines(blend, t, a, x);
+    let above = lines(Approach::Above);
+    let two_sided = at_spine || on_a_line(above);
     // A chamfer held from the edge (`Size::Chords`, row PF5145) holds its distances at the
     // station's feet, and the system's series holds them there too: its `t`-derivative
     // leaves out how they move with the feet, 2.4e-3 of the knot's derivative on the hell
@@ -1865,15 +1866,12 @@ fn knot(
     // where a foot stands on a knot line at a spine knot (row PF4559); the series that
     // carries the held distances' change is row PF5247's follow-up.
     let held = matches!(blend.size(), Size::Chords(_));
-    if held
-        && !proved
-        && !(at_spine && (on_a_line(lines(Approach::Above)) || on_a_line(lines(Approach::Below))))
-    {
+    if held && !proved && !(at_spine && (on_a_line(above) || on_a_line(lines(Approach::Below)))) {
         return sampled_knot(blend, layout, t, &near, x, memo, how);
     }
-    let mut side = |a| series_side(blend, layout, t, x, origin, a, lines(a), proved, memo);
-    if let Some((q, after)) = side(Approach::Above) {
-        if !at_spine {
+    let mut side = |a, on| series_side(blend, layout, t, x, origin, a, on, proved, memo);
+    if let Some((q, after)) = side(Approach::Above, above) {
+        if !two_sided {
             return Ok(Knot {
                 t,
                 x,
@@ -1882,7 +1880,7 @@ fn knot(
                 before: None,
             });
         }
-        if let Some((_, before)) = side(Approach::Below) {
+        if let Some((_, before)) = side(Approach::Below, lines(Approach::Below)) {
             return Ok(Knot {
                 t,
                 x,
@@ -1959,15 +1957,14 @@ fn on_a_line(lines: Lines) -> bool {
 
 /// The feet of the station `x` at `t` on a knot line of their support, with the side each is
 /// read on from `approach` ([`station::feet_on_lines`] to the knot's series order): the
-/// side the feet's derivative along `t` there moves them into, read from the series about
-/// the point ([`point_over`]); none where that is not reached.
+/// side the feet's derivative along `t` there moves them into, which the station's equations
+/// give at the feet themselves ([`Blend::sampled_rate`], only its sign read); none where that
+/// is not reached. Read from the series about Newton's root of the system on the feet's own
+/// piece, it was not reached where that root lies a rounding past the line, the one place
+/// the side is asked (row PF6126).
 fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
-    station::feet_on_lines(blend, x, approach, KNOT_ORDER, || {
-        let ov = point_over(blend, t, approach, x, OFF_LINES)?;
-        let homes = station::homes_on(x, OFF_LINES);
-        let spine = spine_series(blend, Ivl::from(t), approach);
-        let rate = feet_series(blend, homes, &spine, &ov, 2).ok()?;
-        Some(rate.map(|s| s.at(1).mid()))
+    station::feet_on_lines(blend, t, x, approach, KNOT_ORDER, || {
+        blend.sampled_rate(t, x, approach)
     })
 }
 
@@ -2983,7 +2980,8 @@ fn closing_controls_over(
     } else {
         Approach::Above
     };
-    let lines = station::feet_on_lines(blend, home, toward, 2, || Some(duv.map(Ivl::mid)));
+    let lines =
+        station::feet_on_lines(blend, ts.mid(), home, toward, 2, || Some(duv.map(Ivl::mid)));
     let f = station::feet_over_run(blend, ts, uv, duv, home, lines)?;
     let [c1, c2] = f.centres;
     let [r1, _] = f.radii;

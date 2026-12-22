@@ -99,81 +99,180 @@ pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [b
     })
 }
 
-/// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
-/// where its second partials may differ on the line's two sides: where it is at most `C1`,
-/// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the
-/// normal's derivative reads `S`'s second partials, so across such a line the feet's uv
-/// derivative along `t` may take two values though the rail runs on smoothly on the surface:
-/// a face's rim, past which its support runs on as its ruled extension, or a simple knot of a
-/// quadratic support (t2 1218zzBQ, row PF5616). Each knot's multiplicity is counted in one
-/// pass over the knot vector.
-fn creases(blend: &Blend) -> [(usize, Vec<f64>); 4] {
-    let lines = |s: usize, axis: ParamAxis| -> (usize, Vec<f64>) {
-        let Some(Surface::Nurbs(n)) = blend.supports().get(s).map(super::Support::surface) else {
-            return (s, Vec::new());
-        };
-        let kv = n.knot_vector(axis);
-        let (d, p) = (kv.domain(), kv.degree());
-        let out = kv
-            .knots()
-            .chunk_by(|a, b| a == b)
-            .filter(|run| run.len() + 2 > p)
-            .filter_map(|run| run.first().copied())
-            .filter(|&k| k > d.min() && k < d.max())
-            .collect();
-        (s, out)
+/// The knot vector unknown `i`'s (`u1, v1, u2, v2`) support has along it, where that is a
+/// NURBS surface.
+fn knots_of(blend: &Blend, i: usize) -> Option<&KnotVector> {
+    let Surface::Nurbs(n) = blend.supports().get(i / 2)?.surface() else {
+        return None;
     };
-    [
-        lines(0, ParamAxis::U),
-        lines(0, ParamAxis::V),
-        lines(1, ParamAxis::U),
-        lines(1, ParamAxis::V),
-    ]
+    Some(n.knot_vector(if i.is_multiple_of(2) {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    }))
 }
 
-/// Per unknown (`u1, v1, u2, v2`), the interior knot of its NURBS support nearest the
-/// foot's coordinate in `x` within the pin's margin ([`super::station::on_knot`], the pin's
-/// `sm_FeetOnKnots`), and whether its line is a crease ([`creases`]: the feet's derivative
-/// along `t` may take two values there, one per piece). A coordinate equal to a knot is
-/// within the margin. `None` where no knot is that near (row PF5616, t2 1218zzDV).
+/// Whether `k` is an interior knot of `kv`: neither end of its domain, where the end span's
+/// polynomial runs on.
+fn interior(kv: &KnotVector, k: f64) -> bool {
+    let d = kv.domain();
+    d.min() < k && k < d.max()
+}
+
+/// How often the knot `k` stands in `kv`.
+fn multiplicity(kv: &KnotVector, k: f64) -> usize {
+    let ks = kv.knots();
+    ks.partition_point(|&q| q <= k) - ks.partition_point(|&q| q < k)
+}
+
+/// Whether the second partials of a NURBS support may differ on the two sides of its interior
+/// knot line `k`: where it is at most `C1`, the knot's multiplicity plus two above the
+/// degree. The round's centre is `S + r n`, and the normal's derivative reads `S`'s second
+/// partials, so across such a line, a crease, the feet's uv derivative along `t` may take two
+/// values though the rail runs on smoothly on the surface: a face's rim, past which its
+/// support runs on as its ruled extension, or a simple knot of a quadratic support (t2
+/// 1218zzBQ, row PF5616).
+fn creased(kv: &KnotVector, k: f64) -> bool {
+    interior(kv, k) && multiplicity(kv, k) + 2 > kv.degree()
+}
+
+/// Whether the partials to `order` of unknown `i`'s support differ on the two sides of its
+/// knot line `k`, `C^(p - multiplicity)` there.
+pub(super) fn breaks_to(blend: &Blend, i: usize, k: f64, order: usize) -> bool {
+    knots_of(blend, i).is_some_and(|kv| order + multiplicity(kv, k) > kv.degree())
+}
+
+/// The interior knot of `kv` nearest `a` and the shorter of the two spans beside it.
+fn nearest(kv: &KnotVector, a: f64) -> Option<(f64, f64)> {
+    let ks = kv.knots();
+    let above = ks.partition_point(|&q| q < a);
+    let k = [above.checked_sub(1), Some(above)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| ks.get(j).copied())
+        .filter(|&k| interior(kv, k))
+        .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()))?;
+    let low = ks.partition_point(|&q| q < k).checked_sub(1);
+    let below = ks.get(low?)?;
+    let next = ks.get(ks.partition_point(|&q| q <= k))?;
+    Some((k, (k - below).min(next - k)))
+}
+
+/// Per unknown (`u1, v1, u2, v2`), the interior knot of its NURBS support on whose line the
+/// foot of the station `x` at `t` stands: the ONE answer to that question for the net's
+/// knots, a sampled rate, the end of a sampled step and the start of the next, so they name
+/// the same line (row PF6126, t2 1221zzXC).
+///
+/// It is the knot nearest the coordinate, where the two are apart by no more than
+/// - `1e-9` of the shorter span beside the knot: the pin's margin (`sm_FeetOnKnots`,
+///   `1e-9 (1 + |k|)`) in the line's own units, so it does not grow with the parameter's
+///   origin; or
+/// - how far the coordinate itself is uncertain ([`super::station::uncertainty`]), and less
+///   than half that span, so the foot stands by no other line;
+///
+/// and never by more than the pin's margin. The uncertainty is asked only between the two
+/// margins, a foot hard by a line or a parameter far from its origin.
+pub(super) fn lines_at(blend: &Blend, t: f64, x: [f64; 4]) -> [Option<f64>; 4] {
+    let mut unsure = None;
+    core::array::from_fn(|i| {
+        let a = at(x, i);
+        let (k, span) = nearest(knots_of(blend, i)?, a)?;
+        let apart = (a - k).abs();
+        let near = apart <= 1e-9 * span
+            || apart < 0.5 * span
+                && apart
+                    <= at(
+                        *unsure.get_or_insert_with(|| station::uncertainty(blend, t, x)),
+                        i,
+                    );
+        // (a coordinate that is no number stands on no line)
+        (near && apart <= station::on_knot(k)).then_some(k)
+    })
+}
+
+/// [`lines_at`], each with whether its line is a crease ([`creased`]: the feet's derivative
+/// along `t` may take two values there, one per piece; row PF5616, t2 1218zzDV).
 ///
 /// Scope (t2 1218zzEV): ONE line per coordinate, the nearest; [`super::Blend::feet_sides`]
 /// classifies the foot against it alone, and an identified contact may name another line
-/// for its unknown in its place. Other knots within the margin are not classified: the
-/// enclosures still refuse a box that meets one of them ([`super::station::offsets_on`]
-/// reads each foot in its home span, past the classified line only), so they guard the
-/// home span rather than choose a piece.
-pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
-    let creased = creases(blend);
-    let mut out = [None; 4];
-    for (s, support) in blend.supports().iter().enumerate() {
-        let Surface::Nurbs(n) = support.surface() else {
+/// for its unknown in its place. Other knots near by are not classified: the enclosures still
+/// refuse a box that meets one of them ([`super::station::offsets_on`] reads each foot in its
+/// home span, past the classified line only), so they guard the home span rather than choose
+/// a piece.
+pub(super) fn knots_near(blend: &Blend, t: f64, x: [f64; 4]) -> [Option<(f64, bool)>; 4] {
+    let lines = lines_at(blend, t, x);
+    core::array::from_fn(|i| {
+        let k = lines.get(i).copied().flatten()?;
+        Some((k, is_crease(blend, i, k)))
+    })
+}
+
+/// [`super::Blend::crease_between`]: the first crease crossed from the station `from` at `t`
+/// to `to`, by the share of the way, but for the one line `from`'s foot stands on
+/// ([`lines_at`]). A line the support turns across at `from`'s foot is none of these: there
+/// the ball passes from one piece to the other at a joint of its own
+/// ([`super::Blend::rail_joint_sampled`], which asks the same test), looked for from a knot
+/// before the line.
+pub(super) fn crease_between(
+    blend: &Blend,
+    t: f64,
+    from: [f64; 4],
+    to: [f64; 4],
+) -> Option<(usize, f64)> {
+    let mut on = None;
+    let mut best: Option<(f64, (usize, f64))> = None;
+    for i in 0..4 {
+        let (a, b) = (at(from, i), at(to, i));
+        let Some(kv) = knots_of(blend, i).filter(|_| a != b) else {
             continue;
         };
-        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
-            let i = 2 * s + c;
-            let a = at(x, i);
-            let kv = n.knot_vector(axis);
-            let dom = kv.domain();
-            let nearest = kv
-                .knots()
-                .iter()
-                .copied()
-                .filter(|&k| dom.min() < k && k < dom.max())
-                .filter(|&k| (a - k).abs() <= station::on_knot(k))
-                .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()));
-            if let (Some(k), Some(slot)) = (nearest, out.get_mut(i)) {
-                let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&k));
-                *slot = Some((k, crease));
+        let ks = kv.knots();
+        let (lo, hi) = (a.min(b), a.max(b));
+        let ks = ks
+            .get(ks.partition_point(|&q| q < lo)..ks.partition_point(|&q| q <= hi))
+            .unwrap_or_default();
+        let meets = |k: f64, on: &mut Option<[Option<f64>; 4]>| {
+            creased(kv, k)
+                && on
+                    .get_or_insert_with(|| lines_at(blend, t, from))
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    != Some(k)
+                && !turns_at(blend, i, k, at(from, i ^ 1))
+        };
+        let first = if a < b {
+            ks.iter().copied().find(|&k| meets(k, &mut on))
+        } else {
+            ks.iter().rev().copied().find(|&k| meets(k, &mut on))
+        };
+        if let Some(k) = first {
+            let share = (k - a) / (b - a);
+            if best.is_none_or(|(s, _)| share < s) {
+                best = Some((share, (i, k)));
             }
         }
     }
-    out
+    best.map(|(_, line)| line)
 }
 
-/// Whether the knot `k` of unknown `i`'s support is one of its creases ([`creases`]).
+/// Whether unknown `i`'s support turns across its knot line `k` at the foot's other
+/// coordinate `other` ([`scx_nurbs_surface::NurbsSurface::turns_across`]).
+fn turns_at(blend: &Blend, i: usize, k: f64, other: f64) -> bool {
+    let axis = if i.is_multiple_of(2) {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    };
+    blend
+        .supports()
+        .get(i / 2)
+        .is_some_and(|s| matches!(s.surface(), Surface::Nurbs(n) if n.turns_across(axis, k, other)))
+}
+
+/// Whether the knot `k` of unknown `i`'s support is a crease ([`creased`]).
 pub(super) fn is_crease(blend: &Blend, i: usize, k: f64) -> bool {
-    creases(blend).get(i).is_some_and(|(_, ks)| ks.contains(&k))
+    knots_of(blend, i).is_some_and(|kv| creased(kv, k))
 }
 
 /// `x`'s `i`th value (`NaN` past its end).
