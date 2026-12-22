@@ -326,7 +326,9 @@
 //! speeds and partials), so the strips, the bands and the asks are of the same points
 //! (PF1579). A blend face whose pair shares an edge it parts from slowly (a smooth joint, as
 //! a blend meets its supports) is asked as its net only where the bands along every such
-//! edge are proved, so no ask runs along the joint; otherwise it is still refused: asked
+//! edge are proved, so no ask runs along the joint (an edge near tangent at its middle that
+//! the faces leave as a crease at an end is no such joint, row `PF6383`); otherwise it is
+//! still refused: asked
 //! whole as nets, those pairs ran to the budget (1207 after-boss round 1.7 s -> 154 s, two
 //! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
 //! PF1487).
@@ -2260,9 +2262,15 @@ fn pair<'n, 'b: 'n>(
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
         // shared edges and their bands before anything is asked (PF1501, PF1579).
-        let unbanded = slow_edges
-            .iter()
-            .any(|e| !bands.iter().any(|(b, _)| b == e));
+        // An edge the faces leave as a crease at an end is near tangent at its middle only: no
+        // ask runs along it.
+        // perf: such a pair was refused at once; now its nets are asked (row PF6383)
+        let unbanded = slow_edges.iter().any(|&e| {
+            !bands.iter().any(|(b, _)| *b == e)
+                && !body
+                    .edge(e)
+                    .is_some_and(|x| crate::creased_at_an_end(x, [ia, ib], zone))
+        });
         let (sa, sb) = match Asked::of_pair(unbanded) {
             Asked::BlendAsNet => (&*nets[0], &*nets[1]),
             Asked::AsIs => (a.surface(), b.surface()),

@@ -793,7 +793,7 @@ pub(crate) enum Fold {
 /// (no tangent or normal at the middle, a use with no pcurve) or the pair has not one use
 /// each on the edge.
 pub(crate) fn fold(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<Fold> {
-    let (tan, fins) = leavings_of(edge, pair, zone)?;
+    let (tan, fins) = leavings_of(edge, pair, zone, middle(edge)?)?;
     let [a, b] = fins[..] else {
         return None;
     };
@@ -813,7 +813,7 @@ pub(crate) fn fold(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<Fold>
 /// crease or a smooth joint (a [`Fold::Apart`]), in `(TIED, PI]`, read on their two fins as
 /// [`fold`] reads them; `None` for a fold or an edge whose leaving cannot be read.
 pub(crate) fn parting(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<f64> {
-    let (tan, fins) = leavings_of(edge, pair, zone)?;
+    let (tan, fins) = leavings_of(edge, pair, zone, middle(edge)?)?;
     let [a, b] = fins[..] else {
         return None;
     };
@@ -825,34 +825,67 @@ pub(crate) fn parting(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<f6
 /// their edge to be a smooth joint ([`Fold::Apart`]): about 6 degrees.
 pub(crate) const SMOOTH: f64 = 0.1;
 
-/// The [`Leaving`]s of the faces `pair`'s fins on `edge` (module doc of [`fold`]), in the
-/// edge's order, with the unit tangent: one use of each face, or `None`.
-fn leavings_of(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
+/// Whether the faces `pair` leave `edge` as a crease at either of its ends: apart, and not
+/// within [`SMOOTH`] of a straight angle. An edge [`fold`] reads as a smooth joint at its middle
+/// and this as a crease at an end is near tangent there only, not a joint along which the faces
+/// part at second order (a crease's turn cut off as an edge of its own, row `PF6383`).
+pub(crate) fn creased_at_an_end(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> bool {
+    let EdgeShape::Curve { interval: on, .. } = edge.shape() else {
+        return false;
+    };
+    [on.min(), on.max()].into_iter().any(|at| {
+        let Some((tan, fins)) = leavings_of(edge, pair, zone, at) else {
+            return false;
+        };
+        let [a, b] = fins[..] else {
+            return false;
+        };
+        let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d)).abs();
+        theta > TIED && theta < core::f64::consts::PI - SMOOTH
+    })
+}
+
+/// The middle of `edge`'s interval, where its faces' leavings are read; `None` with no curve.
+fn middle(edge: Edge<'_>) -> Option<f64> {
+    let EdgeShape::Curve { interval: on, .. } = edge.shape() else {
+        return None;
+    };
+    Some(0.5 * (on.min() + on.max()))
+}
+
+/// The [`Leaving`]s of the faces `pair`'s fins on `edge` (module doc of [`fold`]) at the
+/// parameter `at`, in the edge's order, with the unit tangent: one use of each face, or `None`.
+fn leavings_of(
+    edge: Edge<'_>,
+    pair: [FaceId; 2],
+    zone: f64,
+    at: f64,
+) -> Option<(Vec3, Vec<Leaving>)> {
     let [a, b] = pair;
     let mine = |f: FaceId| edge.uses().filter(|u| u.face().id() == f).count();
     if a == b || mine(a) != 1 || mine(b) != 1 {
         return None;
     }
-    let (tan, fins) = leavings_where(edge, zone, |f| f == a || f == b)?;
+    let (tan, fins) = leavings_where(edge, zone, at, |f| f == a || f == b)?;
     (fins.len() == 2).then_some((tan, fins))
 }
 
 /// Each fin's [`Leaving`] at the middle of `edge`'s interval, in the edge's order, with the
 /// unit tangent there; `None` where one cannot be read.
 fn leavings(edge: Edge<'_>, zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
-    leavings_where(edge, zone, |_| true)
+    leavings_where(edge, zone, middle(edge)?, |_| true)
 }
 
-/// [`leavings`] of the fins whose face `keep` takes.
+/// [`leavings`] at the parameter `s`, of the fins whose face `keep` takes.
 fn leavings_where(
     edge: Edge<'_>,
     zone: f64,
+    s: f64,
     keep: impl Fn(FaceId) -> bool,
 ) -> Option<(Vec3, Vec<Leaving>)> {
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
         return None;
     };
-    let s = 0.5 * (interval.min() + interval.max());
     let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
     let rho = gaps::reach_mm(edge.accuracy(), zone);
     let mut fins = Vec::with_capacity(edge.fins().len());
