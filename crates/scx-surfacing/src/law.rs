@@ -48,7 +48,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Degenerate, PlanarError};
 use scx_stitch::{NoItems, StitchError, Want, stitch};
 use scx_surface::Surface;
-use scx_surface::ruled_strip::{Reach, far_tolerance, ruling_angle, up_to_target};
+use scx_surface::ruled_strip::{
+    Reach, Refused, Toward, far_tolerance, first_length, ruling_angle, up_to_target,
+};
 
 use crate::ruled::{RuledStrip, Rulings, StripError, StripRefusal, ruled_strip_close};
 
@@ -348,8 +350,8 @@ fn sewn_to(
 /// strip away (the pin's `folds` in `law_up_to`): a shorter strip may not. A planar strip
 /// whose far edge has shrunk to a point (its face's profile refused with a segment too
 /// short) is one built so near its fold that it can't be: the pin's length search takes any
-/// strip that fails in its bisection as folded, and [`up_to_target`] asks the caller to name
-/// that failure here.
+/// strip that fails in its bisection as folded, and it is named here, so that any other failure
+/// ends [`law_up_to`]'s search wherever it is met.
 const fn folds(e: &LawError) -> bool {
     matches!(
         e,
@@ -368,16 +370,18 @@ const fn folds(e: &LawError) -> bool {
 /// The sheet `body` with its boundary `edges` (one chain) extended by the law strip at `angle`
 /// up to `tool`: a plane, a face's surface (over its whole domain) or a sheet such as sketch
 /// curves swept along their normal (the pin's `extend_surface` in `ExtendMode::Law` up to a
-/// `SplitTool`, its `law_up_to`). The strip is built [`REACH`] body sizes long, trimmed by the
+/// `SplitTool`, its `law_up_to`). The strip is built first a little past the least length that
+/// can reach the tool ([`first_length`]), at most [`REACH`] body sizes long, trimmed by the
 /// tool keeping the piece on the edges (each edge's middle picks it), and stitched to `body`
 /// as [`law_extend`] stitches it; `body` itself is never cut.
 ///
 /// A strip the tool misses, wholly or in part (a piece of the strip's far edge is still in
-/// the piece kept), is refused [`LawRefusal::Missed`]. Where the long strip folds over itself
+/// the piece kept), is lengthened, and refused [`LawRefusal::Missed`] at the longest. Where the
+/// strip folds over itself
 /// (or its corners cut a strip away) a shorter one is built by the pin's length search
 /// ([`up_to_target`]): only a target the strip reaches before it folds is taken, else
-/// [`LawRefusal::FoldsBefore`]. That search builds strips of other lengths after a fold
-/// refusal: the pin's retry, ported as written, and the result owes [`Owed::PinRetry`] when
+/// [`LawRefusal::FoldsBefore`]. That search builds strips of other lengths after a miss or a
+/// fold refusal: the pin's retry, ported as written, and the result owes [`Owed::PinRetry`] when
 /// it ran more than one strip (RD62).
 ///
 /// # Errors
@@ -385,7 +389,8 @@ const fn folds(e: &LawError) -> bool {
 /// - [`LawRefusal`]: the angle, no edges, an edge between two faces or of a hole, a miss, a
 ///   fold before the target, a strip that does not join along every edge.
 /// - [`LawError::Strip`] as [`ruled_strip_close`] refuses other than by folding.
-/// - [`LawError::Trim`] as [`trim_by`] fails other than by a refusal (a refusal is a miss).
+/// - [`LawError::Trim`] as [`trim_by`] fails, but by a refusal a strip of another length may not
+///   meet (the tool does not cut this one, or meets it in a sliver): that is a miss.
 /// - [`LawError::Stitch`] as [`stitch`] refuses.
 pub fn law_up_to(
     body: &Brep,
@@ -396,10 +401,36 @@ pub fn law_up_to(
 ) -> Result<Done<NoItems>, LawError> {
     let ruled = picked(body, edges, angle)?;
     let reach = size_of(body).max(1e-6) * REACH;
-    up_to_tools(body, edges, ruled, &[tool], reach, cx)
+    let from = middles(body, edges)?;
+    let first = first_length(&from, toward(tool), size_of(body).max(1e-6), reach);
+    up_to_tools(body, edges, ruled, &[tool], (first, reach), cx)
 }
 
-/// [`law_up_to`] with the strip built up to `reach` long and cut by each of `tools` in turn,
+/// The middle of each of `edges` of `body`.
+fn middles(body: &Brep, edges: &[EdgeId]) -> Result<Vec<Point3>, LawError> {
+    edges
+        .iter()
+        .map(|&e| {
+            scx_bodyq::edge_middle(body, e).ok_or(LawError::Refused(LawRefusal::NotBoundary(e)))
+        })
+        .collect()
+}
+
+/// Where a strip up to `tool` is measured to for its first length ([`first_length`]; the pin's
+/// `toward_tool`): a plane itself, a sheet by its bounds; `None` for a curved surface over its
+/// whole domain, built at the longest first.
+fn toward(tool: Tool<'_>) -> Option<Toward> {
+    match tool {
+        Tool::Surface(Surface::Plane(p)) => Some(Toward::Plane {
+            origin: p.frame().origin(),
+            normal: p.frame().z().as_vec(),
+        }),
+        Tool::Surface(_) => None,
+        Tool::Sheet { sheet, .. } => sheet.bounding_box().map(Toward::Box),
+    }
+}
+
+/// [`law_up_to`] with the strip built `first` long first, up to `longest`, and cut by each of `tools` in turn,
 /// keeping the piece on the edges, so that it stops where it first meets one of them (the
 /// pin's `law_up_to_tools`). With several tools, one that no longer crosses the strip
 /// (another cut it shorter) cuts nothing; a strip one of them misses in part, after all the
@@ -409,17 +440,12 @@ fn up_to_tools(
     edges: &[EdgeId],
     ruled: f64,
     tools: &[Tool<'_>],
-    reach: f64,
+    (first, longest): (f64, f64),
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, LawError> {
     let mark = cx.scratch.owed_mark();
     let size = size_of(body);
-    let on_edges: Vec<Point3> = edges
-        .iter()
-        .map(|&e| {
-            scx_bodyq::edge_middle(body, e).ok_or(LawError::Refused(LawRefusal::NotBoundary(e)))
-        })
-        .collect::<Result<_, _>>()?;
+    let on_edges = middles(body, edges)?;
     let ends = edge_ends(body, edges);
     let mut tries = 0_usize;
     let attempt = |length: f64| -> Result<Option<Brep>, LawError> {
@@ -436,7 +462,7 @@ fn up_to_tools(
                 {
                     continue;
                 }
-                Err(BooleanError::Refused(_)) => return Ok(None),
+                Err(BooleanError::Refused(why)) if !of_the_input(&why) => return Ok(None),
                 Err(e) => return Err(LawError::Trim(e)),
             };
             cut = Some(match cut {
@@ -456,8 +482,16 @@ fn up_to_tools(
         }
         Ok(Some(cut.body))
     };
-    // The pin's own retry (RD62): strips of other lengths after a fold refusal.
-    let reached = up_to_target(reach, attempt, folds)?;
+    let classify = |e: &LawError| {
+        if folds(e) {
+            Refused::TooLong { largest: None }
+        } else {
+            Refused::Ends
+        }
+    };
+    // The pin's own retry (RD62): strips of other lengths after a miss or a fold refusal.
+    // perf: a target missed is tried at each doubling up to the longest strip, as the pin does.
+    let reached = up_to_target(first, longest, attempt, classify)?;
     if tries > 1 {
         cx.scratch.owe(Owed::PinRetry, None);
     }
@@ -467,6 +501,25 @@ fn up_to_tools(
         Reach::Folded => return refused(LawRefusal::FoldsBefore),
     };
     sewn_to(body, &cut, edges.len(), mark, cx)
+}
+
+/// Whether a trim's refusal is of what it was given, not of where the tool meets a strip this
+/// long: a body of another document, an operand that is not a sheet or not in the plane, a pick
+/// that is missing, not finite, or on the cut (the picks are the edges' middles, which no length
+/// moves: the tool passes through the edge there). A strip of another length is refused too, so
+/// it is told as it is, never as a miss.
+const fn of_the_input(why: &BooleanRefusal) -> bool {
+    matches!(
+        why,
+        BooleanRefusal::OtherDocument { .. }
+            | BooleanRefusal::NotCoplanarSheet { .. }
+            | BooleanRefusal::Trim(
+                TrimRefusal::NotSheet(_)
+                    | TrimRefusal::NoPicks
+                    | TrimRefusal::NotFinite(_)
+                    | TrimRefusal::AmbiguousPick(_)
+            )
+    )
 }
 
 /// The points at the ends of `edges` of `body`.
@@ -576,26 +629,19 @@ const fn refused_<T>(r: LawRefusal) -> Result<T, LawError> {
     refused(r)
 }
 
-/// A strip's attempt as the pin's length search sees it: a fold (or, once some strip was
-/// built, any failure: the pin's bisection takes every failure as folding), or a failure that
-/// ends the search.
-enum Probe {
-    Fold,
-    Fail(LawError),
-}
-
 /// The sheet `body` with its boundary `edges` (one chain) extended by the law strip at `angle`
 /// up to the whole body `target`, stopped where it first runs into `target`'s faces as they are,
 /// never extended (the pin's `extend_surface` in `ExtendMode::Law` up to `UpToBody`, its
-/// `law_up_to_body`): the strip built long enough to pass all of `target` ([`reach_of`]) and
+/// `law_up_to_body`): the strip built first a little past the least length that can reach
+/// `target`'s bounds ([`first_length`]), at most long enough to pass all of it ([`reach_of`]), and
 /// stitched to `body` ([`law_extend`]), then stopped by [`stop_extension`], keeping the pieces
 /// `body`'s faces lie in. `body` itself is never cut (the stop refuses a target that cuts it).
 ///
 /// A strip that meets no face of the target from in front is refused [`LawRefusal::Missed`]. Where the
 /// long strip folds over itself, the pin's length search ([`up_to_target`], RD62, as
 /// [`law_up_to`]) builds shorter ones: only a target the strip reaches before it folds is
-/// taken, else [`LawRefusal::FoldsBefore`]. As in the pin, once some strip was built every
-/// later failure counts as folding in the search, and the first refusal of the stop is told
+/// taken, else [`LawRefusal::FoldsBefore`]. As in the pin, every failure of its bisection
+/// counts as folding ([`Refused::Other`]), and the first refusal of the stop is told
 /// instead of a miss or a fold, unless a strip found later is cut ([`reached_body`]). A stop,
 /// a spent budget or a defect, the stop's or one nested in a strip's maker, ends the search
 /// wherever it happens and is told as it is ([`ends_search`]): never a fold or a miss.
@@ -650,33 +696,21 @@ pub fn law_up_to_body(
     let mut refused: Option<LawError> = None;
     // The longest strip that was built and that the body missed in part.
     let mut longest_missed: Option<f64> = None;
-    let mut built = false;
     let mut tries = 0_usize;
-    let attempt = |length: f64| -> Result<Option<Done<NoItems>>, Probe> {
+    let attempt = |length: f64| -> Result<Option<Done<NoItems>>, LawError> {
         tries += 1;
         cx.trace.event(Event::Phase("law.strip"));
-        let probe = |e: LawError, built: bool| {
-            if ends_search(&e) {
-                Probe::Fail(e)
-            } else if built || folds(&e) {
-                Probe::Fold
-            } else {
-                Probe::Fail(e)
-            }
-        };
-        let was = built;
         let long = strip(body, edges, ruled, length, cx)
             .and_then(|s| {
                 let m = cx.scratch.owed_mark();
                 sewn_to(body, &s, edges.len(), m, cx)
             })
-            .map_err(|e| probe(noted(&mut refused, e, false), was))?;
+            .map_err(|e| noted(&mut refused, e, false))?;
         let tol = far_tolerance(size, length);
         let (seeds, far, ruling) = seeds_and_far(&long.body, &long.changes, &ends, tol);
         let along = if one_way { ruling } else { None };
         let stopped = stop_extension(&long.body, body, &seeds, &far, along, target, cx)
-            .map_err(|e| probe(noted(&mut refused, LawError::Stop(e), true), was))?;
-        built = true;
+            .map_err(|e| noted(&mut refused, LawError::Stop(e), true))?;
         Ok(match stopped {
             Stop::Clear { .. } => {
                 cx.trace.event(Event::Phase("law.missed"));
@@ -705,17 +739,25 @@ pub fn law_up_to_body(
             }
         })
     };
-    // The pin's own retry (RD62): strips of other lengths after a fold refusal.
-    let reached = up_to_target(reach, attempt, |p| matches!(p, Probe::Fold));
+    let classify = |e: &LawError| {
+        if ends_search(e) {
+            Refused::Ends
+        } else if folds(e) {
+            Refused::TooLong { largest: None }
+        } else {
+            Refused::Other
+        }
+    };
+    let toward = target.bounding_box().map(Toward::Box);
+    let first = first_length(&middles(body, edges)?, toward, size.max(1e-6), reach);
+    // The pin's own retry (RD62): strips of other lengths after a miss or a fold refusal.
+    // perf: a target missed in part is tried at each doubling up to the longest strip, as the
+    // pin does.
+    let reached = up_to_target(first, reach, attempt, classify);
     if tries > 1 {
         cx.scratch.owe(Owed::PinRetry, None);
     }
-    let reached = match reached {
-        Ok(r) => r,
-        Err(Probe::Fail(e)) => return Err(e),
-        // `up_to_target` passes on only what is not a fold.
-        Err(Probe::Fold) => Reach::Folded,
-    };
+    let reached = reached?;
     // Missed, or folded past a strip the body missed in part, the stop refusing none.
     let short = matches!(reached, Reach::Missed | Reach::Folded) && refused.is_none();
     let mut done = match (reached_body(reached, refused), longest_missed) {
@@ -786,7 +828,7 @@ fn law_past_the_body(
         .filter_map(|m| target.face(m.face))
         .map(|f| Tool::Surface(f.surface()))
         .collect();
-    let out = up_to_tools(body, edges, ruled, &tools, reach, cx).map_err(|e| match e {
+    let out = up_to_tools(body, edges, ruled, &tools, (reach, reach), cx).map_err(|e| match e {
         LawError::Refused(LawRefusal::Missed) => LawError::Refused(LawRefusal::RunsPast),
         e => e,
     })?;

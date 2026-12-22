@@ -17,7 +17,7 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_boolean::Tool;
+use scx_boolean::{BooleanError, BooleanRefusal, Tool, TrimRefusal};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, area};
@@ -638,8 +638,9 @@ fn retried(b: &Brep) -> bool {
 }
 
 /// The pin's length search (RD62) is recorded on the result only where it ran more than one
-/// strip: the plane x = 17 cuts the first, 500 mm strip (no retry); up to z = 0.5 the notch's
-/// long strip has its corners cut a strip away and shorter ones are built (the retry).
+/// strip: the plane x = 17 cuts the first, 8.75 mm strip (no retry); up to z = 0.5 the notch's
+/// first strip, 1.41 mm (a tenth of its diagonal), is past 1 / cos 30 = 1.155, where its corners
+/// cut the 2 mm strip away, and shorter ones are built (the retry).
 #[test]
 fn a_law_extension_up_to_records_the_pins_length_search() {
     let s = square();
@@ -1082,4 +1083,175 @@ fn a_law_extension_at_a_right_angle_stands_along_the_normal() {
         let far = if z > 0.0 { hi.z } else { lo.z };
         assert!((far - z).abs() < 1e-9, "{deg}: {lo:?} {hi:?}");
     }
+}
+
+/// The plane sheet in x = `x` over y in `y`, z -20..20.
+fn upright(x: f64, y: [f64; 2]) -> Brep {
+    let r = Region::new(
+        polygon(&[(y[0], -20.0), (y[1], -20.0), (y[1], 20.0), (y[0], 20.0)]),
+        Vec::new(),
+        Document::default().resolution(),
+    )
+    .unwrap();
+    let at = Frame::new(
+        p(x, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    with_cx(|cx| scx_make::sheet(&[r], &at, cx)).unwrap().body
+}
+
+/// `a` and `b` as the two pieces of one sheet.
+fn beside(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| scx_stitch::gather(&[a, b], cx)).unwrap().body
+}
+
+fn up_to_sheet(b: &Brep, edges: &[EdgeId], deg: f64, sheet: &Brep) -> Result<Brep, LawError> {
+    let facing = sheet.faces().next().unwrap().id();
+    up_to(b, edges, deg, Tool::Sheet { sheet, facing })
+}
+
+/// `out` is the square with one strip on its edge x = 10 that ends whole on x = `x`: the square
+/// kept as it was, the strip's two far corners on the target at y = 0 and 10, no edge past it,
+/// every edge beyond x = 10 that bounds the sheet a side of the strip or on the target.
+fn ends_whole_on(out: &Brep, x: f64) {
+    assert!(rel(area_of(out), 10.0 * x) < 1e-9, "{}", area_of(out));
+    assert_eq!(out.faces().len(), 2);
+    let corners: Vec<Point3> = out.vertices().map(scx_brep::Vertex::point).collect();
+    for q in [
+        (0.0, 0.0),
+        (0.0, 10.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (x, 0.0),
+        (x, 10.0),
+    ] {
+        let q = p(q.0, q.1, 0.0);
+        assert!(corners.iter().any(|c| c.distance(q) < 1e-9), "{q:?}");
+    }
+    assert_eq!(corners.len(), 6);
+    let (lo, hi) = vertex_box(out);
+    assert!(
+        lo.x.abs() < 1e-9 && (hi.x - x).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    let far: Vec<_> = out
+        .edges()
+        .filter(|e| e.fins().len() == 1)
+        .filter(|e| {
+            e.ends()
+                .into_iter()
+                .all(|v| (out.vertex(v).unwrap().point().x - x).abs() < 1e-9)
+        })
+        .collect();
+    assert_eq!(far.len(), 1);
+    assert_eq!(out.edges().filter(|e| e.fins().len() == 2).count(), 1);
+}
+
+/// A nearer sheet x = 13 over part of the edge's width (y 2..8) does not stop the strip: it
+/// runs on to the farther one, x = 17, that crosses it whole. The first strip, 3.75 long (1.25
+/// times the reach to the two sheets' box), meets only the nearer.
+#[test]
+fn a_strip_past_a_nearer_partial_crossing_stops_at_the_farther_whole_one() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let both = beside(&upright(13.0, [2.0, 8.0]), &upright(17.0, [-5.0, 15.0]));
+    ends_whole_on(&up_to_sheet(&s, &e, 0.0, &both).unwrap(), 17.0);
+}
+
+/// Two sheets that each cross the strip whole, x = 17 and x = 400: it stops at the nearer. The
+/// same cut on a strip that passes both (500 long, the search not run) is the same body.
+#[test]
+fn a_strip_stops_at_the_nearer_of_two_whole_crossings_however_long_it_is() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let both = beside(&upright(17.0, [-5.0, 15.0]), &upright(400.0, [-5.0, 15.0]));
+    ends_whole_on(&up_to_sheet(&s, &e, 0.0, &both).unwrap(), 17.0);
+    let long = law(&s, &e, 0.0, 500.0).unwrap();
+    let tool = Tool::Sheet {
+        sheet: &both,
+        facing: both.faces().next().unwrap().id(),
+    };
+    let cut = with_cx(|cx| scx_boolean::trim_by(&long, tool, &[p(5.0, 5.0, 0.0)], cx))
+        .unwrap()
+        .body;
+    ends_whole_on(&cut, 17.0);
+}
+
+/// The quarter cylinder's top arc leaning 30 degrees out, up to z = 22: the short strip's cut is
+/// the 500 long strip's, though each is fitted at its own length. Rulings 2 / cos 30 = 2.309 long,
+/// a quarter frustum of radii 10 and 11.155: pi/4 (21.155) 2.309 more.
+#[test]
+fn a_short_strip_off_an_arc_ends_where_a_long_one_does() {
+    let c = quarter_cylinder();
+    let s = 10.0 * fmath::cos(FRAC_PI_4);
+    let top = [edge_at(&c, p(s, s, 20.0))];
+    let z = plane(p(0.0, 0.0, 22.0), Vec3::new(0.0, 0.0, 1.0));
+    let short = up_to(&c, &top, 30.0, Tool::Surface(&z)).unwrap();
+    let long = law(&c, &top, 30.0, 500.0).unwrap();
+    let cut = with_cx(|cx| scx_boolean::trim_by(&long, Tool::Surface(&z), &[p(s, s, 10.0)], cx))
+        .unwrap()
+        .body;
+    let slant = 2.0 / fmath::cos(30f64.to_radians());
+    let r1 = 10.0 + 2.0 * fmath::tan(30f64.to_radians());
+    let want = 100.0 * PI + FRAC_PI_4 * (10.0 + r1) * slant;
+    for b in [&short, &cut] {
+        assert!(rel(area_of(b), want) < 1e-9, "{} vs {want}", area_of(b));
+        assert!((vertex_box(b).1.z - 22.0).abs() < 1e-9);
+        assert_eq!(b.faces().len(), 2);
+    }
+}
+
+/// A cylinder of radius 5 about the line x = 17 at height `z`, along y -5..15.
+fn roll(z: f64) -> Brep {
+    let d = Document::default();
+    let ring = Polycurve::new(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward)],
+        d.resolution(),
+    )
+    .unwrap();
+    let at = Frame::new(
+        p(17.0, 0.0, z),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    with_cx(|cx| scx_make::extrude_sheet(&ring, &at, scx_make::Span::new(mm(-5.0), mm(15.0)), cx))
+        .unwrap()
+        .body
+}
+
+/// A roll lying on the strip's plane stops the strip along the line it touches it on, x = 17, as
+/// the pin's does (10 x 17 = 170 with the square). A little above the plane it does not meet the
+/// strip: a miss at every length. Sunk 1 into it, it stops the strip where it first crosses,
+/// 3 short of 17 (5, 4, 3).
+#[test]
+fn a_roll_that_touches_the_strip_stops_it_and_one_just_clear_is_a_miss() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    ends_whole_on(&up_to_sheet(&s, &e, 0.0, &roll(5.0)).unwrap(), 17.0);
+    assert_eq!(
+        up_to_sheet(&s, &e, 0.0, &roll(5.001)).err(),
+        Some(LawError::Refused(LawRefusal::Missed))
+    );
+    ends_whole_on(&up_to_sheet(&s, &e, 0.0, &roll(4.0)).unwrap(), 14.0);
+}
+
+/// The plane y = 5 passes through the edge's middle, which picks the piece to keep: either half
+/// of the strip would do, so it is refused as that, never as a miss tried at each length.
+#[test]
+fn a_target_through_the_edges_middle_is_refused_as_ambiguous() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let err = up_to_plane(&s, &e, 0.0, p(0.0, 5.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LawError::Trim(BooleanError::Refused(BooleanRefusal::Trim(
+                TrimRefusal::AmbiguousPick(0)
+            )))
+        ),
+        "{err:?}"
+    );
 }
