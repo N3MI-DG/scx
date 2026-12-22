@@ -7795,7 +7795,7 @@ fn along_far_edge(
     let mut out = [None; 2];
     for (k, (slot, face)) in out.iter_mut().zip(tracer.faces).enumerate() {
         let foot = |s: &Station| s.feet().get(k).copied();
-        let mut far = |foot: Option<Point3>, budget: &mut Budget| {
+        let far = |foot: Option<Point3>, budget: &mut Budget| -> Result<_, TraceError> {
             Ok(match foot {
                 Some(p) => edge_within(tracer.body, face, p, tracer.tol, budget, stop)?
                     .filter(|x| *x != tracer.edge && !asked.contains(x)),
@@ -7858,7 +7858,7 @@ fn parallel(tracer: &Tracer<'_>, k: usize, edge: EdgeId) -> Result<bool, TraceEr
     let Some(own) = tracer.blend.spine().single() else {
         return Ok(false);
     };
-    let one_axis = |a: &scx_num::frame::Frame, b: &scx_num::frame::Frame| {
+    let one_axis = |a: &Frame, b: &Frame| {
         let (z, off) = (a.z().as_vec(), b.origin() - a.origin());
         z.cross(b.z().as_vec()).length() <= EFF_ZERO && z.cross(off).length() <= EFF_ZERO
     };
@@ -7912,7 +7912,7 @@ fn near_run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let runs = [(curve, Extent1d::new(span[0], span[1]).ok(), ())];
+    let runs = [(curve, Extent1d::new(span[0], span[1]), ())];
     match crate::geom::nearest_run(runs, p, budget, stop) {
         Ok(n) => Ok(n.nearest.is_some_and(|(d, ())| d <= tol)),
         Err(Halt::Exhausted(x)) => Err(TraceError::Exhausted(x)),
@@ -7931,7 +7931,7 @@ fn far_edge_samples(
     stop: &Stop,
 ) -> Result<Vec<f64>, TraceError> {
     let own = tracer.blend.spine().own();
-    let over = Extent1d::new(lo, hi).ok();
+    let over = Extent1d::new(lo, hi);
     let mut breaks = vec![lo, hi];
     let edges = (tracer.body.face(face).into_iter()).flat_map(|f| {
         f.loops()
@@ -7944,12 +7944,7 @@ fn far_edge_samples(
         };
         let mut at = vec![a, b];
         if let Curve::Nurbs(n) = curve {
-            at.extend(
-                n.knots()
-                    .breakpoints()
-                    .map(|(k, _)| k)
-                    .filter(|k| a < *k && *k < b),
-            );
+            at.extend(n.knots().iter().copied().filter(|k| a < *k && *k < b));
         }
         for s in at {
             budget.charge(1)?;

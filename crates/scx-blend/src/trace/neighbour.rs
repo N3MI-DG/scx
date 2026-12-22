@@ -139,9 +139,9 @@ pub(super) struct Start<'r> {
 /// Those of reading the seam's edge.
 pub(super) fn led_across(
     body: &Brep,
-    e: scx_brep::EdgeId,
+    e: EdgeId,
     was: &Support,
-    (face, seam, onto): (FaceId, scx_brep::EdgeId, FaceId),
+    (face, seam, onto): (FaceId, EdgeId, FaceId),
     at: Point2,
     swapped: Support,
 ) -> Result<Support, TraceError> {
