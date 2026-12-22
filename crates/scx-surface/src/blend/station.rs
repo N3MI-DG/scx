@@ -1009,7 +1009,7 @@ pub(super) fn over_met_on(
     let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let look = LOOK.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 60;
+    let look = LOOK.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 0;
     let proof = krawczyk_region(
         x,
         c_inv,

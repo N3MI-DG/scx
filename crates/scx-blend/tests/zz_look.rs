@@ -1,4 +1,10 @@
-#![allow(warnings, clippy::all)]
+#![allow(
+    warnings,
+    clippy::all,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::expect_used
+)]
 use crate::sc::*;
 use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};

@@ -193,7 +193,9 @@ where
     // 1. every box, under either rule, gets the same Krawczyk test (`K(Y)` strictly inside
     //    `Y`), with no looser terms;
     // 2. the growth is stated and bounded: #15009's rule (`Growth::Every`) first, so every box
-    //    it proves is proved as before, to the bit; where its steps end out, widening only
+    //    it proves is proved as before, to the bit; where its steps end out, or at a box too wide
+    //    for `F′` to be enclosed (it grows a component already settled with the rest, and a
+    //    contraction that grows with the box is then never met), widening only
     //    the components that poke out (`Growth::Out`) from the same first step; each at most
     //    `KRAWCZYK_STEPS - 1` steps;
     // 3. the answer is `K(Y) ∩ Y` with `Y` the box the test ran on, so it never leaves that
@@ -209,8 +211,9 @@ where
         let radius = grown(&mid, first, &k, &y, growth);
         match inflate(&mid, &c, &f, radius, growth, rest, &mut jacobian)? {
             Some(Attempt::Proved(p)) => return Ok(Some(p)),
-            Some(Attempt::Ended) => return Ok(None),
-            Some(Attempt::Out { .. }) | None => {}
+            // widened in every component the box may outgrow where `F′` is enclosed, while the
+            // component rule's smaller boxes have not been tried (row PF6561)
+            Some(Attempt::Ended | Attempt::Out { .. }) | None => {}
         }
     }
     Ok(None)
@@ -1060,6 +1063,32 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    /// Row PF6561: [`coupled`]'s root where `F′` is enclosed no further out than the box the
+    /// component rule proves it in (a rational arc's jet over too wide a box has no bound): the
+    /// first rule's boxes leave that range, which ends that rule and not the test.
+    #[test]
+    fn a_box_too_wide_to_enclose_leaves_the_component_rule_to_prove_the_root() {
+        let (mid, c, value, jacobian) = coupled();
+        let p = krawczyk_region(mid, c, value, jacobian).unwrap().unwrap();
+        let (mid, c, value, mut jacobian) = coupled();
+        let mut too_wide = 0;
+        let near = |y: [Ivl; 2]| {
+            let inside = y
+                .iter()
+                .zip(&p.region)
+                .all(|(a, b)| b.lo <= a.lo && a.hi <= b.hi);
+            if inside {
+                jacobian(y)
+            } else {
+                too_wide += 1;
+                Ok(None)
+            }
+        };
+        let q = krawczyk_region(mid, c, value, near).unwrap().unwrap();
+        assert_eq!((q.root, q.region), (p.root, p.region));
+        assert_eq!(too_wide, 1);
     }
 
     /// The root [`Growth::Out`] proves lies in the box the test ran on (`root` within

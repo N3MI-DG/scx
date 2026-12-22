@@ -2509,7 +2509,7 @@ fn span_solved(
             .is_some_and(|(root, _)| breaks::within(root, ov.region))
     });
     let got = station_solved(blend, ts, Approach::Above, x, &ov, K);
-    if station::LOOK.load(core::sync::atomic::Ordering::Relaxed) < 60 {
+    if station::LOOK.load(core::sync::atomic::Ordering::Relaxed) < 0 {
         eprintln!(
             "LOOK span {:?} {:?} on_branch {on_branch} series {} root {:?} region {:?}",
             ts.lo,
