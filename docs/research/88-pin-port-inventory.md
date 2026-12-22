@@ -144859,7 +144859,13 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
   the coincidence (`coincident` of the resolution and the two faces' accuracies, and the
   coordinates' rounding) from that patch. Opposite sides: a cut. One side: a touch or a dip, once it
   is proved that nothing beside it is past the coincidence on the other side; a point seen deeper
-  makes it a cut. A walk that ends at the target's rim within the coincidence did not come back, so
+  makes it a cut. The walk goes from face to face only over the edge it comes to, found where the
+  plane across the cut meets the face's edges (`seam::plane_crossings_at`), bending with the target
+  there. At a free edge it ends: a leaf of the target past the rim, in another shell or folded back
+  in the same one, is not where the target goes on. An edge of three faces, a corner whose edges lead
+  to different faces, or an unproved crossing leaves the way on untold: no answer is read from that
+  walk, and `TouchDepth` where none of the three places along the cut tells. A walk that ends at the
+  target's rim within the coincidence did not come back, so
   there the side of the end strip decides, and a shallow crossing beside the rim cuts.
 - The proof halves uv boxes and encloses each one's distance from a plane, cylinder, cone, sphere or
   torus to second order (`heights`), widened by what the rounded directions are from orthonormal;

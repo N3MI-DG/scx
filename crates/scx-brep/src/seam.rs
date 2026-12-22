@@ -82,7 +82,7 @@ mod spline;
 mod split;
 mod through;
 
-pub use across::{crossings, crossings_off_ends};
+pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
 pub use through::{turn_seam_through, turn_seam_through_fitting};

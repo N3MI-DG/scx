@@ -14,7 +14,9 @@
 //!    ([`walk`]), over the cuts of other parts of the tool, until a point stands farther from
 //!    the patch than the coincidence. Its side of the tool is the side the target leaves on. A
 //!    walk that comes to another cut of the same patch first has gone through a shallow piece
-//!    and goes on: it came back. One that comes to the target's rim ends there.
+//!    and goes on: it came back. It passes from face to face only over the edge it comes to
+//!    ([`come_to`]), bending with the target there, and ends at the target's rim: another part
+//!    of the target past the rim, however near, is not where the target goes on.
 //! 2. **Opposite sides**: the tool passes through, a cut. Where a walk went through shallow
 //!    pieces, or ended at the rim, the cut the target changes side at is told by the side of
 //!    the shallow piece beside it, read past rounding and accuracy: a crossing that ends
@@ -35,8 +37,11 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
+use scx_brep::seam::plane_crossings_at;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UvSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -52,6 +57,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Side, edge_foot, face_foot, surface_foot};
 use crate::split_faces::{Cut, Sectioned};
 use crate::trim::Joined;
+use crate::trim_dropped::curve_box;
 
 /// The most uv boxes one proof halves its faces into before the depth is left unproved.
 const BOXES: usize = 4096;
@@ -611,52 +617,258 @@ enum At {
     Edge,
     /// Past the sheet's rim.
     Off,
+    /// Past a place where the way on is not told.
+    Lost,
 }
 
-/// The point of `sheet` a straight `step` from a point of its face `start` came to, `q` its
-/// end: on that face, else the face nearest `q` that the step can have come to.
+/// A straight walk over a sheet: from `p` on the face `start`, on its edge with `behind`,
+/// along `way`, in the plane through `p` square to `run`.
+#[derive(Clone, Copy)]
+struct Path {
+    start: FaceId,
+    behind: FaceId,
+    p: Point3,
+    way: Vec3,
+    run: Vec3,
+}
+
+/// Where a walk leaves a face.
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    /// Into this face, whose normal is turned by this sign against the last's.
+    Join(FaceId, f64),
+    /// Over a free edge.
+    Rim,
+    /// Over an edge of more than two faces.
+    Many,
+}
+
+/// Where a walk leaves a face within a step.
+enum Leaves {
+    /// Nowhere.
+    No,
+    /// This far along, at this point, over this.
+    At(f64, Point3, Exit),
+    /// Not told: an edge's crossings are unproved, or two edges are left over at one place (a
+    /// corner) that lead to different faces.
+    Untold,
+}
+
+/// One face's part of a walk: from `p` along `way`, having come in from `behind`.
+#[derive(Clone, Copy)]
+struct Leg {
+    face: FaceId,
+    p: Point3,
+    way: Vec3,
+    behind: FaceId,
+    /// The sign that makes `run x normal` point the way walked.
+    turn: f64,
+}
+
+/// The unit direction a walk square to `run` has on `f` at `q`; `None` where `f` has no
+/// normal there, or its tangent plane is square to `run`.
+fn heading(
+    f: Face<'_>,
+    side: Side,
+    q: Point3,
+    run: Vec3,
+    turn: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, BooleanError> {
+    let (uv, _, _) = surface_foot(f, side, q, budget, stop)?;
+    Ok(f.surface()
+        .normal(uv, [Approach::Above; 2])
+        .and_then(|n| unit(run.cross(n.as_vec()) * turn)))
+}
+
+/// Where the walk `leg` first leaves its face within `left`.
+///
+/// The step whose foot is a point `q` of an edge is the one square to the face's own heading
+/// at `q`; a point the walk would come to only after turning past square to `way` is not
+/// reached.
+fn leaves(
+    sheet: &Sheet<'_>,
+    leg: &Leg,
+    run: Vec3,
+    left: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Leaves, BooleanError> {
+    let face = sheet.face(leg.face)?;
+    let mut found: Vec<(f64, Point3, Exit)> = Vec::new();
+    let mut unproved = f64::INFINITY;
+    for u in face.uses() {
+        stop.check()?;
+        let e = u.edge();
+        let mut fins = e.fins();
+        let exit = match (fins.next(), fins.next(), fins.next()) {
+            (Some(_), None, _) => Exit::Rim,
+            // Both its sides are this face: a seam or a slit, walked over.
+            (Some(a), Some(b), None) if a.face == b.face => continue,
+            (Some(a), Some(b), None) => {
+                let to = if a.face == leg.face { b.face } else { a.face };
+                Exit::Join(to, if a.sense == b.sense { -1.0 } else { 1.0 })
+            }
+            _ => Exit::Many,
+        };
+        // A foot of a step is no farther from the start than twice the step.
+        let far = e
+            .bounding_box()
+            .map_or(0.0, |b| b.min_distance_to_point(leg.p));
+        if far > 2.0 * left {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        // perf: a curved edge is read by quarters, and only those the step can come to: a whole
+        // circle's crossings cost more than the rest of a plain trim. Not halved evenly, where a
+        // symmetric edge would meet the plane.
+        let (lo, run_of) = (interval.min(), interval.max() - interval.min());
+        let cuts: &[f64] = if matches!(curve, Curve::Line(_)) {
+            &[0.0, 1.0]
+        } else {
+            &[0.0, 0.23, 0.51, 0.77, 1.0]
+        };
+        let mut at = Vec::new();
+        for w in cuts.windows(2) {
+            let &[a, b] = w else { continue };
+            let end = if b < 1.0 {
+                lo + b * run_of
+            } else {
+                interval.max()
+            };
+            let Some(part) = Extent1d::new(lo + a * run_of, end) else {
+                continue;
+            };
+            if curve_box(curve, part, 0.0)
+                .is_some_and(|x| x.min_distance_to_point(leg.p) > 2.0 * left)
+            {
+                continue;
+            }
+            budget.charge(1)?;
+            match plane_crossings_at(curve, part, leg.p, run, |_| false) {
+                Some(more) => at.extend(more),
+                None => unproved = unproved.min(far),
+            }
+        }
+        for (t, _) in at {
+            let q = curve.point(t);
+            // Where it came in.
+            if matches!(exit, Exit::Join(f, _) if f == leg.behind) && q.distance(leg.p) <= reach {
+                continue;
+            }
+            let Some(on) = heading(face, sheet.side, q, run, leg.turn, budget, stop)? else {
+                unproved = unproved.min(far);
+                continue;
+            };
+            let along = on.dot(leg.way);
+            let step = (q - leg.p).dot(on) / along;
+            if along > 0.0 && step >= 0.0 && step <= left {
+                found.push((step, q, exit));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(&(step, q, exit)) = found.first() else {
+        return Ok(if unproved <= 2.0 * left {
+            Leaves::Untold
+        } else {
+            Leaves::No
+        });
+    };
+    let told = unproved > 2.0 * step
+        && found
+            .iter()
+            .take_while(|x| x.0 <= step + reach)
+            .all(|x| x.2 == exit);
+    Ok(if told {
+        Leaves::At(step, q, exit)
+    } else {
+        Leaves::Untold
+    })
+}
+
+/// The point of `sheet` the walk `path` comes to after `step`, by the faces it passes over:
+/// from each face only over the edge the walk leaves it by, into the face past that edge,
+/// where it goes on along that face. `over` takes the points it went over edges at.
 fn come_to(
     sheet: &Sheet<'_>,
-    start: FaceId,
-    q: Point3,
+    path: &Path,
     step: f64,
+    reach: f64,
+    over: &mut Vec<Point3>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<At, BooleanError> {
-    let foot = face_foot(sheet.face(start)?, sheet.side, q, budget, stop)?;
-    if foot.side == Some(UvSide::Inside) {
-        return Ok(At::On(start, foot.point));
+    over.clear();
+    let Some(ahead) = heading(
+        sheet.face(path.start)?,
+        sheet.side,
+        path.p,
+        path.run,
+        1.0,
+        budget,
+        stop,
+    )?
+    else {
+        return Ok(At::Lost);
+    };
+    let mut leg = Leg {
+        face: path.start,
+        p: path.p,
+        way: path.way,
+        behind: path.behind,
+        turn: ahead.dot(path.way).signum(),
+    };
+    let mut left = step;
+    // More legs than the sheet has edges go round and round.
+    for _ in 0..=sheet.body.edges().len() {
+        let (gone, q, exit) = match leaves(sheet, &leg, path.run, left, reach, budget, stop)? {
+            Leaves::Untold => return Ok(At::Lost),
+            Leaves::No => {
+                let q = leg.p + leg.way * left;
+                let foot = face_foot(sheet.face(leg.face)?, sheet.side, q, budget, stop)?;
+                return Ok(if foot.side == Some(UvSide::Inside) {
+                    At::On(leg.face, foot.point)
+                } else {
+                    At::Edge
+                });
+            }
+            Leaves::At(gone, q, exit) => (gone, q, exit),
+        };
+        let (face, turned) = match exit {
+            Exit::Join(f, turned) => (f, turned),
+            Exit::Rim => return Ok(At::Off),
+            Exit::Many => return Ok(At::Lost),
+        };
+        let turn = leg.turn * turned;
+        let next = sheet.face(face)?;
+        let Some(way) = heading(next, sheet.side, q, path.run, turn, budget, stop)? else {
+            return Ok(At::Lost);
+        };
+        over.push(q);
+        left -= gone;
+        leg = Leg {
+            behind: leg.face,
+            face,
+            p: q,
+            way,
+            turn,
+        };
     }
-    let mut edge = foot.side != Some(UvSide::Outside);
-    let mut best: Option<(f64, FaceId, Point3)> = None;
-    for f in sheet.body.faces().filter(|f| f.id() != start) {
-        let far = best.map_or(0.5 * step, |b| b.0);
-        if f.bounding_box()
-            .is_some_and(|b| b.min_distance_to_point(q) > far)
-        {
-            continue;
-        }
-        let foot = face_foot(f, sheet.side, q, budget, stop)?;
-        if foot.distance > far {
-            continue;
-        }
-        match foot.side {
-            Some(UvSide::Inside) => best = Some((foot.distance, f.id(), foot.point)),
-            Some(UvSide::Outside) => {}
-            _ => edge = true,
-        }
-    }
-    Ok(match best {
-        Some((_, f, p)) => At::On(f, p),
-        None if edge => At::Edge,
-        None => At::Off,
-    })
+    Ok(At::Lost)
 }
 
 /// What one side of a cut shows.
 struct Walked {
-    /// The side of the tool the target leaves on, `None` where the walk ended at the rim.
+    /// The side of the tool the target leaves on, `None` where the walk ended at the rim, or
+    /// past the tool's.
     side: Option<f64>,
+    /// Whether no side was seen because the way on was not told.
+    lost: bool,
     /// Where that was seen on the target, and the foot on the tool.
     at: Option<[Point3; 2]>,
     /// The shallow regions walked through, in order; empty where the side was seen in the
@@ -664,9 +876,10 @@ struct Walked {
     shallow: Vec<usize>,
     /// The signed distance seen farthest from the tool in the piece beside the cut.
     beside: f64,
-    /// How far the walk went, and which way.
+    /// How far the walk went, and by which points from where: those it went over joins at,
+    /// and its end.
     step: f64,
-    way: Vec3,
+    by: Vec<Vec3>,
     patch: Patch,
 }
 
@@ -677,14 +890,14 @@ struct Met<'a, 'b> {
     reach: f64,
 }
 
-/// The point `t` of the way along `edge`, and the direction to its left on `f`.
+/// The point `t` of the way along `edge`, its direction there, and that to its left on `f`.
 fn across(
     edge: Edge<'_>,
     t: f64,
     f: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Point3, Vec3)>, BooleanError> {
+) -> Result<Option<(Point3, [Vec3; 2])>, BooleanError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
@@ -696,69 +909,82 @@ fn across(
     let (uv, _, _) = surface_foot(f, Side::A, p, budget, stop)?;
     Ok(f.surface()
         .normal(uv, [Approach::Above; 2])
-        .map(|n| (p, n.as_vec().cross(run.as_vec()))))
+        .map(|n| (p, [run.as_vec(), n.as_vec().cross(run.as_vec())])))
 }
 
-/// The target walked from `p` in the face `start` beside a cut by the tool's face `by`,
-/// straight along `way`.
+/// The target walked along `path` from a cut by the tool's face `by`.
 fn walk(
     met: &Met<'_, '_>,
     by: FaceId,
-    start: FaceId,
-    (p, way): (Point3, Vec3),
+    path: &Path,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Walked, BooleanError> {
     let mut patch = Patch(BTreeSet::from([by]));
     met.tool
-        .widen(&mut patch, p, 2.0 * met.reach, budget, stop)?;
+        .widen(&mut patch, path.p, 2.0 * met.reach, budget, stop)?;
     let sheet = &met.on.sheet;
-    let home = met.on.region(start)?;
+    let home = met.on.region(path.start)?;
     let mut out = Walked {
         side: None,
+        lost: false,
         at: None,
         shallow: vec![home],
         beside: 0.0,
         step: met.reach,
-        way,
+        by: Vec::new(),
         patch: patch.clone(),
     };
     // The region a step comes to, and the signed distance there; the patch widened over the
-    // joins the step passed where it has no foot on it.
-    let read = |patch: &mut Patch, step: f64, budget: &mut Budget| {
-        let at = come_to(sheet, start, p + way * step, step, budget, stop)?;
+    // tool's joins the step passed where it has no foot on it.
+    let mut over: Vec<Point3> = Vec::new();
+    let mut read = |patch: &mut Patch, by: &mut Vec<Vec3>, step: f64, budget: &mut Budget| {
+        let at = come_to(sheet, path, step, met.reach, &mut over, budget, stop)?;
         let At::On(f, q) = at else {
-            return Ok::<_, BooleanError>(Err(matches!(at, At::Off)));
+            return Ok::<_, BooleanError>(Err(at));
         };
+        // Straight on its first face, the walk's end is the step's; after that its foot.
+        by.clear();
+        by.extend(over.iter().map(|&x| x - path.p));
+        by.push(if over.is_empty() {
+            path.way * step
+        } else {
+            q - path.p
+        });
         let mut h = met.tool.height(patch, q, budget, stop)?;
         while h.is_none() && met.tool.widen(patch, q, 2.0 * step, budget, stop)? {
             h = met.tool.height(patch, q, budget, stop)?;
         }
         Ok(Ok((met.on.region(f)?, q, h)))
     };
-    let mut entered = false;
+    let mut lost = false;
+    let mut last = None;
     for _ in 0..STEPS {
         out.step *= 2.0;
-        match read(&mut patch, out.step, budget)? {
+        match read(&mut patch, &mut out.by, out.step, budget)? {
             Ok((r, q, h)) => {
-                entered = true;
+                lost = false;
                 let Some((h, foot)) = h else { continue };
                 if h.abs() <= met.reach {
                     continue;
                 }
                 out.side = Some(h.signum());
                 out.at = Some([q, foot]);
+                last = Some(r);
                 if r == home {
                     out.beside = h;
                 }
                 break;
             }
-            // Off the rim; before the walk has entered the piece, within the rounding of the
-            // cut still.
-            Err(off) => {
-                if (off && entered) || out.step > 1e3 * met.reach {
-                    break;
-                }
+            // Too near an edge: a longer step tells.
+            Err(At::Edge | At::On(..)) => lost = true,
+            Err(At::Off) => {
+                lost = false;
+                break;
+            }
+            Err(At::Lost) => {
+                lost = true;
+                break;
             }
         }
     }
@@ -769,13 +995,15 @@ fn walk(
         return Ok(out);
     }
     // The doubled steps may have passed over cuts, and over the deepest of a dip: again, even.
-    let last = out.step;
+    let far = out.step;
     let mut order: Vec<usize> = Vec::new();
+    let mut came = Vec::new();
     for k in 1..ACROSS {
-        let step = last * f64::from(k) / f64::from(ACROSS);
-        let Ok((r, q, h)) = read(&mut patch, step, budget)? else {
+        let step = far * f64::from(k) / f64::from(ACROSS);
+        let Ok((r, q, h)) = read(&mut patch, &mut came, step, budget)? else {
             continue;
         };
+        let seen = r;
         let r = by.of(r);
         if order.last() != Some(&r) {
             order.push(r);
@@ -787,16 +1015,17 @@ fn walk(
         if h.abs() > met.reach {
             out.side = Some(h.signum());
             out.at = Some([q, foot]);
+            last = Some(seen);
+            out.by = came;
             out.step = step;
             break;
         }
     }
+    out.lost = lost && out.side.is_none();
     let home = by.of(home);
     // The region the side was seen in is not one walked through.
-    if let Some([q, _]) = out.at
-        && let At::On(f, _) = come_to(sheet, start, q, out.step, budget, stop)?
-    {
-        let last = by.of(met.on.region(f)?);
+    if let Some(last) = last {
+        let last = by.of(last);
         if last == home {
             out.shallow.clear();
             return Ok(out);
@@ -960,12 +1189,19 @@ fn passes(
     let mut last = None;
     for t in FROM {
         let mut two = Vec::with_capacity(2);
-        for (f, way) in sides.into_iter().zip([1.0, -1.0]) {
+        for (f, behind, way) in [(sides[0], sides[1], 1.0), (sides[1], sides[0], -1.0)] {
             let face = met.on.sheet.face(f)?;
-            let Some((p, left)) = across(l.edge, t, face, budget, stop)? else {
+            let Some((p, [run, left])) = across(l.edge, t, face, budget, stop)? else {
                 return Ok(Passes::Unproved);
             };
-            two.push(walk(met, by, f, (p, left * way), budget, stop)?);
+            let path = Path {
+                start: f,
+                behind,
+                p,
+                way: left * way,
+                run,
+            };
+            two.push(walk(met, by, &path, budget, stop)?);
         }
         let [a, b] = <[Walked; 2]>::try_from(two).map_err(|_| defect())?;
         let mut patch = a.patch.clone();
@@ -986,7 +1222,10 @@ fn passes(
             }
             _ => {}
         }
-        last = Some((a, b, patch));
+        // A walk that lost its way tells nothing of where the target ends.
+        if !a.lost && !b.lost {
+            last = Some((a, b, patch));
+        }
     }
     let Some((a, b, patch)) = last else {
         return Ok(Passes::Unproved);
@@ -1073,13 +1312,14 @@ fn no_deeper(
     let straight = own.size().length() - chord <= 8.0 * met.reach;
     let mut band = own;
     for w in walks.iter().filter(|w| w.shallow.is_empty()) {
-        let grown = if straight {
-            let by = w.way * w.step;
-            Extent3d::from_corners(own.min() + by, own.max() + by).map(|b| own.union(b))
+        if straight {
+            for &by in &w.by {
+                let there = Extent3d::from_corners(own.min() + by, own.max() + by);
+                band = band.union(there.ok_or_else(defect)?);
+            }
         } else {
-            own.expanded(w.step)
-        };
-        band = band.union(grown.ok_or_else(defect)?);
+            band = band.union(own.expanded(w.step).ok_or_else(defect)?);
+        }
     }
     for (&f, &r) in &met.on.region {
         if shallow.contains(&by.of(r)) {
