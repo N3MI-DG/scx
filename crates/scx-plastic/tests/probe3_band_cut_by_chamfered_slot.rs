@@ -29,6 +29,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -43,8 +44,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::emboss::{CylinderEmboss, emboss_cylinder};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 use scx_testkit::bodies::made::cylinder;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -152,18 +153,64 @@ fn solid_shells(b: &Brep) -> Vec<usize> {
         .collect()
 }
 
+/// What the Full check leaves undecided on the slot of #29445, its round end drawn as one arc,
+/// before the cut and after it.
+const SLOT_WHOLE: &[(&str, usize)] = &[
+    ("crossing chamfer wall", 2),
+    ("crossing cylinder wall", 2),
+    ("crossing other wall", 4),
+    ("order chamfer wall", 2),
+    ("order cylinder wall", 2),
+];
+/// The same with the round end drawn as two quarter arcs.
+const SLOT_SPLIT: &[(&str, usize)] = &[
+    ("crossing chamfer wall", 5),
+    ("crossing cylinder wall", 3),
+    ("crossing other wall", 4),
+    ("crossing wall wall", 1),
+    ("order chamfer wall", 3),
+    ("order cylinder wall", 3),
+    ("order wall wall", 1),
+];
+/// The same for #29753's round pocket chamfered as deep as it is, in the wider band.
+const ROUND: &[(&str, usize)] = &[
+    ("crossing chamfer wall", 8),
+    ("crossing cylinder wall", 4),
+    ("crossing wall wall", 2),
+    ("order chamfer wall", 4),
+    ("order cylinder wall", 4),
+    ("order wall wall", 2),
+];
+
 /// The Full check has no finding and calls `b` a solid. Two things it does not decide on a
 /// procedural face (the wrapped walls and the traced chamfer), as on the chamfered pocket
 /// before any cut (`emboss_round_chamfer.rs`): the face's crossing with another, and the order
 /// of the faces round an edge of it over a piece it cannot enclose. Nothing else may stay
-/// undecided.
-fn sound(b: &Brep, what: &str) {
+/// undecided, and of these no more than `open` lists: each kind of pair or edge by its faces'
+/// kinds, with how many there are.
+fn sound(b: &Brep, what: &str, open: &[(&str, usize)]) {
     let report = with_cx(|cx| check(b, cx, Scope::Full).unwrap());
     assert!(
         report.list.is_empty() && report.class == Class::Solid,
         "{what}: {report:?}"
     );
     let procedural = |f: Face<'_>| matches!(f.surface(), Surface::Procedural(_));
+    let kind = |f: Face<'_>| match f.surface() {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(_) => "chamfer",
+            _ => "wall",
+        },
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder(_) => "cylinder",
+        Surface::Nurbs(_) => "net",
+        // a cone, a sphere or a torus
+        _ => "other",
+    };
+    let named = |of: &str, mut kinds: Vec<&str>| {
+        kinds.sort_unstable();
+        format!("{of} {}", kinds.join(" "))
+    };
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
     let of = |f| procedural(b.face(f).unwrap());
     let beside = |e| {
         b.faces()
@@ -181,7 +228,25 @@ fn sound(b: &Brep, what: &str) {
             _ => false,
         };
         assert!(known, "{what}: {u:?}");
+        let name = match u {
+            Undecided::SsiRefused { a, b: other, .. } => named(
+                "crossing",
+                vec![kind(b.face(*a).unwrap()), kind(b.face(*other).unwrap())],
+            ),
+            Undecided::RadialOrder { edge, .. } => named(
+                "order",
+                b.edge(*edge)
+                    .unwrap()
+                    .uses()
+                    .map(|u| kind(u.lp().face()))
+                    .collect(),
+            ),
+            _ => String::new(),
+        };
+        *found.entry(name).or_default() += 1;
     }
+    let found: Vec<(&str, usize)> = found.iter().map(|(k, &n)| (k.as_str(), n)).collect();
+    assert_eq!(found, open, "{what}: what the check leaves undecided");
 }
 
 /// Pin #28779, `cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim`: the slot's
@@ -212,7 +277,7 @@ fn probe3_band_cut_by_chamfer_meeting_the_rim() {
         let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
             .unwrap_or_else(|e| panic!("chamfer {chamfer}: {e:?}"))
             .body;
-        sound(&cut, &format!("chamfer {chamfer}"));
+        sound(&cut, &format!("chamfer {chamfer}"), &[]);
         assert_eq!(solid_shells(&cut), vec![1], "chamfer {chamfer}");
         let faces = cut.faces().len();
         assert!(
@@ -280,12 +345,13 @@ fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
     };
     let run = |split_end: bool| {
         let sleeve = slotted(R, HEIGHT, region(split_end), DEPTH, DEPTH);
-        sound(&sleeve, &format!("split end {split_end}: sleeve"));
+        let open = if split_end { SLOT_SPLIT } else { SLOT_WHOLE };
+        sound(&sleeve, &format!("split end {split_end}: sleeve"), open);
         let band = band(R, 11.0, 19.0);
         let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
             .unwrap_or_else(|e| panic!("split end {split_end}: {e:?}"))
             .body;
-        sound(&cut, &format!("split end {split_end}: band"));
+        sound(&cut, &format!("split end {split_end}: band"), open);
         (props(&cut).0, props(&sleeve).0)
     };
     let (band, sleeve) = run(true);
@@ -333,12 +399,14 @@ fn round_pocket(z_lo: f64, z_hi: f64, chamfer: f64) -> (f64, Point3, usize, f64)
     )
     .unwrap();
     let sleeve = slotted(30.0, 40.0, region, POCKET, chamfer);
-    sound(&sleeve, &format!("{tag}: sleeve"));
+    // the ignored cases (chamfer 0.1, touching ends) have no list of their own yet
+    let open = ROUND;
+    sound(&sleeve, &format!("{tag}: sleeve"), open);
     let band = band(30.0, z_lo, z_hi);
     let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
         .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
         .body;
-    sound(&cut, &format!("{tag}: band"));
+    sound(&cut, &format!("{tag}: band"), open);
     assert_eq!(solid_shells(&cut), vec![1], "{tag}");
     let (volume, centroid) = props(&cut);
     (volume, centroid, cut.faces().len(), props(&sleeve).0)

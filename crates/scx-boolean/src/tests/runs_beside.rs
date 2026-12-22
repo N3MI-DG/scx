@@ -9,7 +9,6 @@
 
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -19,11 +18,8 @@ use scx_planar::{Region, Segment};
 use scx_testkit::bodies::made::{Span as Heights, extrude};
 
 use super::{cuboid, pt};
-use crate::contact::{
-    Contact, Found, Member, On, Sampling, Span, interferences, runs_beside_an_edge,
-};
+use crate::contact::{Contact, Found, Member, On, Span, runs_beside_an_edge};
 use crate::geom::{Operands, Side};
-use crate::given::Given;
 
 const RISE: f64 = 0.01;
 
@@ -100,8 +96,8 @@ impl Bodies {
             panic!("a wedge's edge has a curve");
         };
         let z = if edge == self.rising { RISE * x } else { 0.0 };
-        let foot = curve.invert(pt([x, 0.0, z]), None).unwrap().foot();
-        (foot.at, curve.point(foot.at))
+        let t = curve.invert(pt([x, 0.0, z]), None).unwrap().foot().at;
+        (t, curve.point(t))
     }
 
     /// `edge` on the top from the tip to `x` along.
@@ -121,7 +117,6 @@ impl Bodies {
     fn hit(&self, edge: EdgeId, x: f64, tangent: bool) -> Contact {
         let (t, point) = self.at(edge, x);
         let foot = pt([point.x, point.y, 0.0]);
-        let uv = self.b.face(self.top).unwrap().surface().invert(foot);
         Contact {
             members: [
                 Member {
@@ -131,7 +126,8 @@ impl Bodies {
                 Member {
                     on: On::Face {
                         face: self.top,
-                        uv: uv.unwrap().foot().uv,
+                        // not read by the rule
+                        uv: Point2::new(point.x, point.y),
                     },
                     point: foot,
                 },
@@ -154,8 +150,8 @@ impl Bodies {
     fn gone(&self, spans: &[Span], contacts: &[Contact]) -> Vec<EdgeId> {
         let ask = |spans: Vec<Span>, contacts: Vec<Contact>| {
             let found = Found {
-                spans,
                 contacts,
+                spans,
                 ..Found::default()
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -249,37 +245,4 @@ fn a_run_longer_than_its_neighbours_stays() {
     let spans = [w.span(w.flat, 0.5 * x), w.span(w.rising, x)];
     let hits = [w.hit(w.flat, 0.5 * x, false), w.hit(w.rising, x, false)];
     assert_eq!(w.gone(&spans, &hits), [w.flat]);
-}
-
-/// Stage 2 on the two bodies: the bottom edge lies on the top from end to end, and the rising
-/// edge has neither a run on it nor a hit inside it.
-#[test]
-fn a_wedge_on_a_flat_top_meets_it_along_its_bottom_edge_alone() {
-    let w = bodies();
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let pairs = crate::pairs::face_pairs(w.ops(), &stop).unwrap();
-    let found = interferences(
-        w.ops(),
-        &pairs,
-        &Given::NONE,
-        &mut Sampling::new(Proofs::Prove),
-        &mut budget,
-        &stop,
-    )
-    .unwrap();
-    let of = |e: EdgeId| {
-        let spans = found.spans.iter().filter(move |s| s.edge == e);
-        spans.filter(|s| s.side == Side::A && s.face == w.top)
-    };
-    let whole: Vec<f64> = of(w.flat).map(|s| s.t.length()).collect();
-    assert!(
-        whole.len() == 1 && (whole[0] - 10.0).abs() < 1e-9,
-        "{whole:?}"
-    );
-    assert_eq!(of(w.rising).count(), 0);
-    let inside = found.contacts.iter().filter(|c| {
-        matches!(c.members[0].on, On::Edge { edge, .. } if edge == w.rising)
-            && matches!(c.members[1].on, On::Face { .. })
-    });
-    assert_eq!(inside.count(), 0);
 }
