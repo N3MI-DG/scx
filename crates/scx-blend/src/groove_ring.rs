@@ -862,7 +862,7 @@ impl Work<'_, '_, '_> {
                     let on = |f: FaceId| e.fins().any(|x| x.face == f);
                     on(p.face) && on(q.face)
                 })
-                .map(|e| e.id())
+                .map(scx_brep::Edge::id)
                 .ok_or_else(bad)?;
             let (s, v, end) = self.cut_joint(joint, p.ends[1], &crest, run, net)?;
             gone.push(end);
@@ -1002,7 +1002,7 @@ impl Work<'_, '_, '_> {
             c.frame().origin(),
             Vec3::from(c.frame().x()),
             // the way the circle's own parameter runs
-            Curve::Circle(c.clone()).point(std::f64::consts::FRAC_PI_2) - c.frame().origin(),
+            Curve::Circle(c).point(std::f64::consts::FRAC_PI_2) - c.frame().origin(),
         );
         let mut at: Vec<(f64, [f64; 2])> = Vec::new();
         for k in 0..=STATIONS {
