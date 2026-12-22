@@ -4891,7 +4891,7 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
 /// Whether every shared edge of the end faces' `chain` at end `end` lies wholly past the
 /// rails' ends along the spine (row `PF2359`): strictly ahead of the plane square to `spine`
 /// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a
-/// segment's ends, a NURBS curve's control points (its hull), else its box's corners over its
+/// segment's ends, a NURBS curve's control points over its own interval (its hull), else its box's corners over its
 /// own interval. The
 /// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
 /// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
@@ -4917,28 +4917,39 @@ fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain, tol
         else {
             return false;
         };
-        match curve {
-            // a segment lies past the plane where both its ends do
-            Curve::Line(_) => [interval.min(), interval.max()]
-                .into_iter()
-                .all(|t| past(curve.point(t))),
-            // a NURBS curve with positive weights lies in its control points' hull
-            Curve::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) => n
-                .points()
-                .iter()
-                .all(|&[x, y, z]| past(Point3::new(x, y, z))),
-            _ => {
-                let b = curve.enclose_over(interval.min(), interval.max());
-                [b.x.lo, b.x.hi].into_iter().all(|cx| {
-                    [b.y.lo, b.y.hi].into_iter().all(|cy| {
-                        [b.z.lo, b.z.hi]
-                            .into_iter()
-                            .all(|cz| past(Point3::new(cx, cy, cz)))
-                    })
-                })
-            }
-        }
+        edge_past(curve, *interval, past)
     })
+}
+
+/// Whether the edge on `curve` over `interval` is shown to be `past` a plane all along it
+/// ([`chain_past`]): `past` tells it of a point, and holds between points it holds at.
+fn edge_past(curve: &Curve, interval: Extent1d, past: impl Fn(Point3) -> bool) -> bool {
+    match curve {
+        // a segment lies past the plane where both its ends do
+        Curve::Line(_) => [interval.min(), interval.max()]
+            .into_iter()
+            .all(|t| past(curve.point(t))),
+        // a NURBS curve with positive weights lies in its control points' hull, read over
+        // the edge's own interval: the curve's points beyond it are not the edge's (a net
+        // sphere's meridian ending at a corner below the pole, row `PF6613`)
+        Curve::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) => {
+            n.trimmed(interval).is_ok_and(|n| {
+                n.points()
+                    .iter()
+                    .all(|&[x, y, z]| past(Point3::new(x, y, z)))
+            })
+        }
+        _ => {
+            let b = curve.enclose_over(interval.min(), interval.max());
+            [b.x.lo, b.x.hi].into_iter().all(|cx| {
+                [b.y.lo, b.y.hi].into_iter().all(|cy| {
+                    [b.z.lo, b.z.hi]
+                        .into_iter()
+                        .all(|cz| past(Point3::new(cx, cy, cz)))
+                })
+            })
+        }
+    }
 }
 
 /// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
@@ -12847,6 +12858,24 @@ mod tests {
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// Row `PF6613`: an edge that is the upper half of a net quarter circle of radius 50 lies
+    /// within 35.36 of its axis, whatever the curve does below the edge; the whole quarter does
+    /// not.
+    #[test]
+    fn an_edge_is_past_a_plane_by_its_own_stretch_of_its_curve() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[50.0, 0.0, 0.0], [50.0, 0.0, 50.0], [0.0, 0.0, 50.0]];
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let arc = NurbsCurve::new(knots, points, Some(vec![1.0, half, 1.0])).unwrap();
+        let arc = Curve::Nurbs(std::sync::Arc::new(arc));
+        let within = |lo: f64, x: f64| {
+            super::edge_past(&arc, Extent1d::new(lo, 1.0).unwrap(), |p: Point3| p.x < x)
+        };
+        assert!(within(0.5, 35.36));
+        assert!(!within(0.5, 35.35));
+        assert!(!within(0.0, 35.36));
+    }
 
     /// Slopes about the share's size, 0.75 and 1.25 of it, that cancel to half of it: one is
     /// inside the share and one is not, and the circles are read whichever comes first.
