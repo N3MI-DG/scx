@@ -7,6 +7,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{AXIS_TOLERANCE, Frame};
@@ -95,6 +96,12 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
 /// the radii's difference within a few units in its own last place, well under the rounding
 /// of copies the coincidence reach allows (`scx_num::tol::coincidence_reach_3d`), so a tie is decided as
 /// every other site decides it.
+///
+/// The circles are the stored ones: `b`'s and `a`'s axes may be off unit length and square by up to
+/// [`AXIS_TOLERANCE`], which moves a point of either by that much of its radius, past what the rounding of
+/// copies leaves. So what they are off by is read ([`Skew`]) and counted: `ra^2` and `rb^2` in
+/// `rho^2 - rb^2` each by its own plane's part, and `h` by the lean and length of `b`'s z axis. Axes that
+/// are exact add nothing.
 #[must_use]
 pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     const U: f64 = f64::EPSILON / 2.0;
@@ -111,14 +118,25 @@ pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     let n = d.length();
     // `h`'s range: its constant `D . zb` (the difference and the dot), its amplitudes
     // `ra (xa . zb)` and `ra (ya . zb)`, and the sum at the angle.
-    let far = h0.abs().max(h1.abs()) + 12.0 * U * n + 24.0 * U * ra;
+    // Its steps are under half of that, which leaves the few roundings below their room.
+    let (sa, sb) = (Skew::plane(a.frame()), Skew::of(b.frame()));
+    let far = (h0.abs().max(h1.abs()) + 12.0 * U * n + 24.0 * U * ra + sb.lean * (n + ra))
+        * (1.0 + 2.0 * (sa.size + sb.plane.size + sb.lean + sb.tall));
     // `rho^2 - rb^2 = |D|^2 + (ra - rb)(ra + rb) + 2 D . (a - ca) - h^2`.
     let base = d.dot(d) + (ra - rb) * (ra + rb);
     let w = w0.abs().max(w1.abs());
     let err = 6.0 * U * n * n
         + 3.0 * U * ((ra - rb) * (ra + rb)).abs()
         + 40.0 * U * ra * n
-        + 4.0 * U * (base.abs() + 2.0 * w + far * far);
+        + 4.0 * U * (base.abs() + 2.0 * w + far * far)
+        + 8.0 * U * (ra * ra * sa.size + rb * rb * sb.plane.size);
+    // What the axes add to `rho^2 - rb^2`.
+    let (less, more) = (
+        ra * ra * sa.lo - rb * rb * sb.plane.hi,
+        ra * ra * sa.hi - rb * rb * sb.plane.lo,
+    );
+    // The least `b`'s stored circle is from its centre.
+    let rb = rb * (1.0 - sb.plane.size);
     let off = |e: f64| {
         let rho2 = rb * rb + e;
         if rho2 > 0.0 {
@@ -127,7 +145,8 @@ pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
             f64::INFINITY
         }
     };
-    let off = off(base + 2.0 * w0 - far * far - err).max(off(base + 2.0 * w1 + err));
+    let off =
+        off(base + 2.0 * w0 - far * far - (err - less)).max(off(base + 2.0 * w1 + (err + more)));
     fmath::hypot(far, off * (1.0 + 8.0 * U)) * (1.0 + 4.0 * U)
 }
 
@@ -156,11 +175,13 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
         return 0.0;
     };
     let n = d.length();
-    let herr = 12.0 * U * n + 24.0 * U * ra;
-    let far = h0.abs().max(h1.abs()) + herr;
+    let (sa, sb) = (Skew::plane(a.frame()), Skew::of(b.frame()));
+    let herr = 12.0 * U * n + 24.0 * U * ra + sb.lean * (n + ra);
+    let scale = 2.0 * (sa.size + sb.plane.size + sb.lean + sb.tall);
+    let far = (h0.abs().max(h1.abs()) + herr) * (1.0 + scale);
     // The least `|h|`: zero where the range (widened by its rounding) holds zero.
     let near = if h0 > 0.0 || h1 < 0.0 {
-        (h0.abs().min(h1.abs()) - herr).max(0.0)
+        ((h0.abs().min(h1.abs()) - herr) * (1.0 - scale)).max(0.0)
     } else {
         0.0
     };
@@ -169,10 +190,18 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     let err = 6.0 * U * n * n
         + 3.0 * U * ((ra - rb) * (ra + rb)).abs()
         + 40.0 * U * ra * n
-        + 4.0 * U * (base.abs() + 2.0 * w + far * far);
+        + 4.0 * U * (base.abs() + 2.0 * w + far * far)
+        + 8.0 * U * (ra * ra * sa.size + rb * rb * sb.plane.size);
+    // What the axes add to `rho^2 - rb^2`.
+    let (less, more) = (
+        ra * ra * sa.lo - rb * rb * sb.plane.hi,
+        ra * ra * sa.hi - rb * rb * sb.plane.lo,
+    );
+    // The most `b`'s stored circle is from its centre.
+    let rb = rb * (1.0 + sb.plane.size);
     // `rho^2 - rb^2 = base + 2 w - h^2` over the piece.
-    let lo = base + 2.0 * w0.min(w1) - far * far - err;
-    let hi = base + 2.0 * w0.max(w1) - near * near + err;
+    let lo = base + 2.0 * w0.min(w1) - far * far - (err - less);
+    let hi = base + 2.0 * w0.max(w1) - near * near + (err + more);
     let off = if hi < 0.0 {
         // Inside: `rb - rho = -e / (rho + rb)`, `rho <= rb`.
         -hi / (2.0 * rb)
@@ -183,6 +212,69 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
         0.0
     };
     (near.max(off) * (1.0 - 8.0 * U)).max(0.0)
+}
+
+/// How far a frame's stored axes are from unit length and square, each read from the exact products
+/// ([`Off`]): 0 for axes that are exact.
+struct Skew {
+    /// `|x cos s + y sin s|^2 - 1` at every `s`.
+    plane: Off,
+    /// A bound on the part of z along the plane of x and y.
+    lean: f64,
+    /// `||z|^2 - 1|`.
+    tall: f64,
+}
+
+impl Skew {
+    fn of(frame: &Frame) -> Self {
+        let (x, y, z) = (*frame.x(), *frame.y(), *frame.z());
+        Self {
+            plane: Self::plane(frame),
+            lean: Off::of(z, x, 0.0).size + Off::of(z, y, 0.0).size,
+            tall: Off::of(z, z, 1.0).size,
+        }
+    }
+
+    /// The first of the three alone: all a circle's own points need.
+    fn plane(frame: &Frame) -> Off {
+        let (x, y) = (*frame.x(), *frame.y());
+        let (xx, yy) = (Off::of(x, x, 1.0), Off::of(y, y, 1.0));
+        let xy = Off::of(x, y, 0.0).size;
+        Off {
+            lo: xx.lo.min(yy.lo) - xy,
+            hi: xx.hi.max(yy.hi) + xy,
+            size: xx.size.max(yy.size) + xy,
+        }
+    }
+}
+
+/// The range a small number stands in, and the most its size is.
+#[derive(Clone, Copy)]
+struct Off {
+    lo: f64,
+    hi: f64,
+    size: f64,
+}
+
+impl Off {
+    /// `p . q - want`, 0 where it is 0 term by term: the products and their sum are carried exactly, and only
+    /// the sum of what they leave is rounded, by under 7 units of roundoff of its own terms. The rest of the
+    /// 16 allowed is for the few steps that read it.
+    fn of(p: Vec3, q: Vec3, want: f64) -> Self {
+        let ((a, a1), (b, b1), (c, c1)) =
+            (two_prod(p.x, q.x), two_prod(p.y, q.y), two_prod(p.z, q.z));
+        let (s, s1) = two_sum(a, b);
+        let (s, s2) = two_sum(s, c);
+        let (s, s3) = two_sum(s, -want);
+        let parts = [s, s1, s2, s3, a1, b1, c1];
+        let sum: f64 = parts.iter().sum();
+        let lost = 8.0 * f64::EPSILON * parts.iter().map(|x| x.abs()).sum::<f64>();
+        Self {
+            lo: sum - lost,
+            hi: sum + lost,
+            size: sum.abs() + lost,
+        }
+    }
 }
 
 /// Whether `a` over `ta` and `b` over `tb` are one circle within `reach`: each piece within
@@ -424,16 +516,22 @@ impl Arc<'_> {
     }
 }
 
-/// Whether the angle of `a`'s point about `b`'s axis never turns back over `t`: its rate's
+/// Whether the angle of `a`'s point about `b`'s axis is proved never to turn back over `t`: its rate's
 /// sign is that of `((a - cb) x a') . zb = ra^2 (za . zb) + (a - ca) . ((zb x D) x za)`, a
 /// sinusoid of `a`'s angle.
+///
+/// The rate is off by at most `8` [`AXIS_TOLERANCE`] (`128u`) of `ra (ra + |D|)`: the stored axes for exact
+/// ones, `80u` of the first term (`x x y` for `za` at most `36u`, `za`'s and `zb`'s own length and turn the
+/// rest), and `56u` of the second beside its rounding, under `50u`. A sign it does not settle is no proof.
 fn turns_one_way(a: &Circle, t: Extent1d, b: &Circle) -> bool {
     let (za, zb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
     let (ca, ra) = (a.frame().origin(), a.radius().mm());
-    let m = zb.cross(ca - b.frame().origin()).cross(za);
+    let d = ca - b.frame().origin();
+    let m = zb.cross(d).cross(za);
     let rate = ra * ra * za.dot(zb);
+    let lost = 8.0 * AXIS_TOLERANCE * ra * (ra + d.length());
     distance_range(&Curve::Circle(*a), t, ca, m)
-        .is_some_and(|(lo, hi)| rate + lo > 0.0 || rate + hi < 0.0)
+        .is_some_and(|(lo, hi)| rate + lo > lost || rate + hi < -lost)
 }
 
 #[cfg(test)]
