@@ -144344,6 +144344,10 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   every stretch. Unclear, or a foot not read, is not clear. (17 points let a line through a box between two of them, and put the cut past a dip.)
 - Places along the cut's direction are enclosed from a nearby point, and the cut is made only where its corners as written are proved short of the foot and past the run
   (t2's 1222gK: at 2^37 the cut between two places a step apart rounded onto the foot).
+- The stretches' ends are enclosed too, from the face's frame (`Curve::point_about`), and what their boxes leave open is in the radius (t2's 1222hG: written in the
+  part's coordinates at 2^37, a line's foot started 1.35e-5 late and the run beside it passed for clear). A line's or a circle's end carries the roundings of its
+  distance from the frame alone; a net's those of its own coordinates, so far out more of its feet are unclear.
+- A leaning wall's box (PF6516) is held clear of the end walls as a square one's: both go through `clear_of_end_walls`, and a foot in either's run is planned.
 - A foot counts as planned only where a run that survives every check of the plan holds it (`clear_of_end_walls`), read again whenever a run is left out.
   An acute end alone does not plan it: with its far end on a leaning wall B gets no column, and A's box must still leave it standing.
 - The side a pick ends on that a pick runs on itself (a pocket's rim) is still taken with the box, as before. A right angle written in a turned part
@@ -144351,7 +144355,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   That is a resolution choice: the shorter edge's chord must reach along the other's direction by more than the zone. On a curved edge it reads the end tangent alone.
 - A foot in the box that ends no pick is left as it was: two sets of second walls (square, leaning, cone, dome, on either side) took the exact sums.
 - tests: `wall_foot_setting` `a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on` (B long, 3 long and leaning; A free and run to the back; the part
-  turned; both settings), `a_blend_ends_on_a_leaning_foot_that_gets_no_column` and `a_wall_is_stopped_on_whatever_stands_beside_it`.
+  turned; both settings), `a_blend_ends_on_a_leaning_foot_that_gets_no_column`, `a_blend_beside_a_leaning_wall_ends_on_the_wall_its_edge_ends_on` and
+  `a_wall_is_stopped_on_whatever_stands_beside_it`; `short_box` `a_foot_far_out_is_covered_where_it_is` and `a_curved_foot_far_out_is_covered_where_it_is`.
 - The pin: chamfers 40 and 90, its rounds beside A refused naming 1.499. solidcore bugs: `round-cuts-under-a-square-wall-beside-a-leaning-one`.
 - sampled: none new; this foot is not read at points, but the plan's heights and its walls carried on as solids still are. retries: none.
   slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run; not measured.

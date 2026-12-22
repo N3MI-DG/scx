@@ -13,11 +13,10 @@
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Vec3;
 use scx_planar::Segment;
-
-use crate::fill_past_rim::seen;
 
 /// The least number of stretches a foot is covered by. Any number holds the foot; a stretch's
 /// growth falls with the square of its length.
@@ -92,9 +91,26 @@ impl Stretch {
     }
 }
 
-/// The foot of a wall, `curve` over `interval`, seen in `frame`, whole. Over a piece `h` long in the parameter, the curve's
-/// derivative within `r` of one value, the curve is within `r h / 2` of its chord. `None` where
-/// the derivative is not bounded.
+/// `v` seen in `frame`, along its x and its y, enclosed.
+fn seen_over(frame: &Frame, v: Vec3<Ivl>) -> [Ivl; 2] {
+    [frame.x(), frame.y()].map(|n| {
+        let n = Vec3::from(n);
+        v.x * Ivl::from(n.x) + v.y * Ivl::from(n.y) + v.z * Ivl::from(n.z)
+    })
+}
+
+/// A point of the box `at` and how far from it the box reaches, or more.
+fn middle([x, y]: [Ivl; 2]) -> (Point2, f64) {
+    let p = Point2::new(x.mid(), y.mid());
+    let reach = |i: Ivl, m: f64| (i - Ivl::from(m)).mag();
+    (p, norm3_upper([reach(x, p.x), reach(y, p.y), 0.0]))
+}
+
+/// The foot of a wall, `curve` over `interval`, seen in `frame`, whole. Over a piece `h` long in
+/// the parameter, the curve's derivative within `r` of one value, the curve is within `r h / 2`
+/// of its chord. Each end is enclosed from the frame's origin, so a line's or a circle's carries
+/// the roundings of its distance from there; what its box leaves open is in the stretch's
+/// radius, with the bend's. `None` where either is not bounded.
 pub(crate) fn stretches(curve: &Curve, interval: Extent1d, frame: &Frame) -> Option<Vec<Stretch>> {
     let (lo, hi) = (interval.min(), interval.max());
     let mut cuts = vec![lo];
@@ -123,13 +139,21 @@ pub(crate) fn stretches(curve: &Curve, interval: Extent1d, frame: &Frame) -> Opt
                 continue;
             }
             let [d] = curve.enclose_jet_over(a, b).d;
-            let half = [d.x, d.y, d.z].map(|t| 0.5 * (t.hi - t.lo));
-            let radius = 0.5 * (b - a) * half.iter().map(|t| t * t).sum::<f64>().sqrt();
+            let (_, spread) = middle(seen_over(frame, d));
+            let bend = Ivl::from(0.5) * (Ivl::from(b) - Ivl::from(a)) * Ivl::from(spread);
+            let ends = [a, b].map(|t| {
+                middle(seen_over(
+                    frame,
+                    curve.point_about(Ivl::from(t), frame.origin()),
+                ))
+            });
+            let off = ends.iter().map(|&(_, off)| off).fold(0.0, f64::max);
+            let radius = (bend + Ivl::from(off)).hi;
             if !radius.is_finite() {
                 return None;
             }
             out.push(Stretch {
-                points: [a, b].map(|t| seen(frame, curve.point(t))).to_vec(),
+                points: ends.map(|(p, _)| p).to_vec(),
                 radius,
             });
         }
