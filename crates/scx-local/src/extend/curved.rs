@@ -63,6 +63,7 @@ use super::{
     LocalDefect, LocalError, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId, absent,
     slot,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
@@ -138,21 +139,58 @@ pub(super) fn takes_curved_trim(
     one_of_each(sheet, picked).is_some_and(|(f, e)| trims_within(f, e, band))
 }
 
-/// Whether `sheet`, one face grown past its one picked edge by its surface's extension, is
-/// asked a distance `d` one step of that extension does not make all along the edge
-/// ([`uneven`]), chosen up front from the geometry: it takes this route first, so that every
+/// Whether `sheet`, one face grown past its picked edges by its surface's extension, is asked a
+/// distance `d` one step of that extension does not make all along one of them ([`uneven`]),
+/// chosen up front from the geometry: it takes this route first, so that every
 /// point of the new edge is the distance from the old one ([`Grow::all_along`]).
+///
+/// # Errors
+///
+/// [`ExtendRefusal::SeveralUneven`] for several edges picked on one face, one of them so, and
+/// two of them sharing a corner;
+/// [`ExtendRefusal::UnevenInSheet`] for a face of a sheet of several that would step so.
 pub(super) fn steps_unevenly(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
     band: f64,
     d: f64,
     how: Continuation,
+    seams: &mut super::Seams,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, LocalError> {
-    match one_of_each(sheet, picked) {
-        Some((f, e)) if !trims_within(f, e, band) => uneven(f, e, band, d, how),
-        _ => Ok(false),
+    if let Some((f, e)) = one_of_each(sheet, picked) {
+        return Ok(!trims_within(f, e, band) && uneven(f, e, band, d, how)?);
     }
+    let mut faces = sheet.faces();
+    if let (Some(f), None) = (faces.next(), faces.next()) {
+        let mut any = false;
+        for &e in picked {
+            any |= uneven(f, e, band, d, how)?;
+        }
+        let mut corners: BTreeSet<VertexId> = BTreeSet::new();
+        for u in f
+            .uses()
+            .filter(|u| any && picked.contains(&u.record().edge))
+        {
+            if !corners.insert(u.start().id()) || !corners.insert(u.end().id()) {
+                return Err(ExtendRefusal::SeveralUneven(f.id()).into());
+            }
+        }
+        return Ok(any);
+    }
+    let even =
+        |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_));
+    if sheet.faces().all(even) {
+        return Ok(false);
+    }
+    for (f, e) in super::steps(sheet, picked, seams, budget, stop)? {
+        let f = sheet.face(f).ok_or_else(|| absent(f.into()))?;
+        if !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
+            return Err(ExtendRefusal::UnevenInSheet(f.id()).into());
+        }
+    }
+    Ok(false)
 }
 
 /// Whether growing face `f`'s surface past its edge `e` by one step would not make `d` one distance
@@ -206,13 +244,9 @@ fn uneven(
     let (Some(side), None) = (sides.next(), sides.next()) else {
         return Ok(false);
     };
-    Ok(!scx_surface::distance_is_uniform(
-        s,
-        dom,
-        side,
-        d,
-        how.into(),
-    )?)
+    let even = scx_surface::distance_is_uniform(s, dom, side, d, how.into())
+        .map_err(|err| super::grow_error(err, f.id(), e))?;
+    Ok(!even)
 }
 
 /// Whether face `f` grows its trim within its surface past its edge `e`: on a cylinder, cone,
@@ -325,7 +359,30 @@ struct Outline {
 struct Trim {
     plan: Plan,
     fresh: Vec<(Curve, Extent1d)>,
-    kept: Vec<(Curve, Extent1d)>,
+    /// The neighbours lengthened to their corners, each straight.
+    lengthened: BTreeMap<EdgeId, (Curve, Extent1d)>,
+    kept: BTreeMap<EdgeId, (Curve, Extent1d)>,
+}
+
+/// Every new curve of `trims`, the neighbours lengthened included.
+fn fresh_of(trims: &[Trim]) -> Vec<(Curve, Extent1d)> {
+    let new = |t: &Trim| {
+        let lines: Vec<_> = t.lengthened.values().cloned().collect();
+        t.fresh.iter().cloned().chain(lines).collect::<Vec<_>>()
+    };
+    trims.iter().flat_map(new).collect()
+}
+
+/// `run` made the line from `from` to `to`, its own ends' places in the loop's order: it keeps its
+/// curve's direction.
+fn lengthened(run: &Run, from: Point3, to: Point3) -> Result<(Curve, Extent1d), LocalError> {
+    let (p, q) = if run.sense == Sense::Forward {
+        (from, to)
+    } else {
+        (to, from)
+    };
+    let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
+    Ok((Line::through(p, q)?.into(), unit))
 }
 
 /// What a step of the growth comes to on a surface's box: made, or a geodesic that stopped at a
@@ -395,14 +452,120 @@ impl Grow<'_, '_> {
     /// Curvature grow it again on the continuation continued on as itself (where only the
     /// geodesics that find the corners run), any side it crosses there continued too. A trim
     /// still crossing a side of the continuation is [`ExtendRefusal::TooFar`].
+    ///
+    /// Several picked edges of the one face, no two sharing a corner, are grown on one surface
+    /// together, each by its own geodesics, and their trims put together ([`Grow::joined`]); two
+    /// that reach each other are [`ExtendRefusal::Crosses`].
     pub(super) fn curved_trim(
         &mut self,
         picked: &BTreeSet<EdgeId>,
         proofs: Proofs,
         how: Continuation,
     ) -> Result<Plan, LocalError> {
+        let outlines: Vec<Outline> = picked
+            .iter()
+            .map(|&e| self.outline(e))
+            .collect::<Result<_, _>>()?;
+        let (Some(o), Some(&e)) = (outlines.first(), picked.first()) else {
+            return Err(ExtendRefusal::NoEdges.into());
+        };
+        let face = o.face;
+        let f = self
+            .work
+            .body
+            .face(face)
+            .ok_or_else(|| absent(face.into()))?;
+        let (s, whole) = continued_kind(f)?;
+
+        let (on, trim) = if let Some(whole) = whole {
+            // the sides the grown trim crosses, found on the surface continued as itself
+            let mut rays = Vec::new();
+            for (i, o) in outlines.iter().enumerate() {
+                let own = self.rays(&s, whole, o)?;
+                rays.extend(own.into_iter().map(|(ray, nb)| (ray, i, nb)));
+            }
+            let (probe, probe_dom, trial) =
+                self.trimmed_held(&s, whole, &mut rays, &outlines, proofs)?;
+            let mut crossed = self.sides_crossed(&probe, probe_dom, whole, &fresh_of(&trial))?;
+            if crossed.is_empty() {
+                // within the box the continued surface is the face's own, bit for bit
+                (None, trial)
+            } else {
+                let (on, on_dom, trim) = if how == Continuation::Natural {
+                    // the surface past the sides crossed is the probe's, bit for bit on a net
+                    let on_dom = only(probe_dom, whole, &crossed)?;
+                    let on = if on_dom == probe_dom {
+                        probe
+                    } else {
+                        let (budget, stop) = (&mut *self.work.budget, self.work.stop);
+                        scx_surface::extend_as_itself(&s, on_dom, budget, stop)
+                            .map_err(|err| super::grow_error(err, face, e))?
+                    };
+                    (on, on_dom, trial)
+                } else {
+                    // The trim differs on the continuation asked for, and may cross a side the
+                    // probe's did not: that side is continued too, so at most four rounds.
+                    // perf: a trim more per round after the first.
+                    loop {
+                        let (on, on_dom) = self.grown(&s, whole, &crossed, how, (face, e))?;
+                        // the geodesics the corners are found on run on past it: there the
+                        // surface continued on as itself (the face does not reach it)
+                        let (work, work_dom, trim) =
+                            self.trimmed_held(&on, on_dom, &mut rays, &outlines, proofs)?;
+                        let held = crossed.len();
+                        for side in self.sides_crossed(&work, work_dom, on_dom, &fresh_of(&trim))? {
+                            if !crossed.contains(&side) {
+                                crossed.push(side);
+                            }
+                        }
+                        if crossed.len() == held {
+                            break (on, on_dom, trim);
+                        }
+                    }
+                };
+                if !self
+                    .sides_crossed(&on, on_dom, on_dom, &fresh_of(&trim))?
+                    .is_empty()
+                {
+                    // the grown trim runs past the surface's continuation
+                    return Err(ExtendRefusal::TooFar(e).into());
+                }
+                (Some(on), trim)
+            }
+        } else {
+            let dom = analytic_probe(f, &s, GROWTH * self.d, self.work.body.resolution())?;
+            let mut trims = Vec::with_capacity(outlines.len());
+            for o in &outlines {
+                let trim = match self.trimmed(&s, &dom, o, proofs) {
+                    Ok(InBox::Made(trim)) => Ok(trim),
+                    Ok(InBox::Stops(_, nb)) => Err(ExtendRefusal::NeverMeets(nb).into()),
+                    Err(err) => Err(err),
+                };
+                trims.push(trim.map_err(|err| run_out(&s, &dom, face, err))?);
+            }
+            (None, trims)
+        };
+        let trim = Self::joined(trim, &o.runs, face)?;
+        // The grown trim must not cross its own outline (the pin's `crosses_itself`).
+        let kept: Vec<(Curve, Extent1d)> = trim.kept.into_values().collect();
+        self.crosses_itself(&trim.fresh, &kept, face, proofs)?;
+        let mut plan = trim.plan;
+        if let Some(on) = on {
+            plan.surfaces.insert(face, on);
+        }
+        self.owed.push(Owing {
+            owed: Owed::GeodesicOffset,
+            at: Some(Entity::Face(face)),
+            basis: Basis::Sampled {
+                owed: Owed::GeodesicOffset,
+            },
+        });
+        Ok(plan)
+    }
+
+    /// The outline of picked edge `e` on its face ([`Outline`]).
+    fn outline(&mut self, e: EdgeId) -> Result<Outline, LocalError> {
         let body = self.work.body;
-        let e = super::one_pick(picked)?;
         let face = body
             .edge(e)
             .ok_or_else(|| absent(e.into()))?
@@ -411,7 +574,6 @@ impl Grow<'_, '_> {
             .ok_or(ExtendRefusal::NotBoundary(e))?
             .face;
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let (s, whole) = continued_kind(f)?;
         let outer = f.loops().next().ok_or(ExtendUnsupported::Surface(face))?;
         let mut runs: Vec<Run> = Vec::new();
         for u in outer.uses() {
@@ -458,7 +620,7 @@ impl Grow<'_, '_> {
         } else {
             Side::Right
         };
-        let o = Outline {
+        Ok(Outline {
             face,
             e,
             runs,
@@ -466,81 +628,7 @@ impl Grow<'_, '_> {
             before,
             after,
             side,
-        };
-
-        let (on, trim) = if let Some(whole) = whole {
-            // the sides the grown trim crosses, found on the surface continued as itself
-            let mut rays = self.rays(&s, whole, &o)?;
-            let (probe, probe_dom, trial) = self.trimmed_held(&s, whole, &mut rays, &o, proofs)?;
-            let mut crossed = self.sides_crossed(&probe, probe_dom, whole, &trial.fresh)?;
-            if crossed.is_empty() {
-                // within the box the continued surface is the face's own, bit for bit
-                (None, trial)
-            } else {
-                let (on, on_dom, trim) = if how == Continuation::Natural {
-                    // the surface past the sides crossed is the probe's, bit for bit on a net
-                    let on_dom = only(probe_dom, whole, &crossed)?;
-                    let on = if on_dom == probe_dom {
-                        probe
-                    } else {
-                        let (budget, stop) = (&mut *self.work.budget, self.work.stop);
-                        scx_surface::extend_as_itself(&s, on_dom, budget, stop)
-                            .map_err(|err| super::grow_error(err, face, e))?
-                    };
-                    (on, on_dom, trial)
-                } else {
-                    // The trim differs on the continuation asked for, and may cross a side the
-                    // probe's did not: that side is continued too, so at most four rounds.
-                    // perf: a trim more per round after the first.
-                    loop {
-                        let (on, on_dom) = self.grown(&s, whole, &crossed, how, (face, e))?;
-                        // the geodesics the corners are found on run on past it: there the
-                        // surface continued on as itself (the face does not reach it)
-                        let (work, work_dom, trim) =
-                            self.trimmed_held(&on, on_dom, &mut rays, &o, proofs)?;
-                        let held = crossed.len();
-                        for side in self.sides_crossed(&work, work_dom, on_dom, &trim.fresh)? {
-                            if !crossed.contains(&side) {
-                                crossed.push(side);
-                            }
-                        }
-                        if crossed.len() == held {
-                            break (on, on_dom, trim);
-                        }
-                    }
-                };
-                if !self
-                    .sides_crossed(&on, on_dom, on_dom, &trim.fresh)?
-                    .is_empty()
-                {
-                    // the grown trim runs past the surface's continuation
-                    return Err(ExtendRefusal::TooFar(e).into());
-                }
-                (Some(on), trim)
-            }
-        } else {
-            let dom = analytic_probe(f, &s, GROWTH * self.d, self.work.body.resolution())?;
-            let trim = match self.trimmed(&s, &dom, &o, proofs) {
-                Ok(InBox::Made(trim)) => Ok(trim),
-                Ok(InBox::Stops(_, nb)) => Err(ExtendRefusal::NeverMeets(nb).into()),
-                Err(err) => Err(err),
-            };
-            (None, trim.map_err(|err| run_out(&s, &dom, face, err))?)
-        };
-        // The grown trim must not cross its own outline (the pin's `crosses_itself`).
-        self.crosses_itself(&trim.fresh, &trim.kept, face, proofs)?;
-        let mut plan = trim.plan;
-        if let Some(on) = on {
-            plan.surfaces.insert(face, on);
-        }
-        self.owed.push(Owing {
-            owed: Owed::GeodesicOffset,
-            at: Some(Entity::Face(face)),
-            basis: Basis::Sampled {
-                owed: Owed::GeodesicOffset,
-            },
-        });
-        Ok(plan)
+        })
     }
 
     /// The geodesics the outline `o` grows by on `s` over `dom`, as known before any is built:
@@ -609,25 +697,28 @@ impl Grow<'_, '_> {
         Ok(rays)
     }
 
-    /// The outline `o` grown ([`Grow::trimmed`]) on `s`, of box `face`, continued as itself as
+    /// The outlines `outlines` grown ([`Grow::trimmed`]) on `s`, of box `face`, continued as itself as
     /// far as its geodesics `rays` run ([`extend_to_hold`]), with that surface and its box. A
     /// corner's geodesic that stops at a side before it meets the moved edge joins the rays at
     /// its whole length and the trim is grown again: each of the four at most once, as it runs
     /// whole after.
-    // perf: a trim more for each such geodesic, none where every neighbour meets the moved edge
+    // perf: every trim again for each such geodesic, none where every neighbour meets the moved edge
     // within the length it has on a flat sheet.
     fn trimmed_held(
         &mut self,
         s: &Surface,
         face: Extent2d,
-        rays: &mut Vec<(Ray, Option<EdgeId>)>,
-        o: &Outline,
+        rays: &mut Vec<(Ray, usize, Option<EdgeId>)>,
+        outlines: &[Outline],
         proofs: Proofs,
-    ) -> Result<(Surface, Extent2d, Trim), LocalError> {
+    ) -> Result<(Surface, Extent2d, Vec<Trim>), LocalError> {
+        let first = outlines.first().ok_or(ExtendRefusal::NoEdges)?;
         let mut to = face;
-        loop {
-            // the geodesics, and the neighbour each is run for (none: the edge's own offset)
-            let (shot, whose): (Vec<Ray>, Vec<Option<EdgeId>>) = rays.iter().copied().unzip();
+        'boxes: loop {
+            // the geodesics; each with the outline it is run for and the neighbour (none: the
+            // edge's own offset)
+            let shot: Vec<Ray> = rays.iter().map(|r| r.0).collect();
+            let edge_of = |i: usize| outlines.get(i).map_or(first.e, |o| o.e);
             let held = extend_to_hold(
                 s,
                 face,
@@ -638,41 +729,46 @@ impl Grow<'_, '_> {
                 self.work.stop,
             )
             .map_err(|err| match err {
-                HoldError::Ends { ray, reach } => match whose.get(ray) {
-                    Some(&Some(neighbour)) => ExtendRefusal::NeighbourEnds {
-                        edge: o.e,
+                HoldError::Ends { ray, reach } => match rays.get(ray) {
+                    Some(&(_, i, Some(neighbour))) => ExtendRefusal::NeighbourEnds {
+                        edge: edge_of(i),
                         neighbour,
                     },
-                    _ => ExtendRefusal::SurfaceEnds {
-                        edge: o.e,
+                    own => ExtendRefusal::SurfaceEnds {
+                        edge: own.map_or(first.e, |r| edge_of(r.1)),
                         reach: scx_brep::op::Mm::new(reach.mm()),
                     },
                 }
                 .into(),
-                HoldError::Unsettled => ExtendUnsupported::Offset(o.e).into(),
+                HoldError::Unsettled => ExtendUnsupported::Offset(first.e).into(),
                 HoldError::Geodesic(GeodesicOffsetError::Surface(err)) => {
-                    super::grow_error(err, o.face, o.e)
+                    super::grow_error(err, first.face, first.e)
                 }
-                HoldError::Geodesic(err) => offset_error(err, o.e),
+                HoldError::Geodesic(err) => offset_error(err, first.e),
             })?;
             for owed in held.owed {
                 self.owed.push(Owing {
                     owed,
-                    at: Some(Entity::Face(o.face)),
+                    at: Some(Entity::Face(first.face)),
                     basis: Basis::Sampled { owed },
                 });
             }
             to = held.to;
-            match self.trimmed(&held.surface, &to, o, proofs)? {
-                InBox::Made(trim) => return Ok((held.surface, to, trim)),
-                InBox::Stops(ray, nb) => {
-                    if shot.contains(&ray) {
-                        // it leaves by a side that is not continued
-                        return Err(ExtendRefusal::NeverMeets(nb).into());
+            let mut trims = Vec::with_capacity(outlines.len());
+            for (i, o) in outlines.iter().enumerate() {
+                match self.trimmed(&held.surface, &to, o, proofs)? {
+                    InBox::Made(trim) => trims.push(trim),
+                    InBox::Stops(ray, nb) => {
+                        if shot.contains(&ray) {
+                            // it leaves by a side that is not continued
+                            return Err(ExtendRefusal::NeverMeets(nb).into());
+                        }
+                        rays.push((ray, i, Some(nb)));
+                        continue 'boxes;
                     }
-                    rays.push((ray, Some(nb)));
                 }
             }
+            return Ok((held.surface, to, trims));
         }
     }
 
@@ -758,34 +854,25 @@ impl Grow<'_, '_> {
         // any other kept, its carried piece added as an edge of its own from its end to the
         // corner (the pin's `trimmed`). The moved edge's carried end is added from the corner.
         let mut fresh: Vec<(Curve, Extent1d)> = vec![(moved.clone(), piece)];
-        let mut kept_neighbours: Vec<(Curve, Extent1d)> = Vec::new();
+        let mut lines: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
         for (run, c, v, far, m) in [
             (before, &c0, v0, before.from, m0),
             (after, &c1, v1, after.to, m1),
         ] {
-            let lengthened =
+            let grows_straight =
                 straight(&run.curve, run.over, tol) && straight(&c.carried.0, c.carried.1, tol);
             let mut legs: Vec<Leg> = Vec::new();
-            if lengthened {
+            if grows_straight {
                 let other = point(far)?;
-                // the edge keeps its curve's direction: from its first vertex to its second
-                let (p, q) = if run.from == far {
-                    (other, c.point)
+                let line = if run.from == far {
+                    lengthened(run, other, c.point)?
                 } else {
-                    (c.point, other)
+                    lengthened(run, c.point, other)?
                 };
-                let (p, q) = if run.sense == Sense::Forward {
-                    (p, q)
-                } else {
-                    (q, p)
-                };
-                let line: Curve = Line::through(p, q)?.into();
-                let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
-                plan.edges.insert(run.edge, (line, unit));
+                plan.edges.insert(run.edge, line.clone());
                 plan.vertices.insert(v, c.point);
-                fresh.push((Curve::Line(Line::through(other, c.point)?), unit));
+                lines.insert(run.edge, line);
             } else {
-                kept_neighbours.push((run.curve.clone(), run.over));
                 fresh.push(c.carried.clone());
                 legs.push(Leg {
                     end: c.point,
@@ -815,14 +902,69 @@ impl Grow<'_, '_> {
             }
         }
         plan.edges.insert(e, (moved, piece));
-        let kept: Vec<(Curve, Extent1d)> = o
+        let kept = o
             .runs
             .iter()
-            .filter(|r| r.edge != e && r.edge != before.edge && r.edge != after.edge)
-            .map(|r| (r.curve.clone(), r.over))
-            .chain(kept_neighbours)
+            .filter(|r| r.edge != e && !lines.contains_key(&r.edge))
+            .map(|r| (r.edge, (r.curve.clone(), r.over)))
             .collect();
-        Ok(InBox::Made(Trim { plan, fresh, kept }))
+        Ok(InBox::Made(Trim {
+            plan,
+            fresh,
+            lengthened: lines,
+            kept,
+        }))
+    }
+
+    /// The trims `trims` of one face's edges, no two sharing a corner, as one, their lengthened
+    /// neighbours among its new curves: a neighbour two of them lengthen, one at each end, is the
+    /// line between its two corners; a run one of them moves or lengthens is not kept for another.
+    /// `runs`: the face's outer loop.
+    fn joined(trims: Vec<Trim>, runs: &[Run], face: FaceId) -> Result<Trim, LocalError> {
+        let mut plan = Plan {
+            vertices: BTreeMap::new(),
+            added: Vec::new(),
+            edges: BTreeMap::new(),
+            faces: BTreeSet::from([face]),
+            surfaces: BTreeMap::new(),
+            fitted: BTreeSet::from([face]),
+        };
+        let (mut fresh, mut kept) = (Vec::new(), BTreeMap::new());
+        let mut lines: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
+        let mut twice: BTreeSet<EdgeId> = BTreeSet::new();
+        for t in trims {
+            plan.vertices.extend(t.plan.vertices);
+            plan.added.extend(t.plan.added);
+            plan.edges.extend(t.plan.edges);
+            fresh.extend(t.fresh);
+            kept.extend(t.kept);
+            for (edge, line) in t.lengthened {
+                if lines.insert(edge, line).is_some() {
+                    twice.insert(edge);
+                }
+            }
+        }
+        for edge in twice {
+            let run = runs
+                .iter()
+                .find(|r| r.edge == edge)
+                .ok_or_else(|| absent(edge.into()))?;
+            let place = |v: VertexId| match plan.vertices.get(&v) {
+                Some(&p) => Ok(p),
+                None => Err(absent(v.into())),
+            };
+            let line = lengthened(run, place(run.from)?, place(run.to)?)?;
+            plan.edges.insert(edge, line.clone());
+            lines.insert(edge, line);
+        }
+        kept.retain(|edge, _| !plan.edges.contains_key(edge));
+        fresh.extend(lines.into_values());
+        Ok(Trim {
+            plan,
+            fresh,
+            lengthened: BTreeMap::new(),
+            kept,
+        })
     }
 
     /// `s` (over its face box `face`) continued past each of `sides` by [`GROWTH`] times the
@@ -1504,10 +1646,7 @@ mod tests {
             .into(),
         );
         let over = Extent1d::new(0.0, 1.0).unwrap();
-        let (mut budget, stop) = (
-            scx_num::budget::Budget::unlimited(),
-            scx_num::budget::Stop::new(),
-        );
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut crossed: Vec<Boundary> = Vec::new();
         for i in 0..=SAMPLES {
             let p = c.point(over.evaluate(f64::from(i) / f64::from(SAMPLES)));
@@ -1572,10 +1711,7 @@ mod tests {
         c: &Curve,
         t: f64,
     ) -> Result<Point3, GeodesicOffsetError> {
-        let (mut budget, stop) = (
-            scx_num::budget::Budget::unlimited(),
-            scx_num::budget::Stop::new(),
-        );
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         geodesic_end(
             s,
             dom,

@@ -27,8 +27,8 @@ use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::Class;
 use scx_local::{
-    Continuation, ExtendRefusal, Extended, Holes, LocalError, LocalRefusal, Untrim, extend_sheet,
-    mate_sheet_edge, untrim,
+    Continuation, ExtendRefusal, Extended, Holes, LocalError, LocalRefusal, Measure, Untrim,
+    extend_sheet, mate_sheet_edge, untrim,
 };
 use scx_make::{Bound, Span, extrude_sheet, face, sheet};
 use scx_num::cert::Owed;
@@ -109,7 +109,16 @@ fn plane(at: [f64; 3], n: [f64; 3]) -> Surface {
 }
 
 fn run(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Done<Extended>, LocalError> {
-    with_cx(|cx| extend_sheet(b, edges, mm(d), Continuation::Natural, cx))
+    with_cx(|cx| {
+        extend_sheet(
+            b,
+            edges,
+            mm(d),
+            Continuation::Natural,
+            Measure::AllAlong,
+            cx,
+        )
+    })
 }
 
 fn natural(b: &Brep, through: &[[f64; 3]], d: f64) -> Brep {
@@ -981,7 +990,7 @@ fn a_slanted_trimmed_top_of_a_half_cylinder_grows_up_its_cylinder() {
         Continuation::Tangent,
         Continuation::Curvature,
     ] {
-        let grown = with_cx(|cx| extend_sheet(&cut, &[e], mm(5.0), how, cx))
+        let grown = with_cx(|cx| extend_sheet(&cut, &[e], mm(5.0), how, Measure::AllAlong, cx))
             .unwrap_or_else(|err| panic!("{how:?}: {err}"))
             .body;
         let a = total_area(&grown);
@@ -1097,7 +1106,7 @@ fn a_slanted_top_between_arcs_grows_with_the_arcs_carried_on() {
         Continuation::Tangent,
         Continuation::Curvature,
     ] {
-        let grown = with_cx(|cx| extend_sheet(&cut, &[e], mm(d), how, cx))
+        let grown = with_cx(|cx| extend_sheet(&cut, &[e], mm(d), how, Measure::AllAlong, cx))
             .unwrap_or_else(|err| panic!("{how:?}: {err}"))
             .body;
         let a = total_area(&grown);
@@ -1279,7 +1288,7 @@ fn a_slanted_bottom_meeting_an_arc_at_an_acute_corner_adds_both_carried_ends() {
         Continuation::Tangent,
         Continuation::Curvature,
     ] {
-        let grown = with_cx(|cx| extend_sheet(&wedge, &[e], mm(d), how, cx))
+        let grown = with_cx(|cx| extend_sheet(&wedge, &[e], mm(d), how, Measure::AllAlong, cx))
             .unwrap_or_else(|err| panic!("{how:?}: {err}"))
             .body;
         let got = total_area(&grown);
@@ -1348,7 +1357,7 @@ fn a_spline_half_cylinder_cut_flat_grows_past_its_surfaces_top() {
         Continuation::Tangent,
         Continuation::Curvature,
     ] {
-        let grown = with_cx(|cx| extend_sheet(&cut, &[top], mm(5.0), how, cx))
+        let grown = with_cx(|cx| extend_sheet(&cut, &[top], mm(5.0), how, Measure::AllAlong, cx))
             .unwrap_or_else(|err| panic!("{how:?}: {err}"))
             .body;
         let a = total_area(&grown);
@@ -1468,7 +1477,15 @@ fn a_moved_edge_off_a_spline_between_the_points_read_is_refused_when_proved() {
     let settings = scx_brep::op::Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
     let (mut scratch, stop) = (scx_brep::op::Scratch::new(), scx_num::budget::Stop::new());
     let mut cx = scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-    let sampled = extend_sheet(&bumped, &[e], mm(2.0), Continuation::Natural, &mut cx).unwrap();
+    let sampled = extend_sheet(
+        &bumped,
+        &[e],
+        mm(2.0),
+        Continuation::Natural,
+        Measure::AllAlong,
+        &mut cx,
+    )
+    .unwrap();
     assert_eq!(counts(&sampled.body), (1, 4));
 }
 

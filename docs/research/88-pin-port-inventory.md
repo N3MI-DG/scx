@@ -147722,8 +147722,9 @@ alone, and a round end meets the notch's walls tangent.
   the edge moves to its geodesic offset across the surface, continued as asked, the neighbours carried on along their
   geodesics to meet it; where that is refused, one step as before, with `ExtendNote::MiddleOnly`.
 - scx: `scx_surface::distance_is_uniform` picks the route up front; `Grow::all_along` runs `curved_trim` on the whole-box
-  face. Its refusal is the pin's own retry (`Owed::PinRetry`, RD108), answered by the step and said:
-  `WarningKind::DistanceAtMiddle { asked, why }`. A stop, a spent budget and a defect are passed on.
+  face. Its refusal is the answer (D102): the pin's retry by one step is not ported. `extend_sheet` takes `Measure`, as the
+  pin's does: `AllAlong` is the distance all along or a refusal, `AtMiddle` the step, asked up front by a caller whose distance
+  is only a reach (`extend_each_other`). The rig reads it from the call's `measure`, all along where there is none.
 - Differs from the pin, each on purpose:
   - An offset face grown by a step is measured across the offset itself (`extend_offset_across`); the pin measures its base, so
     3 past the straight side of a radius 10 cylinder offset by 2 ran 3.6. The length is enclosed from the base's partials
@@ -147759,7 +147760,9 @@ alone, and a round end meets the notch's walls tangent.
   parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):
   `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
-  stations, measured, and no promise that every shorter distance builds: 0.999 of it is tested to build; from 0.9997 on it is refused as `TooFar`, with no distance named (PF6935: the box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, and the settled geodesics of the offset leave it by 1e-7 to 2e-5 mm). It is named only by a look at the sides
+  stations, measured, and no promise that every shorter distance builds: 0.9999 of it is tested to build (PF6935). The box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, while the offset's
+  own geodesics are settled: before the search answers, a geodesic that ends nearer a side than that is settled too
+  (`settled_way`) and the search goes on by it. Before, the offset left the box by 1e-7 to 2e-5 mm from 0.9997 of the limit on and was refused as `TooFar`. The reach is named only by a look at the sides
   after which a further move took no geodesic on. Where the moves run out first (`MOVES`), or the next box is past the
   numbers there are while a geodesic still leaves, the search has no answer (`HoldError::Unsettled`) and no distance is
   named. Where the moved edge has
@@ -147783,6 +147786,16 @@ alone, and a round end meets the notch's walls tangent.
   edge.
   A net with weights states its points twice, each the other rounded: a point is read from the stored `w P`, a derivative from
   `P`. Both are enclosed, and nothing is divided by a weight before the stretch's own points are.
+  far out, or at a small parallel, it takes a ruling skew to the axis for a meridian. The generator is put in the
+  coordinates out, off and along the axis, from its own point and directions, before it is run on and cut
+  (`Revolution::generator_in`), so a lean is not lost beside where the pair stands, and what rounding can still hide is charged. Unsure is no: the geodesics then
+  find the same edge.
+- Several edges picked on one face, one of them uneven and two meeting at a corner, are refused all along (`ExtendRefusal::SeveralUneven`, D102): grown together each holds the
+  distance only at its middle (a cone's two rulings moved by 2: 1.552 at the foot, 2.448 at the top). `Measure::AtMiddle` builds them as before, a ruling
+  or meridian with the parallel beside it too. The pin's `extend_sheet` takes one edge.
+- Picks that share no corner are moved all along together (PF6909): one continuation holds the geodesics of all of them, each is trimmed by
+  its own offset, and the trims are put together (`Grow::joined`: a straight neighbour lengthened at both ends is the line between its two new
+  corners). Two that reach each other are refused as `Crosses` (a cone's two rulings by 60). The picks that meet wait for D108.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
@@ -147909,3 +147922,41 @@ alone, and a round end meets the notch's walls tangent.
   stretched; the check's lean of an edge at a joint (`gaps::stated`); and the lens' `near_bound`. They read it as no record.
 - Not yet: #28779
   (PF5043, `LoopSense`) and #29753 with the band's ends touching the pocket, chamfers 0.2 and 0.1 (`EdgeSurface`).
+- Refused though the surface goes on, not a limit of it: a cone's ruling by 1000 (`GeodesicOffsetError::Winds`: the piece breaks
+  are not listed over that box). A torus's meridian by 30, past a second focus, is refused as `Crosses`, not `Folds`.
+- A sheet of several faces grows each face by its own step. One of whose faces would step unevenly is refused under `AllAlong`
+  (`ExtendRefusal::UnevenInSheet`), judged on the picked edges and those the growth runs on to over smooth seams
+  (`extend::steps`), each seam proved once
+  for the judging and the growth (`Seams`), a budget that runs out on one `SeamProofExhausted`; `AtMiddle` grows it as before. The pin
+  grows it with the distance at the middle. Building it all along is PF6811.
+- A net that is one row moved but for its rounding (a lofted arch, turned in space or not) is even where the unevenness of the piece it is
+  grown by comes to no more than the `1e-9 d` the distance is solved to (`scx_nurbs_surface::uneven_by`: linear in the errors of the
+  control points and weights, no allowance of roundings). One predicate for the choice of route and for the refusal.
+
+## PF6811 as built (12-22): a step at a crease (D108)
+- Two picked edges of a bent sheet that end at the crease between their faces each move the distance asked. An edge at an angle `a`
+  to the crease carries it on by `d / sin a`, so the two lengths differ unless the angles are the same. All along
+  (`Measure::AllAlong`) the crease is shared to the shorter length, with one vertex there, and the rest of the longer face's side is an
+  edge of that face alone. No refusal, no warning. Two equal lengths keep the one corner.
+- Both routes: by walls (`Grow::vertex`, the seam followed on its own curve to either wall) and face by face
+  (`Grow::step`, each face grown alone, then its length of the seam shared or left). Each corner is judged on its own, so a middle face may be
+  the longer at one end and the shorter at the other, and a closed ring needs no round again. Order is by place along the seam's curve.
+- One vertex holds both ends where they are within the tolerance (two zones, the vertex's reach and the edge's), and it is the nearer one;
+  past it the step is an edge longer than both reaches, read on the seam's own curve. The ends' differences are exact, so the same step is
+  read the same far from the origin. An end too far off the other's curve for either is `ExtendRefusal::Parts`. No distance and no
+  resolution is changed for it.
+- Face by face, the shorter is the one whose end the other's seam runs through past the old corner (`Carry::past`); the seam before the corner is no
+  witness, since a curve may come back to it, and each through the other's end is no order. Without one the faces are refused
+  (`ExtendRefusal::Parts`), as is a face that adds a geodesic piece of its own instead of lengthening the seam: that the two
+  continue one curve is not shown there.
+  A NURBS face carries the seam on its own iso curve, in that curve's parameter: the old corner is then its foot there, and the curve up
+  to it must be as long as the old seam to the tolerance (`length_bracket`), else `ExtendRefusal::Parts`.
+- The longer face is checked against the others once built (`crosses_nothing_now`), as a side running on free is. A meeting
+  edge of two sewn faces counts as sewn where it is proved within the zone of a shared edge all along (`each_other::along_one_of`), a curved one
+  too; the pin takes every curved one for a crossing, which refused a step on a curved crease. `extend_each_other` reads it the same. The
+  searches of one check share one budget.
+- The pin has the nearer face move on until it meets the farther's corner (`trim_extend::corner::corner_distances`), so a level wall beside
+  one whose top is at 30 degrees to the crease moves 20 for a typed 10 and nothing says so. That rule is kept, whole, under
+  `Measure::AtMiddle` only: designs saved with it replay as they were. Its refusals (`CornerSecondPick`, `CornerShallow`, `CornerStill`, `CornerUnmet`, `WallsDisagree`)
+  now come from there alone at a crease.
+- Not in this row: `SeveralUneven` and `UnevenInSheet` stay refused.
