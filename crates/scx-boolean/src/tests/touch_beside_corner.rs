@@ -82,7 +82,7 @@ fn straight() -> Curve {
 /// rail leaves the rail at `y = -0.25` and ends on it at `y = 0.25`.
 fn round() -> Curve {
     let f = Frame::new(Point3::ORIGIN, Vec3::Z, -Vec3::X).unwrap();
-    Curve::Circle(Circle::new(f, 0.25).unwrap())
+    Curve::Circle(Circle::new(f, mm(0.25), Sense::Forward).unwrap())
 }
 
 /// A line that cuts the half circle `S / 2` short of its second end: the longer piece leaves

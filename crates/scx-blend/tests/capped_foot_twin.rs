@@ -19,7 +19,6 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::NurbsSurface;
@@ -193,7 +192,10 @@ fn bent(body: &Brep, face: FaceId, along: Vec3, from: f64, by: Vec3) -> Brep {
         panic!("{face:?} is no net")
     };
     let dom = n.domain();
-    let at = |u: f64, v: f64| n.point(Point2::new(u, v), [Approach::Above; 2]).unwrap();
+    let at = |u: f64, v: f64| {
+        let p = n.point([u, v], [Approach::Above; 2]).unwrap();
+        Vec3::new(p[0], p[1], p[2])
+    };
     let (u0, u1, v0, v1) = (dom.x_min(), dom.x_max(), dom.y_min(), dom.y_max());
     let o = at(u0, v0);
     let du = (at(u1, v0) - o) / (u1 - u0);
@@ -202,7 +204,7 @@ fn bent(body: &Brep, face: FaceId, along: Vec3, from: f64, by: Vec3) -> Brep {
     let swap = du.dot(along).abs() < dv.dot(along).abs();
     let (d, [lo, hi]) = if swap { (dv, [v0, v1]) } else { (du, [u0, u1]) };
     let (s, zero) = (d.dot(along), if swap { v0 } else { u0 });
-    let param = |c: f64| zero + (c - o.to_vec().dot(along)) / s;
+    let param = |c: f64| zero + (c - o.dot(along)) / s;
     let (bend, end) = (param(from), param(from + REACH));
     // a quadratic of two spans, smooth at the bend, whose one end point is off the plane
     let knots = if s > 0.0 {
