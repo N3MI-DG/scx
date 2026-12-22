@@ -267,7 +267,7 @@ fn turns_at(blend: &Blend, i: usize, k: f64, other: f64) -> bool {
     blend
         .supports()
         .get(i / 2)
-        .is_some_and(|s| matches!(s.surface(), Surface::Nurbs(n) if n.turns_across(axis, k, other)))
+        .is_some_and(|s| matches!(s.surface(), Surface::Nurbs(n) if s.may_turn(axis) && n.turns_across(axis, k, other)))
 }
 
 /// Whether the knot `k` of unknown `i`'s support is a crease ([`creased`]).
