@@ -291,7 +291,10 @@ impl SeamsHeld {
     /// What `overflow` of the plan across seams holds back.
     pub(crate) const fn by(overflow: &Overflow) -> Self {
         match *overflow {
-            Overflow::Unsettled { .. } => Self::Unsettled,
+            // a circle's own two are read when a plan is inserted, never in one
+            Overflow::Unsettled { .. } | Overflow::UsesUp { .. } | Overflow::Touches { .. } => {
+                Self::Unsettled
+            }
             Overflow::Leaves { leave, .. } => Self::Meets {
                 face: leave.onto(),
                 at: Some(leave.point()),
@@ -481,6 +484,35 @@ pub enum RollWhy {
         /// The kept face.
         face: FaceId,
     },
+    /// The blend uses up the straight edge at its arc's end and would run on along the same
+    /// circle into `edge`, an arc that is not asked (row `PF6404`, the pin's
+    /// `ContinuesInto`): asking for that arc too builds it. A refusal of the asked edges, not
+    /// a step to come.
+    RunsInto {
+        /// The arc not asked.
+        edge: EdgeId,
+    },
+    /// Whether the blend along an arc of a circle uses up `edge`, the straight edge at the
+    /// arc's end, is not decided: what is left of it is within the error the body's own
+    /// surfaces leave of the resolution (row `PF6404`). Only at a size within that error of
+    /// the one that leaves a zone of the edge.
+    ReachUndecided {
+        /// The straight edge.
+        edge: EdgeId,
+    },
+    /// The round's ball is larger than the circle its centre runs along, so its tube crosses its
+    /// own axis (a spindle torus), whose turned region is not built (row `PF6404`).
+    PastAxis {
+        /// The arc.
+        edge: EdgeId,
+    },
+    /// The rounds of two circles that touch at `vertex` meet in a sharp line there, and the
+    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`). Never the
+    /// ball rolled over the touch in its place (decision D97).
+    TouchUncut {
+        /// Where the circles touch.
+        vertex: VertexId,
+    },
 }
 
 impl RollWhy {
@@ -495,6 +527,7 @@ impl RollWhy {
                 | Self::StripBelowResolution { .. }
                 | Self::KeepsNothing { .. }
                 | Self::OffFace { .. }
+                | Self::RunsInto { .. }
         )
     }
 }
@@ -619,6 +652,26 @@ impl fmt::Display for RollWhy {
                  resolves; no size shown to build is named"
             ),
             Self::KeepsNothing { .. } => write!(f, "the blend keeps nothing of the body"),
+            Self::RunsInto { .. } => write!(
+                f,
+                "the blend runs on past the end of its arc into the next arc of the circle, \
+                 which is not blended"
+            ),
+            Self::PastAxis { .. } => write!(
+                f,
+                "the round's radius is larger than the circle its ball's centre runs along, so \
+                 the round crosses its own axis"
+            ),
+            Self::TouchUncut { .. } => write!(
+                f,
+                "the rounds of two circles that touch at a point are to meet in a sharp line \
+                 there, and their crossing is not made at this size"
+            ),
+            Self::ReachUndecided { .. } => write!(
+                f,
+                "whether the blend uses up the straight edge at its arc's end is not decided: \
+                 what is left of the edge is too near the resolution"
+            ),
             Self::OffFace { .. } => {
                 write!(
                     f,
@@ -1255,7 +1308,11 @@ pub fn plan_overflow(
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
             // an end's overflow is found after the faces are solved, never in a plan
-            Overflow::Leaves { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => {
+            Overflow::Leaves { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {
@@ -2951,13 +3008,17 @@ impl scx_brep::Located for RollWhy {
             }
             Self::NotLine { edge }
             | Self::Short { edge }
+            | Self::RunsInto { edge }
+            | Self::PastAxis { edge }
+            | Self::ReachUndecided { edge }
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),
             Self::Crowded { vertex }
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }
-            | Self::Cap { vertex } => vertex.loci(),
+            | Self::Cap { vertex }
+            | Self::TouchUncut { vertex } => vertex.loci(),
             Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
             Self::Partway
             | Self::Chain

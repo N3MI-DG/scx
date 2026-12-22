@@ -3145,7 +3145,11 @@ fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
     crate::crease::leaves(body, plan).is_some()
         && plan.overflows().iter().any(|o| match o {
             Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
-            Overflow::Unsettled { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => false,
+            Overflow::Unsettled { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => false,
         })
 }
 
