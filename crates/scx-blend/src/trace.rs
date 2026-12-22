@@ -7826,7 +7826,7 @@ fn along_far_edge(
         };
         let mut at_ends = true;
         for t in [lo, hi] {
-            let p = station_at_edge(tracer, t, budget, stop)?
+            let p = station_like(tracer, first, t, budget, stop)?
                 .as_ref()
                 .and_then(foot);
             at_ends &= match p {
@@ -7843,7 +7843,7 @@ fn along_far_edge(
         }
         let mut all = true;
         for t in far_edge_samples(tracer, face, [lo, hi], budget, stop)? {
-            let p = station_at_edge(tracer, t, budget, stop)?
+            let p = station_like(tracer, first, t, budget, stop)?
                 .as_ref()
                 .and_then(foot);
             if far(p, budget)?.is_none() {
@@ -7899,24 +7899,49 @@ fn parallel(tracer: &Tracer<'_>, k: usize, edge: EdgeId) -> Result<bool, TraceEr
     })
 }
 
-/// The blend's station at `t`, its feet sought from the spine's own point there on each
-/// support; `None` where it does not solve.
-fn station_at_edge(
+/// The blend's station at `t`, its feet sought where `first`'s would stand there: the same
+/// chord from the spine's point, into the same side of each support (its natural normal across
+/// the spine's tangent). Sought from the spine's own point, a held length has no direction to
+/// grow in, and Newton settled on a foot beside the edge. `None` where it does not solve.
+fn station_like(
     tracer: &Tracer<'_>,
+    first: &Station,
     t: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Station>, TraceError> {
-    let p = tracer.blend.spine().jet::<1>(t, Approach::Above).point;
     let mut seeds = [Point2::ORIGIN; 2];
-    for (seed, s) in seeds.iter_mut().zip(tracer.blend.supports()) {
-        budget.charge(1)?;
-        *seed = match s.surface().invert(p, None, None, budget, stop) {
-            Ok(inv) => inv.foot().at,
-            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-            Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
-            Err(_) => return Ok(None),
+    let each = tracer.blend.supports().iter().zip(first.feet());
+    for (slot, (support, foot)) in seeds.iter_mut().zip(each) {
+        let s = support.surface();
+        let mut invert = |p: Point3, near: Option<Point2>| {
+            budget.charge(1)?;
+            match s.invert(p, near, None, budget, stop) {
+                Ok(inv) => Ok(Some(inv.foot().at)),
+                Err(scx_surface::SurfaceError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+                Err(scx_surface::SurfaceError::Stopped) => Err(TraceError::Stopped),
+                Err(_) => Ok(None),
+            }
         };
+        let mut from_edge = |t: f64| -> Result<Option<(Point3, Point2, Vec3)>, TraceError> {
+            let c = tracer.blend.spine().jet::<1>(t, Approach::Above);
+            let Some(uv) = invert(c.point, None)? else {
+                return Ok(None);
+            };
+            let across = s.normal(uv, ABOVE).map(|n| n.as_vec().cross(c.d[0]));
+            Ok(across
+                .filter(|a| a.length() > 0.0 && a.length().is_finite())
+                .map(|a| (c.point, uv, a / a.length())))
+        };
+        let (Some((p0, _, w0)), Some((p, uv, w))) = (from_edge(first.t())?, from_edge(t)?) else {
+            return Ok(None);
+        };
+        let chord = foot - p0;
+        let side = if chord.dot(w0) < 0.0 { -1.0 } else { 1.0 };
+        let Some(at) = invert(p + w * (side * chord.length()), Some(uv))? else {
+            return Ok(None);
+        };
+        *slot = at;
     }
     budget.charge(1)?;
     Ok(tracer.blend.station_from(t, seeds).ok())
@@ -14607,7 +14632,7 @@ mod tests {
     /// three times it, either way, however narrow the bump and wherever the first foot stands.
     #[test]
     fn a_rail_on_its_walls_far_edge_is_told_from_one_a_little_off_it() {
-        let (round, _) = cornered(false);
+        let (round, seeds) = cornered(false);
         let mm = Length::from_mm;
         let blend = Blend::new(
             round.supports().clone(),
@@ -14634,9 +14659,7 @@ mod tests {
             t.edge = edge;
             t.faces = [face, wall];
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let first = station_at_edge(&t, 3.3, &mut budget, &stop)
-                .unwrap()
-                .unwrap();
+            let first = blend.station_from(3.3, seeds(3.3)).unwrap();
             assert!((first.feet()[0].y).abs() < 1e-9, "{:?}", first.feet());
             let asked: Vec<EdgeId> = (body.edges().map(|x| x.id()))
                 .filter(|_| far_asked)
