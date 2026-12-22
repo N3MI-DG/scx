@@ -141958,3 +141958,24 @@ half; its solid half was covered by the block) and
   12 and 85.765592 at 16; the cone 926.560137 at 60. Pin 784a872481 gives the same three.
 - Tests: scx-local `extend.rs` `a_side_turned_past_half_a_turn_ends_on_the_turned_curve`,
   `a_corner_of_two_picked_edges_turns_with_the_ruling`, `a_flat_ruling_turned_across_the_axis_keeps_its_way`.
+### PF5100 as built (12-22, area-coil-strip-1): a coil strip thin against its slant shows its sign
+
+- Case: SolidCraft's helical seam of a rolled tube. A rectangle 20 wide and 0.05 to 0.11 high, carried up a helix of pitch
+  1500 for 0.16 of a turn, cut from a tube of radii 150 and 147, 200 tall. The cut was refused ("a piece could not be
+  placed"); from 0.12 up it was built.
+- Cause: at 0.05 and 0.11 the coil's two cylinder faces had no proved outer loop, so no uv box (`NoFaceBox`), because the
+  sign of the loop's enclosed uv area was not decided; at 0.12 and 1 both had one. The split form of a part's area
+  (`boundary::split_at_middle`) kept a term as wide as the part's length times the whole rise of `u`, about the strip's own area.
+- Fix: that term is met with its mean value form, `W (b - m)^2 / 2 - W (a - m)^2 / 2` with `W` in `u'(I) v'(I)`, whose width is
+  that of `W` alone, small along a slanted side. No constant and no new route.
+- Result: heights 0.05, 0.08, 0.1, 0.11, 0.12, 0.15 and 1, Sample and Prove, analytic and as nets: the closed form
+  `2 pi 445.5 x 200 (1 - h / 1500)` within 1e-9, Full with no finding. Pin 784a872481 cuts all it was asked, 0.05 to 0.15.
+- Faces: 6 on the analytic tube (two flanks, two ends, two walls), 8 on its net twin and in the pin. The pin and the twin cut each
+  wall at its seam line; scx's analytic cylinder runs across it (`u` from 5.04 to 1075.93 on the outer wall at 0.05, the twin's
+  from 0 to 131.22 and from 5.04 to 942.48).
+- Undecided by Full on the analytic cut: the flanks against the two flat ends, `SsiRefused` with `Procedural` (four pairs at 0.05,
+  two at 1). None on the twin. The pin's own full check has no failure at 0.05 and 1.
+- Test changed: `a_band_thinner_than_its_rounding_stays_undecided` asked for no sign at heights 1e-6 and 1e-4. The sharper form
+  decides some, and it is the band's own (its area is the height times the period), so the test asks for that sign or none.
+- Pin route: `loop_area_sign` decides the same sign from an enclosed area, over Bezier hulls (`replaced`, as the ledger says).
+- sampled: none. retries: none. slow-downs: a few interval operations per refined part, not measured.
