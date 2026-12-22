@@ -593,6 +593,19 @@ pub enum InsertError {
         /// The edge of the face not proved clear of the seam.
         edge: EdgeId,
     },
+    /// Whether the convex round ending at a corner of two concave ones clears the pair edge
+    /// `edge` could not be read from the corner's sides (row `PF6099`), so whether the convex
+    /// round goes first is not decided.
+    SideClearance {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// The concave edge the convex round runs beside.
+        edge: EdgeId,
+        /// The side with no normal, or no foot of the ball's centre, there.
+        side: FaceId,
+        /// Why the foot was not found; `None` where the side has no normal there.
+        cause: Option<SurfaceError>,
+    },
     /// The round between two plane faces that only touch at a vertex of the chain was not cut
     /// ahead of the chain's rounds (row `PF2082`, the pin's `touching_faces_first` and its
     /// `CornerUnsupported` there): the cut would take other material, or did not finish.
@@ -1161,7 +1174,8 @@ impl InsertError {
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
             | Self::SeamCrossed { .. }
-            | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
+            | Self::SeamUnresolved { .. }
+            | Self::SideClearance { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1221,6 +1235,7 @@ impl InsertError {
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamCrossed { .. } => "blend_seam_crossed",
             Self::SeamUnresolved { .. } => "blend_seam_unresolved",
+            Self::SideClearance { .. } => "blend_side_clearance",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
             Self::GrooveTip { .. } => "blend_groove_tip",
@@ -1538,6 +1553,13 @@ impl fmt::Display for InsertError {
                 f,
                 "whether the round's trim clears a cylinder's seam is not established (row PF6107)"
             ),
+            Self::SideClearance { cause, .. } => {
+                f.write_str(
+                    "whether the convex round at a corner of two concave ones clears its side is \
+                     not established (row PF6099)",
+                )?;
+                cause.as_ref().map_or(Ok(()), |c| write!(f, ": {c}"))
+            }
             Self::ClosedTurn { cause, .. } => write!(
                 f,
                 "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
@@ -9673,12 +9695,10 @@ fn saddle_first(
     // decides, never one tried after the other refused
     let saddle = match corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? {
         Some(saddle) => saddle,
-        None => {
-            match corner::saddle::rolled(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? {
-                Some(rolled) => rolled,
-                None => return Ok(None),
-            }
-        }
+        None => match corner::saddle::rolled(body, plan, asks, opts, budget, cx.stop)? {
+            Some(rolled) => rolled,
+            None => return Ok(None),
+        },
     };
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
     let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
@@ -25684,6 +25704,9 @@ impl scx_brep::Located for InsertError {
                 edge,
                 at,
             } => [face.loci(), seam.loci(), edge.loci(), at.loci()].concat(),
+            Self::SideClearance {
+                vertex, edge, side, ..
+            } => [vertex.loci(), edge.loci(), side.loci()].concat(),
             Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
@@ -25818,6 +25841,9 @@ impl InsertError {
             | Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::SideClearance {
+                vertex, edge, side, ..
+            } => [vertex.loci(), edge.loci(), side.loci()].concat(),
             Self::Kept { face, .. }
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }
