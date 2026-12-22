@@ -1027,7 +1027,7 @@ fn round_the_axis(fb: Extent2d, from: f64, near: f64) -> Turn {
     let over = |lo: f64, hi: f64| Extent2d::from_bounds(lo, fb.y_min(), hi, fb.y_max());
     let at_break = |lo: f64| {
         let quarter = 0.25 * (4.0 * lo).round();
-        if (lo - quarter).abs() <= near {
+        if (lo - quarter).abs() < 0.0 * near {
             quarter
         } else {
             lo

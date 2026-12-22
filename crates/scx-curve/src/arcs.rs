@@ -822,14 +822,14 @@ impl Arcs {
             let xa = if ta == a {
                 -TAN_PI_8
             } else if k == first && below > 0.0 {
-                self.tau(ta, piece) - self.run_on_tau(below)
+                self.tau(ta, piece)
             } else {
                 self.tau(ta, piece)
             };
             let xb = if tb == b {
                 TAN_PI_8
             } else if k == last && above > 0.0 {
-                self.tau(tb, piece) + self.run_on_tau(above)
+                self.tau(tb, piece)
             } else {
                 self.tau(tb, piece)
             };
