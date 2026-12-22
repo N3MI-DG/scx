@@ -59,10 +59,10 @@ use scx_num::expansion::Expansion;
 use scx_surface::{Plane, Sphere};
 
 use super::{
-    BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, Creased, Curve, Cx, EdgeId, EdgeShape,
-    FaceId, Flats, InsertError, Ivl, Length, Overflow, Plan, PlanError, Point3, Ready, RollWhy,
-    Round, Section, Sense, Size, Surface, Turned, Vec3, VertexId, Wall, fmath, read, section, take,
-    tools_of, turned_region, unit,
+    BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, CreaseError, Creased, Curve, Cx, EdgeId,
+    EdgeShape, ErrorKind, FaceId, Flats, InsertError, Ivl, Length, Overflow, Plan, PlanError,
+    Point3, Ready, RollWhy, Round, Section, Sense, Size, Surface, Turned, Vec3, VertexId, Wall,
+    fmath, read, section, take, tools_of, turned_region, unit,
 };
 
 /// What lies between two arcs of a circle on its plane face.
@@ -243,7 +243,28 @@ pub(crate) fn rings(
         fill: false,
         walls_of: Vec::new(),
     };
-    take(body, plan, asks, ready, budget, cx).map(Some)
+    // where circles touch, the Boolean's refusal is named for the touch: the body is the rounds
+    // cut where they meet, and it is their crossing there that is not made (row PF6453: small
+    // rounds, whose tubes run almost side by side). A defect stays one
+    let touched = match overflow {
+        Overflow::Touches { vertex, .. } => Some(vertex),
+        _ => None,
+    };
+    take(body, plan, asks, ready, budget, cx)
+        .map(Some)
+        .map_err(|e| match (&e, touched) {
+            (
+                InsertError::Crease {
+                    cause: CreaseError::Boolean(b),
+                    ..
+                },
+                Some(vertex),
+            ) if b.kind() == ErrorKind::Unsupported => InsertError::Unrolled {
+                overflow: Box::new(overflow),
+                why: RollWhy::TouchUncut { vertex },
+            },
+            _ => e,
+        })
 }
 
 /// What a circle's round leaves of the straight edge between two of its arcs.

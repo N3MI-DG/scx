@@ -548,8 +548,27 @@ fn rounds_at_the_touch_meet_in_a_sharp_line() {
     meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
 }
 
+/// Until the Boolean crosses them (row PF6453) the small rounds are refused at the touch, naming
+/// the vertex, never the ball rolled over it.
+#[test]
+fn small_rounds_at_the_touch_are_refused_there() {
+    let b = capped(touch(), [0.0; 3]);
+    for s in [0.25, 0.5] {
+        match built(&b, &[round(all_of(&b), s)], Proofs::Sample) {
+            Err(InsertError::Unrolled { overflow, why }) => {
+                let Overflow::Touches { vertex: at, .. } = *overflow else {
+                    panic!("round {s}: {overflow:?}")
+                };
+                assert_eq!(why, RollWhy::TouchUncut { vertex: at });
+                assert_eq!(b.vertex(at).unwrap().edges().count(), 4);
+            }
+            other => panic!("round {s}: {other:?}"),
+        }
+    }
+}
+
 /// Two tori nearly side by side, whose crossing the Boolean refuses (as it does the rounds 0.2 to
-/// 0.75 at R 14.2). Refused by name, never the ball rolled over the touch.
+/// 0.75 at R 14.2): [`small_rounds_at_the_touch_are_refused_there`] until it does.
 #[test]
 #[ignore = "PF6453: the Boolean refuses the crossing of the two rounds' tori"]
 fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
