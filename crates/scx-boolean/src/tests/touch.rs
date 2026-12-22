@@ -62,6 +62,7 @@ fn contact(a: (On, Point3), b: (On, Point3), reach: f64, tangent: bool) -> Conta
         tangent,
         sampled: [None, None],
         banded: false,
+        placed_by: None,
     }
 }
 

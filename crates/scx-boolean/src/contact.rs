@@ -183,6 +183,11 @@ pub(crate) struct Contact {
     /// Whether a vertex member is held on the other side's face past its own coincidence,
     /// at its measured distance, because both lie in a plane band (`vf`, PF3261, PF3262).
     pub(crate) banded: bool,
+    /// The side whose edge places the point, where the other member is a procedural face read
+    /// through its fitted net (`ef`): the crossing was solved on the net, so the edge's own
+    /// point is exact on the edge, and the face's is its definition at the net's uv, off the
+    /// edge by the fit. `None` where neither member is the better witness (PF6294).
+    pub(crate) placed_by: Option<Side>,
 }
 
 impl Contact {
@@ -198,7 +203,14 @@ impl Contact {
             tangent,
             sampled: [None, None],
             banded: false,
+            placed_by: None,
         }
+    }
+
+    /// The contact, placed by `side`'s edge (see its `placed_by`).
+    const fn placed_by(mut self, side: Option<Side>) -> Self {
+        self.placed_by = side;
+        self
     }
 
     /// The contact, held in a plane band where `banded` (see its `banded`).
@@ -3657,19 +3669,32 @@ fn ef(
                             .owing(touch, side, e)
                         }));
                     }
-                    Near::Clear if s == UvSide::Inside => contacts.push(
-                        Contact::of(
-                            side,
-                            mine,
-                            Member {
-                                on: On::Face { face: f, uv },
-                                point: fc.surface().point(uv),
-                            },
-                            reach,
-                            tangent,
-                        )
-                        .owing(touch, side, e),
-                    ),
+                    Near::Clear if s == UvSide::Inside => {
+                        // PF6294: a crossing inside the edge with a definition read through its
+                        // fitted net is placed on the edge, whichever operand holds it: the hit
+                        // is a root of the net, where the edge's point is its own curve's and
+                        // the definition's point at the same uv is off by the fit. An edge with
+                        // a recorded accuracy places it too: one rule for both. An end, a boundary
+                        // contact, a tangent hit, an exact read and a face read as a primitive
+                        // keep the merge's rule.
+                        let fitted =
+                            matches!(fc.surface(), Surface::Procedural(_)) && !is_read && gap > 0.0;
+                        let direct = end.is_none() && !tangent;
+                        contacts.push(
+                            Contact::of(
+                                side,
+                                mine,
+                                Member {
+                                    on: On::Face { face: f, uv },
+                                    point: fc.surface().point(uv),
+                                },
+                                reach,
+                                tangent,
+                            )
+                            .owing(touch, side, e)
+                            .placed_by((fitted && direct).then_some(side)),
+                        );
+                    }
                     // A hit past the face's uv box by up to the reach has its uv clamped
                     // onto the box's side (`intersect_curve`), which reads `Near` the rim
                     // there. Where `surface(uv)` then lies farther from the hit than the
