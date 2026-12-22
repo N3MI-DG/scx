@@ -743,7 +743,7 @@ fn placed(
 
 /// Whether all `full` holds is one finding: the two facing poles, the two points on the line of
 /// centres, their distance measured to a few roundings of 1e-5 and not above the allowance.
-fn names_the_facing_poles(body: &Brep, full: &Findings) -> bool {
+fn names_the_facing_poles(body: &Brep, full: &Findings, y: f64) -> bool {
     let [
         Finding::VerticesWithinCoincidence {
             a,
@@ -762,7 +762,7 @@ fn names_the_facing_poles(body: &Brep, full: &Findings) -> bool {
         && at
             .iter()
             .zip(poles)
-            .all(|(p, x)| p.y.hypot(p.z) < 1e-12 && (p.x - x).abs() < 1e-14)
+            .all(|(p, x)| (p.y - y).hypot(p.z) < 1e-12 && (p.x - x).abs() < 1e-14)
         && allowed.mm() == 1e-5
         && distance.upper() <= allowed.mm()
         && distance.lower() > 1e-5 - 1e-14
@@ -803,13 +803,72 @@ fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
                     }
                     let facing = depth == 1e-5 && (i, j) == (3, 3) && op == BooleanOp::Intersect;
                     let as_known = if facing {
-                        names_the_facing_poles(&body, &full)
+                        names_the_facing_poles(&body, &full, 0.0)
                     } else {
                         full.is_clean()
                     };
                     if !as_known {
                         bad.push(format!("{tag}: {full:?}").chars().take(400).collect());
                     }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Both balls moved 10 m and 100 km square to their line of centres, which moves nothing in the pair:
+/// the same results at the resolution, though the reach out there holds a rounding of copies
+/// 3.6e-11 and 3.6e-7 past it. A thinner lens stays a touch and balls apart share nothing. Read
+/// against that reach, the depth took the lens for a touch in one place and a crossing in another,
+/// and these were refused as defects from 10 m on.
+#[test]
+fn a_thin_lens_does_not_depend_on_where_the_balls_stand() {
+    let mut bad = Vec::new();
+    let pairs = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (1, 0),
+        (2, 0),
+        (3, 0),
+        (3, 3),
+        (4, 0),
+    ];
+    for y in [1e4, 1e8] {
+        for (i, j) in pairs {
+            let two = [PLACED[i], PLACED[j]];
+            let d = 2.0 * R - 1e-5;
+            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                let tag = format!("{y:e} {i} {j} {op:?}");
+                let (body, got, full) = match placed(two, d, y, op) {
+                    Ok(got) => got,
+                    Err(e) => {
+                        bad.push(format!("{tag}: {e}"));
+                        continue;
+                    }
+                };
+                let within = if op == BooleanOp::Intersect {
+                    want(op, d) * 1e-6
+                } else {
+                    1e-8
+                };
+                let facing = (i, j) == (3, 3) && op == BooleanOp::Intersect;
+                let as_known = if facing {
+                    names_the_facing_poles(&body, &full, y)
+                } else {
+                    full.is_clean()
+                };
+                if (got - want(op, d)).abs() > within || !as_known {
+                    bad.push(format!("{tag}: {got} {full:?}").chars().take(400).collect());
+                }
+            }
+            for depth in [9.9e-6, -1e-6] {
+                let met = placed(two, 2.0 * R - depth, y, BooleanOp::Intersect);
+                if let Ok((_, got, _)) = met {
+                    bad.push(format!(
+                        "{y:e} {i} {j} at {depth:e}: a common part of {got}"
+                    ));
                 }
             }
         }

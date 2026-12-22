@@ -11,12 +11,15 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_brep::{Brep, Edge};
+use scx_bodyq::{Along, Sides};
+use scx_brep::{Brep, Edge, Face, FaceSide};
 use scx_curve::Circle;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::{Sphere, Surface};
 
 /// The scalar product, enclosed.
@@ -78,6 +81,21 @@ impl Ring {
             along: (d * d + (r - q) * (r + q)) / two,
             radius: (lens * x * y * (d + r + q)).sqrt() / two,
         })
+    }
+
+    /// Whether the first ball's surface runs into the other ball on the left of the circle at its
+    /// point `p`, the circle run along `dir` and the surface seen from outside; `None` where the
+    /// rounding of `p` leaves that open. Past the circle's plane towards the other's centre every
+    /// point of the one is in the other, however shallow the lens, so no depth is asked.
+    fn left_is_in(&self, p: Point3, dir: Vec3) -> Option<bool> {
+        let (n, d) = (between(self.from, p), dir.map(Ivl::from));
+        let left = Vec3::new(
+            n.y * d.z - n.z * d.y,
+            n.z * d.x - n.x * d.z,
+            n.x * d.y - n.y * d.x,
+        );
+        let on = dot(left, self.to);
+        (on.is_positive() || on.hi < 0.0).then(|| on.is_positive())
     }
 
     /// Whether `p` is proved farther than `reach` from the circle.
@@ -152,9 +170,7 @@ pub(crate) fn seam_dip(
     near: f64,
     (reach, zone): (f64, f64),
 ) -> Option<[f64; 2]> {
-    let mut own = ed
-        .fins()
-        .map(|fin| body.face(fin.face).map(scx_brep::Face::surface));
+    let mut own = ed.fins().map(|fin| body.face(fin.face).map(Face::surface));
     let (Some(Some(Surface::Sphere(k))), Some(Some(Surface::Sphere(l))), None) =
         (own.next(), own.next(), own.next())
     else {
@@ -164,6 +180,42 @@ pub(crate) fn seam_dip(
         return None;
     }
     arc_in_ball(c, s, near, reach)
+}
+
+/// The other body's region on each side of the ball's face `mine` along its section `along` with
+/// the ball's face `theirs`, where the two balls cross in a circle ([`Ring`]); `None` for any other
+/// pair. The crossing is the pair's own decision, so its depth is not asked again here:
+/// [`scx_bodyq::sides_along`] asks it of the reach, which grows with the coordinates, and finds
+/// no side on a lens the zone deep 10 m from the origin.
+pub(crate) fn sides(
+    mine: Face<'_>,
+    theirs: Face<'_>,
+    along: &Along<'_>,
+    zone: f64,
+) -> Option<Sides> {
+    let (Surface::Sphere(k), Surface::Sphere(s)) = (mine.surface(), theirs.surface()) else {
+        return None;
+    };
+    let ring = Ring::of(k, s, along.coincidence.mm(), zone)?;
+    let t = along.span.mid();
+    let dir = along.curve.tangent_dir(t, Approach::Above)?.as_vec();
+    let out = ring.left_is_in(along.curve.point(t), dir)?;
+    // seen from the face's front, which is the ball's inside where the surface is reversed
+    let left_in = out == (k.sense() == Sense::Forward);
+    let (within, beyond) = match s.sense() {
+        Sense::Forward => (FaceSide::Back, FaceSide::Front),
+        Sense::Reversed => (FaceSide::Front, FaceSide::Back),
+    };
+    let region = |side| theirs.shell(side).region().id();
+    let (left, right) = if left_in {
+        (within, beyond)
+    } else {
+        (beyond, within)
+    };
+    Some(Sides {
+        left: region(left),
+        right: region(right),
+    })
 }
 
 /// The parameter on `edge`, an edge along a circle, of the circle's own `t`; `None` where it is

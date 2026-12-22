@@ -107,3 +107,36 @@ fn a_crossing_at_an_end_is_kept() {
     assert!((on(1.5 - turn).unwrap() - 1.5).abs() < 1e-12);
     assert_eq!(on(2.5 + turn + 1e-9), Some(2.5));
 }
+
+/// The side of the circle on which a ball's surface runs into the other, against the distance of
+/// a point a little to that side from the other's centre: a lens and a crescent, near the origin
+/// and far from it, the circle run either way.
+#[test]
+fn the_left_of_the_circle_is_told_from_the_other_ball() {
+    for y in [0.0, 1e4, 1e8] {
+        for (d, r) in [
+            (10.0 - ZONE, 5.0),
+            (9.0, 5.0),
+            (2.0 + ZONE, 3.0),
+            (7.0, 3.0),
+        ] {
+            let at = *ball(d, y).frame();
+            let (k, s) = (
+                ball(0.0, y),
+                Sphere::new(at, Length::from_mm(r), Sense::Forward).unwrap(),
+            );
+            let ring = Ring::of(&k, &s, 1.1e-5, ZONE).unwrap();
+            let x = (d * d + 25.0 - r * r) / (2.0 * d);
+            let h = ((5.0 - x) * (5.0 + x)).sqrt();
+            // at the circle's top, seen from outside the ball: along +y the left is +x
+            let p = Point3::new(x, y, h);
+            let along = Vec3::new(0.0, 1.0, 0.0);
+            let left = (p - k.frame().origin()).cross(along);
+            // a step along the ball to its left, past the circle's plane
+            let more = x + left.x.signum() * 1e-3;
+            let gap = (more - d) * (more - d) + (25.0 - more * more) - r * r;
+            assert_eq!(ring.left_is_in(p, along), Some(gap < 0.0), "{d} {r} {y:e}");
+            assert_eq!(ring.left_is_in(p, along * -1.0), Some(gap >= 0.0));
+        }
+    }
+}
