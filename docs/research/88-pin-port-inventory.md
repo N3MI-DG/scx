@@ -144301,7 +144301,7 @@ patch to the other over a piece beside the stretch. Other pairs keep the shape t
 chosen from the input kinds before any conversion, the same in either order and in Prove and Sample.
 
 - The piece is cut into a grid; each cell carries a bicubic map `M` through the feet of its 4 x 4
-  even points on the other patch, held inside that patch's extent. The bound is of the whole
+  even points on the other patch, held inside that patch's extent and its knots. The bound is of the whole
   paired distance `|A - B o M|`, in rational Bernstein form with the rounding carried outward, so
   it covers both patches both ways up to their sides and knots. (The first version bounded the part
   along `A`'s normal, which says nothing of a side bowed past the other patch in one plane; review
@@ -144309,7 +144309,7 @@ chosen from the input kinds before any conversion, the same in either order and 
 - `M` is one-to-one over the piece by one check of the whole of it: the symmetric part of its
   derivative, taken against its mean, is positive definite in every cell.
 - The normals' cones must keep one sense over every cell; a cone too wide, or a bound over the
-  limit, halves the grid (to 16 cells a side; every foot and cell charged to the caller's budget and
+  limit, halves the grid (to 16 cells a side; every foot, every cell and each span of the other patch it meets charged to the caller's budget and
   polling its stop). A grid point whose foot is over the limit ends it at once.
 - The proof is of a seed beside the stretch. Away from it a flat piece with a point that stands off
   the other patch's inside is searched for a crossing, whatever its other points read.
@@ -144323,6 +144323,9 @@ chosen from the input kinds before any conversion, the same in either order and 
   `Coincident` (`classify_curve_surface_xsect_point_with`, printed at the bends of five seams, both sides of each),
   and `global_curve_intersect_combine_solutions` replaces the roots by the edge's drop onto the surface.
   Its whole-edge check (`simple_coincidence_checker`) does not find the run and clears none of the seams.
+- A run ends only at a parameter that was read (review 1222eM): a step lost to rounding goes to the next
+  parameter there is, and the place the edge leaves the face is found to rounding or the hit is kept. A foot is
+  asked for by all its lifts, so a cylinder's or torus's chart cut ends no run.
 - What the pin's drop takes and `lying_through` does not (by reading, no case made): a run that leaves the surface
   part-way across the face; a run between the reach less the reading's bound and the reach; a line, circle or
   ellipse edge on such a face. Each keeps its point hit, and the cut goes on to build or to refuse by name.
