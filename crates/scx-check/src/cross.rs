@@ -1938,14 +1938,15 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
-    // A plane and a NURBS face meeting along shared edges, decided whole from the net's
+    // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided whole from the net's
     // height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
     // strips and bands where a shared edge's pcurve runs across the net's box (no side band
     // is proved there), else at the first ask they leave. Where a cell is left undecided the
     // pair is asked as before, with what the proof left of its grant.
     // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
     // that runs across the box or reaches an ask, in place of the crease's trace where it
-    // decides.
+    // decides. PF6926: on each net x net pair sharing an edge too, where one is flat; reading
+    // that costs a product a control point, up to the first off the plane.
     let mut creased = false;
     if band::crease::across_the_box([a, b], &shared, allowed) {
         creased = true;

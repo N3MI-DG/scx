@@ -14,10 +14,19 @@
 //! that height, at the pair's first ask (once the strips, bands and balls leave one), where
 //! it can be.
 //!
+//! **A flat net** (row `PF6926`). The flat face may itself be a net, a plane's NURBS twin: the
+//! proof reads only a direction `n` and an enclosure `R` of the face's heights along it, and
+//! any pair of surfaces has those. With no plane in the pair, the first net whose control
+//! points all lie within the allowance of the plane through its corners is the flat face. A
+//! round's end on such a face got no side band (its pcurve runs across the round's net) and
+//! was asked whole: the intersector swept the crease to the resolution, up to 16.8 million
+//! units a pair where the same pair on a plane takes some hundreds.
+//!
 //! **Heights.** Take `n` the plane frame's normal as stored (any vector: nothing below
 //! reads it as unit or as normal to the plane's axes), `h(x) = n . S(x)` on the NURBS face's
 //! surface `S`, and `R` an enclosure of `n . P(y)` over the plane face's box (with its
-//! pcurves' enclosures on the edges below), `P` the plane's surface. Every common point
+//! pcurves' enclosures on the edges below), `P` the plane's surface (or the flat net's, `R`
+//! then the hull of its control points' heights, [`net_heights`]). Every common point
 //! `S(x) = P(y)` of the two faces has `y` in the plane face's box, so `h(x)` lies in `R`.
 //!
 //! **The edge.** Let `p` be the edge's pcurve on the NURBS face and `C` the edge's curve,
@@ -116,7 +125,7 @@ fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
 /// The flat face of `faces`, the other, a net, and the direction `n` the heights are read
 /// along: a plane's normal as stored; with no plane, the first net that is flat
 /// ([`net_level`]) and its normal.
-fn plane_and_wall<'a>([a, b]: [Face<'a>; 2], allowed: f64) -> Option<(Face<'a>, Face<'a>, Vec3)> {
+fn plane_and_wall([a, b]: [Face<'_>; 2], allowed: f64) -> Option<(Face<'_>, Face<'_>, Vec3)> {
     match (a.surface(), b.surface()) {
         (Surface::Plane(p), s) => net_of(s).map(|_| (a, b, p.frame().z().as_vec())),
         (s, Surface::Plane(p)) => net_of(s).map(|_| (b, a, p.frame().z().as_vec())),
@@ -183,7 +192,7 @@ fn net_heights(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d
     Some(r + u * along.du + v * along.dv)
 }
 
-/// Whether `faces` are a plane and a NURBS face one of whose shared edges' pcurves on the
+/// Whether `faces` are a plane (or a flat net) and a NURBS face one of whose shared edges' pcurves on the
 /// net lies too far off every side of its box for a side band to be proved there: the
 /// pcurve's enclosure off its nearer side, across the box, at the net's speed across at the
 /// pcurve's middle, reaches the allowance (`band`'s `slanted`, read at one point). Sizing
@@ -227,7 +236,7 @@ pub(in crate::cross) fn across_the_box(
         })
 }
 
-/// Whether the plane face and the NURBS face of `faces` (either order), which share the
+/// Whether the plane or flat net and the NURBS face of `faces` (either order), which share the
 /// edges `shared`, are proved to hold no crossing past `allowed` (module doc); false for any
 /// other pair of kinds and wherever a cell is left undecided. `zone` is the
 /// resolution's; `kept` keeps each NURBS face's whole knot spans for its other pairs

@@ -477,6 +477,7 @@
 //! pcurve lies too far off its box's sides for a side band ([`crease::across_the_box`]),
 //! else at the first ask they leave. Where every cell is decided the pair holds no crossing
 //! and nothing is asked; otherwise it is asked as before, with its whole share of the budget.
+//! A flat net, a plane's NURBS twin, is read as the plane is (row `PF6926`).
 //!
 //! **Linked where nothing else proves** (rows `PF3808`, `PF3809`). A smooth joint's tubes are
 //! not linked through the images where the edge's own proof can serve ("Images measured against
