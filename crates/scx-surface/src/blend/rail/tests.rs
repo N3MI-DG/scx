@@ -587,13 +587,7 @@ fn a_blend_net_folded_along_its_run_is_still_joined_at_the_fold() {
     let wall = wall.of_blend_net();
     assert!(wall.may_turn(ParamAxis::U) && !wall.may_turn(ParamAxis::V));
     assert!(floor.may_turn(ParamAxis::V));
-    let b = Blend::new(
-        [wall, floor],
-        b.spine().clone(),
-        b.size().clone(),
-        b.section(),
-    )
-    .unwrap();
+    let b = Blend::new([wall, floor], b.spine().clone(), b.size(), b.section()).unwrap();
     let j = b
         .rail_joint_sampled(line, &from, None, 0.01)
         .unwrap()
