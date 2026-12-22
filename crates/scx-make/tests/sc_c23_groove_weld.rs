@@ -81,7 +81,13 @@ fn near(got: f64, want: f64, what: &str) {
 fn solid(b: &Brep, want: f64, what: &str) {
     let r = run(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
-    assert_eq!(b.shells().len(), 1, "{what}: one lump, no void");
+    // the outside has a shell of its own over the same faces, so ask the solid regions
+    let shells: Vec<usize> = b
+        .regions()
+        .filter(|r| r.is_solid())
+        .map(|r| r.shells().count())
+        .collect();
+    assert_eq!(shells, [1], "{what}: one lump, no void");
     near(volume(b), want, what);
 }
 
