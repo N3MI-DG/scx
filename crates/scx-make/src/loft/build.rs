@@ -83,7 +83,7 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
-use super::leave::{self, Leave, LeaveReach};
+use super::leave::{self, Leave, LimitedSwell, Swell};
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
@@ -188,8 +188,9 @@ impl LoftEnd {
 pub struct Loft {
     /// How it leaves the first section and the last.
     pub ends: [LoftEnd; 2],
-    /// How far its leaves may carry it from the free loft ([`Loft::with_leave_reach`]).
-    pub reach: LeaveReach,
+    /// Whether its walls may swell as far as its leaves carry them (the default) or are kept
+    /// near the free loft ([`Loft::with_limited_swell`]).
+    pub swell: Swell,
     /// The points its walls must join ([`Loft::with_connectors`]).
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
@@ -202,7 +203,7 @@ impl Loft {
     pub const fn new() -> Self {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
-            reach: LeaveReach::AsTurned,
+            swell: Swell::AsAsked,
             connectors: Vec::new(),
             corners: Vec::new(),
         }
@@ -217,10 +218,16 @@ impl Loft {
         }
     }
 
-    /// Standing as far from the free loft as `reach` lets its [`Leave`]s carry it.
+    /// With the walls' swell limited ([`Swell::Limited`]): for a loft whose [`Leave`]s throw a
+    /// narrow corner of a section far out. A loft with no [`Leave`] has nothing to limit and is
+    /// the same with it or without. What the limit was and whether it changed the walls is in
+    /// the result ([`LoftCertificate::limited`]).
     #[must_use]
-    pub fn with_leave_reach(self, reach: LeaveReach) -> Self {
-        Self { reach, ..self }
+    pub fn with_limited_swell(self) -> Self {
+        Self {
+            swell: Swell::Limited,
+            ..self
+        }
     }
 
     /// With an edge through the points of each of `connectors`, one on every section in loft order:
@@ -327,6 +334,9 @@ pub struct LoftCertificate {
     /// meets the section (a guided loft's; none for a plain one): the move the loft made to
     /// the rail's crossing, within the loft's tolerance, reported as a repair is.
     pub held: Vec<RailHeld>,
+    /// The limit its walls' swell was held to; only for a loft that asked for one and has a
+    /// [`Leave`] ([`Loft::with_limited_swell`]).
+    pub limited: Option<LimitedSwell>,
 }
 
 /// A rail held through a section's point: where it met the section farther than the
@@ -464,8 +474,7 @@ fn uncapped_within(
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
-        cx.stop.check()?;
-        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, cx.stop)?;
+        plan.turn(leaves, how.swell, cx.stop)?;
     }
     made(&plan, cx)
 }
@@ -495,8 +504,7 @@ fn loft_within(
         let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
-            stop.check()?;
-            plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain, leaves, how.reach, stop)?;
+            plan.turn(leaves, how.swell, stop)?;
         }
         Ok(plan)
     };
@@ -606,6 +614,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 wires: plan.v.len(),
                 spans: Vec::new(),
                 held: Vec::new(),
+                limited: plan.limited,
             },
         },
     })
@@ -640,6 +649,8 @@ pub(super) struct Plan {
     pub(super) v: Vec<f64>,
     /// The skin through the sections at them.
     pub(super) plain: Skinned<3>,
+    /// The limit `plain`'s swell was held to ([`LoftCertificate::limited`]).
+    limited: Option<LimitedSwell>,
     pub(super) ends: [LoftEnd; 2],
     /// Each drafted end's section as given, for its rider ([`DraftEnd`]).
     drafts: [Option<DraftEnd>; 2],
@@ -707,6 +718,14 @@ impl Plan {
         for &owed in &self.owed {
             cx.scratch.owe(owed, None);
         }
+    }
+
+    /// Its skin turned at its ends as `leaves` say, its swell as `swell` does.
+    fn turn(&mut self, leaves: [Leave; 2], swell: Swell, stop: &Stop) -> Result<(), MakeError> {
+        stop.check()?;
+        (self.plain, self.limited) =
+            leave::left(&self.curves, &self.v, &self.plain, leaves, swell, stop)?;
+        Ok(())
     }
 
     pub(super) fn new(
@@ -847,6 +866,7 @@ impl Plan {
             curves,
             v,
             plain,
+            limited: None,
             ends,
             drafts,
             apex,

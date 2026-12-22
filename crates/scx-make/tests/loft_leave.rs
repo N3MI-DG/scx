@@ -23,9 +23,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LeaveReach, Loft, LoftEnd,
-    LoftError, LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, Spiral, Wire, WireAt, loft,
-    loft_guided, loft_rails, loft_sheet, loft_spirals, loft_to_point,
+    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError,
+    LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, Spiral, Swell, Wire, WireAt, loft,
+    loft_guided, loft_rails, loft_sheet, loft_spirals, loft_to_point, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -735,23 +735,39 @@ fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
     assert!(vol(&b) > 0.0);
 }
 
-/// PF6128, [`LeaveReach::NearFree`]: the concave square lofted to a circle r 5 at z 20, 15° and
-/// 30°. As turned, its corner seams swing out to 30.6 at sag 4 and 83.6 at 4.1 (corners 2.8°
-/// and 0.8°); near the free loft they stay within the sections and the loft's reach, a third of
-/// the corner's way to the circle. The volumes are the closed forms' (the two cubic skins
+/// The farthest a point of `b`'s edges lies from the z axis along x or y.
+fn edge_reach(b: &Brep) -> f64 {
+    let mut most = 0.0_f64;
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("an edge with no curve");
+        };
+        for i in 0..=2000 {
+            let p = curve.point(interval.min() + interval.length() * f64::from(i) / 2000.0);
+            most = most.max(p.x.abs()).max(p.y.abs());
+        }
+    }
+    most
+}
+
+/// PF6128 (Brett 12-22, D99; `bug:loft-swells-at-a-narrow-corner`): the concave square lofted
+/// to a circle r 5 at z 20, 15° and 30°. By default its corner seams swing out as the corner
+/// closes, to 193.6 at sag 4.125 (0.2°), from a section that reaches 10. With
+/// [`Loft::with_limited_swell`] the walls stay within a third of the corner's way to the circle
+/// of the free loft. The volumes and the seams' reach are the closed forms' (the two cubic skins
 /// written from the arcs' and the circle's own control points and the corner's mitre, blended
-/// at the `K` of `near`'s inequality on eight pieces), integrated apart from the kernel; at sag 2 the loft is near enough as
-/// turned and is that loft.
+/// at the least `K` of `near`'s inequality on eight pieces), integrated apart from the kernel.
+/// At sag 2 the limit asks nothing and the loft is the default one.
 #[test]
-fn a_near_cusp_loft_near_the_free_one_keeps_to_its_sections() {
+fn a_limited_swell_keeps_a_near_cusp_loft_near_its_sections() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
     let across = 10.0 - 5.0 / 2f64.sqrt();
-    let reach = (2.0 * across * across + 400.0).sqrt() / 3.0;
-    for (sag, want) in [
-        (2.0, 5_278.116_014),
-        (3.5, 6_203.693_541),
-        (4.0, 5_279.921_829),
-        (4.1, 4_949.532_607),
+    let within = (2.0 * across * across + 400.0).sqrt() / 3.0;
+    for (sag, asked, limited) in [
+        (2.0, (5_278.116_014, 10.2185), (5_278.116_014, 10.2185)),
+        (4.0, (21_135.135_311, 30.6084), (5_279.921_829, 14.1716)),
+        (4.11, (200_307.767_504, 107.0793), (4_897.315_058, 14.6646)),
+        (4.125, (625_222.580_381, 193.6025), (4_786.683_411, 14.7425)),
     ] {
         let up = ([concave_square(0.0, sag), circle(20.0, 5.0)], ends);
         let down = (
@@ -759,61 +775,97 @@ fn a_near_cusp_loft_near_the_free_one_keeps_to_its_sections() {
             [ends[1], ends[0]],
         );
         for (sections, [first, last]) in [up, down] {
-            let how = Loft::new()
-                .with_ends(LoftEnd::Leave(first), LoftEnd::Leave(last))
-                .with_leave_reach(LeaveReach::NearFree);
-            let doc = Document::default();
-            let b = loft(&sections, &how, &mut PlainCx::new().cx(&doc))
-                .unwrap()
-                .body;
-            let found =
-                scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
-            assert!(
-                found.list.is_empty() && found.undecided.is_empty(),
-                "sag {sag}: {:?} {:?}",
-                found.list,
-                found.undecided
-            );
-            assert_eq!(b.faces().count(), 6);
-            assert_near(vol(&b), want, &format!("sag {sag}"));
-            for e in b.edges() {
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    panic!("an edge with no curve");
-                };
-                for i in 0..=200 {
-                    let t = interval.min() + interval.length() * f64::from(i) / 200.0;
-                    let p = curve.point(t);
-                    assert!(p.x.abs().max(p.y.abs()) <= 10.0 + reach, "sag {sag}: {p:?}");
+            let how = Loft::new().with_ends(LoftEnd::Leave(first), LoftEnd::Leave(last));
+            for (how, (volume, reach)) in
+                [(how.clone(), asked), (how.with_limited_swell(), limited)]
+            {
+                let what = format!("sag {sag} {:?}", how.swell);
+                let doc = Document::default();
+                let made = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+                let b = made.body;
+                match made.faces.certificate.limited {
+                    None => assert_eq!(how.swell, Swell::AsAsked, "{what}"),
+                    Some(l) => {
+                        assert_eq!(how.swell, Swell::Limited, "{what}");
+                        assert_near(l.within, within, &what);
+                        assert_eq!(l.drawn_back, sag > 2.0, "{what}");
+                    }
                 }
+                let found =
+                    scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+                        .unwrap();
+                assert!(
+                    found.list.is_empty() && found.undecided.is_empty(),
+                    "{what}: {:?} {:?}",
+                    found.list,
+                    found.undecided
+                );
+                assert_eq!((b.faces().count(), b.edges().count()), (6, 12), "{what}");
+                assert_near(vol(&b), volume, &what);
+                let far = edge_reach(&b);
+                assert!((far - reach).abs() < 1e-4 * reach, "{what}: {far} {reach}");
             }
         }
     }
 }
 
-/// PF6128, [`LeaveReach::NearFree`]: a 10 x 10 square lofted to an equal one 10 up, turned
+/// PF6128: the limit does not make a loft that is refused. At sag 4.14 the corner's leave runs
+/// along a side; past `10 (√2 − 1)`, 4.142, the sides cross at the corner.
+#[test]
+fn a_limited_swell_builds_no_loft_the_default_refuses() {
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)].map(LoftEnd::Leave);
+    for sag in [4.14, 4.143, 4.2] {
+        let sections = [concave_square(0.0, sag), circle(20.0, 5.0)];
+        let how = Loft::new().with_ends(ends[0], ends[1]);
+        let [asked, limited] = [how.clone(), how.with_limited_swell()].map(|how| {
+            let doc = Document::default();
+            refusal(loft(&sections, &how, &mut PlainCx::new().cx(&doc)))
+        });
+        assert_eq!(asked, limited, "sag {sag}");
+    }
+}
+
+/// PF6128: the walls alone ([`loft_uncapped`]) are limited as the solid's are, and a loft with
+/// no leave has nothing to limit.
+#[test]
+fn a_limited_swell_holds_for_the_walls_alone_and_asks_nothing_of_a_free_loft() {
+    let sections = [concave_square(0.0, 4.0), circle(20.0, 5.0)];
+    let limited = Loft::new().with_limited_swell();
+    let doc = Document::default();
+    let free = loft(&sections, &limited, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(free.faces.certificate.limited, None);
+    let how = limited.with_ends(
+        LoftEnd::Leave(leave(15.0, 1.0)),
+        LoftEnd::Leave(leave(30.0, 1.0)),
+    );
+    let walls = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert!(walls.faces.certificate.limited.unwrap().drawn_back);
+    let far = edge_reach(&walls.body);
+    assert!((far - 14.1716).abs() < 1e-3, "{far}");
+}
+
+/// PF6128, [`Swell::Limited`]: a 10 x 10 square lofted to an equal one 10 up, turned
 /// steeply at the first, is the loft as turned at every angle. Its side at `t` is
 /// `10 + 20 h sin α` for `h = t (1 − t)²`, its height `10 (t + h (cos α − 1))`; as `h` is 0 at
 /// both ends the volume is `10 ∫ (10 + 20 h sin α)² dt = 1000 + 1000 s / 3 + 4000 s² / 105`,
 /// `s = sin α`, more for more turn.
 #[test]
-fn a_steep_square_near_the_free_loft_is_the_turned_one() {
+fn a_limited_swell_leaves_a_steep_square_as_it_is() {
     let mut last = 0.0;
     for degrees in [45.0, 60.0, 65.0, 75.0, 85.0] {
         let s = fmath::sin(f64::to_radians(degrees));
         let want = 1000.0 + 1000.0 * s / 3.0 + 4000.0 * s * s / 105.0;
-        for reach in [LeaveReach::AsTurned, LeaveReach::NearFree] {
-            let how = Loft::new()
-                .with_ends(
-                    LoftEnd::Leave(leave(degrees, 1.0)),
-                    LoftEnd::Leave(leave(0.0, 1.0)),
-                )
-                .with_leave_reach(reach);
+        let how = Loft::new().with_ends(
+            LoftEnd::Leave(leave(degrees, 1.0)),
+            LoftEnd::Leave(leave(0.0, 1.0)),
+        );
+        for how in [how.clone(), how.with_limited_swell()] {
             let sections = [rect(0.0, 5.0, 5.0, 0.0), rect(10.0, 5.0, 5.0, 0.0)];
             let doc = Document::default();
             let b = loft(&sections, &how, &mut PlainCx::new().cx(&doc))
                 .unwrap()
                 .body;
-            assert_near(vol(&b), want, &format!("{degrees} {reach:?}"));
+            assert_near(vol(&b), want, &format!("{degrees} {:?}", how.swell));
         }
         assert!(want > last);
         last = want;

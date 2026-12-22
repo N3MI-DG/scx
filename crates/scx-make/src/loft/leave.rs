@@ -36,8 +36,8 @@
 //! nowhere ([`NurbsSurface::certify_regular`]) is refused ([`LoftRefusal::LeaveFolds`]).
 //!
 //! A corner's turned derivative is `1 / sin(θ/2)` long in the section's plane, `θ` the corner's
-//! angle, and the pin's skin follows it as far out as it goes. [`LeaveReach`] says whether the
-//! loft does ([`near`] draws it back).
+//! angle, and the pin's skin follows it as far out as it goes. So does the loft, unless it is asked
+//! to limit its walls' swell ([`Swell::Limited`]; [`near`] draws them back).
 
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -125,18 +125,35 @@ impl Leave {
     }
 }
 
-/// How far a loft with a [`Leave`] may stand from the free loft between its sections. The
-/// directions and speeds it leaves its ends with are the same either way.
+/// How far a loft's [`Leave`]s may swell its walls between the sections. At the end sections
+/// themselves the walls leave with the same directions and speeds either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LeaveReach {
+pub enum Swell {
     /// As far as the leaving derivatives carry a cubic (the pin's loft): beside a corner that
     /// closes to a cusp, without bound.
     #[default]
-    AsTurned,
-    /// Within a third of the longest way a section point goes from the first section to the
-    /// last, times the larger strength (at least 1): the loft as turned where it is, and else
-    /// drawn back towards the free one, its ends and sections kept ([module](self)).
-    NearFree,
+    AsAsked,
+    /// Kept near the free loft (the pin has no such rule). Every point of the walls is proved to
+    /// lie within one distance of the free loft's point at the same parameters: a third of the
+    /// longest way a control point of the free loft goes from the first section to the last,
+    /// times the larger strength (at least 1). A loft the proof already finds that near is the
+    /// [`AsAsked`](Self::AsAsked) one, bit for bit. Any other is drawn back towards the free
+    /// loft, by one amount for the whole wall: one very narrow corner flattens the ordinary
+    /// corners beside it too, soon after the section they leave. The proof is a bound from
+    /// above, so a loft a little nearer than the distance may be drawn back as well. The points
+    /// of every section are kept ([module](self)).
+    Limited,
+}
+
+/// What [`Swell::Limited`] did to a loft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimitedSwell {
+    /// The distance (mm) every point of the walls is proved to be within of the free loft's
+    /// point at the same parameters.
+    pub within: f64,
+    /// Whether the walls were drawn back to keep to it; not, the loft is the
+    /// [`Swell::AsAsked`] one.
+    pub drawn_back: bool,
 }
 
 /// The leaves `ends` ask for, when any is not the default (a free end then leaves as the
@@ -182,8 +199,8 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 }
 
 /// The skin through `wires` at `v` that leaves the first and reaches the last as `leaves` say,
-/// measured against `free`, the skin through them at `v` with no end condition, no farther
-/// from it than `reach` lets it; proved regular.
+/// measured against `free`, the skin through them at `v` with no end condition, and kept as near
+/// it as `swell` says; proved regular. With the limit it was held to, where `swell` sets one.
 ///
 /// # Errors
 ///
@@ -196,9 +213,9 @@ pub(super) fn left(
     v: &[f64],
     free: &Skinned<3>,
     leaves: [Leave; 2],
-    reach: LeaveReach,
+    swell: Swell,
     stop: &Stop,
-) -> Result<Skinned<3>, LoftError> {
+) -> Result<(Skinned<3>, Option<LimitedSwell>), LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
     let count = wires.count();
     let last = count
@@ -236,11 +253,13 @@ pub(super) fn left(
     let [first, last] = leaves.map(|l| !l.is_default());
     let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
     let mut made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
-    if reach == LeaveReach::NearFree {
-        made = near::near_free(made, free, leaves).ok_or(folds)?;
+    let mut limited = None;
+    if swell == Swell::Limited {
+        let (near, limit) = near::near_free(made, free, leaves).ok_or(folds)?;
+        (made, limited) = (near, Some(limit));
     }
     if made.surface.certify_regular(stop)? == Regularity::Regular {
-        return Ok(made);
+        return Ok((made, limited));
     }
     Err(folds)
 }
@@ -702,16 +721,10 @@ mod tests {
             angle: -20f64.to_radians(),
             strength: 1.2,
         };
-        let s = left(
-            &wires,
-            &v,
-            &today,
-            [l; 2],
-            LeaveReach::AsTurned,
-            &Stop::new(),
-        )
-        .unwrap()
-        .surface;
+        let s = left(&wires, &v, &today, [l; 2], Swell::AsAsked, &Stop::new())
+            .unwrap()
+            .0
+            .surface;
         let crease = |at: f64| {
             let n = |side| {
                 let j = s.jet::<1>([0.25, at], [side, Approach::Above]).unwrap();
@@ -754,10 +767,11 @@ mod tests {
                 &v,
                 &today,
                 [Leave::default(); 2],
-                LeaveReach::AsTurned,
+                Swell::AsAsked,
                 &Stop::new(),
             )
             .unwrap()
+            .0
             .surface;
             assert_eq!(s.degree(ParamAxis::V), 3);
             for i in 0..=10 {
@@ -790,16 +804,10 @@ mod tests {
             },
             Leave::default(),
         ];
-        let s = left(
-            &wires,
-            &v,
-            &today,
-            leaves,
-            LeaveReach::AsTurned,
-            &Stop::new(),
-        )
-        .unwrap()
-        .surface;
+        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
+            .unwrap()
+            .0
+            .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         let above = [Approach::Above; 2];
@@ -841,16 +849,10 @@ mod tests {
                 strength: 1.5,
             },
         ];
-        let s = left(
-            &wires,
-            &v,
-            &today,
-            leaves,
-            LeaveReach::AsTurned,
-            &Stop::new(),
-        )
-        .unwrap()
-        .surface;
+        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
+            .unwrap()
+            .0
+            .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);
         let (now, was) = (into(&s), into(&today.surface));

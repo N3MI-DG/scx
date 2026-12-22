@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! A loft's turned end kept near the free loft ([`LeaveReach::NearFree`], task `PF6128`; the
+//! A loft's turned end kept near the free loft ([`Swell::Limited`], task `PF6128`; the
 //! pin has no such rule).
 //!
 //! At a corner of an end section the turned derivative is the line both turned walls hold,
@@ -59,7 +59,7 @@ use scx_nurbs_surface::bezier::{Patch, patch_on};
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::Leave;
+use super::{Leave, LimitedSwell};
 
 /// How often `t` is halved on each cell of the nets before the two sides are compared. Each
 /// halving brings `K` nearer the least there is, from above; a near-cusp corner's is within a
@@ -71,24 +71,26 @@ const HALVINGS: usize = 3;
 const SPARE: f64 = 1.0 / 67_108_864.0;
 
 /// `turned` drawn back to the free skin `free` ([module](self)); `turned` itself where it is
-/// near enough already. `None` where the bound cannot be formed (a coefficient not finite, a
+/// near enough already. With the limit it keeps. `None` where the bound cannot be formed (a coefficient not finite, a
 /// weight not positive, a blend off by more than its spare).
 pub(super) fn near_free(
     turned: Skinned<3>,
     free: &Skinned<3>,
     leaves: [Leave; 2],
-) -> Option<Skinned<3>> {
+) -> Option<(Skinned<3>, LimitedSwell)> {
     let far = allowance(&free.surface, leaves)?;
     let k = blend(&turned.surface, &free.surface, far)?;
-    if k == 0.0 {
-        return Some(turned);
+    let limit = LimitedSwell {
+        within: far,
+        drawn_back: k > 0.0,
+    };
+    if !limit.drawn_back {
+        return Some((turned, limit));
     }
     let surface = blended(&turned.surface, &free.surface, k)?;
     let off = rounding(&surface, &turned.surface, &free.surface, k)?;
-    (off <= SPARE * far).then(|| Skinned {
-        surface,
-        through: (turned.through.max(free.through) + off) * (1.0 + gamma(2)),
-    })
+    let through = (turned.through.max(free.through) + off) * (1.0 + gamma(2));
+    (off <= SPARE * far).then_some((Skinned { surface, through }, limit))
 }
 
 /// `D` ([module](self)).
@@ -385,7 +387,7 @@ fn homogeneous_row(s: &NurbsSurface<3>, i: usize) -> Option<NurbsCurve<4>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DEGREE, LeaveReach, left};
+    use super::super::{DEGREE, Swell, left};
     use super::*;
     use crate::loft::error::End;
     use core::f64::consts::FRAC_1_SQRT_2;
@@ -446,7 +448,8 @@ mod tests {
             end: Edge::Point,
         };
         let free = skin(&wires, v, (v.len() - 1).min(DEGREE), &open).unwrap();
-        let turned = left(&wires, v, &free, leaves, LeaveReach::AsTurned, &Stop::new()).unwrap();
+        let (turned, limit) = left(&wires, v, &free, leaves, Swell::AsAsked, &Stop::new()).unwrap();
+        assert_eq!(limit, None);
         [free, turned]
     }
 
@@ -505,7 +508,9 @@ mod tests {
                 let far = way(5.0) / 3.0;
                 assert!((allowance(&free.surface, leaves).unwrap() - far).abs() < 1e-12 * far);
                 let asked = apart(&turned.surface, &free.surface);
-                let near = near_free(turned.clone(), &free, leaves).unwrap();
+                let (near, limit) = near_free(turned.clone(), &free, leaves).unwrap();
+                assert!((limit.within - far).abs() < 1e-12 * far);
+                assert_eq!(limit.drawn_back, near.surface != turned.surface);
                 let now = apart(&near.surface, &free.surface);
                 assert!(now <= far, "{what}: {now} past {far}");
                 // (at sag 3.5 the skin through three sections is near enough as turned)
@@ -583,8 +588,9 @@ mod tests {
                     "{degrees} at {t}: {d:?} {want:?}"
                 );
             }
-            let near = near_free(turned.clone(), &free, leaves).unwrap();
+            let (near, limit) = near_free(turned.clone(), &free, leaves).unwrap();
             assert_eq!(near.surface, turned.surface, "{degrees}");
+            assert!(!limit.drawn_back);
         }
     }
 
@@ -622,8 +628,9 @@ mod tests {
         for leaves in cases {
             let sections = [square.clone(), circle(80.0, 30.0)];
             let [free, turned] = both(&sections, &[0.0, 1.0], leaves);
-            let near = near_free(turned.clone(), &free, leaves).unwrap();
+            let (near, limit) = near_free(turned.clone(), &free, leaves).unwrap();
             assert_eq!(near.surface, turned.surface, "{leaves:?}");
+            assert!(!limit.drawn_back);
             assert_eq!(near.through.to_bits(), turned.through.to_bits());
         }
     }
