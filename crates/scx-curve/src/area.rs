@@ -32,7 +32,7 @@
 //!   `|R| <= r^(K+1) ((K + 2) - (K + 1) r) / (1 - r)²`. Each `P × P' d^k` is a polynomial, whose
 //!   integral is the mean of its Bernstein coefficients; `R` is bounded with those of
 //!   `P × P'`. A piece is halved until `R` is below a double's rounding (halving halves `r` or
-//!   better), at most [`HALVINGS`] times, and what is left of `R` is in the bound.
+//!   better), at most [`HALVINGS`] halvings a piece, level by level, and what is left of `R` is in the bound.
 
 use std::sync::Arc;
 
@@ -49,9 +49,10 @@ use crate::Curve;
 /// The most terms past the first of a rational piece's series (module docs): fewer where the
 /// binomials of the products' degree pass the table.
 const TERMS: usize = 8;
-/// The most times a rational piece is halved (module docs). It ends the refinement and decides
-/// nothing: the rest of the series stays in the part's rounding.
-const HALVINGS: usize = 10;
+/// The most halvings a rational piece is cut by (module docs), the widest parts first: weights a
+/// ratio `q` apart take about `log2 q` of them toward their light end. It ends the refinement and
+/// decides nothing: the rest of the series stays in the part's rounding.
+const HALVINGS: usize = 1023;
 
 /// A curve's part of a closed boundary's area vector ([`Curve::area_part`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -259,7 +260,7 @@ fn spline(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<AreaP
                 let d = b - a;
                 length += Vec3::new(d.x.mag(), d.y.mag(), d.z.mag()).length();
             }
-            sum = sum + rational(&p, &w, 0)?;
+            sum = sum + rational(p, w)?;
             continue;
         }
         let e = gamma(1) * largest + cuts * largest;
@@ -321,48 +322,80 @@ fn mean(c: &[Vec3<Ivl>]) -> Vec3<Ivl> {
 
 /// `∫ P × P' / w² dt` over a rational Bezier piece (module docs), `p` its homogeneous control
 /// points and `w` its weights, all above zero.
-fn rational(p: &[Vec3<Ivl>], w: &[Ivl], halved: usize) -> Option<Vec3<Ivl>> {
+fn rational(p: Vec<Vec3<Ivl>>, w: Vec<Ivl>) -> Option<Vec3<Ivl>> {
     let n = p.len().checked_sub(1).filter(|&n| n > 0)?;
-    let all = w.iter().copied().reduce(Ivl::hull)?;
-    let m = Ivl::from(all.mid());
-    let off: Vec<Ivl> = w.iter().map(|&w| w / m - Ivl::from(1.0)).collect();
-    let r = off.iter().fold(0.0_f64, |r, d| r.max(d.mag()));
     let fits = |k: usize| {
         let degree = 2 * n - 1 + k * n;
         binomial(degree, degree / 2).is_some()
     };
     let terms = (0..=TERMS).rev().find(|&k| fits(k))?;
-    // The rest of the series, `R`.
-    let rest = if r < 1.0 {
-        let (k, r) = (terms as f64, Ivl::from(r));
-        let mut power = r;
-        for _ in 0..terms {
-            power = power * r;
+    let half = |a: Ivl, b: Ivl| (a + b) * Ivl::from(0.5);
+    let mut sum = Vec3::splat(Ivl::from(0.0));
+    let mut left = HALVINGS;
+    let mut level = vec![(p, w)];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for (p, w) in level {
+            let about = Middle::of(&w, terms)?;
+            if about.rest > f64::EPSILON && left > 0 {
+                left -= 1;
+                let [p0, p1] = halves(&p, |a, b| (a + b) * Ivl::from(0.5));
+                let [w0, w1] = halves(&w, half);
+                next.extend([(p0, w0), (p1, w1)]);
+            } else {
+                sum = sum + series(&p, &about, terms)?;
+            }
         }
-        let gap = Ivl::from(1.0) - r;
-        (power * (Ivl::from(k + 2.0) - Ivl::from(k + 1.0) * r) / (gap * gap)).hi
-    } else {
-        f64::INFINITY
-    };
-    if rest > f64::EPSILON && halved < HALVINGS {
-        let half = |a: Ivl, b: Ivl| (a + b) * Ivl::from(0.5);
-        let ([p0, p1], [w0, w1]) = (halves(p, |a, b| (a + b) * Ivl::from(0.5)), halves(w, half));
-        return Some(rational(&p0, &w0, halved + 1)? + rational(&p1, &w1, halved + 1)?);
+        level = next;
     }
-    if !rest.is_finite() {
+    Some(sum)
+}
+
+/// A rational piece's weights `m (1 + d)` about their middle.
+struct Middle {
+    m: Ivl,
+    /// The Bernstein coefficients of `d`.
+    off: Vec<Ivl>,
+    /// The bound on the rest `R` of the series of `1 / (1 + d)²` past its terms.
+    rest: f64,
+}
+
+impl Middle {
+    fn of(w: &[Ivl], terms: usize) -> Option<Self> {
+        let m = Ivl::from(w.iter().copied().reduce(Ivl::hull)?.mid());
+        let off: Vec<Ivl> = w.iter().map(|&w| w / m - Ivl::from(1.0)).collect();
+        let r = off.iter().fold(0.0_f64, |r, d| r.max(d.mag()));
+        let rest = if r < 1.0 {
+            let (k, r) = (terms as f64, Ivl::from(r));
+            let mut power = r;
+            for _ in 0..terms {
+                power = power * r;
+            }
+            let gap = Ivl::from(1.0) - r;
+            (power * (Ivl::from(k + 2.0) - Ivl::from(k + 1.0) * r) / (gap * gap)).hi
+        } else {
+            f64::INFINITY
+        };
+        Some(Self { m, off, rest })
+    }
+}
+
+/// [`rational`] over a part that is not halved: the series' terms, and its rest in the bound.
+fn series(p: &[Vec3<Ivl>], about: &Middle, terms: usize) -> Option<Vec3<Ivl>> {
+    if !about.rest.is_finite() {
         return None;
     }
     let mut term = swept(p)?;
     let most = term.iter().fold(Vec3::splat(0.0_f64), |m, c| {
         Vec3::new(m.x.max(c.x.mag()), m.y.max(c.y.mag()), m.z.max(c.z.mag()))
     });
-    let mut sum = mean(&term) + most.map(|c| Ivl::checked(-c, c) * Ivl::from(rest));
+    let mut sum = mean(&term) + most.map(|c| Ivl::checked(-c, c) * Ivl::from(about.rest));
     for k in 1..=terms {
-        term = product(&term, &off)?;
+        term = product(&term, &about.off)?;
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
         sum = sum + mean(&term) * Ivl::from(sign * (k + 1) as f64);
     }
-    Some(sum * (Ivl::from(1.0) / (m * m)))
+    Some(sum * (Ivl::from(1.0) / (about.m * about.m)))
 }
 
 /// A Bezier piece's control points cut at its middle, `half` the middle of two points.
@@ -541,14 +574,15 @@ mod tests {
     }
 
     /// A line written rational, whatever its weights, sweeps its chord's part, within a bound
-    /// that widens where the weights are far apart (the halvings run out) or the degree's
-    /// products leave the series few terms.
+    /// that widens where the weights are far apart or the degree's products leave the series few
+    /// terms (the halvings run out).
     #[test]
     fn a_rational_line_of_any_weights_sweeps_its_chord() {
         let whole = Extent1d::new(0.0, 1.0).unwrap();
         for (degree, heavy, most) in [
             (1, 10.0, 1.0e-9),
-            (1, 1.0e3, 1.0e-2),
+            (1, 1.0e3, 1.0e-9),
+            (1, 1.0e6, 1.0e-6),
             (3, 50.0, 1.0e-8),
             (12, 2.0, 1.0e-4),
         ] {
