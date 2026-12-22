@@ -41,6 +41,7 @@ use scx_surface::{
     read_as,
 };
 
+use crate::ball_ring::{Ring, on_edge, seam_dip};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
@@ -1158,6 +1159,7 @@ pub(crate) fn interferences(
             let touch = crate::points::face_touch_of_vertex(
                 ops,
                 &touched,
+                given,
                 &found.contacts,
                 &held,
                 c,
@@ -1924,6 +1926,14 @@ fn vv(ops: Operands<'_>, touched: &Touched, va: VertexId, vb: VertexId) -> Optio
     }
     let (p, q) = (ops.a.vertex(va)?, ops.b.vertex(vb)?);
     let reach = ops.coincidence(recorded(p.accuracy()), recorded(q.accuracy()));
+    // PF6889: the poles of two balls either side of a lens they cross round are two places.
+    // perf: a read of both vertices' faces only where both are a ball's poles.
+    if let (Some((k, x)), Some((s, y))) = (pole_of(ops.a, va), pole_of(ops.b, vb))
+        && Ring::of(k, s, reach, ops.a.resolution().zone().mm())
+            .is_some_and(|ring| ring.clear_of(x, reach) && ring.clear_of(y, reach))
+    {
+        return None;
+    }
     let d = p.point().distance(q.point());
     // PF605 step 1: two ends of a run, apart across it (not along it), read its verdict,
     // within the rounding of copies
@@ -2442,6 +2452,12 @@ fn pole_apart(
     };
     if p.distance(at) > reach {
         return Ok(false);
+    }
+    if let Surface::Sphere(s) = other.surface()
+        && Ring::of(k, s, reach, ops.a.resolution().zone().mm())
+            .is_some_and(|ring| ring.clear_of(p, reach))
+    {
+        return Ok(true);
     }
     let Some(ng) = other.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(false);
@@ -3031,7 +3047,9 @@ fn ef(
         return Ok((contacts, spans, None));
     };
     // PF6253: a seam apart from the wall meets it nowhere: the walls' section answers there.
-    if touched.apart().edge(side, e, [f]) {
+    // PF6645: a wall's rim meets a chamfer past the other wall's rim at the two rims' crossings,
+    // which the edge against that wall gives.
+    if touched.apart().edge(side, e, [f]) || touched.apart().past_rim(side, e, f) {
         return Ok((contacts, spans, None));
     }
     let acc = recorded(ed.accuracy());
@@ -3130,6 +3148,35 @@ fn ef(
         })
     };
     let (mut hits, ranged) = read(&over, budget)?;
+    // PF6889: a seam of a ball crosses another ball where the two balls' one circle does, twice,
+    // though it dips no deeper between than the reach (a lens exactly the resolution deep), where
+    // the intersector gives the dip as one touch.
+    if let (Curve::Circle(c), Surface::Sphere(s)) = (curve, &*surface)
+        && let [CurveSurfaceHit::Point { t, .. }] = hits[..]
+        && let Some(dip) = seam_dip(
+            ops.of(side),
+            ed,
+            c,
+            s,
+            t,
+            (reach, ops.a.resolution().zone().mm()),
+        )
+    {
+        let slack = reach / c.radius().mm();
+        hits = dip
+            .into_iter()
+            .filter_map(|t| on_edge(t, *interval, slack))
+            .map(|t| {
+                let point = curve.point(t);
+                CurveSurfaceHit::Point {
+                    t,
+                    uv: s.invert(point, Some(&over)).foot().at,
+                    point,
+                    contact: scx_surface::Contact::Crossing,
+                }
+            })
+            .collect();
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow

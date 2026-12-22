@@ -2136,6 +2136,82 @@ mod tests {
         }
     }
 
+    /// Two faces of a block that pass through each other along their edge. A budget that ends while
+    /// the place is narrowed leaves the finding with a wide bracket and no entry that says why: on
+    /// any limit the orders are the whole answer or are told short.
+    #[test]
+    fn a_share_spent_as_a_swap_is_narrowed_is_told() {
+        use super::{Finding, Proofs, Scope, Stop, Undecided, run};
+        let b = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edge = b.edges().find(|e| e.fins().len() == 2).unwrap().id();
+        let (k, a, kink) = (110.0, 0.6, None);
+        let body = kinked::swapped(&b, edge, Cfg { k, a, kink });
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let (scope, proofs, stop) = (Scope::Full, Proofs::Prove, Stop::new());
+            let found = run(&body, scope, proofs, &mut budget, &stop).unwrap();
+            (found, budget.used())
+        };
+        let (whole, used) = ask(1 << 30);
+        assert!(!whole.short && whole.undecided.is_empty());
+        assert!(matches!(*whole.list, [Finding::RadialOrder { .. }]));
+        let mut hidden = 0;
+        // each edge has an equal share of what is left, so the last limits are past every need
+        let most = 2 * used * body.edges().count() as u64;
+        for limit in
+            core::iter::successors(Some(16_u64), |l| Some(l + l / 64 + 1)).take_while(|&l| l < most)
+        {
+            let (found, _) = ask(limit);
+            if found.short {
+                hidden += usize::from(!found.undecided.iter().any(Undecided::ran_short));
+            } else {
+                assert_eq!(found.list, whole.list, "limit {limit}");
+                assert!(found.undecided.is_empty(), "limit {limit}");
+            }
+        }
+        assert!(hidden > 0, "no limit ended while the swap was narrowed");
+        assert!(!ask(most).0.short);
+    }
+
+    /// A cylinder's rim, its faces square to each other, read with a spread so near the sine of
+    /// their angle that only very short pieces clear it: the certificate stops at its own most
+    /// pieces with budget left, and a larger budget does not move it. A smaller one runs out.
+    #[test]
+    fn the_most_pieces_of_an_edge_are_no_spent_budget() {
+        use super::{Verdict, Why};
+        let body = kinked::finish(generate(Kind::Cylinder, 1, 2).unwrap().draft);
+        let rim = |e: &scx_brep::Edge<'_>| {
+            let round = matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            );
+            round && e.fins().len() == 2
+        };
+        let edge = body.edges().find(rim).unwrap();
+        let mut w = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+        // no use is this far off its edge: the closed form for a circle does not hold, and the
+        // rim is cut into pieces
+        w.legs[0].lift = f64::INFINITY;
+        // the other sign than the pair's own, so it is not kept as two fins that never meet
+        w.pairs[0].spread = scx_num::fmath::sin(w.pairs[0].theta).abs() * (1.0 - 1e-5);
+        w.pairs[0].theta = -w.pairs[0].theta;
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let Verdict::Open { why, .. } = w.certify(&[0], &mut budget) else {
+                panic!("decided");
+            };
+            (why, budget.used())
+        };
+        let (why, used) = ask(1 << 40);
+        assert_eq!(why, Why::Ceiling);
+        assert!(used < 1 << 30, "{used}");
+        assert_eq!(ask(used), (Why::Ceiling, used));
+        assert_eq!(ask(used / 2).0, Why::Exhausted);
+    }
+
     #[test]
     fn a_pair_crosses_through_zero_but_not_through_pi() {
         use core::f64::consts::PI;

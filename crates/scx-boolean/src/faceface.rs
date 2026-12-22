@@ -75,6 +75,7 @@ use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
 };
 
+use crate::ball_ring::seam_dip;
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
 use crate::coplanar_circles;
@@ -443,6 +444,9 @@ pub(crate) struct FaceFace {
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
     /// gap the film closes.
     pub(crate) dropped_across: BTreeSet<[FaceId; 2]>,
+    /// The walls decided to cross in two lines, as stage 2 decided them (PF6253): the build
+    /// reads no crevice between the two ([`crate::build`]'s lenses).
+    pub(crate) crossings: OwnCrossings,
 }
 
 impl FaceFace {
@@ -2678,7 +2682,9 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
 /// Whether a piece on `faces` (a section, or a stretch of the edge `from` names) lies on a wall
 /// of the other side than `side`'s that crosses a wall `side`'s edge `e` bounds in two lines
 /// (PF6253, [`OwnCrossings`]): the piece and `e` are then slices of the two walls, which meet on those
-/// lines and run along each other nowhere, however near they stand.
+/// lines and run along each other nowhere, however near they stand. The same for a piece on a
+/// chamfer past such a wall's rim at `e`'s level (PF6645, [`OwnCrossings::past_rim`]): the section of
+/// `e`'s own cap with the chamfer is the chamfer's rim, not `e`.
 fn walls_cross(
     ops: Operands<'_>,
     ix: &Index,
@@ -2707,10 +2713,15 @@ fn walls_cross(
 
 /// Whether the edge `ed` of `side` bounds a wall that crosses the wall `f` of the other side in
 /// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
-/// lies on `f`, though between them it may stand within the coincidence of `f` all along.
+/// lies on `f`, though between them it may stand within the coincidence of `f` all along. The same
+/// for such a wall's rim and a chamfer past the other wall's rim at its level
+/// ([`OwnCrossings::past_rim`]), and for an edge of that chamfer and the wall (PF6645).
 fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
-    ed.fins()
-        .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
+    ix.crossings.past_rim(side, ed.id(), f)
+        || ix.crossings.edge(side, ed.id(), [f])
+        || ed
+            .fins()
+            .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
 }
 
 /// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
@@ -6723,6 +6734,7 @@ fn pairs<'o>(
     );
     let res = ops.a.resolution();
     let mut out = FaceFace {
+        crossings: found.touched.apart().clone(),
         vertex_touches: found.touches.clone(),
         shortened: found.shortened.clone(),
         ..FaceFace::default()
@@ -9371,6 +9383,7 @@ fn stretch(
     if let Some(w) = t
         && !weld
         && (inside_between_crossings(line, w, other.face.surface(), reach)
+            || seam_inside(ops, (side, ed), line, w, other.face.surface(), reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
         return Ok(None);
@@ -9563,6 +9576,7 @@ fn crossing_runs(
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
                     if inside_between_crossings(curve, over, other.face.surface(), reach)
+                        || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -10216,8 +10230,7 @@ fn spread_end(
 /// provably farther than `reach` inside the cylinder (PF2938: a wall's top edge 1.00000125e-5
 /// inside a tilted hole between crossings 1.79e-2 apart, beside which the hole's section with
 /// the wall's top runs; lying on the hole, it left the hole's loops off its face). Such a
-/// stretch is no span at any reading. Anything else is `false`, and the stretch is read as
-/// before.
+/// stretch is no span at any reading. Anything else is `false`, and the stretch is read as before.
 // perf: one closed-form root pair per line edge read against a sphere or a cylinder, and one
 // interval distance for a cylinder; nothing for other kinds.
 fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> bool {
@@ -10248,6 +10261,29 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     };
     let mid = (0.5 * (lo.mid() + hi.mid())).clamp(t.min(), t.max());
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
+}
+
+/// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
+/// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
+/// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
+/// `false` for any other edge or surface: an edge that bounds its faces is read as before.
+// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball.
+fn seam_inside(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    e: &Curve,
+    t: Extent1d,
+    s: &Surface,
+    reach: f64,
+) -> bool {
+    let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) else {
+        return false;
+    };
+    let read = (reach, ops.a.resolution().zone().mm());
+    seam_dip(ops.of(side), ed, c, k, t.mid(), read).is_some_and(|dip| {
+        let slack = reach / c.radius().mm();
+        dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
+    })
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a

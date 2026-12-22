@@ -80,6 +80,7 @@
 mod apart;
 pub(crate) mod band_cut;
 mod blended_fans;
+mod capped_foot;
 mod carried;
 mod carried_down;
 mod carry_on;
@@ -187,6 +188,7 @@ mod vertex_chamfer;
 mod wedge;
 
 pub use band_cut::BAND_CUT_BASIS;
+pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
     rolled_off_other_face, slab_outline,

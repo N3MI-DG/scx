@@ -2800,6 +2800,33 @@ pub(crate) fn plan_past(
     .0
 }
 
+/// Row `PF6388`: [`plan`] with each chain's face other than `base` continued past its rims
+/// from the start: a boss's foot on `base`, every wall continued ([`crate::capped_foot`]).
+pub(crate) fn plan_walls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    base: FaceId,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::Beside(base),
+        None,
+        &[],
+        proofs,
+    )
+    .0
+}
+
 /// Row `PT17`: [`plan`] with every rail on either of `faces` traced on its support continued
 /// past the face from the start (`trace::traced_past`), whether or not the rail starts off
 /// it: the plan of a round on a cone wall (`RollWhy::ConeWall`), whose rail on the cone
@@ -2852,6 +2879,8 @@ enum TracePast {
     /// These faces, from the start, each run's march past its open ends stopped at the
     /// given stations ([`plan_continuing`]).
     Faces([FaceId; 2], [Option<f64>; 2]),
+    /// Each chain's face other than this one, from the start ([`plan_walls`]).
+    Beside(FaceId),
 }
 
 /// The face [`plan_past`] continues for a chain whose trace starts off `face`: the one its
@@ -3307,6 +3336,19 @@ fn plan_body(
         let traced = if let Some(t) = same {
             *tried |= t.off(body);
             Ok(t.clone())
+        } else if let TracePast::Beside(base) = past {
+            let mut walls: Vec<FaceId> = chain
+                .links()
+                .iter()
+                .filter_map(|l| body.edge(l.edge()))
+                .flat_map(|e| e.fins().map(|f| f.face))
+                .filter(|f| *f != base)
+                .collect();
+            walls.sort_unstable();
+            walls.dedup();
+            traced_past(
+                body, &chain, &a.size, a.section, tolerance, &walls, &rims, budget, stop,
+            )
         } else if let TracePast::Faces(faces, to) = past {
             crate::trace::traced_past_to(
                 body, &chain, &a.size, a.section, tolerance, &faces, to, &rims, budget, stop,

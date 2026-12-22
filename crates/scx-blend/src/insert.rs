@@ -505,6 +505,15 @@ pub enum InsertError {
         /// The pin's class.
         why: crate::NoRoomWhy,
     },
+    /// The foot round of a boss on a net, taller than the boss (row `PF6388`): the fill, cut
+    /// by the boss's top, was not built. The boss is read from the body before anything is
+    /// traced, so nothing else is tried.
+    CappedFoot {
+        /// The face the boss stands on.
+        face: FaceId,
+        /// Why.
+        cause: Box<crate::CappedFootError>,
+    },
     /// A crease trim ([`crate::crease`], row `BL36c`) the checks took did not finish: a
     /// round's region was not made or a Boolean did not.
     Crease {
@@ -1206,6 +1215,7 @@ impl InsertError {
             Self::Touching { cause, .. } => cause.kind(),
             Self::RimCone { cause, .. } => cause.kind(),
             Self::GrooveTip { cause, .. } => cause.kind(),
+            Self::CappedFoot { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -1248,6 +1258,7 @@ impl InsertError {
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
             Self::GrooveTip { .. } => "blend_groove_tip",
+            Self::CappedFoot { .. } => "blend_capped_foot",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -1595,6 +1606,10 @@ impl fmt::Display for InsertError {
                 "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
             ),
             Self::RimCone { cause, .. } => write!(f, "{cause}"),
+            Self::CappedFoot { cause, .. } => write!(
+                f,
+                "the round at the boss's foot rises past its top and is not capped there: {cause} (row PF6388)"
+            ),
             Self::GrooveTip { cause, .. } => write!(
                 f,
                 "the chamfer of the closing groove's two rims is not cut: {cause} (row PF6109)"
@@ -1974,9 +1989,10 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// that names the size below which it fits: a face too tight or a ball folding, a ball as
 /// wide as its face or past an end, a rail below the resolution or past its axis, a blend
 /// run on into the part, a run-out rail past its side edge or end face) names it only where
-/// the blend builds at it: the fit is built once, every ask at it (a cause of one ask's own
-/// ball: that ask alone, the others as asked, whatever their sizes), and where that build is
-/// refused the refusal names no size, never one not shown to build (the pin's
+/// the blend builds at it: the fit is built with every ask at it (a cause of one ask's own
+/// ball: that ask alone, the others as asked, whatever their sizes), once, or up to
+/// [`REFOLDS`] times where a ball folds round rounds of its own ask (row `PF7081`), and where
+/// no build succeeds the refusal names no size, never one not shown to build (the pin's
 /// `blend_impl`, #27797, whose `TooLarge` carries every one of those causes;
 /// [`fit_named_if_built`], rows `PF3038`, `PF3315`, `PF3343`); under
 /// [`NamedFit::Estimated`](crate::NamedFit::Estimated) it names the estimate unbuilt (row
@@ -2319,8 +2335,8 @@ enum FitIn {
 /// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
 /// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
 /// named in), or the refusal is one ask's own ([`at_named_fit`]), and `refused` names a fit
-/// under it in that size ([`named_fit`]), the blend is built once with every ask, or that ask
-/// alone, at that fit (the same options). Where it builds, `refused`
+/// under it in that size ([`named_fit`]), the blend is built with every ask, or that ask
+/// alone, at that fit (the same options): once, but for the case below. Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
 /// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
@@ -2337,8 +2353,8 @@ enum FitIn {
 /// a box, half 16: 1.5 names 1.325 beside uprights of 1.5, and 1.325 names 1.265 beside uprights
 /// of 1.325). Two such answers give the rate the limit falls at, so the next size tried is where
 /// the two would meet, a thousandth under it ([`meeting`]), until one builds: that is the size
-/// named. It is shown to build. That it is the largest is not proved: it is where the limits read
-/// say the ask's own is. After [`REFOLDS`] builds, or where they meet at no size, none is named.
+/// named. It is a size tested, not a maximum: a larger one may build, and nothing is claimed of
+/// every smaller one. After [`REFOLDS`] builds, or where they meet at no size, none is named.
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
 // on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a
@@ -12223,6 +12239,12 @@ fn once(
     // PF6404): each circle's region taken away, decided from the circles' reaches before any
     // corner is judged (no corner is left where the edge was)
     if let Some(made) = crate::crease::rings(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // the foot round of a boss on a net, taller than the boss (row PF6388): the rounds on the
+    // walls continued, cut by the top continued and united; read from the body and the plan
+    if let Some(made) = crate::capped_foot::capped_foot(body, plan, asks, opts, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
@@ -25637,7 +25659,10 @@ pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
 /// pin's sampled fit (research 80 `SE1j`, `Owed::TraceAtSeam`). `sampled` is what the
 /// net's samples and the trace measured, not a bound, so the record is `basis` (the face's
 /// [`Basis::Sampled`]), kept even within the tolerance so the body says what it owes.
-fn sampled_bound(sampled: Option<f64>, basis: Basis) -> Result<Option<Arc<Recorded>>, Uncertified> {
+pub(crate) fn sampled_bound(
+    sampled: Option<f64>,
+    basis: Basis,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let s = sampled.ok_or(Uncertified)?;
     let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
     Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -26808,6 +26833,7 @@ impl scx_brep::Located for InsertError {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
             Self::RimCone { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::CappedFoot { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::GrooveTip { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::Corner { vertex, kind } => [vertex.loci(), kind.loci()].concat(),
             // both picked vertices of a disputed corner (row PF5961)
@@ -26940,6 +26966,7 @@ impl InsertError {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
             Self::Kept { face, .. }
+            | Self::CappedFoot { face, .. }
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }
             | Self::BandSample { face, .. }

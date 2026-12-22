@@ -3130,6 +3130,10 @@ fn section(
                     cx.stop,
                 ) {
                     Ok(m) => {
+                        // the trace refuses it on the face (`SizeError::ChamferThroughFace`)
+                        if m.through(ask.section).is_some() {
+                            return Ok(Err(RollWhy::Section));
+                        }
                         if let Some(c) = m.curved() {
                             crate::size::AtWedge {
                                 size: scx_surface::blend::Size::Offsets(
@@ -8746,6 +8750,23 @@ pub(crate) fn own(c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTreeSet<
         })
         .collect();
     own_tools(c, &table)
+}
+
+/// [`own`], one operand holding every region: its round faces and its other faces, each with
+/// the edge it is made along (row `PF6388`).
+pub(crate) fn own_region(
+    c: Changes,
+    rounds: Vec<(FaceId, EdgeId)>,
+    others: BTreeMap<FaceId, EdgeId>,
+) -> (Changes, BTreeSet<FaceId>) {
+    own_tools(
+        c,
+        &[Owned {
+            rounds,
+            others,
+            edge: None,
+        }],
+    )
 }
 
 /// One Boolean operand's faces by the edge each is made along ([`own_tools`]): its round faces,
