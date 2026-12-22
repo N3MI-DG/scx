@@ -78,13 +78,18 @@ impl Sink for Writer {
 pub struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    version: Option<u16>,
 }
 
 impl<'a> Reader<'a> {
     /// A reader at the start of `bytes`.
     #[must_use]
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            version: None,
+        }
     }
 
     /// The next `N` bytes, or [`ReadCause::Truncated`] at the field's start.
@@ -107,6 +112,14 @@ impl Source for Reader<'_> {
 
     fn remaining(&self) -> usize {
         self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn version(&self) -> Option<u16> {
+        self.version
+    }
+
+    fn set_version(&mut self, version: u16) {
+        self.version = Some(version);
     }
 
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError> {

@@ -16,7 +16,8 @@ use crate::tag::{SlotKind, Tag};
 /// The format version this crate writes, and the newest it reads (63 §7.2). Adding a record
 /// kind or a field is a new version (01 §7.4). Decoding that depends on the version is a
 /// `match` on [`Source::header`]'s answer at the record boundary, never threaded through
-/// field reads.
+/// field reads; the one field whose old bytes mean different things by version, a led
+/// support's (row PF6768), asks the source ([`Source::version`]).
 ///
 /// - 1: the first format.
 /// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
@@ -92,10 +93,12 @@ use crate::tag::{SlotKind, Tag};
 /// - 24: records every lead of a support (row PF6336: a link led past both its ends,
 ///   `Support::leads`, row PF6113), behind the side tags 4 and 5 (`front_leads`,
 ///   `back_leads`): after the rail, the list of the faces rolled off. Versions 21 to 23 wrote
-///   only the first, behind tags 2 and 3, and the bytes do not tell whether there were more,
-///   so a support of theirs with a lead is refused (`ReadCause::FirstLeadOnly`) rather than
-///   read as another definition; so are the two tags in a record of any version. A support
-///   with no lead reads as before.
+///   only the first, behind tags 2 and 3. Under 21 and 22 a support held at most one
+///   (`Support::lead`; the list came at version 23), so theirs is read as a list of one (row
+///   PF6768). A version 23 record does not say whether there were more, so its led support is
+///   refused (`ReadCause::FirstLeadOnly`) rather than read as another definition; so are the
+///   two tags in a record of any other version, or of none stated. A support with no lead
+///   reads as before.
 pub const FORMAT_VERSION: u16 = 24;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
@@ -249,6 +252,12 @@ pub trait Source {
     fn at(&self) -> usize;
     /// The bytes left.
     fn remaining(&self) -> usize;
+    /// The format version the record's header named ([`Source::header`]), for the fields whose
+    /// bytes mean different things by version. `None` before a header is read, and in a record
+    /// read without one: its version is not known, and no field may assume it.
+    fn version(&self) -> Option<u16>;
+    /// Keep the version [`Source::header`] read, for [`Source::version`].
+    fn set_version(&mut self, version: u16);
     /// Read `magic`, refusing anything else ([`ReadCause::BadMagic`]).
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError>;
     /// Read a byte.
@@ -274,7 +283,10 @@ pub trait Source {
         self.magic(magic)?;
         let at = self.at();
         match self.u16()? {
-            found @ 1..=FORMAT_VERSION => Ok(found),
+            found @ 1..=FORMAT_VERSION => {
+                self.set_version(found);
+                Ok(found)
+            }
             found => Err(ReadError::new(at, ReadCause::BadVersion { found })),
         }
     }

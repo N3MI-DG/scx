@@ -118,6 +118,7 @@ pub struct TextReader<'a> {
     text: &'a str,
     pos: usize,
     sep: u8,
+    version: Option<u16>,
 }
 
 impl<'a> TextReader<'a> {
@@ -128,6 +129,7 @@ impl<'a> TextReader<'a> {
             text,
             pos: 0,
             sep: b' ',
+            version: None,
         }
     }
 
@@ -208,6 +210,14 @@ impl Source for TextReader<'_> {
 
     fn remaining(&self) -> usize {
         self.text.len().saturating_sub(self.pos)
+    }
+
+    fn version(&self) -> Option<u16> {
+        self.version
+    }
+
+    fn set_version(&mut self, version: u16) {
+        self.version = Some(version);
     }
 
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError> {

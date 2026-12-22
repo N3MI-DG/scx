@@ -576,6 +576,74 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
     }
 }
 
+/// `led`, its first support spelled as format versions 21 to 23 spelled it
+/// ([`first_lead_only`]), behind a body record's header of `version`, in both encodings.
+fn old_blend(led: &Blend, version: u16) -> (Vec<u8>, String) {
+    let s = &led.supports()[0];
+    let (bytes, old) = first_lead_only(s);
+    let mut b = b"SCXB".to_vec();
+    b.extend(version.to_le_bytes());
+    b.extend(bytes);
+    b.extend(&bin(led)[bin(s).len()..]);
+    let t = txt(led).replacen(&words(s), &old, 1);
+    (b, format!("SCXB {version} {t}"))
+}
+
+/// The blend behind a body record's header, read from both encodings.
+fn headed((bytes, text): &(Vec<u8>, String)) -> [Result<Blend, ReadError>; 2] {
+    let body = scx_record::Magic::new(*b"SCXB").unwrap();
+    let mut b = Reader::new(bytes);
+    b.header(body).unwrap();
+    let mut t = TextReader::new(text);
+    t.header(body).unwrap();
+    [Blend::take(&mut b), Blend::take(&mut t)]
+}
+
+/// `blend` with its first support on the back of its surface.
+fn on_the_back(blend: &Blend) -> Blend {
+    let [a, b] = blend.supports().clone();
+    let a = Support::new(a.shared().clone(), Side::Back, a.rail().clone())
+        .led_by_all(a.leads().to_vec());
+    let spine = blend.spine().clone();
+    Blend::new([a, b], spine, blend.size(), blend.section()).unwrap()
+}
+
+/// [`held_past_both_ends`]'s chamfer with only its first lead: led past its start alone.
+fn held_past_its_start() -> Blend {
+    let both = held_past_both_ends();
+    let [a, b] = both.supports().clone();
+    let one =
+        Support::new(a.shared().clone(), a.side(), a.rail().clone()).led_by(a.leads()[0].clone());
+    Blend::new([one, b], both.spine().clone(), both.size(), both.section()).unwrap()
+}
+
+/// Row `PF6768`: a support of format versions 21 and 22 held at most one lead, so the one it
+/// recorded is read, on either side, past either end or at every
+/// station, and written again as a list of one
+/// that reads back the same. In a record of any other version the same spelling is refused at
+/// its tag.
+#[test]
+fn a_support_of_version_21_or_22_reads_its_one_lead() {
+    for led in [held(Some(false)), held(Some(true)), held_past_its_start()] {
+        for led in [on_the_back(&led), led] {
+            for v in [21, 22] {
+                for back in headed(&old_blend(&led, v)) {
+                    let back = back.unwrap();
+                    assert!(same(&back, &led), "{v}");
+                    round_trip(&back);
+                }
+            }
+            let surface = led.supports()[0].surface();
+            for v in [1, 20, 23, scx_record::FORMAT_VERSION] {
+                let [b, t] = headed(&old_blend(&led, v)).map(Result::unwrap_err);
+                assert!(matches!(b.cause, ReadCause::FirstLeadOnly), "{v} {b:?}");
+                assert!(matches!(t.cause, ReadCause::FirstLeadOnly), "{v} {t:?}");
+                assert_eq!(b.at, 6 + bin(surface).len(), "{v}");
+            }
+        }
+    }
+}
+
 /// Row `PF5550`: format version 20 wrote a held chamfer (`Size::Chords`, size tag 6) with no
 /// support's lead, so its bytes do not tell a led support from a plain one, nor the
 /// definition its net was built from. Its blend and its face are refused, the net sampled or

@@ -143601,3 +143601,16 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - slow-downs: up to 128 more units and 32 rounds from a core for each pair of features with one (by work: a ring beside
   a stored plate as NURBS, 6 079 to 6 362; a NURBS shaft in a stored bore, 21 724 to 34 054, the most, for nothing).
 - sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.
+
+### PF6768 as built, slice 1 (2026-12-22): the one lead of format versions 21 and 22 is read
+
+PF6336 refused the one-lead spelling (side tags 2 and 3) in a record of any version. A body kept
+only as its record has nothing to be made again from, so what an old record does prove is read.
+
+- `Support` held `lead: Option<Arc<RolledOff>>` in every commit of main from 816effca3b (format 21)
+  until 80d0a2d6ab (PF6113), which made it a list and already wrote format 23. A record of version
+  21 or 22 therefore lost no lead: its one lead is read, as a list of one, and written again in
+  format 24's spelling.
+- `Source::version` gives a field the version its record's header named. A record read without a
+  header names none, and its one-lead supports stay refused, as do version 23's and any other's.
+- No format number moves: nothing new is written.
