@@ -145950,3 +145950,27 @@ goes on refusing there.
   the full check is clean. At `1.0001e-5` it has no finding, and may leave only the sliver's own two edges undecided
   (`EdgesWithinCoincidence`, at the allowance).
 - sampled: none new. retries: none. slow-downs: one closed-form point and its place per face, for circle and line pieces only.
+## PF6248 as built (12-22, area-shell-tangent-gap-1): a round beside a shell's open ball ends square
+
+- A shell opened at a curved face tangent to a round ran the round's offset tube on to the opened surface and left a lip of
+  the opened cap. The wall now ends where the offset round does, and a wall square to both faces runs from the open face's
+  own edge to it (`scx_local::replace::step`, `ring_beside_open`): the cone, cylinder or plane ring through the two circles.
+- The pin's rule (`edgeuse_offset`'s `shell_tangent_gap`, `reach::opening_crossing`): a tangent edge between a wall and an
+  open face is bridged unless the wall's offset is a plane, cone or cylinder whose lines across the edge are certified to
+  cross the open surface. A torus or ball wall is therefore always bridged; that part is ported, for closed circles about both
+  faces. A cone or cylinder wall still goes to the section of the new surfaces; the pin's certificate is not ported.
+- Tangent is the pin's `is_tangent_sector` at its half degree: `scx_bodyq::tangent_all_along` at `SMOOTH_ANGLE`, on normals
+  signed by each face's side of the edge. So a cusp, both faces trimmed back on one side of the ring, stands at pi and is not
+  bridged, whichever way a surface is recorded, and the ring's radius does not enter.
+- Truth: Green's theorem round the meridian with exact arcs. Ring torus 10/9 with a ball of 10, lower valley rounded 2, open
+  at the lower ball, t 1/2/3: 3167.664198 / 5958.974655 / 8401.973788, the pin's volumes (scx before: 3204.520428 /
+  6057.155370 / 8565.238027). With the top valley chamfered 1, t 2: 5930.253036; the pin's 5930.246167 is 6.9e-3 less.
+- Tests: `a_rounded_valley_opened_at_its_ball_ends_its_wall_square_to_the_cap`,
+  `a_rounded_and_a_chamfered_valley_opened_at_the_ball_alone`,
+  `a_round_beside_an_open_ball_is_read_whichever_way_a_face_is_recorded`,
+  `a_cusp_between_a_ball_and_a_tube_is_no_round_running_on`, `a_crease_round_a_tiny_ring_is_no_step`,
+  `a_ball_and_a_tube_leaving_a_ring_on_one_side_are_no_step`.
+- A budget spent in the tangency proof is the operation's (`ErrorKind::Exhausted`), as is one spent in any body query a local
+  defect carries (`LocalError::kind`), so no retry stands in for it: `a_budget_spent_on_a_tiny_rings_tangency_is_exhausted`.
+- sampled: none. retries: none. slow-downs: the shell alone, 21 M instructions before, 36.5 M now, with one wall more in the
+  body (the pin: 8.6 to 10.3 G).

@@ -5553,14 +5553,7 @@ fn collapse(
     let before = stack.then(|| (plan.clone(), work.wide.clone()));
     let closed = collapse_runs(work, faces, (runs, stack, end), given, plan);
     match closed {
-        Err(
-            LocalError::Stopped
-            | LocalError::Defect(
-                LocalDefect::Curve(CurveError::Exhausted(_))
-                | LocalDefect::Surface(SurfaceError::Exhausted(_)),
-            )
-            | LocalError::Boolean(_),
-        ) => closed,
+        Err(ref e) if e.spent() || matches!(e, LocalError::Boolean(_)) => closed,
         Err(_) if stack => {
             if let Some((p, w)) = before {
                 *plan = p;
