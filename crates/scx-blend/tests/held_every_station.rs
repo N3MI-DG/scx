@@ -228,3 +228,69 @@ fn a_flat_cylinder_rim_keeps_its_closed_form() {
     let expect = 2.0 * PI * (5.0 - 1.0 / 3.0) * 0.4;
     assert!((removed - expect).abs() < 1e-7, "{removed} vs {expect}");
 }
+
+/// A half cylinder of radius 5 and height 10, chamfered 1 and 1 along the ruling where its flat
+/// wall meets the round one: the section square to the edge is a circle and a line, the same all
+/// along it, so the held chamfer is one plane, not a net fitted to its stations. It removes the
+/// triangle of the edge and the two feet (1 down the flat; 1 of arc round the wall, 0.2 rad) and
+/// the arc's sliver outside the chord to its foot, `5 sin(0.2) / 2 + 25 (0.2 - sin 0.2) / 2`,
+/// times the height.
+#[test]
+fn a_chamfer_along_a_cylinders_ruling_is_one_plane() {
+    let axis = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let corner = Frame::new(
+        Point3::new(-10.0, -10.0, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let half = with_cx(|cx| {
+        let rod = scx_make::cylinder(&axis, mm(5.0), mm(10.0), cx)
+            .unwrap()
+            .body;
+        let cutter = scx_make::block(&corner, [10.0, 20.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        boolean(&rod, &cutter, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let edge = half
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                p.x.abs() < 1e-9 && (p.y - 5.0).abs() < 1e-9
+            })
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        section: Section::Chord,
+    };
+    let b = with_cx(|cx| blend(&half, &[ask], cx)).unwrap().done.body;
+    full_clean(&b, "ruling 1");
+    let slanted = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z();
+                let n = Vec3::from(n);
+                n.x.abs() > 0.1 && n.y.abs() > 0.1
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!((b.faces().len(), slanted), (5, 1));
+    let sn = fmath::sin(0.2);
+    let expect = 10.0 * (2.5 * sn + 12.5 * (0.2 - sn));
+    let removed = vol(&half) - vol(&b);
+    assert!((removed - expect).abs() < 1e-8, "{removed} vs {expect}");
+}

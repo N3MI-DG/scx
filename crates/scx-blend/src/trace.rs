@@ -5120,6 +5120,26 @@ fn run<R: Reach>(
         }
         _ => None,
     };
+    // perf: row PF1992: a held link whose faces' sections are exactly lines or circles, the
+    // same all along the edge, has its feet at constant offsets, read once on those sections
+    // ([`crate::chamfer_section::held_constant`]), and their closed form: the same feet as held
+    // station by station, exact instead of a net fitted to them. Not on a side that rolls over
+    // or a run past the link's end along another edge, whose sections are not this edge's
+    let constant = match at_held {
+        Some(held)
+            if ran_on.iter().all(Option::is_none)
+                && reading.faces.iter().all(|f| rims.onto(e, *f).is_none()) =>
+        {
+            crate::chamfer_section::held_constant(body, e, &reading, held.map(Length::mm), |f| {
+                rims.analytic(f).map(|a| &**a)
+            })?
+        }
+        _ => None,
+    };
+    let (curved, at_held) = match constant {
+        Some(c) => (Some(c), None),
+        None => (curved, at_held),
+    };
     let at = match (cusp, law, curved, at_held) {
         (Some(at), _, _, _) => at,
         // the offsets are only the trace's reach here: the chord's point at the link's own
@@ -6481,7 +6501,9 @@ fn run<R: Reach>(
         _ => &[],
     };
     let on_face = |k: usize| tracer.past.get(k) == Some(&false);
-    if !neighbours || !slots.iter().any(|&k| on_face(k)) || curved.is_some() || law.is_some() {
+    // (a held chamfer at constant offsets is held on the neighbour as any other is, `held_asked`)
+    let measured = curved.is_some() && held_asked.is_none();
+    if !neighbours || !slots.iter().any(|&k| on_face(k)) || measured || law.is_some() {
         return traced;
     }
     // row PF5771: the swap is for a ball that never touches the face. A chain's link whose
