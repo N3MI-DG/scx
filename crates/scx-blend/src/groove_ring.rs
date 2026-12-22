@@ -152,6 +152,7 @@ impl Rail {
 
 /// A run of the kept rim on one flat face, by ascending offset along it.
 struct Run {
+    face: FaceId,
     flat: Flat,
     /// The offsets it spans, the vertices there, and its edges.
     over: Extent1d,
@@ -316,8 +317,8 @@ pub(crate) fn write(
         for (face, rim) in faces {
             let blend = match rim {
                 None => crate::MadeBlend::Rolled(blend.clone()),
-                Some(rim) => {
-                    on_rim(body, &groove, &blend, first, rim).ok_or_else(|| bad.clone())?
+                Some(flat) => {
+                    on_rim(body, &groove, &blend, first, flat).ok_or_else(|| bad.clone())?
                 }
             };
             made.push(crate::MadeFace {
@@ -530,7 +531,7 @@ impl Work<'_, '_, '_> {
     }
 
     /// Writes one groove's round with its rim kept: its faces, each rolled on the rim with the
-    /// first edge it rolls on.
+    /// flat face whose rim that is.
     fn keep(
         &mut self,
         body: &Brep,
@@ -538,7 +539,7 @@ impl Work<'_, '_, '_> {
         flats: &BTreeMap<FaceId, Flat>,
         edges: &[EdgeId],
         r: f64,
-    ) -> Result<Vec<(FaceId, Option<EdgeId>)>, InsertError> {
+    ) -> Result<Vec<(FaceId, Option<FaceId>)>, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
         let first = *edges.first().ok_or_else(bad)?;
@@ -694,7 +695,7 @@ impl Work<'_, '_, '_> {
             let back = back.clone();
             let sides = self.sides(&surface, &smooth, &back, first)?;
             let id = self.face(&surface, uses, sides, g.face, first)?;
-            faces.push((id, run.rim.first().copied()));
+            faces.push((id, Some(run.face)));
         }
         self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
         Ok(faces)
@@ -755,6 +756,7 @@ impl Work<'_, '_, '_> {
                 continue;
             };
             out.push(Run {
+                face: a.0,
                 flat: *flats.get(&a.0).ok_or_else(bad)?,
                 over: Extent1d::new(a.1[0], z.1[1]).ok_or_else(bad)?,
                 ends: [a.2[0], z.2[1]],
@@ -1582,14 +1584,21 @@ fn rolled(
     Blend::new(supports, curve.clone(), size, section).ok()
 }
 
-/// The definition of a face the ball rolls on the sphere and on the kept edge `rim`.
+/// The definition of a face the ball rolls on the sphere and on the wall's rim at the face
+/// `flat`, named by the input body's edge there.
 fn on_rim(
     body: &Brep,
     g: &Groove,
     blend: &Blend,
     first: EdgeId,
-    rim: EdgeId,
+    flat: FaceId,
 ) -> Option<crate::MadeBlend> {
+    let rim = body
+        .face(g.face)?
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.fins().any(|f| f.face == flat))?
+        .id();
     let curve = |e: EdgeId| match body.edge(e)?.shape() {
         EdgeShape::Curve { curve, .. } => Some(curve.clone()),
         EdgeShape::Collapsed => None,
