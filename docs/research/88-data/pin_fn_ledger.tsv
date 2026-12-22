@@ -42270,9 +42270,9 @@ solidcore::surface::surface::p6::ClosedMemo::put	solidcore-kernel	surface/surfac
 solidcore::surface::surface::p6::closed_memo_key	solidcore-kernel	surface/surface/p6.rs	278	28	surface	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
 solidcore::surface::surface::p6::ContinuityMemo::closed	solidcore-kernel	surface/surface/p6.rs	426	3	surface	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
 solidcore::sweep::skin_ends::<SkinStarts as Default>::default	solidcore-kernel	sweep/skin_ends.rs	216	6	make	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
-solidcore::blend::blend_corner::mixed_saddle::curved_rim_plan	solidcore-blend	blend/blend_corner/mixed_saddle.rs	218	95	blend	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
-solidcore::blend::blend_corner::mixed_saddle::wall_mitre	solidcore-blend	blend/blend_corner/mixed_saddle.rs	880	28	blend	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
-solidcore::blend::blend_corner::mixed_saddle::MixedSaddlePasses::continues_mitres	solidcore-blend	blend/blend_corner/mixed_saddle.rs	914	5	blend	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
+solidcore::blend::blend_corner::mixed_saddle::curved_rim_plan	solidcore-blend	blend/blend_corner/mixed_saddle.rs	218	95	blend	ported	scx_blend::corner::curved_rim::curved_rim		PI-ledger	PF6517 (12-22)
+solidcore::blend::blend_corner::mixed_saddle::wall_mitre	solidcore-blend	blend/blend_corner/mixed_saddle.rs	880	28	blend	ported	scx_blend::corner::curved_rim::wall_mitre		PI-ledger	PF6517 (12-22)
+solidcore::blend::blend_corner::mixed_saddle::MixedSaddlePasses::continues_mitres	solidcore-blend	blend/blend_corner/mixed_saddle.rs	914	5	blend	replaced	scx_blend::corner::saddle::Along		PI-ledger	PF6517 (12-22): each corner names what its second pass runs along
 solidcore::blend::chamfer_section::stand_off	solidcore-blend	blend/chamfer_section.rs	176	15	blend	ported	scx_blend::chamfer_section::stand_off		PI-ledger	new at pin bbb1e5b47b (repin-c16) | PF5657 (12-19): whole, #33301
 solidcore::blend::chamfer_section::knife	solidcore-blend	blend/chamfer_section.rs	356	19	blend	ported	scx_blend::chamfer_section::knife		PI-ledger	new at pin bbb1e5b47b (repin-c16) | PF5657 (12-19): whole, #33301; returns the feet and straight distances too; the pin tests a_knife_edge_s_feet_are_the_asked_distances_along_its_faces and a_knife_edge_s_sizes_with_no_chamfer ported (the InvalidInput arm is the caller's positive check)
 solidcore::blend::chamfer_section::arc_at	solidcore-blend	blend/chamfer_section.rs	378	8	blend	duplicate	scx_blend::chamfer_section::Support::arc_at		PI-ledger	new at pin bbb1e5b47b (repin-c16) | PF5657 (12-19): the pin's free wrapper over Support::arc_at; knife_at calls the method on its own support
@@ -42338,7 +42338,7 @@ solidcore_ops::blend::<ChamfersAsBeforeScope as Drop>::drop	solidcore-ops	blend.
 solidcore_ops::blend::chamfers_as_before	solidcore-ops	blend.rs	3612	5	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
 solidcore_ops::blend::with_made_faces	solidcore-ops	blend.rs	5535	27	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
 solidcore_ops::blend::asked_edges_on	solidcore-ops	blend.rs	5565	8	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
-solidcore_ops::blend::curved_rim_in_passes	solidcore-ops	blend.rs	5587	69	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
+solidcore_ops::blend::curved_rim_in_passes	solidcore-ops	blend.rs	5587	69	ops	ported	scx_blend::insert::curved_rim_in_passes		PI-ledger	PF6517 (12-22): RD109
 solidcore_ops::blend::fillet_variable_from_section	solidcore-ops	blend.rs	8817	21	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
 solidcore_ops::blend::fillet_variable_chain_from_section	solidcore-ops	blend.rs	8877	74	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)
 solidcore_ops::body::body_key	solidcore-ops	body.rs	389	3	ops	unmapped			PI-ledger	new at pin bbb1e5b47b (repin-c16)

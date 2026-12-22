@@ -141789,3 +141789,20 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF6517 as built (12-22, area-blend-gaps-1): the walls of a scalloped knob round up its rim's mitres
+
+- Case: a knob of radius 20 with scallops of radius 8 in its side, each scallop's floor rounded 5; its rim rounded 3.5
+  and one scallop's outside edges rounded r in one call. Five scallops leave too little side between two of them for
+  a setback corner where a wall meets the rim: scx refused `Setback(TooLong)`, with four scallops `Planar(NotCertified)`.
+- Port: the pin's `curved_rim_plan` and `wall_mitre` (#34094). After a refused corner with no setbacks the rim is
+  rounded first, each outside corner mitred; the walls are rounded second, each wall's edge running on up the mitre
+  edge between the rim's two tori to the point where the rim's rails cross on the top. scx: `corner::curved_rim`,
+  built by the saddle corners' two passes (`insert::saddle_passes`, `Along::Mitre`).
+- The pin's `shared_profile` station rule for that second pass is not ported: scx's own stations close the round at
+  the crossing of the rails.
+- Tests: scx-blend `curved_rim`: five scallops at r 1, 0.5 and 0.25 (35 faces; 12996.306073, 13003.267690,
+  13005.080471, the pin's volumes), four at r 1 (31 faces, 14101.589025), the middles of the wall rounds on closed forms.
+- sampled: none new. retries: `insert::curved_rim_in_passes` runs after the refusal, the pin's own order, and owes
+  `Owed::PinRetry` on each face made (RD109). A decision from the rim's geometry before the first pass, whether the
+  side between two walls holds their setbacks, would replace it.
