@@ -144471,3 +144471,17 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
 - Open: the slit cut under Prove and chamfered in Sample at 1.41 (`a piece the imprint needs is missing`, PF6109): both
   operands of the last subtract hold the same rail on x = 0, fitted twice.
 - Pin route: none to port (the certified march and its bound are ours).
+  `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
+
+
+## PF6762 as built (12-22): a ridge through a floor along the cut of a closed net
+
+`cross/side.rs` clears a plane and a net that meet only beside a side of the net's domain, which is a rim of the face. The
+side of a closed direction is a cut, not a rim. With a net closed exactly the proof failed there of itself, since the last
+row is the first and does not clear the plane. A stated period closes a net to a tolerance only: with the first row 1e-13
+to 3e-12 under a floor and the last 1e-6 over it (a net reaching 100), a ridge along the cut was clean, and `FacesCross` with the cut moved to another
+corner. The proof now reads no side of a closed direction, and the pair is asked as any other; the other direction's
+sides are read as before (PF6160).
+
+Tests: `faces_cross_net_cut.rs`, the ridge through the floor and above it, the net cut along it and elsewhere, either way
+round. Sampled: none. Retries: none.
