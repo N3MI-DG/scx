@@ -691,3 +691,75 @@ fn rim_round_shells(turn: f64) {
         assert_eq!(class, Class::Solid, "seam at {turn}, shelled {t}");
     }
 }
+
+/// The volume under the top quarter tube of a round of radius `r` on the mouth of a hole of
+/// radius 5, 3 deep, in the block 20 high (the tube's circle about radius 8, height 17), over the
+/// disc of radius `d` about radius 6.75, down to height `from`: the height
+/// `17 + sqrt(r^2 - (8 - rho)^2)` integrated over the disc in polar coordinates (Simpson along
+/// the radius, equal steps round, both far finer than the test's tolerance).
+fn under_the_round(r: f64, d: f64, from: f64) -> f64 {
+    const N: u32 = 200;
+    let mut sum = 0.0;
+    for i in 0..=N {
+        let s = d * f64::from(i) / f64::from(N);
+        let w = match i {
+            0 | N => 1.0,
+            _ if i % 2 == 1 => 4.0,
+            _ => 2.0,
+        };
+        for k in 0..N {
+            let (_, cos) = scx_num::fmath::sin_cos(2.0 * PI * f64::from(k) / f64::from(N));
+            let rho = (6.75 * 6.75 + s * s + 2.0 * 6.75 * s * cos).sqrt();
+            let height = 17.0 + (r * r - (8.0 - rho) * (8.0 - rho)).sqrt() - from;
+            sum += w * s * height;
+        }
+    }
+    sum * d / f64::from(3 * N) * 2.0 * PI / f64::from(N)
+}
+
+/// Row PF5101: the rim round's face with a pin hole (radius 0.3) through it 0.2 clear of its
+/// seam. The wall 0.5 grows the hole to 0.8 in the cavity, over the seam: the new edge of the
+/// cavity's round and the hole crosses the place where the round's image is cut, one trace, read
+/// a turn on. The volume is the plain rim round's less the pin hole's column in the part, and
+/// the grown one's in the cavity.
+#[test]
+fn a_hole_that_grows_over_the_rim_rounds_seam_crosses_the_images_cut() {
+    let (a, r, t, pin) = (5.0, 3.0, 0.5, 0.3);
+    let rim = |a: f64, r: f64| PI * r * r * ((2.0 - PI / 2.0) * a + (5.0 / 3.0 - PI / 2.0) * r);
+    for turn in [0.0, 0.098_937_707_704_096_4, 0.77] {
+        let (sin, cos) = scx_num::fmath::sin_cos(2.0 * PI * turn);
+        let x = Vec3::new(cos, sin, 0.0);
+        let cylinder = |x0: f64, y0: f64, z: f64, radius: f64, h: f64| {
+            // `x0` along the seam's direction, `y0` across it
+            let o = Point3::new(x0 * cos - y0 * sin, x0 * sin + y0 * cos, z);
+            let f = Frame::new(o, Vec3::Z, x).unwrap();
+            let (radius, h) = (Length::from_mm(radius), Length::from_mm(h));
+            with_cx(|cx| scx_make::cylinder(&f, radius, h, cx).unwrap().body)
+        };
+        let cut =
+            |b: &Brep, c: &Brep| with_cx(|cx| boolean(b, c, BooleanOp::Subtract, cx).unwrap().body);
+        let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
+        let holed = cut(&plate, &cylinder(0.0, 0.0, 17.0, a, 4.0));
+        let round = rounded(&holed, &[Point3::new(-a * cos, -a * sin, 20.0)], r);
+        // 0.5 off the seam's half plane, 6.75 from the axis
+        let off = 0.5;
+        let along = (6.75_f64 * 6.75 - off * off).sqrt();
+        let part = cut(&round, &cylinder(along, off, -1.0, pin, 23.0));
+        let outer =
+            40.0 * 40.0 * 20.0 - PI * a * a * 3.0 - rim(a, r) - under_the_round(r, pin, 0.0);
+        close(vol(&part), outer, &format!("seam at {turn}: the part"));
+        let side = 40.0 - 2.0 * t;
+        let cavity = side * side * (20.0 - 2.0 * t)
+            - PI * (a + t) * (a + t) * 3.0
+            - rim(a + t, r - t)
+            - under_the_round(r - t, pin + t, t);
+        let shelled = with_cx(|cx| {
+            scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
+                .unwrap_or_else(|e| panic!("seam at {turn}: {e:?}"))
+                .body
+        });
+        close(vol(&shelled), outer - cavity, &format!("seam at {turn}"));
+        let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "seam at {turn}");
+    }
+}

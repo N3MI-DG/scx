@@ -763,6 +763,14 @@ pub(crate) fn meet_surface(
     // fits it after ([`Ask`], row PF5792).
     if let (Some(over), Some(regular), Surface::Nurbs(_)) = (over, regular, &base) {
         if let Some((made, ..)) = revolved(&base, along, (aim, Proofs::Prove), budget, stop)? {
+            // the offset meridian turned on the image's own rows closes round the axis where the
+            // image does, proved again on the new rows: an image that leaves out an end of the
+            // face ([`Turn::cut`]) needs it, or that end has no place on the offset
+            let open =
+                matches!(&made.surface, Surface::Nurbs(n) if n.period(ParamAxis::U).is_none());
+            if open && turn.is_some_and(|t| t.cut) {
+                return Ok(Meet::No(NetWhy::Turn));
+            }
             return Ok(Meet::Exact(made.surface));
         }
         crate::surface::defined_past(&base, along, (over, regular), budget, stop)?;
@@ -1388,80 +1396,101 @@ mod tests {
         }
     }
 
-    /// Row PF5101: the net fitted to the moved rim round, wherever its seam lies: it starts at
-    /// the face's own seam and repeats from there, and a trace that runs on across the cut reads
-    /// the offset torus on it, as the implicit offset its creases are met on does up to the cut.
+    /// Row PF5101: the moved rim round, wherever its seam lies: its image is read as a revolution,
+    /// so its offset is its offset meridian turned on the image's rows. It starts at the face's
+    /// own seam and repeats from there, and a trace that runs on across the cut reads the offset
+    /// torus on it.
     #[test]
     fn a_moved_rim_rounds_net_carries_a_trace_across_its_seam() {
         use scx_num::vector3d::Vec3;
         for seam in [0.0, 0.098_937_707_704_096_4, 0.3, 0.77] {
             let (body, round) = rim_round(seam);
-            let aim = body.resolution().approx().mm();
-            let zone = body.resolution().zone().mm();
-            let asks: Vec<_> = body
-                .faces()
-                .map(|f| (f.id(), Length::from_mm(-0.5)))
-                .collect();
-            let distances = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
-            let made = offsets_by(&body, &asks, &Stop::new(), |face, along| {
-                if face.id() != round {
-                    return Ok(None);
-                }
-                let meet = meet_surface(
-                    face,
-                    along,
-                    &distances,
-                    (aim, Proofs::Prove),
-                    (zone, false, SideMargins::default()),
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )?;
-                Ok(Some((along, meet)))
-            })
-            .unwrap();
-            let (along, meet) = made.into_iter().find_map(|m| m.3).unwrap();
-            let Meet::Ask(ask) = meet else {
-                panic!("seam {seam}: not asked");
-            };
             let face = body.face(round).unwrap();
+            let (along, meet) = moved_rim(&body, round, 0.5).unwrap();
+            let Meet::Exact(Surface::Nurbs(n)) = meet else {
+                panic!("seam {seam}: not the turned meridian");
+            };
             let own = face.uv_extent().unwrap();
-            let implicit = ask.implicit.clone();
-            let meet = ask
-                .fit(
-                    face,
-                    (aim, Proofs::Prove),
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
-                .unwrap();
-            let Meet::Net { net, bound, .. } = meet else {
-                panic!("seam {seam}: no net");
-            };
-            let Surface::Nurbs(n) = &net else {
-                panic!("seam {seam}: no net");
-            };
             let d = n.domain();
             assert!(n.period(ParamAxis::U).is_some(), "seam {seam}: open");
             assert!(
                 (d.x_min() - own.x_min()).abs() < 1e-11,
                 "seam {seam}: {d:?}"
             );
-            let moved = |uv: Point2| {
-                let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2]);
-                face.surface().point(uv) + Vec3::from(normal.unwrap()) * along.mm()
-            };
+            let net = Surface::Nurbs(n);
             for i in 0..=40 {
                 let k = f64::from(i) / 40.0;
                 let v = own.y_min() + own.y_interval().length() * (0.1 + 0.8 * k);
                 let uv = Point2::new(d.x_max() - 0.1 + 0.2 * k, v);
-                let off = (net.point(uv) - moved(uv)).length();
-                assert!(off <= bound + 1e-9, "seam {seam}: {off:e} at {uv:?}");
-                if uv.x <= d.x_max() {
-                    let off = (implicit.point(uv) - moved(uv)).length();
-                    assert!(off < 1e-9, "seam {seam}: implicit {off:e} at {uv:?}");
+                let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2]);
+                let moved = face.surface().point(uv) + Vec3::from(normal.unwrap()) * along.mm();
+                let off = (net.point(uv) - moved).length();
+                assert!(off < 1e-9, "seam {seam}: {off:e} at {uv:?}");
+            }
+        }
+    }
+
+    /// Row PF5101: what is left out past the cut folds where the turn kept does. The rim round of
+    /// radius 3 moved toward its tube's centre folds at a wall of 3, wherever its seam lies, and
+    /// builds short of it; and a strip of the torus past the cut alone, a third of the way
+    /// round, on its own image, gives the same answer at each wall as the strip a turn back.
+    #[test]
+    fn a_fold_past_the_cut_is_the_fold_a_turn_back() {
+        for seam in [0.0, 0.098_937_707_704_096_4, 0.3, 0.77] {
+            let (body, round) = rim_round(seam);
+            let torus = body.face(round).unwrap().surface().clone();
+            for (wall, folds) in [(2.9, false), (3.1, true)] {
+                let made = moved_rim(&body, round, wall);
+                assert_eq!(made.is_err(), folds, "seam {seam} wall {wall}");
+                let own = body.face(round).unwrap().uv_extent().unwrap();
+                let along = moved_rim(&body, round, 0.5).unwrap().0.mm() * (wall / 0.5);
+                for from in [own.x_min(), own.x_max()] {
+                    let strip =
+                        Extent2d::from_bounds(from, own.y_min(), from + 1.0 / 3.0, own.y_max())
+                            .unwrap();
+                    let image = Surface::Nurbs(Arc::new(torus.to_nurbs(&strip).unwrap()));
+                    let made = crate::surface::revolved(
+                        &image,
+                        Length::from_mm(along),
+                        (1e-6, Proofs::Prove),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    assert_eq!(made.is_err(), folds, "seam {seam} wall {wall} from {from}");
                 }
             }
         }
+    }
+
+    /// The rim round `round` of [`rim_round`]'s `body` asked its offset with every face moved in
+    /// by `wall`, as a shell asks it; with the distance along its natural normal.
+    fn moved_rim(
+        body: &Brep,
+        round: FaceId,
+        wall: f64,
+    ) -> Result<(Length, Meet), OffsetSurfaceError> {
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let face = body.face(round).unwrap();
+        let solid = |side| face.shell(side).region().is_solid();
+        // toward the solid: against the outward normal
+        let along = if solid(scx_brep::FaceSide::Front) {
+            wall
+        } else {
+            -wall
+        };
+        let along = Length::from_mm(along);
+        let distances = body.faces().map(|f| (f.id(), -wall)).collect();
+        meet_surface(
+            face,
+            along,
+            &distances,
+            (aim, Proofs::Prove),
+            (zone, false, SideMargins::default()),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map(|m| (along, m))
     }
 
     /// Rows PF2873, PF4296: a net fitted to a NURBS face's offset enters the join's fits map
