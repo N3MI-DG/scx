@@ -13,6 +13,9 @@ use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{cos as cos_of, sin_cos, tan};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -1114,4 +1117,534 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
             ..SideMargins::default()
         }
     );
+}
+
+/// Row PF5101: a torus's image over a turn that starts beside a quarter has a span as short as
+/// the gap at one of its ends. It is a revolution all the same, about the torus's axis, and its
+/// offset is the torus of the moved tube, whichever end the short span is at and whichever way
+/// the net turns; and a short span that is off the circle, or is no arc of it, is none.
+#[test]
+fn a_turn_with_a_short_span_at_its_end_is_read_as_a_revolution() {
+    use scx_num::extent2d::Extent2d;
+    let frame = Frame::new(Point3::new(3.0, -2.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let torus = |r: f64| Torus::new(frame, mm(8.0), mm(r), Sense::Forward).unwrap();
+    let (of, moved) = (torus(3.0), torus(3.5));
+    let image = |by: f64| {
+        let over = Extent2d::from_bounds(0.25 + by, 0.3, 1.25 + by, 0.45).unwrap();
+        let net = of.to_nurbs(&over).unwrap();
+        assert_eq!(net.points().nrows(), 11, "{by}: five spans");
+        net
+    };
+    for by in [1e-9, 1e-7, 1e-6, 1e-5, 1e-3, 0.1] {
+        for by in [by, -by] {
+            let net = image(by);
+            for (swapped, n, d) in [(false, net.clone(), 0.5), (true, net.swapped(), -0.5)] {
+                let what = format!("{by} {swapped}");
+                let read = net_revolution(&n).unwrap_or_else(|| panic!("{what}: no revolution"));
+                assert!(read.axis.cross(Vec3::Z).length() < 1e-12, "{what}");
+                let foot = read.centre - frame.origin();
+                assert!(foot.cross(Vec3::Z).length() < 1e-12, "{what}: {foot:?}");
+                let o = offset(&Surface::Nurbs(Arc::new(n)), d).unwrap().unwrap();
+                for i in 0..=20 {
+                    for v in [0.3, 0.37, 0.45] {
+                        let u = 0.25 + by + f64::from(i) / 20.0;
+                        let uv = if swapped {
+                            Point2::new(v, u)
+                        } else {
+                            Point2::new(u, v)
+                        };
+                        let gap = o.surface.point(uv) - moved.point(Point2::new(u, v));
+                        assert!(gap.length() < 1e-12, "{what}: {gap:?} at {uv:?}");
+                    }
+                }
+            }
+        }
+    }
+    // the short span's points or weights changed: `row` its end off the ring, or its middle
+    let changed = |by: f64, row: usize, out: f64, weight: f64| {
+        let net = image(by);
+        let (rows, cols) = (net.points().nrows(), net.points().ncols());
+        let (mut pts, mut ws) = (Vec::new(), Vec::new());
+        for i in 0..rows {
+            for j in 0..cols {
+                let mut p = *net.points().get(i, j).unwrap();
+                let mut w = *net.weights().unwrap().get(i, j).unwrap();
+                if i == row {
+                    p[1] += out;
+                    w *= weight;
+                }
+                pts.push(p);
+                ws.push(w);
+            }
+        }
+        NurbsSurface::new(
+            net.knot_vector(ParamAxis::U).clone(),
+            net.knot_vector(ParamAxis::V).clone(),
+            Net::new(rows, cols, pts).unwrap(),
+            Some(Net::new(rows, cols, ws).unwrap()),
+        )
+        .unwrap()
+    };
+    assert!(net_revolution(&changed(-1e-6, 1, 0.0, 1.0)).is_some());
+    assert!(net_revolution(&changed(1e-6, 9, 0.0, 1.0)).is_some());
+    for (by, middle, end) in [(-1e-6, 1, 0), (1e-6, 9, 10)] {
+        for (row, out, weight) in [
+            (middle, 1e-7, 1.0),
+            (end, 1e-7, 1.0),
+            (middle, 0.0, 1.0 + 1e-8),
+        ] {
+            let read = net_revolution(&changed(by, row, out, weight));
+            assert!(read.is_none(), "{by} {row} {out} {weight}");
+        }
+    }
+}
+
+/// A quarter of the unit circle and an arc of `turn` radians after it, whose middle point is
+/// `out` off its place: the points and weights.
+fn quarter_and_a_short_arc(turn: f64, out: f64) -> ([[f64; 2]; 5], [f64; 5]) {
+    let (half, (sin, cos)) = (0.5 * turn, sin_cos(turn));
+    (
+        [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-tan(half), 1.0 + out],
+            [-sin, cos],
+        ],
+        [1.0, H, 1.0, cos_of(half), 1.0],
+    )
+}
+
+fn two_arcs() -> KnotVector {
+    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap()
+}
+
+/// The largest distance of `o` from `s` moved by `d` along its own unit normal, at one `uv`,
+/// over 40 points a span of the turn-like parameter.
+fn off_the_normal(s: &Surface, o: &Surface, d: f64, uv: impl Fn(f64) -> Point2) -> f64 {
+    (0..80)
+        .map(|k| {
+            let at = uv((f64::from(k) + 0.5) / 40.0);
+            let n = s.normal(at, [Approach::Above; 2]).unwrap();
+            let want = s.point(at) + Vec3::from(n) * d;
+            (o.point(at) - want).length()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The bound of an offset holds the offset along the net's own normals: a point 5e-11 off its
+/// place on a span 1e-6 long turns the normal there by 5e-5, and an offset by 0.5 moves 2.5e-5
+/// off the revolution's. The net is still read as a revolution; within 5e-6 its offset is not
+/// the revolution's, and within a wider bound it is, with what it is off in its bound.
+#[test]
+fn a_short_span_s_turned_normals_are_in_the_offset_s_bound() {
+    let net = |out: f64| {
+        let (at, w) = quarter_and_a_short_arc(1e-6, out);
+        let pts = at
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let ws = w.iter().flat_map(|&w| [w, w]).collect();
+        NurbsSurface::new(
+            two_arcs(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, pts).unwrap(),
+            Some(Net::new(5, 2, ws).unwrap()),
+        )
+        .unwrap()
+    };
+    let asked = |s: &Surface, d: f64, within: f64| {
+        let mut budget = Budget::new(50_000_000);
+        offset_revolved(s, d, within, Proofs::Prove, &mut budget, &Stop::new()).unwrap()
+    };
+    for swapped in [false, true] {
+        for d in [0.5, -0.5] {
+            let uv = |t: f64| {
+                if swapped {
+                    Point2::new(0.5, t)
+                } else {
+                    Point2::new(t, 0.5)
+                }
+            };
+            let of = |out: f64| {
+                let n = net(out);
+                Surface::Nurbs(Arc::new(if swapped { n.swapped() } else { n }))
+            };
+            let what = format!("{swapped} {d}");
+            let (true_arc, bent) = (of(0.0), of(5e-11));
+
+            let o = asked(&true_arc, d, 5e-6).expect("exact arcs offset as a revolution");
+            let off = off_the_normal(&true_arc, &o.surface, d, uv);
+            assert!(
+                off <= o.bound && o.bound < 1e-8,
+                "{what}: {off} {}",
+                o.bound
+            );
+
+            let Surface::Nurbs(n) = &bent else {
+                unreachable!()
+            };
+            assert!(net_revolution(n).is_some(), "{what}");
+            assert!(asked(&bent, d, 5e-6).is_none(), "{what}");
+            let o = asked(&bent, d, 1e-2).expect("within a wide bound");
+            let off = off_the_normal(&bent, &o.surface, d, uv);
+            assert!(off > 2e-5, "{what}: {off}");
+            assert!(
+                off <= o.bound && o.bound < 2e-4,
+                "{what}: {off} {}",
+                o.bound
+            );
+        }
+    }
+}
+
+/// A short arc, 1e-4 long, in a meridian (a tube of radius 1, 3 off the axis): the concentric
+/// arc is its offset where the arc's own normals keep it within the bound, with what they are
+/// off in the bound. Past that it is no answer: a middle point 3e-10 off its place turns the
+/// tangent where the arcs meet, so the offset of 0.5 parts there by 3e-6 and the fit says it
+/// cannot hold a tenth of 5e-6. The knots follow the arcs' lengths, so the two spans meet at
+/// one speed.
+#[test]
+fn a_meridian_s_short_arc_is_offset_along_its_own_normals() {
+    // the middle point's displacement, the bound asked, and the least the offset is off by
+    for (out, within, least) in [
+        (0.0, 5e-6, Some(0.0)),
+        (3e-11, 5e-6, Some(1e-7)),
+        (3e-10, 5e-6, None),
+        (3e-10, 1e-2, Some(1e-6)),
+    ] {
+        let (at, w) = quarter_and_a_short_arc(1e-4, out);
+        let end = 1.0 + 1e-4 * H;
+        let g = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, end, end, end]).unwrap(),
+            at.iter().map(|&[x, y]| [3.0 + x, 0.0, y]).collect(),
+            Some(w.to_vec()),
+        )
+        .unwrap();
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(g)),
+            Extent1d::new(0.0, end).unwrap(),
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::Z,
+        )
+        .unwrap();
+        let s = Surface::Procedural(Arc::new(
+            Procedural::new(Definition::Revolution(r)).unwrap(),
+        ));
+        for d in [0.5, -0.5] {
+            let what = format!("{out} {within} {d}");
+            let mut budget = Budget::new(50_000_000);
+            let made = offset_revolved(&s, d, within, Proofs::Prove, &mut budget, &Stop::new());
+            let Some(least) = least else {
+                assert!(
+                    matches!(made, Err(RevolvedError::NotWithin { .. })),
+                    "{what}: {made:?}"
+                );
+                continue;
+            };
+            let o = made.unwrap().unwrap();
+            assert!(o.torus.is_some(), "{what}: a circle");
+            let uv = |t: f64| {
+                let v = if t > 1.0 {
+                    1.0 + (t - 1.0) * (end - 1.0)
+                } else {
+                    t
+                };
+                Point2::new(0.7, v)
+            };
+            let off = off_the_normal(&s, &o.surface, d, uv);
+            assert!(least <= off && off <= o.bound, "{what}: {off} {}", o.bound);
+            assert!(o.bound <= within, "{what}: {}", o.bound);
+        }
+    }
+}
+
+/// A pole is one point. A quarter disc's net, its inner column at the axis with the middle
+/// point `h` off along it: with `h` zero it offsets as a revolution, up to the pole; with `h`
+/// one rounding the net's own normal at `v` leans by `h / v`, so at `v = 1e-11` an offset by
+/// 0.5 stands 1.1e-5 off the revolution's, and no bound asked makes it one.
+#[test]
+fn a_pole_s_points_a_rounding_apart_are_no_pole() {
+    let net = |h: f64| {
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, h],
+            [1.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, pts).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, H, H, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap()
+    };
+    for swapped in [false, true] {
+        let of = |h: f64| {
+            let n = net(h);
+            Surface::Nurbs(Arc::new(if swapped { n.swapped() } else { n }))
+        };
+        let (pole, ring) = (of(0.0), of(f64::EPSILON));
+        for d in [0.5, -0.5] {
+            let what = format!("{swapped} {d}");
+            let asked = |s: &Surface, within: f64| {
+                let mut budget = Budget::new(50_000_000);
+                offset_revolved(s, d, within, Proofs::Prove, &mut budget, &Stop::new()).unwrap()
+            };
+            let o = asked(&pole, 5e-6).expect("an exact pole offsets as a revolution");
+            assert!(o.bound <= 5e-6, "{what}: {}", o.bound);
+            let off = |s: &Surface, u: f64, v: f64| {
+                let at = if swapped {
+                    Point2::new(v, u)
+                } else {
+                    Point2::new(u, v)
+                };
+                let n = s.normal(at, [Approach::Above; 2]).unwrap();
+                (o.surface.point(at) - (s.point(at) + Vec3::from(n) * d)).length()
+            };
+            for u in [0.0, 0.25, 0.5, 0.9] {
+                for v in [1e-11, 1e-6, 0.3, 1.0] {
+                    let gap = off(&pole, u, v);
+                    assert!(gap <= o.bound, "{what}: {gap} at {u} {v}");
+                }
+            }
+            // the same offset, against the net whose pole is a rounding wide
+            assert!(off(&ring, 0.0, 1e-11) > 1e-5, "{what}");
+            let Surface::Nurbs(n) = &ring else {
+                unreachable!()
+            };
+            assert!(net_revolution(n).is_some(), "{what}");
+            for within in [5e-6, 1e-2] {
+                assert!(asked(&ring, within).is_none(), "{what} {within}");
+            }
+        }
+    }
+}
+
+/// A ball inset past its radius collapses everywhere where its poles are points; with one of
+/// them a rounding wide the revolution does not decide it.
+#[test]
+fn a_ball_with_a_rounding_wide_pole_is_not_said_to_collapse() {
+    let ball = nurbs_ball(5.0, 0.0);
+    let (rows, cols) = (ball.points().nrows(), ball.points().ncols());
+    let with = |h: f64| {
+        let mut pts = Vec::new();
+        for i in 0..rows {
+            for j in 0..cols {
+                let mut p = *ball.points().get(i, j).unwrap();
+                if j == 0 {
+                    // the pole, one point in every row but the second
+                    p = *ball.points().get(0, 0).unwrap();
+                    p[0] = 0.0;
+                    p[1] = 0.0;
+                    p[2] += if i == 1 { h } else { 0.0 };
+                }
+                pts.push(p);
+            }
+        }
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                ball.knot_vector(ParamAxis::U).clone(),
+                ball.knot_vector(ParamAxis::V).clone(),
+                Net::new(rows, cols, pts).unwrap(),
+                ball.weights().cloned(),
+            )
+            .unwrap(),
+        ))
+    };
+    let ask = |s: &Surface| {
+        [6.0, -6.0].map(|d| {
+            collapses_everywhere(s, d, 1e-6, &mut Budget::new(1_000_000), &Stop::new())
+                .unwrap()
+                .is_some()
+        })
+    };
+    let exact = ask(&with(0.0));
+    assert!(
+        exact[0] != exact[1],
+        "one way is past the radius: {exact:?}"
+    );
+    assert_eq!(ask(&with(4.0 * f64::EPSILON)), [false, false]);
+}
+
+/// A flat quarter disc across the axis at height `h`, its pole on the axis (PF5101): one point
+/// in every row, whose products with the middle weight round where `h` is 3. As the surface of
+/// its points and weights it offsets to the disc `d` along its normal, at any station up to the
+/// pole, whichever way the net was built and turned; the general offset gives the same points.
+/// The normal evaluated from the rounded products leans beside the pole, and is not read here.
+#[test]
+fn a_pole_moved_along_the_axis_is_one_point_still() {
+    for h in [0.0, 1.0, 3.0, -3.0] {
+        let pts = vec![
+            [0.0, 0.0, h],
+            [1.0, 0.0, h],
+            [0.0, 0.0, h],
+            [1.0, 1.0, h],
+            [0.0, 0.0, h],
+            [0.0, 1.0, h],
+        ];
+        let ws = vec![1.0, 1.0, H, H, 1.0, 1.0];
+        let weighted: Vec<[f64; 3]> = pts.iter().zip(&ws).map(|(p, w)| p.map(|x| x * w)).collect();
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = |p| Net::new(3, 2, p).unwrap();
+        let ws = Net::new(3, 2, ws).unwrap();
+        for (from, n) in [
+            NurbsSurface::new(u.clone(), v.clone(), net(pts), Some(ws.clone())).unwrap(),
+            NurbsSurface::from_homogeneous(u, v, net(weighted), ws).unwrap(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for swapped in [false, true] {
+                let s = Surface::Nurbs(Arc::new(if swapped { n.swapped() } else { n.clone() }));
+                // `S_u x S_v` is against the axis, and along it with the axes exchanged
+                let up = if swapped { 1.0 } else { -1.0 };
+                for d in [0.5, -0.5] {
+                    let what = format!("{h} {from} {swapped} {d}");
+                    let mut budget = Budget::new(50_000_000);
+                    let o = offset_revolved(&s, d, 5e-6, Proofs::Prove, &mut budget, &Stop::new())
+                        .unwrap()
+                        .expect("a pole of one point offsets as a revolution");
+                    assert!(o.bound <= 1e-12, "{what}: {}", o.bound);
+                    let general = crate::Offset::new(
+                        s.clone(),
+                        Length::from_mm(d),
+                        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+                        5e-6,
+                        &mut budget,
+                        &Stop::new(),
+                    )
+                    .and_then(|o| Procedural::new(Definition::Offset(o)))
+                    .unwrap();
+                    let general = Surface::Procedural(Arc::new(general));
+                    for a in [0.0, 0.25, 0.9] {
+                        for v in [0.0, 1e-11, 1e-6, 0.3, 1.0] {
+                            let at = if swapped {
+                                Point2::new(v, a)
+                            } else {
+                                Point2::new(a, v)
+                            };
+                            let want = s.point(at) + Vec3::Z * (d * up);
+                            for (which, got) in [("own", &o.surface), ("general", &general)] {
+                                let gap = (got.point(at) - want).length();
+                                assert!(gap <= o.bound, "{what} {which}: {gap} at {a} {v}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A curved pole (PF5101): the ball of radius 5, both its poles on the axis, moved along it.
+/// Offset as a revolution, and by the general offset, it is the ball of the other radius about
+/// the same centre at the same `uv`: at the poles, close beside them, and on both sides of the
+/// inner end of the poles' bands (`v = 0.5`). Moved by 2 its upper pole is at 7, and a net given
+/// as products `fl(7 w)` holds two points there once divided, a rounding apart: that is no pole.
+#[test]
+fn a_moved_ball_s_poles_are_one_point_across_their_bands() {
+    let ball = nurbs_ball(5.0, 0.0);
+    let ws = ball.weights().unwrap().clone();
+    let (rows, cols) = (ball.points().nrows(), ball.points().ncols());
+    let (ku, kv) = (
+        ball.knot_vector(ParamAxis::U),
+        ball.knot_vector(ParamAxis::V),
+    );
+    let moved = |h: f64, products: bool| {
+        let mut pts = Vec::new();
+        for i in 0..rows {
+            for j in 0..cols {
+                let [x, y, z] = *ball.points().get(i, j).unwrap();
+                let w = if products {
+                    *ws.get(i, j).unwrap()
+                } else {
+                    1.0
+                };
+                pts.push([x, y, z + h].map(|c| c * w));
+            }
+        }
+        let net = Net::new(rows, cols, pts).unwrap();
+        if products {
+            NurbsSurface::from_homogeneous(ku.clone(), kv.clone(), net, ws.clone()).unwrap()
+        } else {
+            NurbsSurface::new(ku.clone(), kv.clone(), net, Some(ws.clone())).unwrap()
+        }
+    };
+    let asked = |s: &Surface, d: f64| {
+        let mut budget = Budget::new(50_000_000);
+        offset_revolved(s, d, 5e-6, Proofs::Prove, &mut budget, &Stop::new()).unwrap()
+    };
+    let beside = 0.5_f64.next_down();
+    let above = 0.5_f64.next_up();
+    let stations = [
+        0.0,
+        1e-11,
+        1e-6,
+        0.3,
+        beside,
+        0.5,
+        above,
+        0.7,
+        1.0 - 1e-6,
+        1.0 - 1e-11,
+        1.0,
+    ];
+    for h in [0.0, 1.0, 3.0, -3.0] {
+        for (products, swapped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let n = moved(h, products);
+            let s = Surface::Nurbs(Arc::new(if swapped { n.swapped() } else { n }));
+            // the normal points out of the ball, and into it with the axes exchanged
+            let out = if swapped { -1.0 } else { 1.0 };
+            for d in [2.0, -1.0] {
+                let what = format!("{h} {products} {swapped} {d}");
+                let o = asked(&s, d).expect("a ball offsets as a revolution");
+                // the meridian is fitted: the fit's tenth of what is asked, and roundings
+                assert!(o.bound <= 1e-6, "{what}: {}", o.bound);
+                let general = crate::Offset::new(
+                    s.clone(),
+                    Length::from_mm(d),
+                    Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+                    5e-6,
+                    &mut Budget::new(50_000_000),
+                    &Stop::new(),
+                )
+                .and_then(|o| Procedural::new(Definition::Offset(o)))
+                .unwrap();
+                let general = Surface::Procedural(Arc::new(general));
+                let centre = Point3::new(0.0, 0.0, h);
+                for a in [0.0, 0.1, 0.25, 0.66] {
+                    for v in stations {
+                        let at = if swapped {
+                            Point2::new(v, a)
+                        } else {
+                            Point2::new(a, v)
+                        };
+                        let want = centre + (s.point(at) - centre) * ((5.0 + d * out) / 5.0);
+                        for (which, got, within) in [
+                            ("own", &o.surface, o.bound + 1e-13),
+                            ("general", &general, 1e-12),
+                        ] {
+                            let gap = (got.point(at) - want).length();
+                            // the net's bound and the evaluation; the definition's evaluation alone
+                            assert!(gap <= within, "{what} {which}: {gap} at {a} {v}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let split = moved(2.0, true);
+    let top = |i: usize| split.points().get(i, cols - 1).unwrap()[2];
+    assert!(
+        top(0) != top(1),
+        "the division gives the two rows' poles apart"
+    );
+    assert!(asked(&Surface::Nurbs(Arc::new(split)), 2.0).is_none());
+    assert!(asked(&Surface::Nurbs(Arc::new(moved(2.0, false))), 2.0).is_some());
 }
