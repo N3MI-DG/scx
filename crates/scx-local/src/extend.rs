@@ -133,15 +133,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
-use scx_brep::op::{
-    Cx, Done, Owing, Raise, Report, Warning, WarningKind, record_owed, sampled_warnings,
-};
+use scx_brep::op::{Cx, Done, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::cert::{Basis, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -161,7 +159,7 @@ use scx_surface::{
     intersect_curve,
 };
 
-use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
@@ -483,15 +481,13 @@ pub fn extend_sheet(
     for o in core::mem::take(&mut x.owed) {
         cx.scratch.owe(o.owed, o.at);
     }
-    let mut said: Vec<Warning> = Vec::new();
     // a retry taken (a face grown by a shorter ask, RD4) is recorded and warned of
     let report = match record_owed(&mut made, cx.scratch, mark) {
-        Some(warnings) => {
-            said.extend(warnings);
-            said.extend(sampled_warnings(&made));
-            Report::new(said, Vec::new(), Vec::new(), calls)
+        Some(mut warnings) => {
+            warnings.extend(sampled_warnings(&made));
+            Report::new(warnings, Vec::new(), Vec::new(), calls)
         }
-        None => Report::new(said, Vec::new(), Vec::new(), calls),
+        None => Report::empty(calls),
     };
     Ok(Done::new(made, changes, report))
 }
