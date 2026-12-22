@@ -2464,21 +2464,21 @@ pub fn gu_intersect_three_planes() -> PinDefect<V6, Option<Option<XP3>>> {
 
 type TwoPlanes = Option<Option<(&'static str, Vec<f64>)>>;
 
-/// `intersect_two_planes` where the pin calls antiparallel planes apart coincident, or
-/// answers a line point not finite.
+/// `intersect_two_planes` where the pin answers a line point not finite, or rounds an
+/// ill-conditioned one apart.
 ///
-/// For antiparallel normals the pin's two signed distances `(p2 - p1)·n1` and
-/// `(p1 - p2)·n2` are equal, so planes any distance apart pass its `< scaled zero` test
-/// on the side they face away. For a point not finite or past range it answers NaN or
-/// infinity. The check: parallel normals (`|n1 × n2|² < SM_EFF_ZERO_SQ`, with a band) are
+/// For a point not finite or past range the pin answers NaN or infinity; where the planes
+/// are nearly parallel (the sine of their angle under `1e-5`) its line point rounds apart
+/// from scx's, as in [`gu_intersect_three_planes`]. On any other input a difference fails.
+/// The check: parallel normals (`|n1 × n2|² < SM_EFF_ZERO_SQ`, with a band) are
 /// "Coincident" exactly when both absolute distances are below
 /// `SM_EFF_ZERO (1 + max |coordinate|)` (with a band), else "Parallel"; a line's point lies
 /// on both planes and the plane through their midpoint normal to both, and its direction
 /// is `n̂1 × n̂2` normalised; a refusal only as [`gu_intersect_three_planes`].
-/// `bug:antiparallel-planes-called-coincident`.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
     PinDefect {
-        reason: "the pin calls antiparallel planes on opposite sides coincident",
+        reason: "the pin answers a line point not finite, and rounds ill-conditioned ones apart",
         applies: Applies::Disagreeing,
         check: |&(a, m, b, n), r| {
             let (Some(m), Some(n)) = (gu_unit(m), gu_unit(n)) else {
@@ -2492,6 +2492,7 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
             let c_len = len3(c);
             let parallel_band = (c_len - NO_LENGTH).abs() <= 1e-6 * NO_LENGTH;
             let ok_in = finite(&a) && finite(&b);
+            let past = !ok_in || products_overflow(&[a, b], &[]);
             if c_len < NO_LENGTH || parallel_band {
                 let sz = 1e-12 * (1.0 + biggest(&a).max(biggest(&b)));
                 let dh = half_gap(b, a);
@@ -2504,7 +2505,10 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
                     "Parallel"
                 };
                 match x {
-                    Some((label, _)) if *label == want => return Ok(()),
+                    Some((label, _)) if *label == want && past => return Ok(()),
+                    Some((label, _)) if *label == want => {
+                        return Err(format!("the pin disagrees on {want} planes in range"));
+                    }
                     Some((label, _)) if (near(d1) || near(d2)) && *label != "Line" => return Ok(()),
                     None if !ok_in => return Ok(()),
                     Some(("Line", _)) if parallel_band => {}
@@ -2514,10 +2518,15 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
             let Some(u) = dir3(c) else {
                 return Err(format!("the planes cross, not {x:?}"));
             };
+            if !past && c_len >= 1e-5 {
+                return Err(format!(
+                    "the pin disagrees on a line in range, sine {c_len:e}"
+                ));
+            }
             let mid = add3(half(a), half(b));
             let planes = [(a, m), (b, n), (mid, u)];
             let truth = gu_three_planes_truth(planes);
-            let may = !ok_in || truth.is_none() || products_overflow(&[a, b], &[]);
+            let may = past || truth.is_none();
             judge(x, may, truth, |(label, v), &(_, det)| {
                 if *label != "Line" || v.len() != 6 {
                     return Err(format!("the planes cross along a line, not {label}"));

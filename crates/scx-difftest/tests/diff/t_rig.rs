@@ -1520,7 +1520,9 @@ fn rig_corpus_progress() {
     let mut fails = Vec::new();
     for (k, t) in &rows {
         let Some(was) = blessed.get(k.as_str()) else {
-            fails.push(format!("{k}: not in {COUNT_FILE:?}: bless the file"));
+            fails.push(format!(
+                "{k}: not in {COUNT_FILE:?}, lands `{t}`: bless the file"
+            ));
             continue;
         };
         if rank(t) < rank(was) {
