@@ -136,8 +136,9 @@ pub(crate) struct Saddle {
 /// convexity; the first pass is every convex asked edge. A corner whose style is the
 /// setback's ([`crate::CornerChoice::Setback`]) is none. `None` where no corner is one or
 /// another Mixed corner is not. Work: topology, one foot of each corner's vertex on its floor,
-/// and one foot on a side for each ball placed (one a pair edge, or some six where both its
-/// ends are corners); on NURBS faces each foot is a certified search.
+/// and one foot on a side for each ball placed ([`room`]: two for a run between two corners, one
+/// for a run past one, some thirty more where neither has room at its first place); on NURBS
+/// faces each foot is a certified search.
 ///
 /// # Errors
 ///
@@ -270,17 +271,14 @@ pub(crate) fn rolled(
     if found.is_empty() {
         return Ok(None);
     }
-    // room along each pair edge's run for the convex rounds of the corners on it: past where the
-    // one at one end leaves it, the one at the other end (or the run's end) must lie clear
+    // room along each pair edge's run for the convex rounds of the corners on it
     for (i, (x, margin)) in beside.iter().enumerate() {
-        let clear = match beside.iter().enumerate().find(|(_, (y, _))| x.faces(y)) {
+        let facing = beside.iter().enumerate().find(|(_, (y, _))| x.faces(y));
+        let clear = match facing {
             // judged once for the run, from the first of its two corners
             Some((j, _)) if j < i => continue,
-            Some((_, (y, theirs))) => match x.leaves_at(body, tol, budget, stop)? {
-                Some(s) => y.clear_at(body, y.end() - s, budget, stop)? > *theirs,
-                None => false,
-            },
-            None => x.clear_at(body, x.end(), budget, stop)? > *margin,
+            Some((_, (y, theirs))) => room(body, &[(x, *margin), (y, *theirs)], tol, budget, stop)?,
+            None => room(body, &[(x, *margin)], tol, budget, stop)?,
         };
         if !clear {
             return Ok(None);
@@ -371,10 +369,6 @@ struct Beside {
     other: FaceId,
     radius: f64,
 }
-
-/// The most evaluations [`Beside::leaves_at`] takes: one in four halves the bracket, so more
-/// would move the place by less than one part in 2^16 of the run.
-const LEAVES_STEPS: usize = 64;
 
 impl Beside {
     /// The round of `radius` from the vertex `from` along `run`, resting on the first of the
@@ -512,49 +506,76 @@ impl Beside {
             .ok_or_else(|| undecided(None))?;
         Ok((side.point(uv) - centre).dot(m) - self.radius)
     }
-
-    /// The place on the run where the round leaves it ([`Beside::clear_at`] nought), by false
-    /// position, every fourth step a bisection; `None` where the round covers the run whole.
-    ///
-    /// # Errors
-    ///
-    /// As [`Beside::clear_at`].
-    fn leaves_at(
-        &self,
-        body: &Brep,
-        tol: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<f64>, InsertError> {
-        let (mut lo, mut hi) = (0.0, self.end());
-        let mut at_lo = self.clear_at(body, lo, budget, stop)?;
-        let mut at_hi = self.clear_at(body, hi, budget, stop)?;
-        if !(at_lo < 0.0 && at_hi > 0.0) {
-            return Ok(None);
-        }
-        for step in 0..LEAVES_STEPS {
-            let t = if step % 4 == 3 {
-                lo + (hi - lo) / 2.0
-            } else {
-                lo + (hi - lo) * (at_lo / (at_lo - at_hi))
-            };
-            let at = self.clear_at(body, t, budget, stop)?;
-            if at.abs() <= NEAR * tol {
-                return Ok(Some(t));
-            }
-            if at < 0.0 {
-                (lo, at_lo) = (t, at);
-            } else {
-                (hi, at_hi) = (t, at);
-            }
-        }
-        Ok(Some(hi))
-    }
 }
 
-/// How near nought, in approximation tolerances, [`Beside::leaves_at`] stops: a thousandth of
-/// the ten asked past it ([`ROOM`]) is a hundredth.
-const NEAR: f64 = 1e-2;
+/// The most narrowings [`room`] takes: each keeps 0.618 of the run, so more would part no two
+/// numbers of it.
+const NARROWINGS: usize = 80;
+
+/// Whether the convex rounds at the ends of one run (one, or the two of facing corners, the
+/// second read from the run's far end) leave a piece of it: whether at some place on it the
+/// ball stands clear of every round's other side, by that round's margin shared between them.
+/// Where one does, each round left the run before it (its clearance is negative at its own
+/// vertex), so a clear place proves the piece.
+///
+/// The far end of the run is not the place to ask: where the sides are pieces of one surface (a
+/// square post cut by a cylinder, its four round sides on one cylinder, row `PF6528`) the ball
+/// at the far corner touches that surface again, as it does at the near one, and stands clear
+/// between. A clearance rises from its vertex to one crest and may fall again, so the least of
+/// them has one crest too: looked for at the run's middle (its end for one round alone), then by
+/// golden section until the places differ by less than `tol`.
+///
+/// # Errors
+///
+/// As [`Beside::clear_at`].
+fn room(
+    body: &Brep,
+    rounds: &[(&Beside, f64)],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let &[(near, _), ref facing @ ..] = rounds else {
+        return Ok(true);
+    };
+    // the least clearance at `s`, in shares of the margin asked: clear past 1
+    #[allow(clippy::cast_precision_loss)]
+    let share = 1.0 / rounds.len() as f64;
+    let mut clear = |s: f64| -> Result<f64, InsertError> {
+        let mut least = f64::INFINITY;
+        for (k, (round, margin)) in rounds.iter().enumerate() {
+            let at = if k == 0 { s } else { round.end() - s };
+            least = least.min(round.clear_at(body, at, budget, stop)? / (margin * share));
+        }
+        Ok(least)
+    };
+    let (mut lo, mut hi) = (0.0, near.end());
+    if clear(if facing.is_empty() { hi } else { hi / 2.0 })? > 1.0 {
+        return Ok(true);
+    }
+    let golden = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let (mut a, mut b) = (hi - golden * (hi - lo), lo + golden * (hi - lo));
+    let (mut at_a, mut at_b) = (clear(a)?, clear(b)?);
+    for _ in 0..NARROWINGS {
+        if at_a > 1.0 || at_b > 1.0 {
+            return Ok(true);
+        }
+        let ((_, p, _), (_, q, _)) = (near.rest(body, lo)?, near.rest(body, hi)?);
+        if (q - p).length() <= tol {
+            break;
+        }
+        if at_a < at_b {
+            (lo, a, at_a) = (a, b, at_b);
+            b = lo + golden * (hi - lo);
+            at_b = clear(b)?;
+        } else {
+            (hi, b, at_b) = (b, a, at_a);
+            a = hi - golden * (hi - lo);
+            at_a = clear(a)?;
+        }
+    }
+    Ok(false)
+}
 
 /// The principal curvatures of `surface` at `p`'s foot on it
 /// ([`scx_surface::Surface::principal_curvatures`]); `None` where it has no normal there.
@@ -1476,14 +1497,21 @@ mod tests {
 
     /// Row `PF6099`: a block's upright edge at the origin, rounded `r`. The ball resting on a
     /// side along that side's foot edge clears the other side by `t - r` at `t` from the
-    /// vertex, so the round leaves the foot edge at `r`, the setback of a square wedge; the
-    /// block's NURBS image reads the same.
+    /// vertex, so the round leaves the foot edge at `r`, the setback of a square wedge, and the
+    /// rounds at its two ends leave a piece of it where their radii sum to less than its length;
+    /// the block's NURBS image reads the same.
     #[test]
     fn a_round_leaves_a_square_wedge_s_foot_edges_at_its_radius_in_either_form() {
         let flat = block(10.0, 12.0, 20.0);
         let net = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
         let at = |body: &Brep, v: VertexId| body.vertex(v).unwrap().point();
         for body in [&flat, &net] {
+            let faces_at = |body: &Brep, v: VertexId| {
+                let on: Vec<FaceId> = (body.vertex(v).unwrap().edges())
+                    .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+                    .collect();
+                on.into_iter()
+            };
             let edges = corner(body);
             let from = body
                 .vertices()
@@ -1504,12 +1532,26 @@ mod tests {
             let r3 = round(3.0);
             assert!((r3.clear_at(body, 0.0, budget, stop).unwrap() + 3.0).abs() < 1e-9);
             assert!((r3.clear_at(body, r3.end(), budget, stop).unwrap() - 7.0).abs() < 1e-9);
-            let s = r3.leaves_at(body, 1e-5, budget, stop).unwrap().unwrap();
-            let (_, p, _) = r3.rest(body, s).unwrap();
-            assert!((p.x - 3.0).abs() < 1e-6, "{p:?}");
-            // a round wider than the edge covers it whole
-            let wide = round(10.5);
-            assert_eq!(wide.leaves_at(body, 1e-5, budget, stop).unwrap(), None);
+            // the foot edge is 10 long: rounds of 3 and 6.9 leave a piece, 3 and 7.1 none
+            let to = body
+                .edge(foot)
+                .unwrap()
+                .ends()
+                .into_iter()
+                .find(|&w| w != from)
+                .unwrap();
+            let far = |radius: f64| {
+                let square = faces_at(body, to).find(|f| *f != on && !faces(foot).any(|g| g == *f));
+                Beside::new(body, to, &[foot], [on, square.unwrap()], radius).unwrap()
+            };
+            let mut fits =
+                |rounds: &[(&Beside, f64)]| room(body, rounds, 1e-5, budget, stop).unwrap();
+            assert!(fits(&[(&r3, 1e-4), (&far(6.9), 1e-4)]));
+            assert!(!fits(&[(&r3, 1e-4), (&far(7.1), 1e-4)]));
+            assert!(r3.faces(&far(1.0)));
+            // one round alone, narrower than the edge or covering it whole
+            assert!(fits(&[(&round(9.9), 1e-4)]));
+            assert!(!fits(&[(&round(10.1), 1e-4)]));
         }
     }
 }
