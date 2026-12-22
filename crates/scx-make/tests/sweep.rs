@@ -8324,6 +8324,67 @@ fn a_bar_wider_than_the_arch_it_goes_round_fills_it() {
     }
 }
 
+/// PF4155: the sector of PF4040 under the bar `[-1, 4.5]` with the hole `[0.5, 3]` by
+/// `[0.3, 0.7]`. A holed bar kept main's boxes, which take each arc corner's wedge from the
+/// other lead: 196.2585 at 296 degrees with no warning, as an earlier pin gave (the pin now
+/// refuses it). The outer loop decides the route, as for the plain bar. The truth is the
+/// mitre-trimmed body by scanline integration of each layer's bands.
+#[test]
+fn a_holed_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
+    let mut wrong = Vec::new();
+    for (deg, want) in [
+        (280.0_f64, 206.063),
+        (283.0, 206.622),
+        (290.0, 207.643),
+        (296.0, 208.109),
+        (300.0, 208.158),
+        (302.5, 208.056),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for s in 0..sector.len() {
+            let mut pieces = sector.clone();
+            pieces.rotate_left(s);
+            let what = format!("{deg} degrees, from piece {s}");
+            let made = sweep(
+                &region(&[
+                    polygon(&[[-1.0, 0.0], [4.5, 0.0], [4.5, 1.0], [-1.0, 1.0]]),
+                    polygon(&[[0.5, 0.3], [0.5, 0.7], [3.0, 0.7], [3.0, 0.3]]),
+                ]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            );
+            let m = match made {
+                Ok(m) => m,
+                Err(e) => {
+                    wrong.push(format!("{what}: {e:?}"));
+                    continue;
+                }
+            };
+            let got = measure_to(&m.body, 1e-9).unwrap().volume;
+            if (got - want).abs() > 5e-3 {
+                wrong.push(format!("{what}: volume {got} vs {want}"));
+                continue;
+            }
+            assert_full(&m.body, &what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
 /// other's padded part while the boxes take nothing of the body: the sector at 280 degrees
 /// under `[-1, 4.5]` (4.5 on the loop's outside), and at 270 degrees under the wide bar
