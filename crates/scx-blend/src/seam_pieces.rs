@@ -64,8 +64,8 @@ use std::collections::BTreeMap;
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, SeamSplit, Turned, join_across_seam, seam_frame, seam_room,
-    seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
+    Hull, Region, SeamRoom, SeamSplit, Turned, join_across_seam, period_band, seam_frame,
+    seam_room, seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
 use scx_brep::{
     Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, Origin, VertexId,
@@ -210,11 +210,12 @@ fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> O
 ///   edge on that support for the seam to run on from, the pin's seam side (#2843), and is
 ///   refused as running out with it in place (a fin's root round whose side lies in a tube's
 ///   seam plane, #19505);
-/// - the seam is on the edge's face `C`, a cylinder, and the round has no whole section at the
-///   vertex (the pin's `rollover::section_is_whole`, #19505): the ask is a ball of constant
-///   radius `r`, the edge's other face `E` is a plane square to `C`'s axis (within
-///   `PARALLEL_ANGLE_RAD`), and the round's contact on `E`, `r` from the vertex along `C`'s
-///   outward normal, is on `E`'s boundary: [`classify_point`](scx_bodyq::classify_point) puts it
+/// - the seam is on the edge's face `C`, and the round has no whole section at the vertex (the
+///   pin's `rollover::section_is_whole`, #19505): the ask is a ball of constant radius `r`, the
+///   edge's other face `E` stands square to `C` at the vertex (their normals there, within
+///   `PARALLEL_ANGLE_RAD`: read from the surfaces as stored, so a cylinder on a plane and their
+///   exact NURBS images answer alike, row PF6562), and the round's contact on `E`, `r` from the
+///   vertex along `C`'s outward normal, is on `E`'s boundary: [`classify_point`](scx_bodyq::classify_point) puts it
 ///   on an edge or vertex of `E`, within coincidence. Such an end runs out at the seam (a fin
 ///   whose side lies in a tube's seam plane, #19505; a half-round foot whose ends lie on the
 ///   block's front plane). A contact inside `E` or off it keeps the seam: the blend builds
@@ -258,9 +259,9 @@ pub(crate) fn seam_end_to_turn(
     Ok(None)
 }
 
-/// Whether the round `ask` of the edge with faces `own`, at its end `v` where cylinder `c`'s
-/// seam ends, has a whole section there ([`seam_end_to_turn`]). Anything but a constant ball
-/// between a cylinder and a plane square to its axis is whole: the pin asks no more.
+/// Whether the round `ask` of the edge with faces `own`, at its end `v` where the closed face
+/// `c`'s seam ends, has a whole section there ([`seam_end_to_turn`]). Anything but a constant
+/// ball between two faces square to each other at `v` is whole.
 fn whole_section(
     body: &Brep,
     ask: &BlendAsk,
@@ -276,22 +277,22 @@ fn whole_section(
     let Some(&e) = own.iter().find(|&&f| f != c) else {
         return Ok(true);
     };
-    let (Some(cf), Some(ef), Some(at)) = (body.face(c), body.face(e), body.vertex(v)) else {
+    let Some(at) = body.vertex(v) else {
         return Ok(true);
     };
-    let (Surface::Cylinder(cyl), Surface::Plane(plane)) = (cf.surface(), ef.surface()) else {
-        return Ok(true);
-    };
-    let axis = Vec3::from(cyl.frame().z());
-    let normal = Vec3::from(plane.frame().z());
-    if axis.dot(normal).abs() < fmath::cos(PARALLEL_ANGLE_RAD) {
-        return Ok(true);
-    }
     let p = at.point();
-    let class = scx_bodyq::face_uv(body, c, p, budget, cx.stop).and_then(|foot| {
-        let Some(out) = scx_bodyq::outward_normal(body, c, foot.uv)? else {
+    let normal = |f: FaceId, budget: &mut Budget| {
+        let foot = scx_bodyq::face_uv(body, f, p, budget, cx.stop)?;
+        scx_bodyq::outward_normal(body, f, foot.uv)
+    };
+    let normals = normal(c, budget).and_then(|out| Ok((out, normal(e, budget)?)));
+    let class = normals.and_then(|n| {
+        let (Some(out), Some(other)) = n else {
             return Ok(None);
         };
+        if out.dot(other).abs() > fmath::sin(PARALLEL_ANGLE_RAD) {
+            return Ok(None);
+        }
         scx_bodyq::classify_point(body, p + out * r.mm(), budget, cx.stop).map(Some)
     });
     let class = match class {
@@ -1332,16 +1333,42 @@ fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
     out
 }
 
-/// The hull on `face`'s [`seam_frame`] of the band of `asks` ([`off_crowded_ends`]).
+/// The hull on `face`'s [`seam_frame`], or in turns of its period for a closed B-spline
+/// ([`period_band`]), of the band of `asks` ([`off_crowded_ends`]).
 fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
     let f = body.face(face)?;
-    let frame = seam_frame(f.surface(), face).ok()?;
     let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
     let corners: Vec<VertexId> = uses()
         .filter_map(|u| body.edge(u.edge))
         .flat_map(Edge::ends)
         .collect();
     let zone = body.resolution().zone().mm();
+    // a closed B-spline has no axis to turn about: its band is in turns of its period
+    let Ok(frame) = seam_frame(f.surface(), face) else {
+        let (mut on, mut ends) = (Vec::new(), Vec::new());
+        for a in asks {
+            let reach = zone + a.size.scale().mm();
+            for e in a.edges.iter().filter_map(|&e| body.edge(e)) {
+                let [s, t] = e.ends();
+                if !uses().any(|u| u.edge == e.id()) {
+                    ends.extend(
+                        [s, t]
+                            .into_iter()
+                            .filter(|v| corners.contains(v))
+                            .map(|v| (v, reach)),
+                    );
+                } else if s != t {
+                    on.push((e.id(), reach));
+                }
+            }
+        }
+        // only a face an asked edge bounds: where the closed wall is the end face the round is
+        // cut by its two sectors with the seam in place (row PF5293)
+        if on.is_empty() {
+            return None;
+        }
+        return period_band(body, face, &on, &ends);
+    };
     let mut hull = Hull::new();
     for a in asks {
         let reach = zone + a.size.scale().mm();

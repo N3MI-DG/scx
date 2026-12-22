@@ -112,6 +112,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Definition, Extrusion, Generator, Surface};
 
 use super::{FaceRead, Hull, Kept, Region, SeamError, SeamRoom, Turned, Wedge, lift, place};
+use crate::brep::Brep;
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
@@ -715,14 +716,16 @@ fn span(g: &UseGeom, tol: f64) -> Option<(f64, f64)> {
 }
 
 /// [`super::seam_room`] for a closed B-spline face (module docs): [`Region::Loops`] and
-/// [`Region::Features`] are the face's uses but its seam and rims; a footprint or band,
-/// which the pin reads only on a surface with an axis, is [`SeamError::ClosedBSpline`].
+/// [`Region::Features`] are the face's uses but its seam and rims, clear as well of
+/// `band` ([`super::period_band`]); a footprint or [`Region::Band`], which the pin reads only on
+/// a surface with an axis, is [`SeamError::ClosedBSpline`].
 pub(super) fn room(
     read: &FaceRead,
     rec: &FaceRecord,
     c: &Closed,
     face: FaceId,
     region: &Region,
+    band: &Hull,
     edges: impl Iterator<Item = (EdgeId, [VertexId; 2])>,
 ) -> Result<SeamRoom, SeamError> {
     if !matches!(region, Region::Loops | Region::Features) {
@@ -751,7 +754,72 @@ pub(super) fn room(
             None,
         ));
     }
+    hull.join(band);
     place(&hull, face)
+}
+
+/// [`super::period_band`] of the face `rec` on the closed B-spline `c`.
+pub(super) fn band(
+    body: &Brep,
+    rec: &FaceRecord,
+    c: &Closed,
+    on: &[(EdgeId, f64)],
+    ends: &[(VertexId, f64)],
+) -> Option<Hull> {
+    let tol = SPAN_TOL * c.period;
+    let mut hull = Hull::new();
+    let mut add = |lo: Point2, hi: Point2, reach: f64| match (
+        part(c, lo, -1.0, reach),
+        part(c, hi, 1.0, reach),
+    ) {
+        (Some(a), Some(b)) => {
+            let width = (hi.x - lo.x) / c.period + a + b;
+            hull.push((
+                Wedge::Arc {
+                    start: ((lo.x - c.start) / c.period - a).rem_euclid(1.0),
+                    width,
+                    widen: SPAN_TOL,
+                },
+                None,
+            ));
+        }
+        _ => hull.whole = true,
+    };
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        for &(_, reach) in on.iter().filter(|(e, _)| *e == u.edge) {
+            let (lo, hi) = span(&u.geom, tol)?;
+            let v = match &u.geom {
+                UseGeom::Pcurve { curve, interval } => curve.point(interval.min()).y,
+                UseGeom::Point(p) => p.y,
+            };
+            add(Point2::new(lo, v), Point2::new(hi, v), reach);
+        }
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            continue;
+        };
+        let [s, t] = body.edge(u.edge)?.ends();
+        for (v, at) in [(s, interval.min()), (t, interval.max())] {
+            for &(_, reach) in ends.iter().filter(|(w, _)| *w == v) {
+                let p = curve.point(at);
+                add(p, p, reach);
+            }
+        }
+    }
+    Some(hull)
+}
+
+/// The least dyadic part of a turn, at most a half, that takes the point of `c` at `uv` to one
+/// `reach` or more away along `u` (`way` its sign); `None` where a half turn does not. A margin
+/// for where a seam is put, up to twice the reach, not a bound: the caller's blend is proved on
+/// the body the seam is turned on.
+fn part(c: &Closed, uv: Point2, way: f64, reach: f64) -> Option<f64> {
+    let wrapped = |u: f64| c.start + (u - c.start).rem_euclid(c.period);
+    let from = c.surface.point(Point2::new(wrapped(uv.x), uv.y));
+    let doubled = |d: &f64| (*d < 0.5).then_some(2.0 * d);
+    core::iter::successors(Some(0.5 / f64::from(1 << 19)), doubled).find(|d| {
+        let to = Point2::new(wrapped(uv.x + way * d * c.period), uv.y);
+        (c.surface.point(to) - from).length() >= reach
+    })
 }
 
 /// What [`turn_back`](super::turn_back) restores of a moved B-spline face: each use the

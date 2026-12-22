@@ -1341,7 +1341,7 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
 }
 
 /// [`seam_room`] of [`Region::Features`], clear as well of `band`, a hull built on the face's
-/// [`seam_frame`]. The gap is the widest that is clear of both.
+/// [`seam_frame`] (a closed B-spline's by [`period_band`]). The gap is the widest that is clear of both.
 ///
 /// # Errors
 ///
@@ -1361,6 +1361,23 @@ pub fn seam_room_clear_of(body: &Brep, face: FaceId, band: &Hull) -> Result<Seam
     room_beside(body, face, &Region::Loops, band)
 }
 
+/// The band about edges of the closed B-spline `face`, for [`seam_room_beside`]: the hull, in
+/// turns of the face's period from where its seam is, of each edge of `on` on the face and of
+/// each vertex of `ends` on its loops, each widened by its reach (mm) along the face's `u`.
+/// `None` for a face that is no closed B-spline ([`seam_frame`] reads the others). A reach
+/// that no part of a turn spans makes the hull whole.
+#[must_use]
+pub fn period_band(
+    body: &Brep,
+    face: FaceId,
+    on: &[(EdgeId, f64)],
+    ends: &[(VertexId, f64)],
+) -> Option<Hull> {
+    let f = body.face(face)?;
+    let c = spline::closed(f.surface())?;
+    spline::band(body, f.record(), &c, on, ends)
+}
+
 /// [`seam_room`]; `band` ([`seam_room_beside`]) is read for a region of the face's own only.
 fn room_beside(
     body: &Brep,
@@ -1370,15 +1387,11 @@ fn room_beside(
 ) -> Result<SeamRoom, SeamError> {
     let read = read_body(body, face)?;
     if let Some(c) = spline::closed(&read.surface) {
-        // A band is built on a seam frame, which a B-spline has none of.
-        if band.is_whole() || !band.arcs().is_empty() {
-            return Err(SeamError::ClosedBSpline { face });
-        }
         let rec = body.face(face).ok_or_else(|| SeamError::Absent {
             entity: face.into(),
         })?;
         let edges = body.edges().map(|e| (e.id(), e.ends()));
-        return spline::room(&read, rec.record(), &c, face, region, edges);
+        return spline::room(&read, rec.record(), &c, face, region, band, edges);
     }
     let frame = seam_frame(&read.surface, face)?;
     let zone = body.resolution().zone().mm();

@@ -742,3 +742,58 @@ fn stepped_plate_outline_chamfers_through_a_near_tangent_kink() {
     }
     assert_eq!(found, 4, "the generator mitres' cone uses");
 }
+
+/// Row PF6562: the foot of a boss of radius 10.5 standing over a block's front edge, rounded 2
+/// along its half turn on the block's top. The boss's seam ends where the round does, and the
+/// round's contact on the top there is on the top's front edge, so it has no whole section and
+/// the seam is turned off the end. The body and its exact NURBS image, read as stored and with
+/// geometry promotion, are the same solid and take the same round: the block, the boss and half
+/// a turn of the foot's section, `pi` times its first moment about the axis,
+/// `r^2 (R + r/2) - (pi r^2 / 4 (R + r) - r^3 / 3)`, one face more.
+#[test]
+fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    let (big, r) = (10.5, 2.0);
+    let b = block([-20.0, 0.0, 0.0], [20.0, 30.0, 5.0]);
+    let axis = frame(
+        p3(0.0, 0.0, 5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let boss = with_cx(|cx| scx_make::cylinder(&axis, mm(big), mm(30.0), cx))
+        .unwrap()
+        .body;
+    let body = union(&b, &boss);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let moment = r * r * (big + r / 2.0) - (FRAC_PI_4 * r * r * (big + r) - r * r * r / 3.0);
+    let want = 6000.0 + PI * big * big * 30.0 + PI * moment;
+    let mut off = Vec::new();
+    for (name, b, stored) in [
+        ("analytic", &body, false),
+        ("twin", &twin, false),
+        ("twin as stored", &twin, true),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{name} {proofs:?}");
+            let settings = Settings::new()
+                .with_geometry_promotion_disabled(stored)
+                .with_proofs(proofs);
+            let doc = scx_brep::Document::default();
+            let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ask = crate::sc::b3::round_ask(edges_at(b, &[p3(0.0, big, 5.0)]), r);
+            match scx_blend::blend(b, &[ask], &mut cx) {
+                Ok(m) => {
+                    let out = m.done.body;
+                    full_clean(&out, &what);
+                    let v = vol(&out);
+                    if (v - want).abs() > 1e-9 * want || faces(&out) != 10 {
+                        off.push(format!("{what}: {v} against {want}, {} faces", faces(&out)));
+                    }
+                }
+                Err(e) => off.push(format!("{what}: refused {e:?}")),
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
