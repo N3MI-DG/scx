@@ -194,6 +194,7 @@ mod loft_foot_round;
 mod loft_seam_run_out;
 mod loft_square_rim;
 mod made_merge;
+mod mass_pose;
 mod mitre_at_scale;
 mod mitre_elbow;
 mod mixed_end_overflow;

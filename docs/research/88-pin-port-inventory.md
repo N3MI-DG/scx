@@ -143601,3 +143601,30 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - slow-downs: up to 128 more units and 32 rounds from a core for each pair of features with one (by work: a ring beside
   a stored plate as NURBS, 6 079 to 6 362; a NURBS shaft in a stored bore, 21 724 to 34 054, the most, for nothing).
 - sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.
+## PF6670 as built (2026-12-22): a use standing off its edge inside the zone records it
+
+- Fault: a volume closes a face onto its edges only where a use or an edge records an accuracy (01 §2.1, `scx-mass` `closure.rs`). The
+  Blend's look between the samples (`Insert::owe_between`) proved such a gap and, on an edge that is no Join's, kept it only past the zone.
+  Under Prove only: the Sample arm records twice the distance it sees.
+- Case: a disc of radius 10 less x > 4, 10 high, one top corner rounded 1 and set back 3. The chord's and the arc's rounds cross at the
+  other corner on a spline 1.65e-6 off both the cylinder and the torus, with no record.
+
+  | Prove, accuracy 1e-12 | volume | stated | spread over 25 poses | most stated |
+  |---|---|---|---|---|
+  | before | 2335.3982250629 | 7.4e-10 | 3.0e-7 | 3.4e-9 |
+  | after | 2335.3982250974 | 9.4e-10 | 4.1e-12 | 3.8e-9 |
+  | pin 54472e42f5 | 2335.3982250974 | none | 4e-11 between points 1000 mm apart | none |
+
+- The pin states no error with a volume, only the accuracy asked. It gives this body's edges tolerances (1e-5, 4e-5) and closes them.
+- Fix: the proved gap is recorded, on every edge looked at. `Between::Exact` (within a thousandth of the zone) now carries its bound, and
+  that is recorded too past 8 roundings of the samples. The mass is unchanged.
+- PF6565's leaning corner has the same leak by its size (8.4e-6 mm^3 between points 1000 mm apart, 7.5e-6 here). That body itself was not run
+  on this fix: its branch is not in main.
+- Tests: scx-blend `mass_pose.rs`: 24 poses and three far points held to the errors stated, on the corner, a tee's round and the D prism, in
+  both modes; two exact bodies; a record on every edge a use stands off by more than 1e-12.
+- slow-downs, Prove only (instructions:u, test profile): the two blends +0.25%. A volume of the disc corner +1.0%, of the tee's round +18%
+  (its four rails run 1.3e-10 to 2.1e-10 off and are now closed; its spread falls from 4.2e-10 to 1.5e-11). An exact body's volume: no change.
+  Sample's code is unchanged.
+- Left: `scx-brep`'s `between_bound` still drops a gap within a thousandth of the zone, and `scx-mesh`'s `certified` one inside it (PF818).
+  Under Sample a rail of the tee's round records 1.1e-15 and stands 1.2e-7 off; the volume closes that strip at the width it finds.
+- sampled: none. retries: none.
