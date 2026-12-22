@@ -5,7 +5,11 @@
 //! (`not_outward`) rather than measuring a volume of the wrong sign. What asks nothing of the
 //! sides, its shape and its area, still answers, and the body can be turned and finished with the
 //! check, after which the same call measures it.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::redundant_closure_for_method_calls
+)]
 
 use std::path::{Path, PathBuf};
 
