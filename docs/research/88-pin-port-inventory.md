@@ -143130,3 +143130,32 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
   `a_corner_that_no_coordinate_can_place_is_refused`. Pin: docs/12 `moved-edge-crossing-lost-on-a-large-sheet`.
 - slow-downs: the crossing check now makes one difference and two products of three a corner, where the cost table above has two
   products of two; not measured.
+## PF5075 as built (12-22): cad-geom slice S9, the drawing modules (research 107)
+
+- All in `scx_drawing`, from the pin at 54472e42f5: `view_break` (`drawing_break` and its `placed`: `BreakMap`, `Placement`,
+  `BrokenView`), `text_frame` (`annotation`'s text box and table lines), `dimension` (`annotation`'s dimension lines, `dimension`'s
+  grips, `circle_points`' `radial_through`, `along`, `moved_along`), `dimension_snap`, `sight` (`view_orientation`), `torus_view`.
+- Types: a view's paper is a `Frame`, a direction a unit vector, so "no direction" and "not square" cannot be asked; refusals are
+  typed (`BreakError`, `AlignError`); a dimension's axis is an `Axis2`, a snap's side a `Side`. A view's cutting budget is a limit
+  given and the `work` returned.
+- Curves are followed by chords through `scx_planar::Segment::polyline`, the pin's step counts for arcs, cubics and Beziers. A conic
+  goes in as its rational form: `Segment::conic` can take one whose three points are in line for an ellipse past its ends.
+- **Differs, scx right** (docs/12): `pin-break-leaves-a-speck`, `pin-break-shows-a-removed-stretch`, `pin-half-break-line`,
+  `pin-aligned-turn-of-360`, `pin-snap-kind-by-roundoff`, `pin-dimension-side-by-roundoff`, `pin-outward-from-roundoff`.
+- Also: a line that shows up to 2e-9 mm long on paper (never by its length on the model) is kept or removed whole, where the pin refuses it alone and keeps it in a stroke; a `lean` that
+  is no number is refused; a line of a broken view that runs along a break line is one piece, where the pin's may be two end to end.
+- A crossing near a step's end is left out only where the stretch past it is a speck by its length along the step (1e-9 mm, or the roundoff
+  of the paper's coordinates), an arc's likewise: at a shallow angle an end 3e-10 off a break line may be 20 mm from where it crosses.
+- Each piece is kept or removed by the side of the crossing it is on, not by how near the line its middle is. The roundoff decides only for
+  a point (`to_paper`), a step or arc within it of the line for its whole length (on the line: one piece), and a circle that reaches past
+  the line by no more than it (touches). So nothing `to_paper` removes is drawn but such a speck, and what is
+  left out beyond that is on a line or a speck.
+- Same otherwise: a probe ran the pin's files beside these on 300,000 random maps, strokes, boxes and marks, 300,000 dimensions
+  and text boxes, 1,000,000 alignments and 200,000 each of snaps, tori and strokes. What differs beyond the above is a tie the
+  roundoff breaks (a gap as wide as its band, a coordinate at the paper's limit, an edge a quarter turn either way) and curves
+  that graze a break line within the chord, which agree at a finer chord.
+- Not ported: `screen_distance`, `screen_unit`, `behind`, `off_line` (one expression each); `snaps_counted` and its `Work`.
+- Ledger: 67 `cad_geom` keys; `dimension_snap`, `tangents_along` are newer than the ledger's pin and have none.
+- tests: scx-drawing `view_break.rs`, `dimension.rs`, `dimension_snap.rs`, `view_reading.rs`: every pin test of the modules but the
+  work count's, and closed forms for the strokes, marks and boxes, which the pin does not test.
+- sampled: none. retries: none. slow-downs: none.

@@ -5947,3 +5947,79 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): the crossed outline, as a move made. `crossed` takes a corner's distance from an edge as a difference of two products of lengths. On the first sheet both products are infinite and their difference is no number, which compares as not apart. On the second it counts places from the moved corner at (-L, 0), where a number steps by 32, and the notch's corners come to one place.
 - scx (PF6411): `Moved::Crosses { edge: 3 }` for both: `crates/scx-bodyq/tests/mid_move_limits.rs` `a_crossing_is_seen_on_a_sheet_of_any_size`, `a_notch_is_crossed_at_the_far_end_of_a_long_sheet`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+### `pin-break-leaves-a-speck`
+
+**SolidCraft's broken view cuts a line at a break line that lies a roundoff inside its end, and shows the piece of no length left there on the other side of the break: a dot by itself, and a view box that reaches out to it.**
+- Input: upright break lines at 0 and 30, gap 2, the line from `(15, -10)` to `(-1e-15, -10)`. And the box `(30, 27.548923064821018)` to `(107.93695054348169, 30)` with break lines at 45 degrees, bands -20 to 0, 10 to 40 (gaps 0.5) and 60 to 70 (gap 5), its corner `(30, 30)` on the line at 0.
+- Truth: the line ends on the break line, all of it in the removed band: nothing is shown. The box has only that corner at 0, a point, so what is kept is the part below -20: `(55.833194, 27.548923)` to `(107.936951, 30)`.
+- SolidCraft (54472e42f5, `drawing_break::BreakMap::line`, `placed::boundary`, run in a probe): a piece 1.8e-15 long; a box from `(43.788582, 16.211418)`, 12 mm wider and 11 mm taller.
+- scx (PF5075): what lies past the break line at a step's end goes with the rest of the step where the paper would show no more of it than
+  a speck: 1e-9 mm, the length up to which a step has no direction, or the roundoff of the paper's coordinates. Both answers are the truth.
+  Only a stretch so short is left out: a step at a shallow angle, whose end is as near the break line but which crosses it 20 mm along, is
+  cut there, as SolidCraft's is, and each piece is kept or removed by the side it is on. Only a step on the break line to the roundoff
+  for the whole of its length does not cross it.
+- Evidence: scx-drawing `tests/view_break.rs` `a_line_ending_on_a_break_line_leaves_no_speck_past_it`, `a_box_with_a_corner_on_a_break_line_does_not_reach_across_it`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-break-shows-a-removed-stretch`
+
+**SolidCraft's broken view goes on showing a line past the break line it crosses at a very shallow angle, though the part past it is removed.**
+- Input: level break lines at 0 and 30, gap 2, scale 0.5, the paper's largest coordinate 100000; the line from `(0, -3e-10)` to `(100, 1.2e-9)`.
+- Truth: it crosses the break line at x = 20, 10 on paper: 10 mm are shown. The rest is in the removed band, its end 6e-10 off the line
+  on paper, where the roundoff is 3.55e-10 and `to_paper` itself says removed.
+- SolidCraft (54472e42f5, `drawing_break::BreakMap::line`, its source worked by hand): 0 to 10 and 10 to 50 mm, both kept: each piece is
+  judged by its middle, and the second's, 3e-10 off the line, is within the roundoff.
+- scx (PF5075): 0 to 10 mm. Each piece is kept or removed by the side of the crossing it is on; an arc's likewise.
+- Evidence: scx-drawing `tests/view_break.rs` `a_line_that_crosses_a_break_line_at_a_shallow_angle_ends_there`,
+  `a_line_shows_what_the_map_shows_of_its_points`, `an_arc_is_cut_at_a_shallow_crossing_and_whole_where_it_touches`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-half-break-line`
+
+**SolidCraft draws half of a break line that runs along the side of its view's box, and at coordinates near 1e8 a point of one that runs through the box's corners.**
+- Input: the box `(-10, -10)` to `(0, 10)`, the break line at -90 degrees, coordinate 0: its right side. And the box from the origin to `(61814883.34929728, 84636720.58336574)`, the line at 0.9399867804660853 rad, coordinate 1.1e-8.
+- Truth: the line crosses the first box from `(0, -10)` to `(0, 10)`, 20 long; the second from corner to corner, 104806747.276.
+- SolidCraft (54472e42f5, `drawing_break::placed::marker`, run in a probe): `(0, -10)` to `(0, 0)`, 10 long (the side is taken as crossed half way, where only the roundoff of the cosine tells it from parallel); 7.5e-9 long (the first two crossings found, both at one corner).
+- scx (PF5075): the two crossings farthest apart: both whole.
+- Evidence: scx-drawing `tests/view_break.rs` `a_break_line_along_a_side_of_the_box_is_whole`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-aligned-turn-of-360`
+
+**SolidCraft's turn that lays an edge level, 0 up to 360 degrees by its text, is 360 for an edge a roundoff off level.**
+- Input: the edge from the origin to `(1, 2.51774240715483e-16)`, to be laid level, no turn so far.
+- Truth: a turn of -1.4e-14 degrees, 0 to the last digit: in `[0, 360)`, 0.
+- SolidCraft (54472e42f5, `view_orientation::aligned_rotation`, run in a probe): 360 (`rem_euclid` rounds up to its divisor).
+- scx (PF5075): 0.
+- Evidence: scx-drawing `tests/view_reading.rs` `a_turn_is_never_a_whole_one`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-snap-kind-by-roundoff`
+
+**Where a dragged dimension's part offset and a spacing fall at one place, SolidCraft's snap is named by whichever the roundoff puts first, though its text keeps the part offset.**
+- Input: a dimension 10 above its edge at 20, a parallel one at 37, spacing 7, part offset 10: both snaps are at 30. The whole sheet turned 0, 17, 30, 45 and 60 degrees.
+- Truth: the kind does not depend on the turn; `SnapKind`'s own text: of two at one place the lesser kind is kept, the part offset.
+- SolidCraft (54472e42f5, `dimension_snap::snaps`, run in a probe): `PartOffset` at 0, 45 and 60 degrees, `Spacing { steps: 1 }` at 17 and 30 (sorted by place to the bit, then made one within a tolerance).
+- scx (PF5075): `PartOffset` at all five.
+- Evidence: scx-drawing `tests/dimension_snap.rs` `the_lesser_kind_is_kept_at_one_place_whatever_the_roundoff`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-dimension-side-by-roundoff`
+
+**With its text level with the measured points, SolidCraft puts a dimension's line on the side the roundoff picks, not on the side its height says.**
+- Input: the level dimension of `(-10, 20)` and `(0, 20)`, height -28.56584689287897, its text at `(20, 20)`.
+- Truth: the text is on neither side, so the height's side stands: the line at y = -8.565847.
+- SolidCraft (54472e42f5, `annotation::dimension_lines`, run in a probe): y = 48.565847 (it compares the two lines' squared distances from the text, equal but for rounding).
+- scx (PF5075): the text's own side of the points, none within the roundoff of the coordinates: y = -8.565847.
+- Evidence: scx-drawing `tests/dimension.rs` `text_level_with_the_points_leaves_the_line_on_its_height_s_side`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-outward-from-roundoff`
+
+**SolidCraft's direction from a profile out to its dimension is made of roundoff where the two are one point across the plane, at coordinates of 1e5.**
+- Input: `(110000, 70000, -30000)` and the point 37000 along the normal `(1, 2, 2) / 3` from it.
+- Truth: the step is along the normal, so there is no direction across it; the function's text: `None` where the two are one point across the plane.
+- SolidCraft (54472e42f5, `dimension::outward`, run in a probe): `(0, 0, 1)`, which is not across the normal (their dot product is 2/3).
+- scx (PF5075): `None` within the roundoff of the coordinates.
+- Evidence: scx-drawing `tests/dimension.rs` `outward_takes_no_direction_from_roundoff`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
