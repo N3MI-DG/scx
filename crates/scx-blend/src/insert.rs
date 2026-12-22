@@ -12165,6 +12165,7 @@ fn once_routed(
         ribs: Vec::new(),
         splits: Vec::new(),
         gone: Vec::new(),
+        railed: Vec::new(),
         pieces: Vec::new(),
         collapsed: Vec::new(),
         kept: Vec::new(),
@@ -13144,6 +13145,9 @@ struct Insert<'a> {
     /// Each support a pole's rail took the last edge of (row `BL31b`), or a blend consumed
     /// (row `BL33`), removed.
     gone: Vec<FaceId>,
+    /// Each edge written from a traced run's rail (row `PF6410`), with the run's chain and
+    /// edge and the rail's index ([`Insert::rail_apart`]).
+    railed: Vec<(EdgeId, usize, EdgeId, usize)>,
     /// Each edge split where a rail touches it or it touches an edge (row `PF3143`), with
     /// the piece split off ([`Insert::touch_edges_across`]).
     pieces: Vec<(EdgeId, EdgeId)>,
@@ -15414,7 +15418,7 @@ impl Insert<'_> {
                         0,
                         ends[0],
                         r.curve().point(over.min()),
-                        self.end_reach(chain, f, r, over.min(), is_piece),
+                        self.end_reach(chain, f, (j, r), over.min(), is_piece),
                         None,
                     )?,
                 };
@@ -15424,7 +15428,7 @@ impl Insert<'_> {
                         v,
                         r.curve().point(t),
                         Some(r.face()),
-                        self.end_reach(chain, f, r, t, is_piece),
+                        self.end_reach(chain, f, (j, r), t, is_piece),
                         None,
                     )?;
                     if !proved {
@@ -15488,7 +15492,7 @@ impl Insert<'_> {
                         1,
                         ends[1],
                         r.curve().point(over.max()),
-                        self.end_reach(chain, f, r, over.max(), is_piece),
+                        self.end_reach(chain, f, (j, r), over.max(), is_piece),
                         apart,
                     )?,
                 };
@@ -15604,6 +15608,9 @@ impl Insert<'_> {
                     );
                     new.bound = piece_bound;
                     news.push(new);
+                    if !is_piece {
+                        self.railed.push((id, chain, f.edge(), j));
+                    }
                     slot.push((id, [v0, v1], piece));
                 }
                 // row PF2402: the part past the split's crossing goes in the face across's
@@ -16524,6 +16531,9 @@ impl Insert<'_> {
             let bad = InsertError::Loop { face };
             let (vr, nr) = self.draft.split_edge(rp, tr).map_err(|_| bad.clone())?;
             let (ve, ne) = self.draft.split_edge(ep, te).map_err(|_| bad.clone())?;
+            if let Some(&(_, c, e, j)) = self.railed.iter().find(|x| x.0 == r) {
+                self.railed.push((nr, c, e, j));
+            }
             self.pieces.push((r, nr));
             self.pieces.push((e, ne));
             new_edges.push(nr);
@@ -16658,7 +16668,22 @@ impl Insert<'_> {
     /// whole reach; that whole reach where neither is known. Interior spans whose
     /// certificates are loose (a procedural net's wide jets) no longer widen the reach at
     /// every rail end of the insert, where it merged ends 1.7 mm apart.
-    fn end_reach(&self, chain: usize, f: &BlendFace, r: &FaceRail, t: f64, piece: bool) -> Reach {
+    ///
+    /// Row `PF6410`: the run's bound over the span that holds `t` or, where it is less, the
+    /// bound of the station at `t` itself ([`crate::trace::Run::bound_solved`]). A chamfer
+    /// 0.2 deep round a pocket 0.2 deep wrapped on a cylinder of radius 30 leaves its wall a
+    /// strip `30 - (30^2 - 0.2^2)^(1/2)` = 6.7e-4 high at the pocket's sides; the span's
+    /// bound there, 9.3e-4, took the strip for one point, and the chamfer was joined to a rim
+    /// it does not reach.
+    // perf: one station solved per rail end and cut (row PF6410)
+    fn end_reach(
+        &self,
+        chain: usize,
+        f: &BlendFace,
+        (j, r): (usize, &FaceRail),
+        t: f64,
+        piece: bool,
+    ) -> Reach {
         let held = if piece {
             r.bound()
         } else {
@@ -16667,7 +16692,11 @@ impl Insert<'_> {
                 .get(chain)
                 .and_then(crate::Planned::trace)
                 .and_then(|tr| tr.runs().iter().find(|run| run.edge() == f.edge()))
-                .and_then(|run| run.bound_held(t))
+                .and_then(|run| {
+                    let held = run.bound_held(t)?;
+                    let solved = run.bound_solved(j, t, r.curve().point(t));
+                    Some(solved.map_or(held, |s| s.min(held)))
+                })
         };
         match held {
             Some(b) if b.is_finite() => Reach::Local(vertex_reach(self.tol, b).min(self.reach)),
@@ -23902,7 +23931,61 @@ impl Insert<'_> {
         if ea != eb {
             return Ok(Some(false));
         }
+        if self.rail_apart(p, q, budget)? || self.rail_apart(q, p, budget)? {
+            return Ok(Some(false));
+        }
         self.on_one_curve([p, q], budget)
+    }
+
+    /// Row `PF6410`: whether rail edge `p` stands off edge `q`'s curve at one of its run's
+    /// stations by more than the rail's own error there ([`crate::trace::Run::bound_solved`])
+    /// and the plan's tolerance allow ([`vertex_reach`]): the two are then two edges, whatever
+    /// the whole reach, which the loosest span of any run sets. A chamfer's rail that touches
+    /// a rim at both its ends and runs 6.7e-4 under it between them bounds a strip of wall.
+    /// `false` where `p` is no traced rail, or no station of it proves the two apart.
+    // perf: one station and one foot per span of a rail left beside a collapsed edge, up to
+    // the first that proves them apart (row PF6410)
+    fn rail_apart(&self, p: EdgeId, q: EdgeId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let Some(&(_, chain, edge, j)) = self.railed.iter().find(|x| x.0 == p) else {
+            return Ok(false);
+        };
+        let run = self
+            .plan
+            .chains()
+            .get(chain)
+            .and_then(crate::Planned::trace)
+            .and_then(|tr| tr.runs().iter().find(|run| run.edge() == edge));
+        let shape = |e: EdgeId| match self.draft.edge(e).map(|g| &g.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => Some((curve, *interval)),
+            _ => None,
+        };
+        let (Some(run), Some((rail, over)), Some((other, _))) = (run, shape(p), shape(q)) else {
+            return Ok(false);
+        };
+        for s in run.spans() {
+            // each span's middle: the ends of the edge are its vertices, which are shared
+            let [a, b] = s.t();
+            let (a, b) = (a.max(over.min()), b.min(over.max()));
+            if a >= b {
+                continue;
+            }
+            spend(budget, self.stop)?;
+            let t = 0.5 * (a + b);
+            let at = rail.point(t);
+            let Some(off) = run.bound_solved(j, t, at) else {
+                continue;
+            };
+            let gap = match other.invert_within(at, None, budget, self.stop) {
+                Ok(inv) => inv.foot().distance,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => continue,
+            };
+            if gap > vertex_reach(self.tol, off) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// [`Insert::coincident`] to `within` in place of the reach: two pieces of rails that

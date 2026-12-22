@@ -2311,7 +2311,7 @@ impl<'l> Leaver<'_, 'l> {
 
 /// Both feet's parameters at `t` from the run's spans: the cubic of the span holding `t`
 /// (or of the nearest span), the seed of a station's Newton.
-fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
+pub(crate) fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
     let span = spans
         .iter()
         .find(|s| s.t()[0] <= t && t <= s.t()[1])

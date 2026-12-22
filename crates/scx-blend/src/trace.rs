@@ -911,6 +911,22 @@ impl Run {
         held
     }
 
+    /// A certified upper bound on how far `p`, the point of rail `j` at spine parameter `t`,
+    /// stands from the exact foot there (row `PF6410`): its distance from the foot of the
+    /// station solved at `t`, and that station's own bound. [`Run::bound_held`] answers for
+    /// every `t` of a span at once, and may stand far above the rail's error at any one of
+    /// them. `None` where the station is not proved.
+    pub(crate) fn bound_solved(&self, j: usize, t: f64, p: Point3) -> Option<f64> {
+        let station = self
+            .blend
+            .station_from(t, crate::leave::seed(&self.spans, t))
+            .ok()?;
+        let foot = station.feet().get(j).copied()?;
+        // rounded up: the sum is widened by its own rounding
+        let off = ((p - foot).length() + station.bound()) * (1.0 + 4.0 * f64::EPSILON);
+        off.is_finite().then_some(off)
+    }
+
     /// [`Run::bound`] over the rails as built, `over[j]` of rail `j` (row `TB16`): only
     /// the spans that meet a rail's built run count. A rail trimmed short of its traced
     /// run (a run-out's crossing, row `BL35`) leaves out the spans past its end, where the
