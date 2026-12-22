@@ -1269,6 +1269,110 @@ fn a_shallow_crossing_beside_the_rim_cuts() {
     near("slope", &got, &[0.1 * l, 100.0 * l]);
 }
 
+/// The rectangle over x in [x0, x1] and y in [y0, y1], at the heights `z` of its two ends in x.
+fn ramp(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Vec<[f64; 3]> {
+    vec![
+        [x[0], y[0], z[0]],
+        [x[1], y[0], z[1]],
+        [x[1], y[1], z[1]],
+        [x[0], y[1], z[0]],
+    ]
+}
+
+/// The tool z = 0.0005 x, past the target's x = -0.01 and its y in [0, 10].
+fn shallow_slope() -> Brep {
+    let k = 0.0005;
+    let c = ramp([-1.0, 10.0], [-1.0, 11.0], [-k, 10.0 * k]);
+    polygons(&[(&c, [-k, 0.0, 1.0])])
+}
+
+/// What lies beside the target's free rim says nothing of a cut near it: the flat z = 0 over
+/// x in [-0.01, 10] is cut at x = 0 by the slope z = 0.0005 x, whatever other leaf of the
+/// target stands past the rim, 0.0001 away and 0.001 above or below it. The slope passes that
+/// leaf by. The leaf is a shell of its own, made first or last, or joined to the flat a long
+/// way round: past y = 10 and over a wall at y = 12, which the slope does not reach.
+#[test]
+fn a_leaf_past_a_free_rim_does_not_change_a_cut() {
+    let doc = Document::default();
+    let slope = shallow_slope();
+    let up = [0.0, 0.0, 1.0];
+    let flat = [
+        [-0.01, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [5.0, 10.0, 0.0],
+        [-0.01, 10.0, 0.0],
+    ];
+    let past = [-0.06, -0.0101];
+    for h in [-0.001, 0.001] {
+        let leaf = ramp(past, [0.0, 10.0], [h, h]);
+        for first in [false, true] {
+            let mut s = SheetDraft::new();
+            if first {
+                s.polygon(&leaf, up);
+                s.new_shell();
+            }
+            s.polygon(&flat, up);
+            if !first {
+                s.new_shell();
+                s.polygon(&leaf, up);
+            }
+            let name = format!("a leaf at {h}, first {first}");
+            let got = parted(&name, &s.finish(), &slope, [5.0, 5.0, 0.0], doc);
+            near(&name, &got, &[0.1, 0.499, 100.0]);
+        }
+        let flange = ramp([5.0, 10.0], [10.0, 12.0], [0.0, 0.0]);
+        let wall = [
+            [5.0, 12.0, 0.0],
+            [10.0, 12.0, 0.0],
+            [10.0, 12.0, h],
+            [past[1], 12.0, h],
+            [past[0], 12.0, h],
+        ];
+        let mut under = ramp(past, [0.0, 12.0], [h, h]);
+        under.reverse();
+        let target = polygons(&[
+            (&flat, up),
+            (&flange, up),
+            (&wall, [0.0, -h.signum(), 0.0]),
+            (&under, [0.0, 0.0, -1.0]),
+        ]);
+        let name = format!("a leaf joined on at {h}");
+        let got = parted(&name, &target, &slope, [5.0, 5.0, 0.0], doc);
+        let wall = 0.5 * h.abs() * (5.0 + 10.06);
+        near(&name, &got, &[0.1, 110.0 + wall + 12.0 * 0.0499]);
+    }
+}
+
+/// Over a join the target does go on, and what lies there tells: the same flat run on past
+/// x = -0.01 by a ramp. Rising, on or folded back over the flat, it stays above the slope,
+/// which passes through at x = 0. Falling, it comes back through the slope 5e-6 past it: a
+/// dip within the coincidence, no cut.
+#[test]
+fn a_shallow_strip_is_read_on_over_its_join() {
+    let doc = Document::default();
+    let slope = shallow_slope();
+    let flat = ramp([-0.01, 10.0], [0.0, 10.0], [0.0, 0.0]);
+    for (end, h) in [(-0.06, 0.001), (5.0, 0.01), (-0.06, -0.001), (5.0, -0.01)] {
+        // From the join out, turned so that it runs on from the flat.
+        let mut on = ramp([-0.01, end], [0.0, 10.0], [0.0, h]);
+        on.reverse();
+        let run = end + 0.01;
+        let l = scx_num::fmath::hypot(run, h);
+        let n = [h / l, 0.0, -run / l];
+        let target = polygons(&[(&flat, [0.0, 0.0, 1.0]), (&on, n)]);
+        let name = format!("run on to x = {end}, z = {h}");
+        let got = parted(&name, &target, &slope, [8.0, 5.0, 0.0], doc);
+        if h > 0.0 {
+            let mut want = [0.1 + 10.0 * l, 100.0];
+            want.sort_by(f64::total_cmp);
+            near(&name, &got, &want);
+        } else {
+            assert!(got.is_empty(), "{name}: {got:?}");
+        }
+    }
+}
+
 /// The part of a surface of revolution about z between the angles `turn` and the heights of
 /// `side`'s ends, `side(theta)` its edge in the half plane at `theta`, from the low end up.
 fn turned_sheet(
