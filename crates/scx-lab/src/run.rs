@@ -1060,7 +1060,7 @@ fn set_back(body: &Brep, edges: &[EdgeId], d: f64) -> Vec<SetBack> {
         .map(|(edge, v)| SetBack {
             edge,
             vertex: Some(v),
-            distance: mm(d),
+            distance: Length::from_mm(d),
         })
         .collect()
 }
