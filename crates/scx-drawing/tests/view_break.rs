@@ -557,3 +557,71 @@ fn a_break_line_along_a_side_of_the_box_is_whole() {
         close(b.x, x);
     }
 }
+
+/// A line at so shallow an angle to a break line that its end is a roundoff from it, though it
+/// crosses it 20 mm along: those 20 mm are shown, whichever way it is drawn, on any paper, at any
+/// scale, on the sheet, and in the view's box.
+#[test]
+fn a_line_that_crosses_a_break_line_at_a_shallow_angle_keeps_what_is_before_it() {
+    let (a, b) = (p(0.0, -3e-10), p(100.0, 1.2e-9));
+    let bands = [band(0.0, 30.0, 2.0)];
+    for limit in [1000.0, PAPER] {
+        for factor in [0.5, 1.0, 2.0] {
+            let m = BreakMap::new(0.0, UnitVec2::Y, factor, &bands, limit).unwrap();
+            // As far off the break line on paper at every scale: past it, more than the paper's
+            // roundoff, within which a line is on the break line and shown.
+            let (a, b) = (p(a.x, a.y / factor), p(b.x, b.y / factor));
+            let [[from, to]] = m.line(a, b).unwrap()[..] else {
+                panic!("one piece at {limit}, {factor}")
+            };
+            near(from, p(0.0, 0.0));
+            assert!(to.distance(p(20.0 * factor, 0.0)) < 1e-5, "{to:?}");
+            let [[back, end]] = m.line(b, a).unwrap()[..] else {
+                panic!("one piece back at {limit}, {factor}")
+            };
+            assert!(back.distance(to) < 1e-9 && end.distance(from) < 1e-9);
+        }
+    }
+    // On the sheet, about (100, 50), where a coordinate is known to 7e-15.
+    let m = BreakMap::new(0.0, UnitVec2::Y, 1.0, &bands, PAPER).unwrap();
+    let v = BrokenView::new(p(100.0, 50.0), m).unwrap();
+    let on = |q: Point2| v.placement().to_paper(q);
+    for ends in [[a, b], [b, a]] {
+        let stroke = cut(&v, &[line(on(ends[0]), on(ends[1]))]);
+        assert_eq!((stroke.runs.len(), stroke.cut_points.len()), (1, 2));
+        let [Seg2::Line { a: from, b: to }] = stroke.runs[0][..] else {
+            panic!("{stroke:?}")
+        };
+        assert!((from.distance(to) - 20.0).abs() < 1e-3, "{from:?} {to:?}");
+    }
+}
+
+/// A box whose lower side crosses a break line at that angle is as wide as what is before it.
+#[test]
+fn a_box_keeps_the_part_of_its_side_before_a_shallow_crossing() {
+    let bands = [band(0.0, 30.0, 2.0)];
+    let m = BreakMap::new(-1.5e-11, UnitVec2::Y, 1.0, &bands, PAPER).unwrap();
+    let v = BrokenView::new(Point2::ORIGIN, m).unwrap();
+    let shown = v
+        .boundary(Extent2d::spanning(p(0.0, -3e-10), p(100.0, 5.0)).unwrap())
+        .unwrap();
+    assert!((shown.max().x - 20.0).abs() < 1e-3, "{shown:?}");
+    near(shown.min(), p(0.0, 0.0));
+    assert!(shown.max().y.abs() < 1e-6);
+}
+
+/// A line along a break line, to roundoff, is on it: one piece, though it may cross it anywhere.
+#[test]
+fn a_line_along_a_break_line_to_roundoff_is_one_piece() {
+    let m = map(1.0, &[band(20.0, 60.0, 5.0)]);
+    for (x, moved) in [(20.0, 0.0), (60.0, 35.0)] {
+        for off in [1e-14, 1e-12, 1e-10] {
+            for [from, to] in [[-off, off], [off, -off], [-off, 0.3 * off]] {
+                let kept = m.line(p(x + from, 0.0), p(x + to, 100.0)).unwrap();
+                assert_eq!(kept.len(), 1, "{x} {from} {to}");
+                near(kept[0][0], p(x - moved, 0.0));
+                near(kept[0][1], p(x - moved, 100.0));
+            }
+        }
+    }
+}

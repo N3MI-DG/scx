@@ -5801,7 +5801,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: upright break lines at 0 and 30, gap 2, the line from `(15, -10)` to `(-1e-15, -10)`. And the box `(30, 27.548923064821018)` to `(107.93695054348169, 30)` with break lines at 45 degrees, bands -20 to 0, 10 to 40 (gaps 0.5) and 60 to 70 (gap 5), its corner `(30, 30)` on the line at 0.
 - Truth: the line ends on the break line, all of it in the removed band: nothing is shown. The box has only that corner at 0, a point, so what is kept is the part below -20: `(55.833194, 27.548923)` to `(107.936951, 30)`.
 - SolidCraft (54472e42f5, `drawing_break::BreakMap::line`, `placed::boundary`, run in a probe): a piece 1.8e-15 long; a box from `(43.788582, 16.211418)`, 12 mm wider and 11 mm taller.
-- scx (PF5075): a break line within the roundoff of a step's end is not crossed, as the arcs of both already have it; both answers are the truth.
+- scx (PF5075): what lies past the break line at a step's end goes with the rest of the step where the paper would show no more of it than
+  a speck: 1e-9 mm, the length up to which a step has no direction, or the roundoff of the paper's coordinates. Both answers are the truth.
+  Only a stretch so short is left out: a step at a shallow angle, whose end is as near the break line but which crosses it 20 mm along, is
+  cut there, as SolidCraft's is.
 - Evidence: scx-drawing `tests/view_break.rs` `a_line_ending_on_a_break_line_leaves_no_speck_past_it`, `a_box_with_a_corner_on_a_break_line_does_not_reach_across_it`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
 

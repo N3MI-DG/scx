@@ -142563,6 +142563,8 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   `pin-snap-kind-by-roundoff`, `pin-dimension-side-by-roundoff`, `pin-outward-from-roundoff`.
 - Also: a line up to 1e-9 mm long is kept or removed whole, where the pin refuses it alone and keeps it in a stroke; a `lean` that
   is no number is refused; a line of a broken view that runs along a break line is one piece, where the pin's may be two end to end.
+- A crossing near a step's end is left out only where the stretch past it is a speck by its length along the step (1e-9 mm, or the roundoff
+  of the paper's coordinates), an arc's likewise: at a shallow angle an end 3e-10 off a break line may be 20 mm from where it crosses.
 - Same otherwise: a probe ran the pin's files beside these on 300,000 random maps, strokes, boxes and marks, 300,000 dimensions
   and text boxes, 1,000,000 alignments and 200,000 each of snaps, tori and strokes. What differs beyond the above is a tie the
   roundoff breaks (a gap as wide as its band, a coordinate at the paper's limit, an edge a quarter turn either way) and curves

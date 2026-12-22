@@ -459,36 +459,47 @@ impl BreakMap {
         Ok(model.dot(*paper) > 0.0 && model.cross(*paper).abs() <= DIRECTION_TOLERANCE)
     }
 
+    /// The most (mm in the view's plane) that may lie past a break line at a step's or a turn's
+    /// end and still go with the rest of it, as the length the paper shows of it: no longer than
+    /// a step with no direction, or than the roundoff of the paper's coordinates.
+    fn speck(&self) -> f64 {
+        self.tolerance.max(EPS) / self.factor
+    }
+
     /// The step from `a` to `b` cut where it crosses a break line, each stretch kept or removed
     /// whole by its middle, so roundoff at a cut cannot put its two ends on two sides. A step
     /// too short to have a direction is one stretch.
+    ///
+    /// A crossing leaves out what is past it at the step's end only where that is a speck, by its
+    /// length along the step. How near the end is to the break line does not say: a step at a
+    /// shallow angle to the line may run far before it crosses it.
     fn stretches(&self, a: Point2, b: Point2) -> Result<Vec<Stretch>, BreakError> {
         if !(point_ok(a, MAX_MODEL) && point_ok(b, MAX_MODEL)) {
             return Err(BreakError::Coordinate);
         }
         let delta = b - a;
         let (origin, step) = (a.to_vec().dot(*self.normal), delta.dot(*self.normal));
+        let (length, speck) = (delta.length(), self.speck());
         let mut cuts = vec![0.0, 1.0];
-        if delta.length() > EPS && step != 0.0 {
-            // A line at one of the step's ends, to the roundoff of their coordinates, is not
-            // crossed: it would leave a piece of no length there.
-            let round_off = self.tolerance / self.factor;
-            let is_end = |line: f64| {
-                (line - origin).abs() <= round_off || (line - origin - step).abs() <= round_off
-            };
-            let crossed = self.lines().filter(|&line| !is_end(line));
-            let crossed = crossed.map(|line| (line - origin) / step);
-            cuts.extend(crossed.filter(|&t| t > 0.0 && t < 1.0));
+        if length > EPS && step != 0.0 {
+            let crossed = self.lines().map(|line| (line - origin) / step);
+            cuts.extend(crossed.filter(|t| t.min(1.0 - t) * length > speck));
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
-        let pairs = cuts.iter().zip(cuts.iter().skip(1));
-        Ok(pairs
-            .map(|(&from, &to)| Stretch {
-                at: [from, to],
-                shift: self.shift_at(origin + step * (from + (to - from) * 0.5)),
-            })
-            .collect())
+        let mut stretches: Vec<Stretch> = Vec::with_capacity(cuts.len());
+        for (&from, &to) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let shift = self.shift_at(origin + step * (from + (to - from) * 0.5));
+            match stretches.last_mut() {
+                // A step along a break line, to roundoff, may cross it and stay on it.
+                Some(last) if last.shift == shift => last.at[1] = to,
+                _ => stretches.push(Stretch {
+                    at: [from, to],
+                    shift,
+                }),
+            }
+        }
+        Ok(stretches)
     }
 
     /// The kept pieces of the line from `a` to `b` in the view's plane, in its order, as the
@@ -525,6 +536,7 @@ impl BreakMap {
     /// touches is not crossed.
     fn turn_cuts(&self, centre: Point2, radius: f64, start: f64, sweep: f64) -> Vec<f64> {
         let tolerance = self.angle_tolerance(radius, start);
+        let speck = tolerance.max(self.speck() / radius);
         let towards = self.normal.angle();
         let (turn, way) = (sweep.abs(), sweep.signum());
         let middle = centre.to_vec().dot(*self.normal);
@@ -538,7 +550,7 @@ impl BreakMap {
             let half = fmath::acos(reach);
             for crossing in [towards + half, towards - half] {
                 let along = ((crossing - start) * way).rem_euclid(core::f64::consts::TAU);
-                if along > tolerance && along < turn - tolerance {
+                if along > speck && along < turn - speck {
                     inner.push(along);
                 }
             }
