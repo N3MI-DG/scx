@@ -142604,7 +142604,14 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   end's rim is not a line on a plane, any rim that a whole ring would reach leaves the round unread.
 - Three answers are kept apart (`Fill`): the walls (none: clear); unread, where the trim does not apply and the
   insert answers as before; and crossed, a rim reached whose clipping is not resolved, refused by the crease trim
-  naming the edge and the face (`Unrolled`, `Off`, `Concave`). Where an end of the arc is its chain's End the insert
-  still answers (a ledge's cliff, row PF901: its end closes on the end face continued).
+  naming the edge and the face (`Unrolled`, `Off`, `Concave`). One crossing is the insert's: a rim the arc's
+  own End runs on into without turning (`end_runs_on`). Traced on the ledge (row PF901): the convex round's end is an arc
+  on the wall y = 0, from the bore (End, on the end face) to the ledge's top (a join). The End's own rim is the bore's
+  circle, which runs on at the origin into the flat wall's edge x = 0, and that is the rim the rail crosses. Bore and
+  flat wall are one smooth wall there and the insert closes the round on it. A rim that turns off the End's, or stands
+  anywhere else, is refused.
+- An arc that turns into another round at its end runs on past the ray to their mitre, which is not read: a rim a whole
+  ring would reach leaves it unread. On a box flared at 45 degrees under a roof stepped down past the end ray (rail over
+  the step, all of it outside the sweep) the round is refused in both modes, naming the edge and the side.
 - The same reading serves the whole rings (rows PF2225, PF3042, PF4580). Line rounds (`line_fill_walls`) already ask
   for a rim along the whole edge.

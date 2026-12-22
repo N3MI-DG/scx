@@ -7880,7 +7880,7 @@ fn end_runs_on(body: &Brep, plan: &Plan, f: FaceId, r: &Round, e: EdgeId) -> boo
         if n == r.edge || n == e {
             return false;
         }
-        let Some([a, b]) = body.edge(n).map(|x| x.ends()) else {
+        let Some([a, b]) = body.edge(n).map(scx_brep::Edge::ends) else {
             return false;
         };
         [(a, b), (b, a)].into_iter().any(|(v, w)| {
