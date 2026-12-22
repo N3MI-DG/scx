@@ -195,7 +195,7 @@ enum On {
     /// The rim's round, this face; the contact on it by the edge's own angle.
     Round(FaceId, Curve2),
     /// The junction's round, by the rim's ball.
-    Ring(OnRingAt),
+    Ring(Box<OnRingAt>),
 }
 
 /// Where the rim's ball rolls on the junction's round.
@@ -1042,7 +1042,7 @@ impl Work<'_, '_, '_> {
                 rail,
                 over: run.over,
             };
-            faces.push((id, Some(On::Ring(at))));
+            faces.push((id, Some(On::Ring(Box::new(at)))));
         }
         let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, &wall_from, first)?;
         faces.insert(0, (id, None));
@@ -2520,8 +2520,10 @@ fn on_ring(g: &Groove, of: &crate::MadeFace, at: &OnRingAt) -> Option<crate::Mad
     // the flat face's support is the one whose surface is flat along the axis there
     let flat = |s: &Support| {
         let n = s.surface().normal(Point2::ORIGIN, ABOVE);
-        matches!(s.analytic().unwrap_or(s.surface()), Surface::Plane(_))
-            && n.is_some_and(|n| Vec3::from(n).cross(at.flat.out).length() <= SAME_WAY)
+        matches!(
+            s.analytic().unwrap_or_else(|| s.surface()),
+            Surface::Plane(_)
+        ) && n.is_some_and(|n| Vec3::from(n).cross(at.flat.out).length() <= SAME_WAY)
     };
     let on_flat = match (flat(&a), flat(&b)) {
         (true, false) => a,
