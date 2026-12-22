@@ -167,6 +167,9 @@ fn meet(
     }
 }
 
+/// The rim, and each flat with the height above the top at which its outline turns.
+type Planned = (Rim, Vec<(Flat, f64)>);
+
 /// The rim and the flats of `asks`, with where each outline turns: `None` where they are not of
 /// this class or no two of their rounds run into each other (module docs).
 fn plan(
@@ -175,7 +178,7 @@ fn plan(
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Rim, Vec<(Flat, f64)>)>, PlanError> {
+) -> Result<Option<Planned>, PlanError> {
     let mut wall: Option<FaceId> = None;
     // each other face of the asked edges, with the edges and their ask
     let mut beside: Vec<(FaceId, Vec<EdgeId>, usize)> = Vec::new();
@@ -192,8 +195,12 @@ fn plan(
             let [f, g] = faces[..] else {
                 return Ok(None);
             };
-            let is_cone =
-                |f: FaceId| matches!(body.face(f).map(|x| x.surface()), Some(Surface::Cone(_)));
+            let is_cone = |f: FaceId| {
+                matches!(
+                    body.face(f).map(scx_brep::Face::surface),
+                    Some(Surface::Cone(_))
+                )
+            };
             let (on, other) = match (is_cone(f), is_cone(g)) {
                 (true, false) => (f, g),
                 (false, true) => (g, f),
@@ -215,7 +222,7 @@ fn plan(
     if beside.len() < 2 {
         return Ok(None);
     }
-    let Some(Surface::Cone(cone)) = body.face(wall).map(|f| f.surface()) else {
+    let Some(Surface::Cone(cone)) = body.face(wall).map(scx_brep::Face::surface) else {
         return Ok(None);
     };
     let zone = body.resolution().zone().mm();
@@ -497,12 +504,17 @@ fn between(body: &Brep, is: impl Fn(&Surface, Vec3) -> bool) -> Vec<EdgeId> {
             };
             is(f.surface(), out)
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
-    let on_cone = |f: FaceId| matches!(body.face(f).map(|x| x.surface()), Some(Surface::Cone(_)));
+    let on_cone = |f: FaceId| {
+        matches!(
+            body.face(f).map(scx_brep::Face::surface),
+            Some(Surface::Cone(_))
+        )
+    };
     body.edges()
         .filter(|e| e.fins().any(|f| faces.contains(&f.face)) && e.fins().any(|f| on_cone(f.face)))
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
