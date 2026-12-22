@@ -11919,6 +11919,15 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a ball's round in a groove whose contact only meets the groove's rim, or the rim's round,
+    // in single points (row PF6364): the wall is left in one face between each two, whether the
+    // trace reads the contact short of the rim or past it
+    if crate::groove_ring::meets(body, plan, asks, budget, cx)? {
+        let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
+        let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     refuse_corners(body, plan, asks, opts, routes)?;
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
     // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the

@@ -321,6 +321,7 @@ pub(crate) fn merging(
     cx: &Cx<'_>,
 ) -> Result<Option<Merging>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
+    let one = one_point(cx.doc);
     let round = |c: &crate::Planned| match asks.get(c.ask()) {
         Some(BlendAsk {
             size: crate::size::Size::Radius(r),
@@ -367,7 +368,7 @@ pub(crate) fn merging(
                     .filter(|f| f.lead <= 0.0);
                 meets |= flat.is_some_and(|f| {
                     let off = f.off - l;
-                    off > 0.0 && Flat { off, lead: l, ..*f }.reach(m.wall[0], tol).is_some()
+                    off > 0.0 && Flat { off, lead: l, ..*f }.reach(m.wall[0], one).is_some()
                 });
             }
         }
@@ -387,6 +388,50 @@ pub(crate) fn merging(
         junctions.push(chain);
     }
     Ok((!junctions.is_empty()).then_some(Merging { junctions }))
+}
+
+/// How near two points of a round's rails are one, here as where a round is written into its
+/// faces in the usual way ([`crate::insert::vertex_reach`]): past it that way keeps the wall
+/// between two contacts, within it it does not.
+fn one_point(doc: &scx_brep::Document) -> f64 {
+    crate::insert::vertex_reach(doc.resolution().approx().mm(), 0.0)
+}
+
+/// Whether every chain of `plan` is a groove's ([`crate::groove_rim::takes`]) and the round of
+/// one only meets a rim, or the round of a rim, in single points: written by [`write`] too,
+/// whichever side of the rim its trace is read on.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`], [`InsertError::Stopped`].
+pub(crate) fn meets(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (tol, one) = (cx.doc.resolution().approx().mm(), one_point(cx.doc));
+    if !crate::groove_rim::takes(body, plan, tol) {
+        return Ok(false);
+    }
+    for c in plan.chains() {
+        let (Some(g), Some(first)) = (Groove::of(body, plan, c, tol), c.chain().links().first())
+        else {
+            continue;
+        };
+        let size = asks.get(c.ask()).filter(|a| a.section == Section::Circle);
+        let Some(crate::size::Size::Radius(r)) = size.map(|a| &a.size) else {
+            continue;
+        };
+        let round = middle(body, first.edge()).and_then(|p| Meridian::of(&g, r.mm(), p));
+        let Some(m) = round else { continue };
+        let flats = flats(body, &g, tol, budget, cx)?;
+        if flats.values().any(|f| f.reach(m.wall[0], one) == Some(0.0)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Writes the junctions of `with` into `first`, the body `plan`'s other rounds made, `rounds`
@@ -421,6 +466,8 @@ pub(crate) fn merged(
 struct Work<'a, 'c, 'd> {
     draft: &'a mut Draft,
     tol: f64,
+    /// Within it two points are one, and two contacts meet ([`one_point`]).
+    one: f64,
     budget: &'a mut Budget,
     cx: &'a mut Cx<'c>,
     bad: &'d InsertError,
@@ -467,6 +514,7 @@ fn write_chains(
 ) -> Result<Creased, InsertError> {
     let doc = *cx.doc;
     let tol = doc.resolution().approx().mm();
+    let one = one_point(&doc);
     let bad = match plan.overflows().first() {
         Some(o) => InsertError::Unrolled {
             overflow: Box::new(*o),
@@ -527,6 +575,7 @@ fn write_chains(
         let mut w = Work {
             draft: &mut draft,
             tol,
+            one,
             budget,
             cx,
             bad: &bad,
@@ -535,7 +584,7 @@ fn write_chains(
         let reached = |rounded: bool| {
             let mut of = flats.values().filter(|f| (f.lead > 0.0) == rounded);
             m.as_ref()
-                .is_some_and(|m| of.any(|f| f.crosses(m.wall[0], tol).is_some()))
+                .is_some_and(|m| of.any(|f| f.crosses(m.wall[0], one).is_some()))
         };
         // a rounded rim is rolled on under either option; beside a sharp one rolled past, no
         // one face holds the round
@@ -818,7 +867,7 @@ impl Work<'_, '_, '_> {
         let x = flats
             .values()
             .find_map(|f| {
-                let t = f.crosses(m.wall[0], self.tol)?;
+                let t = f.crosses(m.wall[0], self.one)?;
                 Some(f.out * f.off + f.along * t)
             })
             .and_then(crate::crease::unit)
@@ -1003,7 +1052,7 @@ impl Work<'_, '_, '_> {
         let x = flats
             .values()
             .find_map(|f| {
-                let t = f.crosses(m.wall[0], self.tol)?;
+                let t = f.crosses(m.wall[0], self.one)?;
                 Some(f.out * f.off + f.along * t)
             })
             .and_then(crate::crease::unit)
@@ -1660,7 +1709,7 @@ impl Work<'_, '_, '_> {
             }
             roots.sort_by(|a, b| a.0.total_cmp(&b.0));
             // the point where the circle only meets the edge: a vertex of both
-            let touch = flat.is_some_and(|f| f.reach(at.radius, self.tol) == Some(0.0));
+            let touch = flat.is_some_and(|f| f.reach(at.radius, self.one) == Some(0.0));
             if touch {
                 let ends = self.draft.edge(e).ok_or_else(bad)?.ends();
                 roots.retain(|(t, _)| {
@@ -1707,7 +1756,7 @@ impl Work<'_, '_, '_> {
         }
         marks.sort_by(|a, b| a.0.total_cmp(&b.0));
         // the round's seam, at azimuth 0: a vertex there already, or a new one
-        let close = |a: f64| near(a).abs() * at.radius <= self.tol;
+        let close = |a: f64| near(a).abs() * at.radius <= self.one;
         let start = if let Some(k) = marks.iter().position(|m| close(m.0)) {
             marks.remove(k).1
         } else {
@@ -1832,7 +1881,7 @@ impl Work<'_, '_, '_> {
         let bad = || bad.clone();
         let (o, z) = (at.frame.origin(), Vec3::from(at.frame.z()));
         let planes: Vec<Frame> = if let Some(f) = flat {
-            let t = match f.reach(at.radius, self.tol) {
+            let t = match f.reach(at.radius, self.one) {
                 None => return Ok(Vec::new()),
                 Some(0.0) => vec![0.0],
                 Some(t) => vec![-t, t],
@@ -1846,7 +1895,7 @@ impl Work<'_, '_, '_> {
         };
         let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
         // where the circle only meets the edge, the point is one of both, an end as well
-        let touch = flat.is_some_and(|f| f.reach(at.radius, self.tol) == Some(0.0));
+        let touch = flat.is_some_and(|f| f.reach(at.radius, self.one) == Some(0.0));
         let mut out = Vec::new();
         for plane in planes {
             for (t, point) in self.meets(curve, interval, plane, at.reach)? {
@@ -1858,7 +1907,7 @@ impl Work<'_, '_, '_> {
                     (rho - at.radius).abs() >= (rho - at.other).abs()
                 };
                 // a crossing at the edge's own end splits nothing
-                let end = ends.iter().position(|e| (point - *e).length() <= self.tol);
+                let end = ends.iter().position(|e| (point - *e).length() <= self.one);
                 match end {
                     _ if other => {}
                     None => out.push(t),

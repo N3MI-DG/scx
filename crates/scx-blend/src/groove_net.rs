@@ -78,13 +78,14 @@ impl Flat {
     /// wall: that point is `rho + (rho - major) lead / minor` from the axis.
     ///
     /// 0 where the two contacts meet in one point: the wall between them, in the flat face's
-    /// middle, is at most `tol` wide. A strip rolled there would be no wider.
-    pub(crate) fn reach(&self, rho: f64, tol: f64) -> Option<f64> {
+    /// middle, is at most `one` wide, within which two points are one. A strip rolled there
+    /// would be no wider.
+    pub(crate) fn reach(&self, rho: f64, one: f64) -> Option<f64> {
         let [major, minor] = self.wall;
         let past = rho + (rho - major) * (self.lead / minor);
         let own = major + (self.off - major) * (minor / (minor + self.lead));
         let height = |rho: f64| (minor * minor - (rho - major) * (rho - major)).sqrt();
-        if fmath::hypot(rho - own, height(rho) - height(own)) <= tol {
+        if fmath::hypot(rho - own, height(rho) - height(own)) <= one {
             return Some(0.0);
         }
         let s = (past - self.off) * (past + self.off);
@@ -92,8 +93,8 @@ impl Flat {
     }
 
     /// [`Self::reach`] where the contact crosses the rim: not where it only meets it.
-    pub(crate) fn crosses(&self, rho: f64, tol: f64) -> Option<f64> {
-        self.reach(rho, tol).filter(|s| *s > 0.0)
+    pub(crate) fn crosses(&self, rho: f64, one: f64) -> Option<f64> {
+        self.reach(rho, one).filter(|s| *s > 0.0)
     }
 
     /// The offset of the curve's point in the half plane through the axis and `p`, `p` taken

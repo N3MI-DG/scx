@@ -426,37 +426,74 @@ fn assert_met(b: &Brep, rho: f64, what: &str) {
 /// gives way by less than 1e-6.
 #[test]
 fn the_two_rounds_meet_in_four_points() {
+    first_contact(0.5, 2.120_157_384, 4);
+}
+
+#[test]
+fn the_two_rounds_just_short_of_meeting() {
+    first_contact(0.499, 2.111_267_262, 1);
+}
+
+#[test]
+fn the_two_rounds_just_past_meeting() {
+    first_contact(0.501, 2.129_068_077, 4);
+}
+
+/// Sizes a hair off the contact, the wall between the two contacts under 2e-5 wide (four times
+/// the plan's tolerance, within which a round's rail ends are one point) or as much gone: the
+/// same faces as at it, in one operation and in two. Farther off, one face short of it, and
+/// strips rolled past it.
+#[test]
+fn a_hair_off_the_contact_is_the_contact() {
+    let b = body();
+    let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
+    let keep = EdgeOverflow::KeepEdges;
+    let count = |b: &Brep| (upper_wall(b).len(), b.faces().count());
+    let whole = count(&together(&b, 1.0, 0.5, keep, Proofs::Sample).unwrap());
+    for (r, met) in [
+        (0.499_96, false),
+        (0.499_98, true),
+        (0.500_001, true),
+        (0.500_02, true),
+        (0.500_04, false),
+    ] {
+        for (what, got) in [
+            ("one", together(&b, 1.0, r, keep, Proofs::Sample)),
+            ("two", round(&rim, upper(&rim, true), r, Proofs::Sample)),
+        ] {
+            let got = got.unwrap_or_else(|e| panic!("{r} {what}: {e:?}"));
+            full_clean(&got);
+            assert_eq!(count(&got) == whole, met, "{r} {what}: {:?}", count(&got));
+        }
+    }
+}
+
+fn first_contact(r: f64, added: f64, faces: usize) {
     let b = body();
     let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
     let base = volume(&rim);
-    for (r, added, faces) in [
-        (0.499, 2.111_267_262, 1),
-        (0.5, 2.120_157_384, 4),
-        (0.501, 2.129_068_077, 4),
-    ] {
-        for proofs in [Proofs::Sample, Proofs::Prove] {
-            let (first, then) = ((upper(&b, false), 1.0), (upper(&b, true), r));
-            for (order, asks) in [
-                ("rim, junction", [first.clone(), then.clone()]),
-                ("junction, rim", [then, first]),
-            ] {
-                let what = format!("{r} {order} {proofs:?}");
-                let got = asked(&b, &asks, EdgeOverflow::KeepEdges, proofs)
-                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                assert_contact(&got, base + added, faces, &what);
-                if r == 0.5 {
-                    assert_met(&got, 9.5, &what);
-                }
-            }
-        }
-        for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-            let what = format!("{r} after, {how:?}");
-            let got = round_with(&rim, upper(&rim, true), r, how, Proofs::Sample)
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (first, then) = ((upper(&b, false), 1.0), (upper(&b, true), r));
+        for (order, asks) in [
+            ("rim, junction", [first.clone(), then.clone()]),
+            ("junction, rim", [then, first]),
+        ] {
+            let what = format!("{r} {order} {proofs:?}");
+            let got = asked(&b, &asks, EdgeOverflow::KeepEdges, proofs)
                 .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             assert_contact(&got, base + added, faces, &what);
             if r == 0.5 {
                 assert_met(&got, 9.5, &what);
             }
+        }
+    }
+    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        let what = format!("{r} after, {how:?}");
+        let got = round_with(&rim, upper(&rim, true), r, how, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_contact(&got, base + added, faces, &what);
+        if r == 0.5 {
+            assert_met(&got, 9.5, &what);
         }
     }
 }
