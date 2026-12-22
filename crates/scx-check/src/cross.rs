@@ -9329,6 +9329,57 @@ mod tests {
         }
     }
 
+    /// A smooth joint reads a net alike whether its face states no accuracy or one far inside the
+    /// zone. The flat sheet's face `b` has its net lifted half the zone off its edges: it is on
+    /// `a`'s plane and the pair is one plane, and it is not on a plane one and a half zones off,
+    /// but is where its face records two.
+    #[test]
+    fn a_record_inside_the_zone_does_not_narrow_a_smooth_joints_reading() {
+        let (body, [a, b]) = flat_sheet();
+        let zone = body.resolution().zone().mm();
+        let doc = Document::with_resolution(body.resolution());
+        let reach = [Accuracy::new(Length::from_mm(2.0 * zone)).unwrap(); 2];
+        let uv = body.face(b).unwrap().uv_box().unwrap();
+        let plane_at = |z: f64| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Surface::Plane(scx_surface::Plane::new(at))
+        };
+        let net = plane_at(0.5 * zone).to_nurbs(&uv).unwrap();
+        for (record, past) in [(None, false), (Some(1e-9), false), (Some(2.0 * zone), true)] {
+            let mut d = body.clone().into_draft();
+            let face = d.face_mut(b).unwrap();
+            face.surface = Surface::Nurbs(Arc::new(net.clone()));
+            // A face's accuracy is its uses' widest.
+            face.loops[0].uses[0].bound = record.map(|r| {
+                Arc::new(scx_num::cert::Recorded {
+                    acc: Accuracy::new(Length::from_mm(r)).unwrap(),
+                    basis: scx_num::cert::Basis::Measured,
+                })
+            });
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let (fa, fb) = (body.face(a).unwrap(), body.face(b).unwrap());
+            assert_eq!(fb.accuracy().map(|r| r.length().mm()), record);
+            let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+            let got = flat_coincident(
+                [(fa, fa.uv_box().unwrap()), (fb, fb.uv_box().unwrap())],
+                zone,
+                reach,
+                body.resolution(),
+                &mut BTreeMap::new(),
+                &stop,
+                &mut budget,
+            );
+            assert!(got.is_some(), "recorded {record:?}");
+            for (z, on) in [(0.0, true), (-zone, past)] {
+                assert_eq!(
+                    on_partner(fb, &plane_at(z), zone, &stop, &mut budget),
+                    on,
+                    "recorded {record:?}, the plane at {z:e}"
+                );
+            }
+        }
+    }
+
     /// Row PF2832 (continuing boundaries): on the flat sheet, face `a`'s bottom edge runs on
     /// past the shared corner `(5, 0, 0)` along face `b`'s bottom edge. Scored against `b`,
     /// a piece of it just past the allowance from the corner ties there: its `sd` on `b` is

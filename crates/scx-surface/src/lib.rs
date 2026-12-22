@@ -241,7 +241,7 @@ pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, flat_projection,
     is_chart_image, is_projection, near_form, pcurve_of, pcurve_of_projection, pcurve_standing,
     pcurve_through, phased_helix, phased_row, row_on_wall, row_path, ruling_past_apex,
-    spline_off_plane, standing_of, standing_rounding, twin_pcurve,
+    samples_bound_a_turn, spline_off_plane, standing_of, standing_rounding, twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;

@@ -56,7 +56,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
@@ -1019,6 +1019,38 @@ pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d
 pub fn standing_rounding(curve: &Curve, surface: &Surface, over: Extent1d) -> f64 {
     let ts = samples(over);
     lift_rounding(curve, surface, &ts.map(|t| curve.point(t)))
+}
+
+/// Whether [`pcurve_standing`]'s samples over `over` lie so that a vector `P + A cos t + B sin t`
+/// is nowhere on it longer than twice its longest at a sample.
+///
+/// They do where each gap between neighbours is above zero, at most `pi / 3`, and within a factor
+/// of two of the next. Take a cell and its neighbour (the last cell with the one before it, read
+/// backwards) as the parameters `0`, `h` and `h + k`. The vector is the sum of its values there
+/// times the weights that interpolate `1`, `cos` and `sin`. On `[0, h]` the first two weights are
+/// not negative, all three sum to one, and the last is
+///
+/// `sin(t/2) sin((t - h)/2) / (sin((h + k)/2) sin(k/2))`,
+///
+/// not positive. Its size is at most `sin^2(h/4)` (at `t = h/2`) over that denominator, which
+/// grows with `k` and so is least at `k = h/2`: at most `sin(h/4) / sin(3h/4) = 1 / (3 - 4
+/// sin^2(h/4))`, under 0.367 for `h <= pi/3`. The sizes of the three then sum to under 1.74. What
+/// that leaves of two is far more than the rounding of the gaps, which are taken between the
+/// parameters the samples were read at.
+///
+/// `false` proves nothing: samples `pi` apart miss all of a `sin t`, and far from zero they fall
+/// together.
+#[must_use]
+pub fn samples_bound_a_turn(over: Extent1d) -> bool {
+    let near = |a: f64, b: f64| a <= 2.0 * b && b <= 2.0 * a;
+    let mut last = None;
+    samples(over).windows(2).all(|w| {
+        let &[a, b] = w else {
+            return false;
+        };
+        let gap = b - a;
+        gap > 0.0 && gap <= FRAC_PI_3 && last.replace(gap).is_none_or(|l| near(l, gap))
+    })
 }
 
 /// The rounding of a lifted point less the curve's: `gamma_64` of the largest number either
@@ -3332,6 +3364,46 @@ mod tests {
             .unwrap_or_else(|e| panic!("{curve:?} on {surface:?}: {e}"));
         lifts(curve, surface, &pc, over, size);
         pc
+    }
+
+    /// The grids whose samples bound `P + A cos t + B sin t`: up to a turn and a third, wherever
+    /// it starts, and not one whose samples are `pi` apart, or fall together far from zero.
+    /// Where they do, no such miss read at 1000 parameters passes twice its largest sample.
+    #[test]
+    fn samples_bound_a_conics_miss_on_close_and_even_grids_only() {
+        let far = fmath::powi(2.0, 52);
+        for (lo, hi) in [
+            (0.0, 8.0 * PI),
+            (0.0, 4.0 * PI),
+            (0.0, 2.7 * PI),
+            (far, far + 1.0),
+            (far, far + 4.0),
+        ] {
+            assert!(!samples_bound_a_turn(span(lo, hi)), "[{lo}, {hi}]");
+        }
+        for (lo, hi) in [
+            (0.0, 0.01),
+            (0.0, 1.0),
+            (-1.0, 2.0 * PI - 1.0),
+            (100.0, 100.0 + 2.0 * PI),
+            (0.0, 2.6 * PI),
+        ] {
+            let over = span(lo, hi);
+            assert!(samples_bound_a_turn(over), "[{lo}, {hi}]");
+            let ts = samples(over);
+            // A miss that peaks midway between two neighbours and is zero either side of it, at
+            // the two themselves (the worst there is) or nearer or farther.
+            for (w, k) in ts.windows(2).flat_map(|w| (5..=15).map(move |k| (w, k))) {
+                let (m, half) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+                let zero = fmath::cos(half * f64::from(k) / 10.0);
+                let miss = |t: f64| (fmath::cos(t - m) - zero).abs();
+                let seen = ts.into_iter().map(miss).fold(0.0, f64::max);
+                for j in 0..=1000 {
+                    let t = lo + (hi - lo) * f64::from(j) / 1000.0;
+                    assert!(miss(t) <= 2.0 * seen + 1e-15, "[{lo}, {hi}] at {t}");
+                }
+            }
+        }
     }
 
     /// A circle on the iso curve of a NURBS patch that is one conic arc of a non-quarter
