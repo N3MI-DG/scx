@@ -2055,7 +2055,11 @@ const TRIAL: u64 = 256;
 /// halved down to their gap, which takes `(size / gap)^2` parts, and every piece made is kept
 /// ([`Candidates::piece_of_a`]), so the limit bounds the memory too. A stop for a search that
 /// is not getting there, not a tolerance: it refuses, and never changes an answer.
-pub const SURVEY_WORK: u64 = 1 << 20;
+///
+/// Chosen, not derived. Two spindles whose axes are 0.023 rad apart are built with between
+/// 2^18 and 2^20 units for the whole Boolean, so the limit leaves at least four times that.
+/// 2^20 units took 3 to 4 s on such pairs.
+pub const SURVEY_WORK: u64 = 1 << 22;
 
 /// The most boxes the critical solve outside a flat valley's box may take (module docs, "Flat
 /// contacts"): past it the valley's refusal stands. An isolated contact of order 4 in a pair of
