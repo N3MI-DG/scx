@@ -141965,11 +141965,14 @@ SolidCraft's two modules at the pin 784a872481 onto scx types, in `scx_mesh` (`q
 triangles before it relies on them. Each answer is one-sided, a yes certain. No new dependency.
 
 - `box_front`: whether a mesh is exactly a given box, and its two front triangles. Each refusal names its point,
-  triangle or face.
+  triangle or face. A triangle faces out both at the box's corners and where its own lie, by the exact sign of its
+  area; the pin looks at the box's only (docs/12 `box-front-winding-of-the-snapped-corners`).
 - `FlatCap::{holds, face}`: the one labelled face that is a given flat cap, in `f32` as the renderer holds it. The
   corners are read once, not twice. The pin's limit on the count of triangles is the caller's own.
-- `triangles_apart`: the separating axes, with the pin's allowance for rounding. A corner that is not a number is no
-  answer (docs/12 `triangle-gap-ignores-a-corner-not-a-number`), nor is an axis too short to square.
+- `triangles_apart`: the separating axes, with the pin's allowance for rounding, 128 epsilons of the largest
+  projection's size, where the count at the code comes to 10. A corner that is not a number is no answer (docs/12
+  `triangle-gap-ignores-a-corner-not-a-number`), nor is an axis too short to square, a projection that overflows or is
+  too small to be exact, or a clearance below 0 (docs/12 `triangle-gap-negative-clearance`).
 - `rectangle_clears_box`, `stable_winding`: the pin's rules.
 - `view_stays_down` is the pin's `frustum_reaches_upper_z` turned round, so that a value that is not a number is a no.
 - Replaced by what scx had: `triangle_unit_normal` (`cross`, `normalized`: the same least length),

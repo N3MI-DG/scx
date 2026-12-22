@@ -11,7 +11,11 @@
 //! Nothing repairs or moves a vertex. What a renderer holds as `f32` is judged in `f32`, since that
 //! is what it draws.
 
+use std::cmp::Ordering;
+
 use scx_num::extent3d::Extent3d;
+use scx_num::predicates::orient2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Axis, Point3, Vec3};
 
 /// Why triangles are not one box ([`box_front`]).
@@ -27,7 +31,8 @@ pub enum NotABox {
     Degenerate(usize),
     /// This triangle lies on no face of the box.
     NotOnAFace(usize),
-    /// This triangle faces into the box.
+    /// This triangle faces into the box, or, with its corners where they really are, along the
+    /// face.
     Inward(usize),
     /// A face is not two triangles over its four corners that share a diagonal.
     Face {
@@ -41,6 +46,10 @@ pub enum NotABox {
 /// The two triangles on the lower face square to `front` of a mesh that is exactly the box
 /// `bounds`: every point within `tolerance` of a corner in each coordinate, and every face two
 /// triangles facing out that share a diagonal. A corner may be several points. In input order.
+///
+/// A triangle faces out both with its corners at the box's and, seen square to the face, with them
+/// where they are: a tolerance near half the box lets a corner move far enough to turn it over.
+/// The sign of its area there is exact.
 ///
 /// # Errors
 /// [`NotABox`]: the first thing that is not so.
@@ -94,11 +103,17 @@ pub fn box_front(
         let normal = (unit(b) - unit(a)).cross(unit(c) - unit(a));
         let upper = a & shared != 0;
         let out = if upper { 1.0 } else { -1.0 };
+        let facing_out = if upper {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        let lies = seen_along(points, *t, shared).ok_or(NotABox::Index(i))?;
         for ((face, along), bit) in faces.iter_mut().zip(normal.to_array()).zip([1, 2, 4]) {
             if shared != bit {
                 continue;
             }
-            if along * out <= 0.0 {
+            if along * out <= 0.0 || lies != facing_out {
                 return Err(NotABox::Inward(i));
             }
             let [low, high] = face;
@@ -127,6 +142,20 @@ pub fn box_front(
         }
     }
     Ok(found)
+}
+
+/// Which way triangle `t` turns seen against the axis of `bit` (1, 2 or 4 for x, y or z):
+/// `Greater` for a normal along it, exact. `None` for a point that is not there.
+fn seen_along(points: &[Point3], t: [u32; 3], bit: u8) -> Option<Ordering> {
+    let flat = |v: u32| {
+        points.get(v as usize).map(|p| match bit {
+            1 => Point2::new(p.y, p.z),
+            2 => Point2::new(p.z, p.x),
+            _ => Point2::new(p.x, p.y),
+        })
+    };
+    let [a, b, c] = t.map(flat);
+    Some(orient2d(a?, b?, c?))
 }
 
 /// How near a triangle must be to a [`FlatCap`], in the cap's own units.
@@ -227,9 +256,13 @@ impl FlatCap {
 
 /// Whether two triangles are surely more than `clearance` apart: some axis (a coordinate, a
 /// normal, a side of one across a side or the normal of the other) parts them by more, the
-/// rounding counted. No is not contact.
+/// rounding counted. No is not contact. A clearance that is negative or not a finite number is no
+/// question, and gets a no, as does any place or product that is not a finite number.
 #[must_use]
 pub fn triangles_apart(a: [Point3; 3], b: [Point3; 3], clearance: f64) -> bool {
+    if !(clearance >= 0.0 && clearance.is_finite()) {
+        return false;
+    }
     let [origin, ..] = a;
     let [a, b] = [a, b].map(|t| t.map(|p| p - origin));
     // A corner that is not a number would drop out of every least and most below.
@@ -255,6 +288,19 @@ pub fn triangles_apart(a: [Point3; 3], b: [Point3; 3], clearance: f64) -> bool {
             axis.x.abs() * p.x.abs() + axis.y.abs() * p.y.abs() + axis.z.abs() * p.z.abs()
         };
         let largest = a.iter().chain(&b).map(size).fold(0.0, f64::max);
+        // Every partial sum of a projection is within its size, so a finite size (the first test:
+        // `f64::max` drops what is no number, which only an infinite product can lead to) makes
+        // each projection a number. Under 1e-290 the products may have lost digits.
+        if !(largest > 1e-290 && largest.is_finite()) {
+            return false;
+        }
+        // Any stored axis will do, however it was rounded; what counts is the rounding on it. In
+        // half epsilons of the largest size M: a projection has 4 (the difference from the origin,
+        // a product, two sums), so the gap between two has 8, and 2 of its own, being under 2 M.
+        // At the decision `clearance * length` is under 2 M too, so its 4 (the squares' sum and
+        // the root 3, the product 1) are 8, and the sum with this allowance is 2 more. M itself
+        // is short by at most 4 parts in as many. That is 20 half epsilons, or 10 epsilons; the
+        // pin's 128 are kept.
         let rounding = 128.0 * f64::EPSILON * largest;
         (b0 - a1).max(a0 - b1) > clearance * square.sqrt() + rounding
     };

@@ -99,6 +99,41 @@ fn what_is_not_a_box_says_why() {
     }
 }
 
+/// The unit cube with a top of its own four corners, held to 0.49: a corner may lie so far from
+/// its place that a triangle wound as the box's turns over.
+#[test]
+fn a_box_s_triangles_face_out_where_they_really_lie() {
+    let front = |top: [(f64, f64); 4]| {
+        let mut points = corners();
+        points.extend(top.map(|(x, y)| p3(x, y, 1.0)));
+        let mut triangles = OUTWARD;
+        triangles[10] = [8, 9, 10];
+        triangles[11] = [8, 10, 11];
+        box_front(&points, &triangles, &unit(), 0.49, Axis::Z)
+    };
+    // Twice the first one's area is 0.02 * 0.51 - 0.49 * 0.51 = -0.2397.
+    let turned = [(0.49, 0.0), (0.51, 0.49), (1.0, 0.51), (0.0, 1.0)];
+    assert_eq!(front(turned), Err(NotABox::Inward(10)));
+    // Three corners along y = 2/3 x have no area, and a little lower they have.
+    let along = [(0.0, 0.0), (0.5625, 0.375), (0.9375, 0.625), (0.0, 1.0)];
+    assert_eq!(front(along), Err(NotABox::Inward(10)));
+    let mut under = along;
+    under[1].1 = 0.37;
+    assert_eq!(front(under), Ok([8, 9]));
+    // On every face, a corner moved by less than half the box along a side turns nothing over.
+    for (corner, axis) in (0..8).flat_map(|c| [Axis::X, Axis::Y, Axis::Z].map(|a| (c, a))) {
+        let mut points = corners();
+        let to = |x: f64| x + (0.5 - x) * 0.9;
+        match axis {
+            Axis::X => points[corner].x = to(points[corner].x),
+            Axis::Y => points[corner].y = to(points[corner].y),
+            Axis::Z => points[corner].z = to(points[corner].z),
+        }
+        let got = box_front(&points, &OUTWARD, &unit(), 0.49, Axis::Z);
+        assert_eq!(got, Ok([8, 9]), "{corner} {axis:?}");
+    }
+}
+
 #[test]
 fn a_flat_cap_is_one_face_over_its_centre() {
     let points = [
@@ -179,6 +214,30 @@ fn a_triangle_with_a_corner_that_is_no_number_is_not_apart() {
         }
     }
     assert!(!triangles_apart(a, b, f64::NAN));
+}
+
+/// A clearance under 0 would have a triangle apart from itself, on its normal.
+#[test]
+fn a_clearance_below_zero_or_a_product_past_a_number_is_no_answer() {
+    let a = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)];
+    let b = a.map(|p| p + Vec3::Z);
+    assert!(triangles_apart(a, b, 0.0));
+    for bad in [-1.0, -1e-300, f64::NEG_INFINITY, f64::INFINITY] {
+        assert!(!triangles_apart(a, a, bad), "{bad}");
+        assert!(!triangles_apart(a, b, bad), "{bad}");
+    }
+    // Farther apart than a number holds; and at sizes whose products do not fit, a yes only on an
+    // axis where they do: a coordinate's.
+    let scaled = |t: [Point3; 3], k: f64| t.map(|p| p3(p.x * k, p.y * k, p.z * k));
+    let low = a.map(|p| p3(p.x, p.y, -1.7e308));
+    let high = a.map(|p| p3(p.x, p.y, 1.7e308));
+    assert!(!triangles_apart(low, high, 1.0));
+    for k in [1e-200, 1e-100, 1e100, 1e200] {
+        assert!(triangles_apart(scaled(a, k), scaled(b, k), 0.5 * k), "{k}");
+        assert!(!triangles_apart(scaled(a, k), scaled(a, k), 0.0), "{k}");
+        assert!(!triangles_apart(scaled(a, k), scaled(b, k), 1.5 * k), "{k}");
+    }
+    assert!(!triangles_apart(scaled(a, 1e-300), scaled(b, 1e-300), 0.0));
 }
 
 #[test]

@@ -5647,3 +5647,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, by reading): yes. `f64::min` and `f64::max` pass over a value that is not a number, so the span on z is that of the other two corners.
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_triangle_with_a_corner_that_is_no_number_is_not_apart`.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `box-front-winding-of-the-snapped-corners`
+
+**SolidCraft certifies a box with a triangle turned over, where the tolerance is near half the box.**
+- Input (`cad_geom::mesh_qualification::certify_box_front`): the box [0, 1]³, tolerance 0.49, front axis z, the unit cube's triangles with the top's corners at (0.49, 0), (0.51, 0.49), (1, 0.51), (0, 1), cut as 0 1 2 and 0 2 3.
+- Truth: twice the first triangle's area is 0.02 · 0.51 − 0.49 · 0.51 = −0.2397: it faces into the box.
+- solidcore (pin 54472e42f5, by reading): the two front triangles. It takes the winding from the box's corners, to which the points are matched, not from the points.
+- scx (PF5079): refused, `Inward`: `crates/scx-mesh/tests/qualify.rs` `a_box_s_triangles_face_out_where_they_really_lie`.
+- Row: none (scx right). Seen: pin 54472e42f5. SolidCraft's own tolerance is small, where the two agree.
+
+### `triangle-gap-negative-clearance`
+
+**SolidCraft calls a triangle apart from itself for a clearance below 0.**
+- Input (`cad_geom::retained_triangle::triangle_gap_exceeds_clearance`): (0, 0, 0), (1, 0, 0), (0, 1, 0) twice, clearance -1.
+- Truth: they are one triangle, not apart.
+- solidcore (pin 54472e42f5, by reading): yes; on the normal the gap is 0, which is more than -1.
+- scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
+- Row: none (scx right). Seen: pin 54472e42f5.
