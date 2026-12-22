@@ -147163,13 +147163,13 @@ upright round at a constant height, so its round never had the radius asked (1.2
   (`insert::at_named_fit`), where every ask was taken down together, or none was tried when their sizes differed.
 - **Every edge in one ask** (row PF7081). The uprights shrink with the curves, so the ball folds again at the size named, and names a
   smaller one. Two such answers give the rate the limit falls at; the next size tried is a thousandth under where the two meet
-  (`insert::meeting`), at most 8 builds, and the first that builds is named. That it is the largest is read, not proved. By hand the
-  largest one size is 1.231 at half 16, 0.978 at 16.25, 0.724 at 16.5, 0.468 at 16.75 and 0.211 at 17. Above 17.204 no size rolls without folding: the cut edge
+  (`insert::meeting`), at most 8 builds, and the first that builds is named: a tested size, not a maximum. By hand the
+  ball folds past 1.231 at half 16, 0.978 at 16.25, 0.724 at 16.5, 0.468 at 16.75 and 0.211 at 17. Above 17.204 no size rolls without folding: the cut edge
   itself, with a round as small as wished, bends so that `r` times the curvature stays over 1. The refusal names no size there.
 - **Before** (row PF7081, half 16.5, 1.5): the top's rounds ran through the bottom's, a body with 8 `LoopsCross`. The pin refuses it.
 - **Lab.** `corner_1` and `corner_half` match the pin. `groove_tip_in_sphere` / `chamfer_runs_round_nurbs` is refused
   `blend_mitre`, not `blend_too_large`: with the second reading of a cut station off it is `blend_too_large` again. No size was too
-  large there (its analytic form builds).
+  large there: its analytic form builds, and the net point stays unsupported and tracked (`expect known`).
 
 | r / k | mode | volume | rolling ball |
 |---|---|---|---|

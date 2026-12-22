@@ -143,7 +143,7 @@ point fold_17_25_r_0_25
   scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
 
 point half_16_5_r_1_5
-  note Brett's report of 12-22: the wall is 1.665 thick on the corner's diagonal, so no ball of 1.5 stands there: refused, with the largest size that fits every edge. Before row PF7081 the top's rounds ran through the bottom's (8 LoopsCross). The pin refuses it.
+  note Brett's report of 12-22: the wall is 1.665 thick on the corner's diagonal, so no ball of 1.5 stands there: refused, naming a size that was built with every edge. Before row PF7081 the top's rounds ran through the bottom's (8 LoopsCross). The pin refuses it.
   row PF7081
   mode sample
   param edges corner
