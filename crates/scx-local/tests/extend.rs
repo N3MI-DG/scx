@@ -1895,7 +1895,9 @@ fn an_uneven_offset_face_grows_the_distance_all_along() {
         let out = run(&b, &[e], 3.0, how).unwrap_or_else(|err| panic!("{what}: {err:?}"));
         met_all_along(&out, &what);
         let far = far_edge(&out.body, |p| p.y > 9.5, 40);
-        is_the_distance(&far, &old, 3.0, &what);
+        // Its side at u = 0 meets the old edge 9.854 degrees from square, by the derivatives of
+        // the offset sheet at that corner; the one at u = 1 1.447.
+        is_the_distance(&far, &old, 3.0, 1.015, &what);
         assert_eq!(class(&out.body), Class::Sheet, "{what}");
     }
 }
@@ -2528,9 +2530,9 @@ fn far_edge(b: &Brep, beyond: impl Fn(Point3) -> bool, n: u32) -> Vec<Point3> {
 
 /// Every point of `far` lies `d` across the surface from the edge `old` (a polyline): its chord
 /// to it is no longer than `d` and short of it by at most 2 %. Past an end of the old edge, where
-/// the far edge runs on to meet a side at a slant, its chord to that end is at most 1 % longer
-/// than `d`. At least half of the points face the old edge itself.
-fn is_the_distance(far: &[Point3], old: &[Point3], d: f64, what: &str) {
+/// the far edge runs on to meet a side at a slant `a` from square, its chord to that end is at
+/// most `past = 1 / cos a` times `d`. At least half of the points face the old edge itself.
+fn is_the_distance(far: &[Point3], old: &[Point3], d: f64, past: f64, what: &str) {
     let last = old.len() - 2;
     let mut facing = 0;
     for &p in far {
@@ -2545,7 +2547,7 @@ fn is_the_distance(far: &[Point3], old: &[Point3], d: f64, what: &str) {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap();
-        let most = if end { 1.01 * d } else { d * (1.0 + 1e-6) };
+        let most = if end { past * d } else { d * (1.0 + 1e-6) };
         assert!(at >= 0.98 * d && at <= most, "{what}: {at} at {p:?}");
         facing += usize::from(!end);
     }
@@ -2635,7 +2637,7 @@ fn a_lofted_sheet_grows_the_distance_all_along_its_edge() {
             let out = out.body;
             assert_eq!(out.faces().count(), 1, "{what}");
             assert_eq!(class(&out), Class::Sheet, "{what}");
-            is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, &what);
+            is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, 1.01, &what);
         }
     }
 }
@@ -2670,7 +2672,7 @@ fn a_loft_with_knot_lines_grows_the_distance_all_along_its_edge() {
             met_all_along(&out, &what);
             let out = out.body;
             assert_eq!(out.faces().count(), 1, "{what}");
-            is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, &what);
+            is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, 1.01, &what);
         }
     }
 }
