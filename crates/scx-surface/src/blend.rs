@@ -460,6 +460,10 @@ struct Uncut {
     cuts: Vec<(KnotLine, bool)>,
 }
 
+/// How near a support, of the larger offset, the point of a conic's two offsets counts as on
+/// it: nearer, its direction to the foot is rounding (a direction error of about 1e-15 over it).
+pub const ON_SUPPORT: f64 = 1e-6;
+
 impl Blend {
     /// The blend between `supports`, its stations in the planes square to `spine`, of
     /// `size` and `section`.
@@ -478,11 +482,15 @@ impl Blend {
         let spine = spine.into();
         // a chord's offsets may be signed (row `PF1864`, the pin's #25564): the point whose
         // feet are the rails stands outside the wedge, or on a support, while its feet stay
-        // apart on their supports; its larger offset is positive. Every other size, and a
-        // conic's offsets (whose apex is that point), stand off both supports.
-        let signed = matches!(size, Size::Offsets(_)) && section == Section::Chord;
+        // apart on their supports; its larger offset is positive. A conic's may too (the pin's
+        // #31223), its apex where the tangents at the feet meet whichever side the point lies;
+        // on a support ([`ON_SUPPORT`]) the point gives that foot no normal. Every other size
+        // stands off both supports.
+        let conic = matches!(section, Section::Conic(_));
+        let signed = matches!(size, Size::Offsets(_)) && (conic || section == Section::Chord);
         for l in size.lengths() {
-            let ok = l.mm().is_finite() && (signed || l.mm() > 0.0);
+            let off = !conic || l.mm().abs() > ON_SUPPORT * size.length().mm();
+            let ok = l.mm().is_finite() && ((signed && off) || l.mm() > 0.0);
             if !ok {
                 return Err(BlendError::SizeNotPositive { size: l });
             }

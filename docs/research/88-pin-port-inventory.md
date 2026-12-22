@@ -141838,9 +141838,15 @@ or new external dependency; determinism by plain f64 and `fmath`.
   (`fillet_exact::analyse`). scx: `two_distance::section_held` tells a section straight on both faces from one bent
   round the axis (a sphere with a plane, cylinder, cone or sphere, on a circular edge); beside a sphere the conic's
   weight is read from the normals at the feet (`chamfer_section::normals_at_feet`), not at the edge.
+- Unequal setbacks in an acute wedge (row PF4358, the pin's #31223; the bored ball at 2 / 1 is one): the point whose
+  feet are the rails lies past one face, a negative offset, which scx refused `Folds`. The conic's apex is where the
+  tangents at the feet meet, so it builds (`Blend::new`, `Size::at_wedge`), and the room check reads the signed offset
+  (`fit::ball_through`). Refused only where that point lies on a face, to a millionth of the larger offset: 2 / 1 at
+  exactly 60 degrees. The pin refuses there too, at exactly zero.
 - Setbacks are measured along each face (ruling D59); the pin takes the straight distance, docs/12
   `chamfer-section-chord-setback`. Setbacks whose tangents do not meet between the feet (3 along the ball, 0.1 down
   the bore) are refused, `ConicFolds`: the pin refuses them too, as its size (`two_offsets.rs`).
 - Tests: scx-blend `ball_rim_conic` (volumes by Pappus' integral round the meridian, the same integral with the
-  chord agreeing with the pin to 1e-9), `two_distance_conic` and `sc_d4_blend` (their PF4359 tests no longer ignored).
+  chord agreeing with the pin to 1e-9), `two_distance_conic` and `sc_d4_blend` (their PF4358 and PF4359 tests no longer
+  ignored), `size`.
 - sampled: none new. retries: none.

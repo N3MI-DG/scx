@@ -18,8 +18,9 @@
 //!
 //! along supports 1 and 2 (the two right triangles of the edge, the point and its feet), so
 //! `r1 = (d2 - d1 cos a) / sin a` and `r2 = (d1 - d2 cos a) / sin a`. An offset that is not
-//! positive folds a conic, whose apex is that point ([`SizeError::Folds`]); a chord needs
-//! only its feet, which positive setbacks keep apart on their supports (row `PF1864`).
+//! positive puts the point past a support; a chord needs only its feet, which positive setbacks
+//! keep apart on their supports (row `PF1864`), and a conic the tangents there too (row
+//! `PF4358`), so only a point on a support folds it ([`SizeError::Folds`]).
 //! A distance `d` along support 1 and the chamfer's angle `θ` to it set
 //! `d2 = d sin θ / sin(a + θ)` (the triangle of the edge and the two feet, by the law of
 //! sines), with `a + θ < π` ([`SizeError::AngleTooLarge`]). Equal setbacks `d` are a ball's
@@ -774,9 +775,14 @@ impl Size {
         // a chord needs only its feet: both setbacks are positive (read above), so the feet
         // lie apart, each back along its own support, and an offset at or below zero puts
         // only the point they are the feet of outside the wedge or on a support (row
-        // `PF1864`, the pin's #25564). A conic's apex is that point: it folds.
-        let chord = section == Section::Chord && offsets.iter().any(|r| *r > 0.0);
-        if !offsets.iter().all(|r| r.is_finite() && (chord || *r > 0.0)) {
+        // `PF1864`, the pin's #25564). A conic between those feet has its apex where the
+        // tangents there meet, so the point may lie past a support (the pin's #31223), but not
+        // on one, where it gives the foot no normal.
+        let apart = offsets.iter().any(|r| *r > 0.0);
+        let near = scx_surface::blend::ON_SUPPORT * offsets[0].max(offsets[1]);
+        let on_support =
+            matches!(section, Section::Conic(_)) && offsets.iter().any(|r| r.abs() <= near);
+        if !offsets.iter().all(|r| r.is_finite()) || !apart || on_support {
             return Err(SizeError::Folds { edge, offsets });
         }
         let [r1, r2] = offsets;
@@ -974,8 +980,8 @@ pub enum SizeError {
         /// `π` less the wedge: the angle must be below it.
         room: f64,
     },
-    /// The chamfer's distances fold at the wedge: an offset is not above zero (a setback at
-    /// most the other's times `cos a`), so the chord would leave the wedge.
+    /// The setbacks fold at the wedge: neither offset is above zero, or a conic's is zero (a
+    /// setback the other's times `cos a`), where the point has no normal on that support.
     Folds {
         /// The edge.
         edge: EdgeId,

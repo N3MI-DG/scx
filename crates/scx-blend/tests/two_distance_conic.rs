@@ -701,7 +701,6 @@ fn two_distance_fillet_of_a_pointed_cone_rim_takes_unequal_setbacks() {
 /// from one face is (1 - 2 cos 50°) / sin 50° = -0.373, refused by the pin before. Truth: the
 /// prism less [`conic_polygon`]'s area times the length, for the order the new edges show.
 #[test]
-#[ignore = "PF4358: a negative offset is refused Folds"]
 fn two_distance_fillet_of_an_acute_straight_edge_takes_unequal_setbacks() {
     let (side, length) = (30.0, 10.0);
     let wedge = 50.0_f64.to_radians();
@@ -746,7 +745,6 @@ fn two_distance_fillet_of_an_acute_straight_edge_takes_unequal_setbacks() {
 /// distance runs along, so both orders are refused by the room check itself (the pin's
 /// `RailLeavesFace`; scx's [`SizeError::ConicNoRoom`]) with one negative offset in the wedge.
 #[test]
-#[ignore = "PF4358: refused Folds before the room check"]
 fn two_distance_fillet_of_an_acute_edge_with_a_short_face_is_refused_either_way() {
     let body = polygon_prism(&[[0.0, 0.0], [30.0, 0.0], [0.3, 0.4]], 10.0);
     let edge = edge_through(&body, p(0.0, 0.0, 5.0)).unwrap();

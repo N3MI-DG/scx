@@ -6317,7 +6317,10 @@ fn edge_sizing<'b>(
                 return Ok(None);
             };
             let [o0, o1] = at.offsets;
-            if !(o0 > 0.0 && o1 > 0.0) {
+            // a conic's offsets are signed: one past its face is negative (the pin's #31223,
+            // row PF4358), its room read as any other's
+            let conic = matches!(ask.section, scx_surface::blend::Section::Conic(_));
+            if !(o0 > 0.0 && o1 > 0.0 || conic) {
                 return Ok(None);
             }
             if (o1 - o0).abs() <= scx_num::math::EFF_ZERO * (1.0 + o0) {
