@@ -123,6 +123,7 @@ pub(crate) fn law_hole(
             chosen: at,
             faces: fs,
             section,
+            owed: None,
         });
     }
     let order = loop_order(v, &sets)?;

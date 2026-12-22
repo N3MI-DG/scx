@@ -43,6 +43,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -321,7 +322,16 @@ fn unequal_rounds_at_a_corner_are_set_back_by_closed_forms_and_filled() {
     );
     // on a block each rail lies r into each face, so the least along an edge is the larger
     // of its neighbours' radii, and the default max(1.5 r, least + r/4)
-    let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let want = [(x, 3.0, 3.25), (y, 3.0, 3.5), (z, 2.0, 4.5)];
     for (e, least, default) in want {
         let s = got.iter().find(|s| s.edge == e).unwrap();
@@ -367,7 +377,16 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
         }],
         ..BlendOptions::default()
     };
-    let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     for s in &got {
         close(s.least.mm(), 1.0);
         close(s.default.mm(), 1.5);
@@ -392,7 +411,16 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
         }],
         ..BlendOptions::default()
     };
-    let err = setbacks(&body, &plan, &asks, corner, &short).unwrap_err();
+    let err = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &short,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     let SetbackError::TooShort { edge, least } = err else {
         panic!("{err:?}");
     };
@@ -730,7 +758,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
     let v = three(&planned(&body, &[ask(vec![x, y, z], 1.0)])).vertex();
     let asks = [linear(x, v, 1.0, 6.0), ask(vec![y, z], 1.0)];
     let plan = planned(&body, &asks);
-    let got = setbacks(&body, &plan, &asks, three(&plan), &BlendOptions::default()).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     // x clears its neighbours' rails at 1 (its radius 1 at the corner: default 1.5); y's
     // rail, 1 off y, crosses the face 1 along x, where x's rail lies 1.5 out: y's least is
     // 1.5, and z's the same
@@ -753,7 +790,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         ask(vec![z], 1.0),
     ];
     let plan = planned(&body, &apart);
-    let err = setbacks(&body, &plan, &apart, three(&plan), &BlendOptions::default()).unwrap_err();
+    let err = setbacks(
+        &body,
+        &plan,
+        &apart,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     assert!(matches!(err, SetbackError::NeverClears { .. }), "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Refused);
     // a law that bends has no straight rail
@@ -774,7 +820,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         ask(vec![y, z], 1.0),
     ];
     let plan = planned(&body, &bent);
-    let err = setbacks(&body, &plan, &bent, three(&plan), &BlendOptions::default()).unwrap_err();
+    let err = setbacks(
+        &body,
+        &plan,
+        &bent,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     assert_eq!(err, SetbackError::LawNotLinear { edge: x });
     // evenly stepped values are linear whatever the degree: 1, 2, 3 is the 1 -> 3 line
     let even = [
@@ -794,7 +849,16 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         ask(vec![y, z], 1.0),
     ];
     let plan = planned(&body, &even);
-    let same = setbacks(&body, &plan, &even, three(&plan), &BlendOptions::default()).unwrap();
+    let same = setbacks(
+        &body,
+        &plan,
+        &even,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(same, got);
 }
 
@@ -809,7 +873,17 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
         section: Section::Circle,
     }];
     let plan = planned(&body, &asks);
-    for s in setbacks(&body, &plan, &asks, three(&plan), &BlendOptions::default()).unwrap() {
+    for s in setbacks(
+        &body,
+        &plan,
+        &asks,
+        three(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    {
         close(s.least.mm(), 1.0);
         close(s.default.mm(), 1.5);
     }
@@ -838,7 +912,16 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
         classify(&body, &plan, &asks, corner, &BlendOptions::default()),
         CornerRoute::ConvexNxN
     );
-    let got = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+    let got = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     // y shares the top with x (rail 1), z the side (rail 2); x's radius at the corner is its
     // larger offset, 2, so its default is 3
     for (e, least, default) in [(x, 1.0, 3.0), (y, 1.0, 1.5), (z, 2.0, 2.25)] {
@@ -984,7 +1067,7 @@ fn vertex_least(body: &Brep, q: Point3, r: f64) -> Result<f64, LeastSetbackError
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    vertex_least_setback(body, vertex_id(body, q), mm(r), &mut cx).map(Length::mm)
+    vertex_least_setback(body, vertex_id(body, q), mm(r), &mut cx).map(|l| l.length.mm())
 }
 
 /// The pin app's least setback (`fillet_least_setback`'s test): rounds of 5 at a box corner,
@@ -1023,8 +1106,27 @@ fn the_least_setback_at_a_box_corner_is_the_radius() {
         .iter()
         .find(|c| c.blended().len() == 3)
         .unwrap();
-    let least = least_setback(&body, &plan, &asks, corner).unwrap().mm();
-    let sets = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+    let least = least_setback(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(least.owed, None, "the planes' closed form owes nothing");
+    let least = least.length.mm();
+    let sets = setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     close(least, sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max));
     close(least, r);
 }
@@ -1044,6 +1146,71 @@ fn the_least_setback_at_a_60_degree_prism_corner_is_the_closed_form() {
         let upright = r * scx_num::fmath::tan(60_f64.to_radians());
         let want = top.max(upright).max(r);
         close(vertex_least(&body, p(15.0, H, 10.0), r).unwrap(), want);
+    }
+}
+
+/// Row `PF6266` (slice 1): on the NURBS twin of the block and of the 60° prism
+/// ([`crate::curved_setback::refined_twin`]; refined copies are the D prism's, the plan
+/// refusing the block's elevated twin before any corner), the least setback solved on the nets themselves
+/// is the planes' closed form: `r` at the block's corner, `max(√3 r, r tan 60°, r)` at the
+/// prism's, to `2e-3` of the resolution (the station's Newton stops within `1e-3` of it and
+/// its arc length is a bracket as wide).
+#[test]
+fn the_least_setback_on_nurbs_twins_is_the_planes_closed_form() {
+    let tol = Document::default().resolution().approx().mm();
+    let body = block();
+    let far = body
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .fold(p(0.0, 0.0, 0.0), |a, b| {
+            if b.x + b.y + b.z > a.x + a.y + a.z {
+                b
+            } else {
+                a
+            }
+        });
+    let (a, s) = (
+        scx_num::fmath::cos(60_f64.to_radians()),
+        scx_num::fmath::sin(60_f64.to_radians()),
+    );
+    {
+        let refine = false;
+        let twin = crate::curved_setback::refined_twin(&body, refine);
+        // solved on the nets: a sampled crossing, reported as such in either proof mode
+        // (t2 review 1221zzSC); the block itself, by the planes' closed form, owes nothing
+        for (b, owed) in [(&body, None), (&twin, Some(Owed::CrossingNewton))] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (
+                    Settings::new().with_proofs(proofs),
+                    Scratch::new(),
+                    Stop::new(),
+                );
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let least = vertex_least_setback(b, vertex_id(b, far), mm(1.0), &mut cx).unwrap();
+                assert_eq!(least.owed, owed, "{proofs:?}");
+            }
+        }
+        for r in [1.0, 2.5] {
+            let got = vertex_least(&twin, far, r)
+                .unwrap_or_else(|e| panic!("block, refined {refine}: {e:?}"));
+            assert!(
+                (got - r).abs() <= 2e-3 * tol,
+                "block, refined {refine}: {got} != {r}"
+            );
+        }
+        let twin = crate::curved_setback::refined_twin(&prism(), refine);
+        for r in [0.5, 1.0, 2.0] {
+            let want = ((r + r * a) / s)
+                .max(r * scx_num::fmath::tan(60_f64.to_radians()))
+                .max(r);
+            let got = vertex_least(&twin, p(15.0, H, 10.0), r)
+                .unwrap_or_else(|e| panic!("prism, refined {refine}: {e:?}"));
+            assert!(
+                (got - want).abs() <= 2e-3 * tol,
+                "prism, refined {refine}: {got} != {want}"
+            );
+        }
     }
 }
 
@@ -1092,5 +1259,78 @@ fn three_unequal_rounds_at_a_corner_set_back_alike_in_any_order() {
         // the fills of the different orders are not one patch: 3.7e-7 apart at most
         let v = vol(out);
         assert!((v - pin).abs() < 1e-6, "{rs:?} {v}");
+    }
+}
+
+/// Row `PF6266` (slice 2): on the block's NURBS twin the corner's setbacks, solved on the
+/// nets themselves (the least, the default within the room, the ball's feet in the plane
+/// square to the edge), are the planes' closed form: rounds of 1 and 2.5 at the corner, the
+/// leasts and chosen setbacks to `2e-3` of the resolution (a station's Newton and bracket)
+/// and the feet to `4e-3` of it; the hole refuses its springs on the nets
+/// ([`SpringWhy::General`](scx_blend::SpringWhy::General)), up front.
+#[test]
+fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
+    let tol = Document::default().resolution().approx().mm();
+    let body = block();
+    let twin = crate::curved_setback::refined_twin(&body, false);
+    for r in [1.0, 2.5] {
+        let asks = [ask(corner_edges(&body).to_vec(), r)];
+        let sets = |b: &Brep| {
+            let plan = planned(b, &asks);
+            let corner = plan
+                .corners()
+                .iter()
+                .find(|c| c.blended().len() == 3)
+                .unwrap()
+                .clone();
+            let s = setbacks(
+                b,
+                &plan,
+                &asks,
+                &corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let hole =
+                scx_blend::setback_hole(b, &plan, &asks, &corner, &BlendOptions::default()).err();
+            (s, hole)
+        };
+        let (want, open) = sets(&body);
+        let want = want.unwrap();
+        assert_eq!(open, None, "the planes' hole at {r}");
+        let (got, hole) = sets(&twin);
+        let got = got.unwrap_or_else(|e| panic!("the twin at {r}: {e:?}"));
+        assert!(
+            matches!(
+                hole,
+                Some(scx_blend::HoleError::Spring {
+                    why: scx_blend::SpringWhy::General,
+                    ..
+                })
+            ),
+            "the twin's hole at {r}: {hole:?}"
+        );
+        for w in &want {
+            let g = got.iter().find(|g| g.edge == w.edge).unwrap();
+            for (what, a, b) in [
+                ("least", g.least.mm(), w.least.mm()),
+                ("chosen", g.chosen.mm(), w.chosen.mm()),
+            ] {
+                assert!(
+                    (a - b).abs() <= 2e-3 * tol,
+                    "at {r}, edge {:?}: {what} {a} on the nets, {b} on the planes",
+                    w.edge
+                );
+            }
+            for x in &w.section {
+                assert!(
+                    g.section.iter().any(|y| (*x - *y).length() <= 4e-3 * tol),
+                    "at {r}, edge {:?}: foot {x:?} on the planes, {:?} on the nets",
+                    w.edge,
+                    g.section
+                );
+            }
+        }
     }
 }

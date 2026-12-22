@@ -3,7 +3,7 @@
 //! leaves, and the search for the least scale of its setbacks at which a property holds.
 //!
 //! **The hole.** Where every edge at a vertex is rounded by a ball's circular round between
-//! planes and each round stops at its setback ([`setbacks`]), the rounds and faces leave a
+//! planes and each round stops at its setback ([`setbacks`](crate::corner::setbacks)), the rounds and faces leave a
 //! hole bounded by `2n` curves in one loop: each round's end section, the circular arc of
 //! its ball between its two rail ends, and on each face a spring curve from one round's
 //! rail end to the next one's ([`setback_hole`]).
@@ -55,8 +55,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks};
-use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, setbacks};
+use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks, general};
+use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, closed_setbacks};
 
 pub(crate) mod piece;
 pub(crate) mod spring_on;
@@ -291,7 +291,7 @@ pub struct SetbackHole {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum HoleError {
-    /// The setbacks have no closed form ([`setbacks`]).
+    /// The setbacks have no closed form ([`setbacks`](crate::corner::setbacks)).
     Setback(SetbackError),
     /// An edge at the vertex is not rounded and the hole does not cross it: anywhere but
     /// the one sharp edge at a turn of two rounds (row `BL14g`).
@@ -365,6 +365,10 @@ impl HoleError {
             | Self::NotCircle { .. }
             | Self::Setback(_)
             | Self::Seam { .. } => Some("BL14g"),
+            Self::Spring {
+                why: SpringWhy::General,
+                ..
+            } => Some("PF6266"),
             _ => None,
         }
     }
@@ -473,7 +477,7 @@ fn end_on(s: &EdgeSetback, face: FaceId) -> Option<Point3> {
 }
 
 /// The hole the rounds at `corner` of `plan` (planned from `asks` on `body`) leave when each
-/// stops at its setback ([`setbacks`] under `opts`): each round's section and the spring on
+/// stops at its setback ([`setbacks`](crate::corner::setbacks) under `opts`): each round's section and the spring on
 /// each face, in one loop (module docs).
 ///
 /// # Errors
@@ -571,7 +575,17 @@ pub(crate) fn hole(
     if let Some(curved) = curved_setbacks(body, plan, asks, corner, opts)? {
         return curved_hole(v, &curved);
     }
-    let sets = setbacks(body, plan, asks, corner, opts)?;
+    // row PF6266: at a corner on faces neither closed form takes (a NURBS face, a torus, a
+    // quadric beside a sharp edge) no spring is built yet (its shape law is open): refused
+    // up front, from the faces' surfaces, before any setback is solved, so such a corner
+    // costs what it did before the setbacks there were found (`setbacks` gives them)
+    if let Some(face) = general::curved_face(body, plan, corner) {
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::General,
+        });
+    }
+    let sets = closed_setbacks(body, plan, asks, corner, opts)?;
     let order = loop_order(v, &sets)?;
     let scale = sets.iter().fold(0.0_f64, |m, s| m.max(s.chosen.mm()));
     let n = order.len();
@@ -879,6 +893,7 @@ fn join_hole(
             chosen: Length::from_mm(s),
             faces: r.faces,
             section: r.into.map(|i| foot + i * r.rail),
+            owed: None,
         }
     };
     let (xa, xb) = (set(&ra, sa), set(&rb, sb));
@@ -923,7 +938,7 @@ fn join_hole(
 /// The hole at a corner of ball rounds with sharp edges between them (rows `BL14f`,
 /// `PF1297`, `PF5177`): going round the vertex, each round shares a face with the next, or
 /// its face and the next round's meet along a sharp edge `C`. Each round stops at its
-/// setback ([`setbacks`]); the hole is each round's section and after it, on the face it
+/// setback ([`setbacks`](crate::corner::setbacks)); the hole is each round's section and after it, on the face it
 /// shares with the next round, the parabola between their rails ([`spring`]), or across `C`
 /// the creased spring ([`SpringForm::Crease`]) through the point `C*` at `C`'s setback,
 /// where the sharp edge now ends.
@@ -948,7 +963,17 @@ fn turn_hole(
     let bad_loop = HoleError::NoLoop { vertex: v };
     let sharps = corner.others();
     let first = *sharps.first().ok_or(bad_loop)?;
-    let sets = setbacks(body, plan, asks, corner, opts)?;
+    // row PF6266: at a corner on faces neither closed form takes (a NURBS face, a torus, a
+    // quadric beside a sharp edge) no spring is built yet (its shape law is open): refused
+    // up front, from the faces' surfaces, before any setback is solved, so such a corner
+    // costs what it did before the setbacks there were found (`setbacks` gives them)
+    if let Some(face) = general::curved_face(body, plan, corner) {
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::General,
+        });
+    }
+    let sets = closed_setbacks(body, plan, asks, corner, opts)?;
     // the two faces of a sharp edge
     let faces_of = |e: EdgeId| -> Result<[FaceId; 2], HoleError> {
         let not_taken = HoleError::SharpEdge { edge: e };
@@ -1401,7 +1426,7 @@ pub fn scaled_options(
     opts: &BlendOptions,
     k: f64,
 ) -> Result<BlendOptions, HoleError> {
-    let sets = setbacks(body, plan, asks, corner, opts)?;
+    let sets = closed_setbacks(body, plan, asks, corner, opts)?;
     let mut out = opts.clone();
     let mine = sets.iter().map(|s| SetBack {
         edge: s.edge,

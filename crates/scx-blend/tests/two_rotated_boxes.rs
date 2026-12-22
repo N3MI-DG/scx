@@ -25,6 +25,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, Undecided};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -230,6 +231,57 @@ fn the_inside_rounds_a_ten_thousandth_of_a_degree_off_build_sound() {
             at.sampled,
             at0.refused,
             at0.sampled
+        );
+    }
+}
+
+/// Row `PF6266` (slice 1): at each of the 10 crossings of the cubes' own 44 convex edges
+/// rounded 1 (4 rounds and the 4 inside edges left sharp), the least setback solved on the
+/// NURBS twin's faces (the rails' crossings found on the faces themselves, each sharp edge a
+/// round of radius 0) is the planes' closed form's (`clearing`): the twin is the same point set, so the same rails cross at the
+/// same places. The bound: the station's Newton stops within `1e-3` of the resolution and its
+/// arc length is a bracket as wide, so `2e-3` of it. Nothing reads a NURBS face as a plane: the twin's faces are no planes to the
+/// route chosen (geometry promotion is a blend's, not the least's).
+#[test]
+fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
+    use scx_blend::{LeastSetback, least_setback};
+    use scx_num::budget::{Budget, Stop};
+    let body = joined(exact_deg());
+    let inside: Vec<_> = INSIDE.iter().map(|p| edge_at(&body, *p)).collect();
+    let convex: Vec<_> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| !inside.contains(e))
+        .collect();
+    assert_eq!(convex.len(), 44);
+    let asks = [BlendAsk {
+        edges: convex,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap();
+    assert_eq!(twin.rewritten.len(), 40, "every face a NURBS image");
+    let tol = Document::default().resolution().approx();
+    let leasts = |b: &Brep| -> Vec<LeastSetback> {
+        let plan = scx_blend::plan(b, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        plan.corners()
+            .iter()
+            .filter(|c| c.others().len() == 4)
+            .map(|c| {
+                least_setback(b, &plan, &asks, c, &mut Budget::unlimited(), &Stop::new()).unwrap()
+            })
+            .collect()
+    };
+    let (planes, nets) = (leasts(&body), leasts(&twin.body));
+    assert_eq!(planes.len(), 10, "the 10 crossings");
+    assert_eq!(nets.len(), 10);
+    for (a, b) in planes.iter().zip(&nets) {
+        // the closed form owes nothing; the crossings solved on the nets say what they owe
+        assert_eq!((a.owed, b.owed), (None, Some(Owed::CrossingNewton)));
+        let (a, b) = (&a.length.mm(), &b.length.mm());
+        assert!(
+            *a > 0.0 && (a - b).abs() <= 2e-3 * tol.mm(),
+            "{a} on the planes, {b} on the nets"
         );
     }
 }

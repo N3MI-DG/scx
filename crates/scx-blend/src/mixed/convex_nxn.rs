@@ -54,8 +54,8 @@ use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
 use super::{MixedError, Solved, run_faces, trim_to};
 use crate::corner::{
-    At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, ends_at, face_at, line_away,
-    setbacks,
+    At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, closed_setbacks, ends_at,
+    face_at, line_away,
 };
 use crate::fill::{CornerFill, FillError};
 use crate::law_hole::{hole_fill, point_spring};
@@ -436,7 +436,7 @@ pub(crate) fn hole(
     let tol = body.resolution().approx().mm();
     let at = body.vertex(v).ok_or(bad_loop)?.point();
     let mut sets: Vec<(EdgeSetback, Vec3)> = Vec::with_capacity(corner.blended().len());
-    for s in setbacks(body, plan, asks, corner, opts)? {
+    for s in closed_setbacks(body, plan, asks, corner, opts)? {
         let (a, _) = line_away(body, s.edge, v).ok_or(HoleError::NoCentre { edge: s.edge })?;
         // each rail is a line along the edge: its end at the least, where it meets the rail
         // beside it on one of its faces

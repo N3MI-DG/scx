@@ -63,6 +63,7 @@ use scx_surface::blend::Section;
 use super::quadric_ball::Quadric;
 
 pub(crate) mod certify;
+pub(crate) mod general;
 use super::{
     BlendOptions, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing, default_within,
 };
@@ -349,6 +350,79 @@ impl Round {
             self.interval.max()
         }
     }
+
+    /// The side of `t` the stretch walked from the vertex lies on: at an end or a knot the
+    /// curve is read on the edge's own side, not past it.
+    fn walked(&self, t: f64) -> Approach {
+        match (self.forward, t == self.start()) {
+            (true, true) | (false, false) => Approach::Above,
+            (true, false) | (false, true) => Approach::Below,
+        }
+    }
+
+    /// The parameter where the plane square to the edge holds `target`, by Newton from the
+    /// vertex, clamped to the edge's interval, at most [`STEPS`] steps, to `1e-3` of `tol`
+    /// (the pin's `along_edge`), and whether it settled there: the last step, before the
+    /// clamp, within that. `None` where a step has no slope.
+    fn foot(&self, target: Point3, tol: f64) -> Option<(f64, bool)> {
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        let mut t = self.start();
+        for _ in 0..STEPS {
+            let j = self.curve.jet::<2>(t, self.walked(t));
+            let [d1, d2] = j.d;
+            let w = target - j.point;
+            let f = w.dot(d1);
+            let df = -d1.dot(d1) + w.dot(d2);
+            if !(df.abs() > 0.0) {
+                return None;
+            }
+            let step = f / df;
+            t = (t - step).clamp(lo, hi);
+            if !(step.abs() * d1.length() > 1e-3 * tol) {
+                return Some((t, step.is_finite()));
+            }
+        }
+        Some((t, false))
+    }
+
+    /// The arc length from the vertex to `t` (its bracket's middle, `1e-3` of `tol` wide).
+    fn walk(&self, t: f64, tol: f64) -> Option<f64> {
+        let t0 = self.start();
+        if t == t0 {
+            return Some(0.0);
+        }
+        let range = Extent1d::new(t.min(t0), t.max(t0))?;
+        let b = self.curve.length_bracket(range, 1e-3 * tol).ok()?;
+        Some(0.5 * (b.lower + b.upper))
+    }
+
+    /// How far along the edge from the vertex the plane square to it holds `target`: the
+    /// pin's `along_edge` ([`Self::foot`]). A target past the edge's far end reads the whole
+    /// edge, as the pin's does: the closed forms' leasts and claims, which then leave the
+    /// round no room. [`Self::station`] refuses it.
+    fn along(&self, target: Point3, tol: f64) -> Option<f64> {
+        let (t, _) = self.foot(target, tol)?;
+        self.walk(t, tol)
+    }
+
+    /// [`Self::along`] for a target that has a station on the edge: Newton settled, inside
+    /// the edge's interval or at an end of it, and `target` lies in the plane square to the
+    /// edge there, to `1e-3` of `tol` and the rounding of the points read. `None` elsewhere:
+    /// past an end, where the clamp holds the parameter and the target stays off the plane.
+    fn station(&self, target: Point3, tol: f64) -> Option<f64> {
+        let (t, settled) = self.foot(target, tol)?;
+        if !settled {
+            return None;
+        }
+        let j = self.curve.jet::<1>(t, self.walked(t));
+        let [d1] = j.d;
+        let off = (target - j.point).dot(d1.normalized()?.as_vec()).abs();
+        let slack = general::ROUNDING * (target.to_vec().length() + j.point.to_vec().length());
+        if !(off <= 1e-3 * tol + slack && slack <= tol) {
+            return None;
+        }
+        self.walk(t, tol)
+    }
 }
 
 /// The corner's faces and rounds, about the vertex at `at`.
@@ -378,23 +452,26 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
 /// takes a sharp edge between planes. `None` as [`ring`], or where the rounds there are not
 /// of one convexity.
 fn far_ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Ring> {
-    let bend = match corner.kind() {
-        CornerKind::Meet { bend: Some(bend) } => bend,
+    ring_of(body, plan, asks, corner, ring_bend(plan, corner)?)
+}
+
+/// The one bend of a corner that may be a ring of rounds ([`far_ring`], [`general`]'s net):
+/// a meeting's, or a turn's whose blended edges all bend one way; `None` elsewhere.
+fn ring_bend(plan: &Plan, corner: &Corner) -> Option<Bend> {
+    match corner.kind() {
+        CornerKind::Meet { bend: Some(bend) } => Some(bend),
         CornerKind::Turn => {
             let mut bends = corner.blended().iter().map(|&e| super::bend_of(plan, e));
             let first = bends.next()??;
-            if !bends.all(|b| b == Some(first)) {
-                return None;
-            }
-            first
+            bends.all(|b| b == Some(first)).then_some(first)
         }
-        _ => return None,
-    };
-    ring_of(body, plan, asks, corner, bend)
+        _ => None,
+    }
 }
 
 /// [`ring`] and [`far_ring`]: the corner's blended edges as rounds of their asks' radii, its
-/// other edges (none at a [`ring`]) as rounds of radius zero.
+/// other edges (none at a [`ring`]) as rounds of radius zero ([`ring_parts`]), its faces
+/// as quadrics where one at least is curved.
 fn ring_of(
     body: &Brep,
     plan: &Plan,
@@ -402,6 +479,66 @@ fn ring_of(
     corner: &Corner,
     bend: Bend,
 ) -> Option<Ring> {
+    let parts = ring_parts(body, plan, asks, corner, bend)?;
+    let surface = |f: FaceId| body.face(f).map(|x| plan.surface_of(f, x.surface()));
+    parts
+        .faces
+        .iter()
+        .find(|&&f| !surface(f).is_some_and(|s| matches!(s, Surface::Plane(_))))?;
+    let mut sides = Vec::with_capacity(parts.faces.len());
+    for &id in &parts.faces {
+        let face = body.face(id)?;
+        let q = Quadric::of(plan.surface_of(id, face.surface()), parts.at)?;
+        let form = if face_out(body, id)? > 0.0 {
+            q
+        } else {
+            q.turned()
+        };
+        sides.push(Side { id, form });
+    }
+    Some(Ring {
+        at: parts.at,
+        sides,
+        rounds: parts.rounds,
+        s: parts.s,
+    })
+}
+
+/// A corner's faces and rounds before their surfaces are read ([`ring_parts`]).
+struct Parts {
+    /// The vertex.
+    at: Point3,
+    /// The faces, each beside two of the rounds.
+    faces: Vec<FaceId>,
+    /// The rounds, their faces indices into `faces`.
+    rounds: Vec<Round>,
+    /// `1` at a convex corner, `-1` at a concave one.
+    s: f64,
+}
+
+/// `1` where `id`'s normal points out of the material (its front a void, its back a solid),
+/// `-1` where into it; `None` where its sides do not part solid and void.
+fn face_out(body: &Brep, id: FaceId) -> Option<f64> {
+    let face = body.face(id)?;
+    let solid = |side: FaceSide| face.shell(side).region().is_solid();
+    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => Some(1.0),
+        (true, false) => Some(-1.0),
+        _ => None,
+    }
+}
+
+/// The corner's blended edges as rounds of their asks' radii, its other edges as rounds of
+/// radius zero, whose rails are the edges themselves, and its faces: `None` where an edge
+/// is not between two faces or is closed, a face is not beside exactly two of the edges, a
+/// round's ask is not a circle of a radius, or there are fewer than three edges.
+fn ring_parts(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    bend: Bend,
+) -> Option<Parts> {
     let v = corner.vertex();
     let at = body.vertex(v).map(scx_brep::Vertex::point)?;
     let mut ids: Vec<FaceId> = Vec::new();
@@ -419,28 +556,15 @@ fn ring_of(
         }
         fins.push((e, [f0, f1]));
     }
-    let surface = |f: FaceId| body.face(f).map(|x| plan.surface_of(f, x.surface()));
-    ids.iter()
-        .find(|&&f| !surface(f).is_some_and(|s| matches!(s, Surface::Plane(_))))?;
     let n = fins.len();
     if n < 3 || ids.len() != n {
         return None;
     }
-    let mut sides = Vec::with_capacity(n);
+    // each face beside two of the rounds
     for &id in &ids {
-        // each face beside two of the rounds
         if fins.iter().filter(|(_, f)| f.contains(&id)).count() != 2 {
             return None;
         }
-        let face = body.face(id)?;
-        let q = Quadric::of(plan.surface_of(id, face.surface()), at)?;
-        let solid = |side: FaceSide| face.shell(side).region().is_solid();
-        let form = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-            (false, true) => q,
-            (true, false) => q.turned(),
-            _ => return None,
-        };
-        sides.push(Side { id, form });
     }
     let mut rounds = Vec::with_capacity(n);
     for (e, [f0, f1]) in fins {
@@ -475,9 +599,9 @@ fn ring_of(
         Bend::Convex => 1.0,
         Bend::Concave => -1.0,
     };
-    Some(Ring {
+    Some(Parts {
         at,
-        sides,
+        faces: ids,
         rounds,
         s,
     })
@@ -505,37 +629,9 @@ impl Ring {
     }
 
     /// How far along round `k`'s edge from the vertex the plane square to it holds `c`
-    /// (about the vertex): the pin's `along_edge`, Newton on the edge's parameter from the
-    /// vertex, clamped to its interval, at most [`STEPS`] steps, to `1e-3` of `tol`, then the
-    /// arc length to there (its bracket's middle, as wide as that). `None` where a step has
-    /// no slope.
+    /// (about the vertex): [`Round::along`].
     fn along_edge(&self, k: usize, c: Vec3, tol: f64) -> Option<f64> {
-        let round = self.rounds.get(k)?;
-        let target = self.at + c;
-        let (lo, hi) = (round.interval.min(), round.interval.max());
-        let t0 = round.start();
-        let mut t = t0;
-        for _ in 0..STEPS {
-            let j = round.curve.jet::<2>(t, Approach::Above);
-            let [d1, d2] = j.d;
-            let w = target - j.point;
-            let f = w.dot(d1);
-            let df = -d1.dot(d1) + w.dot(d2);
-            if !(df.abs() > 0.0) {
-                return None;
-            }
-            let step = f / df;
-            t = (t - step).clamp(lo, hi);
-            if !(step.abs() * d1.length() > 1e-3 * tol) {
-                break;
-            }
-        }
-        if t == t0 {
-            return Some(0.0);
-        }
-        let range = Extent1d::new(t.min(t0), t.max(t0))?;
-        let b = round.curve.length_bracket(range, 1e-3 * tol).ok()?;
-        Some(0.5 * (b.lower + b.upper))
+        self.rounds.get(k)?.along(self.at + c, tol)
     }
 
     /// The least setbacks (module docs, the pin's `curved_least`), in the order of the
@@ -839,6 +935,7 @@ pub(crate) fn curved_setbacks(
                 chosen: Length::from_mm(chosen),
                 faces: [s0.id, s1.id],
                 section: feet.map(|p| ring.at + p),
+                owed: None,
             },
             radius: r,
             centre: ring.at + centre,

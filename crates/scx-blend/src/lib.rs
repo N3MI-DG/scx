@@ -188,9 +188,10 @@ pub use chain::{Chain, Link, seam_continuation, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
-    EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetbackError, NamedFit, Order2Fill,
-    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SweptRefusal, TakenWhole, TurnChoice,
-    TurnKind, WallFoot, classify, least_setback, setbacks, vertex_least_setback,
+    CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
+    NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SweptRefusal,
+    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, setbacks,
+    vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

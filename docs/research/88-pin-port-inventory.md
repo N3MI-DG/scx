@@ -141530,3 +141530,99 @@ or new external dependency; determinism by plain f64 and `fmath`.
   `closed_arc_circle` and a conic's end on an axis, which the two modules do not test.
 - sampled: none. retries: none new; `lowest_in`, `meet_in` and `farthest_in` keep the pin's nine
   search starts (box middle, then corners), each answer checked. slow-downs: none.
+
+
+## PF6266 as built (12-21, setback-general-1, slice 1): least setbacks solved on the faces themselves
+- Case: a setback corner on faces no closed form takes. The convex rounds of `two_rotated_boxes` on its NURBS twin
+  refuse at each crossing (4 rounds, 4 sharp inside edges) in `clearing` (`NotPlanar`): the closed forms dispatch on
+  `Surface::Plane` (between planes) or on quadrics without sharp neighbours (`curved`). The pin refuses these corners
+  (`CornerUnsupported`), so this is an own design (t2 zzMU, zzPR).
+- Slice 1 (this): `corner::curved::general`. The ring is `curved`'s (`ring_parts`, now shared by both: each sharp edge
+  a round of radius 0, its rail the edge itself). On each face the rails of the two edges beside it cross where the
+  ball centres `P - s r n_i(P)` are also `Q - s r n_A(Q)` on the rounds' other faces: six equations in the parameters
+  of `P`, `Q_a`, `Q_b`, Newton from the vertex's feet (`Surface::invert`, certified), the Jacobian from second
+  derivatives (Weingarten), at most 60 steps (the pin's `STEPS`), to `1e-13` of the corner's size. Checked: every foot
+  in its surface's domain; no point of a ball's faces nearer its centre than its radius (certified `invert`, so a fold
+  or another sheet is refused); the station along the edge is `curved`'s `along_edge` (now `Round::along`, one copy).
+  Refusals are named (`SetbackError::NotRing`, `NoCrossing { face, why: CrossingMiss }`, `Exhausted`, `Stopped`).
+- Route choice, up front from the faces' planned surfaces (`general::takes`): all planes -> `clearing`; quadrics and
+  no sharp edge -> `curved`; anything else -> the faces. No NURBS face is read as a plane or a quadric.
+- Wired into `least_setback` (now on a budget and a stop) and so `vertex_least_setback` (the form's least). The
+  blend's own setbacks (`setbacks`, `hole`, `turn_hole`) are unchanged in this slice: their sections, springs and the
+  fill's `Neighbour` are still plane/quadric closed forms (slices 2-4), so a corner on NURBS faces still refuses
+  `NotPlanar` there, as on main.
+- Tests (scx-blend `all`): `two_rotated_boxes::the_convex_crossings_least_on_the_nurbs_twin_is_the_planes` (the 10
+  crossings, twin = planes' closed form); `corner::the_least_setback_on_nurbs_twins_is_the_planes_closed_form` (block
+  `r`, 60 deg prism closed form, on the twin and on a degree-elevated, knot-inserted copy);
+  `curved_setback::d_prism_least_on_its_nurbs_twins_is_the_quadrics` (the D prism's rational cylinder image, a
+  genuinely curved net, and its refined copy, against the quadrics' `curved_least`), each to `2e-3` of the
+  resolution (the station's Newton and its arc-length bracket).
+- Owed: Newton finds the crossing on the branch from the vertex; that no other crossing lies nearer is not proved, and
+  a foot in its surface's domain is not checked against the face's trim. Not tagged yet (Owed code asked of main).
+- retries: none. slow-downs: none on any built case (the closed forms' corners take the same path; the new route
+  runs only where main refused). pin-shape: none (own design). forgone: none. splits: none added.
+
+## PF6266 as built (12-21, setback-general-2, slice 2): setbacks and sections solved on the faces
+- `corner::setbacks` takes the general route where `general::takes` (after `curved_setbacks`, before `clearing`; the
+  same up-front choice as `least_setback`): `general::setbacks` gives each round's least, the far end's claim, the
+  default within the room and the asked or chosen setback as `curved_setbacks` does, and its section by
+  `Net::section`: Newton in the four parameters of the ball's feet on its two faces, the centre in the plane square to
+  the edge at the setback, seeded by the faces' certified nearest points to the tangent-plane centre; checked (feet
+  in domain, no nearer foot), and the ball's path `n_0 x n_1` along the edge to `tol / r`, else refused
+  `NoSection { why: Oblique }` (t2 zzPR: the contact circle is square to the path, not to the edge; oblique ends are
+  not built). A far corner on a face that is no quadric claims its own least (`general::far_claim`, `general::least`).
+- Holes: `setback_hole`/`hole` and `turn_hole` on such a corner compute the setbacks (their refusals first) and then
+  refuse `HoleError::Spring { why: SpringWhy::General }` (row PF6266): springs on a general face wait on the shape
+  law (t2 zzPR). The blend's corner route still refuses these corners up front (`planar`), as on main.
+- Owed: `CrossingNewton = 75` (pending; the crossing and section Newton, no Prove arm).
+- Tests: corner.rs `the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form`; curved_setback.rs
+  `d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics` (twin and refined, o = 0 and 1e3; asked 30/40 on the arc).
+- retries: none. slow-downs: none on built cases (route chosen up front; only corners main refused take it); `setbacks`
+  and a far claim there run without a budget (the public signature has none), bounded by STEPS per solve.
+- splits: `curved_setbacks`' far claim still reads 0 for a far corner on a free-form face (`claim`), where the general
+  route solves it; the gap is in the quadric route (row asked).
+- setback-general-3 (12-21): `general::far_claim` decides up front that the far corner is a ring (`curved::ring_bend`
+  and `ring_parts`, as `curved::far_ring`); other far corners claim as beside quadrics (0), so a plan corner of one
+  round no longer refuses the near corner `NotRing`. t2 1221zzSC: the public queries report what they owe
+  (`EdgeSetback::owed`, new `LeastSetback { length, owed }` from `least_setback` and `vertex_least_setback`:
+  `Some(CrossingNewton)` on the general route in Prove and Sample alike, `None` from the closed forms); the crossing
+  and section solves read points from the vertex, held to `1e-13` (residual) and `1e-9` (nearer foot) of the corner's
+  size (largest radius, at least 1) plus `ROUNDING = 64 eps` of the vertex's distance from the origin (was `1e-13` and
+  `1e-9` of the larger of the size and the vertex's coordinates: 1e-4 and 1 mm at 1e9). Tests:
+  curved_setback.rs `a_slanted_flat_s_round_ends_oblique_and_is_refused` (`NoSection { Oblique }` on the ellipse);
+  `setback_hole`/`hole` and `turn_hole` now refuse `Spring { why: General }` up front (after `curved_setbacks`,
+  before `setbacks`), and the blend maps that refusal to the route's `ViaSetback` (as BL14g's unsupported holes), so
+  corners main refused keep main's refusal and cost: `sphere_box_seam_corner::a_corner_rule_holds_whichever_seam_
+  piece_it_was_asked_on` (AskedSetback) and `arc_side_turn::a_short_arc_whose_band_vanishes_between_two_turns_is_
+  refused_at_the_route` (NotPlanar; slice 2 as handed over gave `Fill(Hole(Setback(TooLong)))` there) unchanged.
+- setback-general-4 (12-22, t2 1221zzTK):
+  - Metered: `corner::setbacks` takes a budget and a stop, as `least_setback` does (source-breaking, no caller outside
+    scx-blend). The holes read `closed_setbacks`, which never solves on the faces.
+  - Coordinates: each face's surface and each round's edge is moved to the vertex before it is read, instead of
+    subtracting the vertex from a point evaluated in the body's place. No allowance grows with the distance from the
+    origin any more.
+  - Acceptance is apart from Newton's stopping target: each check is held to the body's resolution for that round's
+    own radius, what the arithmetic may be out by (`Side::strays`: reach, knot span, weights' ratio, sine between the
+    partials; an estimate) charged inside it, else `CrossingMiss::Unresolved`. A ball's two faces must be at its radius,
+    neither nearer nor farther.
+  - Station: `Round::station` needs Newton settled in the edge's interval and the target in the square plane; ends and
+    knots are read on the side walked from the vertex. The closed forms keep the pin's clamped `along` (a target past
+    the end reads the whole edge).
+  - Membership: each crossing on its trimmed face (`scx_bodyq::point_on_face`), the ball's other contact on its face
+    where the round's least is taken (at the nearer crossing it may lie past that face's edge: the rotated cubes), a rail's meeting with a sharp edge
+    on that edge between its ends: `OffFace`, `OffEdge`.
+  - Path: contact normals the same or opposed, as near as they are known, refuse `NoPath` before obliquity is read.
+  - A crossing within `1e-3` of the resolution of the vertex along a round claims nothing of it (was: any positive
+    rounding).
+  - Tests: `general/tests.rs` (station past an end, at a knot; a small ball and a nearer sheet; unresolved contacts;
+    contact normals); curved_setback.rs `a_crossing_in_a_hole_of_its_face_is_refused`,
+    `a_rail_past_the_end_of_a_sharp_edge_is_refused` (its leasts in closed form),
+    `a_far_contact_in_a_hole_where_the_least_is_taken_is_refused`, `the_setback_queries_a_million_kilometres_off_are_those_at_the_origin`
+    (the queries only, on the plan made at the origin: `plan` itself refuses the body at 1e9, `Stalled`, asserted).
+  - Pin (784a872481), the slanted disc of `a_slanted_flat_s_round_ends_oblique_and_is_refused`: ellipse and arc rounded
+    1, chord sharp, builds mitred (volume 1992.560768); with a setback of 1.5 or 3 at the corner it refuses
+    (`CornerRefused`), as it does with the flat upright. All three edges rounded with a setback of 3 build, 1990.325413.
+  - slow-downs: per corner solved here, a moved copy of each face's surface (a procedural surface's net is built
+    again), one more certified nearest point and a trim read per foot. Not measured; main refuses these corners.
+  - splits: `along` (closed forms, clamped) and `station` (solved on the faces, refused) answer differently past an
+    edge's end.

@@ -20,8 +20,9 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, SectionForm, SetBack, SetbackError, Size,
-    SpringForm, least_setback, plan, setback_fill, setback_hole, setbacks,
+    BlendAsk, BlendOptions, Corner, CrossingMiss, CurvedFace, EdgeSetback, FillMade, HoleError,
+    LeastSetback, PlanError, SectionForm, SetBack, SetbackError, Size, SpringForm, SpringWhy,
+    TraceError, least_setback, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
@@ -30,8 +31,10 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -188,6 +191,8 @@ fn d_prism_setbacks_are_one_and_a_half_radii_with_their_feet() {
             &prism.asks,
             prism.corner(),
             &BlendOptions::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
         )
         .unwrap();
         assert_eq!(sets.len(), 3);
@@ -250,6 +255,8 @@ fn d_prism_room_is_measured_along_the_edges() {
             &prism.asks,
             prism.corner(),
             &prism.opts(asked),
+            &mut Budget::unlimited(),
+            &Stop::new(),
         )
     };
     let arc = 10.0 * (2.0 * PI - 2.0 * fmath::acos(0.4));
@@ -444,12 +451,25 @@ fn d_prism_least_setback_is_its_rounds_largest_least() {
             &prism.asks,
             prism.corner(),
             &BlendOptions::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
         )
         .unwrap();
         let want = sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max);
-        let got = least_setback(&prism.body, &prism.plan, &prism.asks, prism.corner())
-            .unwrap()
-            .mm();
+        let got = least_setback(
+            &prism.body,
+            &prism.plan,
+            &prism.asks,
+            prism.corner(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            got.owed, None,
+            "at {o}: the quadrics' closed form owes nothing"
+        );
+        let got = got.length.mm();
         assert!(want > 0.0 && got == want, "at {o}: {got} != {want}");
     }
 }
@@ -496,6 +516,7 @@ fn vertex_at(body: &Brep, q: Point3) -> scx_brep::VertexId {
 fn least_at(body: &Brep, q: Point3, r: f64) -> f64 {
     with_cx(|cx| scx_blend::vertex_least_setback(body, vertex_at(body, q), mm(r), cx))
         .unwrap()
+        .length
         .mm()
 }
 
@@ -587,6 +608,547 @@ fn least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc() {
         assert!((got - want).abs() <= within, "{r}: {got} != {want}");
         if let Some(pin) = pin {
             assert!((got - pin).abs() <= 1e-11 * pin, "{r}: {got} != pin {pin}");
+        }
+    }
+}
+
+/// `body`'s NURBS twin ([`scx_bodyq::nurbs_twin`]), each image then degree-elevated once in
+/// `u` where `refine`: the same surfaces in other nets, so a route that read a net's control
+/// points rather than its geometry would answer differently. (A knot inserted as well, or the
+/// block's elevated twin, the plan's rail trace refuses `KnotLine` before any corner is
+/// reached: a separate row.)
+pub(crate) fn refined_twin(body: &Brep, refine: bool) -> Brep {
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Surface;
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    if !refine {
+        return twin;
+    }
+    let ids: Vec<_> = twin.faces().map(scx_brep::Face::id).collect();
+    let mut draft = twin.edit();
+    for id in ids {
+        let Some(rec) = draft.face_mut(id) else {
+            continue;
+        };
+        let Surface::Nurbs(n) = &rec.surface else {
+            continue;
+        };
+        let m = n.elevate(ParamAxis::U, 1).unwrap();
+        rec.surface = Surface::Nurbs(std::sync::Arc::new(m));
+    }
+    let doc = Document::with_resolution(twin.resolution());
+    draft.finish(&doc).unwrap().0
+}
+
+/// Row `PF6266` (slice 1): the D prism's corner on its NURBS twin (the cylinder an exact
+/// rational image, genuinely curved) and on a refined copy of that twin, its least solved
+/// on the nets themselves, is the quadrics' (`curved_least`, the pin's closed-form route,
+/// checked against the setbacks above), at the origin and far from it: the station is found
+/// to `1e-3` of the resolution in a bracket as wide, so to `2e-3` of it.
+#[test]
+fn d_prism_least_on_its_nurbs_twins_is_the_quadrics() {
+    for o in [0.0, 1.0e3] {
+        let prism = Prism::new(o);
+        let least = |body: &Brep, label: &str| {
+            let plan = plan(
+                body,
+                &prism.asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label} at {o}: {e:?}"));
+            let v = p(o + 4.0, o + SQRT84, o + 10.0);
+            let corner = plan
+                .corners()
+                .iter()
+                .find(|c| {
+                    body.vertex(c.vertex())
+                        .is_some_and(|x| (x.point() - v).length() < 1e-6)
+                })
+                .unwrap();
+            least_setback(
+                body,
+                &plan,
+                &prism.asks,
+                corner,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label} at {o}: {e:?}"))
+        };
+        let want = least(&prism.body, "quadrics");
+        assert_eq!(
+            want.owed, None,
+            "at {o}: the quadrics' closed form owes nothing"
+        );
+        let want = want.length.mm();
+        let tol = Document::default().resolution().approx().mm();
+        for refine in [false, true] {
+            let got = least(
+                &refined_twin(&prism.body, refine),
+                if refine { "refined" } else { "twin" },
+            );
+            // solved on the nets: a sampled crossing, reported as such (t2 review 1221zzSC)
+            assert_eq!(
+                got.owed,
+                Some(Owed::CrossingNewton),
+                "at {o}, refined {refine}"
+            );
+            let got = got.length.mm();
+            assert!(
+                want > 0.0 && (got - want).abs() <= 2e-3 * tol,
+                "at {o}, refined {refine}: {got} on the nets, {want} on the quadrics"
+            );
+        }
+    }
+}
+
+/// Row `PF6266` (slice 2): the D prism's setbacks on its NURBS twin and on a refined copy,
+/// solved on the nets themselves (the least, the far end's claim, the default within the
+/// room, and the ball's feet in the plane square to the edge), are the quadrics'
+/// (`d_prism_setbacks_are_one_and_a_half_radii_with_their_feet`): the leasts to `2e-3` of
+/// the resolution (a station's Newton and bracket), the chosen setbacks (each its default)
+/// alike, and the feet to `2e-3` of it more (the station along the edge, then Newton to
+/// `1e-13` of the corner's size). An asked setback is held to the same room: 30 along the
+/// arc is taken, 40 refused naming the same largest. The hole there refuses its springs on
+/// the nets (`SpringWhy::General`): not built yet, refused up front.
+#[test]
+fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
+    let tol = Document::default().resolution().approx().mm();
+    for o in [0.0, 1.0e3] {
+        let prism = Prism::new(o);
+        let want = setbacks(
+            &prism.body,
+            &prism.plan,
+            &prism.asks,
+            prism.corner(),
+            &BlendOptions::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let too_long = |plan: &scx_blend::Plan, body: &Brep| {
+            let corner = corner_at(plan, body, prism.corner().vertex());
+            setbacks(
+                body,
+                plan,
+                &prism.asks,
+                corner,
+                &prism.opts(&[(2, 40.0)]),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let Err(SetbackError::TooLong { largest, .. }) = too_long(&prism.plan, &prism.body) else {
+            panic!("at {o}: 40 along the arc is not refused on the quadrics");
+        };
+        for refine in [false, true] {
+            let label = format!("at {o}, refined {refine}");
+            let body = refined_twin(&prism.body, refine);
+            let plan = plan(
+                &body,
+                &prism.asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let corner = corner_at(&plan, &body, prism.corner().vertex());
+            let got = setbacks(
+                &body,
+                &plan,
+                &prism.asks,
+                corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_eq!(got.len(), want.len(), "{label}");
+            for w in &want {
+                let g = got.iter().find(|g| g.edge == w.edge).unwrap();
+                for (what, a, b) in [
+                    ("least", g.least.mm(), w.least.mm()),
+                    ("default", g.default.mm(), w.default.mm()),
+                    ("chosen", g.chosen.mm(), w.chosen.mm()),
+                ] {
+                    assert!(
+                        (a - b).abs() <= 2e-3 * tol,
+                        "{label}, edge {:?}: {what} {a} on the nets, {b} on the quadrics",
+                        w.edge
+                    );
+                }
+                assert_eq!(g.faces, w.faces, "{label}");
+                assert_eq!(
+                    (w.owed, g.owed),
+                    (None, Some(Owed::CrossingNewton)),
+                    "{label}"
+                );
+                for (a, b) in g.section.iter().zip(&w.section) {
+                    assert!(
+                        (*a - *b).length() <= 4e-3 * tol + 1e-9 * (1.0 + o.abs()),
+                        "{label}, edge {:?}: foot {a:?} on the nets, {b:?} on the quadrics",
+                        w.edge
+                    );
+                }
+            }
+            let arc = prism.opts(&[(2, 30.0)]);
+            let taken = setbacks(
+                &body,
+                &plan,
+                &prism.asks,
+                corner,
+                &arc,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert!(
+                taken
+                    .iter()
+                    .any(|s| s.edge == prism.edges[2] && (s.chosen.mm() - 30.0).abs() < 1e-12),
+                "{label}: 30 along the arc"
+            );
+            match too_long(&plan, &body) {
+                Err(SetbackError::TooLong { largest: l, .. }) => assert!(
+                    (l.mm() - largest.mm()).abs() <= 4e-3 * tol,
+                    "{label}: room {} on the nets, {} on the quadrics",
+                    l.mm(),
+                    largest.mm()
+                ),
+                other => panic!("{label}: 40 along the arc gave {other:?}"),
+            }
+            match setback_hole(&body, &plan, &prism.asks, corner, &BlendOptions::default()) {
+                Err(HoleError::Spring {
+                    why: SpringWhy::General,
+                    ..
+                }) => {}
+                other => panic!("{label}: the hole gave {other:?}"),
+            }
+        }
+    }
+}
+
+/// The disc of radius 10, 10 high, less the half-space past the plane through `(4, 0, 0)`
+/// leaning 20 degrees off upright (`x = 4 - z tan 20°`), and its corner where the top, the
+/// slanted flat and the cylinder meet.
+fn slanted() -> (Brep, Point3) {
+    let (sin, cos) = fmath::sin_cos(20_f64.to_radians());
+    let along = Vec3::new(cos, 0.0, sin);
+    let lean = Vec3::new(-sin, 0.0, cos);
+    let disc = with_cx(|cx| scx_make::cylinder(&up(p(0.0, 0.0, 0.0)), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let from = p(4.0, -50.0, 0.0) - lean * 50.0;
+    let cut = with_cx(|cx| {
+        scx_make::block(
+            &Frame::new(from, lean, along).unwrap(),
+            [mm(50.0), mm(100.0), mm(100.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&disc, &cut, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let flat_x = 4.0 - 10.0 * sin / cos;
+    let top = p(flat_x, (100.0 - flat_x * flat_x).sqrt(), 10.0);
+    (body, top)
+}
+
+/// Row `PF6266` (slice 2, t2 review zzPR): an oblique end, refused. The disc of radius 10, 10
+/// high, less the half-space past the plane through `(4, 0, 0)` leaning 20 degrees off upright
+/// (`x = 4 - z tan 20°`): at the top corner, where the top, the slanted flat and the cylinder
+/// meet, the slanted edge (an arc of an ellipse) and the top's arc are rounded 1 and the top's
+/// chord is left sharp, so the corner is solved on its faces ([`setbacks`]' general route,
+/// beside quadrics with an edge left sharp). Along the ellipse the flat's normal has a part
+/// about the cylinder's axis, so the ball's foot on the cylinder is turned off the edge's
+/// point about the axis and its path (square to both feet's normals) leaves the edge's tangent:
+/// its contact circle at the setback is not in the plane square to the edge, which this route
+/// does not build (`CrossingMiss::Oblique`, naming the ellipse), rather than an end section
+/// read in the wrong plane.
+#[test]
+fn a_slanted_flat_s_round_ends_oblique_and_is_refused() {
+    let (body, top) = slanted();
+    let v = vertex_at(&body, top);
+    // the edges at the corner: the ellipse runs down to the foot, the top's arc leaves the
+    // flat's line `x = 4 - 10 tan 20°`, the top's chord (left sharp) stays on it
+    let (mut ellipse, mut arc) = (None, None);
+    for e in body.edges().filter(|e| e.ends().contains(&v)) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let mid = curve.point(0.5 * (interval.min() + interval.max()));
+        if mid.z < 10.0 - 1e-6 {
+            ellipse = Some(e.id());
+        } else if (mid.x - top.x).abs() > 1e-6 {
+            arc = Some(e.id());
+        }
+    }
+    let (ellipse, arc) = (ellipse.unwrap(), arc.unwrap());
+    let asks = [ask(ellipse, 1.0), ask(arc, 1.0)];
+    let plan = plan(
+        &body,
+        &asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let corner = corner_at(&plan, &body, vertex_at(&body, top));
+    match setbacks(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Err(SetbackError::NoSection {
+            edge,
+            why: CrossingMiss::Oblique,
+        }) => assert_eq!(edge, ellipse),
+        other => panic!("the slanted corner gave {other:?}"),
+    }
+}
+
+/// The corner of `plan` at `vertex` of `body`.
+fn corner_at<'a>(plan: &'a scx_blend::Plan, body: &Brep, vertex: scx_brep::VertexId) -> &'a Corner {
+    plan.corners()
+        .iter()
+        .find(|c| c.vertex() == vertex && body.vertex(vertex).is_some())
+        .expect("the corner")
+}
+
+/// The chord and the arc of the top rounded `r` and the third edge left sharp at the corner
+/// `at` of `body`, a disc of radius 10 less a flat: the least setback there, solved on the
+/// faces (a sharp edge beside a quadric), and the setbacks.
+#[allow(clippy::type_complexity)]
+fn beside_a_sharp_edge(
+    body: &Brep,
+    r: f64,
+    at: Point3,
+) -> (
+    Result<LeastSetback, SetbackError>,
+    Result<Vec<EdgeSetback>, SetbackError>,
+) {
+    let asks = [p(at.x, 0.0, at.z), p(-10.0, 0.0, at.z)].map(|q| ask(edge_at(body, q), r));
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let tol = Document::default().resolution().approx();
+    let plan = plan(body, &asks, tol, &mut budget, &stop).unwrap();
+    let corner = corner_at(&plan, body, vertex_at(body, at));
+    let least = least_setback(body, &plan, &asks, corner, &mut budget, &stop);
+    let opts = BlendOptions::default();
+    let sets = setbacks(body, &plan, &asks, corner, &opts, &mut budget, &stop);
+    (least, sets)
+}
+
+/// Asserts both of [`beside_a_sharp_edge`]'s answers refuse for `why`.
+fn refused_for(body: &Brep, r: f64, at: Point3, why: CrossingMiss) {
+    let (least, sets) = beside_a_sharp_edge(body, r, at);
+    for got in [least.map(|_| ()), sets.map(|_| ())] {
+        assert!(
+            matches!(got, Err(SetbackError::NoCrossing { why: w, .. }) if w == why),
+            "{got:?} is not {why:?}"
+        );
+    }
+}
+
+/// Row `PF6266` (t2 review 1221zzTK): a crossing in a hole of its face is refused. The D prism,
+/// its chord and arc rounded 2 and its upright left sharp: the rails on the top cross at
+/// `(2, √60)`, both balls below there, so the chord's least is `√84 - √60` and the arc's `10`
+/// times the angle between that point and `V` about the axis, the larger. A bore of radius 0.3
+/// through the top there leaves the crossing on the top's plane and off its face.
+#[test]
+fn a_crossing_in_a_hole_of_its_face_is_refused() {
+    let tol = Document::default().resolution().approx().mm();
+    let whole = d_prism(0.0);
+    let v = p(4.0, SQRT84, 10.0);
+    let y = 60.0_f64.sqrt();
+    let (least, sets) = beside_a_sharp_edge(&whole, 2.0, v);
+    let least = least.unwrap();
+    assert_eq!(least.owed, Some(Owed::CrossingNewton));
+    let want = 10.0 * (fmath::atan2(y, 2.0) - fmath::atan2(SQRT84, 4.0));
+    assert!(want > SQRT84 - y);
+    assert!(
+        (least.length.mm() - want).abs() <= 2e-3 * tol,
+        "{} is not {want}",
+        least.length.mm()
+    );
+    assert_eq!(sets.unwrap().len(), 2);
+    let bore = with_cx(|cx| scx_make::cylinder(&up(p(2.0, y, -1.0)), mm(0.3), mm(12.0), cx))
+        .unwrap()
+        .body;
+    let bored = with_cx(|cx| boolean(&whole, &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    refused_for(&bored, 2.0, v, CrossingMiss::OffFace);
+}
+
+/// Row `PF6266` (t2 review 1221zzTK): where a round's least is taken, its ball's contact with
+/// its other face is held to that face, trimmed. The corner of
+/// [`a_crossing_in_a_hole_of_its_face_is_refused`]: the chord's ball at its least, about
+/// `(2, √60, 8)`, touches the top at the crossing and the flat at `(4, √60, 8)`. A blind bore of
+/// radius 0.3 into the flat there leaves the crossing on the top's face and that contact off
+/// the flat's.
+#[test]
+fn a_far_contact_in_a_hole_where_the_least_is_taken_is_refused() {
+    let y = 60.0_f64.sqrt();
+    let into = Frame::new(
+        p(3.5, y, 8.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let bore = with_cx(|cx| scx_make::cylinder(&into, mm(0.3), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let bored = with_cx(|cx| boolean(&d_prism(0.0), &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    refused_for(&bored, 2.0, p(4.0, SQRT84, 10.0), CrossingMiss::OffFace);
+}
+
+/// Row `PF6266` (t2 review 1221zzTK): a rail that meets a sharp edge's curve past the edge's
+/// end is refused. On the slanted disc with the chord and the arc rounded and the ellipse left
+/// sharp, the chord's rail on the flat runs `r / tan 55°` below the top (the material's angle
+/// there is 110 degrees). With the ellipse divided about 1.06 below the top, the edge at the
+/// corner ends there while both its faces run on: a round of 2, whose rail is 1.4 down, is
+/// refused, and one of 0.5, 0.35 down, has the undivided body's least.
+///
+/// That least is in closed form: both balls are at the chord's rail's crossing with the arc's
+/// on the top, `(x, √((10 - r)² - x²))` with `x` the rail's (`r` under the top and `r` in from
+/// the flat), and the chord's round, the longer, clears there. At the ellipse, the chord's
+/// ball touches the top's plane outside the disc for `r = 2` (`10.02` from the axis): the
+/// nearer crossing's far contact, which is not held to its face.
+#[test]
+fn a_rail_past_the_end_of_a_sharp_edge_is_refused() {
+    let tol = Document::default().resolution().approx().mm();
+    let (whole, top) = slanted();
+    let least = |body: &Brep, r: f64| beside_a_sharp_edge(body, r, top).0.unwrap().length.mm();
+    let (sin, cos) = fmath::sin_cos(20_f64.to_radians());
+    let closed = |r: f64| {
+        let x = 4.0 - (10.0 - r) * sin / cos - r / cos;
+        let y = ((10.0 - r) * (10.0 - r) - x * x).sqrt();
+        let arc = 10.0 * (fmath::atan2(y, x) - fmath::atan2(top.y, top.x));
+        assert!(top.y - y > arc, "the chord's round clears last");
+        top.y - y
+    };
+    let got = least(&whole, 2.0);
+    assert!(
+        (got - closed(2.0)).abs() <= 2e-3 * tol,
+        "{got} is not {}",
+        closed(2.0)
+    );
+    // the edge at the corner that runs down to the foot
+    let v = vertex_at(&whole, top);
+    let ellipse = whole
+        .edges()
+        .find(|e| {
+            let foot = |w| whole.vertex(w).is_some_and(|w| w.point().z.abs() < 1e-6);
+            e.ends().contains(&v) && e.ends().into_iter().any(foot)
+        })
+        .unwrap()
+        .id();
+    let EdgeShape::Curve { curve, interval } = whole.edge(ellipse).unwrap().shape() else {
+        panic!("the ellipse has a curve");
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let down = if curve.point(lo).z > curve.point(hi).z {
+        0.1
+    } else {
+        0.9
+    };
+    let mut draft = whole.edit();
+    draft.split_edge(ellipse, lo + (hi - lo) * down).unwrap();
+    let divided = draft.finish(&Document::default()).unwrap().0;
+    refused_for(&divided, 2.0, top, CrossingMiss::OffEdge);
+    for body in [&whole, &divided] {
+        let got = least(body, 0.5);
+        assert!(
+            (got - closed(0.5)).abs() <= 2e-3 * tol,
+            "{got} is not {}",
+            closed(0.5)
+        );
+    }
+}
+
+/// Row `PF6266` (t2 review 1221zzTK): the setback queries far from the origin, **not the whole
+/// public path**: [`plan()`] itself refuses this body 1e9 off (`TraceError::Stalled`, asserted
+/// here), so no blend is built there, and the queries are given the plan made at the origin,
+/// the moved body keeping its edges' and faces' ids. The crossing with the known least of
+/// [`a_crossing_in_a_hole_of_its_face_is_refused`] and its section feet, at the origin and
+/// moved `1e9` along each axis, where the body's coordinates are held to about `1.2e-7`: the
+/// solve works from the corner, so the answers move by the coordinates' own rounding alone
+/// (six of it: each foot reads two faces and an edge). The rounds' feet are the balls' in
+/// closed form: the chord's ball at its setback `3` (`1.5 r`) is at `(2, √84 - 3, 8)`.
+#[test]
+fn the_setback_queries_a_million_kilometres_off_are_those_at_the_origin() {
+    let tol = Document::default().resolution().approx().mm();
+    let y = 60.0_f64.sqrt();
+    let want = 10.0 * (fmath::atan2(y, 2.0) - fmath::atan2(SQRT84, 4.0));
+    for o in [0.0, 1.0e9] {
+        let held = 6.0 * f64::EPSILON * o;
+        let here = d_prism(0.0);
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let asks = [p(4.0, 0.0, 10.0), p(-10.0, 0.0, 10.0)].map(|q| ask(edge_at(&here, q), 2.0));
+        let res = Document::default().resolution().approx();
+        let planned = plan(&here, &asks, res, &mut budget, &stop).unwrap();
+        let mut draft = here.edit();
+        let doc = Document::default();
+        let shift = Affine::translation(Vec3::new(o, o, o));
+        draft.transform(&shift, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        // the public path stops here at 1e9: when it no longer does, plan the moved body
+        match plan(&body, &asks, res, &mut budget, &stop) {
+            Ok(_) => assert!(
+                o == 0.0,
+                "the plan is made at {o}: plan the moved body here"
+            ),
+            Err(PlanError::Trace {
+                cause: TraceError::Stalled { .. },
+                ..
+            }) if o > 0.0 => {}
+            Err(e) => panic!("at {o}: {e:?}"),
+        }
+        let v = p(o + 4.0, o + SQRT84, o + 10.0);
+        let corner = planned
+            .corners()
+            .iter()
+            .find(|c| {
+                body.vertex(c.vertex())
+                    .is_some_and(|x| (x.point() - v).length() < tol)
+            })
+            .unwrap_or_else(|| panic!("at {o}: no corner"));
+        let least = least_setback(&body, &planned, &asks, corner, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("at {o}: {e:?}"));
+        assert!(
+            (least.length.mm() - want).abs() <= 2e-3 * tol + held,
+            "at {o}: {} is not {want}",
+            least.length.mm()
+        );
+        let opts = BlendOptions::default();
+        let sets = setbacks(&body, &planned, &asks, corner, &opts, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("at {o}: {e:?}"));
+        let chord = &sets[0];
+        assert!((chord.chosen.mm() - 3.0).abs() <= 1e-9, "at {o}");
+        for want in [
+            p(o + 2.0, o + SQRT84 - 3.0, o + 10.0),
+            p(o + 4.0, o + SQRT84 - 3.0, o + 8.0),
+        ] {
+            assert!(
+                chord
+                    .section
+                    .iter()
+                    .any(|x| (*x - want).length() <= 4e-3 * tol + held),
+                "at {o}: {:?} has not {want:?}",
+                chord.section
+            );
         }
     }
 }

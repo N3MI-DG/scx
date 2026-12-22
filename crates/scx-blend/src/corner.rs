@@ -5397,6 +5397,21 @@ pub struct EdgeSetback {
     pub faces: [FaceId; 2],
     /// The rail ends at the chosen distance, on each support: the hole's corners there.
     pub section: [Point3; 2],
+    /// The proof owed for `least` and `section`: `None` from a closed form (between planes,
+    /// beside quadrics), [`Owed::CrossingNewton`] where they were solved on the faces
+    /// themselves (row `PF6266`, a pending site: Prove and Sample take the same solve and
+    /// report it alike), so a caller can tell a sampled setback from a proved one.
+    pub owed: Option<Owed>,
+}
+
+/// The least setback at a corner ([`least_setback`], [`vertex_least_setback`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeastSetback {
+    /// The largest of the corner's rounds' leasts.
+    pub length: Length,
+    /// The proof owed for it, as [`EdgeSetback::owed`]: `None` from a closed form,
+    /// [`Owed::CrossingNewton`] where the crossings were solved on the faces themselves.
+    pub owed: Option<Owed>,
 }
 
 /// Why [`setbacks`] gives no distances.
@@ -5468,6 +5483,87 @@ pub enum SetbackError {
         /// The edge beside it.
         beside: EdgeId,
     },
+    /// At a corner solved on its faces (row `PF6266`), its edges and faces are not a ring:
+    /// each face beside two of its edges, each edge between two faces, the rounds circles
+    /// of a radius and of one convexity.
+    NotRing {
+        /// The corner's vertex.
+        vertex: VertexId,
+    },
+    /// At a corner solved on its faces (row `PF6266`), the rails beside `face` were not
+    /// found crossing on it, or the crossing found failed a check.
+    NoCrossing {
+        /// The face.
+        face: FaceId,
+        /// The step that failed.
+        why: CrossingMiss,
+    },
+    /// At a corner solved on its faces (row `PF6266`), the end of the round along `edge` at
+    /// its setback (its ball's feet in the plane square to the edge) was not found, or failed
+    /// a check: [`CrossingMiss::Oblique`] where the ball's path there is not along the edge.
+    NoSection {
+        /// The round's edge.
+        edge: EdgeId,
+        /// The step that failed.
+        why: CrossingMiss,
+    },
+    /// The work budget ran out.
+    Exhausted(Exhausted),
+    /// The caller stopped the operation.
+    Stopped,
+}
+
+/// Why the rails beside a face were not found crossing on it ([`SetbackError::NoCrossing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CrossingMiss {
+    /// The vertex has no foot on a surface there.
+    NoFoot,
+    /// A surface has no normal at a step, or the step's equations are singular.
+    Singular,
+    /// Newton did not settle within its steps.
+    NotFound,
+    /// A foot lies outside its surface's domain.
+    OffDomain,
+    /// A point of a ball's face lies nearer its centre than its radius: the contact found
+    /// is not the ball's (a fold, or another sheet of the face).
+    NearerFoot,
+    /// A ball's centre has no station on its round's edge.
+    NoStation,
+    /// The ball's path at a round's end is not along its edge: its contact circle is not in
+    /// the plane square to the edge there (an oblique end), which the section does not take.
+    Oblique,
+    /// The contact normals at a round's end are the same or opposed, so the ball's path has
+    /// no direction there.
+    NoPath,
+    /// A ball's contact lies on its face's surface but off the face: past an edge, or in a
+    /// hole.
+    OffFace,
+    /// The point where a rail meets an edge left sharp lies on the edge's curve or its faces'
+    /// surfaces but not on the edge: past an end of it.
+    OffEdge,
+    /// The arithmetic cannot decide a check: what a point or a normal read there may be out
+    /// by is not under the body's resolution, or the round is no larger than it.
+    Unresolved,
+}
+
+impl CrossingMiss {
+    /// What failed, in words.
+    const fn says(self) -> &'static str {
+        match self {
+            Self::NoFoot => "a point has no foot on a face",
+            Self::Singular => "a step is singular",
+            Self::NotFound => "Newton did not settle",
+            Self::OffDomain => "a foot lies off its surface",
+            Self::NearerFoot => "a face comes nearer a ball than its radius",
+            Self::NoStation => "a ball has no station on its edge",
+            Self::Oblique => "the ball's path is not along the edge",
+            Self::NoPath => "the ball's path has no direction",
+            Self::OffFace => "a contact lies off its face",
+            Self::OffEdge => "a rail passes the end of the sharp edge",
+            Self::Unresolved => "the arithmetic cannot decide it",
+        }
+    }
 }
 
 impl SetbackError {
@@ -5479,6 +5575,8 @@ impl SetbackError {
                 ErrorKind::Refused
             }
             Self::Size { cause, .. } => cause.kind(),
+            Self::Exhausted(e) => e.kind(),
+            Self::Stopped => ErrorKind::Cancelled,
             _ => ErrorKind::Unsupported,
         }
     }
@@ -5515,6 +5613,22 @@ impl fmt::Display for SetbackError {
                 f,
                 "the round along the edge never clears the rail of the neighbouring edge"
             ),
+            Self::NotRing { .. } => write!(
+                f,
+                "the corner's edges and faces are not a ring of rounds of one convexity"
+            ),
+            Self::NoCrossing { why, .. } => write!(
+                f,
+                "the rails beside the face were not found crossing on it: {}",
+                why.says()
+            ),
+            Self::NoSection { why, .. } => write!(
+                f,
+                "the round's end along the edge was not found on its faces: {}",
+                why.says()
+            ),
+            Self::Exhausted(_) => write!(f, "the work budget ran out"),
+            Self::Stopped => write!(f, "the operation was stopped"),
         }
     }
 }
@@ -5612,8 +5726,36 @@ fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, S
 /// [`SetbackError::NotLine`], [`SetbackError::NotPlanar`] and [`SetbackError::FaceCorner`]
 /// where the closed form does not hold; [`SetbackError::NoSize`] for a round the plan does
 /// not hold; [`SetbackError::TooShort`] for an asked setback under the least, and
-/// [`SetbackError::TooLong`] for one past the edge's room ([`room`]).
+/// [`SetbackError::TooLong`] for one past the edge's room ([`room`]). On faces neither
+/// closed form takes, solved on the faces (row `PF6266`, as [`least_setback`]) on `budget` and
+/// polling `stop`: [`SetbackError::NotRing`], [`SetbackError::NoCrossing`],
+/// [`SetbackError::NoSection`], [`SetbackError::Exhausted`] and [`SetbackError::Stopped`].
 pub fn setbacks(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EdgeSetback>, SetbackError> {
+    // on faces neither closed form takes (a NURBS face, a torus, a quadric beside a sharp
+    // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
+    // `least_setback` chooses
+    if curved::general::takes(body, plan, corner) {
+        return curved::general::setbacks(body, plan, asks, corner, opts, budget, stop);
+    }
+    closed_setbacks(body, plan, asks, corner, opts)
+}
+
+/// [`setbacks`] in closed form, between planes or beside quadrics: what a hole reads, whose
+/// springs are built on no other face. On the faces [`setbacks`] solves on it refuses
+/// ([`SetbackError::NotPlanar`]) and solves nothing.
+///
+/// # Errors
+///
+/// As [`setbacks`], less the solve's.
+pub(crate) fn closed_setbacks(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -5683,6 +5825,7 @@ pub fn setbacks(
             chosen: Length::from_mm(chosen),
             faces,
             section: [p0, p1],
+            owed: None,
         });
     }
     Ok(out)
@@ -5695,21 +5838,43 @@ pub fn setbacks(
 /// beside a curved face its own (`curved`, the pin's `curved_least`), else the closed form
 /// for plane rounds on line edges ([`clearing`]; the pin's app `setback_minimum`: a rail
 /// `r tan(psi / 2)` from its edge, the rails of edges at `alpha` on a face, `d1` and `d2`
-/// from them, crossing `(d2 + d1 cos alpha) / sin alpha` along the first).
+/// from them, crossing `(d2 + d1 cos alpha) / sin alpha` along the first). On faces neither
+/// closed form takes (a NURBS face, a torus, a quadric beside an edge left sharp), chosen
+/// from the faces' surfaces before anything is solved: the rails' crossings solved on the
+/// faces themselves (`curved::general`, row `PF6266`; the pin refuses these corners), on
+/// `budget` and polling `stop`; that least reports the proof it owes
+/// ([`Owed::CrossingNewton`], [`LeastSetback::owed`]) in either proof mode.
 ///
 /// # Errors
 ///
 /// As [`setbacks`], less the refusals of an asked or default setback: the closed form's
 /// [`SetbackError::NotLine`], [`SetbackError::NotPlanar`], [`SetbackError::FaceCorner`]
-/// and [`SetbackError::NeverClears`], and [`SetbackError::NoSize`].
+/// and [`SetbackError::NeverClears`], and [`SetbackError::NoSize`]; on the faces,
+/// [`SetbackError::NotRing`], [`SetbackError::NoCrossing`], [`SetbackError::Exhausted`]
+/// and [`SetbackError::Stopped`].
 pub fn least_setback(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-) -> Result<Length, SetbackError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<LeastSetback, SetbackError> {
+    let largest = |least: Vec<f64>| Length::from_mm(least.into_iter().fold(0.0, f64::max));
+    // on faces no closed form takes (a NURBS face, a torus, a quadric beside a sharp edge):
+    // solved on the faces themselves (row PF6266), chosen from the faces' surfaces
+    if curved::general::takes(body, plan, corner) {
+        let least = curved::general::least(body, plan, asks, corner, budget, stop)?;
+        return Ok(LeastSetback {
+            length: largest(least),
+            owed: Some(curved::general::OWED),
+        });
+    }
     if let Some(least) = curved::curved_least(body, plan, asks, corner) {
-        return Ok(Length::from_mm(least.into_iter().fold(0.0, f64::max)));
+        return Ok(LeastSetback {
+            length: largest(least),
+            owed: None,
+        });
     }
     let v = corner.vertex();
     let blended = corner.blended();
@@ -5717,7 +5882,10 @@ pub fn least_setback(
     for &e in blended {
         least = least.max(clearing(body, plan, asks, blended, e, v)?.least);
     }
-    Ok(Length::from_mm(least))
+    Ok(LeastSetback {
+        length: Length::from_mm(least),
+        owed: None,
+    })
 }
 
 /// The least setback a corner of rounds of `radius` along every edge at `vertex` takes
@@ -5735,7 +5903,7 @@ pub fn vertex_least_setback(
     vertex: VertexId,
     radius: Length,
     cx: &mut Cx<'_>,
-) -> Result<Length, LeastSetbackError> {
+) -> Result<LeastSetback, LeastSetbackError> {
     let not_meet = LeastSetbackError::NotMeet { vertex };
     let edges: Vec<EdgeId> = body
         .edges()
@@ -5751,11 +5919,12 @@ pub fn vertex_least_setback(
         section: Section::Circle,
     }];
     let tolerance = cx.doc.resolution().approx();
+    let mut budget = cx.budget();
     let plan = crate::plan::plan_under(
         body,
         &asks,
         tolerance,
-        &mut cx.budget(),
+        &mut budget,
         cx.stop,
         cx.settings.proofs,
     )
@@ -5765,7 +5934,8 @@ pub fn vertex_least_setback(
         .iter()
         .find(|c| c.vertex() == vertex && matches!(c.kind(), CornerKind::Meet { .. }))
         .ok_or(not_meet)?;
-    least_setback(body, &plan, &asks, corner).map_err(LeastSetbackError::Setback)
+    least_setback(body, &plan, &asks, corner, &mut budget, cx.stop)
+        .map_err(LeastSetbackError::Setback)
 }
 
 /// Why [`vertex_least_setback`] gives no least.
@@ -8914,11 +9084,15 @@ impl scx_brep::Located for SetbackError {
             | Self::NoSize { edge }
             | Self::TooShort { edge, .. }
             | Self::TooLong { edge, .. }
+            | Self::NoSection { edge, .. }
             | Self::LawNotLinear { edge } => edge.loci(),
-            Self::NotPlanar { face } | Self::FaceCorner { face } => face.loci(),
-            Self::NoVertex { vertex } => vertex.loci(),
+            Self::NotPlanar { face }
+            | Self::FaceCorner { face }
+            | Self::NoCrossing { face, .. } => face.loci(),
+            Self::NoVertex { vertex } | Self::NotRing { vertex } => vertex.loci(),
             Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::NeverClears { edge, beside } => [edge.loci(), beside.loci()].concat(),
+            Self::Exhausted(_) | Self::Stopped => Vec::new(),
         }
     }
 }
