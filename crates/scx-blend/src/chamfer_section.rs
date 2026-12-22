@@ -33,12 +33,14 @@
 //! scx size and is not ported.
 
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::predicates::cross_is_zero;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section as Profile;
+use scx_surface::{Definition, Surface};
 
 use crate::TraceError;
 use crate::chain::{Measured, Reading, curvature_vector};
@@ -995,23 +997,84 @@ fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceE
 
 /// Whether a chamfer held at every station on edge `e` is held from the edge (rows `PF4992`,
 /// `PF5145`, [`scx_surface::blend::Size::Chords`]) rather than by the pin's station-wise law
-/// ([`scx_surface::blend::Size::Setbacks`], #30528), chosen up front from the faces' bend in
-/// the plane square to the edge at its reading `r` (the link's middle).
+/// ([`scx_surface::blend::Size::Setbacks`], #30528), chosen up front from the kinds of the
+/// link's faces and edge: by the setbacks only where both faces are proved straight in the
+/// plane square to the edge all along it ([`straight_along`]), from the edge everywhere else.
 ///
 /// The pin's law measures the setbacks in the tangent planes at its feet, back from where those
 /// planes meet. Where both faces are straight in the section that is the edge, and the two laws
-/// are one chamfer, so the pin's is kept. Where a face bends the planes meet away from the edge
-/// and the pin's feet land off the distance asked, more the further the setback reaches round
-/// the bend (8 asked, 4.87 and 5.45 built on a hole through a round of radius 10; -6.4%..+12%
-/// of a 5 on a hell rim): docs/12 `chamfer-held-at-feet-short-on-a-round`. There the chamfer is
-/// held from the edge at every distance, each foot the distance asked from it, as row `PF2094`
-/// measures a link whose section is exact (Brett's ruling D50 option b, 12-17).
+/// are one chamfer, so the pin's is kept (perf: with its closed forms). Where a face bends the
+/// planes meet away from the edge and the pin's feet land off the distance asked, more the
+/// further the setback reaches round the bend (8 asked, 4.87 and 5.45 built on a hole through a
+/// round of radius 10; -6.4%..+12% of a 5 on a hell rim): docs/12
+/// `chamfer-held-at-feet-short-on-a-round`. There the chamfer is held from the edge at every
+/// distance, each foot the distance asked from it, as row `PF2094` measures a link whose
+/// section is exact (Brett's ruling D50 option b, 12-17).
 ///
-/// # Errors
+/// No station is read. A face may be straight in the section at some stations of a link and
+/// bend at the others: a rod cut by a leaning plane is straight at its rim's top and bottom
+/// and bends most at its sides (row `PF6269`), the toilet's round is straight at the rim's
+/// joint with the top's arcs (row `PF6215`). Straight readings at any number of stations do
+/// not say that the face is straight between them, and a station that does not read, or a
+/// budget spent on one, would pass for a straight one (t2 1221zzSH, 1221zzTB). A link not
+/// proved straight is held from the edge, which holds the same feet where it is straight after
+/// all.
+pub(crate) fn held_from_edge(body: &Brep, e: EdgeId) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return true;
+    };
+    let scx_brep::EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return true;
+    };
+    let faces: Vec<&Surface> = edge
+        .fins()
+        .filter_map(|f| body.face(f.face))
+        .map(scx_brep::Face::surface)
+        .collect();
+    match faces[..] {
+        [a, b] => !straight_along([a, b], curve),
+        _ => true,
+    }
+}
+
+/// Whether both of an edge's `faces` are proved straight in the plane square to the edge at
+/// every point of it, from their kinds and the edge's `curve`:
 ///
-/// As [`bends_at`].
-pub(crate) fn held_from_edge(body: &Brep, e: EdgeId, r: &Reading) -> Result<bool, TraceError> {
-    Ok(bends_at(body, e, r)?.is_some_and(|(_, k)| k.iter().any(|x| x.abs() > STRAIGHT)))
+/// - a plane is straight in every section;
+/// - a cylinder, a cone or an extrusion is where the other face is a plane square to its
+///   axis (the direction it is extruded along): the edge runs in that plane, so the plane
+///   square to the edge holds the axis' direction, and meets the face in its ruling;
+/// - a cylinder or a cone is where the edge is a circle square to its axis, a parallel of it.
+///   The circle's plane is read, not its kind alone: a tolerant edge may hold a circle a
+///   little tilted for the ellipse the faces meet in.
+///
+/// Square is exact on the stored directions ([`cross_is_zero`]), with no angle allowed: a
+/// plane any angle off square cuts an ellipse, whose sections bend (t2 1221zzUI). `false`
+/// where neither shows it, a NURBS face among them: such a link is held from the edge, which
+/// holds the same feet where it is straight after all.
+fn straight_along(faces: [&Surface; 2], curve: &Curve) -> bool {
+    // whether two stored directions are parallel, either way round
+    let parallel = |a: Vec3, b: Vec3| {
+        let some = |v: Vec3| v.length() > 0.0 && v.length().is_finite();
+        some(a) && some(b) && cross_is_zero(Point3::ORIGIN, Point3::ORIGIN + a, b)
+    };
+    let square_to = |other: &Surface, along: Vec3| matches!(other, Surface::Plane(p) if parallel(p.frame().z().into(), along));
+    let parallel_of =
+        |axis: Vec3| matches!(curve, Curve::Circle(c) if parallel(c.frame().z().into(), axis));
+    let ruled = |other: &Surface, axis: Vec3| parallel_of(axis) || square_to(other, axis);
+    let [a, b] = faces;
+    [(a, b), (b, a)]
+        .into_iter()
+        .all(|(face, other)| match face {
+            Surface::Plane(_) => true,
+            Surface::Cylinder(c) => ruled(other, c.frame().z().into()),
+            Surface::Cone(c) => ruled(other, c.frame().z().into()),
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Extrusion(x) => square_to(other, x.along()),
+                _ => false,
+            },
+            _ => false,
+        })
 }
 
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
@@ -1571,5 +1634,195 @@ mod tests {
         assert!(close(g.y, -g.x), "{g:?}");
         let p = Vec2::new(fa.x, ra);
         assert!(close(radius(p), 5.0 - rb), "{p:?} {rb}");
+    }
+
+    /// t2 1221zzSH, the converse of row `PF6215`: a rod of radius 10 along x cut by a plane
+    /// leaning 45 degrees, its rim one link whose seam is at the rim's lowest point, so the
+    /// link's middle is the rim's top, where the rod's section square to the rim runs along
+    /// its axis and reads straight; it bends everywhere round the rim's sides. The one straight
+    /// reading does not switch the link to the setbacks: held from the edge (with the seam on
+    /// the rod's side, its middle is the other side, where it bends: the same answer). Nor
+    /// does a budget spent before the link reads (t2 1221zzTB): its measurement carries that,
+    /// and does not call the chain straight.
+    #[test]
+    fn a_bending_link_whose_middle_reads_straight_is_held_from_the_edge() {
+        use scx_brep::Document;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+            Frame::new(
+                Point3::new(o[0], o[1], o[2]),
+                Vec3::new(z[0], z[1], z[2]),
+                Vec3::new(x[0], x[1], x[2]),
+            )
+            .unwrap()
+        };
+        let mm = Length::from_mm;
+        let (sn, cs) = fmath::sin_cos(PI / 4.0);
+        let (xa, za) = ([cs, 0.0, -sn], [sn, 0.0, cs]);
+        let o = [
+            -100.0 * xa[0] - 50.0 * za[0],
+            -20.0,
+            8.0 - 100.0 * xa[2] - 50.0 * za[2],
+        ];
+        for (seam, middle_straight) in [([0.0, 0.0, -1.0], true), ([0.0, 1.0, 0.0], false)] {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let rod = scx_make::cylinder(
+                &frame([-40.0, 0.0, 0.0], [1.0, 0.0, 0.0], seam),
+                mm(10.0),
+                mm(80.0),
+                &mut cx,
+            )
+            .unwrap()
+            .body;
+            let tool =
+                scx_make::block(&frame(o, za, xa), [mm(100.0), mm(40.0), mm(100.0)], &mut cx)
+                    .unwrap()
+                    .body;
+            let body = scx_boolean::boolean(&rod, &tool, scx_boolean::BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+            let rim: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    e.fins().any(|fi| {
+                        matches!(body.face(fi.face).unwrap().surface(), Surface::Plane(_))
+                    }) && match e.shape() {
+                        scx_brep::EdgeShape::Curve { curve, interval } => {
+                            curve.point(interval.min() + 0.5 * interval.length()).x < 20.0
+                        }
+                        scx_brep::EdgeShape::Collapsed => false,
+                    }
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let [e] = rim[..] else {
+                panic!("one rim edge: {rim:?}");
+            };
+            let (_, [a, b]) = crate::chain::curve_of(&body, e).unwrap();
+            let mut budget = Budget::unlimited();
+            let mid = crate::chain::read(&body, e, 0.5 * (a + b), &mut budget, &stop).unwrap();
+            let (_, k) = bends_at(&body, e, &mid).unwrap().unwrap();
+            assert_eq!(
+                k.iter().all(|x| x.abs() <= STRAIGHT),
+                middle_straight,
+                "seam {seam:?}: the middle's bend {k:?}"
+            );
+            assert!(
+                held_from_edge(&body, e),
+                "seam {seam:?}: a bending link held by its setbacks"
+            );
+            let chain = crate::Chain::new(&body, &[e]).unwrap();
+            let spent = crate::chain::measure_chain(&body, &chain, 1.0, &mut Budget::new(0), &stop);
+            let [m] = &spent[..] else {
+                panic!("one link: {}", spent.len());
+            };
+            assert!(matches!(m.reading, Err(TraceError::Exhausted(_))));
+            assert!(m.chain_bend != crate::chain::ChainBend::Straight);
+        }
+    }
+
+    /// t2 1221zzTB: a link is held by its setbacks only where its faces and its edge prove them
+    /// straight in the section all along it, never from straight readings.
+    #[test]
+    fn only_a_link_proved_straight_takes_the_setbacks() {
+        use scx_curve::{Circle, Ellipse};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Extrusion, Procedural};
+        let with = Sense::Forward;
+        let mm = Length::from_mm;
+        let frame = |z: Vec3| Frame::new(Point3::ORIGIN, z, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let up = frame(Vec3::Z);
+        let plane = |f: &Frame| Surface::Plane(scx_surface::Plane::new(*f));
+        let (cap, leaning) = (plane(&up), plane(&frame(Vec3::new(1.0, 0.0, 1.0))));
+        let rod = Surface::Cylinder(scx_surface::Cylinder::new(up, mm(10.0), with).unwrap());
+        let cone = Surface::Cone(scx_surface::Cone::new(up, mm(10.0), 0.5, with).unwrap());
+        let ball = Surface::Sphere(scx_surface::Sphere::new(up, mm(10.0), with).unwrap());
+        let rim = Curve::Circle(Circle::new(up, mm(10.0), with).unwrap());
+        // a plane 5e-13 off square to the axis cuts an ellipse, whose tangent leaves the
+        // parallel: exactly square or not proved
+        let near = plane(&frame(Vec3::new(5e-13, 0.0, 1.0)));
+        // the circle of radius 10 in z = 0.001 x lies within 5e-6 of the rod, whose true cut
+        // there is an ellipse: a tolerant edge may be stored so
+        let tilt = frame(Vec3::new(-0.001, 0.0, 1.0));
+        let tilted = plane(&tilt);
+        let off = Curve::Circle(Circle::new(tilt, mm(10.0), with).unwrap());
+        let under = plane(&frame(-Vec3::Z));
+        let oblique = frame(Vec3::new(1.0, 0.0, 1.0));
+        let oblique_rod =
+            Surface::Cylinder(scx_surface::Cylinder::new(oblique, mm(10.0), with).unwrap());
+        let cut = Curve::Ellipse(Ellipse::new(up, mm(14.0), mm(10.0), with).unwrap());
+        let over = |a, b| Extent1d::new(a, b).unwrap();
+        let wall = Extrusion::new(&cut, over(0.0, 2.0 * PI), Vec3::Z, over(0.0, 5.0)).unwrap();
+        let wall = Surface::Procedural(std::sync::Arc::new(Procedural::new(wall).unwrap()));
+        let ruling = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        let mut wrong = Vec::new();
+        for (a, b, c, straight, what) in [
+            (&cap, &leaning, &ruling, true, "two planes"),
+            (&rod, &cap, &rim, true, "a rod's cap"),
+            (
+                &rod,
+                &cap,
+                &cut,
+                true,
+                "a cap square to the rod, its curve of another kind",
+            ),
+            (&cone, &rod, &rim, true, "a cone on a rod"),
+            (&rod, &leaning, &cut, false, "a rod cut by a leaning plane"),
+            (&rod, &leaning, &ruling, false, "a flat cut along a rod"),
+            (&ball, &cap, &rim, false, "a ball's cap"),
+            (&rod, &near, &cut, false, "a rod cut 5e-13 off square"),
+            (&cone, &near, &cut, false, "a cone cut 5e-13 off square"),
+            (
+                &wall,
+                &near,
+                &cut,
+                false,
+                "an extrusion cut 5e-13 off square",
+            ),
+            (
+                &rod,
+                &tilted,
+                &off,
+                false,
+                "a rod's cut kept as a tilted circle",
+            ),
+            (
+                &cone,
+                &rod,
+                &off,
+                false,
+                "a tilted circle on a cone and a rod",
+            ),
+            (&rod, &under, &rim, true, "a cap facing the other way"),
+            (
+                &rod,
+                &oblique_rod,
+                &rim,
+                false,
+                "a circle square to one axis only",
+            ),
+            (&wall, &cap, &cut, true, "an extrusion's cap"),
+            (
+                &wall,
+                &leaning,
+                &cut,
+                false,
+                "an extrusion cut by a leaning plane",
+            ),
+        ] {
+            for (faces, order) in [([a, b], ""), ([b, a], ", faces swapped")] {
+                if straight_along(faces, c) != straight {
+                    wrong.push(format!("{what}{order}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
