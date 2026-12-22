@@ -86,7 +86,8 @@
 //! answer's touch there, row PF1073); then each unused seed left, which is on a
 //! closed loop (or, if the march from it reaches an end, on an arc marched both ways and
 //! joined). A rim seed more than the coincidence short of the edge its curve leaves by is one of
-//! those left: an arc started from it inward would lose the piece behind it (row PF6573). Each branch is oriented along `n_A x n_B` at its middle chord.
+//! those left, and so is one not proved within it: an arc started from it inward would lose the
+//! piece behind it (row PF6573). Each branch is oriented along `n_A x n_B` at its middle chord.
 //!
 //! # The answer
 //!
@@ -400,6 +401,10 @@ enum Way {
     Inside,
     /// Neither can be told: the seed is on an edge the curve runs along there.
     Along,
+}
+
+fn iv(x: f64) -> Ivl {
+    Ivl::from(x)
 }
 
 /// One surface as the march reads it.
@@ -2046,10 +2051,15 @@ impl March<'_, '_> {
     /// that runs on for more than the coincidence before any edge. A shorter run is the
     /// grazed corner: its two ends are one seed (`Seed::same_as`). Where the curve runs on that
     /// far both ways the seed is no end ([`Way::Inside`], row PF6573).
+    ///
+    /// The depth over the speed at the seed only proposes which edges are that near: a patch may
+    /// run faster in its parameter toward the edge than at the seed. An edge ends a side only
+    /// where the way to it is proved within the coincidence ([`Self::leaves_within`]). Where it
+    /// is not, the side counts as running on, and the seed is walked that way as well.
     fn inward(&self, st: &State, at: Point3) -> Result<Way, SsiError> {
         let fr = frame(st).ok_or_else(|| stalled(at, 0.0))?;
-        // How far the curve runs along each sign to an edge it leaves by.
-        let (mut plus, mut minus) = (f64::INFINITY, f64::INFINITY);
+        // Whether the curve leaves the extents within the coincidence along each sign.
+        let (mut plus, mut minus) = (false, false);
         let [va, vb] = fr.vel;
         for (k, v) in [(0, va), (1, vb)] {
             let sd = self.side(k);
@@ -2078,20 +2088,118 @@ impl March<'_, '_> {
                     }
                     return Ok(Way::Along);
                 }
-                let run = depth.max(0.0) / c.abs();
-                if c > 0.0 {
-                    minus = minus.min(run);
+                let ends = if c > 0.0 { &mut minus } else { &mut plus };
+                *ends = *ends || self.leaves_within(st, &fr, (k, axis), low, depth / c.abs());
+            }
+        }
+        Ok(match (plus, minus) {
+            (false, true) => Way::In(1.0),
+            (true, false) => Way::In(-1.0),
+            (true, true) => Way::Corner,
+            (false, false) => Way::Inside,
+        })
+    }
+
+    /// Whether the curve through `st` is proved to leave the extents within the coincidence, on
+    /// its way to surface `k`'s edge across `axis` (low or high), which the speed at `st` puts
+    /// `run` along it. On the edge, or past it, there is no way left to go.
+    ///
+    /// The proof takes a length `l` of twice `run`, at most the coincidence, and the uv box of
+    /// what the curve may pass in it, cut at the extents. Along the curve the parameters go as
+    /// `S_v (S_u . N_B) - S_u (S_v . N_B) = N_A x N_B` says (and the like on `B`), for the
+    /// normals `N = S_u x S_v` not normalized: their first partials enclosed over the box, with
+    /// every knot span it meets, bound each parameter's rate per length. Where no parameter can
+    /// get out of the box's other sides in `l`, and the one across the edge falls at least as
+    /// fast as takes it there in `l`, the curve is past the edge, or out by another, by then.
+    /// The curve is the nets' own through the seed's two parameters.
+    ///
+    /// perf: one enclosure of each surface's first partials per seed off its edge that reads
+    /// within the coincidence of it; none for the survey's seeds on the edge itself.
+    fn leaves_within(
+        &self,
+        st: &State,
+        fr: &Frame,
+        (k, axis): (usize, usize),
+        low: bool,
+        run: f64,
+    ) -> bool {
+        if run <= 0.0 {
+            return true;
+        }
+        if run.partial_cmp(&self.tol) != Some(core::cmp::Ordering::Less) {
+            return false;
+        }
+        let l = (2.0 * run).min(self.tol);
+        // The box, each side cut at the extent and the one across the edge from it to `st`.
+        let mut bx = [[Ivl::whole(); 2]; 2];
+        for (j, (b, (e, v))) in bx.iter_mut().zip(st.j.iter().zip(fr.vel)).enumerate() {
+            let sd = self.side(j);
+            for (ax, (i, (s, v))) in b.iter_mut().zip([(e.su, v.x), (e.sv, v.y)]).enumerate() {
+                let x = coord(&st.uv, j, ax);
+                let (lo, hi) = (sd.lo(ax), sd.hi(ax));
+                let r = 2.0 * l * (v.abs() + 1.0 / s.length());
+                *i = if (j, ax) == (k, axis) {
+                    if low {
+                        Ivl::new(lo, x)
+                    } else {
+                        Ivl::new(x, hi)
+                    }
+                } else if sd.seam.get(ax).copied().unwrap_or(false) && (x - r < lo || x + r > hi) {
+                    // The curve goes on across a seam: no side to cut at.
+                    return false;
                 } else {
-                    plus = plus.min(run);
+                    Ivl::new((x - r).max(lo).min(x), (x + r).min(hi).max(x))
+                };
+            }
+        }
+        let Some((rates, speed)) = self.rates_over(bx) else {
+            return false;
+        };
+        // No parameter leaves the box in `l` but across the edge or out of the extents.
+        let speed_least = speed.lo;
+        if speed_least.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return false;
+        }
+        for (j, (b, w)) in bx.iter().zip(&rates).enumerate() {
+            let sd = self.side(j);
+            for (ax, (i, w)) in b.iter().zip(w).enumerate() {
+                if (j, ax) == (k, axis) {
+                    continue;
+                }
+                let x = iv(coord(&st.uv, j, ax));
+                let far = up(up(w.mag() / speed_least) * l);
+                let holds = |room: Ivl, cut: bool| cut || far <= room.lo;
+                if !holds(x - iv(i.lo), i.lo <= sd.lo(ax))
+                    || !holds(iv(i.hi) - x, i.hi >= sd.hi(ax))
+                {
+                    return false;
                 }
             }
         }
-        Ok(match (plus > self.tol, minus > self.tol) {
-            (true, false) => Way::In(1.0),
-            (false, true) => Way::In(-1.0),
-            (false, false) => Way::Corner,
-            (true, true) => Way::Inside,
-        })
+        let Some(&w) = rates.get(k).and_then(|r| r.get(axis)) else {
+            return false;
+        };
+        let depth = bx
+            .get(k)
+            .and_then(|b| b.get(axis))
+            .map_or(f64::INFINITY, |i| (iv(i.hi) - iv(i.lo)).hi);
+        // The rates' common sign is the walk's, which the seed's own velocity gave.
+        let way = up(up(depth * speed.hi) / w.mig());
+        way <= l
+    }
+
+    /// The uv rates of the curve on each surface over the box `bx`, `(S_u, S_v)` parts of
+    /// `N_A x N_B` ([`Self::leaves_within`]), and the length of that vector.
+    fn rates_over(&self, bx: [[Ivl; 2]; 2]) -> Option<([[Ivl; 2]; 2], Ivl)> {
+        let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
+        let ([au, av], [bu, bv]) = (first(0)?, first(1)?);
+        let (na, nb) = (au.cross(av), bu.cross(bv));
+        let neg = |x: Ivl| Ivl::new(-x.hi, -x.lo);
+        let rates = [[neg(av.dot(nb)), au.dot(nb)], [na.dot(bv), neg(na.dot(bu))]];
+        let t = na.cross(nb);
+        let speed = (t.x.square() + t.y.square() + t.z.square()).sqrt();
+        let finite = speed.is_finite() && rates.iter().flatten().all(|r| r.is_finite());
+        finite.then_some((rates, speed))
     }
 
     /// The step bound at a point (module docs).
@@ -4802,7 +4910,8 @@ mod rim_end_tests {
     /// 3.25 long ([`two_planes`]), each on the edges it runs to. The depth over the speed there
     /// reads half and three quarters of a coincidence, as the curve is 13 times slower in `u` at
     /// the edge than at the seed: the segment was taken for a grazed corner and lost. The even
-    /// planes are the same two.
+    /// planes are the same two. Sampled, the segment is whole from either seed; proved, it is whole
+    /// on the even planes and refused with its place on the uneven ones, never lost.
     #[test]
     fn a_segment_longer_than_the_coincidence_is_not_a_grazed_corner() {
         // where `x = 1.5 T` and `1.75 T` fall in `u` and in `w`, unevenly and evenly
@@ -4828,12 +4937,26 @@ mod rim_end_tests {
                         .collect();
                     for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
                         let got = arcs_of([p, q], [&e, &e], &seeds, rule);
+                        let case = format!("even {even}, flip {flip}, {picks:?}, {rule:?}");
+                        // The span test does not close on the uneven planes: Prove refuses the
+                        // segment at a place on it.
+                        if !even && !rule.samples() {
+                            assert!(
+                                matches!(
+                                    got,
+                                    Err(SsiError::Uncertified { at })
+                                        if at.x > 0.0 && at.x < 3.25 * TOL
+                                ),
+                                "{case}: {got:?}"
+                            );
+                            continue;
+                        }
                         let got = got.unwrap();
                         assert!(
                             got.len() == 1
                                 && got[0][0].abs() < 1e-3 * TOL
                                 && (got[0][1] - 3.25 * TOL).abs() < 1e-3 * TOL,
-                            "even {even}, flip {flip}, {picks:?}, {rule:?}: {got:?}"
+                            "{case}: {got:?}"
                         );
                     }
                 }
