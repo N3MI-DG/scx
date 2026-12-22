@@ -5804,8 +5804,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5075): what lies past the break line at a step's end goes with the rest of the step where the paper would show no more of it than
   a speck: 1e-9 mm, the length up to which a step has no direction, or the roundoff of the paper's coordinates. Both answers are the truth.
   Only a stretch so short is left out: a step at a shallow angle, whose end is as near the break line but which crosses it 20 mm along, is
-  cut there, as SolidCraft's is.
+  cut there, as SolidCraft's is, and each piece is kept or removed by the side it is on. Only a step on the break line to the roundoff
+  for the whole of its length does not cross it.
 - Evidence: scx-drawing `tests/view_break.rs` `a_line_ending_on_a_break_line_leaves_no_speck_past_it`, `a_box_with_a_corner_on_a_break_line_does_not_reach_across_it`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `pin-break-shows-a-removed-stretch`
+
+**SolidCraft's broken view goes on showing a line past the break line it crosses at a very shallow angle, though the part past it is removed.**
+- Input: level break lines at 0 and 30, gap 2, scale 0.5, the paper's largest coordinate 100000; the line from `(0, -3e-10)` to `(100, 1.2e-9)`.
+- Truth: it crosses the break line at x = 20, 10 on paper: 10 mm are shown. The rest is in the removed band, its end 6e-10 off the line
+  on paper, where the roundoff is 3.55e-10 and `to_paper` itself says removed.
+- SolidCraft (54472e42f5, `drawing_break::BreakMap::line`, its source worked by hand): 0 to 10 and 10 to 50 mm, both kept: each piece is
+  judged by its middle, and the second's, 3e-10 off the line, is within the roundoff.
+- scx (PF5075): 0 to 10 mm. Each piece is kept or removed by the side of the crossing it is on; an arc's likewise.
+- Evidence: scx-drawing `tests/view_break.rs` `a_line_that_crosses_a_break_line_at_a_shallow_angle_ends_there`,
+  `a_line_shows_what_the_map_shows_of_its_points`, `an_arc_is_cut_at_a_shallow_crossing_and_whole_where_it_touches`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
 
 ### `pin-half-break-line`

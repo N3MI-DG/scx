@@ -142559,12 +142559,16 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   given and the `work` returned.
 - Curves are followed by chords through `scx_planar::Segment::polyline`, the pin's step counts for arcs, cubics and Beziers. A conic
   goes in as its rational form: `Segment::conic` can take one whose three points are in line for an ellipse past its ends.
-- **Differs, scx right** (docs/12): `pin-break-leaves-a-speck`, `pin-half-break-line`, `pin-aligned-turn-of-360`,
-  `pin-snap-kind-by-roundoff`, `pin-dimension-side-by-roundoff`, `pin-outward-from-roundoff`.
+- **Differs, scx right** (docs/12): `pin-break-leaves-a-speck`, `pin-break-shows-a-removed-stretch`, `pin-half-break-line`,
+  `pin-aligned-turn-of-360`, `pin-snap-kind-by-roundoff`, `pin-dimension-side-by-roundoff`, `pin-outward-from-roundoff`.
 - Also: a line up to 1e-9 mm long is kept or removed whole, where the pin refuses it alone and keeps it in a stroke; a `lean` that
   is no number is refused; a line of a broken view that runs along a break line is one piece, where the pin's may be two end to end.
 - A crossing near a step's end is left out only where the stretch past it is a speck by its length along the step (1e-9 mm, or the roundoff
   of the paper's coordinates), an arc's likewise: at a shallow angle an end 3e-10 off a break line may be 20 mm from where it crosses.
+- Each piece is kept or removed by the side of the crossing it is on, not by how near the line its middle is. The roundoff decides only for
+  a point (`to_paper`), a step or arc within it of the line for its whole length (on the line: one piece), and a circle that reaches past
+  the line by no more than it (touches). So nothing `to_paper` removes is drawn but such a speck, and what is
+  left out beyond that is on a line or a speck.
 - Same otherwise: a probe ran the pin's files beside these on 300,000 random maps, strokes, boxes and marks, 300,000 dimensions
   and text boxes, 1,000,000 alignments and 200,000 each of snaps, tori and strokes. What differs beyond the above is a tie the
   roundoff breaks (a gap as wide as its band, a coordinate at the paper's limit, an edge a quarter turn either way) and curves
