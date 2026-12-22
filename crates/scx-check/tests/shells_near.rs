@@ -204,6 +204,34 @@ fn wrong(name: &str, make: Pair, form: Form) -> Vec<String> {
     out
 }
 
+/// The radius of the rod about the line through `o` along `d` (a unit vector) that stands `g`
+/// off the torus of radii `major` and `minor` about `z` at the origin: the least distance from
+/// the torus's centre circle to the line, less `minor` and `g`. That least has no closed form;
+/// it is found over the circle's angle, by samples and then thirds.
+fn rod_beside_torus(o: [f64; 3], d: [f64; 3], [major, minor]: [f64; 2], g: f64) -> f64 {
+    let off = |t: f64| {
+        let p = [major * cos(t) - o[0], major * sin(t) - o[1], -o[2]];
+        let along = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+        let q = [0, 1, 2].map(|i| p[i] - along * d[i]);
+        (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
+    };
+    let step = core::f64::consts::TAU / 4096.0;
+    let near = (0..4096)
+        .map(|i| f64::from(i) * step)
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+        .unwrap();
+    let (mut lo, mut hi) = (near - step, near + step);
+    for _ in 0..80 {
+        let third = (hi - lo) / 3.0;
+        if off(lo + third) < off(hi - third) {
+            hi -= third;
+        } else {
+            lo += third;
+        }
+    }
+    off(0.5 * (lo + hi)) - minor - g
+}
+
 fn read(f: &Findings) -> (usize, Vec<String>) {
     let touches = |x: &&Finding| matches!(x, Finding::ShellsTouch { .. });
     let open = f.undecided.iter().filter_map(|x| match x {
@@ -292,6 +320,87 @@ fn round_faces_touch_by_their_distance() {
         }),
     ];
     right(&rows, &[Form::Own]);
+}
+
+/// A torus and a rod askew over it: one common normal inside both faces, on neither's
+/// symmetry, whose place and length no closed form gives.
+#[test]
+fn a_rod_askew_over_a_torus_touches_by_its_distance() {
+    let row: (&str, Pair) = ("rod askew over a torus", |g| {
+        let doc = Document::default();
+        let torus = made::torus(&upright([0.0; 3]), mm(6.0), mm(1.5), &doc)
+            .unwrap()
+            .body;
+        let n = (0.09f64 + 0.81 + 0.01).sqrt();
+        let d = [0.3 / n, 0.9 / n, 0.1 / n];
+        let (o, side) = ([5.0, 0.5, 4.0], (0.09f64 + 0.81).sqrt());
+        let r = rod_beside_torus(o, d, [6.0, 1.5], g);
+        let foot = [0, 1, 2].map(|i| o[i] - 8.0 * d[i]);
+        let f = frame(foot, d, [-0.9 / side, 0.3 / side, 0.0]);
+        [torus, cylinder(&f, r, 16.0)]
+    });
+    right(&[row], &[Form::Own]);
+}
+
+/// Two edges whose faces' planes meet up to 1.41 allowances from each: past the allowance they
+/// do not touch, though the line where the planes meet is within it of both faces.
+#[test]
+fn edges_just_past_the_allowance_do_not_touch() {
+    for (k, touch) in [(0.999, true), (1.001, false), (1.1, false), (1.4, false)] {
+        let s = 1.0 + k * A / 2.0f64.sqrt();
+        let b = beside(&[unit([0.0; 3]), unit([s, s, 0.0])], None, Form::Own, false);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (touches, open) = read(&full(&b, proofs));
+            assert_eq!(touches > 0, touch, "{k} {proofs:?}");
+            assert!(open.is_empty(), "{k} {proofs:?}: {open:?}");
+        }
+    }
+}
+
+/// The witness is a point of the lower face, the first solid's, and within the allowance of
+/// the second solid, both by closed form.
+#[test]
+fn a_witness_lies_on_the_lower_face_within_the_allowance_of_the_other() {
+    // how far a point is outside a block standing on its low corner, and off a ball's skin
+    let off_block = |p: Point3, lo: [f64; 3], hi: [f64; 3]| {
+        let out = |x: f64, i: usize| (lo[i] - x).max(x - hi[i]).max(0.0);
+        let q = [out(p.x, 0), out(p.y, 1), out(p.z, 2)];
+        (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
+    };
+    let off_ball = |p: Point3, x: f64, r: f64| {
+        (((p.x - x) * (p.x - x) + p.y * p.y + p.z * p.z).sqrt() - r).abs()
+    };
+    let round = 1e-12;
+    for k in [0.5, 0.99] {
+        let g = k * A;
+        let s = 1.0 + g / 3.0f64.sqrt();
+        let corners = beside(&[unit([0.0; 3]), unit([s; 3])], None, Form::Own, false);
+        let balls = [ball([0.0; 3], 10.0), ball([20.0 + g, 0.0, 0.0], 10.0)];
+        let balls = beside(&balls, None, Form::Own, false);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let at = |b: &Brep| -> Vec<Point3> {
+                let f = full(b, proofs);
+                let of = |x: &Finding| match x {
+                    Finding::ShellsTouch { witness, .. } => Some(*witness),
+                    _ => None,
+                };
+                f.list.iter().filter_map(of).collect()
+            };
+            let (c, r) = (at(&corners), at(&balls));
+            assert!(!c.is_empty() && !r.is_empty(), "{k} {proofs:?}");
+            for p in c {
+                assert!(off_block(p, [0.0; 3], [1.0; 3]) <= round, "{k}: {p:?}");
+                assert!(
+                    off_block(p, [s; 3], [s + 1.0; 3]) <= A + round,
+                    "{k}: {p:?}"
+                );
+            }
+            for p in r {
+                assert!(off_ball(p, 0.0, 10.0) <= round, "{k}: {p:?}");
+                assert!(off_ball(p, 20.0 + g, 10.0) <= A + round, "{k}: {p:?}");
+            }
+        }
+    }
 }
 
 /// A face against a hole's rim, a corner over an apex, and a hole wall with two near corners.
