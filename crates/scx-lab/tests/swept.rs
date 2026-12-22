@@ -191,16 +191,18 @@ fn a_section_past_the_arcs_axis_is_the_swept_set_or_refused() {
 /// along its first chord, 1.79 degrees off the profile's normal, and the profile is carried
 /// rigidly from where it lies, so V = A L cos(lean). Its walls turn by about 0.06 degrees at
 /// the fit points between, no edge; at the first and the last inner one, beside the end spans
-/// that bend up to twice as hard, they crease by degrees: 3 x 16 walls and 2 caps, not a wall a
-/// span (770 faces).
+/// that bend up to twice as hard, they crease by degrees: 3 walls a side and 2 caps, not a wall a
+/// span. An eighth of a turn, 12 spans, and the one lens of four arcs, which meets the hard end
+/// spans as the design's half turn of the whole star does (50 faces, 770 before): that is the
+/// point `helix_fitted`.
 #[test]
 fn a_fitted_helix_is_cut_only_where_its_walls_crease() {
     let (rh, c) = (20.0_f64, 40.0 / (2.0 * PI));
     let s = rh.hypot(c);
-    let n = 48_u32;
+    let n = 12_u32;
     let fit: Vec<_> = (0..=n)
         .map(|i| {
-            let th = PI * f64::from(i) / f64::from(n);
+            let th = 0.25 * PI * f64::from(i) / f64::from(n);
             scx_num::vector3d::Point3::new(
                 rh * th.cos() - rh,
                 (c * rh * th.sin() - rh * c * th) / s,
@@ -222,12 +224,16 @@ fn a_fitted_helix_is_cut_only_where_its_walls_crease() {
         })
         .sum();
     let first = fit[1] - fit[0];
-    let want = section_area(&star(10.0, 2.0, 6.0)) * length * first.z / first.length();
-    assert!((want - 7_953.381_606_485).abs() < 1e-5, "{want}");
+    // the lens: two caps of the circle of radius 26 through its tips, 10 out and 2 up
+    let half = (10.0_f64 / 26.0).asin();
+    let area = 2.0 * 26.0 * 26.0 * (half - half.sin() * half.cos());
+    let want = area * length * first.z / first.length();
     for nurbs in ["off", "on"] {
         let point = at(&[
             ("edges", text("none")),
             ("path", text("helix_fit")),
+            ("turns", num(0.125)),
+            ("section", text("lens")),
             ("nurbs", text(nurbs)),
         ]);
         let r = run(
@@ -238,7 +244,7 @@ fn a_fitted_helix_is_cut_only_where_its_walls_crease() {
         for m in &r.modes {
             let v = volume(m);
             assert!((v - want).abs() <= 3e-4, "{v} against {want}: {m:?}");
-            assert_eq!(m.counts.map(|c| c[0]), Some(50), "{m:?}");
+            assert_eq!(m.counts.map(|c| c[0]), Some(14), "{m:?}");
             assert!(
                 m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
                 "{m:?}"
