@@ -136,6 +136,9 @@ pub struct Recognized {
     /// [`Owed::UnreadSpan`]): empty unless a stated exception of [`agree`] applied. Each
     /// is a piece or span of the extent whose sign against the given normals is not proved.
     pub owed: Vec<Owed>,
+    /// Whether the side is not proved within a rounding of an end the given surface is drawn to a
+    /// point at by rounding alone ([`NormalSide::rounded_pole`]).
+    pub rounded_pole: bool,
 }
 
 /// A kind's sizes as a file writes them, including those the kind refuses.
@@ -186,6 +189,7 @@ pub fn recognize_written(
         surface,
         deviation: Length::ZERO,
         owed: Vec::new(),
+        rounded_pole: false,
     };
     match *written {
         Written::Cone {
@@ -213,6 +217,7 @@ pub fn recognize_written(
                     surface: Surface::Sphere(sphere),
                     deviation: major,
                     owed: Vec::new(),
+                    rounded_pole: false,
                 });
             }
             Torus::new(frame, major, minor, sense).map(|t| exact(Surface::Torus(t)))
@@ -334,6 +339,7 @@ pub fn recognize_kinds(
             surface: restricted,
             deviation: Length::ZERO,
             owed: Vec::new(),
+            rounded_pole: false,
         }),
     };
     Ok(found.filter(|r| kinds.holds_surface(&r.surface)))
@@ -501,6 +507,7 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
                 surface: Surface::Plane(Plane::new(frame)),
                 deviation: Length::from_mm(plane_dev),
                 owed: Vec::new(),
+                rounded_pole: false,
             };
         }
     }
@@ -517,12 +524,14 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
             surface: Surface::Cylinder(cyl),
             deviation: Length::from_mm(cyl_dev),
             owed: Vec::new(),
+            rounded_pole: false,
         };
     }
     Recognized {
         surface: Surface::Cone(*c),
         deviation: Length::ZERO,
         owed: Vec::new(),
+        rounded_pole: false,
     }
 }
 
@@ -647,7 +656,7 @@ pub fn recognize_revolution(
         return None;
     }
     // a leaf read with no budget of its own: the sign proof is bounded by its splits
-    let (surface, owed) = oriented(
+    let (surface, side) = oriented(
         built,
         &local,
         surface,
@@ -659,7 +668,8 @@ pub fn recognize_revolution(
     Some(Recognized {
         surface,
         deviation: Length::from_mm(deviation),
-        owed,
+        owed: side.owed,
+        rounded_pole: side.rounded_pole,
     })
 }
 
@@ -759,7 +769,7 @@ fn nurbs(
             {
                 // a candidate whose normals are not proved to take one side is refused
                 // (row `PF2065`), as one the certificate does not prove
-                let Some((surface, owed)) = oriented(
+                let Some((surface, side)) = oriented(
                     built.surface,
                     &built.placed.local,
                     whole,
@@ -773,7 +783,8 @@ fn nurbs(
                 return Ok(Some(Recognized {
                     surface,
                     deviation: Length::from_mm(deviation),
-                    owed,
+                    owed: side.owed,
+                    rounded_pole: side.rounded_pole,
                 }));
             }
             if refined {
@@ -1463,6 +1474,7 @@ pub fn normals_oppose(
         agree::opposed(given, over, forward, budget, stop)?.map(|side| NormalSide {
             opposed: side.opposed != turned,
             owed: side.owed,
+            rounded_pole: side.rounded_pole,
         }),
     )
 }
@@ -1471,6 +1483,11 @@ pub fn normals_oppose(
 /// past the domain is taken back by whole periods, each end rounded outward, and is two where it
 /// runs across the cut or the whole copy where it is a period long; along a bounded one it is as
 /// given, past the domain or not.
+///
+/// The copy it starts on is the first it may be: the quotient is enclosed and its low end taken, so
+/// where rounding cannot tell a start at the cut from one just before it, the box starts before it
+/// and holds both sides. A part of a box thinner than its parameters are read to is widened
+/// into the copy ([`THIN`] of a period): more is proved, not less.
 fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
     let d = n.domain();
     let windows = |axis, want: Extent1d, have: Extent1d| -> Vec<Extent1d> {
@@ -1479,23 +1496,40 @@ fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
             Some(p) if p > 0.0 && !(a <= lo && hi <= b) => p,
             _ => return vec![want],
         };
-        let m = Ivl::from(((lo - a) / period).floor()) * Ivl::from(period);
+        let turns = ((Ivl::from(lo) - Ivl::from(a)) / Ivl::from(period))
+            .lo
+            .floor();
+        let m = Ivl::from(turns) * Ivl::from(period);
         let (lo, hi) = ((Ivl::from(lo) - m).lo.max(a), (Ivl::from(hi) - m).hi);
-        if !(hi - lo < period) {
+        let next = (Ivl::from(hi) - Ivl::from(period)).hi;
+        let thin = THIN * period;
+        if !(hi - lo < period - 2.0 * thin) {
             return vec![have];
         }
-        let next = (Ivl::from(hi) - Ivl::from(period)).hi;
-        [Extent1d::new(lo, hi.min(b)), Extent1d::new(a, next)]
-            .into_iter()
-            .flatten()
-            .filter(|w| w.min() < w.max())
-            .collect()
+        let mut out = Vec::with_capacity(2);
+        if lo < b {
+            out.extend(Extent1d::new(lo.min(b - thin), hi.max(lo + thin).min(b)));
+        }
+        if next >= a {
+            out.extend(Extent1d::new(a, next.max(a + thin)));
+        }
+        if out.is_empty() { vec![have] } else { out }
     };
     let us = windows(ParamAxis::U, over.x_interval(), d.x_interval());
     let vs = windows(ParamAxis::V, over.y_interval(), d.y_interval());
     us.iter()
         .flat_map(|&u| vs.iter().map(move |&v| Extent2d::from_intervals(u, v)))
         .collect()
+}
+
+/// The least part of a period a box is read over ([`on_own_copy`]).
+const THIN: f64 = 1.0 / (1_u64 << 26) as f64;
+
+/// `over` drawn in from the ends where no side of `surface`'s normals can be claimed
+/// ([`agree::clear_of_poles`]): the points it is drawn to by rounding alone, and with `apex` every point
+/// it is drawn to.
+pub(crate) fn clear_of_poles(surface: &Surface, over: &Extent2d, apex: bool) -> Extent2d {
+    agree::clear_of_poles(surface, over, apex)
 }
 
 /// `n` cut to `over`, its end pieces continued past the bounded ends `over` passes, with a bound
@@ -1607,9 +1641,11 @@ pub(crate) fn left_over(
 /// [`Surface::box_over`]) are outward interval forms of its own pieces' polynomials, past the domain
 /// its end pieces' (the polynomials [`Surface::point`] reads there), so the signed product clears
 /// zero for the surface a claim is of. A distance alone does not carry the side over: a net a
-/// rounding away may turn where the surface's tangent is nearly nothing (row `PF6347`). What is
-/// left unread ([`NormalSide::owed`]) is no more than the points where the kind itself has no
-/// normal ([`Owed::SingularPiece`]: a cone's apex).
+/// rounding away may turn where the surface's tangent is nearly nothing (row `PF6347`). Every piece
+/// is proved: a box that reaches a point where the kind has no normal ([`Owed::SingularPiece`], a
+/// cone's apex), a span too thin to read ([`Owed::UnreadSpan`]) or a point the surface is drawn to by
+/// rounding alone ([`NormalSide::rounded_pole`]) is refused; a plan claims a box clear of them
+/// ([`clear_of_poles`]).
 ///
 /// # Errors
 ///
@@ -1626,7 +1662,7 @@ pub(crate) fn on_side(
     };
     for w in on_own_copy(own, over) {
         match normals_oppose(exact, surface, &w, budget, stop)? {
-            Some(side) if !side.opposed && !side.owed.contains(&Owed::UnreadSpan) => {}
+            Some(side) if !side.opposed && side.owed.is_empty() && !side.rounded_pole => {}
             _ => return Err(StandInError::Side),
         }
     }
@@ -1682,25 +1718,24 @@ fn oriented(
     over: &Extent2d,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, Vec<Owed>)>, SurfaceError> {
+) -> Result<Option<(Surface, NormalSide)>, SurfaceError> {
     let Some(forward) = agree::Forward::of(&built, local) else {
         return Ok(None);
     };
     let Some(side) = agree::opposed(given, over, forward, budget, stop)? else {
         return Ok(None);
     };
-    let owed = side.owed;
     if !side.opposed {
-        return Ok(Some((built, owed)));
+        return Ok(Some((built, side)));
     }
     Ok(match built {
         // The plane's normal is its frame's z: the frame turned over, x kept.
         Surface::Plane(k) => {
             let f = k.frame();
             Frame::new(f.origin(), f.z().as_vec() * -1.0, f.x().as_vec())
-                .map(|f| (Surface::Plane(Plane::new(f)), owed))
+                .map(|f| (Surface::Plane(Plane::new(f)), side))
         }
-        other => Some((other.reversed(ParamAxis::U).0, owed)),
+        other => Some((other.reversed(ParamAxis::U).0, side)),
     })
 }
 
