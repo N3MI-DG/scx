@@ -27,8 +27,10 @@
 //! on checks of its own, each to the body's resolution, with what the arithmetic may be out
 //! by ([`Side::strays`], an estimate) charged inside it and refused where it is not under it
 //! (`CrossingMiss::Unresolved`). For each round of positive radius that the crossing lies
-//! ahead on: the two centres agree; every foot lies in its surface's domain and on its
-//! face, trimmed ([`scx_bodyq::point_on_face`]); each of the ball's faces is at the radius
+//! ahead on: the two centres agree; every foot lies in its surface's domain, the crossing on
+//! its face, trimmed ([`scx_bodyq::point_on_face`]), and the ball's other contact on its face
+//! where the round's least is taken (at the nearer of its two crossings that contact may lie
+//! past the other face's edge, the rail not being on the face yet); each of the ball's faces is at the radius
 //! from its centre and no nearer (the certified nearest point, [`Surface::invert`], so a fold
 //! or a far sheet of a face that comes nearer is refused, not read as a contact), held to
 //! that round's own radius, never the corner's largest. Where a rail meets an edge left
@@ -587,6 +589,8 @@ impl Net<'_> {
             vertex: self.vertex,
         };
         let mut least = vec![0.0_f64; parts.rounds.len()];
+        // the ball's contact with the round's other face where its least is taken
+        let mut contact: Vec<Option<(FaceId, &Side, Vec3)>> = vec![None; parts.rounds.len()];
         for (i, side) in sides.iter().enumerate() {
             stop.check().map_err(|_| SetbackError::Stopped)?;
             let miss = |why| SetbackError::NoCrossing { face: side.id, why };
@@ -713,13 +717,24 @@ impl Net<'_> {
                 // the feet found are the ball's contacts, not a fold's or a far sheet's
                 side.touches(here, &pi, c, r.radius, tol, &miss, budget, stop)?;
                 f.touches(foot, &p, c, r.radius, tol, &miss, budget, stop)?;
-                self.on_face(f, p.p, &miss, budget, stop)?;
                 let d = r
                     .station(Point3::ORIGIN + c, tol)
                     .ok_or_else(|| miss(CrossingMiss::NoStation))?;
                 let slot = least.get_mut(k).ok_or(not_ring)?;
-                *slot = slot.max(d);
+                if d > *slot {
+                    *slot = d;
+                    if let Some(at) = contact.get_mut(k) {
+                        *at = Some((side.id, f, p.p));
+                    }
+                }
             }
+        }
+        // a round clears the corner at the farther of its two faces' crossings: there its
+        // ball touches both faces. At the nearer one the rail on the other face has not yet
+        // met that face's own next edge, and the contact there may lie past it
+        for (face, f, p) in contact.into_iter().flatten() {
+            let miss = |why| SetbackError::NoCrossing { face, why };
+            self.on_face(f, p, &miss, budget, stop)?;
         }
         Ok(least)
     }
