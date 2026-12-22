@@ -142325,3 +142325,15 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
   `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.
+
+
+
+## PF6099 / PF6494 / PF6528 as built (12-22, area-sphere-mixed-corner-3): a convex round's room read from the sides as they are
+
+- **Cause.** `corner::saddle::rolled` (PF6218) chooses, before any build, whether the convex rounds go first and the junction's ball then rolls round them. It asked for stored planes and lines (or their recognized images), so with geometry promotion disabled a NURBS twin kept the pin's one pass, whose concave corner patches are too full (docs/12 `pin-sphere-box-mixed-corner-not-rolled`); a cylindrical side was refused the rolled passes in either form.
+- **One selector.** `Beside`: the ball of the convex radius rests on one side along the pair edge's run (`pair_run`, PF6274) and its clearance of the other side is its centre's depth under that side less the radius, from points, normals and one certified foot. `room`: a place on the run where every round at its ends stands clear by its margin. No surface or curve is recognized; a face and its NURBS image give one answer.
+- **Why a clear place proves the piece.** The clearance is minus the ball's depth at the corner's own vertex (negative), and it is continuous along the run, so a clear place at `s` means the round left the run before `s`; for the round at the far end, after `s`. The run between is what the first pass leaves the second. Flat sides give the old rule: clearance `(t - R cot(phi / 2)) sin(phi)`, clear past the setback, with the same ten tolerances.
+- **PF6528.** A square post cut by a cylinder coaxial with the sphere has its four round sides on one surface. The first form of the selector asked for clearance at the run's far end, where the ball touches that same surface again by the next corner; it read "no room" and kept the one pass on the analytic body (31.29 over the truth), while the twin, its sides bounded nets, was right. The clearance rises to one crest between the corners, so `room` looks there: the run's middle, then golden section to the tolerance.
+- **Undecided.** A side with no normal, or a foot not found, is `InsertError::SideClearance` (`blend_side_clearance`), not a silent choice.
+- tests: `a_post_with_curved_sides_rounds_to_the_rolling_ball` (bitten, bowed, coaxial; both forms; truths by quadrature apart from the kernel), `the_pin_s_box_rounds_to_the_rolling_ball_on_the_nurbs_twin`, `the_twin_with_promotion_disabled_rounds_to_the_rolling_ball`, `a_round_leaves_a_square_wedge_s_foot_edges_at_its_radius_in_either_form`.
+- sampled: none. retries: none (the route is chosen before any build).
