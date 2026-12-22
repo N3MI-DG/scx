@@ -23,7 +23,7 @@
 //!   support at one station, or at every station of a rail, does not pass. The box may run past
 //!   the surface's domain, where a ball rolled past the face's end does: there the surface is its
 //!   end pieces' polynomials continued, as [`Surface::point`] reads it, and those are proved
-//!   ([`NurbsSurface::extended_bounded`], whose rounding is taken off the accuracy). A quadric's
+//!   ([`NurbsSurface::extended_even_bounded`], whose rounding is taken off the accuracy). A quadric's
 //!   exact net goes on round the quadric; a net only near one leaves it, and is refused.
 //! - **Offset** of an analytic or NURBS base, not placed by a map and no direction flipped (the
 //!   offset keeps its base's uv). An offset of a quadric by `d` is exactly a quadric, so the
@@ -37,7 +37,7 @@
 //!   Its bound is of the whole generator turned the whole way round, whatever the box, so it
 //!   holds everywhere on the surface; only the normals' side is proved over the box alone.
 //!
-//! [`NurbsSurface::extended_bounded`]: scx_nurbs_surface::NurbsSurface::extended_bounded
+//! [`NurbsSurface::extended_even_bounded`]: scx_nurbs_surface::NurbsSurface::extended_even_bounded
 //!
 //! Any other support (an analytic one, which is its own quadric, or another procedural kind)
 //! has no stand-in.
@@ -465,6 +465,62 @@ mod tests {
             &Stop::new(),
         );
         assert_eq!(again, Ok(on));
+
+        // an offset of it is read inside its own domain alone
+        let one = Length::from_mm(1.0);
+        let def = Offset::new(s, one, own, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let off = Surface::Procedural(Arc::new(crate::Procedural::new(def).unwrap()));
+        let claim = StandIn::of(&off, &own, acc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        let past = StandIn::proved(
+            &off,
+            claim.surface().clone(),
+            rail.union(own),
+            acc,
+            acc,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(past, Err(StandInError::OutsideDomain));
+    }
+
+    /// Row `PF6347`: a rail that ends where the surface does may pass its end by its own fit's
+    /// rounding, more than its extent is read to. The claim is proved there too: the end piece and
+    /// so short a continuation are not read as a span of their own, whose normals are only rounding.
+    #[test]
+    fn a_claim_is_proved_a_rounding_past_the_end() {
+        let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
+        let k = crate::Cylinder::new(
+            scx_num::frame::Frame::WORLD,
+            Length::from_mm(4.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let q = 2.0 * std::f64::consts::PI;
+        let own = Extent2d::from_bounds(0.0, 0.0, q, 3.0).unwrap();
+        let s = Surface::Nurbs(Arc::new(k.to_nurbs(&own).unwrap()));
+        let claim = StandIn::of(&s, &own, acc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        for past in [5e-12, 1e-9, 1e-3] {
+            for rail in [[0.5, 1.0, q + past, 1.0], [-past, 1.0, 1.0, 1.0]] {
+                let [a, b, c, d] = rail;
+                let rail = Extent2d::from_bounds(a, b, c, d).unwrap();
+                let on = claim.over_too(&s, &[rail], 1e-12).unwrap();
+                assert!(on.over().min().x <= a && on.over().max().x >= c);
+                let again = StandIn::proved(
+                    &s,
+                    claim.surface().clone(),
+                    on.over(),
+                    acc,
+                    acc,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert_eq!(again, Ok(on), "{past}");
+            }
+        }
     }
 
     /// Row `PF6347`: a claim proved over a face's box is proved again over it joined with a

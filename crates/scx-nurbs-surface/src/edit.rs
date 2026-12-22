@@ -164,6 +164,23 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// Those of [`Self::extended`].
     pub fn extended_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
+        self.extended_with(to, false)
+    }
+
+    /// [`Self::extended_bounded`] with no span left shorter than half the end span it continues
+    /// ([`CompatibleCurves::extended_even_bounded`](scx_nurbs::CompatibleCurves::extended_even_bounded)):
+    /// the same surface, for a proof that reads it span by span, where an extension of a rounding
+    /// would else be a span whose normals are only rounding.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended`].
+    pub fn extended_even_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
+        self.extended_with(to, true)
+    }
+
+    /// [`Self::extended_bounded`], or with `even` [`Self::extended_even_bounded`].
+    fn extended_with(&self, to: Extent2d, even: bool) -> Result<(Self, f64)> {
         let d = self.domain();
         let past =
             |have: Extent1d, want: Extent1d| want.min() < have.min() || want.max() > have.max();
@@ -174,10 +191,13 @@ impl<const D: usize> NurbsSurface<D> {
             (ParamAxis::V, d.y_interval(), to.y_interval()),
         ] {
             if past(have, want) {
-                let (lines, b) = s
-                    .lines(axis)?
-                    .extended_bounded(want, bound)
-                    .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
+                let lines = s.lines(axis)?;
+                let (lines, b) = if even {
+                    lines.extended_even_bounded(want, bound)
+                } else {
+                    lines.extended_bounded(want, bound)
+                }
+                .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
                 s = s.with_lines(axis, lines)?;
                 bound = b;
             }

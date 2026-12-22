@@ -142588,9 +142588,19 @@ one (found by PF6336's audit).
   net is made (`Blend::stood_over`, `StandIn::over_too`). In three of the five (the arc round's torus piece
   beside the round run past its end) the rail leaves the support's own NURBS domain, up to 2.25 of a piece one
   long, where the surface is its end piece continued: the claim is proved of that continuation
-  (`NurbsSurface::extended_bounded`, its rounding taken off the accuracy), so a NURBS support's box may pass its
+  (`NurbsSurface::extended_even_bounded`, its rounding taken off the accuracy), so a NURBS support's box may pass its
   domain, in the plan's claim and in the record. A quadric's exact net goes on round the quadric. A claim not proved there stays off its scope and the
   body is still refused on write: it is never written without the claim.
+- **A rail a rounding past the end.** Two NURBS twins (`pt-1c20faec92382d7e`, `pt-3fe3baa15d05cda6`) end their
+  rail 5e-12 and 8e-12 past the support's domain, more than the rail's extent is read to (2.5e-12). Continued with a
+  joint at the old end, the net had a last span that long, whose normals are only rounding: the distance was proved,
+  the side was not, and the bodies were refused. The continuation is now cut at the middle of the end piece and what
+  is past it where that is the shorter (`CompatibleCurves::extended_even_bounded`): the same polynomials, no span
+  under half the end piece (`a_claim_is_proved_a_rounding_past_the_end`).
+- **Measured** before that last change over the three fillet corpora: of 2080 bodies built on their own faces 28
+  hold a standing support (36 faces) and all write and read back; of 1376 built on NURBS twins 455 do (874 faces),
+  all but those two. The proof is 0.8 % of the time to read the 28 (median 1.3 ms, most 12.8 ms; unoptimised
+  checks on) and 0.6 % for the twins (median 0.2 ms, most 405 ms of a 666 ms read, `pt-63e1ba784c0bce65`).
 - Not bounded, in the plan or the read: an offset support's own distance from the claimed
   surface, which adds the offset distance times the angle between the base's normals and the
   quadric's. The claim is of the base.

@@ -1771,13 +1771,21 @@ fn a_claim_s_scope_and_accuracy_are_checked() {
         ..own()
     };
     assert_eq!(claim.refused(), StandInError::NotAnalytic);
-    // a box past the support's domain
+    // a box past the end of a NURBS support is of its end piece continued: the bore's goes on up
+    // the bore, so it is that cylinder there too, and not one 1e-3 wider
     let [u0, v0, u1, v1] = own().over;
-    let claim = Claimed {
+    let past = |r: f64| Claimed {
+        surface: bore(r, Sense::Reversed),
         over: [u0, v0, u1, v1 + 1.0],
         ..own()
     };
-    assert_eq!(claim.refused(), StandInError::OutsideDomain);
+    let read = from_bin::<Support>(&past(5.0).records().0).unwrap();
+    assert_eq!(read.stand_in().unwrap().over().max().y, v1 + 1.0);
+    let e = from_bin::<Support>(&past(5.001).records().0).unwrap_err();
+    assert!(
+        matches!(&e.cause, ReadCause::StandIn(c) if matches!(**c, StandInError::NotWithin { .. })),
+        "{e:?}"
+    );
     // a box inverted, and an accuracy below zero
     let mut claim = Claimed {
         over: [u0, v1, u1, v0],
