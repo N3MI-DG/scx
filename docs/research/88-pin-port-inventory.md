@@ -147107,11 +147107,23 @@ sampled: none. retries: none. pin-shape: none.
 - A taper keeps a wall for each piece: the curvatures differ across the cut, and each wall's own fold check reads its side up to the cut.
   `TaperFaces::walls` and `FootedFaces::walls` hold a list a segment (one face but for a split arc). `blended_revolve` pairs pieces, and
   refuses two regions whose segments are not split alike (`BlendedFault::Loops`).
+- What a sweep leaves past a corner (`leads`) is by the segment given, as its walls are: loop by loop, the pieces of one segment in the order it
+  was given, an empty place where nothing is left, and no face twice in one place. Each segment of a straight run merged into one line
+  before a corner names what the run leaves, as each names the run's wall.
+- A profile moved to the path's start, carried back along it, or swept as its mirror image keeps the numbers of the profile given
+  (`Region::through` on the moved region), and its walls keep that profile's order also where the profile was given clockwise.
+- **Refusals name the segment given** wherever one is named: a joined taper through the merged run and then the region (a run by its last
+  segment on the side before a corner, its first on the side after), a sweep of a merged or moved profile, a prism, a revolve and its cavity,
+  a blended revolve, and a planar fault inside any of them. Two pieces of one segment that fault each other give that segment twice.
 - `scx-record` holds no region, so no format changes.
 - tests: `given_pieces.rs` (scx-planar: each way round, each place in the loop, a hole, open and closed chains, composition, a Boolean, a
   pinch), `given_walls.rs` (scx-make: extrusion, prism, sheet, revolve, screw, sweep),
   `a_split_arcs_walls_are_its_own_and_its_fold_is_found_on_each_side_of_the_cut` (scx-taper),
   `an_arc_the_region_splits_sweeps_to_one_wall` (scx-paths), `a_rip_keeps_the_numbers_past_an_arc_it_splits` (scx-sheetmetal).
+- tests of the leads, moved profiles and refusals: `what_is_left_past_a_corner_is_at_the_segment_given`,
+  `a_merged_run_leaves_the_same_past_a_corner_as_its_one_line`, `a_profile_moved_before_it_is_swept_keeps_its_places`,
+  `a_blended_revolve_pairs_no_pieces_of_different_segments` (scx-make `given_walls.rs`); `a_fold_names_the_arc_given_whatever_is_joined`,
+  `a_corner_s_refusal_names_the_two_segments_that_meet_there`, `a_closed_wall_names_the_segments_beside_it_as_given` (scx-taper `general.rs`).
 - sampled: none. retries: none. slow-downs: none measured where nothing is split (`Region::new`, 10,000 segments, best of
   5 to 20: lines 17.75 ms before and 17.72 after, ellipse arcs 293 and 299). A split arc costs what its pieces do: ten arcs held as twenty
   pieces take 7 ms, 6 on the commit before given the same pieces.
