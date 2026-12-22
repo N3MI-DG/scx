@@ -29,11 +29,13 @@
 use std::sync::Arc;
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, Poly3, binomial};
-use scx_curve::{Curve, Curve2};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -52,11 +54,11 @@ const ROUNDING: f64 = 64.0 * f64::EPSILON;
 /// A flat edge proved on a face ([`flat_on`]).
 #[derive(Debug, Clone)]
 pub(crate) struct FlatOn {
-    /// The edge's pcurve on the face, on `[0, 1]`.
-    pub pcurve: Curve2,
     /// The largest distance of its image from the edge at the same parameter, proved.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
     pub off: f64,
     /// The largest angle between the face's normal and [`Self::normal`], proved, radians.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
     pub turn: f64,
     /// The unit normal of the edge's plane on the side of the face's own `S_u x S_v`.
     pub normal: Vec3,
@@ -140,8 +142,6 @@ pub(crate) fn flat_on(
         PcurveFitError::Stopped => FlatMiss::Stopped,
         _ => FlatMiss::OffFace,
     })?;
-    // the side of the net the plane's normal is taken on, from the edge's start; the bound
-    // below holds that side throughout
     let spans = bezier_spans(&fit.pcurve).ok_or(FlatMiss::Unproved)?;
     let cells = Cells::new(net);
     let mut pieces = Vec::with_capacity(spans.len());
@@ -164,7 +164,14 @@ pub(crate) fn flat_on(
         };
         pieces.push(([u, v], 0u32));
     }
-    let mut sided = false;
+    // the side of the net the plane's normal is taken on, from the edge's start; the bound
+    // below holds that side throughout
+    if let Some(([u, v], _)) = pieces.last()
+        && seen_turn(surface, [u.f.eval(0.0, 0.0), v.f.eval(0.0, 0.0)], normal)
+            .is_some_and(|a| a > core::f64::consts::FRAC_PI_2)
+    {
+        normal = -normal;
+    }
     let mut turn = 0.0_f64;
     while let Some((uv, depth)) = pieces.pop() {
         budget.charge(1).map_err(FlatMiss::Exhausted)?;
@@ -174,13 +181,6 @@ pub(crate) fn flat_on(
         let mut held = Some(0.0_f64);
         for cell in cells.meeting(&uv) {
             let along = Along::new(net, &cell, &uv).ok_or(FlatMiss::Unproved)?;
-            if !sided {
-                let n = along.normal.eval(0.0, 0.0);
-                if n.dot(normal) < 0.0 {
-                    normal = -normal;
-                }
-                sided = true;
-            }
             let bound = along.turn(normal, ahead).filter(|a| *a <= most);
             held = held.zip(bound).map(|(a, b)| a.max(b));
         }
@@ -191,7 +191,7 @@ pub(crate) fn flat_on(
         // refuted at the piece's middle, by more than its coefficients' rounding could give
         let [u, v] = &uv;
         let (u, v) = (u.f.eval(0.0, 0.5), v.f.eval(0.0, 0.5));
-        if let Some(seen) = seen_turn(net, [u, v], normal)
+        if let Some(seen) = seen_turn(surface, [u, v], normal)
             && seen > most * (1.0 + 1e-6) + 1e-12
         {
             return Err(FlatMiss::Turns);
@@ -207,29 +207,23 @@ pub(crate) fn flat_on(
         }
     }
     Ok(FlatOn {
-        pcurve: fit.curve(),
         off: fit.bound,
         turn,
         normal,
     })
 }
 
-/// The angle between `net`'s normal at `uv` and `normal`, measured; `None` where it has none.
-fn seen_turn(net: &NurbsSurface<3>, [u, v]: [f64; 2], normal: Vec3) -> Option<f64> {
-    let d = net.domain();
-    let at = scx_num::vector2d::Point2::new(
-        u.clamp(d.x_min(), d.x_max()),
-        v.clamp(d.y_min(), d.y_max()),
-    );
-    let side = |x: f64, hi: f64| {
-        if x >= hi {
-            Approach::Below
-        } else {
-            Approach::Above
-        }
+/// The angle between the net `surface`'s normal at `uv` and `normal`, measured; `None` where it
+/// has none.
+fn seen_turn(surface: &Surface, [u, v]: [f64; 2], normal: Vec3) -> Option<f64> {
+    let within = |d: ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) if x >= e.max() => (e.max(), Approach::Below),
+        ParamDomain::Bounded(e) => (x.max(e.min()), Approach::Above),
+        _ => (x, Approach::Above),
     };
-    let n = net.normal_at([at.x, at.y], [side(at.x, d.x_max()), side(at.y, d.y_max())])?;
-    let n = Vec3::from_array(n);
+    let d = surface.domain();
+    let ((u, su), (v, sv)) = (within(d.u, u), within(d.v, v));
+    let n = Vec3::from(surface.normal(Point2::new(u, v), [su, sv])?);
     Some(scx_num::fmath::atan2(
         n.cross(normal).length(),
         n.dot(normal),
