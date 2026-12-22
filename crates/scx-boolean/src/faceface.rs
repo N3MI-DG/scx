@@ -1342,6 +1342,38 @@ fn judge(
             } else {
                 (side, nearest)
             };
+            // The samples stop at eighths of the piece. Where the piece and the edge are a circle
+            // and a line, a point where the piece may bulge off the edge is one sample more,
+            // placed as they are: a boss's foot circle over a block's edge by a hair more than
+            // the coincidence, split by its seam vertex beside the overhang's top, was within
+            // the reach at every eighth and past it between two of them. The run proof below
+            // allows what the merge holds the seam vertex off by, so the sliver, a face for a
+            // seam anywhere else, was dropped onto the edge (PF4810). The point only adds a
+            // sample: the run proof is still what holds a piece along the edge.
+            // perf: one closed-form point and its place per face, only for a circle's piece along
+            // a line or a line's along a circle.
+            if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
+                let mut inside = true;
+                for of in faces {
+                    let at = on_face(*of, p, read, budget, stop)?;
+                    let acc = acc_at(at);
+                    let placed = match place(ops, ix, *of, at, acc, Want::First, budget, stop)? {
+                        Place::Inside if read.is_none() => {
+                            ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
+                                .map_or(Place::Inside, Place::Boundary)
+                        }
+                        placed => placed,
+                    };
+                    match placed {
+                        Place::Outside => return Ok(Verdict::Drop),
+                        Place::Inside => {}
+                        Place::Boundary(_) | Place::Near => inside = false,
+                    }
+                }
+                if inside {
+                    return Ok(Verdict::Keep);
+                }
+            }
             // The samples read the piece along the edge; the certificate proves it (the pin's
             // `classify_edge_interval`). Where it does not close, the pin classifies the
             // piece by its midpoint against the face, which reads it on the boundary too: the
@@ -1419,6 +1451,69 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
+/// are a circle and a line: on a circle, the farther from the line of the two points whose
+/// radius is square to it; on a line, the foot of the circle's centre. Where the two are
+/// coplanar that is where the piece bulges furthest off the untrimmed other. For a skew line,
+/// or an edge the point lies past the end of, the farthest point may be elsewhere: this is a
+/// candidate to sample, not an extremum, and bounds nothing. `None` for other kinds, a
+/// circle whose plane the line is square to, and a point at or past the piece's ends, which
+/// the caller has read.
+fn bulge_candidate(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BooleanError> {
+    let Some(EdgeShape::Curve { curve: edge, .. }) = ops.of(side).edge(e).map(Edge::shape) else {
+        return Ok(None);
+    };
+    let ((Curve::Circle(circle), Curve::Line(line)) | (Curve::Line(line), Curve::Circle(circle))) =
+        (curve, edge)
+    else {
+        return Ok(None);
+    };
+    let Some(along) = line.direction().normalized() else {
+        return Ok(None);
+    };
+    let centre = circle.frame().origin();
+    let to_centre = centre - line.origin();
+    let foot = line.origin() + along.as_vec() * to_centre.dot(along.as_vec());
+    let candidates = if matches!(curve, Curve::Line(_)) {
+        [Some(foot), None]
+    } else {
+        let Some(out) = along
+            .as_vec()
+            .cross(circle.frame().z().as_vec())
+            .normalized()
+        else {
+            return Ok(None);
+        };
+        let reach = out.as_vec() * circle.radius().mm();
+        [Some(centre + reach), Some(centre - reach)]
+    };
+    let off = |p: Point3| (p - line.origin()).cross(along.as_vec()).length();
+    let mut far: Option<Point3> = None;
+    for p in candidates.into_iter().flatten() {
+        let at = curve
+            .invert_within(p, Some(&t), budget, stop)
+            .map_err(|err| curve_failed(err, e, side))?
+            .foot()
+            .at;
+        if at <= t.min() || t.max() <= at {
+            continue;
+        }
+        let q = curve.point(at);
+        if far.is_none_or(|f| off(q) > off(f)) {
+            far = Some(q);
+        }
+    }
+    Ok(far)
 }
 
 /// The point a sample `p` of a piece is placed at against `of`: for a stage-2 span (`read`
