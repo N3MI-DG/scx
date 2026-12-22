@@ -795,6 +795,31 @@ fn rod_bead_is_the_section_turned_about_the_axis() {
     }
 }
 
+/// SolidCraft's `weld_build::tests::a_fillet_round_a_stud_away_from_the_origin_builds_from_its_record`:
+/// the bead round a rod standing on its plate builds with the part laid out 850 from the origin
+/// as it does there, flat, convex and concave: the same section turned about the rod's axis.
+#[test]
+fn a_rod_bead_far_from_the_origin_is_the_one_at_the_origin() {
+    let (body, edge, plate) = rod_on_plate();
+    let doc = Document::default();
+    let mut d = body.edit();
+    d.transform(&Affine::translation(Vec3::new(650.0, -550.0, 0.0)), &doc)
+        .unwrap();
+    let far = d.finish(&doc).unwrap().0;
+    for (crown, sagitta) in [
+        (Crown::Flat, 0.0),
+        (Crown::Convex(mm(0.5)), 0.5),
+        (Crown::Concave(mm(0.5)), -0.5),
+    ] {
+        let j = || rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let [here, there] = [&body, &far].map(|b| run(b, j(), crown).unwrap().done.body);
+        assert_solid(&there);
+        // the net holds to 0.01 mm at samples; its volume is within 2e-4 here
+        close(volume(&there), turned_volume(sagitta), 5e-4);
+        close(volume(&there), volume(&here), 1e-4);
+    }
+}
+
 /// A bead on a curved joint keeps its faces' exact surfaces when the body is moved and when
 /// it is written and read back: the pin keeps each foot blend face's definition to rebuild,
 /// recertify and transform it (`FootBlendDefinition`); here the record and the move carry
