@@ -142548,3 +142548,28 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF5078 as built (12-22): cad-geom slice S12, `mass`, `placed_copy`, `polyline` (research 107)
+
+SolidCraft's `cad_geom::{mass, placed_copy, polyline}` at the pin 784a872481 onto scx types, and
+`polyline_stop_between`, which SolidCraft has added since (54472e42f5). No solidcore or new external dependency.
+
+- `scx_mesh::mesh_mass`: one function for the pin's two. It gives a `scx_mass::Mass` (volume, moments, area, each with
+  a bound on its rounding), about a corner of the mesh, and whether the mesh faces inwards. Closed is by position, with
+  every edge run as often one way as the other: the test of the pin's `closed_surface_volume`. The pin's
+  `closed_mesh_mass_properties` tests by index and has no mass for blocks that touch along an edge.
+- A refusal is typed and names the triangle or edge. The pin's `closed_surface_volume` leaves out a triangle whose
+  index is past the points; here it is `IndexOutOfRange`.
+- A centre is given where the volume is more than the bound on its rounding, at any size. The pin's floor is 1e-12 mm³
+  (docs/12 `closed-mesh-mass-refused-small-or-touching`).
+- `scx_mesh::is_placed_copy`: as the pin's, but the tolerance follows the copy, where the two are compared (docs/12
+  `placed-copy-tolerance-of-the-unscaled-mesh`). The same for a rigid placement.
+- `scx_algo::geom::polyline::{point_at, nearest_part, stop_between}`: as the pin's, with the ends exact and `None` for
+  any number that is not finite (docs/12 `polyline-place-not-a-number`). `stop_between` gives a named `PathStop`, and
+  `None` for a station that is not there; the pin gives a stop of `None` and a length of 0 for that.
+- Replaced by what scx had: `placed_points`, `placed_directions` and `linear_part` (`Affine::apply`, `apply_vec`).
+- tests: scx-mesh `mesh_mass.rs`, scx-algo `polyline` unit tests: eight of the pin's nine tests of the three modules
+  (`points_move_and_directions_only_turn` is `Affine`'s, which has its own), and the
+  inputs above.
+- sampled: none. retries: none. slow-downs: none (new entries, not measured).
+- Ledger: the nine keys of the three modules. `polyline_stop_between` has no key until the next repin.

@@ -5794,3 +5794,39 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): yes; on the normal the gap is 0, which is more than -1.
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+
+### `closed-mesh-negative-zero-reads-open`
+
+**SolidCraft reads a closed mesh as open where one triangle has a corner at -0 and another has it at 0.**
+- Input (`cad_geom::mass::closed_surface_volume`): the unit cube at the origin, each triangle with corners of its own, every other corner's zeros written -0.
+- Truth: closed, volume 1, centre (0.5, 0.5, 0.5).
+- solidcore (pin 784a872481): `None`. It matches corners by the bits of their coordinates. The caller then measures the mesh as an open one, from the origin of coordinates.
+- scx (PF5078): volume 1: `crates/scx-mesh/tests/mesh_mass.rs` `a_corner_at_minus_zero_is_the_corner_at_zero`.
+- Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
+
+### `closed-mesh-mass-refused-small-or-touching`
+
+**SolidCraft has no mass for a closed mesh of 1e-12 mm³ or less, nor for two blocks that touch along an edge.**
+- Input (`cad_geom::mass::closed_mesh_mass_properties`): a cube of side 1e-4; two unit cubes welded at the edge they share.
+- Truth: volume 1e-12 and 2, inertia by closed form.
+- solidcore (pin 784a872481): `None` for both: a floor on the volume, and each edge may be run once a way. `closed_surface_volume` gives the touching cubes' volume (2), and no centre for a cube of side 1e-5.
+- scx (PF5078): both measured: `a_block_has_its_volume_centre_and_inertia` (down to 2e-6 x 3e-6 x 7e-6), `two_blocks_that_touch_along_an_edge_are_closed`.
+- Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
+
+### `placed-copy-tolerance-of-the-unscaled-mesh`
+
+**SolidCraft takes a mesh for a shrunk copy of another though it lies far past the tolerance.**
+- Input (`cad_geom::placed_copy::mesh_is_placed_copy`): a triangle 20000 large, its copy at a thousandth (20 large), and a placement that is off by 0.01.
+- Truth: the copy is off by 500 times the tolerance of a mesh 20 large (2e-5).
+- solidcore (pin 784a872481): a copy. The tolerance follows the size of the mesh before it is placed.
+- scx (PF5078): no copy, from an offset past 2e-5: `a_shrunk_copy_is_held_to_its_own_size`.
+- Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
+
+### `polyline-place-not-a-number`
+
+**SolidCraft gives NaN as a place on a polyline.**
+- Input (`cad_geom::polyline`): `polyline_fraction_at` of the line (0, 0, 0) to (10, 0, 0) at a point with x NaN; `polyline_point_at` halfway along a line whose last point is at infinity.
+- Truth: there is no such place.
+- solidcore (`polyline.rs` as at 54472e42f5): `Some(NaN)`, and a point of three NaN.
+- scx (PF5078): `None`: `crates/scx-algo/src/geom/polyline.rs` `a_polyline_of_no_length_or_a_bad_number_has_no_place`.
+- Row: none (scx right). Seen: pins 784a872481 (the same code), 54472e42f5.
