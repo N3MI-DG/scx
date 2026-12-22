@@ -43,8 +43,12 @@ pub enum LocalError {
     Unsupported(LocalCause),
     /// A stage of the operation failed its own exact postcondition: a bug.
     Defect(LocalDefect),
-    /// A NURBS fillet scan ran out of work while projecting a point onto a candidate rail.
+    /// A NURBS fillet scan of this face ran out of work while projecting a point onto a
+    /// candidate rail or a rib.
     RailProjectionExhausted(FaceId),
+    /// The budget ran out while proving how the faces across this edge meet, one of them a
+    /// NURBS face. Not an answer: the edge is neither tangent nor sharp.
+    SeamProofExhausted(EdgeId),
     /// The caller's stop flag was set.
     Stopped,
     /// A Boolean the operation runs did not finish, its own cause as it is (a cancelled one
@@ -206,9 +210,10 @@ impl LocalError {
             Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
                 | LocalDefect::Surface(SurfaceError::Exhausted(_)),
-            ) => ErrorKind::Exhausted,
+            )
+            | Self::RailProjectionExhausted(_)
+            | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
             Self::Defect(_) => ErrorKind::Defect,
-            Self::RailProjectionExhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
@@ -411,6 +416,10 @@ impl fmt::Display for LocalError {
             Self::RailProjectionExhausted(face) => write!(
                 f,
                 "{face}: the budget ran out while identifying the fillet rails"
+            ),
+            Self::SeamProofExhausted(edge) => write!(
+                f,
+                "{edge}: the budget ran out while proving whether the faces across it are tangent"
             ),
             Self::Unsupported(LocalCause::WireOrVertex) => {
                 f.write_str("the body has a wire edge or a lone vertex")
@@ -1048,6 +1057,7 @@ impl scx_brep::Located for LocalError {
             Self::Boolean(c0) => c0.loci(),
             Self::Stitch(c0) => c0.loci(),
             Self::RailProjectionExhausted(face) => face.loci(),
+            Self::SeamProofExhausted(edge) => edge.loci(),
             Self::Stopped => Vec::new(),
         }
     }

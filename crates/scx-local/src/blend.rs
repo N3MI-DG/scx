@@ -285,9 +285,10 @@ type Seen = (
 /// # Errors
 ///
 /// - Refused: [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFace`].
-/// - [`LocalError::Stopped`] when the stop flag is set; a tangency proof that runs out of
-///   budget is [`NotAFillet::TangencyUndecided`], not an error.
-/// - [`crate::LocalError::RailProjectionExhausted`] if a NURBS scan runs out of work,
+/// - [`LocalError::Stopped`] when the stop flag is set; a tangency proof between analytic
+///   faces that runs out of budget is [`NotAFillet::TangencyUndecided`], not an error.
+/// - [`crate::LocalError::RailProjectionExhausted`] if a NURBS scan runs out of work, and
+///   [`crate::LocalError::SeamProofExhausted`] if a tangency proof beside a NURBS face does,
 ///   including at a transverse neighbour. No partial chain is returned.
 /// - [`LocalDefect::Tangency`] when a proof refuses an edge of a valid body.
 pub fn identify(
@@ -906,7 +907,7 @@ fn tangent_of(
     });
     if nurbs_side {
         // not proved is not tangent: the pin skips an edge its test rejects (row PF1097: so
-        // it is never undecided, which would refuse the chain)
+        // it is never undecided, which would refuse the chain); out of budget is an error
         let t = if nurbs::tangent(body, e, budget, stop)? {
             Ok(())
         } else {

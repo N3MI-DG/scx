@@ -41,10 +41,11 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
-use scx_surface::{Aim, seam_angle};
+use scx_surface::{Aim, GapError, Short, seam_angle};
 use scx_surface::{Surface, SurfaceError};
 
 use crate::error::LocalError;
@@ -572,12 +573,15 @@ fn hermite(a: &[[f64; 3]; 4], b: &[[f64; 3]; 4], degree: u8) -> Result<NurbsCurv
 /// way round a boss, row `PF1448`) is read the same way: in two halves, each over the net
 /// with its seam moved opposite the half ([`reseamed`]); with its seam on the piece, the
 /// feet at the seam end are one or the other side of it, and no bound closes. Not proved
-/// (undecided within the budget, or no bound to be had) is not tangent, as the pin skips an
-/// edge its test rejects. A route by the faces' kinds, decided before any proof: no retry.
+/// (no bound to be had, or none finer in floating point) is not tangent, as the pin skips an
+/// edge its test rejects. A proof the budget cut short is no answer: read as not tangent, it
+/// would end a chain early or drop a rail. A route by the faces' kinds, decided before any
+/// proof: no retry.
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`]; a defect for an edge or face the body does not have.
+/// [`LocalError::SeamProofExhausted`] where the budget runs out, in the images or in the
+/// proof; [`LocalError::Stopped`]; a defect for an edge or face the body does not have.
 pub(super) fn tangent(
     body: &Brep,
     e: EdgeId,
@@ -622,13 +626,13 @@ pub(super) fn tangent(
         for (s, over) in &sides {
             let image = match s {
                 Surface::Nurbs(n) => {
-                    let Some(image) = reseamed(n, at, budget, stop)? else {
+                    let Some(image) = reseamed(n, at, e, budget, stop)? else {
                         return Ok(false);
                     };
                     image
                 }
                 other => {
-                    let Some(window) = centred(other, *over, at, budget, stop)? else {
+                    let Some(window) = centred(other, *over, at, e, budget, stop)? else {
                         return Ok(false);
                     };
                     other.to_nurbs(&window)?
@@ -649,10 +653,36 @@ pub(super) fn tangent(
         ) {
             Ok(angle) if angle.exceeds(RAIL_TANGENCY) == Some(false) => {}
             Err(_) if stop.check().is_err() => return Err(LocalError::Stopped),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) => return Err(LocalError::SeamProofExhausted(e)),
             Ok(_) | Err(_) => return Ok(false),
         }
     }
     Ok(true)
+}
+
+/// The parameters of the foot of `at` on `s`, for the images edge `e` is read on; `None`
+/// where the search has none to give.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`]; [`LocalError::SeamProofExhausted`] at `e` where the budget runs
+/// out.
+fn foot(
+    s: &Surface,
+    at: Point3,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, LocalError> {
+    match s.invert(at, None, None, budget, stop) {
+        Ok(inv) => Ok(Some(inv.foot().at)),
+        Err(_) if stop.check().is_err() => Err(LocalError::Stopped),
+        Err(SurfaceError::Exhausted(_)) => Err(LocalError::SeamProofExhausted(e)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Whether either direction of `s` is closed.
@@ -679,10 +709,11 @@ fn closed_axes(n: &NurbsSurface<3>) -> Vec<ParamAxis> {
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`].
+/// As [`foot`], for the edge `e` read.
 fn reseamed(
     n: &Arc<NurbsSurface<3>>,
     at: Point3,
+    e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<NurbsSurface<3>>, LocalError> {
@@ -692,13 +723,9 @@ fn reseamed(
         return Ok(Some(out));
     }
     let s = Surface::Nurbs(Arc::clone(n));
-    let Ok(inv) = s.invert(at, None, None, budget, stop) else {
-        if stop.check().is_err() {
-            return Err(LocalError::Stopped);
-        }
+    let Some(uv) = foot(&s, at, e, budget, stop)? else {
         return Ok(None);
     };
-    let uv = inv.foot().at;
     for axis in axes {
         let (lo, hi) = out.knot_vector(axis).ends();
         let half = 0.5 * (hi - lo);
@@ -731,23 +758,24 @@ fn reseamed(
 
 /// `over` with each periodic direction of `s` put as the turn centred on the foot of `at`
 /// (the face's box is at most a turn there); `None` where the foot cannot be had.
+///
+/// # Errors
+///
+/// As [`foot`], for the edge `e` read.
 fn centred(
     s: &Surface,
     over: Extent2d,
     at: Point3,
+    e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Extent2d>, LocalError> {
     if !periodic(s) {
         return Ok(Some(over));
     }
-    let Ok(inv) = s.invert(at, None, None, budget, stop) else {
-        if stop.check().is_err() {
-            return Err(LocalError::Stopped);
-        }
+    let Some(uv) = foot(s, at, e, budget, stop)? else {
         return Ok(None);
     };
-    let uv = inv.foot().at;
     let d = s.domain();
     let turn = |dom: &ParamDomain, e: Extent1d, c: f64| match *dom {
         ParamDomain::Periodic { period, .. } => {
