@@ -957,3 +957,36 @@ fn three_rails_to_one_point_through_slanted_sections_give_flat_walls() {
         );
     }
 }
+
+/// Two lines through (-20, 0, 0), (10, 20, 40) and (40, 0, -10) carried along three rails, each a
+/// point of them moved along the one quadratic `c` from the origin over to (0, 0, 60): the sheet is
+/// the two lines swept by `c`, so it holds `p + c(t)` for every point `p` of them, between the
+/// rails too (#36339: stations leaning off the slanted section bow the lines there).
+#[test]
+fn a_slanted_section_along_three_curved_rails_sweeps_its_lines() {
+    let p = [[-20.0, 0.0, 0.0], [10.0, 20.0, 40.0], [40.0, 0.0, -10.0]];
+    let way = [[0.0, 0.0, 0.0], [15.0, 0.0, 30.0], [0.0, 0.0, 60.0]];
+    let sum = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let section = |by: [f64; 3]| space(polyline(p.map(|q| sum(q, by)).to_vec()));
+    let rails = p.map(|q| bezier(way.map(|c| sum(q, c)).to_vec()));
+    let tol = 1e-3;
+    let m = lofted(
+        &[section(way[0]), section(way[2])],
+        &rails,
+        RailFit::Scale,
+        tol,
+    )
+    .unwrap();
+    assert_certified(&m, 3, tol);
+    for i in 1..10 {
+        let t = f64::from(i) / 10.0;
+        let c = [30.0 * t * (1.0 - t), 0.0, 60.0 * t];
+        for s in p.windows(2) {
+            for f in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let q = [0, 1, 2].map(|k| s[0][k] + (s[1][k] - s[0][k]) * f + c[k]);
+                let d = off(&m, Point3::from_array(q));
+                assert!(d < 2.0 * tol, "{d} at {t}, {f}");
+            }
+        }
+    }
+}
