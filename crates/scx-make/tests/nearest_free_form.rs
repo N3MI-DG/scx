@@ -10,6 +10,7 @@
 
 use scx_bodyq::NearSeed;
 use scx_brep::{Brep, FaceId};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
@@ -261,13 +262,13 @@ fn a_seed_across_a_seam_leads_over_it() {
     for place in Place::ALL {
         for g in GAPS {
             let reach = 7.0 + level(g);
-            let (s, c) = 0.05_f64.sin_cos();
+            let (s, c) = fmath::sin_cos(0.05);
             let x = [1.0, 0.0, 0.0];
             let o = [c * reach, s * reach, 0.0];
             let a = frustum(place, [0.0; 3], [5.0, 2.0], x);
             let b = frustum(place, o, [2.0, 5.0], x);
             let walls = (face_with(&a, is_wall), face_with(&b, is_wall));
-            let (sin, cos) = (-0.1_f64).sin_cos();
+            let (sin, cos) = fmath::sin_cos(-0.1);
             let seed = [NearSeed {
                 a: (walls.0, place.at([3.5 * cos, 3.5 * sin, 10.0])),
                 b: (
@@ -320,14 +321,14 @@ fn a_seed_across_a_pole_leads_past_it() {
         for (g, off, turn) in GAPS.into_iter().flat_map(|g| {
             [(0.05, 0.0), (0.05, 1.4), (0.005, 0.0), (0.005, 1.4)].map(|(off, turn)| (g, off, turn))
         }) {
-            let (s, c) = f64::sin_cos(off);
+            let (s, c) = fmath::sin_cos(off);
             let frame = place.frame([0.0, 0.0, 7.0 + g], [s, 0.0, c], [c, 0.0, -s]);
             let ball = with_cx(|cx| scx_make::sphere(&frame, mm(7.0), cx).unwrap().body);
             let ball = twin(&ball);
             let s = flat(place, [-9.0, -9.0, 0.0], [18.0, 0.0, 0.0], [0.0, 18.0, 0.0]);
             let sheet = with_cx(|cx| scx_make::nurbs_sheet(s, None, cx).unwrap().body);
-            let (s, c) = 0.15_f64.sin_cos();
-            let (side, back) = f64::sin_cos(turn);
+            let (s, c) = fmath::sin_cos(0.15);
+            let (side, back) = fmath::sin_cos(turn);
             let p = [-7.0 * s * back, 7.0 * s * side, 7.0 + g - 7.0 * c];
             let seed = [NearSeed {
                 a: (only_face(&ball), place.at(p)),
