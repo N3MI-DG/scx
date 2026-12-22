@@ -139,24 +139,6 @@ struct Gap {
 /// The known gaps under Sample.
 const SAMPLE_KNOWN: &[Gap] = &[
     Gap {
-        suite: "fillets",
-        key: "cov-fillet-exact-cylinders-touching-at-a-point-r1#3",
-        lands: "unsupported - pin=built geom_net",
-        row: "PF6437",
-    },
-    Gap {
-        suite: "rig",
-        key: "fillets/cov-fillet-exact-cylinders-touching-at-a-point-r1",
-        lands: "unsupported #3 blend_dropping geom_net rig=pass",
-        row: "PF6437",
-    },
-    Gap {
-        suite: "rig",
-        key: "fillets/cov-fillet-exact-cylinders-touching-at-a-point-r1#3",
-        lands: "blend_dropping unsupported geom_net pin=built",
-        row: "PF6437",
-    },
-    Gap {
         suite: "rig",
         key: "shell/15513-thicken-two-span-loft-sheet-bent-seam-250",
         lands: "failed #3 thicken offset_defect rig=none",
