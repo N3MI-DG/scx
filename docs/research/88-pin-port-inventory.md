@@ -147330,3 +147330,19 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   4,729.5 M and 4,731.8 M; one pair of 32, 455.7 M and 455.8 M. No difference past the spread. PF6645's own cost, measured apart: within
   0.5%, but for tubes of 24 wall faces (+2.0% under Prove, +1.0 to +1.7% with level rims chamfered or rounded) and flat rods sunk 5e-6 (+1.2%);
   3.2 M of the 5.0 M on the first was the corner's repeated lookup. The tubes were not measured again after it.
+
+## PF7052 as built (2026-12-22): where an entity went, through a merge
+
+- `EntityChanges::kept` also names each survivor whose merge took in a piece of the entity (`Merge::taken`). Before, an
+  entity whose id was gone and of which one piece was left, merged into a neighbour, answered with nothing, though the
+  record of the merge was whole. With the id alive, or two pieces or more, the split names them, the survivor among
+  them, as before. An operand's entity of the same number is another one.
+- One Boolean is enough: a bottom face swallowed by the tool at one end and joined to the bottom beside it at the other.
+- `room::went_to` and the walk beside `kept` in `insert.rs` did this for themselves; both are gone.
+- What it mends in a caller, a test each: a corner's cap and side faces (`scx-make`), the round a united part's face
+  belongs to (`crease::united`), the lineage of a blend made again (`scx-offset` `restore`), a warning's place on the
+  result (`scx-frames`), and the reach a neighbour is held to (`delete::spread::held_to`, which let a neighbour grow past
+  its reach unasked).
+- An answer grows from none to one, but for one shape: the entity absorbed by one neighbour and its only other piece taken
+  in by another. There one place becomes the two it went to, and a caller that wants one face refuses.
+- sampled: none. retries: none.
