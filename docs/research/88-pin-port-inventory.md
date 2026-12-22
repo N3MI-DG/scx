@@ -146020,3 +146020,34 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   plain lens), the full check may leave their touch open (`Unresolved`, about 1e-5 across): row PF6800. The test allows
   that pair, by face, and nothing else. The star's two walls at the pole come out clean in both modes.
 - sampled: none. retries: none. slow-downs: none known (these cases were refused); not measured.
+
+## area-lab-star-sweep-3 as built (12-22): PF6369 a leaning profile whose sections turn back
+
+- Case (user case 19, R19d): a lens reaching 10 along a bow whose tightest radius is 8.33 (drawn as a sketch spline) or
+  6.25 (as a 3D fit spline), leaning 16.7 or 11.3 degrees where it starts. scx refused it; the pin builds 527.057850
+  and 538.918368, which are A L cos(lean).
+- Geometry: a point `f` towards the bend's centre crosses its section at `cos(lean) - kappa f`, below 0 past `f = R
+  cos(lean)` (7.98 and 6.13), so the lens's far tip turns back. A square section's point would run back along its own
+  track; a leaning one slides sideways by `sin(lean)`, so its track never comes back on itself. The walls keep clear of
+  each other and bound a solid of the carried volume. They cross only farther out: on these bows between reach 15 and
+  16, and between 12 and 14 (sampled outlines).
+- The pin's own body was sampled along its edges (reach 10, both bows): its two tip edges lie within 5e-7 of the exact
+  tracks, never cross themselves or each other, though the inner one runs back, and its check is clean. At reach 25 it
+  builds a body whose walls cross on the sketch spline (docs/12 `leaning-sweep-walls-cross`).
+- Known difference: the turned-back sections sweep a sliver past the walls, about 0.2 of 538.9 on the 3D spline
+  (rastered on a 0.02 grid) and at most 0.07 of 527.1 on the sketch spline (the turned-back volume). The body is what
+  its walls enclose, as the pin's; the union of all sections is PF6675.
+- Route: no pin route to port, the pin does not check. `scx_paths` `turned_back` proves the walls clear by interval
+  enclosures of the tracks, pair by pair (heights, boxes, one-way crossing, a direction within a half turn), and each
+  end's section clear of them. Clear: it builds. Not: `LawFault::Folds`, naming the least radius met, the reach towards
+  it, the place, and whether the walls are shown to cross or only not shown clear. The old rule (every point crosses
+  its section one way) still clears a sweep first, and the search runs only where it does not.
+- The one-way rule reads the reach by side on a path in one plane: a profile wholly outside the bend is not refused.
+- Still refused, undecided: a path not in one plane, a closed one, one with corners, once a section turns back. A
+  profile square to the path is held to the bend's radius as before (`TightArc`).
+- Tests: `a_leaning_profile_builds_until_its_walls_cross` (reach just under and over the turn-back, 10, 12 and 25; a disc
+  outside the bend builds, inside it is shown to cross; a square section either side of the radius; analytic and
+  free-form profiles, both modes), the lab's `a_lens_that_turns_back_on_the_bow_builds`; points `lens_on_spline` and twin
+  known -> match.
+- sampled: the skin is `Owed::PathSkin` as before; the proof that the walls keep clear is not sampled. retries: none.
+  slow-downs: none on a sweep the one-way rule clears; the search otherwise, on sweeps refused before; not measured.

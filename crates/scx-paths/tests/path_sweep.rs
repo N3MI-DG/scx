@@ -2099,7 +2099,7 @@ fn an_oblique_profile_is_carried_along_a_coil_seam() {
 }
 
 /// PF2693: an oblique profile whose walls would not cross its plane one way is refused as
-/// the exact sweep refuses one (`LawFault::Crossing`): the coil's radial plane holds the
+/// the bend that folds it (`LawFault::Folds`): the coil's radial plane holds the
 /// helix's tangent (the spans' to rounding), so the bend carries its points back across it. A plane holding a straight
 /// span's tangent is `Refusal::Placement`, as before.
 #[test]
@@ -2113,7 +2113,7 @@ fn an_oblique_profile_that_would_fold_is_refused() {
         matches!(
             e,
             PathSweepCause::Make(MakeError::Refused(Refusal::Law(
-                scx_make::LawFault::Crossing { .. }
+                scx_make::LawFault::Folds { .. }
             )))
         ),
         "{e:?}"
@@ -2458,8 +2458,8 @@ fn turtle_skin(cmds: &[(f64, f64)]) -> PointPath {
 /// hundred to 1,750. They build Full-clean with the carried volume `pi r^2 L a`, as the pin
 /// builds them, and so do they at `r = 0.9915 rho cos 50` (`kappa R / a` 0.9995 by the cubic;
 /// PF4865, refused `MeetsItself` before). At `r = 0.995 rho cos 50` the cubic's sections
-/// really fold (`kappa R / a` 1.003): refused `Crossing` by the fold rule (the pin builds
-/// it, unchecked). cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
+/// turn back (`kappa R / a` 1.003) but its walls keep clear of each other: it builds too, as
+/// the pin's does (PF6369, refused before). cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
 /// forward 12 at `g = 3 r` off the start) runs its return through its own first turn, so it
 /// meets itself whatever the lean, and stays refused (the pin builds it: docs/12).
 #[test]
@@ -2498,7 +2498,7 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
         ),
     ];
     for (what, path, rho) in cases {
-        for q in [0.99, 0.9915] {
+        for q in [0.99, 0.9915, 0.995] {
             let r = q * rho * a;
             let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
                 Ok((body, ..)) => body,
@@ -2508,16 +2508,6 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
             let want = PI * r * r * length(&path) * a;
             near(volume(&body), want, 1e-6, what);
         }
-        let e = sweep(&circle(0.995 * rho * a), &plane, &path, Shape::PLAIN).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                PathSweepCause::Make(MakeError::Refused(Refusal::Law(
-                    scx_make::LawFault::Crossing { .. }
-                )))
-            ),
-            "{what}: {e:?}"
-        );
     }
     let r = 0.5 * 2.0 * a;
     let g = 3.0 * r;
@@ -3563,4 +3553,152 @@ fn a_closed_polyline_that_turns_the_profile_is_skinned() {
     solid(&b);
     let length = 30.0 + 10.0 * scx_num::vector3d::sqrt(3.0);
     near(volume(&b), length, 1e-3, "polyline tube");
+}
+
+/// The lens `|x| <= t`, `|y| <= w` of two arcs, or of the same arcs as rational quadratics,
+/// and its area.
+fn lens(t: f64, w: f64, free: bool) -> (Region, f64) {
+    let radius = (t * t + w * w) / (2.0 * w);
+    let half = fmath::asin(t / radius);
+    let (left, right) = (Point2::new(-t, 0.0), Point2::new(t, 0.0));
+    let arc = |from: Point2, to: Point2, side: f64| {
+        if free {
+            // the tangents at the tips meet on the lens's axis
+            let mid = Point2::new(0.0, side * t * fmath::tan(half));
+            Segment::rational(from, mid, to, fmath::cos(half)).unwrap()
+        } else {
+            let centre = Point2::new(0.0, side * (w - radius));
+            Segment::arc(centre, from, to, Sense::Forward)
+        }
+    };
+    let region = Region::new(
+        vec![arc(left, right, -1.0), arc(right, left, 1.0)],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let area = 2.0 * radius * radius * (half - fmath::sin(half) * fmath::cos(half));
+    (region, area)
+}
+
+/// PF6369: a leaning profile's sections may turn back round a bend without its walls crossing,
+/// and it then builds; a square one's cross, and are refused. A bow of two cubics through (0,
+/// 0, 0), (1, 0, 5), (0, 0, 10), its ends free (`x1 = 1/2`, tightest radius 25/3) or by
+/// neighbour chords (`x1 = 1/3`, 25/4), both tightest half way, the profile on `z = 0` leaning
+/// by `tan g = 3 x1 / 5`. A section crosses its place at `cos g - kappa f`, `f` the reach
+/// towards the centre: a lens of half length `t` in the bow's plane turns back past `rho cos
+/// g` (7.98 and 6.13). Its body is `A L cos g` before and past that, in the pin's 527.057850
+/// and 538.918368 at `t = 10`. So it is at 12; at 25 the tip's walls run through
+/// the body's others, and it is refused. A disc
+/// 8 to the outside of the bend builds at `A (L cos g + 2 * 8 g)`. The same disc to the inside
+/// turns back whole, so its near and far walls cross, and it is refused with the bend named.
+#[test]
+fn a_leaning_profile_builds_until_its_walls_cross() {
+    for (x1, rho, before, past, pin) in [
+        (0.5_f64, 25.0 / 3.0, 7.95_f64, 8.01_f64, 527.057_850),
+        (1.0 / 3.0, 25.0 / 4.0, 6.1, 6.16, 538.918_368),
+    ] {
+        let at = |x: f64, k: f64| p3(x, 0.0, 5.0 * k / 3.0);
+        let path = segs(vec![
+            SpaceBezier::cubic([at(0.0, 0.0), at(x1, 1.0), at(1.0, 2.0), at(1.0, 3.0)]).unwrap(),
+            SpaceBezier::cubic([at(1.0, 3.0), at(1.0, 4.0), at(x1, 5.0), at(0.0, 6.0)]).unwrap(),
+        ]);
+        let g = fmath::atan2(3.0 * x1, 5.0);
+        let cos = fmath::cos(g);
+        let length = polyline_length(&path);
+        assert!(before < rho * cos && rho * cos < past);
+        let ahead = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let back = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
+        // square to the path where it starts
+        let t0 = Vec3::new(fmath::sin(g), 0.0, cos);
+        let square = Frame::new(Point3::ORIGIN, t0, Vec3::Y).unwrap();
+        let on = |region: &Region, plane: &Frame, proofs: Proofs| {
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            sweep_point_path(
+                region,
+                plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|made| made.body)
+        };
+        let builds = |region: &Region, plane: &Frame, proofs: Proofs, want: f64, what: &str| {
+            let body = on(region, plane, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full(&body, what);
+            near(volume(&body), want, 1e-6, what);
+        };
+        let folds = |region: &Region, proofs: Proofs, shown: Option<bool>, r: f64, what: &str| {
+            let e = on(region, &ahead, proofs).unwrap_err();
+            let PathSweepCause::Make(MakeError::Refused(Refusal::Law(scx_make::LawFault::Folds {
+                stop: scx_make::Stop::At(stop),
+                radius,
+                reach,
+                needs,
+                crosses,
+            }))) = e
+            else {
+                panic!("{what}: {e:?}");
+            };
+            near(radius, rho, 1e-6, what);
+            near(reach, r, 1e-6, what);
+            near(needs, r / cos, 1e-6, what);
+            near(stop, 0.5, 1e-3, what);
+            assert!(shown.is_none_or(|s| s == crosses), "{what}: {crosses}");
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for free in [false, true] {
+                for t in [before, past, 10.0, 12.0, 25.0] {
+                    let what = format!("x1 {x1}, reach {t}, free {free}, {proofs:?}");
+                    let (region, area) = lens(t, 2.0, free);
+                    let want = area * length * cos;
+                    if t == 10.0 {
+                        near(want, pin, 1e-7, &what);
+                    }
+                    if t < 25.0 {
+                        builds(&region, &ahead, proofs, want, &what);
+                        builds(&region, &back, proofs, want, &what);
+                    } else {
+                        folds(&region, proofs, None, t, &what);
+                    }
+                }
+                // a disc to one side of the path
+                let disc = |x: f64| {
+                    let (c, r) = (Point2::new(x, 0.0), 1.5);
+                    let loops = if free {
+                        let on = |i: f64, j: f64| Point2::new(x + i * r, j * r);
+                        [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+                            .map(|(i, j)| {
+                                let (from, mid, to) = (on(i, j), on(i - j, j + i), on(-j, i));
+                                Segment::rational(from, mid, to, FRAC_1_SQRT_2).unwrap()
+                            })
+                            .to_vec()
+                    } else {
+                        vec![Segment::circle(c, r, Sense::Forward)]
+                    };
+                    Region::new(loops, Vec::new(), doc().resolution()).unwrap()
+                };
+                let what = format!("x1 {x1}, a disc to one side, free {free}, {proofs:?}");
+                let want = PI * 2.25 * (length * cos + 16.0 * g);
+                builds(&disc(8.0), &ahead, proofs, want, &what);
+                folds(&disc(-8.0), proofs, Some(true), 9.5, &what);
+            }
+            // square to the path: just inside the bend it builds, just past it is refused
+            let what = format!("x1 {x1}, square, {proofs:?}");
+            let inside = PI * (0.98 * rho) * (0.98 * rho) * length;
+            builds(&circle(0.98 * rho), &square, proofs, inside, &what);
+            let e = on(&circle(1.02 * rho), &square, proofs).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    PathSweepCause::Make(MakeError::Refused(Refusal::TightArc { .. }))
+                ),
+                "{what}: {e:?}"
+            );
+        }
+    }
 }

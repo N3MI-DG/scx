@@ -15,7 +15,9 @@
 //
 // Parameters:
 //   t, w, rc  tip radius, lens half-width (the tip sharper as w drops), disc radius
-//   section   star / lens: the lens along x alone (no roots or hole; R19d, PF6369)
+//   section   star / lens: the lens along x alone (no roots or hole; R19d, PF6369). On the spline
+//             its sections turn back at the bend; the body is what its walls enclose, about 0.2 of
+//             538.9 less than all the sections sweep (PF6675)
 //   hole      on / off: the curved-square hole (a second loop with concave corners)
 //   path      line (L along z) / arc (rp, ang: bending toward +x) / helix (rh, pitch, turns:
 //             exact, leaving the origin along z) / helix_fit (the same helix as the drawn 3D

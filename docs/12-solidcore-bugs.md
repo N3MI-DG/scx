@@ -108,6 +108,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
+- [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
@@ -1327,6 +1328,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - The open chain's sheet too (`sweep_sheet_point_path_with`, a line and a circle chain, theta 70, r 1.54, along the S-curve of two rho 5 quarters and along a line of 3 into one): the pin's S-curve ring is one face, +2.0e-5 in area, and its S-curve band is refused by SMLib's check (an edge 1.3e-3 off its surface); the line into the quarter is -7.4e-7 (band) and +2.7e-8 (ring). scx cuts the sheet the same way (PF2862, `scx_make::loft::loft_sheet_with_corners`): within 1e-9, a face per span (it was -4.4e-5 to +7.3e-5, one face, before). Test: `an_oblique_chain_is_cut_where_the_path_s_curvature_jumps`.
 - A drawn helix too (PF6371, user case 19 R19f, pin17 as SolidCraft runs it): the star section (area 120.677966735) along the 3D fit spline through 49 points of half a turn of radius 20, pitch 40. The spline leaves 1.79 degrees off the profile's normal and its end spans bend up to twice as hard as the helix, so at the first and last inner fit points the walls crease, by up to 15.6 and 2.4 degrees at the spikes' tips. Truth A L cos(lean) = 7953.381606. The pin: 18 faces, one skin over both creases, 7953.381180. scx: 50 faces (an edge at those two, none at the 45 between, where the walls turn by 0.06 degrees at most); it cut at all 47 before (770 faces, 7953.381553).
 - Evidence: research 88, "PF2847 as built" and "PF2862 as built"; the probes of cs-review-2 (12-11).
+- Seen: current pin.
+
+### `leaning-sweep-walls-cross`
+
+**A long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.**
+
+- Input: a lens of two arcs, tips at x = -25 and 25, half width 2, on z = 0, swept with `SweepFrame::Follow` along the cubic of degree 3, knots 0 0 0 0 1 1 2 2 2 2, through (0,0,0), (0.5,0,5/3), (1,0,10/3), (1,0,20/3), (0.5,0,25/3), (0,0,10): a bow leaving 16.7 degrees off the profile's normal, tightest radius 25/3 half way.
+- Truth: the lens turns back past 7.98 from the path. At reach 10 and 12 its walls still keep clear of each other, and the body is the pin's (volume A L cos(lean), 527.057850 at 10). At 25 the outlines at most heights cross themselves: the last section lies at 33.4 degrees to the first and meets it 18.2 from the path. No solid has these walls.
+- solidcore (54472e42f5, `solidcore_ops::sweep::sweep_placed`, every upstream fix on): volume 1308.917381, 4 faces, 6 edges, `check(All)` with no failure. On the bow with (1/3,0,5/3) and (1/3,0,25/3) instead it refuses the same lens, `VolumeNegative`.
+- scx: refused `LawFault::Folds`, naming the bend's radius, the reach and the place (PF6369). Test: `path_sweep::a_leaning_profile_builds_until_its_walls_cross`.
+- Evidence: research 88, "area-lab-star-sweep-3 as built".
 - Seen: current pin.
 
 ### `offset-in-past-profile-no-effect`
