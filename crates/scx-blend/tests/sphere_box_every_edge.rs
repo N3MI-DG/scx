@@ -657,21 +657,16 @@ fn clean_unpromoted(body: &Brep, edges: Vec<EdgeId>, r: f64, what: &str) -> Brep
     out
 }
 
-/// The sphere of radius 50 united with a post 50 wide and deep to z 75, one side of it a
-/// cylinder about z: bitten in (radius 40 about x 50) or bowed out (radius 40 about x -20).
-fn post(bitten: bool) -> Brep {
+/// The sphere of radius 50 united with a post 50 wide and deep to z 75, cut by a cylinder along z
+/// about (`x`, 0) of radius `r`: `op` of the post and the cylinder.
+fn post(x: f64, r: f64, op: BooleanOp) -> Brep {
     with_cx(Proofs::Sample, |cx| {
         let at =
             |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
         let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
         let sides = [mm(50.0), mm(50.0), mm(75.0)];
         let square = block(&at(-25.0, -25.0, 0.0), sides, cx).unwrap().body;
-        let (x, op) = if bitten {
-            (50.0, BooleanOp::Subtract)
-        } else {
-            (-20.0, BooleanOp::Intersect)
-        };
-        let round = cylinder(&at(x, 0.0, -10.0), mm(40.0), mm(100.0), cx)
+        let round = cylinder(&at(x, 0.0, -10.0), mm(r), mm(100.0), cx)
             .unwrap()
             .body;
         let post = boolean(&square, &round, op, cx).unwrap().body;
@@ -679,20 +674,39 @@ fn post(bitten: bool) -> Brep {
     })
 }
 
-/// Row `PF6099`: a side need not be flat. The junction and the four upright edges of a post with
-/// one cylindrical side rounded 5: the upright rounds first, the junction's ball then rolled
-/// round them, on the analytic body and its NURBS twin with promotion disabled. Truth: the
-/// post's outline opened by the 5 mm disc (lines, the cylinder's arc, four corner arcs tangent
-/// to both), the volume under the post over it by Green's theorem and the junction round's band
-/// integrated between the ball's two contacts along the outline, Gauss-Legendre at 20 and 32
-/// points agreeing to 1e-12; the same integral gives the square post's own truth.
+/// Rows `PF6099`, `PF6528`: a side need not be flat. The junction and the upright edges of a
+/// post with cylindrical sides rounded 5: the upright rounds first, the junction's ball then
+/// rolled round them, on the analytic body and its NURBS twin with promotion disabled. One side
+/// bitten in, one bowed out, or the four corners cut by one cylinder coaxial with the sphere,
+/// so eight upright edges, the four round sides on one surface (before, that analytic body kept
+/// the one pass, 31.29 over the truth). Truth: the post's outline opened by the 5 mm disc
+/// (lines, the cylinder's arcs, corner arcs tangent to both), the volume under the post over
+/// it by Green's theorem and the junction round's band integrated between the ball's two
+/// contacts along the outline, Gauss-Legendre at 20 and 32 points agreeing to 1e-12; the same
+/// integral gives the square post's own truth.
 #[test]
-fn a_post_with_a_curved_side_rounds_to_the_rolling_ball() {
-    for (bitten, truth) in [(true, 577_186.013_613_595), (false, 584_252.368_959_491)] {
-        let analytic = post(bitten);
+fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
+    for (what, x, r, op, truth) in [
+        (
+            "bitten",
+            50.0,
+            40.0,
+            BooleanOp::Subtract,
+            577_186.013_613_595,
+        ),
+        (
+            "bowed",
+            -20.0,
+            40.0,
+            BooleanOp::Intersect,
+            584_252.368_959_491,
+        ),
+        ("coaxial", 0.0, 30.0, BooleanOp::Intersect, 592_887.619_376),
+    ] {
+        let analytic = post(x, r, op);
         let net = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
         for (body, name) in [(&analytic, "analytic"), (&net, "net")] {
-            let what = format!("bitten {bitten}, {name}");
+            let what = format!("{what}, {name}");
             let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
             let edges = body
                 .edges()
