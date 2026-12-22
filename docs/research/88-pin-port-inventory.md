@@ -142210,3 +142210,30 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - Open from #31095: `seam_pieces::off_short_pieces` (a closed B-spline's own seam) compares a
   piece with the round's radius only, without the pin's corner factor `cot(a / 2)`
   (`within_corner_reach`). A cylinder's seam has no vertex in scx, so its cases do not need it.
+
+
+## PF6373 as built (12-22, area-stadium-seam-3): a face cut open off its surface's u = 0
+- Case: case lab `tapered_stadium`, `rise` 10, `split` cones, round 1 (Brett's lab report). Each boss's cone is cut at its
+  seam and at +-90 degrees; the blend takes the cuts out again, and the last one left, at a cusp, is the merged face's seam,
+  a quarter turn from the cone's `u = 0`. `scx_brep::seam` measured the turn off the cusp from `u = 0`, so the seam stayed
+  at the cusp and both modes refused `blend_rails_cross`.
+- The pin leaves its seam where it was and builds 13356.633237920; it needs no turn. scx turns the seam, so its angles must
+  run from the cut: no pin function ported.
+- `seam::cut_of` reads where a face is cut open: along the edges it uses twice that are not circles about the axis. Every
+  angle of the module runs from there (`FaceRead::cut_surface`, `cut_frame` for the hulls the blend and the local operations
+  build). The face's own surface is kept apart from it: `Turned::was` and the turn back restore that one, on every path
+  (plain, slid, split, lifted, through a vertex, across holes, no turn), so a turn and its turn back leave no change.
+- A cut has one angle only where it is proved on one half-plane from the axis, all its pieces on the same one
+  (`on_half_plane`): a line by its ends, a circle by the closed-form range of its two coordinates over its interval, a NURBS
+  curve with positive weights by its control points. Any other is `SeamError::CutShape`, naming the face and the edge; before,
+  a cut read at its ends and its middle could bow between them, and one that failed the reading was taken to be at `u = 0`.
+- Read for a cylinder, a cone, a sphere and a torus. A surface of revolution kept as a procedure is still taken from its own
+  `u = 0`, unproved, as before.
+- `seam::lift`: an arc of the rim the seam's kept end slides on is no landing place for the end that leaves its feature; it
+  stays in the hull the seam is placed clear of.
+- Results: Prove 13356.633343494 (the rolling-ball integral), Sample 13356.633335140, as with the cones whole.
+- Tests: scx-brep `seam.rs` (every kind started at five angles, turned and turned back; the bowed rational seam), scx-make
+  `seam_turn.rs` (a hole's wall, facing the axis; a third arc whose ends hold another body's edges), scx-blend
+  `rails_cross.rs` (the cusp at the seam), scx-lab `ext.rs` (the rolling-ball volume), lab point `round_split_cones` with its
+  NURBS twin, which both kernels refuse.
+- sampled: none. retries: none.
