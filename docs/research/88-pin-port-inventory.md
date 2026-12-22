@@ -147097,28 +147097,41 @@ Extends the one decision of "PF6253 as built, slice 1" (`scx_boolean::own_crossi
 A 45 degree chamfer stands `depth / sqrt 2` from the other rod's rim, nearer than
 the wall it starts from. Rods sunk 1.2e-5 have walls that cross in two lines, and a rim that was read as touching the cone
 once.
-- Where the other wall ends flat at the chamfer's level and the chamfer (a cone or a round about the same axis) lies all past
-  that level, the rim and the chamfer meet only where the two rims cross, on the lines (`Walls::beyond`). The rim's corners are
-  apart from the chamfer, and the chamfer's own edges and corners from the wall. Edges and corners name the pair of walls by
-  index; a rim and the chamfer's faces are held face by face (`rims`, `tips`).
+- Where the other wall ends flat at the chamfer's level and the chamfer (a cone or a round about the same axis) starts at that level
+  and leaves it for good, the rim and the chamfer meet only where the two rims cross, on the lines (`Walls::beyond`). The rim's
+  corners are apart from the chamfer, and the chamfer's own edges and corners from the wall. Edges and corners name the pair of walls
+  by index; a rim and the chamfer's faces are held face by face (`rims`, `tips`).
+- `leaves_level` proves the leaving: one end of the face at the level, nothing of it lower, its other end more than the reach past
+  it. Its level set is then the credited rim alone. The upper half of a torus that caps a tube starts and ends at one level, so
+  it is left to ordinary contact and met at both its rims.
 - Stage 4 asks the one test it asks for walls (`bounds_a_crossing`): no stretch of the rim lies on the chamfer. An earlier build
   without it lost 28 unions that main has right, 24 of them with a chamfer, flare or round on top. All are right now.
 - A pair of walls is asked where the lens, or a seam's distance, measured to the steepest chamfer past either rim is within the
   reach. Sunk 2e-5, a plain rod's corner can be 1.28e-5 inside the wall and 9.1e-6 from the cone.
 - Read as before: a chamfer that starts between the other wall's ends, chamfers of both walls at one level, any other face there.
 
-**Probed** beside main 91ed5bf980, each operation against its closed form and the contract check; none that main has right is lost.
+**Probed** beside main b29ea9d33c, each operation against its closed form and the contract check; none that main has right is lost.
 | group | operations | main right | now right |
 |---|---|---|---|
-| staggered and equal spans, plain and topped rods | 3,780 | 2,964 | 3,780 |
-| chamfered rods, seams also on or by a line | 270 | 184 | 236 |
+| seams in and by the lens (`all`) | 1,020 | 774 | 774 |
+| boxes | 540 | 540 | 540 |
+| tubes | 360 | 288 | 288 |
+| staggered and equal spans, plain and topped rods (`ends`) | 3,780 | 2,964 | 3,780 |
+| chamfered rods, seams also on or by a line (`chams`) | 270 | 184 | 236 |
+| other shapes, some of them the chamfered rods again (`more`) | 216 | 122 | 192 |
+| a rod across a tube with a half torus on it | 144 | 132 | 138 |
+| plain rods, walls parted | 3,024 | 2,854 | 2,854 |
+| topped rods, walls parted | 6,912 | 4,892 | 6,648 |
 
-The 34 left have a seam within the reach of a crossing line. Before its last fix (`ends` 3,768 then), 6,912 operations on topped rods with
-parted walls were run too: 6,648 right (main 4,892), none lost; the 264 left are common parts refused as a crevice (slice 2).
+The 34 chamfered operations left have a seam within the reach of a crossing line; the 264 topped ones are common parts refused as a
+crevice (slice 2).
+- **The Full check** on every body newly right: none has a definite finding. Those less than clean are undecided and all are of
+  lenses exactly 1e-5 deep: the two arcs of the lens's end stand the resolution apart (`AtAllowance`), and with parted or staggered
+  walls whether loops cross is open too (`LoopsCross`, `Precision`). Such a lens is kept (D103) and is not counted as clean.
 
 - **Pin** 4ea5c83307, every upstream fix on, chamfered rods, two seam placings, three spans: 0 of 36 right at 1e-5, 21 at 1.2e-5, 33 at
   2e-5, all at 1e-4. No pin function was ported.
-- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs::a_chamfered_rod_shares_the_same_lens`: two cones, four overlaps, five seam placings,
-  three spans, both orders.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `a_chamfered_rod_shares_the_same_lens`,
+  `a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims`, `a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided`.
 - sampled: none. retries: none. slow-downs: none past the spread of two runs of main (up to 3.3%) on a plate of 64 holes against 64 pins.
   A chamfered pin's own cost was not measured.
