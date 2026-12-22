@@ -326,9 +326,9 @@ struct Poles(Vec<PoleLine>);
 /// piece's part of the extent's area.
 const STRIP: f64 = 1.0 / (1_u64 << (2 * ANGLE_SPLITS)) as f64;
 
-/// The same for a cone's own apex: as wide as a last piece, so that no piece is much longer than
-/// its distance from the apex and the box of its points stays clear of it.
-const APEX_STRIP: f64 = 1.0 / (1_u64 << ANGLE_SPLITS) as f64;
+/// The same for a cone's own apex: four last pieces wide, so that a last piece is at most a quarter
+/// as long as its distance from the apex and the cone's normal is narrow over it.
+const APEX_STRIP: f64 = 4.0 / (1_u64 << ANGLE_SPLITS) as f64;
 
 impl Poles {
     fn of(given: &Surface, over: &Extent2d) -> Self {

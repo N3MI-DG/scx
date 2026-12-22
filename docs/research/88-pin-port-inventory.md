@@ -144943,7 +144943,7 @@ one (found by PF6336's audit).
   tangent runs out at its end, 1e-12 past it or 1e-3 past it lies on the plane wherever it is read, and its claim stops
   at the turn (`a_claim_stops_where_the_end_piece_turns_back`).
 - **Nothing in the box is left unread** (12-22, second review). A claim with any piece owed is refused
-  (`Owed::SingularPiece`, `Owed::UnreadSpan`), so a plan claims its box short of a cone's apex, by `2^-8` of it
+  (`Owed::SingularPiece`, `Owed::UnreadSpan`), so a plan claims its box short of a cone's apex, by `2^-6` of it
   (`recognize::clear_of_poles`); a box to the apex is refused. A row of control points is a pole only where it is one point
   as numbers (`NurbsSurface::one_point_exactly`, its homogeneous points proportional): `boundary_collapsed` at reach 0
   allows a rounding, and the bilinear patch `(u (v - 2^-52), v, 1)` lies on its plane with its normal turned over on a

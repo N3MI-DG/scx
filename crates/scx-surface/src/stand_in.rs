@@ -30,7 +30,7 @@
 //!   The side has to be proved at every point: a box that reaches a cone's apex, where the cone
 //!   has no normal, or an end the net draws to a point by rounding alone, where it may turn within
 //!   that rounding, holds no claim. [`StandIn::of`] claims the box short of such an end, by
-//!   1/65536 of its size at a point by rounding and 1/256 at an apex; an end drawn to a point exactly is in the claim.
+//!   1/65536 of its size at a point by rounding and 1/64 at an apex; an end drawn to a point exactly is in the claim.
 //! - **Offset** of an analytic or NURBS base, not placed by a map and no direction flipped (the
 //!   offset keeps its base's uv). An offset of a quadric by `d` is exactly a quadric, so the
 //!   claim is the base's: a NURBS base is proved within the accuracy of the analytic surface
