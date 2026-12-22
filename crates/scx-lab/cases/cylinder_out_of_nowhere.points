@@ -136,8 +136,8 @@ point f2_20_nurbs
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point f2_30
-  note Nose, Fillet2 30 (the end cap's whole width): both refuse. Intended the ledge, 131845.130209.
-  row PF6134
+  note Nose, Fillet2 30 (the end cap's whole width, w = 40 - t): the ledge, 131845.130209, the closed form (PF6165); the pin refuses.
+  row PF6165
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -148,12 +148,11 @@ point f2_30
   param nurbs off
   param t 10.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point f2_30_nurbs
-  note NURBS twin of f2_30: the final operation's inputs exact NURBS first. scx geom_passes_over_end_face, the pin BlendFailed. Should build f2_30's intended body, 131845.130209 (the ledge).
-  row PF6134
+  note NURBS twin of f2_30: the final operation's inputs exact NURBS first. scx geom_passes_over_end_face where nurbs off builds the ledge (PF6272: the ledge's tangent class takes only an analytic cylinder nose). Should build f2_30's intended body, 131845.130209 (the ledge).
+  row PF6272
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -166,6 +165,107 @@ point f2_30_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":4,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
+
+point f2_35
+  note Nose, Fillet2 35, past the end cap's width: the round keeps the cap's far edge as on the plain lip, on the same ledge, 130677.550054 (closed form); the pin refuses.
+  row PF6378
+  mode sample
+  param fillet1 full
+  param fillet1_r 5.0
+  param fillet2_r 35.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs off
+  param t 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point f2_35_nurbs
+  note NURBS twin of f2_35: the final operation's inputs exact NURBS first. scx blend_unrolled where nurbs off builds the ledge (PF6272: the ledge's tangent class takes only an analytic cylinder nose). Should build f2_35's intended body, 130677.550054 (the ledge).
+  row PF6272
+  mode sample
+  param fillet1 full
+  param fillet1_r 5.0
+  param fillet2_r 35.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs on
+  param t 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
+
+point lip12_f2_28
+  note Lab report 20261221T215254Z-41878c47: t 12, Fillet1 radius 12 (the lip's two rounds meet in a crease on its front), Fillet2 28, exactly the end cap's width: the ledge, 126476.826054 (closed form). The pin refuses Fillet1.
+  row PF6378
+  mode sample
+  param fillet1 radius
+  param fillet1_r 12.0
+  param fillet2_r 28.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs off
+  param t 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point lip12_f2_28_nurbs
+  note NURBS twin of lip12_f2_28: the final operation's inputs exact NURBS first. scx geom_passes_over_end_face where nurbs off builds the ledge (PF6272: the ledge's tangent class takes only an analytic cylinder nose). Should build lip12_f2_28's intended body, 126476.826054 (the ledge).
+  row PF6272
+  mode sample
+  param fillet1 radius
+  param fillet1_r 12.0
+  param fillet2_r 28.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs on
+  param t 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"geom_passes_over_end_face","node":4,"outcome":"geom_passes_over_end_face","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
+
+point lip12_f2_29
+  note The same lip, Fillet2 29, past the end cap's width: tangent to the notch wall and through the cap's far edge (x 100, y 40), 126241.952967 (closed form). The pin refuses Fillet1.
+  row PF6378
+  mode sample
+  param fillet1 radius
+  param fillet1_r 12.0
+  param fillet2_r 29.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs off
+  param t 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point lip12_f2_29_nurbs
+  note NURBS twin of lip12_f2_29: the final operation's inputs exact NURBS first. scx blend_unrolled where nurbs off builds the ledge (PF6272: the ledge's tangent class takes only an analytic cylinder nose). Should build lip12_f2_29's intended body, 126241.952967 (the ledge).
+  row PF6272
+  mode sample
+  param fillet1 radius
+  param fillet1_r 12.0
+  param fillet2_r 29.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs on
+  param t 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6272 verdict right=analytic
+  equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point ledge_9_99
   note Fillet1 9.99, Fillet2 9: a 0.01 strip of the lip top survives, the round ends on a flat ledge, 135368.888074080 (closed form) on both kernels: the continuity anchor.

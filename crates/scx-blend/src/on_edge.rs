@@ -428,6 +428,33 @@ impl EndCut {
             Reach::Within(d) => Some(d),
         }
     }
+
+    /// Whether the end is a plane the region may end on as swept, square to the edge: a plane
+    /// square to `du` to rounding, whose crossing of the region (its points `v`, as in
+    /// [`Self::reach`]) stays within `tol` of the square section (row `PF6378`: the angle alone
+    /// lets a wide region's far corner leave its end face by zones).
+    pub(crate) fn square(&self, du: Vec3, v: [Vec3; 2], tol: f64) -> bool {
+        matches!(self.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9)
+            && self.reach(du, v).is_some_and(|d| d <= tol)
+    }
+}
+
+/// How far past its ends the region (its points `v`, as in [`EndCut::reach`]) is swept for
+/// `cuts` to cut it back: the farthest any of them reaches. A plane square to `du` to rounding
+/// that still leaves the square section by more than `tol` ([`EndCut::square`]) reaches a few
+/// zones only, and would touch the sweep's own cap along a sliver: past such an end the sweep
+/// goes on by the region's width, clear of the cut (row `PF6378`). `None` where a reach has no
+/// bound.
+pub(crate) fn swept_past(cuts: &[(EndCut, f64)], du: Vec3, v: [Vec3; 2], tol: f64) -> Option<f64> {
+    let width = v.iter().map(|x| x.length()).fold(0.0, f64::max);
+    let mut past = 0.0_f64;
+    for (cut, _) in cuts {
+        let reach = cut.reach(du, v)?;
+        let sliver = matches!(cut.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9)
+            && !cut.square(du, v, tol);
+        past = past.max(if sliver { reach.max(width) } else { reach });
+    }
+    Some(past)
 }
 
 /// End face `g` at the strip's end point `at` as a cut (module docs: **Ends**): its surface and
@@ -458,6 +485,24 @@ pub(crate) fn end_cut(body: &Brep, g: FaceId, at: Point3, line: &Line, tol: f64)
         _ => return None,
     };
     Some(EndCut { by, front, reach })
+}
+
+/// The plane through `at` with normal `n`, pointing into the strip, as a cut: an end that is no
+/// face of the body (a ledge, [`crate::free_cap::ledge_plane`]). `None` where `n` has no
+/// direction.
+pub(crate) fn plane_cut(at: Point3, n: Vec3) -> Option<EndCut> {
+    let n = n.normalized()?.as_vec();
+    let axes = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let frame = Frame::toward_first(at, n, &axes)?;
+    Some(EndCut {
+        by: Surface::Plane(Plane::new(frame)),
+        front: true,
+        reach: Reach::Plane(n),
+    })
 }
 
 /// The span along unit `du` from `at` that holds `face`: its surface's certified range along
@@ -832,7 +877,7 @@ fn gates(
     };
     let off_edges = face_edges(body, off);
     let circle = matches!(spine, Curve::Circle(_));
-    let (sect, far, ends, length, cuts, turn, arc) = match &spine {
+    let (sect, far, ends, length, mut cuts, turn, arc) = match &spine {
         Curve::Circle(c) => {
             let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
             if !crate::meridian::coaxial(&s_kept, o, a, tol) {
@@ -951,14 +996,6 @@ fn gates(
                 cuts.push((cut, (at - p3).dot(du)));
                 ends.push(g);
             }
-            // both ends planes square to the edge: the region ends on them as swept; else
-            // every end cuts it, a square one too (swept past, cut back to it)
-            if cuts
-                .iter()
-                .all(|(c, _)| matches!(c.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9))
-            {
-                cuts.clear();
-            }
             let far = far?;
             let length = (ed.end().point() - p3).dot(du);
             if length.is_nan() || length <= tol {
@@ -1030,10 +1067,12 @@ fn gates(
     // end's crossing bounded, decided here (module docs: **Ends**)
     let du: Vec3 = sect.frame.z().into();
     let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
-    let mut past = 0.0_f64;
-    for (cut, _) in &cuts {
-        past = past.max(cut.reach(du, v)?);
+    // both ends planes square to the edge: the region ends on them as swept; else every end
+    // cuts it, a square one too (swept past, cut back to it)
+    if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
+        cuts.clear();
     }
+    let past = swept_past(&cuts, du, v, tol)?;
     // the far edge sharp and convex, and the ball in its fan
     let c3 = sect.lift(c);
     let (Some(o_off), Some(o_onto)) = (

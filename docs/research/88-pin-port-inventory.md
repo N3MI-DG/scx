@@ -141757,3 +141757,29 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - Truths and the pin's refusals: docs/12 `chamfer-held-at-feet-short-on-a-round`. Past the break-out (10.5) is
   row PF6216, not fixed here.
 - sampled: none. retries: none.
+#### PF6378, PF6165 as built (2026-12-21): a round as wide as its end cap, and wider, on a rounded nose
+
+- Case: `cylinder_out_of_nowhere` (block 100 x 40 x 40, lip `t` by 20 along its front, the lip's edges rounded `r1`,
+  then the end cap's edge on the notch wall rounded `r2`). The end cap is `w = 40 - t` wide past the wall. The round
+  ended on the nose's ledge (PF6133) for `r2 < w` only: at `w` it was refused `blend_unrolled`, past it
+  `blend_too_large`, while the lip with no first round built at every size.
+- Why: the two routes a round takes from `w` up read each end as its end face's own plane, and the nose is a cylinder.
+  Both now read the ledge (`free_cap::ledge_plane`) there: the crease trim (`crease::end_cut`, `r2 = w` and
+  `EdgeOverflow::RollPast`) and the kept far edge (`outline::setup`, `r2 > w`, the default; `on_edge::plane_cut`).
+  With the crease trim alone `r2 > w` built the rolled-past round on the nose (126232.294923 at `t` 12, `r1` 12, `r2`
+  29) where the plain lip keeps the far edge: two behaviours of one operation, not taken.
+- Law: `40 - h` times `k r2^2` up to `w`, past it `a r2 - a (r2 - w)/2 - r2^2 asin(a/r2)/2`, `a = sqrt(r2^2 - (r2 - w)^2)`.
+  Pin 784a872481 builds it on the plain lip (`t` 12: 132635.043202 at 28, 132400.170116 at 29; `t` 10: 134969.586786 at
+  35) and refuses the nose (`TooLarge` at 30, `BlendFailed` at 35; `TooLarge` for the first round at `t` 12, `r1` 12).
+- Tests: scx-blend `nose_ledge.rs` (`the_round_at_and_past_the_cap_s_width_ends_on_the_ledge`, Prove and Sample;
+  `a_round_rolled_past_the_cap_ends_on_the_ledge_too`), Full clean, closed forms within 1e-11; lab points `f2_30`,
+  `f2_35`, `lip12_f2_28`, `lip12_f2_29`.
+- **The ledge is the nose's own tangent plane** (t2's review, 12-22). The class takes a nose tangent to the square plane
+  to 1e-9 only, and every route cut on the square one: on a block 40 m wide whose nose leans 8e-10 the round's far
+  vertex stood 2.4e-5 mm (2.4 default zones) off the tangent plane, Full clean. `ledge_plane` now gives the tangent
+  plane along the junction, and the crease trim and the kept far edge cut on it. The free cap (`r2 < w`) is on it too
+  wherever a foot on the square cap is past the approximation tolerance off it (`corner::CapOn::Tangent`); a
+  curved edge's is refused there by its end face (row PF6136). The strip is left as swept only where both end planes
+  stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
+  Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
+- Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.

@@ -3858,6 +3858,37 @@ fn end_cut(
                 _ if short => return Err(RollWhy::Crowded { vertex: v }),
                 _ => return Err(RollWhy::Corner { vertex: v }),
             };
+            // the ledge a round ends on in place of a curved end face (row PF6133,
+            // [`crate::free_cap::ledge_plane`]: the end face a cylinder tangent along the
+            // junction to the plane through `v` square to the edge, lying past it): the region
+            // is cut on its tangent plane there, not on the square one, which it leaves by up
+            // to its tilt times the round's width; as the free cap ends a round short of it,
+            // so the end is one law at every size, the round at the end cap's whole width and
+            // past it too (rows PF6165, PF6378). Read before the end face's own plane, as the
+            // run-out's proof reads it (`open_run_outs`)
+            if !law
+                && r.turned.is_none()
+                && let Some((_, n)) = crate::free_cap::ledge_plane(body, plan, v, r.edge)
+            {
+                let (d, _, _) = at_end(r, v);
+                let s = n.dot(d);
+                if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
+                    return Err(RollWhy::Corner { vertex: v });
+                }
+                return Ok(Cut {
+                    at,
+                    normal: if s > 0.0 { n } else { -n },
+                    past: None,
+                    cliff: None,
+                    on: None,
+                    gap: None,
+                    crossing: None,
+                    wall: None,
+                    beside: None,
+                    end_wall: None,
+                    touches: false,
+                });
+            }
             let p = match body.face(*g).map(scx_brep::Face::surface) {
                 Some(Surface::Plane(p)) => Some(p),
                 _ => flats.get(*g),

@@ -68,8 +68,10 @@
 //                        30 it meets the back face y = 40 tangentially). Both kernels to 1e-6:
 //                        r 3/9/12/20/30 alone: 139961.371669 / 139652.345025 / 139381.946711 /
 //                        138283.185307 / 136137.166941; with fillet1 r 5: V0 - 1073.009183 - 20 k r^2.
-//                        Past 30 both build an overflow form (keep_edges), the same volumes
-//                        (r 35: 134969.586786), no closed form here.
+//                        Past w = 40 - t both keep the end cap's far edge (x 100, y 40): the ball stays
+//                        tangent to the wall and passes through that edge, and the round takes
+//                        (40 - h)(a r - a (r - w)/2 - r^2 asin(a/r)/2), a = sqrt(r^2 - (r - w)^2)
+//                        (r 35: 134969.586786).
 //   fillet2 r on the full nose (the subject): no wall-end plane survives. Both kernels cap the
 //                        round's end with the nose cylinder CONTINUED into the block (y t..t+r): the
 //                        cap dips to z = h/2 + sqrt((h/2)^2 - r^2) at y = t + r (14.359 at r 9), the
@@ -234,6 +236,9 @@ sweep("lip", #{ fillet1: ["radius"], fillet1_r: [5.0, 9.0, 9.99, 10.0], fillet2_
 // Fillet2's end, over a wide range of radii: on the nose (the subject), on a lip-top ledge
 // (fillet1 radius 5), and alone. The geometry allows up to 30 (40 - t) in all three.
 sweep("end", #{ fillet1: ["full", "none"], fillet2_r: [3.0, 9.0, 9.5, 9.99, 10.0, 12.0, 15.0, 20.0, 25.0, 29.99, 30.0, 35.0] });
+// The report's lip (PF6378: t 12, Fillet1 radius 12, its two rounds meeting in a crease on the
+// lip's front) either side of the end cap's width, 28: one law on the nose and without it.
+sweep("end_cap_width", #{ t: [12.0], fillet1: ["radius", "none"], fillet1_r: [12.0], fillet2_r: [27.99, 28.0, 29.0, 30.0, 35.0] });
 sweep("end_ledge", #{ fillet1: ["radius"], fillet1_r: [5.0, 9.99], fillet2_r: [3.0, 9.0, 12.0, 20.0, 30.0, 35.0] });
 // Other lips whose full round is still a half-round nose (h = 2t), and lips where it is not
 // (h < 2t: a flat strip of the lip's top survives; h > 2t: refused, the round is wider than the lip).

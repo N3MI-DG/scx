@@ -2995,7 +2995,16 @@ fn ready(
                 // face, never cut by it instead
                 crate::free_cap::on_tangent_plane(body, plan, v, e)
                     .map_err(|face| GeomError::EndPlane { edge: e, face })?;
-                if crate::corner::runout_cap(body, plan, v, e).is_some() {
+                if let Some(cap) = crate::corner::runout_cap(body, plan, v, e) {
+                    // on a tangent plane the rails cross off the vertex's section (row PF6378)
+                    let at_v = tv.get(end).copied();
+                    if crate::free_cap::ledge_plane(body, plan, v, e).is_some()
+                        && let Surface::Plane(p) = &cap.plane
+                        && cap.spokes.iter().any(|s| Some(s.t) != at_v)
+                    {
+                        *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
+                        *sq = Some(*p.frame());
+                    }
                     true
                 } else if let Some(cap) = crate::corner::missed_side_cap(body, plan, v, e) {
                     let at_v = tv.get(end).copied();
@@ -3018,6 +3027,17 @@ fn ready(
                 *plane = cap
                     .as_ref()
                     .and_then(|c| Some((c.on?, c.spokes.map(|s| s.t))));
+                // a ledge on a tangent plane the rails cross off the vertex's section
+                // (row PF6378), no face's plane
+                let at_v = tv.get(end).copied();
+                if let Some(cap) = &cap
+                    && crate::free_cap::ledge_plane(body, plan, v, e).is_some()
+                    && let Surface::Plane(p) = &cap.plane
+                    && cap.spokes.iter().any(|s| Some(s.t) != at_v)
+                {
+                    *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
+                    *sq = Some(*p.frame());
+                }
                 match cap {
                     // the cap on a cliff's end face comes before the cut (row PF923)
                     Some(cap) if cap.on.is_none() && chained(v, end) => {

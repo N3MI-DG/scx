@@ -140,6 +140,42 @@ fn the_nose_round_ends_on_the_ledge() {
     }
 }
 
+/// At the end cap's whole width past the wall, `w = 40 - t`, and past it Fillet2 ends on the same
+/// ledge (PF6165, PF6378): past it the round keeps the cap's far edge, tangent to the wall and
+/// through that edge, on the nose as on the plain lip. The report's lip (t 12, Fillet1 12) has
+/// two rounds meeting on its front: they share `2 (r1 u - F(u))`, `u = r1 - h/2`,
+/// `F(u) = ∫₀ᵘ sqrt(r1² - s²) ds`.
+#[test]
+fn past_the_end_cap_s_width_the_round_keeps_its_far_edge() {
+    let taken = |w: f64, r: f64| {
+        if r <= w {
+            return K * r * r;
+        }
+        let a = (r * r - (r - w) * (r - w)).sqrt();
+        a * r - 0.5 * a * (r - w) - 0.5 * r * r * fmath::asin(a / r)
+    };
+    for r2 in [30.0, 35.0] {
+        volume_near(
+            &[("fillet1", text("full")), ("fillet2_r", Value::Num(r2))],
+            ledge(10.0, 20.0, 10.0, 0.0) - 20.0 * taken(30.0, r2),
+        );
+    }
+    let (r1, u) = (12.0_f64, 2.0_f64);
+    let shared =
+        2.0 * (r1 * u - 0.5 * u * (r1 * r1 - u * u).sqrt() - 0.5 * r1 * r1 * fmath::asin(u / r1));
+    for r2 in [27.99, 28.0, 29.0, 30.0] {
+        volume_near(
+            &[
+                ("t", Value::Num(12.0)),
+                ("fillet1", text("radius")),
+                ("fillet1_r", Value::Num(r1)),
+                ("fillet2_r", Value::Num(r2)),
+            ],
+            ledge(12.0, 20.0, r1, 0.0) + 100.0 * shared - 20.0 * taken(28.0, r2),
+        );
+    }
+}
+
 /// The union nose's whole cylinder stays inside the block (t2 zzMQ): at h/2 = 40 - t it is
 /// tangent to the back face y 40 and the body is the back block and the half disc,
 /// 18 x 40 x 100 + pi 18^2 / 2 x 100; past it the script refuses (t 30, h 36: the cylinder would
