@@ -143456,6 +143456,7 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
   near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
 
+
 ## PF6537 as built (12-22): an `ARC` of a whole turn in the 2-D DXF reader
 
 - `scx_dxf::read` skipped an `ARC` from 0 to 360 degrees as `Degenerate` (its ends meet). It is a circle now, by the
@@ -143478,16 +143479,20 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   the open turn, as open as it was written.
 - A small rest of a turn keeps its direction (t2, 12-22). 359.99999999998 to 0 is an arc of 2e-11 degrees, never a circle; it was one
   without a report, by an allowance of 3.6e-11 degrees that is gone. 0 to 359.99999999998, and 359.99999999999994 too, is an open arc that
-  the gap rule closes, with its report. The missing angle is taken from the two angles, not from the sweep, so it keeps its digits. An end
-  a turn or more on from its start and past the turn by at most 1.6e-13 degrees, two `f64` steps, is still the whole turn. `arc_pieces` has
-  the one rule (`Turn::of`).
+  the gap rule closes, with its report. What the end is past a whole number of turns is taken from the two angles by a compensated
+  subtraction, rounded once (`Turn::of`, both readers): 0 only for one direction, and only that is a circle without a report. No step past
+  the turn is let through: 0 to 360.00000000000006 is a short arc (2^-44 degrees, 9.9e-9 long on a radius of 1e7), and 270 to
+  -90.00000000000001 leaves 2^-46 degrees out (0.0025 on 1e13), open at scale 1 and closed with its report at a quarter.
+- An arc in space is held by three points. Its middle is placed from the exact sum of its angles, so it lies between the ends where the place
+  can tell them apart; where it rounds to one of them the arc is `NoArc::Degenerate`, for the caller to name. The 2-D reader keeps such an
+  arc by its centre and ends, and skips it only when the ends are one point.
 - Expected answer changed: the pin's test reads 0 to 359.99999999999994 as its circle at once; here `close_circle` makes it, and tells the
   gap (1.5e-15 mm on a radius of 1.5).
 - An `ARC` in a block of unequal scales keeps its open turn too, and `close_circle` closes the ellipse arc to its whole ellipse by the same
   rule, its gap the chord between the ellipse arc's ends. Without this a full turn written a step short would have become an open ellipse.
 - An arc of a path whose two ends lie in one direction from its centre, to rounding, was a whole ellipse in a block of
   unequal scales; it is refused (`RefusalCause::Ellipse(SweepRange)`), as no angle is left to tell its length.
-- tests: `a_hair_across_zero_keeps_its_direction` (both readers), `a_turn_a_step_short_of_360_is_closed_with_a_report`,
+- tests: `a_hair_across_zero_keeps_its_direction`, `a_step_past_a_turn_or_short_of_it_is_measured` (both readers), `a_short_arc_is_held_by_three_points_or_named`, `a_turn_a_step_short_of_360_is_closed_with_a_report`,
   `an_open_arc_whose_ends_round_together_is_closed_only_by_the_gap_rule`,
   `an_open_arc_far_away_keeps_its_gap_through_nested_inserts`,
   `an_arc_too_flat_for_an_angle_is_no_whole_ellipse`; `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but

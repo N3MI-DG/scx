@@ -6100,7 +6100,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5075): `None` within the roundoff of the coordinates.
 - Evidence: scx-drawing `tests/dimension.rs` `outward_takes_no_direction_from_roundoff`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
-### `dxf-arc-of-equal-angles-lost`
 
 ### `dxf-arc-of-equal-angles-two-ways`
 

@@ -379,9 +379,6 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         (30.0, 390.0),
         (360.0, 0.0),
         (0.0, 720.0),
-        // Past the turn by an f64's step: no length is left there for an arc.
-        (0.0, 360.000_000_000_000_06),
-        (200.0, 560.000_000_000_000_1),
     ] {
         for (x, normal) in [(4.0, 1.0), (-4.0, -1.0)] {
             let (got, want) = (ok(&arc(a0, a1, x, normal)), ok(&circle(x, normal)));
@@ -389,8 +386,11 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
             assert_eq!(segs(&got, 0), segs(&want, 0), "{a0} to {a1}, z {normal}");
         }
     }
-    // One short of a whole turn stays an arc, and so does a very short one across a whole angle.
+    // One short of a whole turn stays an arc, and so does a very short one across a whole angle or
+    // a step past a turn.
     for (a0, a1) in [
+        (0.0, 360.000_000_000_000_06),
+        (200.0, 560.000_000_000_000_1),
         (0.0, 359.0),
         (359.999_999_999_9, 0.000_000_000_1),
         (179.999_999_999, 180.000_000_001),
@@ -539,6 +539,46 @@ fn a_hair_across_zero_keeps_its_direction() {
             assert_eq!(segs(&d, 0), [circle], "{at}");
         } else {
             assert_eq!(segs(&d, 0), long, "{at}");
+        }
+    }
+}
+
+/// An end a step past its turn is a short arc, as long as its radius makes it, and one a step short
+/// of it is open, or closed with its gap told. Neither is a circle as read. The hairs are the
+/// differences of the two numbers as they are.
+#[test]
+fn a_step_past_a_turn_or_short_of_it_is_measured() {
+    for (from, to, hair) in [
+        (0.0, 360.000_000_000_000_06, 256.0 * f64::EPSILON),
+        (-90.000_000_000_000_01, 270.0, 64.0 * f64::EPSILON),
+    ] {
+        for (radius, scale) in [(1e7, 1.0), (1e13, 1.0), (1e13, 0.25), (1e13, 0.05)] {
+            let at = format!("{from} to {to}, {radius} at {scale}");
+            let gap = radius * hair.to_radians();
+            let mut d = ok(&ents(plain_arc(radius, from, to)));
+            let short = segs(&d, 0);
+            assert!(matches!(short[0], Segment::Arc { .. }), "{at}: {short:?}");
+            let chord = short[0].start().distance(short[0].end());
+            assert!((chord - gap).abs() < 1e-9 * gap, "{at}: {short:?}");
+            assert_eq!(d.entities[0].close_circle(scale), None, "{at}");
+
+            let mut d = ok(&ents(plain_arc(radius, to, from)));
+            let long = segs(&d, 0);
+            assert!(matches!(long[0], Segment::Arc { .. }), "{at}: {long:?}");
+            assert_eq!(
+                [long[0].start(), long[0].end()],
+                [short[0].end(), short[0].start()],
+                "{at}"
+            );
+            let got = closed(&mut d.entities[0], scale);
+            assert_eq!(got.is_some(), gap * scale < 1e-3, "{at}: {got:?}");
+            if let Some(c) = got {
+                assert!((c.gap - gap * scale).abs() < 1e-9 * gap, "{at}: {c:?}");
+                let circle = Segment::circle(p(0.0, 0.0), radius, Sense::Forward);
+                assert_eq!(segs(&d, 0), [circle], "{at}");
+            } else {
+                assert_eq!(segs(&d, 0), long, "{at}");
+            }
         }
     }
 }
