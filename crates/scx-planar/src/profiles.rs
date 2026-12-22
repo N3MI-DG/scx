@@ -619,6 +619,10 @@ pub(crate) fn exact_loop_on(
 /// - a run ending at its piece's end (a vertex) where the next starts on the zone cut the
 ///   vertex made in it, short of the vertex: the next is carried to the vertex over a short
 ///   part ([`Lead`], [`led`]), and the other way round;
+/// - two runs each ending at its own piece's end, the two vertices past the zone and within
+///   `reach` of each other (two drawings of nearly one curve that part slowly, each with a joint
+///   there: the rims of a rolled sheet's two sides unrolled, PF5100): the later run is carried
+///   to the earlier one's vertex the same way. Within the zone the region closes the two;
 /// - a line between two runs, from where one crossed it to the vertex the other ends at, the
 ///   vertex within `reach` (and more than `zone`) of the first's curve and the line's middle
 ///   too: the first run ends at the vertex's foot instead and the line runs from there to the
@@ -640,7 +644,13 @@ fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>
         if r.piece == t.piece || v == w || dist(v, w) > reach {
             continue;
         }
-        if at_end(r.b) && !at_end(t.a) && cubic(&t) {
+        // Each run at its own piece's end: two vertices, one of each drawing. Within the zone
+        // the region closes them as one; past it the later run is carried.
+        let both = at_end(r.b) && at_end(t.a);
+        if both && dist(v, w) <= zone {
+            continue;
+        }
+        if at_end(r.b) && cubic(&t) {
             if let Some([start, _]) = leads.get_mut(j) {
                 *start = Some(Lead {
                     to: v,
@@ -649,7 +659,6 @@ fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>
                 });
             }
         } else if at_end(t.a)
-            && !at_end(r.b)
             && cubic(&r)
             && let Some([_, end]) = leads.get_mut(i)
         {
