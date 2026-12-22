@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 
 //! Row `PF6404`: rounds and chamfers of a ball's rim circles that use up the straight edge
-//! between them.
+//! between them, or that touch with no edge there at all.
 //!
 //! A cube cut by a ball a little larger than its edges' distance (radius 14.2 on a cube of
 //! half side 10) keeps a short straight piece of each cube edge between two corners of the
@@ -18,6 +18,12 @@
 //! edge and its rails, turned about the circle's axis), one for each run of picked arcs. It
 //! is not the pin's: its blend refuses each of these (`ContinuesInto`); its crease trim's
 //! mechanism is.
+//!
+//! **The touch.** A ball of radius `10 sqrt 2` on that cube leaves of each cube edge its middle
+//! point: the circles of two faces touch there, four arcs meet at the vertex and no edge was
+//! left to pick. The rounds run into each other from the first, and meet in the same sharp
+//! crease (Brett's decision D97: continuous from the smaller sizes). The pin rolls the ball on
+//! from the one plane to the other there, as if the edge had been picked.
 //!
 //! **When.** Decided up front ([`reach`]) from each circle's own reach: the rail's radius on
 //! the plane against the distance from the axis to each wall the circle is cut by, exactly on
@@ -55,15 +61,18 @@ use scx_surface::{Plane, Sphere};
 use super::{
     BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, Creased, Curve, Cx, EdgeId, EdgeShape,
     FaceId, Flats, InsertError, Ivl, Length, Overflow, Plan, PlanError, Point3, Ready, RollWhy,
-    Round, Section, Sense, Size, Surface, Turned, Vec3, Wall, fmath, read, section, take, tools_of,
-    turned_region, unit,
+    Round, Section, Sense, Size, Surface, Turned, Vec3, VertexId, Wall, fmath, read, section, take,
+    tools_of, turned_region, unit,
 };
 
-/// The edge between two arcs of a circle on its plane face.
+/// What lies between two arcs of a circle on its plane face.
 #[derive(Clone, Copy)]
 enum Gap {
-    /// None: the two arcs join at a vertex.
+    /// Nothing: the two arcs join at a vertex.
     Split,
+    /// A vertex where the circle touches a circle of the same ball on another plane face, the
+    /// part convex there: a straight edge with no length left ([`touch`]).
+    Touch { vertex: VertexId, face: FaceId },
     /// A straight convex edge to a wall square to the plane.
     Wall {
         edge: EdgeId,
@@ -116,8 +125,8 @@ struct RunOf {
 }
 
 /// The body less the region of every picked circle, where a picked circle's round uses up an
-/// unpicked straight edge between two of its arcs (module docs); `None` where none does or the
-/// plan is not of this class.
+/// unpicked straight edge between two of its arcs, or two circles touch (module docs); `None`
+/// where neither is so or the plan is not of this class.
 ///
 /// # Errors
 ///
@@ -138,20 +147,33 @@ pub(crate) fn rings(
     let Some(circles) = circles(body, plan, asks, budget, cx)? else {
         return Ok(None);
     };
-    let mut met: Vec<(Reach, usize, EdgeId, Option<EdgeId>)> = Vec::new();
+    let mut met: Vec<(Overflow, Option<RollWhy>)> = Vec::new();
     for c in &circles {
         for (i, gap) in c.gaps.iter().enumerate() {
             let (Some(a), Some(b)) = (c.arcs.get(i), c.arcs.get((i + 1) % c.arcs.len())) else {
                 continue;
             };
-            let (Gap::Wall { edge, .. }, Some((chain, _))) = (*gap, a.picked.or(b.picked)) else {
+            let Some((chain, _)) = a.picked.or(b.picked) else {
                 continue;
             };
-            let found = reach(body, asks, c, gap, [a, b], zone, tol);
-            if found != Reach::Leaves {
-                let beside = [a, b].into_iter().find(|x| x.picked.is_none());
-                met.push((found, chain, edge, beside.map(|x| x.edge)));
-            }
+            let edge = match *gap {
+                Gap::Split => continue,
+                // the arcs either side of a touch are picked alike ([`circle`])
+                Gap::Touch { vertex, .. } => {
+                    met.push((Overflow::Touches { chain, vertex }, None));
+                    continue;
+                }
+                Gap::Wall { edge, .. } => edge,
+            };
+            // the round runs on into the next arc, which is not asked: refused there, never
+            // rounded unasked nor stopped at a place of our own
+            let beside = [a, b].into_iter().find(|x| x.picked.is_none());
+            let why = match reach(body, asks, c, gap, [a, b], zone, tol) {
+                Reach::Leaves => continue,
+                Reach::Undecided => Some(RollWhy::ReachUndecided { edge }),
+                Reach::UsesUp => beside.map(|x| RollWhy::RunsInto { edge: x.edge }),
+            };
+            met.push((Overflow::UsesUp { chain, edge }, why));
         }
     }
     if met.is_empty() {
@@ -163,15 +185,7 @@ pub(crate) fn rings(
         }
     }
     let mut first = None;
-    for (found, chain, edge, beside) in met {
-        let overflow = Overflow::UsesUp { chain, edge };
-        // the round runs on into the next arc, which is not asked: refused there, never
-        // rounded unasked nor stopped at a place of our own
-        let why = match (found, beside) {
-            (Reach::Undecided, _) => Some(RollWhy::ReachUndecided { edge }),
-            (_, Some(edge)) => Some(RollWhy::RunsInto { edge }),
-            (_, None) => None,
-        };
+    for (overflow, why) in met {
         if let Some(why) = why {
             return Err(InsertError::Unrolled {
                 overflow: Box::new(overflow),
@@ -600,8 +614,11 @@ fn circle(
     for &(x, with) in uses.iter().cycle().skip(at).take(uses.len()) {
         budget.charge(1)?;
         if let Some(face) = on(x) {
-            if !arcs.is_empty() {
-                gaps.push(open.take().unwrap_or(Gap::Split));
+            if let Some(last) = arcs.last() {
+                gaps.push(match open.take() {
+                    Some(g) => g,
+                    None => touch(body, plane, last, t.centre, tol),
+                });
             }
             arcs.push(Arc1 {
                 edge: x,
@@ -619,7 +636,11 @@ fn circle(
     }
     // a whole circle is one arc and no gap
     if !t.whole {
-        gaps.push(open.take().unwrap_or(Gap::Split));
+        gaps.push(match (open.take(), arcs.last()) {
+            (Some(g), _) => g,
+            (None, Some(last)) => touch(body, plane, last, t.centre, tol),
+            (None, None) => Gap::Split,
+        });
     }
     // the part lies on the axis's side of every wall there; one size round the circle, and no
     // arc picked up to a vertex where the next, joined to it, is not
@@ -631,14 +652,14 @@ fn circle(
             return false;
         };
         gaps.iter().all(|g| match *g {
-            Gap::Split => true,
+            Gap::Split | Gap::Touch { .. } => true,
             Gap::Wall { out, far, .. } => {
                 [x, y].iter().all(|p| (*p - t.centre).dot(out) <= far + tol)
             }
         })
     });
     let joined = gaps.iter().enumerate().all(|(i, g)| {
-        !matches!(g, Gap::Split)
+        matches!(g, Gap::Wall { .. })
             || arcs.get(i).map(|a| a.picked.is_some())
                 == arcs.get((i + 1) % arcs.len()).map(|a| a.picked.is_some())
     });
@@ -728,6 +749,53 @@ fn one_ball(body: &Brep, a: FaceId, b: FaceId, tol: f64) -> bool {
         }
         _ => false,
     }
+}
+
+/// What lies between arc `last` of the circle about `centre` on `plane` and the arc that
+/// follows it in the loop with no edge between: a [`Gap::Touch`] where these and two rim arcs
+/// of one other plane face are all the edges at the vertex and the circle lies on the part's
+/// side of that plane (beyond it the part is concave there), else a [`Gap::Split`].
+fn touch(body: &Brep, plane: FaceId, last: &Arc1, centre: Point3, tol: f64) -> Gap {
+    let found = || {
+        let e = body.edge(last.edge)?;
+        let v = if last.with { e.end() } else { e.start() };
+        let mut other: Option<(FaceId, Vec3)> = None;
+        let (mut own, mut theirs) = (0, 0);
+        for e in v.edges() {
+            let (mut flat, mut ball) = (None, false);
+            for f in e.fins() {
+                let Some(x) = body.face(f.face) else {
+                    continue;
+                };
+                match x.surface() {
+                    Surface::Plane(p) => {
+                        let n: Vec3 = p.frame().z().into();
+                        let solid = x.shell(scx_brep::FaceSide::Front).region().is_solid();
+                        flat = Some((f.face, if solid { -n } else { n }));
+                    }
+                    Surface::Sphere(_) => ball = true,
+                    _ => {}
+                }
+            }
+            let (Some((face, out)), true) = (flat, ball) else {
+                return None;
+            };
+            if face == plane {
+                own += 1;
+            } else if other.is_none_or(|(f, _)| f == face) {
+                other = Some((face, out));
+                theirs += 1;
+            } else {
+                return None;
+            }
+        }
+        let (face, out) = other.filter(|_| (own, theirs) == (2, 2))?;
+        ((centre - v.point()).dot(out) < -tol).then_some(Gap::Touch {
+            vertex: v.id(),
+            face,
+        })
+    };
+    found().unwrap_or(Gap::Split)
 }
 
 /// Edge `e` of `plane` as a [`Gap::Wall`] of the circle turning by `t`: a line to a plane square
@@ -897,7 +965,7 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
     let read = c.arcs.get(c.read_at)?;
     let t = c.round.turned?;
     let wall = |g: &Gap| match *g {
-        Gap::Wall { face, .. } => Some(face),
+        Gap::Wall { face, .. } | Gap::Touch { face, .. } => Some(face),
         Gap::Split => None,
     };
     let carried = |arcs: &[Arc1]| -> Vec<(usize, EdgeId, usize)> {
@@ -929,7 +997,7 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
                 a
             })
         }
-        Gap::Split => None,
+        Gap::Split | Gap::Touch { .. } => None,
     };
     let picked = |i: usize| c.arcs.get(i % n).is_some_and(|a| a.picked.is_some());
     let mut out = Vec::new();

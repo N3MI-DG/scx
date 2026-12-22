@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 
 //! Row `PF6404`: the rim arcs of a ball on a cube's faces, rounded or chamfered past the size
-//! that uses up the straight cube edges between them (the case lab's `box_sphere_cap`).
+//! that uses up the straight cube edges between them, or where the circles touch and there is no
+//! such edge (the case lab's `box_sphere_cap`).
 //!
 //! The part is the cube of half side 10 and a ball in common. Truth: each picked circle's edge
 //! rounded alone and the results in common, by symmetry one integral over the wedge of the
@@ -10,12 +11,12 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, Origin};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
@@ -24,6 +25,7 @@ use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -444,4 +446,155 @@ fn just_below_that_size_each_arc_keeps_its_own_round() {
         (0.19, 7_737.434_896_203),
         (0.194, 7_737.424_024_662),
     ]);
+}
+
+/// The ball of radius `10 sqrt 2`, whose circles touch at the middles of the cube's edges: four
+/// arcs meet at each of the 12 vertices and no cube edge is left.
+fn touch() -> f64 {
+    200.0_f64.sqrt()
+}
+
+/// The unit normal of the ring torus `f` lies on at `p`, out from its tube's centre.
+fn tube_normal(b: &Brep, f: FaceId, p: Point3) -> Vec3 {
+    let Surface::Torus(t) = b.face(f).unwrap().surface() else {
+        panic!("{f:?} is no round")
+    };
+    let (o, z): (Point3, Vec3) = (t.frame().origin(), t.frame().z().into());
+    let v = p - o;
+    let flat = v - z * v.dot(z);
+    let from = v - flat * (t.major().mm() / flat.length());
+    assert!((from.length() - t.minor().mm()).abs() <= 1e-6);
+    from * (1.0 / from.length())
+}
+
+/// The circles' rounds of `got` meet in 12 sharp lines, one between each two faces of the cube
+/// beside each other, each in the plane midway between them. Where a line crosses the middle of
+/// its cube edge it is `at` out from the cube's centre along both, and the rounds' normals there
+/// are `cos` apart: a corner, not a third round tangent to both.
+fn meet_in_sharp_lines(got: &Blended, b: &Brep, at: f64, cos: f64) {
+    let out = &got.done.body;
+    let circle: BTreeMap<EdgeId, [i32; 3]> = arcs(b).into_iter().map(|x| (x.0, x.1)).collect();
+    let round: BTreeMap<FaceId, [i32; 3]> = got
+        .made
+        .iter()
+        .map(|m| (m.face(), circle[&m.edge()]))
+        .collect();
+    let mut middles: BTreeSet<[[i32; 3]; 2]> = BTreeSet::new();
+    for e in out.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        let [f, g] = faces[..] else { continue };
+        let (Some(m), Some(n)) = (round.get(&f), round.get(&g)) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if m == n {
+            continue;
+        }
+        let along = |d: &[i32; 3], p: Point3| {
+            f64::from(d[0]) * p.x + f64::from(d[1]) * p.y + f64::from(d[2]) * p.z
+        };
+        // the line's direction from one end to the other is along the cube edge that was
+        let axis = [0, 1, 2].map(|i| 1 - (m[i] + n[i]).abs());
+        let ends = [e.start().point(), e.end().point()].map(|p| along(&axis, p));
+        for k in 0_u8..=16 {
+            let p = curve.point(interval.min() + interval.length() * f64::from(k) / 16.0);
+            assert!(
+                (along(m, p) - along(n, p)).abs() <= 1e-6,
+                "{m:?} {n:?} {p:?}"
+            );
+            let turned = tube_normal(out, f, p).dot(tube_normal(out, g, p));
+            assert!(turned < 0.99, "{m:?} {n:?} {p:?}: {turned}");
+        }
+        if ends[0].min(ends[1]) > 1e-9 || ends[0].max(ends[1]) < -1e-9 {
+            continue;
+        }
+        // the middle, by halves on the way along the edge
+        let (mut a, mut c) = (interval.min(), interval.max());
+        let up = along(&axis, curve.point(c)) > along(&axis, curve.point(a));
+        for _ in 0..60 {
+            let h = a + (c - a) * 0.5;
+            if (along(&axis, curve.point(h)) > 0.0) == up {
+                c = h;
+            } else {
+                a = h;
+            }
+        }
+        let p = curve.point(a);
+        assert!((along(m, p) - at).abs() <= 1e-6, "{m:?} {n:?}: {p:?}");
+        let turned = tube_normal(out, f, p).dot(tube_normal(out, g, p));
+        assert!((turned - cos).abs() <= 1e-5, "{m:?} {n:?}: {turned}");
+        middles.insert([*m.min(n), *m.max(n)]);
+    }
+    assert_eq!(middles.len(), 12);
+}
+
+/// At the touch the rounds of two circles run into each other from the first and meet in a
+/// sharp line (decision D97), 6 planes, 6 rounds and 8 triangles; no ball is rolled over the
+/// 12 points (74 faces, 7700.942481508 at round 1). The normals' angle is the section's own:
+/// the tube's circle against the line `r = z`.
+#[test]
+fn rounds_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(round, &[(touch(), 1.0, 20, 7_712.815_612_454)]);
+    let b = capped(touch(), [0.0; 3]);
+    let got = built(&b, &[round(all_of(&b), 1.0)], Proofs::Sample).unwrap();
+    meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
+}
+
+#[test]
+fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(round, &[(touch(), 0.25, 20, 7_720.063_541_951)]);
+    let b = capped(touch(), [0.0; 3]);
+    let got = built(&b, &[round(all_of(&b), 0.25)], Proofs::Sample).unwrap();
+    meet_in_sharp_lines(&got, &b, 9.983_973_979_342, 0.659_388_540_345);
+}
+
+#[test]
+fn chamfers_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(
+        chamfer,
+        &[
+            (touch(), 0.25, 20, 7_713.033_692_831),
+            (touch(), 1.0, 20, 7_612.480_663_415),
+        ],
+    );
+}
+
+/// Half a micron either side of the touch the body is the touch's: the same faces, the same
+/// sharp lines, and a volume that has moved by no more than the ball's own growth (4 pi R^2 by
+/// 5e-7 is 1.3e-3; the part of it left on the body is 1.6e-4).
+#[test]
+fn the_body_runs_through_the_touch_without_a_jump() {
+    for d in [-5e-7, 5e-7] {
+        let b = capped(touch() + d, [0.0; 3]);
+        let edges = all_of(&b);
+        assert_eq!(edges.len(), 24, "{d}");
+        let got = built(&b, &[round(edges.clone(), 1.0)], Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{d}: {e}"));
+        holds(&got, 7_712.815_612_454, 3e-4, &edges, &format!("touch {d}"));
+        assert_eq!(got.done.body.faces().count(), 20, "{d}");
+        meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
+    }
+}
+
+/// One face's circle alone at the touch: its round whole, the four faces beside it cut by it
+/// as by any round that ends on a face (truth: the cube and ball less the one ring's part in
+/// the square of the four walls, an integral over the height).
+#[test]
+fn one_circle_alone_at_the_touch_is_rounded_whole() {
+    let b = capped(touch(), [0.0; 3]);
+    let top: Vec<EdgeId> = arcs(&b)
+        .into_iter()
+        .filter(|x| x.1 == [0, 0, 1])
+        .map(|x| x.0)
+        .collect();
+    assert_eq!(top.len(), 4);
+    for (ask, s, truth) in [
+        (round as Ask, 1.0, 7_719.185_369_326),
+        (chamfer as Ask, 1.0, 7_699.927_995_311),
+    ] {
+        let got = built(&b, &[ask(top.clone(), s)], Proofs::Sample).unwrap();
+        holds(&got, truth, WITHIN, &top, "one circle at the touch");
+    }
 }

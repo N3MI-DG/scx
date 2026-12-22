@@ -1205,7 +1205,8 @@ pub fn plan_overflow(
             Overflow::Leaves { .. }
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
-            | Overflow::UsesUp { .. } => {
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {

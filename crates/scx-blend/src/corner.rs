@@ -3147,7 +3147,8 @@ fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
             Overflow::Unsettled { .. }
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
-            | Overflow::UsesUp { .. } => false,
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => false,
         })
 }
 
