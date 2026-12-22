@@ -390,10 +390,7 @@ fn assert_met(b: &Brep, rho: f64, what: &str) {
     let of = |f: &scx_brep::Face<'_>| -> (Vec<EdgeId>, Vec<scx_brep::VertexId>) {
         let edges: Vec<_> = f.uses().map(scx_brep::Use::edge).collect();
         let ends = edges.iter().flat_map(|e| [e.start().id(), e.end().id()]);
-        (
-            edges.iter().map(scx_brep::Edge::id).collect(),
-            ends.collect(),
-        )
+        (edges.iter().map(|e| e.id()).collect(), ends.collect())
     };
     for (x, y) in [(rho, 0.0), (0.0, rho), (-rho, 0.0), (0.0, -rho)] {
         let at = Point3::new(x, y, z);
