@@ -10456,7 +10456,7 @@ fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_o
 
 /// Row PF6038: a wide half vase whose curved face alone has its loop the wrong way round is the
 /// wide one: both flats, right themselves, have the solid on the wide side. The pin takes the
-/// narrower lune, 2 pi less the width (docs/12 `wide-lune-with-a-reversed-bound-read-narrow`).
+/// narrower lune, 2 pi less the width (`bug:wide-lune-with-a-reversed-bound-read-narrow`).
 #[test]
 fn a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide() {
     for wall in VASE_WALLS {

@@ -146503,3 +146503,26 @@ Sampled: none. Retries: none. Slow-downs, each test alone on one core, least of 
 On CI, before the arcs' last fix, all tests together took 1 % more. The ring and the four short ones are past twice their count. Over half of the ring's is `contains_uv` of the witnesses'
 feet, on cylinder faces trimmed by section curves in the wall's chart. Trying the edges in the order of their boxes did not
 help. Open: fewer rounds a witness, or a cheaper side of a trim.
+
+
+
+## PF6038 as built (12-22): a face between two poles written the wrong way round
+
+- A face whose loop passes both poles of its surface is one of the two lunes between its meridians, and only the loop's way round says
+  which. A narrow one with its bound, or its `same_sense`, the wrong way round read as the rest of the turn, with no finding.
+- `scx_step::assemble::seam::lunes`, `Assembler::settle_lunes`, asks the faces beside it (the pin's `settle_lunes` and `lune_confirmed`,
+  #34147). It runs between the split at the poles and the seams. A turned face is noted (`Note::TurnedFace`).
+- A flat through the axis, right by its own loop and lying between the meridian and the axis, has the solid on one side. The lune on that
+  side is kept. One on the other side that runs the shared edge the same way as the flat has its bound wrong: it is the other lune. One
+  that runs the edge against the flat has two one-slip readings (its `same_sense` wrong, or the other lune written inside out): the
+  narrower is taken, as the pin takes it.
+- In a cavity or a sheet, and beside a flat past the axis or a face of the same surface, only the way the edge is run speaks.
+- Different on purpose: the pin reads every lune it cannot confirm the narrow way. scx keeps one that nothing speaks about, and reads a
+  wide one with its bound wrong as wide (`bug:wide-lune-with-a-reversed-bound-read-narrow`).
+- Route: the pin's, a decision before the seams, and nothing tried twice. The parity and volume passes that follow are unchanged.
+- tests: `a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over` and
+  `flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles` (ports, no longer ignored),
+  `a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide`,
+  `a_right_face_between_two_poles_keeps_its_width_on_every_wall`, the void of a block; each on a turned spline, its net and a ball.
+- sampled: the meridian's direction from the axis is read at its farthest of a few sampled points, so a leg is taken to stay in one half-plane.
+  retries: none. slow-downs: none measured. Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.
