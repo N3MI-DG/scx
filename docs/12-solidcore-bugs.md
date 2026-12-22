@@ -309,6 +309,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-face-continued-ruled-past-unmoved-neighbour`](#offset-face-continued-ruled-past-unmoved-neighbour): a spline or revolved face moved in, short of a neighbour that stays, is continued along its end tangents to meet it; scx continues the face's own surface.
 - [`band-pinched-to-points-kept-as-one-face`](#band-pinched-to-points-kept-as-one-face): a band between two rounds that pinches to nothing at four points is kept as one face, though its inside is four separate pieces.
 - [`notch-round-named-size-far-under-what-fits`](#notch-round-named-size-far-under-what-fits): a round too large for a notch's floor is refused naming a size ten times under the largest that builds.
+- [`groove-junction-round-refused-past-the-rim`](#groove-junction-round-refused-past-the-rim): the round where a ball sits in a ring groove is refused once its contact passes the groove's rim, though the ball can still roll on the rim.
 
 **Suspected**
 
@@ -2959,6 +2960,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore: `TooLarge` naming 0.99999, the size at which the strip's end first reaches the front face above the bottom round, not one at which the round stops fitting. The cause in its code is not looked up.
 - scx: names 9.99 (10 less the fit margin) and builds it.
 - Evidence: scx-blend `tests/roll_end_off_face.rs`. Row: none (scx right).
+
+### `groove-junction-round-refused-past-the-rim`
+
+**The round where a ball meets the wall of a ring groove is refused past the size at which its contact reaches the groove's sharp rim, though a round is there to be made.** A user who asks for a slightly larger radius gets nothing, whichever way the edge overflow is set.
+
+- Input: a 20 mm cube intersected with a cylinder of radius 11, a ring groove cut round it by a torus (12, 5), a ball of radius 10 on the axis; the upper circle where ball and groove meet rounded 1.1 or 1.5 (scx-lab `torus_groove_rim`, `rs` 10).
+- Truth: the contact reaches the rim at the cube faces' middles at 35/34 and the rim's corners at 25/14. Between the two, with the rim kept, the ball rolls on it where the wall has run out: 6557.407969 mm3 at 1.1, 6568.647237 at 1.5 (two quadratures of the exact region agree to 4e-11). Rolled past the rim, the round keeps its torus and the cube cuts it: 6557.420142 and 6569.857703.
+- solidcore: `TooLarge` with the rim kept.
+- scx: builds both, the rim kept by default (ruled 12-22); past 25/14 refused naming it.
+- Evidence: scx-blend `tests/groove_ball_junction.rs`, scx-lab points `junction_round_1_1_keep_edges` and its neighbours. Row: none (scx right).
 
 ## Suspected
 

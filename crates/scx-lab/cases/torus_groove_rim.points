@@ -162,6 +162,26 @@ point junction_round_1_03
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
+point junction_round_1_03_nurbs
+  note NURBS twin of junction_round_1_03: The junction round just past 35/34 = 1.0294118, the default: the groove's rim is kept and the ball rolls on it where the wall has run out (PF6362, D98). The pin refuses.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.03
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
 point junction_round_1_1_keep_edges
   note The junction round 1.1, past 35/34, the groove's rim kept: the ball rolls on it where the wall has run out. Truth 6557.407969 (two quadratures of the exact region, PF6362, D98). The pin refuses.
   row PF6362
@@ -170,6 +190,26 @@ point junction_round_1_1_keep_edges
   param jblend round
   param junction upper
   param nurbs off
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_1_keep_edges_nurbs
+  note NURBS twin of junction_round_1_1_keep_edges: The junction round 1.1, past 35/34, the groove's rim kept: the ball rolls on it where the wall has run out. Truth 6557.407969 (two quadratures of the exact region, PF6362, D98). The pin refuses.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
   param order after
   param overflow keep_edges
   param rc 11.0
@@ -202,6 +242,26 @@ point junction_round_1_5_keep_edges
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
+point junction_round_1_5_keep_edges_nurbs
+  note NURBS twin of junction_round_1_5_keep_edges: The junction round 1.5, the groove's rim kept: truth 6568.647237 (two quadratures of the exact region, PF6362, D98). The pin refuses.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.5
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
 point junction_round_1_1_roll_past
   note The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). The pin refuses.
   row PF6362
@@ -222,6 +282,26 @@ point junction_round_1_1_roll_past
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
+point junction_round_1_1_roll_past_nurbs
+  note NURBS twin of junction_round_1_1_roll_past: The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). The pin refuses.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
 point junction_round_1_5_roll_past
   note The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). The pin refuses.
   row PF6362
@@ -230,6 +310,26 @@ point junction_round_1_5_roll_past
   param jblend round
   param junction upper
   param nurbs off
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.5
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_5_roll_past_nurbs
+  note NURBS twin of junction_round_1_5_roll_past: The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). The pin refuses.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
   param order after
   param overflow roll_past
   param rc 11.0

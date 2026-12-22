@@ -265,7 +265,8 @@ fn assert_rim_stands(b: &Brep, got: &Brep) {
     };
     let after = curves(got);
     for e in upper(b, false) {
-        let Some(scx_brep::EdgeShape::Curve { curve, interval }) = b.edge(e).map(|e| e.shape())
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+            b.edge(e).map(scx_brep::Edge::shape)
         else {
             panic!("a rim edge with no curve");
         };
@@ -412,7 +413,7 @@ fn a_groove_pick_leaves_another_chains_edge_to_its_own_rule() {
     assert_eq!(edge.len(), 1);
     let base = volume(&b);
     let r = 4.0_f64;
-    let q = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * (u / r).asin());
+    let q = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r));
     let xc = 15.0_f64.sqrt();
     let (keeps, past) = (10.0 * (r * xc - q(xc)), 10.0 * (12.0 - (q(r) - q(1.0))));
     let alone = |how| base - volume(&round_with(&b, edge.clone(), r, how, Proofs::Sample).unwrap());
