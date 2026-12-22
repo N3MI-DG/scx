@@ -144660,3 +144660,20 @@ Slow-downs: none.
   the finer share and a local ceiling with budget left (`scx-check` `the_finer_counts_spend_no_more_than_the_first_left`).
 - sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
   recess 1.55x, the breakthroughs 68x of main; all below the pin).
+
+## PF6506 as built (12-22, area-bevel-close-4): a chamfer moved out to its ridge or past it closes
+
+- Main's `direct::vanish` (PR #211) closes a chamfer no recess touches, by deleting it. `direct::return_bevel` closes one
+  that meets a ball recess (the prism up to the ridge less the ball, joined to the body), and now also one with the
+  recess wholly inside it, a ring in the chamfer. The two never see the same chamfer: one takes a chamfer whose sides
+  are lines, the other one with the recess's circle on it. Beyond the pin, which refuses all of them (docs/12
+  `chamfer-offset-out-to-its-ridge-refused`).
+- The route declines where another part of the body reaches the chamfer's plane. A second recess was read by its box, and
+  a ball face that keeps its pole has an edge collapsed to a point, at which the route gave up. The pole is now read at
+  its vertex, and a ball whose farthest point lies past a wall it opens through by a whole circle (one arc, or several)
+  on its rim. One that opens by part of a circle is read by its box, as before.
+- Tests: `a_chamfer_moved_out_past_its_ridge_closes` (a plain block and three balls, two heights, from 0, -0.5, -1.2 and
+  -1.45, to 1e-3 short of the ridge, onto it and 0.2 past it, both modes, closed form),
+  `a_chamfer_closes_beside_a_second_recess_that_does_not_reach_it`, and the unit test
+  `a_recess_is_read_on_its_rim_only_where_it_opens_by_a_whole_circle` (whole, split and partial rims).
+- sampled: none new. retries: none.
