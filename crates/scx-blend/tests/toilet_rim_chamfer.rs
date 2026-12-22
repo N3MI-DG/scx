@@ -516,13 +516,7 @@ fn the_toilet_rim_chamfer_of_10_2_past_the_wall_height_is_built() {
 /// The chamfer of size `d` on the rim of [`toilet_holed_first`] (`holed_first`) or [`toilet`]
 /// in proofs mode `proofs`, checked in the same mode: Full clean, at `truth` within 1e-3, with
 /// `faces` faces. A net between two marched rails is owed in either mode.
-fn built_at(
-    holed_first: bool,
-    d: f64,
-    truth: f64,
-    faces: usize,
-    proofs: scx_num::cert::Proofs,
-) -> Brep {
+fn built_at(holed_first: bool, d: f64, truth: f64, faces: usize, proofs: Proofs) -> Brep {
     let (b, rim) = if holed_first {
         toilet_holed_first()
     } else {
@@ -924,7 +918,7 @@ fn the_toilet_rim_chamfer_builds_on_nurbs_faces() {
     let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
     for (d, truth) in [(9.8, 20_852.627_392), (10.5, 20_488.739_840)] {
         let settings = Settings::new()
-            .with_proofs(scx_num::cert::Proofs::Sample)
+            .with_proofs(Proofs::Sample)
             .with_geometry_promotion_disabled(true);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -1258,6 +1252,109 @@ fn a_hole_rim_round_past_the_thickness_builds_while_its_ball_stays_on_the_flat()
             assert!(report.list.is_empty(), "{d} {proofs:?}: {:?}", report.list);
             let v = vol(&made);
             assert!((v - truth).abs() < 1e-6, "{d} {proofs:?}: {v} {truth}");
+        }
+    }
+}
+
+/// `body` with the vertices of edge `x` moved by `by`, a few 1e-6, within an accuracy of 5e-6
+/// recorded on them: its curves stay, so they end off their vertices. Full clean.
+fn off_its_vertices(body: &Brep, x: EdgeId, by: impl Fn(Point3) -> Vec3) -> Brep {
+    let e = body.edge(x).unwrap();
+    let ends = std::collections::BTreeSet::from([e.start().id(), e.end().id()]);
+    let mut d = body.edit();
+    for v in ends {
+        let v = d.vertex_mut(v).unwrap();
+        v.point += by(v.point);
+        v.accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(mm(5e-6)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        }));
+    }
+    let doc = Document::default();
+    let b = d.finish(&doc).unwrap().0;
+    let report = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    b
+}
+
+/// Row PF6114 (t2 1222oK): the edge is asked where its curve runs, not where its vertices
+/// stand. The flat beside the round of 4 ends on the smooth line `x = 4`, 16 from the hole's
+/// axis. A contact 2e-6 further than that and the zone is past it, all along the middle, though
+/// both the line's vertices, moved 4e-6 off it, stand past the contact: refused, and the size
+/// named is no more than the one asked. A contact on the line builds, its vertices moved
+/// either way.
+#[test]
+fn a_hole_rim_round_past_a_line_whose_vertices_stand_off_it_is_refused() {
+    let (b, rim) = holed_beside_round(4.0, 20.0);
+    let line = edges(&b, |q| {
+        (q.x - 4.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9
+    });
+    assert_eq!((rim.len(), line.len()), (1, 1));
+    let zone = b.resolution().zone().mm();
+    // the ball's contact `w` from the rim: d = (w^2 + 100) / 20
+    let size = |w: f64| (w * w + 100.0) / 20.0;
+    let round = |b: &Brep, d: f64, proofs: Proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let opts = BlendOptions {
+            edge_overflow: EdgeOverflow::KeepEdges,
+            ..BlendOptions::default()
+        };
+        let ask = BlendAsk {
+            edges: rim.clone(),
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        };
+        blend_with(b, &[ask], &opts, &mut cx).map(|m| vol(&m.done.body))
+    };
+    let plain = round(&b, size(11.0), Proofs::Sample).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for off in [-4e-6, 4e-6] {
+            let moved = off_its_vertices(&b, line[0], |_| Vec3::new(off, 0.0, 0.0));
+            let past = size(11.0 + zone + 2e-6);
+            let e = round(&moved, past, proofs).unwrap_err();
+            let scx_blend::InsertError::TooLarge { fits, .. } = e else {
+                panic!("{off} {proofs:?}: {e:?}");
+            };
+            assert!(
+                fits < past && (fits - size(11.0)).abs() < 1e-5,
+                "{off} {proofs:?}: {fits} {past}"
+            );
+            let v = round(&moved, size(11.0), proofs).unwrap();
+            assert!((v - plain).abs() < 1e-3, "{off} {proofs:?}: {v} {plain}");
+        }
+    }
+}
+
+/// The same of an arc, whose distance from the axis is one all along, its ends' too: the boss's
+/// foot ends on the flat in the circle of radius 15 about the disc's axis. A contact swept
+/// inward to 2e-6 and the zone short of it is past the arc, though its vertex, moved 4e-6
+/// inward, is not: a roll-over. One well short of the arc builds.
+#[test]
+fn a_disc_rim_round_past_an_arc_whose_vertex_stands_off_it_is_a_roll_over() {
+    let b = disc_with_boss(false);
+    let arc = edges(&b, |q| {
+        (scx_num::fmath::hypot(q.x, q.y) - 15.0).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-7
+    });
+    assert_eq!(arc.len(), 1);
+    let w = 15.0 + b.resolution().zone().mm() + 2e-6;
+    let past = (w * w + 100.0) / 20.0;
+    for off in [-4e-6, 4e-6] {
+        let moved = off_its_vertices(&b, arc[0], |p| {
+            Vec3::new(p.x, p.y, 0.0) * (off / scx_num::fmath::hypot(p.x, p.y))
+        });
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let e = disc_rim_round(&moved, past, proofs).unwrap_err();
+            assert!(rolls_over(&e), "{off} {proofs:?}: {e:?}");
+            let took = disc_rim_round(&moved, 11.0, proofs).unwrap();
+            let want = off_the_disc(11.0);
+            assert!(
+                (took - want).abs() < 1e-3,
+                "{off} {proofs:?}: {took} {want}"
+            );
         }
     }
 }

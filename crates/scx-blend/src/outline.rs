@@ -541,8 +541,11 @@ fn contact_on_face(
 ///
 /// An edge is taken for sharp only where that is proved over all of it that may lie in the swept
 /// band ([`open_in_band`]): one can be smooth where the contact crosses it and sharp at its
-/// middle, or the other way round. Two planes' edge has one angle. A bound on where an edge
-/// reaches only rules it out.
+/// middle, or the other way round. Two planes' edge has one angle, read once by
+/// [`crate::chain::smooth_at`], whose line is 1e-9; any other edge is sharp where its fold is
+/// past [`crate::join_gap::behind`], the least the ball resolves. An edge is ruled out only by
+/// an enclosure of its trimmed curve; its vertices, which may lie off the curve's ends within
+/// their accuracy, only size the refusal.
 ///
 /// Where every such edge is a line or a circle and every face beyond a cylinder or a sphere
 /// (one curvature all along) curving tighter toward the ball than its radius, no ball rolls
@@ -606,8 +609,12 @@ fn contact_stays(
             else {
                 continue;
             };
-            let far = reach(body, x, (o, a));
-            if far.is_some_and(|[lo, hi, ..]| if outer { lo >= rho } else { hi <= rho }) {
+            // clear of the band as its curve runs, not as its vertices stand: they may lie off
+            // the curve's ends by their accuracy, more than the edge is short of the contact
+            if clear_of(
+                from_axis(curve, (interval.min(), interval.max()), (o, a)),
+                (rho, outer),
+            ) {
                 continue;
             }
             // an edge of one face bounds no face beyond
@@ -652,11 +659,24 @@ fn contact_stays(
             let exact = matches!(curve, Curve::Line(_) | Curve::Circle(_));
             let named = inside && smooth && one_curvature && exact;
             let no_ball = named && tighter(body, x, beyond, t, r, budget, stop)?;
-            let (true, Some([lo, hi, ..])) = (no_ball, far) else {
+            // how far off the edge stands sizes the refusal alone, from its vertices
+            let far = if no_ball {
+                reach(body, x, (o, a))
+            } else {
+                None
+            };
+            let Some([lo, hi, ..]) = far else {
                 other = other.or(Some((x, face)));
                 continue;
             };
-            let w = if outer { lo - p.x } else { p.x - hi };
+            // the vertices may stand past the contact where the curve does not: the point
+            // proved in the band is on the curve
+            let seen = from_axis(curve, (t, t), (o, a)).sqrt();
+            let w = if outer {
+                lo.min(seen.hi) - p.x
+            } else {
+                p.x - hi.max(seen.lo)
+            };
             if nearest.is_none_or(|n| w < n.0) {
                 nearest = Some((w, x, face));
             }
@@ -804,13 +824,6 @@ fn open_in_band(
     stop: &Stop,
 ) -> Result<Option<Open>, InsertError> {
     let rho2 = Ivl::from(rho).square();
-    let clear = |d2: Ivl| {
-        if outer {
-            d2.lo >= rho2.hi
-        } else {
-            d2.hi <= rho2.lo
-        }
-    };
     let within = |d2: Ivl| {
         if outer {
             d2.hi < rho2.lo
@@ -824,7 +837,7 @@ fn open_in_band(
         stop.check().map_err(|_| InsertError::Stopped)?;
         budget.charge(1).map_err(InsertError::Exhausted)?;
         read += 1;
-        if clear(from_axis(curve, (lo, hi), (o, a))) {
+        if clear_of(from_axis(curve, (lo, hi), (o, a)), (rho, outer)) {
             continue;
         }
         let mut sharp = |lo: f64, hi: f64| match sides {
@@ -849,6 +862,17 @@ fn open_in_band(
         stack.push((lo, t));
     }
     Ok(None)
+}
+
+/// Whether every distance from the axis whose square `d2` holds is clear of the band within
+/// `rho` of it (`outer`), or past `rho` from it.
+fn clear_of(d2: Ivl, (rho, outer): (f64, bool)) -> bool {
+    let rho2 = Ivl::from(rho).square();
+    if outer {
+        d2.lo >= rho2.hi
+    } else {
+        d2.hi <= rho2.lo
+    }
 }
 
 /// The square of the distance of `curve`'s points over `[lo, hi]` from the axis `(o, a)`,
@@ -2237,6 +2261,52 @@ mod tests {
             ),
             Err(InsertError::Stopped)
         ));
+    }
+
+    /// Row PF6114 (t2 1222oK): an arc 15 round about `(7, 0)`, from `(22, 0)` to `(7, 15)`, is
+    /// farthest from the axis at its one end, 22, and nearest at its other, `sqrt(274)`. A band
+    /// 2e-6 past either end's distance holds that end, though most of the arc is clear of it,
+    /// and one 2e-6 short of it holds nothing: no vertex is asked where the arc ends.
+    #[test]
+    fn an_arc_farthest_or_nearest_at_an_end_is_open_there_alone() {
+        let f = Frame::new(Point3::new(7.0, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        let c = scx_curve::Circle::new(f, Length::from_mm(15.0), Sense::Forward).unwrap();
+        let c = Curve::Circle(c);
+        let over = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        let (far, near) = (22.0, 274.0_f64.sqrt());
+        for (band, open) in [
+            ((far - 2e-6, false), Some(over.min())),
+            ((far + 2e-6, false), None),
+            ((near + 2e-6, true), Some(over.max())),
+            ((near - 2e-6, true), None),
+        ] {
+            let got = open_in_band(
+                &c,
+                &over,
+                None,
+                axis,
+                band,
+                1e-6,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(got.is_some(), open.is_some(), "{band:?}: {got:?}");
+            if let (Some(got), Some(end)) = (got, open) {
+                assert!(
+                    got.inside && (got.t - end).abs() < 1e-2,
+                    "{band:?}: {got:?}"
+                );
+                let whole = from_axis(&c, (over.min(), over.max()), axis);
+                assert!(!clear_of(whole, band), "{band:?}: {whole:?}");
+            }
+        }
+        // the first test alone clears the arc of a contact far off
+        for band in [(40.0, false), (5.0, true)] {
+            let whole = from_axis(&c, (over.min(), over.max()), axis);
+            assert!(clear_of(whole, band), "{band:?}: {whole:?}");
+        }
     }
 
     /// The plate's section (#30466): the top `y = t` kept, the wall `x = 0` left, its rim the
