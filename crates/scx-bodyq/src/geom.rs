@@ -222,8 +222,14 @@ pub(crate) fn slab(b: &Extent3d, p: Point3, d: Vec3, len: f64) -> Option<(f64, f
 /// The distance from `q` to the segment `p + t d`, `t` in `[0, len]` (`d` unit), and the
 /// `t` of its nearest point.
 pub(crate) fn segment_distance(p: Point3, d: Vec3, len: f64, q: Point3) -> (f64, f64) {
-    let t = (q - p).dot(d).clamp(0.0, len);
-    ((p + d * t).distance(q), t)
+    offset_distance(q - p, d, len)
+}
+
+/// [`segment_distance`] of the point at `w` from the segment's start. No coordinate of the
+/// start enters, so it rounds by the size of `w`, however far out the start is.
+pub(crate) fn offset_distance(w: Vec3, d: Vec3, len: f64) -> (f64, f64) {
+    let t = w.dot(d).clamp(0.0, len);
+    ((w - d * t).length(), t)
 }
 
 /// Spans [`may_reach`] scans for one unit of work: a span's box is a few comparisons, about

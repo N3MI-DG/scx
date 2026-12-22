@@ -310,6 +310,16 @@ impl Curve {
         }
     }
 
+    /// The displacement of the point at `t` from `about`, in the scalar `T`. For a line, circle
+    /// or ellipse it carries the roundings of its distance from `about`, not of its distance
+    /// from the coordinate origin; the other kinds subtract `about` from the point.
+    #[must_use]
+    pub fn point_about<T: Trig>(&self, t: T, about: Point3) -> Vec3<T> {
+        self.jet_about_over::<T, 0>(t, Approach::Above, about)
+            .point
+            .to_vec()
+    }
+
     /// An enclosure of the points over `[a, b]`, `a < b`: a NURBS curve's control hull over
     /// the range where its weights there are positive (crate `hull`), else
     /// [`Curve::point_over`]'s.
