@@ -980,11 +980,12 @@ fn crescent_chord(ops: Operands<'_>, [a, b]: [Face<'_>; 2], sec: &Section) -> Op
     };
     let reach = ops.coincidence(a.accuracy(), b.accuracy());
     let (ae, be) = (a.uv_box()?, b.uv_box()?);
-    let (apex, d, chord) = scx_ssi::analytic::crescent_generator(
+    let shared = scx_ssi::analytic::crescent_generator(
         (a.surface(), &ae),
         (b.surface(), &be),
         Length::from_mm(reach),
     )?;
+    let (apex, d, chord) = (shared.apex, shared.d, shared.wide);
     let off = |p: Point3| {
         let w = p - apex;
         (w - d * w.dot(d)).length()
