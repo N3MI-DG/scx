@@ -117,11 +117,12 @@ fn sampled(
         chord: [chord, chord],
     };
     let (mut budget, stop) = (Budget::new(work), Stop::new());
+    let proofs = Proofs::Sample;
     let found = if whole {
-        let (aim, proofs) = (Aim::Width(1e-7), Proofs::Sample);
+        let aim = Aim::Width(1e-7);
         faces_nearest(a, &fa, b, &fb, &seeds, aim, proofs, &mut budget, &stop)
     } else {
-        faces_nearest_by_rounds(a, &fa, b, &fb, &seeds, &mut budget, &stop)
+        faces_nearest_by_rounds(a, &fa, b, &fb, &seeds, proofs, &mut budget, &stop)
     };
     match found {
         Ok(d) => (d.settle_with(|_| {}), true, budget.used()),

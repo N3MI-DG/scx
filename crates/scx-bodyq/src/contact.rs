@@ -397,23 +397,25 @@ pub fn faces_nearest(
 
 /// [`faces_nearest`]'s sampled arm by its projection rounds alone, without the pairs the
 /// features face each other at: the control its tests compare the whole search with, on the
-/// same input (as the pin's `Search::RoundsOnly`). No operation calls it.
+/// same input (as the pin's `Search::RoundsOnly`); under Prove, the certified search. No
+/// operation calls it.
 ///
 /// # Errors
 ///
-/// As [`faces_nearest`] under its sampled arm.
+/// As [`faces_nearest`].
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn faces_nearest_by_rounds(
     a: &Brep,
     faces_a: &[FaceId],
     b: &Brep,
     faces_b: &[FaceId],
     seeds: &Seeds<'_>,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Decision<BoundaryGap>, ContactError> {
-    let by = (Proofs::Sample, sampled::Search::RoundsOnly);
-    // The sampled arm reads no aim.
+    let by = (proofs, sampled::Search::RoundsOnly);
     let aim = Aim::Against(0.0);
     nearest_by(a, faces_a, b, faces_b, seeds, aim, by, budget, stop)
 }
