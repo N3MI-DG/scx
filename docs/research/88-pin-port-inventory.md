@@ -144994,3 +144994,9 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
 - sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over
   the continuation too: that test's operation takes 1.87 times the instructions, moved out as well (row PF6906).
 - Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's (row PF6863).
+
+## PF6613 as built, slice 1 (12-22): a round is run on past its end by where the shared edge itself lies
+
+- `geom.rs` `chain_past` (PF2359) read a NURBS edge by the control points of its whole curve. An edge on a stretch of a longer curve, such as a net sphere's meridian that ends at a corner below the pole, was judged by points that are not the edge's, so its round was not run on and the crossing past the end of the round's net was missed. It reads the edge's own interval now (`edge_past`). The hull of a stretch is never larger than the whole curve's, so no edge read as past the end before is read otherwise.
+- The seam turned to a corner whose upright is asked is a separate slice, open.
+- tests: `an_edge_is_past_a_plane_by_its_own_stretch_of_its_curve`. sampled: none. retries: none. slow-downs: one trimmed copy of each NURBS shared edge, not measured.
