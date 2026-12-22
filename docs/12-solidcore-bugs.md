@@ -6097,3 +6097,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5075): `None` within the roundoff of the coordinates.
 - Evidence: scx-drawing `tests/dimension.rs` `outward_takes_no_direction_from_roundoff`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `dxf-arc-of-equal-angles-two-ways`
+
+**SolidCraft's 2-D DXF reader gives an arc of no length for an `ARC` whose two angles are equal; its 3-D reader draws the circle.**
+- Input: an `ARC` at (4, 2), radius 1.5, from 30 to 30 degrees, through `read_dxf` and `read_dxf_3d`.
+- Truth: no arc (Brett, 12-22): two angles written as one are a degenerate entity, skipped and named in the import report, as AutoCAD does. "As one" is less than 1e-9 degrees apart, the rounding a writer leaves in an angle. One file should not read both ways.
+- solidcore (pin 784a872481): `Geom2::Arc` from 30 to 30 in 2-D (`whole_turns`: "equal angles are not a turn"), two half circles in 3-D. An `ARC` from 360 to 0 is a circle in 2-D and nothing at all in 3-D; that one is a whole turn as written.
+- scx (PF6537, PF5077): no length in both, reported as skipped (`SkipReason::Degenerate`, `NoArc::Degenerate`), so is 0 to 1e-11; 360 to 0 is a circle in both, its angles being a turn apart as written. Two results of the rule: 179.9999999999 to 180.0000000001 is skipped, where the pin's own 2-D test (`sketch_import_reads_a_whole_turn_arc_as_its_circle`, ported with this answer changed) keeps an arc 5e-12 long; 359.9999999999 to 0.0000000001 is as short and stays an arc, its angles being written far apart. `crates/scx-dxf/tests/entities.rs` `an_arc_of_equal_angles_is_skipped_as_no_length`, `an_arc_of_a_whole_turn_is_its_circle`.
+- Row: none. Seen: pin 784a872481.

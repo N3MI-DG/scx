@@ -143467,3 +143467,84 @@ intersectors and both orders, finds two curves, 0.390588 long at 0.05 and 0.7893
 - Lab: `all_in` and `mixed` (all six edges) pass this end and refuse at the six-edge vertex now (`blend_setback_fill`, row PF6121).
 - Tests: `wing_cap.rs`, the closed form in both proof modes, on planes and on their NURBS twin.
 - sampled: none. retries: none. slow-downs: none known; the change adds two edge reads at a crowded end.
+## PF6253 as built, slice 1 (2026-12-22): a cylinder's seam between the two lines its wall crosses another in
+
+Two parallel cylinders sunk a hair into each other cross in two lines, and between them each wall stands within the
+resolution of the other: two rods of radius 5 sunk 1e-5 share a lens 1.4e-2 wide and 1e-5 deep. A chart seam standing
+there was read as an edge lying on the other wall, so the answer followed how a rod was turned about its own axis: of
+twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations were right. All 288 are now.
+
+- **One decision** (`scx_boolean::own_crossing::OwnCrossings`), taken once before any contact is made, from the section
+  builder's own closed form: axes parallel to rounding, each wall's faces whole rectangles of its chart that end at flat
+  faces, and two transversal lines over the whole height both walls share. Read by stage 2 (a seam farther than the
+  reach from both lines meets the other wall nowhere), stage 3 (nor is it merged with what bounds that wall) and
+  stage 4 (the walls' rims meet on the lines and do not run along each other).
+  The seam still bounds its own wall's face; it only gives no contact with the opposite wall.
+- **The caps follow it.** Two flush end faces that are the walls' whole ends (one loop, of nothing but the wall's rim, in
+  one arc or several) share the lens's end however narrow it is (`share_an_end`): measured again against the reach, a
+  strip 1.0000000000013e-5 wide was dropped between walls already read as crossing (the pin's own test case
+  `pt-e3856ff3499a3a4c`). So the common part has four faces, two walls and two ends, on six edges, and records no edge
+  wider than it is (Brett, D103). A trimmed end keeps the general width rule: two faces whose rims both run through a
+  corner of the lens may share no area (a cap split by the chord through that corner).
+- **A parted rim.** Where an edge of a wall's rim ends inside the lens, the whole edge can stand within the reach of the
+  other wall. It was read as a run along it (`Overlap`) and left undecided; it meets that wall on the lines alone too.
+- **Scope.** Plain parallel cylinders only, one decision per pair of walls. Read as before: a touch, a band, a coincident or leaning pair, a wall that ends at anything but a flat face (PF6645),
+  a line a trim cuts short, and a pair with a seam within the reach of one of its lines (slice 2).
+- **Pin.** 784a872481 reads the overlap of 1e-5 as a touch, and most of the turns up to 1.2e-5 fail in it:
+  `bug:parallel-cylinders-zone-overlap-two-lumps`. No pin function was ported.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: seams in the lens and just past its lines, unequal and staggered
+  rods, caps framed at a corner of their box, a chamfered rod; each against the closed form, both orders, with the
+  contract check. Also the common part's faces and edges, and a cap split at a corner of the lens.
+- **Probed** beside main: 2,136 operations (rods flush, staggered, unequal and along a skew axis; a pin in a plate's hole,
+  through and flush; tubes; split caps; caps in both frames), each against its closed form and the contract check. Right:
+  1,402 on main, 1,724 now, none that main had right lost. Most of the rest are overlaps under the zone, chamfered rods and a
+  seam within reach of a line.
+- sampled: none. retries: none. slow-downs: a plate with 64 holes against 64 pins, instructions of the operation alone:
+  where each hole's seam lies on a pin's wall +1.8% united (357.6M for 351.4M; the pin 3,714M) and +1.2% cut
+  (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
+  `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
+  near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
+
+
+## PF6537 as built (12-22): an `ARC` of a whole turn in the 2-D DXF reader
+
+- `scx_dxf::read` skipped an `ARC` from 0 to 360 degrees as `Degenerate` (its ends meet). It is a circle now, by the
+  rule of the 3-D placement (`space::Turn::of`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
+- Angles written less than 1e-9 degrees apart are a `Degenerate` skip, as in the 3-D placement (Brett, 12-22). Before,
+  only an arc whose ends rounded to one point was. SolidCraft's two readers differ there: the 3-D one draws the
+  circle, the 2-D one an arc of no length (docs/12 `dxf-arc-of-equal-angles-two-ways`).
+- A nearly whole arc is closed to its circle by the rule of the 3-D placement (`space::gap_and_limit`), in
+  `Entity::close_circle`: an import calls it on each entity after `expand`, with its millimetres per unit, and gets the
+  gap, the limit, the ends and the entity's line for its report. `read` itself joins nothing: it does not know the
+  scale. The radius and the angles are the file's (`Entity::open_turn`), a block's scaled by its insert. The pin leaves
+  such an arc open. The coordinator's choice (12-22): an open ring cannot be extruded, whichever reader read it.
+- Expected answer changed: the pin's test has 179.9999999999 to 180.0000000001 as an arc; here it is skipped.
+- Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole
+  turn as written, and now a positive case in every encoding (`whole_turn_cases`). An arc whose ends fall on one point
+  (1.7e-9 long at 1e9) takes its place among the skips.
+- Only the angles make a circle without a report. An open arc so far from the origin that its ends round to one point
+  (0 to 359.9 degrees on a radius of 10 at 1e15) keeps its open turn through `expand`. `close_circle` closes it by the
+  gap rule, or tells that the gap is lost there (`TurnEnds::Lost`). Under unequal scales its ellipse arc is made from
+  the open turn, as open as it was written.
+- A small rest of a turn keeps its direction (t2, 12-22). 359.99999999998 to 0 is an arc of 2e-11 degrees, never a circle; it was one
+  without a report, by an allowance of 3.6e-11 degrees that is gone. 0 to 359.99999999998, and 359.99999999999994 too, is an open arc that
+  the gap rule closes, with its report. What the end is past a whole number of turns is taken from the two angles by a compensated
+  subtraction, rounded once (`Turn::of`, both readers): 0 only for one direction, and only that is a circle without a report. No step past
+  the turn is let through: 0 to 360.00000000000006 is a short arc (2^-44 degrees, 9.9e-9 long on a radius of 1e7), and 270 to
+  -90.00000000000001 leaves 2^-46 degrees out (0.0025 on 1e13), open at scale 1 and closed with its report at a quarter.
+- An arc in space is held by three points. Its middle is placed from the exact sum of its angles, so it lies between the ends where the place
+  can tell them apart; where it rounds to one of them the arc is `NoArc::Degenerate`, for the caller to name. The 2-D reader keeps such an
+  arc by its centre and ends, and skips it only when the ends are one point.
+- Expected answer changed: the pin's test reads 0 to 359.99999999999994 as its circle at once; here `close_circle` makes it, and tells the
+  gap (1.5e-15 mm on a radius of 1.5).
+- An `ARC` in a block of unequal scales keeps its open turn too, and `close_circle` closes the ellipse arc to its whole ellipse by the same
+  rule, its gap the chord between the ellipse arc's ends. Without this a full turn written a step short would have become an open ellipse.
+- An arc of a path whose two ends lie in one direction from its centre, to rounding, was a whole ellipse in a block of
+  unequal scales; it is refused (`RefusalCause::Ellipse(SweepRange)`), as no angle is left to tell its length.
+- tests: `a_hair_across_zero_keeps_its_direction`, `a_step_past_a_turn_or_short_of_it_is_measured` (both readers), `a_short_arc_is_held_by_three_points_or_named`, `a_turn_a_step_short_of_360_is_closed_with_a_report`,
+  `an_open_arc_whose_ends_round_together_is_closed_only_by_the_gap_rule`,
+  `an_open_arc_far_away_keeps_its_gap_through_nested_inserts`,
+  `an_arc_too_flat_for_an_angle_is_no_whole_ellipse`; `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
+  for the block, which `expand` places as any circle).
+- sampled: none. retries: none. slow-downs: reading an `ARC` takes 6511 instructions against 6323 on main, 3.0% more
+  (a file of 100,000 arcs, release; measured before the start's direction was kept; the pin was not measured).
