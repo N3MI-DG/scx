@@ -503,7 +503,7 @@ impl Given {
     /// trust, and a rail off its support may be seen as a point along [`Rail::view`]. A stated
     /// edge off its support is left to stage 2's own test of the fact, which refuses it. Only
     /// those of a face and support that are together all the face holds of its contact line
-    /// ([`covers`]): facts may be stated of a part of it, and those pairs are read as any other.
+    /// ([`covering`]): facts may be stated of a part of it, and those pairs are read as any other.
     ///
     /// # Errors
     ///
@@ -556,7 +556,7 @@ impl Given {
                 let edges: Vec<EdgeId> = rails.iter().filter(of).map(|x| x.edge).collect();
                 ops.of(r.side)
                     .face(r.own)
-                    .is_some_and(|f| covers(f, &edges))
+                    .is_some_and(|f| covering(f, &edges).contains(&r.edge))
             })
             .copied()
             .collect();
@@ -628,47 +628,49 @@ fn one_edge(ops: Operands<'_>, a: EdgeId, b: EdgeId) -> bool {
     )
 }
 
-/// Whether `rails`, edges of `face`, are all it holds of the end row of its surface they lie on,
-/// but for ends of its other edges: a contact along that row is then along `rails` or at a
-/// vertex, whose own tests answer.
+/// The edges of `rails`, stated of `face`, that are together all it holds of the end row of its
+/// surface they lie along, but for ends of its other edges: a contact along that row is then along
+/// these or at a vertex, whose own tests answer. None where that is not proved.
 ///
-/// The row is the one value of one parameter the uv curves of all of `rails` keep, an end of the
-/// face's uv box: a point of the face on it is on the face's boundary. Each other use is proved
-/// off the row but at its own ends, its parameter across moving strictly away from the row over
-/// the piece next to an end, and nowhere on it past that, by halving in intervals. False where
-/// that is not proved, also for a rail in a row's part only, a seam used twice, or a use that is
-/// a point.
-pub(crate) fn covers(face: scx_brep::Face<'_>, rails: &[EdgeId]) -> bool {
+/// The row is an end of the face's uv box, so a point of the face on it is on the face's boundary.
+/// Each use keeps the row's value of the one parameter all along, and then its edge must be
+/// stated, or is proved off the row but at its own ends, its parameter across moving strictly away
+/// from the row over the piece next to an end, and nowhere on it past that, by halving in
+/// intervals. A stated edge of the second kind is no part of the contact line, and is not answered:
+/// where a round is cut square across its rail, the section leaves the rail along the support, and
+/// for a stretch of `sqrt(2 r d)` (`r` the round's radius, `d` the pair's reach) lies on it too.
+/// Not proved for a rail in a row's part only, a seam used twice, or a use that is a point.
+pub(crate) fn covering(face: scx_brep::Face<'_>, rails: &[EdgeId]) -> Vec<EdgeId> {
     let Some(b) = face.uv_box() else {
-        return false;
+        return Vec::new();
     };
     let (lo, hi) = (b.min(), b.max());
     [(0, lo.x, hi.x), (1, lo.y, hi.y)]
         .into_iter()
         .flat_map(|(axis, lo, hi)| [(axis, lo, hi - lo), (axis, hi, hi - lo)])
-        .any(|(axis, row, wide)| {
+        .find_map(|(axis, row, wide)| {
             // the rounding and the fit of a uv curve: a millionth of the way across
             let near = 1e-6 * wide;
             let on = Ivl::new(row - near, row + near);
-            let mut any = false;
-            near > 0.0
+            let mut along = Vec::new();
+            let whole = near > 0.0
                 && face.uses().all(|u| {
                     let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
                         return false;
                     };
-                    let is_rail = rails.contains(&u.edge().id());
-                    any |= is_rail;
-                    if is_rail {
-                        keeps(curve, *interval, axis, on, 0)
-                    } else {
-                        leaves(curve, *interval, axis, on)
+                    let edge = u.edge().id();
+                    if rails.contains(&edge) && keeps(curve, *interval, axis, on, 0) {
+                        along.push(edge);
+                        return true;
                     }
-                })
-                && any
+                    leaves(curve, *interval, axis, on)
+                });
+            (whole && !along.is_empty()).then_some(along)
         })
+        .unwrap_or_default()
 }
 
-/// How often a uv curve's range is halved before it counts as not proved ([`covers`]).
+/// How often a uv curve's range is halved before it counts as not proved ([`covering`]).
 const HALVINGS: u32 = 12;
 
 /// The coordinate `axis` of `c` over `t` and its change there, enclosed.
@@ -762,7 +764,7 @@ pub(crate) struct Rails(Vec<Rail>);
 impl Rails {
     /// The rails stated and proved of `face` of the other operand with a support that `edge` of
     /// `side` bounds, and so lies on: `face` meets that support nowhere but along its contact
-    /// line, all it holds of which these are ([`covers`]). All of one support, the first stated. Empty where no
+    /// line, all it holds of which these are ([`covering`]). All of one support, the first stated. Empty where no
     /// contact says so.
     pub(crate) fn of(
         &self,
