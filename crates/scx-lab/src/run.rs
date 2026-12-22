@@ -813,6 +813,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let m = get(*body)?;
             let edges = blend_edges(case, i, m, from)?;
             let (size, section, asked) = match (kind, law) {
+                (BlendKind::Round, Some(law)) if law.along => {
+                    let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;
+                    return blended(i, *body, m, &edges, &asks, *overflow, cx);
+                }
                 (BlendKind::Round, Some(law)) => {
                     let (start, run) = law_run(&m.body, &edges, law.start)
                         .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
@@ -843,43 +847,164 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 size,
                 section,
             };
-            let options = BlendOptions {
-                edge_overflow: match overflow {
-                    None => EdgeOverflow::default(),
-                    Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
-                    Some(Overflow::RollPast) => EdgeOverflow::RollPast,
-                },
-                ..BlendOptions::default()
-            };
-            let done = blend_with(&m.body, &[ask], &options, cx)
-                .map_err(|e| {
-                    let named = |e: &scx_blend::InsertError| {
-                        let of = e.input_entities().into_iter().map(|x| (*body, x));
-                        on_inputs(of, &[(*body, &m.body)])
-                    };
-                    not_made!(i, e, named)
-                })?
-                .done;
-            let mut tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
-            let rounds = done
-                .body
-                .faces()
-                .map(scx_brep::Face::id)
-                .filter(|f| !tags.contains_key(f))
-                .collect();
-            joined_origins(&m.body, &m.tags, &edges, &done.body, &mut tags);
-            let (owed, warnings) = debt_of(&done.report.warnings);
-            Ok(Made {
-                owed,
-                warnings,
-                body: done.body,
-                tags,
-                rounds,
-            }
-            .live())
+            blended(i, *body, m, &edges, &[ask], *overflow, cx)
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// Node `i`: the shape `of` (node `on`) with the blend `asks` of its `edges`, in one blend.
+fn blended(
+    i: usize,
+    on: usize,
+    of: &Made,
+    edges: &[EdgeId],
+    asks: &[BlendAsk],
+    overflow: Option<Overflow>,
+    cx: &mut Cx<'_>,
+) -> Result<Made, NotMade> {
+    let options = BlendOptions {
+        edge_overflow: match overflow {
+            None => EdgeOverflow::default(),
+            Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
+            Some(Overflow::RollPast) => EdgeOverflow::RollPast,
+        },
+        ..BlendOptions::default()
+    };
+    let done = blend_with(&of.body, asks, &options, cx)
+        .map_err(|e| {
+            let named = |e: &scx_blend::InsertError| {
+                let inputs = e.input_entities().into_iter().map(|x| (on, x));
+                on_inputs(inputs, &[(on, &of.body)])
+            };
+            not_made!(i, e, named)
+        })?
+        .done;
+    let mut tags = carry(&done.changes.faces, &of.tags, &[], &Origins);
+    let rounds = done
+        .body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !tags.contains_key(f))
+        .collect();
+    joined_origins(&of.body, &of.tags, edges, &done.body, &mut tags);
+    let (owed, warnings) = debt_of(&done.report.warnings);
+    Ok(Made {
+        owed,
+        warnings,
+        body: done.body,
+        tags,
+        rounds,
+    }
+    .live())
+}
+
+/// How exactly an edge's length is measured for its share of a law's run.
+const RUN_LENGTH: f64 = 1e-12;
+
+/// The asks of a round whose one law runs along `edges` joined end to end, sharp corners
+/// included ([`crate::law::Law::along`], SolidCraft's decision 103): one ask per edge, the
+/// law's part over the edge's own span of the run's length, so two edges take the same radius
+/// at the corner they share. (SolidCraft puts edges that join smoothly in one ask; a case
+/// gives those as a tangent chain instead.)
+fn along_asks(
+    i: usize,
+    body: &Brep,
+    edges: &[EdgeId],
+    law: &crate::law::Law,
+    stop: &Stop,
+) -> Result<Vec<BlendAsk>, NotMade> {
+    let steps =
+        law_steps(body, edges, law.start).ok_or_else(|| lab_refusal(i, "lab_law_run_branches"))?;
+    let accuracy =
+        RelAccuracy::new(RUN_LENGTH).map_err(|_| lab_refusal(i, "lab_law_edge_length"))?;
+    let lengths = steps
+        .iter()
+        .map(|(e, _)| {
+            body.edge(*e)
+                .and_then(|e| {
+                    scx_mass::edge_length(e, accuracy, &mut Budget::unlimited(), stop).ok()
+                })
+                .map(|l| l.value)
+                .filter(|l| *l > 0.0)
+                .ok_or_else(|| lab_refusal(i, "lab_law_edge_length"))
+        })
+        .collect::<Result<Vec<f64>, NotMade>>()?;
+    let total: f64 = lengths.iter().sum();
+    let mut before = 0.0;
+    let mut asks = Vec::with_capacity(steps.len());
+    for (k, ((e, from), length)) in steps.iter().zip(&lengths).enumerate() {
+        let a = before / total;
+        before += length;
+        let b = if k + 1 == steps.len() {
+            1.0
+        } else {
+            before / total
+        };
+        let part = law
+            .part(a, b)
+            .ok_or_else(|| lab_refusal(i, "lab_law_part"))?;
+        let values: Vec<Length> = part.radii.iter().map(|&r| Length::from_mm(r)).collect();
+        let part = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            part.degree,
+            &part.knots,
+            &values,
+            *from,
+        )
+        .map_err(|e| not_made!(i, e, no_entities))?;
+        asks.push(BlendAsk {
+            edges: vec![*e],
+            size: Size::law(part),
+            section: Section::Circle,
+        });
+    }
+    Ok(asks)
+}
+
+/// `edges` in the order one law runs along them, each with the vertex it is entered at: as
+/// [`law_run`], a closed loop running anticlockwise about +z (else +y, else +x) by its area,
+/// so that the order of the picks does not set the way round (SolidCraft's decision 103).
+/// None where they do not make one run (a branch, or a part apart).
+fn law_steps(body: &Brep, edges: &[EdgeId], start: [f64; 3]) -> Option<Vec<(EdgeId, VertexId)>> {
+    let (from, run) = law_run(body, edges, start)?;
+    let mut steps: Vec<(EdgeId, VertexId)> = Vec::with_capacity(run.len());
+    let mut at = from;
+    for e in run {
+        let [a, b] = body.edge(e)?.ends();
+        if steps.iter().any(|(_, v)| *v == at) || (a != at && b != at) {
+            return None;
+        }
+        steps.push((e, at));
+        at = if a == at { b } else { a };
+    }
+    if at != from || steps.len() < 2 {
+        return Some(steps);
+    }
+    let mut ring = Vec::with_capacity(2 * steps.len());
+    for (e, v) in &steps {
+        ring.push(body.vertex(*v)?.point());
+        if let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(*e)?.shape() {
+            ring.push(curve.point(0.5 * (interval.min() + interval.max())));
+        }
+    }
+    let n = scx_num::polygon::vector_area(&ring);
+    let size = n.x.abs().max(n.y.abs()).max(n.z.abs());
+    let turn = [n.z, n.y, n.x]
+        .into_iter()
+        .find(|c| c.abs() > 1e-9 * size)
+        .unwrap_or(0.0);
+    if turn < 0.0 {
+        // the same loop the other way: each edge entered at the end it was left by
+        let entered: Vec<VertexId> = steps.iter().map(|(_, v)| *v).collect();
+        let left = entered.iter().cycle().skip(1);
+        let mut back: Vec<(EdgeId, VertexId)> =
+            steps.iter().zip(left).map(|((e, _), v)| (*e, *v)).collect();
+        back.reverse();
+        return Some(back);
+    }
+    Some(steps)
 }
 
 /// Where a round's law starts and its edges in order from there (PF6354), as SolidCraft's

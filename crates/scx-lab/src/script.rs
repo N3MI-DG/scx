@@ -46,8 +46,9 @@
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
-//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z] }`, `radius` then its radius at the
-//!   start ([`crate::law`], PF6354);
+//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool }`, `radius` then its
+//!   radius at the start, `along` one law round edges that meet at sharp corners
+//!   ([`crate::law`], PF6354);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, reduced})`, `show(shape)`,
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `reduced` why the shape is held to
@@ -470,7 +471,7 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 }
 
 /// What a blend's options map asks for: the overflow law, if any, and a round's radius law
-/// (`law`, `smooth`, `start`; [`crate::law`]) from `size`, its radius at the start.
+/// (`law`, `smooth`, `start`, `along`; [`crate::law`]) from `size`, its radius at the start.
 fn options_of(
     name: &str,
     kind: BlendKind,
@@ -478,7 +479,7 @@ fn options_of(
     size: f64,
 ) -> Fallible<(Option<Overflow>, Option<Law>)> {
     let mut overflow = None;
-    let (mut stations, mut smooth, mut start) = (None, None, None);
+    let (mut stations, mut smooth, mut start, mut along) = (None, None, None, None);
     for (k, v) in m {
         match k.as_str() {
             "overflow" => {
@@ -494,6 +495,12 @@ fn options_of(
                         .map_err(|_| format!("{name} smooth: not true or false"))?,
                 );
             }
+            "along" => {
+                along = Some(
+                    v.as_bool()
+                        .map_err(|_| format!("{name} along: not true or false"))?,
+                );
+            }
             "start" => {
                 let Some(a) = v.read_lock::<Array>() else {
                     return fail(format!("{name} start: not a point"));
@@ -503,16 +510,19 @@ fn options_of(
             other => return fail(format!("{name} options: no key {other}")),
         }
     }
+    if along.is_some() && stations.is_none() {
+        return fail(format!("{name}: along goes with a law"));
+    }
     let law = match (stations, smooth, start) {
         (None, None, None) => None,
         (Some(rest), smooth, Some(start)) => {
             if kind != BlendKind::Round {
                 return fail(format!("{name}: a radius law is a round's"));
             }
-            Some(
-                Law::new(size, &rest, smooth.unwrap_or(false), start)
-                    .map_err(|e| format!("{name}: {e}"))?,
-            )
+            let mut law = Law::new(size, &rest, smooth.unwrap_or(false), start)
+                .map_err(|e| format!("{name}: {e}"))?;
+            law.along = along.unwrap_or(false);
+            Some(law)
         }
         (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
         (Some(_), _, None) => return fail(format!("{name} law: no start point")),

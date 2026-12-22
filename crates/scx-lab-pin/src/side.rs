@@ -783,7 +783,9 @@ fn build(
             let pairs = blended_pairs(&m, &record, &order, &edges).map_err(|e| pin_error(i, &e))?;
             if let Some(law) = law {
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
-                // nearest the start, or one law along a tangent chain from its end nearest it
+                // nearest the start, or one law along a tangent chain from its end nearest it.
+                // The pin has no call for one law round sharp corners (`along`): its chain call
+                // is asked, and answers for itself.
                 let s = law.spline();
                 match edges.as_slice() {
                     [e] => ops::fillet_variable_ordered(
