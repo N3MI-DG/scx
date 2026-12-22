@@ -11,7 +11,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::many_single_char_names
+    clippy::pedantic
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
@@ -32,6 +32,9 @@ use scx_planar::fill::{Channel, Contour, FillOptions, fill};
 use scx_planar::{Region, Seg2, Segment};
 
 type P = (f64, f64);
+
+/// A corner joint: its name, its two parts, the left and the right wall, the way out, the area.
+type Corner<'a> = (&'a str, &'a [P], &'a [P], [P; 2], [P; 2], P, f64);
 
 /// The joint's length.
 const LONG: f64 = 120.0;
@@ -397,7 +400,7 @@ fn a_corner_s_and_a_t_s_groove_is_filled_and_joins_its_plates() {
     ];
     let h = 0.5f64.sqrt();
     // the wall on the left seen from outside, the one on the right, the way out, the area
-    let corners: [(&str, &[P], &[P], [P; 2], [P; 2], P, f64); 3] = [
+    let corners: [Corner<'_>; 3] = [
         (
             "90 degrees",
             &lying,
@@ -868,7 +871,7 @@ fn a_weld_drawn_on_moved_parts_is_the_weld_moved() {
         let (a, b) = (measure(&moved(&here, &by)), measure(&drawn));
         near(b.volume, a.volume, "the weld");
         near(b.volume, volume(&here), "the weld");
-        let apart = (a.first * (1.0 / a.volume) - b.first * (1.0 / b.volume)).norm();
+        let apart = (a.first * (1.0 / a.volume) - b.first * (1.0 / b.volume)).length();
         assert!(apart < 1e-7, "the two lie {apart} apart");
         solid(&united(&[&parts[0], &drawn, &parts[1]]), whole, "the parts");
     }
