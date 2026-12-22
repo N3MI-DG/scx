@@ -331,9 +331,194 @@ pub enum StitchDefect {
     /// The stitched draft did not finish: the identification left an end off its vertex,
     /// or a rewritten loop did not close.
     Finish(Box<FinishCause>),
+    /// A sheet failed before the sheets were put together: where it was cut from the body, its
+    /// slivers were taken out, or its own pass sewed it.
+    Sheet {
+        /// The sheet.
+        operand: Operand,
+        /// The sheet's entity, where the cause names one of its faces.
+        at: Option<Entity>,
+        /// The cause, its ids those of the sheet as it was being built and not the caller's: it
+        /// marks nothing ([`Located`](scx_brep::Located)).
+        cause: Box<StitchDefect>,
+    },
+}
+
+/// The caller's name of a sheet's entity, by the sheet and the entity.
+pub(crate) trait Namer: Fn(Operand, Entity) -> (Operand, Entity) {}
+impl<F: Fn(Operand, Entity) -> (Operand, Entity)> Namer for F {}
+
+/// `v` of sheet `op` as `name` names it.
+fn vertex(name: &impl Namer, op: Operand, v: VertexId) -> (Operand, VertexId) {
+    match name(op, Entity::Vertex(v)) {
+        (o, Entity::Vertex(x)) => (o, x),
+        (o, _) => (o, v),
+    }
+}
+
+/// `e` of sheet `op` as `name` names it.
+fn edge(name: &impl Namer, op: Operand, e: EdgeId) -> (Operand, EdgeId) {
+    match name(op, Entity::Edge(e)) {
+        (o, Entity::Edge(x)) => (o, x),
+        (o, _) => (o, e),
+    }
+}
+
+/// `f` of sheet `op` as `name` names it.
+fn face(name: &impl Namer, op: Operand, f: FaceId) -> (Operand, FaceId) {
+    match name(op, Entity::Face(f)) {
+        (o, Entity::Face(x)) => (o, x),
+        (o, _) => (o, f),
+    }
+}
+
+/// Two vertices of sheet `op` as `name` names them, the lower id first.
+fn pair(name: &impl Namer, op: Operand, [v, w]: [VertexId; 2]) -> (Operand, [VertexId; 2]) {
+    let ((operand, a), (_, b)) = (vertex(name, op, v), vertex(name, op, w));
+    (operand, [a.min(b), a.max(b)])
+}
+
+impl StitchRefusal {
+    /// Every sheet entity named by `name`. Every variant is listed, so a new one says here
+    /// whether it names a sheet's entity.
+    fn named(self, name: &impl Namer) -> Self {
+        match self {
+            Self::VerticesWithinCoincidence { operand, vertices } => {
+                let (operand, vertices) = pair(name, operand, vertices);
+                Self::VerticesWithinCoincidence { operand, vertices }
+            }
+            Self::RegionsMeet { edges } => Self::RegionsMeet {
+                edges: edges.map(|(o, e)| edge(name, o, e)),
+            },
+            Self::NotSolid { operand, at, why } => {
+                let (operand, at) = name(operand, at);
+                Self::NotSolid { operand, at, why }
+            }
+            Self::GatheredBothSides { operand, edge: e } => {
+                let (operand, edge) = edge(name, operand, e);
+                Self::GatheredBothSides { operand, edge }
+            }
+            // No entity, or one of the body the caller gave.
+            Self::OtherDocument { .. } | Self::NoSuchFace { .. } => self,
+        }
+    }
+}
+
+impl StitchUnsupported {
+    /// As [`StitchRefusal::named`].
+    fn named(self, name: &impl Namer) -> Self {
+        match self {
+            Self::Chain { operand, vertices } => {
+                let (operand, vertices) = pair(name, operand, vertices);
+                Self::Chain { operand, vertices }
+            }
+            Self::Edges {
+                operand,
+                edge: e,
+                why,
+            } => {
+                let (operand, edge) = edge(name, operand, e);
+                Self::Edges { operand, edge, why }
+            }
+            Self::Undecided { operand, edge: e } => {
+                let (operand, edge) = edge(name, operand, e);
+                Self::Undecided { operand, edge }
+            }
+            Self::Sign {
+                operand,
+                face: f,
+                why,
+            } => {
+                let (operand, face) = face(name, operand, f);
+                Self::Sign { operand, face, why }
+            }
+            Self::Nesting { operand, at, why } => {
+                let (operand, at) = name(operand, at);
+                Self::Nesting { operand, at, why }
+            }
+            Self::Turn { operand, face: f } => {
+                let (operand, face) = face(name, operand, f);
+                Self::Turn { operand, face }
+            }
+            // No entity, or one of the body the caller gave.
+            Self::SolidOperand { .. } | Self::Loose { .. } | Self::TooLarge | Self::Thin { .. } => {
+                self
+            }
+        }
+    }
+}
+
+impl StitchDefect {
+    /// A stable name.
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Query { .. } => "query",
+            Self::Pcurve { .. } => "pcurve",
+            Self::Finish(_) => "finish",
+            Self::Sheet { .. } => "sheet",
+        }
+    }
+
+    /// As [`StitchRefusal::named`].
+    fn named(self, name: &impl Namer) -> Self {
+        match self {
+            Self::Query { operand, at } => {
+                let (operand, at) = name(operand, at);
+                Self::Query { operand, at }
+            }
+            Self::Sheet { operand, at, cause } => match at {
+                Some(at) => {
+                    let (operand, at) = name(operand, at);
+                    Self::Sheet {
+                        operand,
+                        at: Some(at),
+                        cause,
+                    }
+                }
+                None => Self::Sheet { operand, at, cause },
+            },
+            // The result's ids.
+            Self::Draft | Self::Pcurve { .. } | Self::Finish(_) => self,
+        }
+    }
+
+    /// This failure of sheet `operand`'s own draft, whose ids are not the result's.
+    fn of_sheet(self, operand: Operand) -> Self {
+        let at = match &self {
+            Self::Pcurve { face, .. } => Some(Entity::Face(*face)),
+            Self::Finish(_) => None,
+            Self::Draft | Self::Query { .. } | Self::Sheet { .. } => return self,
+        };
+        Self::Sheet {
+            operand,
+            at,
+            cause: Box::new(self),
+        }
+    }
 }
 
 impl StitchError {
+    /// The error with every sheet entity it names (never one of the result) named by `name`:
+    /// a sheet numbered apart from the caller's body is put back in the caller's ids.
+    pub(crate) fn named(self, name: &impl Namer) -> Self {
+        match self {
+            Self::Refused(r) => Self::Refused(r.named(name)),
+            Self::Unsupported(u) => Self::Unsupported(u.named(name)),
+            Self::Defect(d) => Self::Defect(d.named(name)),
+            Self::Exhausted { .. } | Self::Cancelled => self,
+        }
+    }
+
+    /// The error of sheet `operand`'s own draft: a failure that names the draft's entities is
+    /// that sheet's ([`StitchDefect::Sheet`]), not the result's.
+    pub(crate) fn of_sheet(self, operand: Operand) -> Self {
+        match self {
+            Self::Defect(d) => Self::Defect(d.of_sheet(operand)),
+            e => e,
+        }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -370,10 +555,7 @@ impl StitchError {
             Self::Unsupported(StitchUnsupported::Thin { .. }) => "thin_undecided",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
-            Self::Defect(StitchDefect::Draft) => "draft",
-            Self::Defect(StitchDefect::Query { .. }) => "query",
-            Self::Defect(StitchDefect::Pcurve { .. }) => "pcurve",
-            Self::Defect(StitchDefect::Finish(_)) => "finish",
+            Self::Defect(d) => d.name(),
         }
     }
 }
@@ -491,6 +673,13 @@ impl fmt::Display for StitchError {
             Self::Defect(StitchDefect::Finish(cause)) => {
                 write!(f, "the stitched body did not finish: {cause}")
             }
+            Self::Defect(StitchDefect::Sheet { operand, at, cause }) => {
+                write!(f, "{operand}: ")?;
+                if let Some(at) = at {
+                    write!(f, "{at}: ")?;
+                }
+                write!(f, "the sheet failed on its own ({})", cause.name())
+            }
         }
     }
 }
@@ -503,6 +692,7 @@ impl scx_brep::Located for StitchDefect {
             Self::Query { at, .. } => at.loci(),
             Self::Pcurve { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Finish(c0) => c0.loci(),
+            Self::Sheet { at, .. } => at.map_or_else(Vec::new, |at| at.loci()),
             Self::Draft => Vec::new(),
         }
     }
@@ -542,5 +732,178 @@ impl scx_brep::Located for StitchUnsupported {
             Self::Thin { faces } => faces.loci(),
             Self::SolidOperand { .. } | Self::TooLarge => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(k: u32) -> Operand {
+        Operand::from_raw(k)
+    }
+
+    /// Sheet `k`'s entity `i` is the caller's `100 k + 10 (9 - i)`: every sheet its own ids,
+    /// in the other order.
+    fn name(o: Operand, e: Entity) -> (Operand, Entity) {
+        let to = |i: u32| 100 * o.raw() + 10 * (9 - i);
+        let e = match e {
+            Entity::Vertex(v) => Entity::Vertex(VertexId::from_raw(to(v.raw()))),
+            Entity::Edge(x) => Entity::Edge(EdgeId::from_raw(to(x.raw()))),
+            Entity::Face(f) => Entity::Face(FaceId::from_raw(to(f.raw()))),
+            e => e,
+        };
+        (o, e)
+    }
+
+    /// Every error that names a sheet's entity names the caller's, on the sheet it came with,
+    /// both sides of a join included; one that names the result's keeps it.
+    #[test]
+    fn every_sheet_entity_an_error_names_is_put_in_the_callers_ids() {
+        let v = |i| VertexId::from_raw(i);
+        let e = |i| EdgeId::from_raw(i);
+        let f = |i| FaceId::from_raw(i);
+        let refusal = |r: StitchRefusal| StitchError::Refused(r).named(&name);
+        let unsupported = |u: StitchUnsupported| StitchError::Unsupported(u).named(&name);
+        let defect = |d: StitchDefect| StitchError::Defect(d).named(&name);
+        assert_eq!(
+            refusal(StitchRefusal::VerticesWithinCoincidence {
+                operand: op(2),
+                vertices: [v(1), v(4)],
+            }),
+            StitchError::Refused(StitchRefusal::VerticesWithinCoincidence {
+                operand: op(2),
+                vertices: [v(250), v(280)],
+            }),
+        );
+        assert_eq!(
+            refusal(StitchRefusal::RegionsMeet {
+                edges: [(op(1), e(2)), (op(3), e(5))],
+            }),
+            StitchError::Refused(StitchRefusal::RegionsMeet {
+                edges: [(op(1), e(170)), (op(3), e(340))],
+            }),
+        );
+        let why = SolidFault::Open;
+        assert_eq!(
+            refusal(StitchRefusal::NotSolid {
+                operand: op(1),
+                at: Entity::Edge(e(3)),
+                why,
+            }),
+            StitchError::Refused(StitchRefusal::NotSolid {
+                operand: op(1),
+                at: Entity::Edge(e(160)),
+                why,
+            }),
+        );
+        assert_eq!(
+            refusal(StitchRefusal::GatheredBothSides {
+                operand: op(1),
+                edge: e(0),
+            }),
+            StitchError::Refused(StitchRefusal::GatheredBothSides {
+                operand: op(1),
+                edge: e(190),
+            }),
+        );
+        assert_eq!(
+            unsupported(StitchUnsupported::Chain {
+                operand: op(1),
+                vertices: [v(0), v(9)],
+            }),
+            StitchError::Unsupported(StitchUnsupported::Chain {
+                operand: op(1),
+                vertices: [v(100), v(190)],
+            }),
+        );
+        let why = EdgePending::Fit;
+        assert_eq!(
+            unsupported(StitchUnsupported::Edges {
+                operand: op(2),
+                edge: e(1),
+                why,
+            }),
+            StitchError::Unsupported(StitchUnsupported::Edges {
+                operand: op(2),
+                edge: e(280),
+                why,
+            }),
+        );
+        assert_eq!(
+            unsupported(StitchUnsupported::Undecided {
+                operand: op(2),
+                edge: e(1),
+            }),
+            StitchError::Unsupported(StitchUnsupported::Undecided {
+                operand: op(2),
+                edge: e(280),
+            }),
+        );
+        let why = SignPending::NoBox;
+        assert_eq!(
+            unsupported(StitchUnsupported::Sign {
+                operand: op(2),
+                face: f(1),
+                why,
+            }),
+            StitchError::Unsupported(StitchUnsupported::Sign {
+                operand: op(2),
+                face: f(280),
+                why,
+            }),
+        );
+        let why = NestingPending::Touching;
+        assert_eq!(
+            unsupported(StitchUnsupported::Nesting {
+                operand: op(2),
+                at: Entity::Face(f(1)),
+                why,
+            }),
+            StitchError::Unsupported(StitchUnsupported::Nesting {
+                operand: op(2),
+                at: Entity::Face(f(280)),
+                why,
+            }),
+        );
+        assert_eq!(
+            unsupported(StitchUnsupported::Turn {
+                operand: op(2),
+                face: f(1),
+            }),
+            StitchError::Unsupported(StitchUnsupported::Turn {
+                operand: op(2),
+                face: f(280),
+            }),
+        );
+        assert_eq!(
+            defect(StitchDefect::Query {
+                operand: op(1),
+                at: Entity::Vertex(v(2)),
+            }),
+            StitchError::Defect(StitchDefect::Query {
+                operand: op(1),
+                at: Entity::Vertex(v(170)),
+            }),
+        );
+        let written = || StitchDefect::Pcurve {
+            face: f(3),
+            cause: PcurveWriteError::NeedsFit { edge: e(3) },
+        };
+        assert_eq!(defect(written()), StitchError::Defect(written()));
+        // The same failure of a sheet's own draft marks the sheet's face alone.
+        let own = StitchError::Defect(written()).of_sheet(op(1)).named(&name);
+        assert_eq!(
+            own,
+            StitchError::Defect(StitchDefect::Sheet {
+                operand: op(1),
+                at: Some(Entity::Face(f(160))),
+                cause: Box::new(written()),
+            }),
+        );
+        assert_eq!(
+            scx_brep::Located::loci(&own),
+            scx_brep::Located::loci(&f(160))
+        );
     }
 }

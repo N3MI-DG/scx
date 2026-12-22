@@ -28,7 +28,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 
-use crate::error::{StitchDefect, StitchError, StitchRefusal, StitchUnsupported};
+use crate::error::{StitchDefect, StitchError, StitchRefusal};
 use crate::points::{Group, Item, chained_own, identify_own};
 use crate::report::{Identified, Joined, Left};
 use crate::stitch::{Build, Index, group_of, measured, sheet_items};
@@ -146,7 +146,8 @@ pub(crate) fn own(
     let (body, changes) = b
         .draft
         .finish(&doc)
-        .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?;
+        .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))
+        .map_err(|e| named(e, operand))?;
     Ok(Some(Own {
         body,
         changes,
@@ -451,57 +452,17 @@ impl Own {
     }
 }
 
-/// `e` with the own pass's operand (0) named `operand`.
+/// `e` with the own pass's operand (0) named `operand`, and a failure of the pass's draft that
+/// sheet's.
 fn named(e: StitchError, operand: Operand) -> StitchError {
-    let o = |x: Operand| {
-        if x == Operand::from_raw(0) {
+    e.of_sheet(operand).named(&|x: Operand, at| {
+        let x = if x == Operand::from_raw(0) {
             operand
         } else {
             x
-        }
-    };
-    match e {
-        StitchError::Refused(r) => StitchError::Refused(match r {
-            StitchRefusal::VerticesWithinCoincidence {
-                operand: x,
-                vertices,
-            } => StitchRefusal::VerticesWithinCoincidence {
-                operand: o(x),
-                vertices,
-            },
-            StitchRefusal::RegionsMeet { edges } => StitchRefusal::RegionsMeet {
-                edges: edges.map(|(x, e)| (o(x), e)),
-            },
-            r => r,
-        }),
-        StitchError::Unsupported(u) => StitchError::Unsupported(match u {
-            StitchUnsupported::Chain {
-                operand: x,
-                vertices,
-            } => StitchUnsupported::Chain {
-                operand: o(x),
-                vertices,
-            },
-            StitchUnsupported::Edges {
-                operand: x,
-                edge,
-                why,
-            } => StitchUnsupported::Edges {
-                operand: o(x),
-                edge,
-                why,
-            },
-            StitchUnsupported::Undecided { operand: x, edge } => StitchUnsupported::Undecided {
-                operand: o(x),
-                edge,
-            },
-            u => u,
-        }),
-        StitchError::Defect(StitchDefect::Query { operand: x, at }) => {
-            StitchError::Defect(StitchDefect::Query { operand: o(x), at })
-        }
-        e => e,
-    }
+        };
+        (x, at)
+    })
 }
 
 #[cfg(test)]

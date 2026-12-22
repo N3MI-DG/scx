@@ -642,9 +642,10 @@ impl Build<'_> {
         for (&v, node) in nodes {
             stop.check()?;
             let q = Extent3d::from_point(node.point).ok_or_else(|| {
+                let (operand, vertex) = self.name_vertex(v);
                 StitchError::Defect(StitchDefect::Query {
-                    operand: Operand::from_raw(node.sheets.first().copied().unwrap_or(0) as u32),
-                    at: Entity::Vertex(v),
+                    operand,
+                    at: Entity::Vertex(vertex),
                 })
             })?;
             // An edge's box holds every point within its reach; a vertex reaching farther

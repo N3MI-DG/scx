@@ -156,7 +156,7 @@ pub(crate) fn stitched(
             cleaned.push(None);
             continue;
         }
-        let (body, changes) = without(s, &found, *cx.doc)?;
+        let (body, changes) = without(s, &found, *cx.doc).map_err(|e| e.of_sheet(operand))?;
         if i == 0 {
             first_changes = Some(changes);
         }

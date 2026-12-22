@@ -199,12 +199,18 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     let mut held = Vec::with_capacity(pieces.len());
     for (k, faces) in pieces.iter().enumerate() {
         budget.charge(UNIT)?;
-        let (sheet, ids) = piece(body, faces, !solid, k == 0, cx)?;
+        let (sheet, ids) =
+            piece(body, faces, !solid, k == 0, cx).map_err(|e| match u32::try_from(k) {
+                Ok(k) => e.of_sheet(Operand::from_raw(k)),
+                Err(_) => StitchError::Unsupported(StitchUnsupported::TooLarge),
+            })?;
         sheets.push(sheet);
         held.push(ids);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let (mut stitched, mut names) = stitched(&refs, want, gap, cx)?;
+    // A refusal names the pieces' entities too.
+    let (mut stitched, mut names) =
+        stitched(&refs, want, gap, cx).map_err(|e| e.named(&|op, x| (op, named(&held, op, x))))?;
     drop(refs);
     drop(sheets);
     named_back(&mut stitched, &mut names, &held);
