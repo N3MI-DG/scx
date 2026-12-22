@@ -8255,8 +8255,9 @@ struct Switches;
 /// The face rolled off, of `leads`, that a section reads past `joint` out to `to`
 /// ([`scx_surface::blend::Support::lead_at`]: the first that holds), `None` where it reads none.
 /// [`Switches`] where it is not the same one throughout: which one holds changes only where a
-/// lead begins or ends, so it is read at each such parameter inside the stretch, between each
-/// two, and at `to`.
+/// lead begins or ends, so it is read at each such parameter inside the stretch, at `to`, and on
+/// each open cell between two of them: the first lead that holds on the whole cell, read from
+/// where the leads begin and end, since a cell of neighbouring numbers has no number inside it.
 fn one_lead(
     leads: &[scx_surface::blend::RolledOff],
     joint: f64,
@@ -8275,8 +8276,15 @@ fn one_lead(
     }
     cuts.extend([lo, hi]);
     cuts.sort_by(f64::total_cmp);
+    let on_cell = |a: f64, b: f64| {
+        leads.iter().position(|l| match l.past {
+            None => true,
+            Some((j, true)) => j <= a,
+            Some((j, false)) => j >= b,
+        })
+    };
     let between = |w: &[f64]| match w {
-        [a, b] if a < b => at(0.5 * (a + b)) == first,
+        [a, b] if a < b => on_cell(*a, *b) == first,
         _ => true,
     };
     cuts.windows(2)
@@ -13783,6 +13791,15 @@ mod tests {
             assert_eq!(read(&always, 9.0), Ok(Some(7.0)));
             let hidden = [past(1.0, 2.0), lead(7.0, None)];
             assert_eq!(read(&hidden, 9.0), Ok(Some(1.0)));
+            // one that holds on the whole stretch but not at its end, where no number lies between
+            let joint = 1.0_f64.next_up();
+            let to = joint.next_up();
+            assert_eq!(0.5 * (joint + to), to);
+            let narrow = |leads: &[RolledOff]| {
+                one_lead(leads, dir * joint, dir * to).map(|l| l.map(|l| l.seed.x))
+            };
+            assert_eq!(narrow(&[until(5.0, to), past(1.0, joint)]), Err(Switches));
+            assert_eq!(narrow(&[past(1.0, joint), until(5.0, to)]), Ok(Some(1.0)));
         }
     }
 
