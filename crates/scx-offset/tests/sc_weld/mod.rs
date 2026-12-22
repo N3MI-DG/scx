@@ -14,12 +14,16 @@
 )]
 
 mod edge;
+mod fusion;
+mod plug;
 mod projection;
 mod seam;
 mod spot;
 mod spot_curved;
 mod spot_spline;
 mod stake;
+mod stud;
+mod surfacing;
 mod tack;
 
 use core::f64::consts::PI;
