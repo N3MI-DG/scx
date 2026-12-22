@@ -787,9 +787,13 @@ const LEAD_CLEAR: f64 = 1.1;
 /// which shifts a long curve's whole length and the area along it). The part runs from the
 /// end to where the run first lies `LEAD_CLEAR` zones from the other curve, its length
 /// doubled from four gaps until it does, at most half the run; the rest of the run, not a
-/// neighbour of the other curve, is then proved apart from it. Where no such part is found
-/// the run is left whole, for the region to close as before. The part turns by about the
+/// neighbour of the other curve, is then proved apart from it. The part turns by about the
 /// gap over its length and moves about half the gap times its length of area.
+///
+/// Where no such part is found, a gap within the zone is left for the region to close. A wider
+/// one the region would refuse as open, so the whole run is carried: it is the step from one
+/// curve to the other, as where two drawings' joints lie a little apart along the curve too,
+/// and the run between them is shorter than the gap (PF5100).
 fn led(r: &Run, leads: &[Option<Lead>; 2], zone: f64, out: &mut Vec<Segment>) {
     // The parameter from `s` toward `toward` where the run is clear of the lead's curve.
     let clear = |s: f64, toward: f64, lead: &Lead| -> Option<f64> {
@@ -815,23 +819,30 @@ fn led(r: &Run, leads: &[Option<Lead>; 2], zone: f64, out: &mut Vec<Segment>) {
             len *= 2.0;
         }
     };
+    // The end moved to the lead's vertex where the run holds no part clear of the lead's curve.
+    let whole = |s: f64, lead: &Lead| (dist(lead.to, at(&r.seg, s)) > zone).then_some(lead.to);
     let (mut a, mut b) = (r.a, r.b);
+    let mut ends = [None, None];
     let mut head = None;
     let mut tail = None;
-    if let Some(lead) = leads[0]
-        && let Some(k) = clear(r.a, r.b, &lead)
-    {
-        head = Some(moved(part(&r.seg, r.a, k), Some(lead.to), None));
-        a = k;
+    if let Some(lead) = leads[0] {
+        if let Some(k) = clear(r.a, r.b, &lead) {
+            head = Some(moved(part(&r.seg, r.a, k), Some(lead.to), None));
+            a = k;
+        } else {
+            ends[0] = whole(r.a, &lead);
+        }
     }
-    if let Some(lead) = leads[1]
-        && let Some(k) = clear(r.b, a, &lead)
-    {
-        tail = Some(moved(part(&r.seg, k, r.b), None, Some(lead.to)));
-        b = k;
+    if let Some(lead) = leads[1] {
+        if let Some(k) = clear(r.b, a, &lead) {
+            tail = Some(moved(part(&r.seg, k, r.b), None, Some(lead.to)));
+            b = k;
+        } else {
+            ends[1] = whole(r.b, &lead);
+        }
     }
     out.extend(head);
-    halves(part(&r.seg, a, b), HALVINGS, out);
+    halves(moved(part(&r.seg, a, b), ends[0], ends[1]), HALVINGS, out);
     out.extend(tail);
 }
 
