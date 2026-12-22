@@ -13,6 +13,12 @@
 //! sphere is `F = s + (C - s) R / (R + r)`, and the section is the arc about `C` from `F` to
 //! `q`. Nothing is solved: square roots only.
 //!
+//! **On a rounded rim** (row `PF6364`): the rim's own round, of radius `l` between the wall and
+//! the flat face, is the envelope of a ball whose centre runs at `d - l` from the axis and
+//! `minor + l` from the tube's circle: the rim of a wider groove on a nearer flat. The rolling
+//! ball touches it where its centre is `r + l` from that curve, so the formulas are the same
+//! with `q` on it, `C = q + (r + l) u` and the contact at `q + l u`; `l = 0` is the sharp rim.
+//!
 //! **Net.** `u` is `t`, `v` the arc's own rational quadratic from `F` (`v = 0`) to `q`
 //! (`v = 1`). Along `u` each homogeneous control point `Q_j = (w_j P_j, w_j)` is its cubic
 //! Hermite interpolant between the span ends, as [`scx_surface::blend`]'s nets are.
@@ -25,6 +31,7 @@
 
 use std::sync::Arc;
 
+use scx_brep::FaceId;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -42,8 +49,14 @@ const NARROWEST: f64 = 1.0 / 4096.0;
 /// A flat face along the groove's axis, cutting its wall.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Flat {
-    /// Its distance from the axis, above 0.
+    /// The distance from the axis of the curve the ball turns about, above 0: the rim's (the
+    /// face's own), or its round's centre line's, nearer by `lead`.
     pub(crate) off: f64,
+    /// The radius of the rim's round, 0 for a sharp rim.
+    pub(crate) lead: f64,
+    /// The flat face itself, and its wall's tube: the radius of its circle and its own.
+    pub(crate) face: FaceId,
+    pub(crate) wall: [f64; 2],
     /// Its outward unit normal, square to the axis.
     pub(crate) out: Vec3,
     /// The axis crossed with `out`: offsets along it grow with the azimuth.
@@ -51,11 +64,21 @@ pub(crate) struct Flat {
 }
 
 impl Flat {
-    /// The offset either way at which the circle of radius `rho` about the axis meets it;
-    /// `None` where it does not reach it.
+    /// The offset either way at which a ball whose contact on the wall is on the circle of
+    /// radius `rho` about the axis reaches the rim or its round; `None` where it does not. The
+    /// contact is there on the wall's normal through the curve turned about, `lead` past the
+    /// wall: that point is `rho + (rho - major) lead / minor` from the axis.
     pub(crate) fn reach(&self, rho: f64) -> Option<f64> {
+        let [major, minor] = self.wall;
+        let rho = rho + (rho - major) * (self.lead / minor);
         let s = (rho - self.off) * (rho + self.off);
         (s > 0.0).then(|| s.sqrt())
+    }
+
+    /// The offset of the curve's point in the half plane through the axis and `p`, `p` taken
+    /// from the axis: a contact on the wall and the ball's centre there share it.
+    pub(crate) fn offset(&self, p: Vec3) -> f64 {
+        p.dot(self.along) * (self.off / p.dot(self.out))
     }
 }
 
@@ -90,6 +113,8 @@ pub(crate) struct RimNet {
     pub(crate) surface: Arc<NurbsSurface<3>>,
     /// Its side `v = 0`, on the sphere.
     pub(crate) rail: Arc<NurbsCurve<3>>,
+    /// Its side `v = 1`, on the rim or its round.
+    pub(crate) crest: Arc<NurbsCurve<3>>,
     /// Its sections at the run's two ends, from the sphere (0) to the rim (1).
     pub(crate) ends: [Arc<NurbsCurve<3>>; 2],
     /// How far a point of it is at most from the exact round's of the same parameters.
@@ -161,12 +186,11 @@ impl OnRim {
             let t = run.mid();
             let s = c.station::<f64>(t)?;
             let at = |v: &VSer<f64>| value(v, 0);
-            let (u, q) = (at(&s.to_ball), at(&s.points[2]));
+            let u = at(&s.to_ball);
+            let q = at(&s.points[2]) - u * flat.lead;
             let radial = q - g.axis * q.dot(g.axis);
-            let wall = crate::crease::unit(radial)? * g.major - q;
-            if crate::on_edge::in_fan(u, wall * (1.0 / g.minor), flat.out, BETWEEN)
-                && out.replace(c).is_some()
-            {
+            let wall = crate::crease::unit(crate::crease::unit(radial)? * g.major - q)?;
+            if crate::on_edge::in_fan(u, wall, flat.out, BETWEEN) && out.replace(c).is_some() {
                 return None;
             }
         }
@@ -176,12 +200,14 @@ impl OnRim {
     /// The station at offset `t`: exact to rounding in `f64`, an enclosure over `t` in [`Ivl`].
     fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>> {
         let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
-        let (r, off, minor) = (T::of(self.r), T::of(self.flat.off), T::of(self.minor));
+        let (r, off, lead) = (T::of(self.r), T::of(self.flat.off), T::of(self.flat.lead));
         let (sh, big) = (T::of(self.sphere.0), T::of(self.sphere.1));
         let (one, half) = (T::of(1.0), T::of(0.5));
+        // from the ball's centre to the curve it turns about, and the wall's radius there
+        let (arm, minor) = (r + lead, T::of(self.minor) + lead);
         let mut x = Ser::constant(t);
         x.set(1, 0, T::of(1.0));
-        // the rim's point
+        // the point of the rim, or of its round's centre line
         let rho2 = x.mul(&x, long).add(&exact(off * off), long);
         let (rho, _) = root(&rho2, long)?;
         let h = rho.sub(&scalar(self.major), long);
@@ -202,9 +228,9 @@ impl OnRim {
         let along = dq.times(&dq.dot(&dq, tr).inv_sqrt(tr).ok()?, tr);
         let s = vector(self.axis).times(&exact(sh), tr);
         let w = q.sub(&s, tr);
-        let k = exact(big * big + T::of(2.0) * big * r)
+        let k = exact((big + r) * (big + r) - arm * arm)
             .sub(&w.dot(&w, tr), tr)
-            .scale(half / r, tr);
+            .scale(half / arm, tr);
         let across = w.sub(&along.times(&w.dot(&along, tr), tr), tr);
         let il = across.dot(&across, tr).inv_sqrt(tr).ok()?;
         let e1 = across.times(&il, tr);
@@ -214,7 +240,8 @@ impl OnRim {
         let u = e1
             .times(&cos, tr)
             .add(&e2.times(&sin.scale(T::of(self.branch), tr), tr), tr);
-        let c = q.add(&u.times(&exact(r), tr), tr);
+        let c = q.add(&u.times(&exact(arm), tr), tr);
+        let touch = q.add(&u.times(&exact(lead), tr), tr);
         // its foot on the sphere, and the arc between
         let from = c.sub(&s, tr);
         let foot = s.add(&from.times(&exact(big / (big + r)), tr), tr);
@@ -227,7 +254,7 @@ impl OnRim {
             .times(&weight, tr)
             .add(&sum.times(&inverse.scale(r, tr), tr), tr);
         Some(Station {
-            points: [foot, mid, q],
+            points: [foot, mid, touch],
             weight,
             centre: c,
             to_ball: u,
@@ -415,6 +442,7 @@ fn assembled(spans: &[Span], origin: Point3) -> Option<RimNet> {
     let column =
         |j: usize| -> Vec<[f64; 3]> { points.iter().skip(j).step_by(3).copied().collect() };
     let rail = NurbsCurve::new(along.clone(), column(0), None).ok()?;
+    let crest = NurbsCurve::new(along.clone(), column(2), None).ok()?;
     let end = |row: usize| -> Option<Arc<NurbsCurve<3>>> {
         let p = points.get(3 * row..3 * row + 3)?.to_vec();
         let w = weights.get(3 * row..3 * row + 3)?.to_vec();
@@ -431,6 +459,7 @@ fn assembled(spans: &[Span], origin: Point3) -> Option<RimNet> {
     Some(RimNet {
         surface: Arc::new(surface),
         rail: Arc::new(rail),
+        crest: Arc::new(crest),
         ends,
         gap: spans.iter().fold(0.0_f64, |m, s| m.max(s.gap)) + moved(origin),
         speed: spans.iter().fold(0.0_f64, |m, s| m.max(s.speed)),
@@ -459,6 +488,9 @@ mod tests {
             off: 10.0,
             out: Vec3::X,
             along: Vec3::Y,
+            lead: 0.0,
+            face: g.face,
+            wall: [g.major, g.minor],
         };
         OnRim::new(&g, flat, r, 1.0, run).unwrap()
     }
@@ -546,6 +578,9 @@ mod tests {
             off,
             out: Vec3::X,
             along: Vec3::Y,
+            lead: 0.0,
+            face: g.face,
+            wall: [g.major, g.minor],
         };
         let c = OnRim {
             flat,
