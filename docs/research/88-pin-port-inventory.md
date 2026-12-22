@@ -144788,3 +144788,37 @@ Slow-downs: none.
   `a_run_on_that_adds_nothing_keeps_nothing`, `a_surface_run_on_many_times_keeps_one_surface`,
   `a_surface_run_on_again_steps_where_it_first_ran_on`, `a_surface_run_on_again_knows_its_first_strips`. The two gaps leave `proofs::SAMPLE_KNOWN`.
 - sampled: no new site. retries: none.
+
+## PF6275 as built, first slice (12-22): a net read far past a short end span
+
+- **The case.** The 6 mm box on a sphere, every edge rounded 1, on its NURBS twin in Prove at turn 0. The corner
+  ball at each end of a junction round's seam was left open: the graph over the ball needs the round's net read a few
+  cells past its domain's corner, and the net's first span there is 2e-6 long. 0.0055 is 2,700 spans out, the basis
+  functions are of the order 1e10 there, and a single point's box was up to 0.04 wide.
+- **Fix.** `NurbsSurface::sums`: where the point the enclosure is taken about lies more than a span's length past an end of
+  a direction's span, the sum is taken about the net entry at that end. The basis functions of a span sum to 1 as
+  polynomials, so it is the same value in the reals everywhere; which form is taken is a choice of conditioning alone.
+- **Why not from the span's end on.** With the change of form at the end itself, tests fail that pass with it one length
+  out. One was traced, `rims::a_stretch_ends_where_the_side_leaves_the_patch`. The first changed box is an order 2 one a
+  rounding past the end; it is narrower than before, and Newton's foot reads its middle. The refusal comes later, in
+  `Search::feet` (`scx-surface` `nurbs_hits.rs`): a piece of a curve is looked for inside the foot box proved for the longer
+  range, grown by a rounding. Where that box is narrower across the curve than the piece's own rounding, Krawczyk's strict test
+  cannot close however small the piece is cut, and the search ends undecided. No contact was dropped: it is a refusal, and it
+  does depend on the box's excess width.
+  A trial that also asks the test over the last box that closed was run with the change at the end (CI, whole suite):
+
+  | fails with the change at the end | with the trial |
+  |---|---|
+  | `scx-ssi` `rims::a_stretch_ends_where_the_side_leaves_the_patch`; `scx-surface` `nurbs_stretches::a_curve_over_one_parameter_line_is_decided`; `scx-bodyq` `nurbs_pick::grazing_rays_dip_...`; `scx-boolean` `pf1241::the_extrusion_base_less_...`; `scx-make` `near_tangent_cubic_wall::a_cubic_wall_meeting_a_rim_...`; `scx-blend` `chamfer_spline_notch`, `rails_off_faces::a_cubic_strip_s_top_edge_...`, `round_into_wall` (both rims), `traced_wall::a_round_on_a_traced_wall_...` | pass |
+  | difftests `defeature_replay_count`, `notch_seam::the_notch_beside_the_seam_...`, `pin_tests_fillets_progress`; the rig | pass |
+  | `scx-boolean` `pf1793::a_g2_round_less_...`; `scx-make` `seam_strip_19680` (3) | still fail |
+  | difftests `t_boolean_inputs::a_blend_leaving_a_cone_...` and `a_g2_round_less_...`, `pin_tests_booleans_progress` | still fail |
+
+  The seven that still fail are refusals too (`Unsupported`, NURBS geometry not intersected) and their cause is not traced. The run
+  without the trial was cut off by the job's time limit, so its list may be short. The trial is not in this slice: with the
+  change one length out no test needs it, and no case that does was found.
+- **Tests.** `enclose/tests.rs`: both forms against the exact partials, the mixed one with them, past either end or both, on each
+  side of the change; a point 2,900 spans out. `scx-ssi` `rims.rs`: a wall running one to nine lengths past the floor whose
+  side it lies on (a control: it passes, and shows no fault the slice mends). `sphere_box_every_edge.rs`: the box at turn 0 in
+  Prove, with geometry promotion, built and Full clean.
+- **Left.** The pairs the check leaves undecided on the twins under Prove with promotion off, and at 45 degrees with it.
