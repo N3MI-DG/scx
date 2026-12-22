@@ -452,6 +452,38 @@ impl Held {
     }
 }
 
+/// The rail of `run` at its end `end`, the vertex `v`, on the support that runs on past the
+/// vertex, where one curved end face closes the round ([`EndHold::Crowded`] with
+/// [`Held::meets`] that support): the rail ends where it crosses the end face's surface, not at
+/// its leave further on (row `PF6777`). The hold, and the rail's index.
+///
+/// Read by the plan, which passes over that one leave, and by the construction, which clips the
+/// rail: `None` where a rail has no leave there or leaves onto a face the end was not read by.
+pub(crate) fn running_rail(
+    plan: &Plan,
+    run: &crate::trace::Run,
+    leaves: &[crate::leave::Leave],
+    (v, end): (VertexId, usize),
+) -> Option<(Held, usize)> {
+    let Some(EndHold::Crowded(h)) = plan.corner(v).and_then(crate::Corner::hold) else {
+        return None;
+    };
+    if h.meets != h.on {
+        return None;
+    }
+    let onto = |rail: usize| {
+        leaves
+            .iter()
+            .find(|l| l.rail() == rail && l.end() == end)
+            .map(crate::leave::Leave::onto)
+    };
+    let supports = corner::split_faces(plan, run, end);
+    if !h.takes(supports, [onto(0)?, onto(1)?]) {
+        return None;
+    }
+    Some((h, supports.iter().position(|&f| f == h.on)?))
+}
+
 /// The free cap of a plain end, at a vertex of three edges, whose section crosses a step's
 /// wall (row `PF4356`): the end face `F` between the two side edges is a plane, one side edge
 /// is a short line ending below the rail's foot on its support, at a vertex where a line edge
