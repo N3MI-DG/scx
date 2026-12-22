@@ -9,12 +9,14 @@
 
 use std::borrow::Cow;
 
-use scx_planar::{Polycurve, Region, Segment, SegmentRef, SourceMap, one_wall_over_cut};
+use scx_brep::FaceId;
+use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef, SourceMap, one_wall_over_cut};
 
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{ExtrudeFaces, loops_of};
 use crate::revolve::Wall;
 use crate::screw::ScrewFault;
+use crate::sweep::SweepFaces;
 
 /// The maps of `region`'s loops, the outer one first.
 fn maps(region: &Region) -> impl Iterator<Item = &SourceMap> {
@@ -97,6 +99,62 @@ fn one_wall(pieces: &[Wall]) -> Wall {
     }
 }
 
+/// A sweep's `faces` by a region's pieces, its walls and its corners' leads, as each given
+/// segment's.
+pub(crate) fn sweep_of_region(region: &Region, faces: &mut SweepFaces) {
+    sweep_back(faces, &maps(region).map(|m| (m, false)).collect::<Vec<_>>());
+}
+
+/// [`sweep_of_region`] for a chain.
+pub(crate) fn sweep_of_chain(chain: &Polycurve, faces: &mut SweepFaces) {
+    sweep_back(faces, &[(chain.sources(), false)]);
+}
+
+/// `faces`, a sweep's by the pieces of `rebuilt`, a region made from the segments `held` holds, by
+/// the pieces of `held` counted the way it was given.
+pub(crate) fn sweep_as_held(rebuilt: &Region, held: &Region, faces: &mut SweepFaces) {
+    let turned = maps(held).map(SourceMap::turned);
+    sweep_back(faces, &maps(rebuilt).zip(turned).collect::<Vec<_>>());
+}
+
+/// The walls and leads of `faces`, each loop's by the pieces of its map, as the map's given
+/// segments', the other way round where the flag says so.
+fn sweep_back(faces: &mut SweepFaces, loops: &[(&SourceMap, bool)]) {
+    if !loops.iter().any(|(m, turn)| *turn || m.is_split()) {
+        return;
+    }
+    for piece in &mut faces.walls {
+        for (walls, (map, turn)) in piece.iter_mut().zip(loops) {
+            *walls = by_given((core::mem::take(walls), map));
+            if *turn {
+                walls.reverse();
+            }
+        }
+    }
+    for corner in &mut faces.corners {
+        for (leads, (map, turn)) in corner.leads.iter_mut().zip(loops) {
+            // no entry past the last segment that leaves something: each has its place first
+            let mut of = map.by_given(core::mem::take(leads));
+            of.resize(map.given_len(), Vec::new());
+            *leads = of.iter().map(|pieces| each_once(pieces)).collect();
+            if *turn {
+                leads.reverse();
+            }
+        }
+    }
+}
+
+/// The faces of one segment's pieces in order, each once.
+fn each_once(pieces: &[Vec<FaceId>]) -> Vec<FaceId> {
+    let mut faces = Vec::new();
+    for f in pieces.iter().flatten() {
+        if !faces.contains(f) {
+            faces.push(*f);
+        }
+    }
+    faces
+}
+
 /// The one face of each given segment of a loop, from its pieces' `built`.
 ///
 /// # Errors
@@ -159,12 +217,62 @@ pub fn error_of_chain(e: MakeError, chain: &Polycurve) -> MakeError {
     renamed(e, |at| chain.sources().given_of_built(at.segment))
 }
 
-fn renamed(e: MakeError, given: impl Fn(SegmentRef) -> Option<usize>) -> MakeError {
+/// `e`, a refusal of the sweep of `rebuilt`, a region made from the segments `held` holds, naming
+/// the piece of `held` counted the way it was given ([`sweep_as_held`]).
+pub(crate) fn error_as_held(e: MakeError, rebuilt: &Region, held: &Region) -> MakeError {
+    renamed(e, |at| {
+        let stored = rebuilt
+            .in_loop(at.in_loop)?
+            .sources()
+            .given_of_built(at.segment)?;
+        stored_as_built(
+            held,
+            SegmentRef {
+                segment: stored,
+                ..at
+            },
+        )
+    })
+}
+
+/// The number of `held`'s segment `at` counted the way its loop was given.
+fn stored_as_built(held: &Region, at: SegmentRef) -> Option<usize> {
+    let l = held.in_loop(at.in_loop)?;
+    if l.sources().turned() {
+        l.segments().len().checked_sub(at.segment + 1)
+    } else {
+        Some(at.segment)
+    }
+}
+
+/// `e`, a refusal naming the segments `held` holds as it holds them, naming its pieces counted the
+/// way they were given.
+pub(crate) fn error_of_held(e: MakeError, held: &Region) -> MakeError {
+    renamed(e, |at| stored_as_built(held, at))
+}
+
+/// `at`'s loop among a region's, the outer one first.
+pub(crate) const fn loop_index(at: SegmentRef) -> usize {
+    match at.in_loop {
+        LoopId::Outer => 0,
+        LoopId::Hole(h) => h + 1,
+    }
+}
+
+/// `e` with each profile segment it names given by `given`, its loop kept. A refusal that names
+/// one is listed here.
+pub(crate) fn renamed(e: MakeError, given: impl Fn(SegmentRef) -> Option<usize>) -> MakeError {
     let name = |at: SegmentRef| SegmentRef {
         segment: given(at).unwrap_or(at.segment),
         ..at
     };
     match e {
+        MakeError::Refused(Refusal::Profile(e)) => {
+            MakeError::Refused(Refusal::Profile(e.renamed(name)))
+        }
+        MakeError::Unsupported(Unsupported::Profile(e)) => {
+            MakeError::Unsupported(Unsupported::Profile(e.renamed(name)))
+        }
         MakeError::Refused(Refusal::CrossesAxis { at }) => {
             MakeError::Refused(Refusal::CrossesAxis { at: name(at) })
         }

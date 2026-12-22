@@ -167,33 +167,75 @@ impl TaperError {
     /// The error, which names segments as `region` holds them, naming the segments given.
     pub(crate) fn naming_given(self, region: &scx_planar::Region) -> Self {
         let name = |at: SegmentRef| region.given(at).unwrap_or(at);
-        let pair = |between: [SegmentRef; 2]| between.map(name);
+        self.renamed(name, name)
+    }
+
+    /// The error with each segment it names given by `last`, but the later of two that meet at a
+    /// corner, or on each side of a wall that closes, by `first`: where one is a run of several,
+    /// the member at the corner. Two walls not proved apart meet at none, and are by `last` both.
+    pub(crate) fn renamed(
+        self,
+        last: impl Fn(SegmentRef) -> SegmentRef,
+        first: impl Fn(SegmentRef) -> SegmentRef,
+    ) -> Self {
+        let pair = |[a, b]: [SegmentRef; 2]| {
+            if a == b {
+                [last(a); 2]
+            } else {
+                [last(a), first(b)]
+            }
+        };
         match self {
-            Self::Refused(TaperRefusal::Folds {
-                segment,
-                at,
-                radius,
-            }) => Self::Refused(TaperRefusal::Folds {
-                segment: name(segment),
-                at,
-                radius,
+            Self::Refused(e) => Self::Refused(match e {
+                TaperRefusal::Folds {
+                    segment,
+                    at,
+                    radius,
+                } => TaperRefusal::Folds {
+                    segment: last(segment),
+                    at,
+                    radius,
+                },
+                TaperRefusal::Runs { why } => TaperRefusal::Runs {
+                    why: why.renamed(last),
+                },
+                TaperRefusal::AngleOutOfRange { .. }
+                | TaperRefusal::Resolution { .. }
+                | TaperRefusal::Span { .. }
+                | TaperRefusal::Oblique { .. } => e,
             }),
-            Self::Unsupported(TaperUnsupported::GeneralCurve { segment }) => {
-                Self::Unsupported(TaperUnsupported::GeneralCurve {
-                    segment: name(segment),
-                })
-            }
-            Self::Unsupported(TaperUnsupported::Seam { between }) => {
-                Self::Unsupported(TaperUnsupported::Seam {
+            Self::Unsupported(e) => Self::Unsupported(match e {
+                TaperUnsupported::GeneralCurve { segment } => TaperUnsupported::GeneralCurve {
+                    segment: last(segment),
+                },
+                TaperUnsupported::Seam { between } => TaperUnsupported::Seam {
+                    between: pair(between),
+                },
+                TaperUnsupported::Undecided { between } => TaperUnsupported::Undecided {
+                    between: between.map(last),
+                },
+                TaperUnsupported::CornerParts { at, point, between } => {
+                    TaperUnsupported::CornerParts {
+                        at,
+                        point,
+                        between: pair(between),
+                    }
+                }
+                TaperUnsupported::WallsMeet { at, point, between } => TaperUnsupported::WallsMeet {
+                    at,
+                    point,
+                    between: pair(between),
+                },
+                // walls that meet with no region to go on from: the cause names no segment
+                TaperUnsupported::Past { .. } => e,
+            }),
+            Self::Defect(TaperDefect::SeamMissing { between }) => {
+                Self::Defect(TaperDefect::SeamMissing {
                     between: pair(between),
                 })
             }
-            Self::Unsupported(TaperUnsupported::Undecided { between }) => {
-                Self::Unsupported(TaperUnsupported::Undecided {
-                    between: pair(between),
-                })
-            }
-            e => e,
+            // the straight extrusion names the segments given itself
+            Self::Straight(_) | Self::Defect(_) | Self::Full(_) | Self::Stopped(_) => self,
         }
     }
 

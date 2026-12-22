@@ -93,7 +93,8 @@ pub fn prism(
             &place,
             [lo, hi],
             start < end,
-        )?;
+        )
+        .map_err(|e| crate::pieces::error_of_region(e, region))?;
         solids.push(crate::pieces::faces_of_region(region, faces)?);
     }
     Ok(Made {

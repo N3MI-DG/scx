@@ -465,7 +465,8 @@ pub(crate) fn revolve_cavity<'d>(
         true,
         (ArcRuns::Join, Lens::Horn),
         doc,
-    )?;
+    )
+    .map_err(|e| crate::pieces::error_of_region(e, region))?;
     let reach = plan.reach();
     let mut build = Build::new(&plan, asm, false);
     let mut walls = crate::pieces::walls_of_region(region, build.walls()?);

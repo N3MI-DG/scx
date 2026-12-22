@@ -189,9 +189,29 @@ pub fn extrude_joined(
         return drafted(region, joins, frame, span, taper, cx);
     }
     // By the region's pieces, which the merged region is rebuilt from; put back below.
-    let runs = scx_make::straight_runs(region, &scx_make::joins_of_region(region, joins))
-        .map_err(|why| TaperError::Refused(TaperRefusal::Runs { why }))?;
-    let Made { body, faces } = drafted(&runs.region, &[], frame, span, taper, cx)?;
+    let piece = |at: SegmentRef| {
+        let segment = region
+            .in_loop(at.in_loop)
+            .and_then(|l| l.sources().given_of_built(at.segment));
+        segment.map(|segment| SegmentRef { segment, ..at })
+    };
+    let runs = scx_make::straight_runs(region, &scx_make::joins_of_region(region, joins)).map_err(
+        |why| {
+            let why = why.renamed(|at| piece(at).unwrap_or(at));
+            TaperError::Refused(TaperRefusal::Runs { why })
+        },
+    )?;
+    // the segment given whose end, or whose start, is that of the merged region's own
+    let last = |at: SegmentRef| {
+        let segment = runs.last_given(loop_index(at.in_loop), at.segment)?;
+        piece(SegmentRef { segment, ..at })
+    };
+    let first = |at: SegmentRef| {
+        let segment = runs.first_given(loop_index(at.in_loop), at.segment)?;
+        piece(SegmentRef { segment, ..at })
+    };
+    let Made { body, faces } = drafted(&runs.region, &[], frame, span, taper, cx)
+        .map_err(|e| e.renamed(|at| last(at).unwrap_or(at), |at| first(at).unwrap_or(at)))?;
     let walls = core::iter::once(region.outer())
         .chain(region.holes())
         .enumerate()
@@ -212,11 +232,8 @@ pub fn extrude_joined(
         .corners
         .iter()
         .map(|&(at, f)| {
-            let segment = runs
-                .last_given(loop_index(at.in_loop), at.segment)
-                .and_then(|b| region.in_loop(at.in_loop)?.sources().given_of_built(b))
-                .ok_or(TaperError::Defect(TaperDefect::Plan))?;
-            Ok((SegmentRef { segment, ..at }, f))
+            let at = last(at).ok_or(TaperError::Defect(TaperDefect::Plan))?;
+            Ok((at, f))
         })
         .collect::<Result<Vec<_>, TaperError>>()?;
     Ok(Made {
@@ -833,8 +850,11 @@ impl Build<'_> {
                 let mut record = |k: usize, f: FaceId, inserted: bool, src: SegmentRef| {
                     bands.push(((si, ri, k), f, inserted, src));
                 };
-                let (bottom, upper) =
-                    self.ring(ring, top, &mut base_at, [below, above], &mut record)?;
+                // above an event, a refusal names the segments below whose walls go on there
+                let named = |at| origin(stages, st.parent.as_ref(), at);
+                let (bottom, upper) = self
+                    .ring(ring, top, &mut base_at, [below, above], &mut record)
+                    .map_err(|e| e.renamed(named, named))?;
                 bottoms.push(bottom);
                 top_loops.push(upper);
             }

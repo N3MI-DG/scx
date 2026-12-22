@@ -157,7 +157,8 @@ pub enum PlanarError {
 
 impl PlanarError {
     /// The error with each segment it names given by `name`, a pair the lesser first.
-    pub(crate) fn renamed(self, name: impl Fn(SegmentRef) -> SegmentRef) -> Self {
+    #[must_use]
+    pub fn renamed(self, name: impl Fn(SegmentRef) -> SegmentRef) -> Self {
         let pair = |a: SegmentRef, b: SegmentRef| {
             let (a, b) = (name(a), name(b));
             if a <= b { (a, b) } else { (b, a) }

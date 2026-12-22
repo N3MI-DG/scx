@@ -195,6 +195,14 @@ impl Polycurve {
         &self.sources
     }
 
+    /// The chain, rebuilt from the segments `parent` holds, naming the segments given to `parent` as
+    /// its own given ones ([`SourceMap::through`]).
+    #[must_use]
+    pub fn through(mut self, parent: &Self) -> Self {
+        self.sources = self.sources.through(&parent.sources);
+        self
+    }
+
     /// Whether its last segment ends where its first starts.
     #[must_use]
     pub const fn closed(&self) -> bool {

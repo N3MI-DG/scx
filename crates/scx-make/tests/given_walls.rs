@@ -11,8 +11,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{
-    Path, PathFrame, Piece, Screw, ScrewAxis, Shape, Span, Turn, Wall, extrude, extrude_joined,
-    extrude_sheet, prism, revolve, screw, sweep,
+    BlendedFault, MakeError, Path, PathFrame, Piece, Refusal, Screw, ScrewAxis, Shape, Span,
+    SweepFaces, Turn, Wall, blended_revolve, extrude, extrude_joined, extrude_sheet, prism,
+    revolve, screw, sweep, sweep_joined, sweep_open,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -270,4 +271,326 @@ fn a_sweep_has_a_place_for_each_segment_given_on_every_piece_of_its_path() {
             });
         }
     }
+}
+
+/// `outline` at a fifth of its size about the origin, its joint moved by `moved`.
+fn small(moved: f64, turned: bool) -> Vec<Segment> {
+    let (a, b) = (2.0, 0.04);
+    let at = |t: f64, off: f64| {
+        let (sin, cos) = fmath::sin_cos(t);
+        let normal = Vec2::new(b * cos, a * sin).normalized().unwrap();
+        p(a * cos, b * sin) + *normal * off
+    };
+    let (start, end) = (at(FROM, 0.0), at(FROM + SWEEP, 0.0));
+    let arc = Segment::ellipse(
+        p(0.0, 0.0),
+        Vec2::new(a, 0.0),
+        b / a,
+        [start, end],
+        Sense::Forward,
+    );
+    let corners = [
+        at(FROM + SWEEP, moved),
+        p(0.2, -1.0),
+        p(2.4, -1.0),
+        p(2.4, 1.2),
+        start,
+    ];
+    let mut out = vec![arc];
+    out.extend(corners.windows(2).map(|w| Segment::line(w[0], w[1])));
+    if turned {
+        out = out.iter().rev().map(Segment::reversed).collect();
+    }
+    out
+}
+
+/// 20 along x, then round a corner a quarter turn of radius 10: in the corner's plane, or out of it.
+fn cornered(out: bool) -> Path {
+    let at = Point3::new(20.0, 0.0, 0.0);
+    let (centre, axis) = if out {
+        (Point3::new(20.0, 0.0, 10.0), Vec3::new(1.0, 0.0, 0.0))
+    } else {
+        (Point3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+    };
+    let pieces = [
+        Piece::Line {
+            from: Point3::ORIGIN,
+            to: at,
+        },
+        Piece::Arc {
+            centre,
+            axis: axis.normalized().unwrap(),
+            start: at,
+            angle: core::f64::consts::FRAC_PI_2,
+        },
+    ];
+    Path::new(&pieces, Document::default().resolution()).unwrap()
+}
+
+fn across() -> Frame {
+    let (z, x) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    Frame::new(Point3::ORIGIN, z, x).unwrap()
+}
+
+/// What each segment leaves past the one corner of a sweep, by loop: the mean of each face's
+/// boundary vertices.
+fn left_past(body: &Brep, faces: &SweepFaces) -> Vec<Vec<Vec<Point3>>> {
+    let [corner] = &faces.corners[..] else {
+        panic!("{:?}", faces.corners);
+    };
+    let mean = |f: &FaceId| {
+        let (mut sum, mut n) = (Vec3::ZERO, 0.0);
+        for l in body.face(*f).unwrap().loops() {
+            for u in l.uses() {
+                sum += u.start().point() - Point3::ORIGIN;
+                n += 1.0;
+            }
+        }
+        Point3::ORIGIN + sum * (1.0 / n)
+    };
+    let leads = corner.leads.iter();
+    leads
+        .map(|l| l.iter().map(|s| s.iter().map(mean).collect()).collect())
+        .collect()
+}
+
+/// `got` holds for each segment what `want` does, a place for one past the end being empty; and
+/// `want` has something at a segment past `after` in loop `l`.
+fn same_leads(got: &[Vec<Vec<Point3>>], want: &[Vec<Vec<Point3>>], (l, after): (usize, usize)) {
+    assert!(
+        want[l].iter().skip(after + 1).any(|s| !s.is_empty()),
+        "{want:?}"
+    );
+    let at = |of: &[Vec<Vec<Point3>>], l: usize, s: usize| {
+        let of = of.get(l).and_then(|l| l.get(s));
+        of.cloned().unwrap_or_default()
+    };
+    for l in 0..got.len().max(want.len()) {
+        for s in 0..8 {
+            let (g, w) = (at(got, l, s), at(want, l, s));
+            assert_eq!(g.len(), w.len(), "{l} {s}: {got:?} vs {want:?}");
+            for q in &w {
+                assert!(
+                    g.iter().any(|r| r.distance(*q) < 1e-5),
+                    "{l} {s}: {g:?} {w:?}"
+                );
+            }
+        }
+    }
+}
+
+fn swept(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    joins: &[Vec<bool>],
+    path: &Path,
+) -> (Region, Brep, SweepFaces) {
+    let doc = Document::default();
+    let region = Region::new(outer, holes, doc.resolution()).unwrap();
+    let frame = PathFrame::Shaped(Shape::PLAIN);
+    let cx = &mut PlainCx::new();
+    let made = sweep_joined(&region, joins, &across(), path, &frame, &mut cx.cx(&doc)).unwrap();
+    (region, made.body, made.faces)
+}
+
+/// What a segment leaves past a corner next to an arc (`SweepFaces::corners`) is at that segment's
+/// place: the same as of the outline whose arc needs no cut, whichever way round it is given, as
+/// the outer loop, as a hole, and as an open chain.
+#[test]
+fn what_is_left_past_a_corner_is_at_the_segment_given() {
+    let doc = Document::default();
+    let square = |lo: f64, hi: f64| -> Vec<Segment> {
+        let c = [p(lo, lo), p(hi, lo), p(hi, hi), p(lo, hi)];
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect()
+    };
+    for turned in [false, true] {
+        let arc = if turned { 4 } else { 0 };
+        let next = if turned { 0 } else { arc };
+        for out in [false, true] {
+            let path = cornered(out);
+            let of = |moved| {
+                let (r, body, faces) = swept(small(moved, turned), Vec::new(), &[], &path);
+                (r.outer().segments().len(), left_past(&body, &faces))
+            };
+            let ((n, got), (whole, want)) = (of(MOVED), of(0.0));
+            assert_eq!([n, whole], [6, 5]);
+            same_leads(&got, &want, (0, next));
+
+            let chain = |moved| {
+                // open: without the last line given
+                let given = small(moved, turned)[..4 + usize::from(turned)].to_vec();
+                let chain = Polycurve::new(given, doc.resolution()).unwrap();
+                let frame = PathFrame::Shaped(Shape::PLAIN);
+                let cx = &mut PlainCx::new();
+                let made = sweep_open(&chain, &across(), &path, &frame, &mut cx.cx(&doc)).unwrap();
+                (chain.segments().len(), left_past(&made.body, &made.faces))
+            };
+            if !turned {
+                let ((n, got), (whole, want)) = (chain(MOVED), chain(0.0));
+                assert_eq!([n, whole], [5, 4]);
+                same_leads(&got, &want, (0, 0));
+            }
+        }
+        let path = cornered(false);
+        let of = |moved| {
+            let holes = vec![small(moved, turned), square(-2.6, -1.6)];
+            let (r, body, faces) = swept(square(-3.0, 3.0), holes, &[], &path);
+            assert_ne!(r.holes_reversed()[0], turned);
+            (r.holes()[0].segments().len(), left_past(&body, &faces))
+        };
+        let ((n, got), (whole, want)) = (of(MOVED), of(0.0));
+        assert_eq!([n, whole], [6, 5]);
+        same_leads(&got, &want, (1, next));
+    }
+}
+
+/// So it is where a straight run asked for as one is merged before the corner: each of its
+/// segments names what the one line leaves, and those after it keep their places.
+#[test]
+fn a_merged_run_leaves_the_same_past_a_corner_as_its_one_line() {
+    let path = cornered(false);
+    for turned in [false, true] {
+        for run in 0..4 {
+            // the line `run` after the arc, in two
+            let at = if turned { 3 - run } else { run + 1 };
+            let halved = |moved| {
+                let mut given = small(moved, turned);
+                let line = given[at];
+                let mid = line.point_at(0.5);
+                given[at] = Segment::line(line.start(), mid);
+                given.insert(at + 1, Segment::line(mid, line.end()));
+                given
+            };
+            let joins = vec![(0..6).map(|i| i == at + 1).collect::<Vec<bool>>()];
+            let (r, body, faces) = swept(halved(MOVED), Vec::new(), &joins, &path);
+            assert_eq!(r.outer().segments().len(), 7);
+            let got = left_past(&body, &faces);
+            let (_, body, faces) = swept(small(0.0, turned), Vec::new(), &[], &path);
+            let mut want = left_past(&body, &faces);
+            want[0].resize(5, Vec::new());
+            let both = want[0][at].clone();
+            want[0].insert(at, both);
+            same_leads(&got, &want, (0, 0));
+            for piece in &faces.walls {
+                assert_eq!(piece[0].len(), 5);
+            }
+        }
+    }
+}
+
+/// A profile drawn part way along its path is carried back to its start, and one that faces back
+/// along it is swept as its mirror image: the walls still are at the segments given, whichever way
+/// round, split or not.
+#[test]
+fn a_profile_moved_before_it_is_swept_keeps_its_places() {
+    let doc = Document::default();
+    let up = Point3::new(0.0, 0.0, 10.0);
+    let first = Piece::Line {
+        from: Point3::ORIGIN,
+        to: up,
+    };
+    let bend = Piece::Arc {
+        centre: Point3::new(40.0, 0.0, 10.0),
+        axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
+        start: up,
+        angle: core::f64::consts::FRAC_PI_2,
+    };
+    let corner = Piece::Line {
+        from: up,
+        to: Point3::new(30.0, 0.0, 10.0),
+    };
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let along = Frame::new(Point3::new(0.0, 0.0, 6.0), z, x).unwrap();
+    let back = Frame::new(Point3::ORIGIN, z * -1.0, x).unwrap();
+    for (plane, second) in [(along, bend), (back, corner)] {
+        let path = Path::new(&[first.clone(), second], doc.resolution()).unwrap();
+        for turned in [false, true] {
+            for moved in [0.0, MOVED] {
+                let given = small(moved, turned);
+                let region = Region::new(given.clone(), Vec::new(), doc.resolution()).unwrap();
+                let made = sweep(
+                    &region,
+                    &plane,
+                    &path,
+                    &PathFrame::Shaped(Shape::PLAIN),
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .unwrap();
+                solid(&made.body);
+                let walls: Vec<_> = made.faces.walls[0][0].iter().map(Wall::faces).collect();
+                let y = plane.y().as_vec();
+                named(&made.body, &walls, &given, |q| {
+                    Point3::new(0.0, 0.0, 3.0) + x * q.x + y * q.y
+                });
+            }
+        }
+    }
+}
+
+/// Two arcs of thin ellipses facing one another, and the lines between their ends; the joint after
+/// `off` of the two moved.
+fn facing(off: usize) -> Vec<Segment> {
+    let (a, b, cx) = (1.0, 0.02, 10.0);
+    let at = |t: f64, off: f64| {
+        let (sin, cos) = fmath::sin_cos(t);
+        let normal = Vec2::new(b * cos, a * sin).normalized().unwrap();
+        Vec2::new(a * cos, b * sin) + *normal * off
+    };
+    let end = FROM + SWEEP;
+    let arc = |side: f64| {
+        let centre = p(cx + side * 3.0 * a, 0.0);
+        let q = |v: Vec2| centre - v * side;
+        (centre, q(at(FROM, 0.0)), q(at(end, 0.0)), q(at(end, MOVED)))
+    };
+    // the one on the left opens to the right, the other to the left
+    let (l, r) = (arc(-1.0), arc(1.0));
+    let ellipse = |(c, from, to, _): (Point2, Point2, Point2, Point2), side: f64| {
+        Segment::ellipse(
+            c,
+            Vec2::new(a * -side, 0.0),
+            b / a,
+            [from, to],
+            Sense::Forward,
+        )
+    };
+    let leave =
+        |(_, _, to, moved): (Point2, Point2, Point2, Point2), i| if off == i { moved } else { to };
+    vec![
+        ellipse(l, -1.0),
+        Segment::line(leave(l, 0), r.1),
+        ellipse(r, 1.0),
+        Segment::line(leave(r, 1), l.1),
+    ]
+}
+
+/// A blended revolve pairs the pieces of the two regions only where both hold each segment given as
+/// as many: as many pieces in all is not enough. A refusal of a segment names it as given.
+#[test]
+fn a_blended_revolve_pairs_no_pieces_of_different_segments() {
+    let doc = Document::default();
+    let of = |given: Vec<Segment>| Region::new(given, Vec::new(), doc.resolution()).unwrap();
+    let (one, other) = (of(facing(0)), of(facing(1)));
+    for r in [&one, &other] {
+        assert_eq!(r.outer().segments().len(), 5);
+    }
+    let blend = |a: &Region, b: &Region| {
+        blended_revolve(a, b, &plain(), 1.0, &mut PlainCx::new().cx(&doc)).map(|_| ())
+    };
+    assert_eq!(
+        blend(&one, &other),
+        Err(MakeError::Refused(Refusal::Blended(BlendedFault::Loops)))
+    );
+    // a box over the axis, given clockwise: up its left side, over it, and so on
+    let c = [p(-1.0, 0.0), p(-1.0, 1.0), p(2.0, 1.0), p(2.0, 0.0)];
+    let given = (0..4).map(|i| Segment::line(c[(i + 2) % 4], c[(i + 3) % 4]));
+    let r = of(given.collect());
+    assert!(r.outer_reversed());
+    let Err(MakeError::Refused(Refusal::CrossesAxis { at })) = blend(&r, &r) else {
+        panic!("not refused for the axis");
+    };
+    // the first across along the region's loop: whichever it is, it reaches past the axis
+    let s = Segment::line(c[(at.segment + 2) % 4], c[(at.segment + 3) % 4]);
+    assert!(s.start().x.min(s.end().x) < 0.0, "{at:?}");
 }

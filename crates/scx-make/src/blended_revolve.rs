@@ -95,7 +95,7 @@ pub enum BlendedFault {
     /// way and not the same loop of the other, or a segment given is held as several pieces
     /// ([`scx_planar::SourceMap`]) in one and not as many in the other.
     Loops,
-    /// The pair at `at` (in the regions' own order) has no common layout: other knots once
+    /// The pair at `at` (its segment as given to both regions) has no common layout: other knots once
     /// raised to one degree, or end weights in another ratio.
     Pair {
         /// The pair.
@@ -373,6 +373,8 @@ pub fn blended_revolve(
                 in_loop: *id,
                 segment: i,
             };
+            // a refusal names the segment given, the same in both regions (`paired`)
+            let at = from.given(at).unwrap_or(at);
             let (mut fa, mut fb) = pair(sa, sb, at)?;
             for f in [&mut fa, &mut fb] {
                 for p in &mut f.points {

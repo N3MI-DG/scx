@@ -27,7 +27,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_taper::{Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, extrude};
+use scx_taper::{
+    Corner, FootedError, Span, Taper, TaperError, TaperFaces, TaperRefusal, TaperUnsupported,
+    extrude, extrude_footed_joined, extrude_joined,
+};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -1633,6 +1636,163 @@ fn a_split_arcs_walls_are_its_own_and_its_fold_is_found_on_each_side_of_the_cut(
                 panic!("{e}");
             };
             assert_eq!(segment.segment, arc);
+        }
+    }
+}
+
+/// `given` with each segment of `cut`, a line, given as its two halves, and the joins that ask for
+/// the two as one.
+fn halved(given: &[Segment], cut: &[usize]) -> (Vec<Segment>, Vec<Vec<bool>>) {
+    let (mut out, mut joins) = (Vec::new(), Vec::new());
+    for (k, s) in given.iter().enumerate() {
+        if cut.contains(&k) {
+            let mid = s.point_at(0.5);
+            out.extend([Segment::line(s.start(), mid), Segment::line(mid, s.end())]);
+            joins.extend([false, true]);
+        } else {
+            out.push(*s);
+            joins.push(false);
+        }
+    }
+    (out, vec![joins])
+}
+
+/// Why `given`, `joins` asked of it, is not tapered by `t` over `h`.
+fn joined_refusal(
+    given: Vec<Segment>,
+    joins: &[Vec<bool>],
+    (h, t, corner): (f64, f64, Corner),
+) -> TaperError {
+    let doc = doc();
+    extrude_joined(
+        &region(given, vec![]),
+        joins,
+        &plain(),
+        Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+        Taper::new(fmath::atan(t), corner),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_err()
+}
+
+/// Asked for joins, a refusal still names the segment given (PF6690): past the fold of the arc held
+/// as two pieces, with a join that merges nothing (between two lines at a corner) and with ones
+/// that make one line of two, and the same under a straight foot.
+#[test]
+fn a_fold_names_the_arc_given_whatever_is_joined() {
+    let h = 0.1;
+    for turned in [false, true] {
+        let given = cut_at_the_tip(turned);
+        let arc = if turned { 4 } else { 0 };
+        let r = region(given.clone(), vec![]);
+        let stored = r.outer().segments();
+        let pieces = r.outer().sources().pieces(arc);
+        let high = stored[pieces].iter().map(least_radius).fold(0.0, f64::max);
+        let t = 1.05 * high / h;
+        // the line before `corner` meets the line at it at an angle
+        let corner = if turned { 1 } else { 2 };
+        let angled = vec![(0..5).map(|i| i == corner).collect::<Vec<bool>>()];
+        let (cut, runs) = halved(&given, if turned { &[0, 2] } else { &[2, 4] });
+        let past = if turned { 6 } else { 0 };
+        for (given, joins, arc) in [(given, angled, arc), (cut, runs, past)] {
+            let e = joined_refusal(given.clone(), &joins, (h, t, Corner::Tangent));
+            let TaperError::Refused(TaperRefusal::Folds { segment, .. }) = e else {
+                panic!("{e}");
+            };
+            assert_eq!(segment.segment, arc);
+            let doc = doc();
+            let e = extrude_footed_joined(
+                &region(given, vec![]),
+                &joins,
+                &plain(),
+                Span::new(Length::from_mm(0.0), Length::from_mm(2.0 * h)),
+                Taper::new(fmath::atan(0.5 * t), Corner::Tangent),
+                Length::from_mm(h),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap_err();
+            let FootedError::Slope(TaperError::Refused(TaperRefusal::Folds { segment, .. })) = e
+            else {
+                panic!("{e:?}");
+            };
+            assert_eq!(segment.segment, arc);
+        }
+    }
+}
+
+/// A corner's refusal names the two segments given that meet there, the one that ends first: where
+/// one is a straight run asked for as one, its member at the corner and not its other one.
+#[test]
+fn a_corner_s_refusal_names_the_two_segments_that_meet_there() {
+    for turned in [false, true] {
+        // both lines beside the arc in two
+        let (cut, joins) = halved(
+            &cut_at_the_tip(turned),
+            if turned { &[0, 3] } else { &[1, 4] },
+        );
+        assert_eq!(cut.len(), 7);
+        let arc = if turned { 6 } else { 0 };
+        let e = joined_refusal(cut.clone(), &joins, (0.1, 1e-3, Corner::Extend));
+        let TaperError::Unsupported(TaperUnsupported::Seam { between }) = e else {
+            panic!("{e}");
+        };
+        let [ends, starts] = between.map(|at| at.segment);
+        assert!(ends == arc || starts == arc, "{between:?}");
+        // along the region's loop, which runs the turned outline backwards
+        let (a, b) = if turned {
+            (starts, ends)
+        } else {
+            (ends, starts)
+        };
+        assert_eq!((a + 1) % 7, b, "{between:?}");
+    }
+}
+
+/// A wall that closes names the two beside it as given, whichever way round that was, and by the
+/// member of a straight run that is beside it. The cap of a house on half an ellipse is 0.4 long and
+/// its roof falls 4 in 3.8, so it closes at about 0.47 in.
+#[test]
+fn a_closed_wall_names_the_segments_beside_it_as_given() {
+    let q = [
+        p(4.0, 0.0),
+        p(4.0, 2.0),
+        p(0.2, 6.0),
+        p(-0.2, 6.0),
+        p(-4.0, 2.0),
+        p(-4.0, 0.0),
+    ];
+    let bowl = Segment::ellipse(
+        p(0.0, 0.0),
+        Vec2::new(4.0, 0.0),
+        0.75,
+        [q[5], q[0]],
+        Sense::Forward,
+    );
+    let mut house = vec![bowl];
+    house.extend(q.windows(2).map(|w| Segment::line(w[0], w[1])));
+    for runs in [false, true] {
+        for turned in [false, true] {
+            let mut given = house.clone();
+            if turned {
+                given = given.iter().rev().map(Segment::reversed).collect();
+            }
+            let roof: &[usize] = match (runs, turned) {
+                (false, _) => &[],
+                (true, false) => &[2, 4],
+                (true, true) => &[1, 3],
+            };
+            let (given, joins) = halved(&given, roof);
+            let e = joined_refusal(given, &joins, (2.0, 0.5, Corner::Tangent));
+            let TaperError::Unsupported(TaperUnsupported::WallsMeet { between, .. }) = e else {
+                panic!("{e}");
+            };
+            let want = match (runs, turned) {
+                (false, false) => [2, 4],
+                (false, true) => [3, 1],
+                (true, false) => [3, 5],
+                (true, true) => [4, 2],
+            };
+            assert_eq!(between.map(|at| at.segment), want, "{runs} {turned}");
         }
     }
 }
