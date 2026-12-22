@@ -1392,7 +1392,7 @@ mod tests {
     /// the step finds no continuation; with no turn (`d` 0) it runs on into the next edge.
     #[test]
     fn a_pair_run_stops_at_a_turn_between_the_same_two_faces() {
-        for (d, on) in [(3.0, false), (0.0, true)] {
+        for (d, goes_on) in [(3.0, false), (0.0, true)] {
             let (slab, [e1, e2], start, bend) = bent_front(d);
             let faces = |e: EdgeId| {
                 let mut f: Vec<FaceId> = slab.edge(e).unwrap().fins().map(|f| f.face).collect();
@@ -1403,7 +1403,7 @@ mod tests {
             assert_eq!(slab.vertex(bend).unwrap().edges().count(), 2, "d {d}");
             assert_eq!(
                 crate::chain::seam_continuation(&slab, e1, bend),
-                Ok(on.then_some(e2)),
+                Ok(goes_on.then_some(e2)),
                 "d {d}"
             );
             let asked = [BlendAsk {
@@ -1419,15 +1419,18 @@ mod tests {
                 &Stop::new(),
             )
             .unwrap();
-            let (run, end) = pair_run(&slab, &plan, &asked, start, e1, 1.0)
+            let run = pair_run(&slab, &plan, &asked, start, e1, 1.0)
                 .unwrap()
                 .unwrap();
-            let (want, far) = if on {
+            let (want, far) = if goes_on {
                 (vec![e1, e2], Point3::new(20.0, 0.0, 5.0))
             } else {
                 (vec![e1], Point3::new(10.0, 0.0, 5.0))
             };
             assert_eq!(run, want, "d {d}");
+            let [on, other] = [faces(e1)[0], faces(e1)[1]];
+            let round = Beside::new(&slab, start, &run, [on, other], 1.0).unwrap();
+            let (_, end, _) = round.rest(&slab, round.end()).unwrap();
             assert!((end - far).length() < 1e-9, "d {d}: {end:?}");
         }
     }
