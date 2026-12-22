@@ -28,6 +28,7 @@ mod apart;
 mod chains;
 mod cleanup;
 mod contacts;
+mod end_cuts;
 mod face_face;
 mod imprint;
 mod joins;

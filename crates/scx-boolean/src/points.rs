@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
+use scx_num::cert::EdgeEnd;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -494,6 +495,10 @@ pub(crate) struct VertexTouch {
     pub(crate) edge: EdgeId,
     /// The vertex the crossing is read as.
     pub(crate) vertex: VertexId,
+    /// Which end of the edge it is read at: a closed edge has one vertex at both.
+    pub(crate) end: EdgeEnd,
+    /// The crossing's parameter on the edge.
+    pub(crate) t: f64,
     /// The other side's faces the reading was proved against, in id order: the face crossed,
     /// or every face of the edge crossed (PF6816). One crossing and one sliver however many
     /// they are; the section of any of them with a face of [`VertexTouch::edge`] may end at
@@ -508,6 +513,51 @@ pub(crate) struct VertexTouch {
     /// "inside the coincidence" ruling); `true` where a sliver thinner than the resolution
     /// but past those accuracies may be cut, which is recorded and warned.
     pub(crate) removes: bool,
+}
+
+/// The sliver the crossings read as one end's touch cut off an edge ([`end_cuts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EndCut {
+    /// The side of the edge.
+    pub(crate) side: Side,
+    /// The edge.
+    pub(crate) edge: EdgeId,
+    /// The vertex at that end.
+    pub(crate) vertex: VertexId,
+    /// The crossings' points, the farthest from the end along the edge first: the sliver runs
+    /// from it to the end, and the others lie on it.
+    pub(crate) at: Vec<Point3>,
+}
+
+/// Row `PF6816`: the removals `touches` make ([`VertexTouch::removes`]), one per edge and end.
+/// Crossings read as the same end's touch (one place read against a rim and against each of
+/// its faces, or two places along the edge) cut pieces that lie one in the other along the
+/// edge from that end, in the order of their parameters; their distances from the vertex need
+/// not grow along a curved edge. The two ends of a closed edge are one vertex and two
+/// removals: their pieces share no more than it.
+pub(crate) fn end_cuts(touches: &[VertexTouch]) -> Vec<EndCut> {
+    let mut by_end: BTreeMap<(Side, EdgeId, EdgeEnd), Vec<&VertexTouch>> = BTreeMap::new();
+    for t in touches.iter().filter(|t| t.removes) {
+        by_end.entry((t.side, t.edge, t.end)).or_default().push(t);
+    }
+    by_end
+        .into_iter()
+        .filter_map(|((side, edge, end), mut cut)| {
+            cut.sort_by(|p, q| match end {
+                EdgeEnd::Start => q.t.total_cmp(&p.t),
+                EdgeEnd::End => p.t.total_cmp(&q.t),
+            });
+            let vertex = cut.first()?.vertex;
+            let mut at: Vec<Point3> = cut.into_iter().map(|t| t.at).collect();
+            at.dedup();
+            Some(EndCut {
+                side,
+                edge,
+                vertex,
+                at,
+            })
+        })
+        .collect()
 }
 
 /// PF3679: an edge's piece between two of its crossings that stage 3 made one point (within
@@ -626,7 +676,8 @@ pub(crate) fn face_touch_of_vertex(
         else {
             continue;
         };
-        'ends: for (v, tv) in ge.ends().into_iter().zip([gi.min(), gi.max()]) {
+        let ends = [(EdgeEnd::Start, gi.min()), (EdgeEnd::End, gi.max())];
+        'ends: for (v, (end, tv)) in ge.ends().into_iter().zip(ends) {
             if !held_vertices.contains(&(side, v)) {
                 continue;
             }
@@ -655,6 +706,8 @@ pub(crate) fn face_touch_of_vertex(
                 side,
                 edge: g,
                 vertex: v,
+                end,
+                t: tg,
                 faces,
                 at: member(c, side).point,
                 removes,
@@ -2256,6 +2309,7 @@ mod rim_touch_tests {
     use scx_brep::{Brep, Document, EdgeShape, FaceId};
     use scx_curve::Curve;
     use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::EdgeEnd;
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
@@ -2426,6 +2480,7 @@ mod rim_touch_tests {
             let mut both = faces.to_vec();
             both.sort_unstable();
             assert_eq!((t.side, t.edge, t.vertex), (side, g.id(), v));
+            assert_eq!((t.end, t.t), (EdgeEnd::Start, L));
             assert_eq!(t.faces, both, "the touch of both the rim's faces");
             // the merge does not make the two places one by itself
             let own = absorbed_by_vertex(

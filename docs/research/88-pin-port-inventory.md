@@ -145979,8 +145979,12 @@ goes on refusing there.
   tilted cylinder whose seam touches a wedge's rim (`seam_on_rim`) is the closed form's in every operation and order
   with one face named too.
 - Counted once: stage 2 can find the same crossing more than once (three contacts in `seam_on_rim`, each read on the
-  rim), a touch each, and each touch recorded the same sliver. The removal is now one per edge and end vertex, at the farthest crossing: such slivers lie one in the
-  other along the edge from that end.
+  rim), a touch each, and each touch recorded the same sliver. The removal is now
+  one per edge and parameter end (`end_cuts`), running to the crossing farthest along the edge by its parameter: such
+  slivers lie one in the other from that end, and along a curved edge the farther one can be the nearer to the vertex.
+  A closed edge has one vertex at both ends and may lose a sliver at each: two records (`tests/end_cuts.rs`: a chord
+  tool with its corner on the seam of a cylinder's rim). Every crossing a record covers still names the pieces that
+  hold it, and still holds a shortened piece beside it (PF3794) from a second record.
 - perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
 - Open, not this row's (PF6901): at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under
   Sample, truth 69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`,

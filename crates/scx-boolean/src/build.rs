@@ -833,22 +833,7 @@ fn selected(
     for lens in crate::removed::lenses(ops, ff, rule, labels, budget, stop)? {
         let mut named = Vec::new();
         for ((side, of), uv) in [Side::A, Side::B].into_iter().zip(lens.faces).zip(lens.uv) {
-            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
-            let holding: Vec<FaceId> = pieces
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    m.draft
-                        .face(p)
-                        .and_then(scx_brep::Face::uv_box)
-                        .is_some_and(|b| b.contains_point(uv, 0.0))
-                })
-                .collect();
-            named.extend(if holding.is_empty() {
-                pieces.to_vec()
-            } else {
-                holding
-            });
+            named.extend(m.holding(side, of, &[uv]));
         }
         lenses.push((lens, named));
     }
@@ -871,41 +856,28 @@ fn selected(
     // faces. Its pieces are read here, before the selection removes any; it is recorded
     // below, after the others, and only where no other record already holds its place
     // (`shortened_at`).
-    // PF6816: crossings of one edge read as the same end's touch (one place read against a
-    // rim and against each of its faces, or two places along the edge) cut slivers that lie
-    // one in the other, along the edge from that end: one removal, at the farthest crossing.
-    let mut cut: BTreeMap<(Side, EdgeId, VertexId), (f64, Point3)> = BTreeMap::new();
-    for t in ff.vertex_touches.iter().filter(|t| t.removes) {
-        let from = ops
-            .of(t.side)
-            .vertex(t.vertex)
-            .map_or(0.0, |v| v.point().distance(t.at));
-        let far = cut
-            .entry((t.side, t.edge, t.vertex))
-            .or_insert((from, t.at));
-        if from > far.0 {
-            *far = (from, t.at);
-        }
-    }
-    let touches = cut
+    // PF6816: crossings read as one end's touch are one removal, naming the pieces that hold
+    // any of them ([`crate::points::end_cuts`]).
+    let cuts = crate::points::end_cuts(&ff.vertex_touches);
+    let touches = cuts.iter().map(|c| (c.side, c.edge, c.at.as_slice(), None));
+    let shortened = ff
+        .shortened
         .iter()
-        .map(|(&(side, edge, _), &(_, at))| (side, edge, at, None));
-    let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at, Some(t)));
-    // The edges a touch above records the sliver along, each with the sliver's place (the
-    // edge from the crossing to the vertex), and the face pairs whose removal is recorded
-    // below (each side's operand face) with its place: what a shortened edge's piece may
-    // already be recorded by (PF3794: only where that place is within the piece's reach).
-    let touched: Vec<((Side, EdgeId), Place)> = ff
-        .vertex_touches
+        .map(|t| (t.side, t.edge, core::slice::from_ref(&t.at), Some(t)));
+    // The edges a touch above records the sliver along, each with the place of every crossing
+    // the record covers (the edge from the crossing to the vertex), and the face pairs whose
+    // removal is recorded below (each side's operand face) with its place: what a shortened
+    // edge's piece may already be recorded by (PF3794: only where that place is within the
+    // piece's reach).
+    let touched: Vec<((Side, EdgeId), Place)> = cuts
         .iter()
-        .filter(|t| t.removes)
-        .map(|t| {
-            let v = ops
-                .of(t.side)
-                .vertex(t.vertex)
-                .map_or(t.at, scx_brep::Vertex::point);
-            let mid = t.at + (v - t.at) * 0.5;
-            ((t.side, t.edge), Place::Ball(mid, 0.5 * t.at.distance(v)))
+        .flat_map(|c| {
+            let v = ops.of(c.side).vertex(c.vertex);
+            c.at.iter().map(move |&at| {
+                let v = v.map_or(at, scx_brep::Vertex::point);
+                let mid = at + (v - at) * 0.5;
+                ((c.side, c.edge), Place::Ball(mid, 0.5 * at.distance(v)))
+            })
         })
         .collect();
     // PF4210: a wedge's record holds its pairs of faces (`wedge`).
@@ -945,23 +917,11 @@ fn selected(
             if short.is_none() {
                 area += area_of(side, of, &face);
             }
-            let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
-            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
-            let holding: Vec<FaceId> = pieces
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    m.draft
-                        .face(p)
-                        .and_then(scx_brep::Face::uv_box)
-                        .is_some_and(|b| b.contains_point(uv, 0.0))
-                })
-                .collect();
-            named.extend(if holding.is_empty() {
-                pieces.to_vec()
-            } else {
-                holding
-            });
+            let mut uvs = Vec::with_capacity(at.len());
+            for &p in at {
+                uvs.push(crate::geom::surface_foot(face, side, p, budget, stop)?.0);
+            }
+            named.extend(m.holding(side, of, &uvs));
         }
         if let Some(short) = short {
             shortened_at.push((short, faces, named));
@@ -995,22 +955,7 @@ fn selected(
                 continue;
             };
             let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
-            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
-            let holding: Vec<FaceId> = pieces
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    m.draft
-                        .face(p)
-                        .and_then(scx_brep::Face::uv_box)
-                        .is_some_and(|b| b.contains_point(uv, 0.0))
-                })
-                .collect();
-            named.extend(if holding.is_empty() {
-                pieces.to_vec()
-            } else {
-                holding
-            });
+            named.extend(m.holding(side, of, &[uv]));
         }
         recorded.push((faces, Place::Ball(at, gap)));
         corner_slivers.push((area, named));
