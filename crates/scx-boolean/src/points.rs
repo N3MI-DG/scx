@@ -419,16 +419,10 @@ pub(crate) fn touch_of_vertex(
     let (Some(ee), Some(ge)) = (ops.of(side).edge(e), ops.of(other).edge(g)) else {
         return Ok(false);
     };
-    let (
-        EdgeShape::Curve {
-            curve: ec,
-            interval: ei,
-        },
-        EdgeShape::Curve {
-            curve: gc,
-            interval: gi,
-        },
-    ) = (ee.shape(), ge.shape())
+    let EdgeShape::Curve {
+        curve: gc,
+        interval: gi,
+    } = ge.shape()
     else {
         return Ok(false);
     };
@@ -575,8 +569,8 @@ pub(crate) struct Merged {
 ///
 /// Row `PF6816`: a crossing within coincidence of an edge of the face is read on that edge, so
 /// the contact names two edges and either of the rim's faces may be the one crossed. It is the
-/// vertex's touch where the reading above holds against each face the edge bounds and the
-/// piece is proved within reach of the edge itself. Two rails of one chamfer pair, fitted
+/// vertex's touch where the reading above holds against each face the edge bounds, and against
+/// the edge itself ([`within_edge_crossing`], [`piece_near_edge`]). Two rails of one chamfer pair, fitted
 /// apart by `6.8e-7`, leave their common corner at `1.4e-2` radians: one crosses the other's
 /// bevel `4.3e-5` along instead of at the corner, both read on the rail there, and a third
 /// edge both bodies hold was cut at that place in one of them only.
@@ -604,7 +598,7 @@ pub(crate) fn face_touch_of_vertex(
         // the faces the crossing may be of, and the edge between them it was read on
         let (faces, rim) = match member(c, other).on {
             On::Face { face, .. } => (vec![face], None),
-            On::Edge { edge, .. } => {
+            On::Edge { edge, t } => {
                 let of = ops.of(other).edge(edge);
                 let mut faces: Vec<FaceId> = of
                     .into_iter()
@@ -612,7 +606,7 @@ pub(crate) fn face_touch_of_vertex(
                     .collect();
                 faces.sort_unstable();
                 faces.dedup();
-                (faces, Some(edge))
+                (faces, Some((edge, t)))
             }
             On::Vertex(_) => continue,
         };
@@ -633,6 +627,11 @@ pub(crate) fn face_touch_of_vertex(
             if !held_vertices.contains(&(side, v)) {
                 continue;
             }
+            if let Some((e, te)) = rim
+                && !within_edge_crossing(ops, (gc, tg, tv), (other, e, te), c.reach)
+            {
+                continue;
+            }
             let mut found: Option<VertexTouch> = None;
             for &f in &faces {
                 let at = PieceTo { side, g, tg, v, tv };
@@ -645,7 +644,7 @@ pub(crate) fn face_touch_of_vertex(
                     found = Some(touch);
                 }
             }
-            if let Some(e) = rim
+            if let Some((e, _)) = rim
                 && !piece_near_edge(ops, other, e, (g, gc), (tg, tv), c.reach, budget, stop)?
             {
                 continue;
@@ -656,6 +655,43 @@ pub(crate) fn face_touch_of_vertex(
         }
     }
     Ok(None)
+}
+
+/// [`within_crossing_uncertainty`] for the crossing of two edges: whether the piece of the
+/// curve `gc` from its crossing at `tg` with the edge `e` (at `te` on it) to its end at `tv`
+/// is certainly no longer than the crossing of two curves placed within the approximation
+/// tolerance can be off, that over the sine of their angle. Read before any foot, so two
+/// edges that cross at an open angle ask no more of the crossing.
+fn within_edge_crossing(
+    ops: Operands<'_>,
+    (gc, tg, tv): (&Curve, f64, f64),
+    (side, e, te): (Side, EdgeId, f64),
+    reach: f64,
+) -> bool {
+    let Some(ee) = ops.of(side).edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve: ec, .. } = ee.shape() else {
+        return false;
+    };
+    let Some(length) = Extent1d::new(tg.min(tv), tg.max(tv))
+        .and_then(|r| gc.length_bracket(r, reach).ok())
+        .map(|b| b.upper)
+    else {
+        return false;
+    };
+    let approx = ops.a.resolution().approx().mm();
+    let at = |c: &Curve, t: f64, from| c.jet_over::<Ivl, 1>(Ivl::new(t, t), from).d[0];
+    let sides = [scx_nurbs::Approach::Below, scx_nurbs::Approach::Above];
+    sides.into_iter().all(|a| {
+        sides.into_iter().all(|b| {
+            let (dg, de) = (at(gc, tg, a), at(ec, te, b));
+            let x = dg.cross(de);
+            let sine = (x.dot(x) / (dg.dot(dg) * de.dot(de))).sqrt().mag();
+            // the product rounded up: the claim holds for the exact product
+            sine.is_finite() && length * sine * (1.0 + 4.0 * f64::EPSILON) <= approx
+        })
+    })
 }
 
 /// The piece of `side`'s edge `g` from its crossing at `tg` to its end `v` at `tv`.
