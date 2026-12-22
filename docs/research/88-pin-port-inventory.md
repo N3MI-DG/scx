@@ -141893,3 +141893,38 @@ axis, at a full and a half turn. SolidCraft's adapter moves such an end onto the
 `revolve_joined` gives what `revolve` gives. After the move the volumes are the pin's to about 1e-15
 relative. scx takes an overrun up to its own resolution, 1e-5, as a profile on the axis; to move an end
 further is to edit the caller's geometry, so the 1e-4 snap stays in the adapter.
+
+
+## PF5074 as built (12-22): cad-geom slice S8, `loop_corner`, `loop_flatten`, `rolling_circle`, `cylinder` and `circle_points` (research 107)
+
+SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
+
+- `scx_planar::loop_corner` (new): `moved_corner`, `circles_cross`, `arc_between`, `opening_corner`. A side is an
+  arc's moved circle or an unmoved line, so the pin's `None` for a free curve cannot be asked; the other refusals
+  are `MovedCornerError`. `opening_corner`'s `round: bool` is an `Opening`, its two optional pieces a slice.
+- **Changed in scx**: `offset_loop`'s private `circles_cross` was the pin's older form, which loses a small circle
+  beside a far larger one to cancellation (radii 1e6 and 0.002: 0.001 off the small circle). It is gone; the all-arc
+  loop calls the new one, with the same 1e-9 of slack.
+- `scx_algo::geom::loop_flatten` (new). A corner is known by its coordinates' values, not their bits
+  (`bug:loop-flatten-negative-zero`). The corners are numbered once, not hashed again in each of up to 500 rounds.
+- `scx_planar::rolling_circle` (new). The pin answers `None` both for "no cut" and for input it cannot read, so a
+  profile with a missing point passes as sound; here the first is `Ok(None)` and the second a `RollingError`.
+- `scx_planar::circle_points` (new): `spread_three`, `line_ends`, `first_off_circle`. A point that is not finite has
+  no three and is no end; in the pin that hangs on the sign of the NaN. The strokes (`radial_through`, `along`,
+  `moved_along`) are slice S9's.
+- `scx_surface::{wall_point, axis_sense, wedge_about_axis}` (new, `about_axis.rs`): the pin's `wall_point`,
+  `frame_on_axis`, `hull_round_axis`.
+- Replaced by what scx had: `station` (`Point3::distance_along`), `towards_axis` and `inward_normal`
+  (`Vec3::project_to_plane`), `generator` (a sum and a cross product), `quarter_radials` (`points_round_axis` of 4,
+  from another first direction), `y_turned_back` (`Frame::turned` by the angle's negative, exact across world axes
+  as the pin's is: tested), `within` (`Point3::distance`), `off_line` (`Vec2::cross`).
+- Ledger: the keys of the five modules, but the three strokes', flipped from APP.
+- tests: scx-planar `loop_corner.rs`, `rolling_circle.rs`, `circle_points.rs`; scx-algo `loop_flatten.rs`; scx-surface
+  `about_axis.rs`: every pin test of what is ported, and one for each difference above.
+- sampled: `rolling_circle_cut` reads the caller's path at the caller's samples and narrows between them, as the pin
+  does; a plain reading, recorded on no entity, so nothing is owed, and its doc says that "no cut" is what those
+  samples show. retries: none. slow-downs: none.
+- Call sites for the SolidCraft session: `loop_corner`: kernel-solidcore `build.rs` (`arc_corners`, the section
+  walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
+  must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
+  `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.

@@ -172,7 +172,8 @@ mod trough;
 mod volume_map;
 
 pub use about_axis::{
-    AxisSpread, Turn, points_round_axis, spread_about_axis, turn_of, turns_about,
+    AxisSpread, AxisWedge, Turn, axis_sense, points_round_axis, spread_about_axis, turn_of,
+    turns_about, wall_point, wedge_about_axis,
 };
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{

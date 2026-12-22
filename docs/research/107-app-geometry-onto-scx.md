@@ -234,6 +234,7 @@ lines to read. They are judgement, not measurement.
 | S6 | `chain` + `tangent_chain` + weld `run` maths | `scx_algo::geom::chain`, `scx_weld::run` | ~550 | 3 + 1: doc `construct.rs`, feature-weld |
 | S7 | the vocabulary: `affine`, `vec_geom`, `vector`, `rigid`, `planar`, `aabb2`/`box2`, `values`, `det` (six functions into fmath) | `scx_num` | ~1,200 | det 774, values 222, aabb2 104, vec_geom 101, rigid 23, box2 19, vector 9, affine 4 |
 | S8 | `loop_corner`, `loop_flatten`, `rolling_circle`, `cylinder`, `circle_points` (three points) | `scx_planar`, `scx_algo::geom`, `scx_surface`, `scx_curve` | ~1,300 | 1 + 1 + 1 + 3 + 3 |
+| S8 as built (PF5074, 12-22) | `scx_planar::{loop_corner, rolling_circle, circle_points}`; `scx_algo::geom::loop_flatten`; `scx_surface::{wall_point, axis_sense, wedge_about_axis}`; `region_half_width`, `ring_pad` in `scx_plastic::emboss` | research 88 "PF5074 as built" | | |
 | S9 | drawing: `drawing_break`, `annotation`, `dimension`, `view_orientation`, `torus_view`, `circle_points` (radial) | `scx_drawing` | ~2,000 | 1-2 each: doc drawing, feature-drawing, engine |
 | S10 | frames: `plate_layout`, `plate_samples` | `scx_frames` | ~1,600 | 1 + 1: feature-frames |
 | S11 | `placement3` | `scx_dxf::place` | ~380 | 1: io `dxf3d.rs` |
