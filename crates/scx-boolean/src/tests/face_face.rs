@@ -914,3 +914,68 @@ fn a_line_dipping_into_a_net_past_its_end_crosses_once() {
         other => panic!("{other:?}"),
     }
 }
+
+/// PF5027: a wall whose section is `y = x^2 / 4` over `x` in `[0, 4]`, flat at `x = 0` where it
+/// ends, and the line `y = 1e-9` along `x`. The line crosses the wall at `x = 2 (1e-9)^(1/2)`,
+/// 6.3e-5, and the parabola continued past the wall's end at the mirrored place, where there
+/// is no wall: one crossing, not a dip between two. On the parabola over `[-4, 4]` both are the
+/// wall's, and a line that ends at `x = 0` is in the dip there on either.
+#[test]
+fn a_line_crosses_a_wall_once_beside_the_end_it_is_flat_at() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    // Bezier points of y = x^2 / 4 over [lo, 4], swept 6 along z
+    let wall = |lo: f64| {
+        let row = [
+            [lo, lo * lo / 4.0],
+            [f64::midpoint(lo, 4.0), lo],
+            [4.0, 4.0],
+        ];
+        let points = row
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 6.0]])
+            .collect();
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None);
+        Surface::Nurbs(std::sync::Arc::new(net.unwrap()))
+    };
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let x = 4e-9_f64.sqrt();
+    let dip = |lo: f64, over: [f64; 2]| {
+        let reach = Document::default().resolution().zone().mm();
+        net_line_crossings(
+            &line,
+            Extent1d::new(over[0], over[1]).unwrap(),
+            &wall(lo),
+            1e-5,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    match dip(0.0, [-1.0, 1.0]) {
+        Some(LineDip::One(c)) => assert!((c.t - x).abs() < 1e-9, "{c:?}"),
+        other => panic!("{other:?}"),
+    }
+    match dip(-4.0, [-1.0, 1.0]) {
+        Some(LineDip::Two([a, b])) => {
+            assert!(
+                (a.t + x).abs() < 1e-9 && (b.t - x).abs() < 1e-9,
+                "{a:?} {b:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    for lo in [0.0, -4.0] {
+        match dip(lo, [0.0, 1.0]) {
+            Some(LineDip::Past { crossing, end }) => {
+                assert_eq!(end, 0.0);
+                assert!((crossing.t - x).abs() < 1e-9, "{crossing:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

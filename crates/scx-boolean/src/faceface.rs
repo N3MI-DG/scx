@@ -10126,7 +10126,9 @@ fn net_inside_between_crossings(
     else {
         return Ok(false);
     };
-    let [x, y] = dip.stretch();
+    let Some([x, y]) = dip.stretch() else {
+        return Ok(false);
+    };
     let slack = reach / l.direction().length();
     Ok(x - slack <= t.min() && t.max() <= y + slack)
 }
@@ -10200,6 +10202,10 @@ pub(crate) enum LineDip {
         crossing: scx_surface::NetCrossing,
         end: f64,
     },
+    /// One crossing on the net; the other root, inside the interval too, is where the line
+    /// meets the net's end pieces continued past its side (PF5027). The line leaves the net
+    /// at that side without crossing it, so nothing closes the dip there.
+    One(scx_surface::NetCrossing),
 }
 
 impl LineDip {
@@ -10207,16 +10213,18 @@ impl LineDip {
     pub(crate) fn crossings(self) -> Vec<scx_surface::NetCrossing> {
         match self {
             Self::Two(xs) => xs.to_vec(),
-            Self::Past { crossing, .. } => vec![crossing],
+            Self::Past { crossing, .. } | Self::One(crossing) => vec![crossing],
         }
     }
 
     /// The stretch of the line in the dip, inside the interval: between the two crossings,
-    /// or between the crossing and the end the dip runs past.
-    fn stretch(self) -> [f64; 2] {
+    /// or between the crossing and the end the dip runs past. `None` for a dip open at the
+    /// net's side.
+    fn stretch(self) -> Option<[f64; 2]> {
         match self {
-            Self::Two([x, y]) => [x.t, y.t],
-            Self::Past { crossing, end } => [crossing.t.min(end), crossing.t.max(end)],
+            Self::Two([x, y]) => Some([x.t, y.t]),
+            Self::Past { crossing, end } => Some([crossing.t.min(end), crossing.t.max(end)]),
+            Self::One(_) => None,
         }
     }
 }
@@ -10234,6 +10242,14 @@ impl LineDip {
 /// one crossing farther than `reach` from that end (a stem's corner edge ending 1e-9 inside
 /// a weld tack's tip, which it leaves 8.9e-5 up the edge).
 ///
+/// The solve continues the net's end pieces past its sides, so a root there is a crossing of
+/// the net only where the net passes within `reach` of it (a side that closes on the other, or
+/// a hair past one). Where one root is and one is not, the line crosses the net once:
+/// [`LineDip::One`]. A tongue's edge 5e-10 inside a spline wall's plane neighbour crosses the
+/// spline 7e-5 from its flat end, and the spline continued as far on the other side of that
+/// end, where the wall is the plane: read as two crossings, the edge was inside the wall
+/// between them and never cut it (PF5027).
+///
 /// The solve's starts come from the net's second-order shape at the foot of `l(t0)`: the
 /// line's height off the tangent plane against the normal curvature along it, the two
 /// roots of that quadratic, each start's `uv` the foot's moved by the line's tangential
@@ -10241,7 +10257,7 @@ impl LineDip {
 /// is no NURBS surface, the quadratic has no two real roots, either solve does not prove
 /// its root, or the two are one place.
 // perf: one certified foot, one jet and normal curvature, and two Newton + Krawczyk solves
-// per tangent hit of a line on a NURBS face.
+// per tangent hit of a line on a NURBS face; one more foot per root past the net's sides.
 pub(crate) fn net_line_crossings(
     l: &scx_curve::Line,
     interval: Extent1d,
@@ -10303,15 +10319,31 @@ pub(crate) fn net_line_crossings(
         }
     };
     let xs = taus.map(|tau| (solve(tau), past(tau)));
+    let domain = s.domain();
+    let mut on_net = |x: &scx_surface::NetCrossing| -> Result<bool, scx_surface::SurfaceError> {
+        if domain.u.holds(x.uv.x) && domain.v.holds(x.uv.y) {
+            return Ok(true);
+        }
+        let foot = s.invert(x.point, None, None, budget, stop)?.into_foot();
+        Ok(foot.distance <= reach)
+    };
     match xs {
         [(Some(x), _), (Some(y), _)] => {
             let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
             let apart = x.point.distance(y.point) - x.bound - y.bound;
-            Ok((x.t < y.t && apart > reach).then_some(LineDip::Two([x, y])))
+            if !(x.t < y.t && apart > reach) {
+                return Ok(None);
+            }
+            Ok(match [on_net(&x)?, on_net(&y)?] {
+                [true, true] => Some(LineDip::Two([x, y])),
+                [true, false] => Some(LineDip::One(x)),
+                [false, true] => Some(LineDip::One(y)),
+                [false, false] => None,
+            })
         }
         [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
             let apart = x.point.distance(l.point(end)) - x.bound;
-            Ok((apart > reach).then_some(LineDip::Past { crossing: x, end }))
+            Ok((apart > reach && on_net(&x)?).then_some(LineDip::Past { crossing: x, end }))
         }
         _ => Ok(None),
     }
