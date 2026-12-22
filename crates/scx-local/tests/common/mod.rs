@@ -88,10 +88,7 @@ pub fn stepped(b: &Brep, near: [f64; 3], far: [f64; 3]) {
         v
     };
     let (near, far) = (at(near), at(far));
-    let rest = near
-        .edges()
-        .find(|e| e.ends().contains(&far.id()))
-        .expect("an edge between the two heights");
+    let rest = near.edges().find(|e| e.ends().contains(&far.id())).unwrap();
     assert_eq!(rest.fins().len(), 1, "one face's alone");
     let shared: Vec<_> = near.edges().filter(|e| e.fins().len() == 2).collect();
     assert_eq!(shared.len(), 1, "one seam ends at the step");

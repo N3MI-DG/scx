@@ -147440,7 +147440,9 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
 - One vertex holds both ends where they are within the tolerance (two zones, the vertex's reach and the edge's) less what rounding can
   hide, and it is the nearer one; past it the step is an edge longer than both reaches. No distance and no resolution is changed for it.
 - Face by face, two faces that do not carry the seam on along one curve are refused (`ExtendRefusal::Parts`).
-- The longer face is checked against the others once built (`crosses_nothing_now`), as a side running on free is.
+- The longer face is checked against the others once built (`crosses_nothing_now`), as a side running on free is. A meeting
+  edge of two sewn faces counts as sewn where it is proved within the zone of a shared edge all along (`each_other::along_one_of`), a curved one
+  too; the pin takes every curved one for a crossing, which refused a step on a curved crease.
 - The pin has the nearer face move on until it meets the farther's corner (`trim_extend::corner::corner_distances`), so a level wall beside
   one whose top is at 30 degrees to the crease moves 20 for a typed 10 and nothing says so. That rule is kept, whole, under
   `Measure::AtMiddle` only: designs saved with it replay as they were. Its refusals (`CornerSecondPick`, `CornerShallow`, `CornerStill`, `CornerUnmet`, `WallsDisagree`)

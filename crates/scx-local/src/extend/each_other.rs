@@ -39,11 +39,13 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_stitch::{Want, gather, sew_within};
+use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use super::{Continuation, Extended, Measure, extend_sheet};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
@@ -906,8 +908,9 @@ fn meeting(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
 
 /// The pin's `meets_off_shared`: whether `piece` meets `other` (a face it is sewn to along
 /// `sheet`'s edges `shared`) anywhere but along those edges. A meeting line segment with both
-/// ends on one shared line edge lies on it (a segment is the hull of its ends); any other
-/// meeting edge is a crossing.
+/// ends on one shared line edge lies on it (a segment is the hull of its ends); one on a curved
+/// shared edge is proved to ([`along_one_of`]); any other meeting edge is a crossing. The pin
+/// takes every curved one for a crossing, so it has no answer where two faces share a curved edge.
 fn meets_off_shared(
     sheet: &Brep,
     piece: &Brep,
@@ -918,11 +921,55 @@ fn meets_off_shared(
     let tol = cx.doc.resolution().zone().mm();
     let segments = line_edges(sheet, shared.iter().copied());
     for (curve, [t0, t1]) in meeting_edges(piece, other, cx)? {
-        let Curve::Line(l) = &curve else {
+        if let Curve::Line(l) = &curve
+            && lies_on((l.point(t0), l.point(t1)), &segments, tol)
+        {
+            continue;
+        }
+        if !along_one_of((&curve, [t0, t1]), sheet, shared, tol, cx)? {
             return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `curve` over `[t0, t1]` is proved to lie within `tol` of one of `sheet`'s curved edges
+/// `shared`, all along ([`curve_curve_gap`]). Undecided is no: the meeting is then a crossing.
+fn along_one_of(
+    (curve, [t0, t1]): (&Curve, [f64; 2]),
+    sheet: &Brep,
+    shared: &[EdgeId],
+    tol: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
+    let Some(over) = Extent1d::new(t0, t1) else {
+        return Ok(false);
+    };
+    let mut budget = cx.budget();
+    for &e in shared {
+        let edge = sheet.edge(e).ok_or(LocalDefect::Boundary)?;
+        let EdgeShape::Curve {
+            curve: along,
+            interval,
+        } = edge.shape()
+        else {
+            continue;
         };
-        if !lies_on((l.point(t0), l.point(t1)), &segments, tol) {
-            return Ok(true);
+        if matches!((curve, along), (Curve::Line(_), Curve::Line(_))) {
+            continue;
+        }
+        let aim = Aim::Against(tol);
+        match curve_curve_gap(curve, &over, along, interval, aim, &mut budget, cx.stop) {
+            Ok(gap) if gap.upper() <= tol => return Ok(true),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(LocalError::Stopped),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(x),
+                ..
+            }) => return Err(CurveError::Exhausted(x).into()),
+            Ok(_) | Err(_) => {}
         }
     }
     Ok(false)

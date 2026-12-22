@@ -92,8 +92,8 @@ fn counts(b: &Brep) -> (usize, usize) {
 
 /// How far a wall's top, moved `d`, rises: `d` by the secant of its slope.
 fn rise((p, q, up): Wall, d: f64) -> f64 {
-    let run = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
-    d * (1.0 + (up[1] - up[0]).powi(2) / run).sqrt()
+    let run = (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]);
+    d * (1.0 + (up[1] - up[0]) * (up[1] - up[0]) / run).sqrt()
 }
 
 /// The case Brett was shown: one top at 30 degrees to the crease, the other square to it, both moved
