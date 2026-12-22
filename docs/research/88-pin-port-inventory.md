@@ -144744,3 +144744,21 @@ Slow-downs: none.
   `a_far_weighted_chain_is_not_moved_past_its_gap_by_raising_its_degree`,
   `a_short_first_span_before_a_knot_of_full_multiplicity_takes_the_whole_bend` (the limitation, in PF6270's notes above).
 - sampled: none new. retries: none.
+## PF6777 as built, slice 1 (12-22, area-lab-side-edges-1): a round ends on a curved underside, its outline split
+
+- Case: two wings on a box, one's underside level and the other's an arc of radius 20, their inner corner rounded at r 3.
+  With one edge between the undersides at the corner's lower vertex the round ended on the arc's cylinder, right. With the outline
+  split there (faces between the two undersides) scx capped it square to the edge or on the level plane: a sound solid with a
+  stub of the sharp corner left, 0.076 to 0.151 mm^3 at 5 degrees, or a skirt below the arc, up to 0.338. The pin is right.
+- `free_cap::end_hold`: both side edges cliffs on the round's side, and one curved end face's surface holding the other side edge
+  (the pin's `finish_nx1_end`, `face_holds_edge`), read with any number of faces between. The end is the cut by that face alone, as unsplit.
+  Read once as the plan is made, charged to the caller's budget, and kept with the corner (`Corner::hold`); taken only where both
+  rails leave onto the faces it was read by, so a rail run past a short held edge is not.
+- Written into the body as the crowded run-out end (PT15g) is: the vertex and the edges between keep their places, both side edges are
+  re-ended at their rails' ends, and a new edge, the held piece of the other side edge, parts the two end faces.
+- Results: 8 undersides, whole and split, the closed form to 1e-6 in both proof modes; the same with the material on the other side
+  (a convex edge on a curved floor).
+- Not here, still as before: both undersides off the level and one an arc (a square end, or a skirt); a wall that runs on past the
+  vertex, split (square, or refused `Crowded`); the same wall over a fan of planes (refused, the pin builds).
+- pin-shape: none. sampled: none new. retries: none. slow-downs: at an end with four or more other edges between two cliffs, one of its end
+  faces curved, one face-holds-edge check; with three other edges that check is now made once, not each time the end is read.

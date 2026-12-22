@@ -3791,6 +3791,14 @@ fn ready(
             },
             (Some(a), Some(b), ..) if on_end => match two() {
                 Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
+                // faces between the end faces, one curved surface closing the round (row
+                // PF6777), where both rails leave onto the faces the end was read by
+                _ if let Some(crate::free_cap::EndHold::Crowded(h)) =
+                    plan.corner(v).and_then(crate::Corner::hold)
+                    && h.takes(split_faces(end), [a.onto(), b.onto()]) =>
+                {
+                    EndAt::Cut(v, h.face)
+                }
                 // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):
                 // the cut crosses that face too
                 _ => match plan.end_others(v).and_then(|c| {

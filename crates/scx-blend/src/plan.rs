@@ -224,6 +224,9 @@ pub struct Corner {
     /// the part there ([`runs_on_past`]; [`at_smooth`] took every one that keeps it): the
     /// pin's End on the end face then runs the blend on (tangency-labs/solidcore#2656).
     runs_out: bool,
+    /// At an [`EndKind::OnEndFace`] end of one round between two cliffs: the curved end face
+    /// whose surface holds the other side edge ([`crate::free_cap::end_hold`]).
+    hold: Option<crate::free_cap::EndHold>,
 }
 
 impl Corner {
@@ -276,6 +279,12 @@ impl Corner {
         self.sides?
             .iter()
             .find_map(|&(f, same)| (f == support).then_some(same))
+    }
+
+    /// The curved end face that closes the round's end, read once as the plan is made (the
+    /// field's docs).
+    pub(crate) const fn hold(&self) -> Option<crate::free_cap::EndHold> {
+        self.hold
     }
 
     /// Whether both supports' side edges are the same ([`Corner::same_side`]): the round ends
@@ -4054,6 +4063,7 @@ fn plan_body(
                         short_seams: Vec::new(),
                         turn_seams: Vec::new(),
                         runs_out: false,
+                        hold: None,
                     });
                     continue;
                 }
@@ -4370,6 +4380,16 @@ fn corner_at(
         },
         _ => None,
     };
+    let hold = match (kind, blended.as_slice()) {
+        (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
+            Some(mine) => {
+                let cliffs = sides.is_some_and(|s| s.iter().all(|&(_, same)| !same));
+                crate::free_cap::end_hold(body, (v, *e), &others, mine, cliffs, budget, stop)?
+            }
+            None => None,
+        },
+        _ => None,
+    };
     Ok(Retried {
         value: Corner {
             vertex: v,
@@ -4380,6 +4400,7 @@ fn corner_at(
             short_seams,
             turn_seams,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
+            hold,
         },
         retried,
     })

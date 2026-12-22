@@ -75,7 +75,7 @@ use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
 use crate::runout::{leaving, outward};
-use crate::{Bend, CornerKind, EndKind, Plan};
+use crate::{Bend, CornerKind, EndKind, Plan, PlanError};
 
 /// The cosine under which two directions are square (a cylinder's axis along the plane).
 const ALONG: f64 = 1e-9;
@@ -134,9 +134,8 @@ pub(crate) fn free_cap(
     // both side edges cliffs between two end faces, a curved one of which holds the other side
     // edge: the pin closes the round on that face's surface (`finish_nx1_end`, its
     // `face_holds_edge` pick), which is the cut by both end faces, not a free cap (row FC10-1)
-    if supports.iter().all(|&s| c.same_side(s) == Some(false))
-        && holding_end_face(body, c.others(), supports).is_some()
-    {
+    // so too with faces between the two (row PF6777): the cut by that one face
+    if c.hold().is_some() {
         return Ok(None);
     }
     match walls(body, plan, (v, e), c.others(), supports) {
@@ -222,6 +221,178 @@ pub(crate) fn side_line_plane(
     let n = if n.dot(out) < 0.0 { -n } else { n };
     // square to the edge already, to rounding: the plane [`corner::CapOn::Square`] names
     (n.dot(out) > ALONG && n.cross(out).length() > corner::FLUSH).then_some(n)
+}
+
+/// The unit direction into the plane support `s` from its line edge `e`, square to it: the
+/// face's normal crossed with the way its loop runs along `e`, the face to the loop's left.
+/// It asks nothing of the support's other edge at `v`, which may be a curve or run away from the
+/// round ([`corner::into_face`] reads that edge's line). `None` for a support that is no plane,
+/// or which `e` bounds twice.
+fn into_support(body: &Brep, s: FaceId, e: EdgeId, v: VertexId) -> Option<Vec3> {
+    let f = body.face(s)?;
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let mut on = f.uses().filter(|u| u.edge().id() == e);
+    let (Some(u), None) = (on.next(), on.next()) else {
+        return None;
+    };
+    let off = leaving(body, e, v)?;
+    let way = if u.end().id() == v { -off } else { off };
+    n.cross(way)
+        .normalized()
+        .map(scx_num::math::UnitVec3::as_vec)
+}
+
+/// The curved end face that closes a round's end between two cliffs, its surface holding the
+/// other side edge (the pin's `finish_nx1_end`, its `face_holds_edge` pick). Read once, as the
+/// plan is made, and kept with the corner ([`crate::Corner::hold`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndHold {
+    /// One edge parts the two end faces: the cut by both (row `FC10-1`).
+    Two,
+    /// Faces stand between them, and the round is cut by the one surface (row `PF6777`).
+    Crowded(Held),
+}
+
+/// [`EndHold`] at the end `v` of the round of `e` (of bend `mine`), `others` the vertex's
+/// other edges; `cliffs` whether the plan reads both side edges as cliffs between two end faces
+/// sharing an edge ([`crate::Corner::same_side`]).
+///
+/// With faces between, the cliffs are read here: each side edge bends against `e` and is on the
+/// round's side of it. The round is then cut by the holding surface alone, continued, from one
+/// rail's end to the other's, whichever pieces the end's outline is split into.
+///
+/// `None` for any other end, or where the end face is a plane (the free cap's own, [`walls`]).
+///
+/// Work: per curved end face, the feet of the side edge's ends and the edge's coincidence with
+/// the surface, charged to `budget`.
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`].
+pub(crate) fn end_hold(
+    body: &Brep,
+    (v, e): (VertexId, EdgeId),
+    others: &[EdgeId],
+    mine: Bend,
+    cliffs: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EndHold>, PlanError> {
+    let Some(supports) = body
+        .edge(e)
+        .and_then(|x| <[FaceId; 2]>::try_from(x.fins().map(|f| f.face).collect::<Vec<_>>()).ok())
+    else {
+        return Ok(None);
+    };
+    if others.len() == 3 {
+        return Ok(if cliffs {
+            holding_end_face(body, others, supports, budget, stop)?.map(|_| EndHold::Two)
+        } else {
+            None
+        });
+    }
+    let Some((ends, sides)) = crowded_cliffs(body, (v, e), others, supports, mine) else {
+        return Ok(None);
+    };
+    let Some(face) = holding_end_face(body, others, supports, budget, stop)? else {
+        return Ok(None);
+    };
+    let [near, far] = if face == ends[0] {
+        [(supports[0], ends[0]), (supports[1], ends[1])]
+    } else {
+        [(supports[1], ends[1]), (supports[0], ends[0])]
+    };
+    Ok(Some(EndHold::Crowded(Held {
+        face: near.1,
+        sides,
+        on: far.0,
+        meets: far.1,
+    })))
+}
+
+/// The two end faces and the side edges, in the order of `supports`, of an end of a round
+/// between planes with faces between its end faces, one of them curved, where both side edges are
+/// cliffs on the round's side.
+fn crowded_cliffs(
+    body: &Brep,
+    (v, e): (VertexId, EdgeId),
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    mine: Bend,
+) -> Option<([FaceId; 2], [EdgeId; 2])> {
+    if others.len() < 4 || !corner::plane_round(body, e) {
+        return None;
+    }
+    let (middle, ends) = corner::end_faces(body, others, supports)?;
+    let curved = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
+    };
+    if !ends.into_iter().any(curved) {
+        return None;
+    }
+    let up = leaving(body, e, v)?;
+    let side = |s: FaceId| {
+        others.iter().copied().find(|&y| {
+            !middle.contains(&y)
+                && body
+                    .edge(y)
+                    .is_some_and(|y| y.fins().any(|fin| fin.face == s))
+        })
+    };
+    let sides = [side(supports[0])?, side(supports[1])?];
+    // whether the side edge between support `s` and end face `f` is a cliff on the round's side
+    let cliff = |s: FaceId, f: FaceId, side: EdgeId| -> Option<bool> {
+        let tau = leaving(body, side, v)?;
+        let n = if curved(f) {
+            tangent_outward(body, f, v, Some(side))?
+        } else {
+            outward(body, f)?
+        };
+        let across = (up - tau * up.dot(tau)).dot(n);
+        Some(
+            tau.dot(into_support(body, s, e, v)?) > ALONG
+                && match mine {
+                    Bend::Convex => across > corner::PIN_TANGENCY_SIN,
+                    Bend::Concave => across < -corner::PIN_TANGENCY_SIN,
+                },
+        )
+    };
+    (cliff(supports[0], ends[0], sides[0])? && cliff(supports[1], ends[1], sides[1])?)
+        .then_some((ends, sides))
+}
+
+/// How a round ends on one curved end face with faces standing between the two end faces
+/// ([`EndHold::Crowded`]). The vertex stays, the edges between the end faces ending at it, and a
+/// new edge runs from it to the end of the rail on the other support, along the piece of that
+/// support's side edge that `face`'s surface holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held {
+    /// The end face whose surface closes the round.
+    pub(crate) face: FaceId,
+    /// The side edges, each re-ended at its rail's end.
+    pub(crate) sides: [EdgeId; 2],
+    /// The other support, whose rail the new edge runs to.
+    pub(crate) on: FaceId,
+    /// The other end face, which the new edge divides from `face`.
+    pub(crate) meets: FaceId,
+}
+
+impl Held {
+    /// Whether the rails leave onto the faces the end was read by, `onto` in the order of
+    /// `supports`: the other support's onto [`Held::meets`], across the side edge the surface
+    /// holds, and the first's onto [`Held::face`]. A rail that ran on past a short side edge onto
+    /// the face beyond it does not: the held edge says nothing of that face.
+    pub(crate) fn takes(&self, supports: [FaceId; 2], onto: [FaceId; 2]) -> bool {
+        supports.contains(&self.on)
+            && supports
+                .iter()
+                .zip(onto)
+                .all(|(&s, f)| f == if s == self.on { self.meets } else { self.face })
+    }
 }
 
 /// The free cap of a plain end, at a vertex of three edges, whose section crosses a step's
@@ -1011,61 +1182,76 @@ pub(crate) fn on_end_plane(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> 
         })
 }
 
-/// Of the two end faces at an end, one edge between them, a curved one whose surface holds the
-/// whole side edge on the other (the pin's `face_holds_edge`: its coincidence check of that edge
-/// on the face's surface continued past the face). `None` where both are planes or neither
-/// curved one holds it.
+/// Of the two end faces at an end, one edge between them or faces (row `PF6777`), a curved
+/// one whose surface holds the whole side edge on the other (the pin's `face_holds_edge`: its
+/// coincidence check of that edge on the face's surface continued past the face). `None` where
+/// both are planes or neither curved one holds it.
 ///
 /// The check is [`curve_on_surface`] over the face's uv box grown to the feet of the edge's
 /// ends, so it reaches the surface past the face: an exact answer (proved, or every event
-/// isolated near), not a sampled one. A check that fails (its budget, or a defect in the
-/// isolation) answers no hold: the free cap's end, as before.
-fn holding_end_face(body: &Brep, others: &[EdgeId], supports: [FaceId; 2]) -> Option<FaceId> {
-    let (middle, ends) = corner::two_end_faces(body, others, supports)?;
+/// isolated near), not a sampled one. A check that fails (a defect in the isolation) answers no
+/// hold: the free cap's end, as before.
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`].
+fn holding_end_face(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, PlanError> {
+    let Some((middle, ends)) = corner::end_faces(body, others, supports) else {
+        return Ok(None);
+    };
     let side_on = |g: FaceId| {
         others.iter().copied().find(|&y| {
-            y != middle
+            !middle.contains(&y)
                 && body
                     .edge(y)
                     .is_some_and(|y| y.fins().any(|fin| fin.face == g))
         })
     };
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let res = body.resolution();
-    [(ends[0], ends[1]), (ends[1], ends[0])]
-        .into_iter()
-        .find(|&(f, g)| {
-            let (Some(face), Some(side)) = (body.face(f), side_on(g).and_then(|y| body.edge(y)))
-            else {
-                return false;
-            };
-            let s = face.surface();
-            let EdgeShape::Curve { curve, interval } = side.shape() else {
-                return false;
-            };
-            if matches!(s, Surface::Plane(_)) {
-                return false;
-            }
-            let Some(uv_box) = face.uv_box() else {
-                return false;
-            };
-            let mut hull = Hull2d::EMPTY;
-            hull.add_extent(uv_box);
-            for p in [side.start().point(), side.end().point()] {
-                match s.invert(p, None, Some(&uv_box), &mut budget, &stop) {
-                    Ok(foot) => hull.add(foot.into_foot().at),
-                    Err(_) => return false,
+    for (f, g) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+        let (Some(face), Some(side)) = (body.face(f), side_on(g).and_then(|y| body.edge(y))) else {
+            continue;
+        };
+        let s = face.surface();
+        let EdgeShape::Curve { curve, interval } = side.shape() else {
+            continue;
+        };
+        if matches!(s, Surface::Plane(_)) {
+            continue;
+        }
+        let Some(uv_box) = face.uv_box() else {
+            continue;
+        };
+        let mut hull = Hull2d::EMPTY;
+        hull.add_extent(uv_box);
+        let mut reached = true;
+        for p in [side.start().point(), side.end().point()] {
+            match s.invert(p, None, Some(&uv_box), budget, stop) {
+                Ok(foot) => hull.add(foot.into_foot().at),
+                Err(SurfaceError::Exhausted(x)) => {
+                    return Err(PlanError::Exhausted(x));
                 }
+                Err(SurfaceError::Stopped) => return Err(PlanError::Stopped),
+                Err(_) => reached = false,
             }
-            let Some(over) = hull.finish() else {
-                return false;
-            };
-            matches!(
-                curve_on_surface(curve, interval, s, &over, res, &mut budget, &stop),
-                Ok(OnSurface::Proved(_) | OnSurface::Isolated(_))
-            )
-        })
-        .map(|(f, _)| f)
+        }
+        let (true, Some(over)) = (reached, hull.finish()) else {
+            continue;
+        };
+        match curve_on_surface(curve, interval, s, &over, res, budget, stop) {
+            Ok(OnSurface::Proved(_) | OnSurface::Isolated(_)) => return Ok(Some(f)),
+            Err(SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 /// How a round ends at two plane end faces.
