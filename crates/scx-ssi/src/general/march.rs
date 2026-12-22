@@ -5002,11 +5002,10 @@ mod rim_end_tests {
                     &[0.0, 0.5],
                     &[1.0, 0.5, 0.0],
                 ] {
-                    // Alone and past the coincidence of the one end but not of the other, a seed
-                    // is a start: the arc may begin up to the coincidence inside the nearer edge,
-                    // or be refused at the seed, where the other end is so near that its exit
-                    // reads as the start. The crossing is never lost to a touch. The survey seeds
-                    // the farther end then, so no such seed is alone.
+                    // Alone and within the coincidence of exactly one end, a seed is a start, and
+                    // where the other end is so near that its exit reads as that start the walk is
+                    // refused at the seed. The survey seeds the farther end then, so no such seed
+                    // is alone. Every arc answered is whole.
                     let near = |x: f64| x * long <= TOL;
                     let start = matches!(picks, [f] if near(*f) != near(1.0 - *f));
                     let seeds: Vec<Seed> = picks
@@ -5023,17 +5022,16 @@ mod rim_end_tests {
                     for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
                         let got = arcs_of([p, q], [&e, &e], &seeds, rule);
                         let case = format!("{long} flip {flip} {picks:?} {rule:?}: {got:?}");
-                        let short = if start { TOL } else { 1e-3 * TOL };
                         match got {
                             Ok(got) => assert!(
                                 got.len() == 1
-                                    && got[0][0].abs() <= short
-                                    && (got[0][1] - long).abs() <= short,
+                                    && got[0][0].abs() < 1e-3 * TOL
+                                    && (got[0][1] - long).abs() < 1e-3 * TOL,
                                 "{case}"
                             ),
                             Err(SsiError::Stalled { at, .. }) => {
-                                let there = (at.x - picks[0] * long).abs() < 1e-3 * TOL;
-                                assert!(start && there, "{case}");
+                                let seed = Point3::new(picks[0] * long, 0.0, 0.0);
+                                assert!(start && (at - seed).length() < 1e-3 * TOL, "{case}");
                             }
                             Err(e) => panic!("{case}: {e}"),
                         }
