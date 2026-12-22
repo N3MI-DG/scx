@@ -248,9 +248,8 @@ impl Walk<'_> {
 /// `v` (spine parameter `tv`) of blended edge `e` without crossing end face `f`'s surface:
 /// the largest round whose rail still ends on `f`, less the fit margin (`margin_tol` the
 /// blended edge's tolerance), where `f` falls away under the round (module docs). `None`
-/// where nothing is judged: `f` a support, a section other than a round's or an equal
-/// chamfer's, radii that differ, the walk not seeing
-/// all of `C`, or the round's rail reaching `C`.
+/// where nothing is judged: `f` a support, a section other than a round's or a
+/// chamfer's, a ball's radii that differ, the walk not seeing all of `C`, or the round's rail reaching `C`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one judgement: the lookups, the walk, the two refinements
 pub(crate) fn fit(
     body: &Brep,
@@ -293,11 +292,11 @@ pub(crate) fn fit(
     else {
         return Ok(None);
     };
-    // an equal chamfer held from the edge is judged by its distance, whatever its offsets there
+    // a chamfer held from the edge is judged by its distance on `F`, whatever its offsets there
     // (row `PF1992`; the module docs of `past_side`)
     let held = HeldPair::of(run, k);
-    let radius = if let Some((_, d)) = held {
-        d
+    let radius = if let Some(h) = held {
+        h.asked
     } else {
         let [o0, o1] = st.offsets();
         let radius = st.radius();
@@ -337,7 +336,7 @@ pub(crate) fn fit(
             f: sf.surface(),
             side: sf.side(),
             g: sg.surface(),
-            held: held.map(|(h, _)| h),
+            held,
             radius: most_judged,
             on_g_tol: body
                 .face(g)
@@ -504,5 +503,5 @@ pub(crate) fn fit(
         return Ok(None);
     }
     let fit = most - margin;
-    Ok((fit > 0.0).then_some(fit))
+    Ok((fit > 0.0).then(|| held.map_or(fit, |h| h.named(fit))))
 }

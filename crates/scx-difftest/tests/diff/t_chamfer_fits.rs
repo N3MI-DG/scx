@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::units::Length;
 
 /// The body `key` of the captured record `path` (under the pin cases' directory), opened as
 /// the rig opens it.
@@ -136,7 +137,10 @@ fn a_sloped_boss_chamfer_names_the_length_from_its_edge_to_the_slots_wall() {
         let e = blended(&boss, &[4], "chamfer", d).unwrap_err();
         let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
         assert_eq!(cause, "geom_past_side_edge", "chamfer {d}");
-        assert!((named - (1.0 - zone(&boss))).abs() < 1e-9, "chamfer {d}: {named}");
+        assert!(
+            (named - (1.0 - zone(&boss))).abs() < 1e-9,
+            "chamfer {d}: {named}"
+        );
         let made = blended(&boss, &[4], "chamfer", named).expect("the size named builds");
         assert!(solid(&made), "chamfer {named}");
     }
@@ -151,6 +155,43 @@ fn a_sloped_boss_chamfer_names_the_length_from_its_edge_to_the_slots_wall() {
             before - off
         );
     }
+}
+
+/// The same edge chamfered by two distances, 1.5 along the top and 2 down the wall: the top's
+/// rail may stand 1 from the rim (above), so the chamfer is refused naming its larger distance
+/// at the two in their ratio, `4 / 3`, less the zone in that ratio, and builds there.
+#[test]
+fn a_two_distance_chamfer_names_its_larger_distance_with_both_in_their_ratio() {
+    let boss = opened(
+        "pin_tests/fillets/bodies/05e7fb6d8168c499.bodies.json.gz",
+        "b0",
+    );
+    let doc = Document::default();
+    let edge = boss.body.edges().nth(4).unwrap();
+    let top = (edge.fins().map(|f| f.face))
+        .find(|f| {
+            let face = boss.body.face(*f).unwrap();
+            matches!(face.surface(), scx_surface::Surface::Plane(_))
+        })
+        .expect("the top is a plane");
+    let of = |largest: f64| {
+        let ask = scx_blend::BlendAsk {
+            edges: vec![edge.id()],
+            size: scx_blend::Size::Chamfer(scx_blend::Chamfer::Distances {
+                first: Length::from_mm(0.75 * largest),
+                second: Length::from_mm(largest),
+                along: top,
+            }),
+            section: scx_surface::blend::Section::Chord,
+        };
+        scx_blend::blend(&boss.body, &[ask], &mut PlainCx::new().cx(&doc)).map(|b| b.done.body)
+    };
+    let e = of(2.0).unwrap_err();
+    let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+    assert_eq!(cause, "geom_past_side_edge");
+    let limit = (1.0 - zone(&boss)) / 0.75;
+    assert!((named - limit).abs() < 1e-9, "{named} {limit}");
+    assert!(solid(&of(named).expect("the size named builds")));
 }
 
 /// The kernel case `cov-junction-boss-tilt-20-root-round`: an R 6 boss on the axis along
@@ -234,7 +275,10 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
         let e = blended(&o, &chain, "chamfer", size).expect_err("a chamfer over the fit");
         let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
         assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
-        assert!((named - limit).abs() < 1e-9, "chamfer {size}: {named} {limit}");
+        assert!(
+            (named - limit).abs() < 1e-9,
+            "chamfer {size}: {named} {limit}"
+        );
     }
     for size in [0.6, 1.0] {
         let e = blended(&o, &chain, "round", size).expect_err("a round over the fit");

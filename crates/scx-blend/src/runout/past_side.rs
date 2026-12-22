@@ -13,11 +13,11 @@
 //! altogether where every ball along it stays below `r`, and the largest of them, less the
 //! fit margin, is the radius whose rail still reaches it.
 //!
-//! An equal chamfer held from the edge at every station (row `PF1992`, rulings D59, D70 = B)
-//! rolls no ball. The size of it whose rail passes through a point `P` of `F` is the length
+//! A chamfer held from the edge at every station (row `PF1992`, rulings D59, D70 = B)
+//! rolls no ball. The distance on `F` of the one whose rail passes through a point `P` of `F` is the length
 //! along `F`'s section from the edge to `P` ([`scx_surface::Blend::held_to`]), so each search
 //! here reads that length in the ball's place ([`HeldPair`]), against the distance asked, and
-//! names a distance. The pin names the ball's radius scaled at the edge's middle, its own law's.
+//! names a distance; of two distances the larger, both kept in their ratio. The pin names the ball's radius scaled at the edge's middle, its own law's.
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -65,19 +65,34 @@ pub(super) struct Ball {
     pub(super) rho: f64,
 }
 
-/// The equal chamfer held from the edge a search reads its sizes for, in the ball's place.
+/// The chamfer held from the edge a search reads its distances for, in the ball's place.
 #[derive(Clone, Copy)]
 pub(super) struct HeldPair<'a> {
-    pub(super) run: &'a Run,
+    run: &'a Run,
     /// Which of its rails lies on `F`.
-    pub(super) rail: usize,
+    rail: usize,
+    /// The distance asked on `F`.
+    pub(super) asked: f64,
+    /// The size's scale, the larger distance.
+    scale: f64,
 }
 
 impl<'a> HeldPair<'a> {
-    /// `run`'s, rail `rail` on `F`, with the distance it was asked at; `None` for a run that
-    /// rolls a ball.
-    pub(super) fn of(run: &'a Run, rail: usize) -> Option<(Self, f64)> {
-        run.held_at().map(|d| (Self { run, rail }, d))
+    /// `run`'s, rail `rail` on `F`; `None` for a run that rolls a ball.
+    pub(super) fn of(run: &'a Run, rail: usize) -> Option<Self> {
+        let at = run.held_at()?;
+        let asked = *at.distances.get(rail)?;
+        Some(Self {
+            run,
+            rail,
+            asked,
+            scale: at.scale,
+        })
+    }
+
+    /// The size whose distance on `F` is `d`, its distances kept in their ratio.
+    pub(super) fn named(self, d: f64) -> f64 {
+        d * (self.scale / self.asked)
     }
 }
 
@@ -89,7 +104,7 @@ pub(super) struct Pair<'a> {
     pub(super) g: &'a Surface,
     pub(super) radius: f64,
     pub(super) on_g_tol: f64,
-    /// Where the blend is an equal chamfer held from the edge: its sizes are its distances.
+    /// Where the blend is a chamfer held from the edge: its sizes are its distances on `F`.
     pub(super) held: Option<HeldPair<'a>>,
 }
 
@@ -103,7 +118,7 @@ impl Pair<'_> {
         stop: &Stop,
     ) -> Result<Option<Ball>, Missed> {
         let foot = foot_on(self.f, p, budget, stop)?;
-        if let Some(HeldPair { run, rail }) = self.held {
+        if let Some(HeldPair { run, rail, .. }) = self.held {
             let (_, q) = foot_on(self.g, p, budget, stop)?;
             if (p - q).length() <= self.on_g_tol {
                 return Ok(Some(Ball {
@@ -215,8 +230,8 @@ pub(crate) fn fit(
     };
     let held = HeldPair::of(run, k);
     let radius = || {
-        if let Some((_, d)) = held {
-            return Some(d);
+        if let Some(h) = held {
+            return Some(h.asked);
         }
         run.blend()
             .station_from(tv, supports.each_ref().map(|s| s.rail().point(tv)))
@@ -226,9 +241,10 @@ pub(crate) fn fit(
     let sides = Sides {
         f: (sf.surface(), sf.side()),
         g: (g, sg.surface()),
-        held: held.map(|(h, _)| h),
+        held,
     };
-    reaching(body, ek, v, &sides, radius, margin_tol, budget, stop)
+    let fits = reaching(body, ek, v, &sides, radius, margin_tol, budget, stop)?;
+    Ok(fits.map(|x| held.map_or(x, |h| h.named(x))))
 }
 
 /// The two supports of a ball search: `F`'s surface with the side the ball lies on, and
@@ -506,8 +522,8 @@ pub(crate) fn overflow(
         f: sf.surface(),
         side: sf.side(),
         g: sg.surface(),
-        held: held.map(|(h, _)| h),
-        radius: held.map_or(radius, |(_, d)| d),
+        held,
+        radius: held.map_or(radius, |h| h.asked),
         on_g_tol: body
             .face(g)
             .and_then(scx_brep::Face::accuracy)
@@ -532,10 +548,11 @@ pub(crate) fn overflow(
     }
     // a held chamfer whose rail does end on `e_k` does not overflow it: its End failed for
     // another cause, which stands (a round's names its own radius less the zone, as the pin)
-    if held.is_some_and(|(_, d)| most >= d) {
+    if held.is_some_and(|h| most >= h.asked) {
         return Ok(None);
     }
-    Ok(Some((most - zone).max(0.0)))
+    let fits = (most - zone).max(0.0);
+    Ok(Some(held.map_or(fits, |h| h.named(fits))))
 }
 
 /// The pin's search in `refuse_end_overflowing_side_edge`: the largest `ball(t)` over

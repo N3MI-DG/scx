@@ -551,11 +551,6 @@ fn boss_chamfer_removed(s0: f64, r: f64, start: f64) -> (f64, f64) {
     (cylinder - on_edge - beyond + cap, e0 + e1 + e2)
 }
 
-/// The angle round the axis of `p`, in `[0, 2 pi)`.
-fn round_axis(p: Point3) -> f64 {
-    fmath::atan2(p.y, p.x).rem_euclid(2.0 * PI)
-}
-
 /// The sloped boss's edge chamfered 1 (`pt-93c8cb20ea20bcd1`, the slot at `s0 = 1.5`) with 1
 /// held along the top and the cylinder at every station (rulings D59, D70 = B): the edge is
 /// `(3 cos t, 3 sin t, 8 + 3 K sin t)`, `K = tan 30`, from 90 to 300 degrees, and the section

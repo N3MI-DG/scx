@@ -222,9 +222,9 @@ pub struct Run {
     /// The room the run has past each open end for the net's run on there (row PF1992,
     /// [`room`]); `None` for a run with nothing to run on (a closed form, a roll-on piece).
     room: Option<room::Room>,
-    /// The distance it was asked at where it is an equal chamfer held from the edge at every
-    /// station ([`Run::held_at`]).
-    held_at: Option<f64>,
+    /// The distances it was asked at where it is a chamfer held from the edge at every station
+    /// ([`Run::held_at`]).
+    held_at: Option<HeldAt>,
     /// The tolerance it was traced to.
     tol: f64,
     /// Per support, the certified distance of a closed chamfer's support net from its face's
@@ -297,6 +297,16 @@ pub(crate) struct Valley {
     pub(crate) lune: ValleyLune,
 }
 
+/// The distances a chamfer held from the edge at every station was asked at ([`Run::held_at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HeldAt {
+    /// Per rail, in the order of the run's supports (a support moved onto a neighbour keeps its
+    /// place).
+    pub(crate) distances: [f64; 2],
+    /// The size's scale ([`Size::scale`]), which its fits are named in: the larger distance.
+    pub(crate) scale: f64,
+}
+
 impl Run {
     /// Row PF5338: the valleys' change-overs its march passed, up the spine. The face is
     /// split at each inside both its rails' spans, one per piece (`geom::build_face`, s4c),
@@ -344,11 +354,11 @@ impl Run {
         self.lims.get(end).copied()
     }
 
-    /// The distance it was asked at where it is an equal chamfer held from the edge at every
-    /// station (row `PF1992`): a fit of it is read as a length along its faces' sections, in
-    /// that distance, never as a ball's radius. `None` for any other blend.
+    /// The distances it was asked at where it is a chamfer held from the edge at every station
+    /// (row `PF1992`): a fit of it is read as a length along its faces' sections, never as a
+    /// ball's radius. `None` for any other blend.
     #[must_use]
-    pub(crate) const fn held_at(&self) -> Option<f64> {
+    pub(crate) const fn held_at(&self) -> Option<HeldAt> {
         self.held_at
     }
 
@@ -2523,9 +2533,9 @@ trait Reach {
     fn routed(out: Self::Out, _folds: (bool, bool)) -> Self::Out {
         out
     }
-    /// The answer `out` noted with the distance an equal chamfer held from the edge was asked
-    /// at (a run's [`Run::held_at`]); unchanged where the answer carries no run.
-    fn held(out: Self::Out, _d: Option<f64>) -> Self::Out {
+    /// The answer `out` noted with the distances a chamfer held from the edge was asked at (a
+    /// run's [`Run::held_at`]); unchanged where the answer carries no run.
+    fn held(out: Self::Out, _at: Option<HeldAt>) -> Self::Out {
         out
     }
     /// Whether the ball is judged along the edge before the trace ([`ball_regular`], the
@@ -2579,8 +2589,8 @@ impl Reach for Whole {
         out.folds = Some(folds);
         out
     }
-    fn held(mut out: Run, d: Option<f64>) -> Run {
-        out.held_at = d;
+    fn held(mut out: Run, at: Option<HeldAt>) -> Run {
+        out.held_at = at;
         out
     }
 }
@@ -2878,12 +2888,14 @@ impl LinkAsk<'_, '_> {
         neighbours: bool,
         budget: &mut Budget,
     ) -> Result<R::Out, TraceError> {
-        let held = match self.size {
-            Size::Chamfer(crate::Chamfer::Equal(d)) if self.size.held_law(self.section) => {
-                Some(d.mm())
-            }
-            _ => None,
-        };
+        let asked = self.m.reading.as_ref().ok();
+        let held = asked
+            .filter(|_| self.size.held_law(self.section))
+            .and_then(|r| self.size.held(self.e, r.faces).ok().flatten())
+            .map(|d| HeldAt {
+                distances: d.map(Length::mm),
+                scale: self.size.scale().mm(),
+            });
         run::<R>(
             self.body,
             self.rims,
