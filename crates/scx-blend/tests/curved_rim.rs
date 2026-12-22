@@ -3,6 +3,13 @@
 //! pin's #34094): the rim goes first, and the walls' rounds run on up its mitres to where its
 //! rails cross on the top, on closed forms.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{

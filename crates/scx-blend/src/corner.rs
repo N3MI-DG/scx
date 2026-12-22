@@ -56,8 +56,8 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub(crate) mod curved;
-pub(crate) mod quadric_ball;
 pub(crate) mod curved_rim;
+pub(crate) mod quadric_ball;
 pub(crate) mod saddle;
 mod support_ball;
 mod swept;
