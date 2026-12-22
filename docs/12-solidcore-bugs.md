@@ -153,6 +153,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Files in and out**
 
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
+- [`step-pmi-applies-to-star`](#step-pmi-applies-to-star): a STEP export writes `*` for a datum size's `applies_to`, an explicit attribute, so the size says it applies to nothing.
+- [`step-pmi-datum-name`](#step-pmi-datum-name): a STEP export writes a datum's letters as its name, which AP242 requires empty.
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
@@ -1663,6 +1665,28 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: refuses or reports it, and takes the largest uncertainty.
 - Evidence: `t_p21.rs` (`PinUnits`); research 74 §23; solidcore `solidcore-step/src/units.rs`.
 - Seen: current pin.
+
+### `step-pmi-applies-to-star`
+
+**A STEP export writes `*` for a datum size's `applies_to`, an explicit attribute.**
+
+- Input: SolidCraft's 80 x 40 x 30 box with a 12 mm hole, a diameter on the hole that establishes datum A, exported with PMI.
+- Truth: AP242's long form declares `dimensional_size.applies_to` explicit and `dimensional_size_with_datum_feature` does not redeclare it as derived; its WR1 is `applies_to :=: SELF`. ISO 10303-21 allows `*` only for a redeclared derived attribute, so the value is a reference to the entity itself.
+- solidcore (SolidCraft's adapter for it, `step_out/pmi.rs` `write_pmi`): `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('A','',#17,.T.,*,'diameter')`.
+- scx: `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('',$,#17,.T.,#162,'diameter')` at `#162`.
+- Evidence: `crates/scx-step/tests/write/pmi.rs`, `a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself`; research 100, "Schema fixes over the source".
+- Seen: pin 784a872481 (its own export).
+
+### `step-pmi-datum-name`
+
+**A STEP export writes a datum's letters as its name.**
+
+- Input: as `step-pmi-applies-to-star`; any datum of an export with PMI does it.
+- Truth: AP242's `datum` WR4: the inherited name is the empty string. The letters are `identification`.
+- solidcore (SolidCraft's adapter for it, `step_out/pmi.rs` `write_pmi`): `DATUM('A','',#17,.F.,'A')`.
+- scx: `DATUM('',$,#17,.F.,'A')`.
+- Evidence: `crates/scx-step/tests/write/pmi.rs`, `datums_and_frames_are_written_on_their_faces_and_the_file_imports_the_same`; research 100, "Schema fixes over the source".
+- Seen: pin 784a872481 (its own export).
 
 ### `step-offset-past-curvature`
 
