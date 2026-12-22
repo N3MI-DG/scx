@@ -70,9 +70,8 @@
 use core::f64::consts::TAU;
 use core::fmt;
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::need::Unsettled;
@@ -12168,7 +12167,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         railed: Vec::new(),
-        rests: RefCell::new(Vec::new()),
+        rests: Mutex::new(Vec::new()),
         pieces: Vec::new(),
         collapsed: Vec::new(),
         kept: Vec::new(),
@@ -12227,7 +12226,7 @@ fn once_routed(
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     let feet_shared = core::mem::take(&mut ins.feet_shared);
     retried.append(&mut ins.retried);
-    let rests = ins.rests.take();
+    let rests = core::mem::take(ins.rests.get_mut().unwrap_or_else(PoisonError::into_inner));
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
     // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
@@ -13157,7 +13156,7 @@ struct Insert<'a> {
     railed: Vec<(EdgeId, usize, EdgeId, usize)>,
     /// What the evidence owes that told a rail from the edge beside it (row `PF6410`,
     /// [`Insert::rail_apart`]), each kind once: noted on the operation for the pass that is made.
-    rests: RefCell<Vec<Owed>>,
+    rests: Mutex<Vec<Owed>>,
     /// Each edge split where a rail touches it or it touches an edge (row `PF3143`), with
     /// the piece split off ([`Insert::touch_edges_across`]).
     pieces: Vec<(EdgeId, EdgeId)>,
@@ -23960,7 +23959,7 @@ impl Insert<'_> {
         let Some(owes) = crate::rail_apart::told_apart([&p, &q], reach, budget, self.stop)? else {
             return Ok(false);
         };
-        let mut rests = self.rests.borrow_mut();
+        let mut rests = self.rests.lock().unwrap_or_else(PoisonError::into_inner);
         for owed in owes.into_iter().flatten() {
             if !rests.contains(&owed) {
                 rests.push(owed);
