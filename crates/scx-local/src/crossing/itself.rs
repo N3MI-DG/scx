@@ -362,6 +362,7 @@ fn resolve_face(
         definitions: Vec::new(),
         reaches: BTreeMap::new(),
         proposed: None,
+        riding: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,

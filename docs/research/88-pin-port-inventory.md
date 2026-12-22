@@ -141435,3 +141435,41 @@ bytes again after the read did not show it: the loss was stable.
 - PF6375 (rod, zA 6, half 5, s 1.5): untilted it is PF6270's refusal, past s* 1.399819; option F 25053.634730, the pin
   25092.310660. Tilted 20 degrees both kernels refuse the analytic faces.
 - sampled: none. retries: none. slow-downs: none (no kernel code).
+## PF6282 as built (12-21, area-acid-legacy-1): an offset keeps a legacy contact recorded as edges
+- Case: a 4 x 4 x 1 block with two pins (r 0.07, 0.14 long, overlapping 1e-5) united at resolution 1e-4, the
+  contact recorded as two line edges between the walls (at x = 1.5 +- 2.775e-3, on one wall, 1e-4 off the other,
+  accuracy 1e-4), carried into a 1e-5 document; its bottom offset by 0.07. Main refused it `GapDoesNotClose`
+  (bottom, wall, wall): the moved bottom meets each edge on its recorded run, a point 1e-4 off the far wall, and
+  `Work::placed` read it at the 1e-5 tolerance; then the far wall's new rim could not be ended at it.
+- Fix (scx-local replace.rs): a vertex placed by a crossing on an unchanged edge's recorded run (`HeldEdge`, the
+  hit inside the edge's interval) is read against each face that edge bounds at the edge's recorded accuracy
+  (`placed_within`); where it stands past the tolerance of one of them it is `riding` that edge: a section of such
+  a face is ended at it within that accuracy (`Work::edge`), and the vertex takes the edge's record. The walls cross
+  (zone rule) only where their faces are trimmed away, so the offset gate finds nothing: no exemption asked (t2
+  1221zzRA unchanged).
+- Truth: the input's section is the two disks less the lens once plus the two notches between the walls from their
+  crossing (x = +-h, h = 8.366e-4) out to the edges; input volume matches it to 6e-11, the result (the block 1.07
+  tall, that section over 0.07) to 3e-11. The earlier ignored expectation (lens once, no notches) was off by
+  1.11e-8, the notches over 0.07.
+- Pin: cannot be asked the same input (its resolution is fixed; the two-edge legacy body is not one it makes). Its
+  own body of this contact (rig 24992, a pinch through vertices) builds (pin=built).
+- Tests: scx-offset `kept_contact::a_recorded_edge_touch_the_offset_leaves_as_it_was_is_kept` (un-ignored: valid
+  solid, result volume and input volume against the closed form to 2e-10, edge place read from the input).
+- sampled: none. retries: none. slow-downs: one foot per fin face where a vertex rides a recorded edge; nothing
+  else.
+- Review fixes (12-21, area-acid-legacy-2, t2 1221zzSA): the reach is scoped to the record. A riding vertex
+  (`Riding`) names its edge, the face the edge's run crossed and the faces it stands past the tolerance of; a section
+  is read at the edge's record only at an end on such a vertex, only where the section is the crossed face's with one
+  of those faces, and not at a separately capped end (`Riding::section_reach`). The picker takes the first piece
+  within the tolerance at both ends as before; only where none is does it read the reach, taking the sole piece that
+  fits and refusing (`GapDoesNotClose`) where two do (`first_then_sole`): at a four-face vertex AB, BC, CD, DA with AB
+  recorded, a CD piece 8e-5 away is no longer an end, and BC and DA keep the tolerance. A cancelled or exhausted foot
+  in that picker is passed on, not a miss (`Picks::try_pick`). The crossing rides the run by the parameter
+  `hit_contact` chose (`within_run`: on the run itself, a periodic one at its lift, no slack), not by inverting the
+  point again. A
+  parameter in the run is taken as it is; a periodic one outside it is lifted by whole turns, the lift compared with
+  both ends exactly (`Expansion`; t2 1221zzSZ: the rounded reduction read a parameter one bit past an end as on it),
+  and one too many turns away to resolve keeps the tolerance. Tests: scx-local `riding_tests` (the four-face counterexample, a sole piece and two, an error passed
+  on, a hit just past a line's run, a shifted periodic run, in-run hits); the kept_contact positive test now checks
+  no findings or undecided items (Import and Full) and that exactly the two vertices on the recorded edges keep their
+  edge's record, standing past the tolerance and within it of the far wall.

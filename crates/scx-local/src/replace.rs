@@ -84,6 +84,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -1382,6 +1383,7 @@ fn replace_core(
         definitions: std::mem::take(&mut known.definitions),
         reaches: known.reaches.clone(),
         proposed: None,
+        riding: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
@@ -1460,9 +1462,16 @@ fn replace_core(
     for (v, p) in &plan.vertices {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;
-        // A touch kept whole stands within its accuracy of every wall, as it stood.
+        // A touch kept whole stands within its accuracy of every wall, as it stood. A vertex
+        // placed on an unchanged edge's recorded run stands within that edge's record of each
+        // face the edge bounds, and takes it (row PF6282).
         if !plan.kept.contains(v) {
-            scx_brep::op::rewrite(&mut rec.accuracy, None);
+            let held = work
+                .riding
+                .get(v)
+                .and_then(|r| body.edge(r.edge)?.accuracy())
+                .map(|r| Arc::new(*r));
+            scx_brep::op::rewrite(&mut rec.accuracy, held);
         }
     }
     for &f in &dropped_from {
@@ -2284,6 +2293,111 @@ pub(crate) struct Work<'a, 'b> {
     /// and before its spokes are checked ([`crate::emptied_rounds`], PF4915); `None` records
     /// nothing.
     pub(crate) proposed: Option<Vec<BTreeMap<VertexId, Point3>>>,
+    /// The vertices placed on an unchanged edge's recorded run ([`Work::vertex`]) that stand
+    /// past the tolerance of a face the edge bounds, each with that edge, the face it crossed
+    /// and those faces ([`Riding`]); the vertex keeps the edge's record (row PF6282).
+    pub(crate) riding: BTreeMap<VertexId, Riding>,
+}
+
+/// A vertex placed where an unchanged edge's recorded run crosses a face, standing past the
+/// tolerance of a face the edge bounds (row PF6282). Every point of the run lies within the
+/// edge's recorded accuracy of each face it bounds, so the vertex does too; a section of the
+/// crossed face with one of those faces may end on it at that reach, and no other section
+/// (a small distance to each of two surfaces does not bound the distance to their meet at a
+/// shallow angle: the reach is read on the section itself, [`Work::edge`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Riding {
+    /// The unchanged edge.
+    pub(crate) edge: EdgeId,
+    /// The face its run crossed.
+    pub(crate) crossed: FaceId,
+    /// The faces the edge bounds that the vertex stands past the tolerance of.
+    pub(crate) off: Vec<FaceId>,
+    /// The edge's recorded accuracy, in mm, at least the tolerance.
+    pub(crate) reach: f64,
+}
+
+impl Riding {
+    /// The reach an end of a section of `faces` is read at on a vertex riding `riding`: its
+    /// reach where the section is the crossed face's with a face the vertex stands off, else
+    /// the tolerance `tol`. An end placed apart from the vertex (a capped end) is read at
+    /// `tol` too (`capped`).
+    fn section_reach(riding: Option<&Self>, faces: &[FaceId], capped: bool, tol: f64) -> f64 {
+        let Some(r) = riding.filter(|_| !capped) else {
+            return tol;
+        };
+        match faces {
+            &[a, b]
+                if (a == r.crossed && r.off.contains(&b))
+                    || (b == r.crossed && r.off.contains(&a)) =>
+            {
+                r.reach.max(tol)
+            }
+            _ => tol,
+        }
+    }
+}
+
+/// Of `pieces`, the first `fits` at the tolerance at both ends (`reach` `[tol, tol]`); failing
+/// that, where `reach` is wider at an end, the one piece that fits there, refused with
+/// `ambiguous` where more than one does: which branch the vertex rides is not told (row
+/// PF6282).
+fn first_then_sole<P>(
+    pieces: &[P],
+    reach: [f64; 2],
+    tol: f64,
+    mut fits: impl FnMut(&P, [f64; 2]) -> Result<bool, LocalError>,
+    ambiguous: impl FnOnce() -> LocalError,
+) -> Result<Option<&P>, LocalError> {
+    for p in pieces {
+        if fits(p, [tol, tol])? {
+            return Ok(Some(p));
+        }
+    }
+    if reach.iter().all(|&r| r <= tol) {
+        return Ok(None);
+    }
+    let mut sole = None;
+    for p in pieces {
+        if fits(p, reach)? {
+            if sole.is_some() {
+                return Err(ambiguous());
+            }
+            sole = Some(p);
+        }
+    }
+    Ok(sole)
+}
+
+/// Whether parameter `t` of curve `c` lies on `run` itself, no slack granted (row PF6282: a
+/// crossing past an unchanged edge's end is not on its recorded run, though [`Work::on_run`]
+/// reads it there). A `t` in the run is on it as it stands; another `t` of a periodic curve is
+/// on it where some whole number of turns takes it there, each lift `t + k period` compared
+/// with both ends exactly, never as a rounded sum. A `t` too many turns away for its lift to
+/// be told is not on the run.
+fn within_run(c: &Curve, run: &Extent1d, t: f64) -> bool {
+    /// Below this many turns the rounded count of turns from `t` to the run's start is within
+    /// one of the exact count (two roundings, each half a unit in the last place).
+    const RESOLVED_TURNS: f64 = (1_u64 << 50) as f64;
+    if t >= run.min() && t <= run.max() {
+        return true;
+    }
+    let ParamDomain::Periodic { period, .. } = c.domain() else {
+        return false;
+    };
+    let first = ((run.min() - t) / period).ceil();
+    if first.is_nan() || first.abs() >= RESOLVED_TURNS {
+        return false;
+    }
+    let period = Expansion::of(period);
+    let (from_min, from_max) = (
+        Expansion::difference(t, run.min()),
+        Expansion::difference(t, run.max()),
+    );
+    [first - 1.0, first, first + 1.0].iter().any(|&turns| {
+        let lift = Expansion::of(turns).mul(&period);
+        from_min.add(&lift).sign() >= 0 && from_max.add(&lift).sign() <= 0
+    })
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -2510,6 +2624,19 @@ enum Loose {
     /// The branch is kept among the pieces, and the section is [`NewCurve::Kept`]: the
     /// caller picks its pieces itself, through [`kept::Picks`], which refuses a loose one.
     Keep,
+}
+
+/// A curve [`Work::vertex`] places a vertex on: its rank, the curve, the faces it lies on,
+/// the run of an unchanged edge of a curved face that stays, and an unchanged edge's record.
+type Candidate = (u8, Curve, Vec<FaceId>, Option<Extent1d>, Option<HeldEdge>);
+
+/// An unchanged edge's run and its recorded accuracy, the reach within which every point of
+/// that run lies of each face the edge bounds.
+#[derive(Clone, Copy)]
+struct HeldEdge {
+    edge: EdgeId,
+    interval: Extent1d,
+    acc: f64,
 }
 
 /// A branch [`Loose::Keep`] kept, with the point its trace named.
@@ -4429,13 +4556,13 @@ impl Work<'_, '_> {
             .collect();
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
-        // come first.
-        let mut cands: Vec<(u8, Curve, Vec<FaceId>, Option<Extent1d>)> = Vec::new();
+        // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
+        let mut cands: Vec<Candidate> = Vec::new();
         for e in vx.edges() {
             let id = e.id();
             let fins = self.around(id)?;
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
-                cands.push((1, c.clone(), fins, None));
+                cands.push((1, c.clone(), fins, None, None));
                 continue;
             }
             if !changed.contains(&id) {
@@ -4453,12 +4580,17 @@ impl Work<'_, '_> {
                     // which runs on past its knots to a face moved past its end (#14412's
                     // cone seam, a recorded body's).
                     let curve = curve.as_line().map_or_else(|| curve.clone(), Curve::Line);
-                    cands.push((0, curve, fins, run));
+                    let held = e.accuracy().map(|r| HeldEdge {
+                        edge: id,
+                        interval: *interval,
+                        acc: r.acc.length().mm(),
+                    });
+                    cands.push((0, curve, fins, run, held));
                 }
                 continue;
             }
             match curves.get(&id) {
-                Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins, None)),
+                Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins, None, None)),
                 Some(c) => {
                     // A loose branch is refused where it is picked (row PF2487).
                     let picked = c.picks().map(|ps| {
@@ -4475,7 +4607,7 @@ impl Work<'_, '_> {
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
-                        cands.push((3, pc.curve.clone(), fins, None));
+                        cands.push((3, pc.curve.clone(), fins, None, None));
                     }
                 }
                 None => {}
@@ -4485,7 +4617,7 @@ impl Work<'_, '_> {
         // rulings past its edge, as a plane does beside a curved face: its edge's run gives
         // no hit precedence, and the tie goes to the sphere's side ([`Work::centroid`]).
         if sphere_beside_cylinder(body, &faces, self.tol).is_some() {
-            for (_, _, _, run) in &mut cands {
+            for (_, _, _, run, _) in &mut cands {
                 *run = None;
             }
         }
@@ -4502,7 +4634,7 @@ impl Work<'_, '_> {
         // the section (#24728; the pin takes a smooth vertex's image). So too inside one curve
         // the caller gives (two edges of one closed rim moved along a net's normal, an open
         // lens's column loop on a NURBS column, #24625).
-        if let [(r, c, around, _), (q, d, other, _)] = cands.as_slice()
+        if let [(r, c, around, _, _), (q, d, other, _, _)] = cands.as_slice()
             && r == q
             && [1, 3].contains(r)
             && faces.len() == 2
@@ -4517,7 +4649,8 @@ impl Work<'_, '_> {
         }
         // Of the sections, one through a crossing node first: the surfaces nearly touch there,
         // and any other section of one of them meets the other at next to no angle.
-        cands.sort_by_key(|(rank, c, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
+        cands
+            .sort_by_key(|(rank, c, _, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
@@ -4529,7 +4662,10 @@ impl Work<'_, '_> {
         let mut found: Option<Point3> = None;
         let mut touch: Option<Point3> = None;
         let mut undecided = false;
-        'cands: for (_, c, fins, run) in &cands {
+        // A crossing on an unchanged edge's recorded run: the faces it is read against at that
+        // edge's accuracy, the edge and the face crossed.
+        let mut riding: Option<(&[FaceId], HeldEdge, FaceId)> = None;
+        'cands: for (_, c, fins, run, held) in &cands {
             for &t in &targets {
                 if fins.contains(&t) {
                     continue;
@@ -4546,11 +4682,18 @@ impl Work<'_, '_> {
                         )
                 });
                 match self.hit_contact(c, &s, (old, run), (&prefer, &touching), corners) {
-                    Ok(Some((p, HitContact::Crossing))) => {
+                    Ok(Some((at, p, HitContact::Crossing))) => {
                         found = Some(p);
+                        // The crossing's own parameter, on the run itself: no other occurrence
+                        // of the point on the curve, and no slack past the run's ends.
+                        if let Some(h) = held
+                            && within_run(c, &h.interval, at)
+                        {
+                            riding = Some((fins.as_slice(), *h, t));
+                        }
                         break 'cands;
                     }
-                    Ok(Some((p, HitContact::Tangent))) => {
+                    Ok(Some((_, p, HitContact::Tangent))) => {
                         touch.get_or_insert(p);
                     }
                     Ok(None) => {}
@@ -4574,7 +4717,7 @@ impl Work<'_, '_> {
             // natural interval; row PF4886, a section a surface's seam starts away from the
             // old vertex).
             None => match (all.as_slice(), cands.first()) {
-                ([_, _], Some((3, c, _, _))) => {
+                ([_, _], Some((3, c, _, _, _))) => {
                     if let Some(shut) = self.lone_closed_start(vx, c) {
                         return self.placed(shut, &all);
                     }
@@ -4588,7 +4731,36 @@ impl Work<'_, '_> {
                 _ => return Err(gap(all).into()),
             },
         };
-        self.placed(p, &all)
+        match riding {
+            Some((fins, h, crossed)) => {
+                let fins = fins.to_vec();
+                let placed = self.placed_within(p, &all, |f| fins.contains(&f).then_some(h.acc))?;
+                // Only a vertex standing past the tolerance of one of those faces needs the
+                // edge's record, and only the crossed face's sections with those faces its
+                // reach; one within it is placed as any other.
+                let mut off = Vec::new();
+                for &f in &fins {
+                    let s = self.surface_of(f)?.clone();
+                    if self.foot(&s, p)?.1 > self.tol {
+                        off.push(f);
+                    }
+                }
+                if !off.is_empty() {
+                    let reach = h.acc.max(self.tol);
+                    self.riding.insert(
+                        v,
+                        Riding {
+                            edge: h.edge,
+                            crossed,
+                            off,
+                            reach,
+                        },
+                    );
+                }
+                Ok(placed)
+            }
+            None => self.placed(p, &all),
+        }
     }
 
     /// Where traced section `c` closes on itself, for vertex `vx` whose one edge is closed
@@ -4645,6 +4817,20 @@ impl Work<'_, '_> {
     /// `p` as a vertex's new place among the faces `all`, and the cone faces whose apex it
     /// lands on; refused where it is past a cone's apex or off one of the new surfaces.
     fn placed(&mut self, p: Point3, all: &[FaceId]) -> Result<(Point3, Vec<FaceId>), LocalError> {
+        self.placed_within(p, all, |_| None)
+    }
+
+    /// [`Self::placed`], `p` read against a face `held` gives an accuracy for at the greater of
+    /// that and the tolerance: a point on an unchanged edge's recorded run lies within that
+    /// edge's recorded accuracy of each face it bounds (row PF6282: a legacy contact recorded
+    /// at a coarser resolution, its edge between two walls `1e-4` apart, met by a moved face
+    /// along the edge's run).
+    fn placed_within(
+        &mut self,
+        p: Point3,
+        all: &[FaceId],
+        held: impl Fn(FaceId) -> Option<f64>,
+    ) -> Result<(Point3, Vec<FaceId>), LocalError> {
         let mut apex = Vec::new();
         // A cone's other nappe first: a point there is off the cone's surface, but the
         // cause is the apex.
@@ -4668,7 +4854,8 @@ impl Work<'_, '_> {
         for &f in all {
             let s = self.surface_of(f)?.clone();
             let (_, d) = self.foot(&s, p)?;
-            if d > self.tol {
+            let allowed = held(f).map_or(self.tol, |acc| acc.max(self.tol));
+            if d > allowed {
                 return Err(gap(all.to_vec()).into());
             }
         }
@@ -4801,10 +4988,11 @@ impl Work<'_, '_> {
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
             .hit_contact(c, s, (old, None), (prefer.as_slice(), &[]), corners)?
-            .map(|(p, _)| p))
+            .map(|(_, p, _)| p))
     }
 
-    /// [`hit_toward`](Self::hit_toward), with how the curve meets the surface there. Hits as
+    /// [`hit_toward`](Self::hit_toward), with the hit's parameter on `c` and how the curve meets
+    /// the surface there. Hits as
     /// near the first of `prefer` as each other too are told apart by the next. With `run`,
     /// the interval of an unchanged edge of a curved face that stays, hits on the run come
     /// first: a surface that crosses the face's arc cuts the face back there (a plane turned
@@ -4819,7 +5007,7 @@ impl Work<'_, '_> {
         (old, run): (Point3, Option<&Extent1d>),
         (prefer, touching): (&[Point3], &[FaceId]),
         corners: &[Point3; 8],
-    ) -> Result<Option<(Point3, HitContact)>, LocalError> {
+    ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
@@ -4857,11 +5045,11 @@ impl Work<'_, '_> {
             hits.retain(|_| keep.next().unwrap_or(true));
         }
         let mut on_run = Vec::new();
-        let points: Vec<(Point3, HitContact)> = hits
+        let points: Vec<(f64, Point3, HitContact)> = hits
             .into_iter()
             .map(|(t, point, contact)| {
                 on_run.push(run.is_some_and(|r| self.on_run(c, r, t)));
-                (point, contact)
+                (t, point, contact)
             })
             .collect();
         // The hits on the run, if any; of those the nearest `old`, then of those the nearest
@@ -4875,19 +5063,19 @@ impl Work<'_, '_> {
         } else {
             points
         };
-        let nearest = |tied: &[(Point3, HitContact)], q: Point3| {
+        let nearest = |tied: &[(f64, Point3, HitContact)], q: Point3| {
             tied.iter()
-                .min_by(|a, b| a.0.distance(q).total_cmp(&b.0.distance(q)))
+                .min_by(|a, b| a.1.distance(q).total_cmp(&b.1.distance(q)))
                 .copied()
         };
         let mut best = nearest(&tied, old);
         let mut by = old;
         for &q in prefer {
-            let Some((b, _)) = best else {
+            let Some((_, b, _)) = best else {
                 break;
             };
             let near = b.distance(by);
-            tied.retain(|(p, _)| p.distance(by) <= near + self.tol);
+            tied.retain(|(_, p, _)| p.distance(by) <= near + self.tol);
             best = nearest(&tied, q);
             by = q;
         }
@@ -5477,26 +5665,49 @@ impl Work<'_, '_> {
                 // `goes_on_at_both_ends` and `runs_the_other_arc`, #33543): a closed section
                 // cut by a surface's seam, whose edge's own arc crosses the seam and lies on
                 // no one piece.
-                let through = ps.pick(e, |all| {
-                    all.iter()
-                        .find(|pc| {
-                            let mut foot = |p: Point3| {
-                                self.feet
-                                    .invert(&pc.curve, p, None, self.budget, self.stop)
-                                    .ok()
-                                    .and_then(|i| {
-                                        let f = i.foot();
-                                        (f.distance <= self.tol).then_some(f.at)
-                                    })
+                // An end placed on an unchanged edge's recorded run lies within that edge's
+                // accuracy of a section of the crossed face with a face the edge bounds
+                // (row PF6282, [`Riding`]): such a section, where none passes within the
+                // tolerance of both ends, is read at that reach, refused where two pieces fit.
+                let reach = [v0, v1].map(|v| {
+                    let own = capped.is_some_and(|c| c.contains_key(&(e, v)));
+                    Riding::section_reach(self.riding.get(&v), &faces, own, self.tol)
+                });
+                let tol = self.tol;
+                let through = ps.try_pick(e, |all| {
+                    let fits = |pc: &IntersectionCurve, r: [f64; 2]| {
+                        let mut feet = [0.0; 2];
+                        for ((p, r), at) in [p0, p1].into_iter().zip(r).zip(&mut feet) {
+                            let (d, t) = match self.feet.invert(
+                                &pc.curve,
+                                p,
+                                None,
+                                self.budget,
+                                self.stop,
+                            ) {
+                                Ok(i) => {
+                                    let f = i.foot();
+                                    (f.distance, f.at)
+                                }
+                                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
+                                    return Err(e.into());
+                                }
+                                Err(_) => return Ok(false),
                             };
-                            let (Some(a), Some(b)) = (foot(p0), foot(p1)) else {
-                                return false;
-                            };
-                            let feet = [a, b];
-                            !(goes_on_at_both_ends(all, &pc.curve, OTHER_PIECE_END * self.tol)
-                                && runs_the_other_arc(&pc.curve, feet, old, old_ivl))
-                        })
-                        .map(|pc| pc.curve.clone())
+                            if d > r {
+                                return Ok(false);
+                            }
+                            *at = t;
+                        }
+                        Ok(
+                            !(goes_on_at_both_ends(all, &pc.curve, OTHER_PIECE_END * tol)
+                                && runs_the_other_arc(&pc.curve, feet, old, old_ivl)),
+                        )
+                    };
+                    Ok(
+                        first_then_sole(all, reach, tol, fits, || gap(faces.clone()).into())?
+                            .map(|pc| pc.curve.clone()),
+                    )
                 })?;
                 let sure = ps.certified();
                 // A section the surfaces' seams cut into pieces that close into one loop (two
@@ -6316,6 +6527,169 @@ mod node_run_tests {
 }
 
 #[cfg(test)]
+mod riding_tests {
+    //! Row PF6282's review (t2 1221zzSA): a vertex riding an unchanged edge's recorded run is
+    //! read at the edge's record on the crossed face's sections with the faces it stands off,
+    //! and nowhere else; the crossing is on the run by its own parameter, no slack granted.
+    use super::*;
+    use scx_num::frame::Frame;
+
+    const TOL: f64 = 1e-5;
+    const ACC: f64 = 1e-4;
+
+    /// A vertex where faces A, B, C, D meet by edges AB, BC, CD and DA; AB recorded at `ACC`,
+    /// crossed by C, the vertex standing past the tolerance of A.
+    fn four() -> ([FaceId; 4], Riding) {
+        let [a, b, c, d] = [0, 1, 2, 3].map(FaceId::from_raw);
+        let riding = Riding {
+            edge: EdgeId::from_raw(0),
+            crossed: c,
+            off: vec![a],
+            reach: ACC,
+        };
+        ([a, b, c, d], riding)
+    }
+
+    /// The section CD shares no face with the record's pair beyond the crossed one: a CD
+    /// piece `8e-5` off the vertex is no end of it, though a recorded AB vertex stands within
+    /// `1e-4` of C and of A; nor are BC (the vertex within the tolerance of B) and DA (not the
+    /// crossed face). Only CA, the crossed face's with the face it stands off, takes the reach,
+    /// and not at an end placed apart (capped).
+    #[test]
+    fn the_four_face_vertex_reads_only_the_crossed_faces_section_with_the_face_it_is_off() {
+        let ([a, b, c, d], r) = four();
+        let reach = |faces: &[FaceId], capped| Riding::section_reach(Some(&r), faces, capped, TOL);
+        assert_eq!(reach(&[c, d], false), TOL);
+        assert_eq!(reach(&[d, c], false), TOL);
+        assert_eq!(reach(&[b, c], false), TOL);
+        assert_eq!(reach(&[d, a], false), TOL);
+        assert_eq!(reach(&[a, b], false), TOL);
+        assert_eq!(reach(&[c, a], false), ACC);
+        assert_eq!(reach(&[a, c], false), ACC);
+        assert_eq!(reach(&[c, a], true), TOL);
+        assert_eq!(Riding::section_reach(None, &[c, a], false, TOL), TOL);
+        // On CD, the piece 8e-5 away is passed over for the one through the vertex, listed
+        // after it, and alone it is no end at all.
+        let fits = |&d: &f64, r: [f64; 2]| Ok(d <= r[0]);
+        let twice = || LocalError::from(gap(vec![c, d]));
+        let cd = [reach(&[c, d], false), TOL];
+        assert_eq!(
+            first_then_sole(&[8e-5, 0.0], cd, TOL, fits, twice).unwrap(),
+            Some(&0.0)
+        );
+        assert_eq!(
+            first_then_sole(&[8e-5], cd, TOL, fits, twice).unwrap(),
+            None
+        );
+    }
+
+    /// On CA the reach admits a piece only where none passes within the tolerance, and
+    /// refuses where two pieces fit it: which branch the vertex rides is not told.
+    #[test]
+    fn the_reach_takes_a_sole_piece_and_refuses_two() {
+        let ([a, _, c, _], r) = four();
+        let ca = [Riding::section_reach(Some(&r), &[c, a], false, TOL), TOL];
+        let fits = |&d: &f64, r: [f64; 2]| Ok(d <= r[0]);
+        let twice = || LocalError::from(gap(vec![c, a]));
+        assert_eq!(
+            first_then_sole(&[8e-5, 3e-6], ca, TOL, fits, twice).unwrap(),
+            Some(&3e-6)
+        );
+        assert_eq!(
+            first_then_sole(&[2e-4, 8e-5], ca, TOL, fits, twice).unwrap(),
+            Some(&8e-5)
+        );
+        assert!(first_then_sole(&[5e-5, 8e-5], ca, TOL, fits, twice).is_err());
+        // An error reading a piece (a cancelled or exhausted foot) is passed on, not a miss.
+        let stopped = |_: &f64, _: [f64; 2]| Err(LocalError::from(CurveError::Stopped));
+        assert!(first_then_sole(&[0.0], ca, TOL, stopped, twice).is_err());
+    }
+
+    /// A line's run `[0, 1]`: a crossing inside it rides it; one just past its end does not,
+    /// though it is within the tolerance's slack the run test grants a hit.
+    #[test]
+    fn a_crossing_rides_the_run_inside_it_and_not_just_past_its_end() {
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let run = Extent1d::new(0.0, 1.0).unwrap();
+        assert!(within_run(&line, &run, 0.5));
+        assert!(within_run(&line, &run, 1.0));
+        assert!(!within_run(&line, &run, 1.0 + 1e-7));
+        assert!(!within_run(&line, &run, -1e-7));
+    }
+
+    /// A circle's run past one period, `[5.5, 7.0]`: a crossing at `0.5` lies on it at
+    /// `0.5 + 2 pi`; one at `1.0` (at `7.28`) and one at `5.0` do not.
+    #[test]
+    fn a_crossing_rides_a_shifted_periodic_run_at_its_lift() {
+        let circle = unit_circle();
+        let run = Extent1d::new(5.5, 7.0).unwrap();
+        assert!(within_run(&circle, &run, 0.5));
+        assert!(within_run(&circle, &run, 6.0));
+        assert!(within_run(&circle, &run, 0.5 - std::f64::consts::TAU));
+        assert!(!within_run(&circle, &run, 1.0));
+        assert!(!within_run(&circle, &run, 5.0));
+    }
+
+    fn unit_circle() -> Curve {
+        Curve::Circle(
+            Circle::new(
+                Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A circle's run `[-3, 1]`: its ends and the doubles inside them ride it; the next double
+    /// past either end does not, though `t - run.min()` rounds to the run's length at the upper.
+    #[test]
+    fn a_crossing_one_bit_past_a_periodic_runs_end_does_not_ride_it() {
+        let circle = unit_circle();
+        let run = Extent1d::new(-3.0, 1.0).unwrap();
+        for on in [1.0_f64.next_down(), 1.0, -3.0, (-3.0_f64).next_up()] {
+            assert!(within_run(&circle, &run, on), "{on}");
+        }
+        for off in [1.0_f64.next_up(), (-3.0_f64).next_down()] {
+            assert!(!within_run(&circle, &run, off), "{off}");
+        }
+    }
+
+    /// A circle's run `[5.5, 7]`, met one turn below: `7 - TAU` and `5.5 - TAU` are exact in
+    /// doubles, so they lift onto the ends themselves; the next double inside each rides the
+    /// run and the next outside does not, though its rounded lift is the end.
+    #[test]
+    fn a_lifted_crossing_is_read_against_a_periodic_runs_ends_exactly() {
+        let circle = unit_circle();
+        let run = Extent1d::new(5.5, 7.0).unwrap();
+        let (low, high) = (5.5 - std::f64::consts::TAU, 7.0 - std::f64::consts::TAU);
+        assert_eq!(high.next_up(), 0.716_814_692_820_413_9);
+        for on in [low, low.next_up(), high.next_down(), high] {
+            assert!(within_run(&circle, &run, on), "{on}");
+        }
+        for off in [low.next_down(), high.next_up()] {
+            assert!(!within_run(&circle, &run, off), "{off}");
+        }
+    }
+
+    /// Runs a million turns from the crossing's parameter, one unit long: the turn that takes
+    /// a crossing just inside the run's start is not lost to rounding, nor one just before the
+    /// start taken for it (exact rationals over these doubles: 1 000 699 turns reach the first
+    /// run; 1 000 621 stop short of the second and one more passes its end). A run too far for
+    /// its turns to be counted is not ridden.
+    #[test]
+    fn a_far_shifted_periodic_run_keeps_its_turn() {
+        let circle = unit_circle();
+        let far = |min: f64| Extent1d::new(min, min + 1.0).unwrap();
+        let inside = 0.909_883_316_090_170_7;
+        assert!(within_run(&circle, &far(6_287_578.163_592_621), inside));
+        let outside = 0.060_214_164_227_552_88;
+        assert!(!within_run(&circle, &far(6_287_087.225_469_509), outside));
+        assert!(!within_run(&circle, &far(1e17), inside));
+    }
+}
+
+#[cfg(test)]
 mod reach_extent_tests {
     use super::*;
     use scx_brep::Document;
@@ -6438,6 +6812,7 @@ mod reach_extent_tests {
             definitions: Vec::new(),
             reaches: BTreeMap::from([(f, m)]),
             proposed: None,
+            riding: BTreeMap::new(),
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
