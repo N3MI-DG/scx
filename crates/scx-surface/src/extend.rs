@@ -46,8 +46,10 @@ use crate::{Result, Surface, SurfaceError};
 
 mod mirror;
 mod sides;
+mod uniform;
 
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
+pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.

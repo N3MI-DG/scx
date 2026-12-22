@@ -71,6 +71,10 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::bezier::product_matrix;
 use scx_nurbs::{KnotVector, MAX_DEGREE, NurbsCurve, NurbsError};
 
+mod uniform;
+
+pub use uniform::square_to;
+
 use crate::{Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// A homogeneous point `(w x, w y, w z, w)`.

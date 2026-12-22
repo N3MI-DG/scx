@@ -262,6 +262,16 @@ pub enum ExtendRefusal {
     PastEnd(EdgeId),
 }
 
+/// Where a face's distance is met along the edge it grows past (the pin's ops `Measure`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Measure {
+    /// All along the edge: a one-face sheet's.
+    AllAlong,
+    /// At the edge's middle, the edge's neighbours run on along their own curves: a face of a
+    /// sheet grown face by face, whose seams must meet its neighbours' again.
+    AtMiddle,
+}
+
 /// What an extension does not do yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -410,7 +420,7 @@ pub fn extend_sheet(
         }
         x.face_by_face(&grow, &alone, proofs, how)?
     } else {
-        x.by_kind(&picked, proofs, how)?
+        x.by_kind(&picked, proofs, how, Measure::AllAlong)?
     };
     let calls = x.work.calls;
     let owed = core::mem::take(&mut x.owed);
@@ -2588,7 +2598,8 @@ impl Grow<'_, '_> {
 
     /// The sheet grown by the route its kind takes, as one face alone is (the pin's ops
     /// `one_face` and SolidCraft's kernel `one_face`): a face trimmed within its curved surface
-    /// by its trim ([`Grow::curved_trim`]); a NURBS or procedural face by its surface's
+    /// by its trim ([`Grow::curved_trim`]), and so one asked the distance all along an edge its
+    /// surface's extension does not make it along ([`Measure`]); a NURBS or procedural face by its surface's
     /// extension, with the plane legs beside it ([`Grow::nurbs`]); analytic faces by their
     /// walls ([`Grow::plan`]).
     fn by_kind(
@@ -2596,9 +2607,10 @@ impl Grow<'_, '_> {
         picked: &BTreeSet<EdgeId>,
         proofs: Proofs,
         how: Continuation,
+        measure: Measure,
     ) -> Result<Plan, LocalError> {
         let sheet = self.work.body;
-        if curved::takes_curved_trim(sheet, picked, NEAR * self.work.tol) {
+        if curved::takes_curved_trim(sheet, picked, NEAR * self.work.tol, how, measure)? {
             self.curved_trim(picked, proofs, how)
         } else if nurbs_and_planes(sheet) || one_procedural(sheet) {
             self.nurbs(picked, how)
@@ -2720,7 +2732,7 @@ impl Grow<'_, '_> {
         let mut g = Grow::new(b, res, &mut *self.work.budget, stop, d, None);
         let plan = g.corners().and_then(|c| {
             g.corners = c;
-            g.by_kind(&BTreeSet::from([e]), proofs, how)
+            g.by_kind(&BTreeSet::from([e]), proofs, how, Measure::AtMiddle)
         });
         let (calls, owed) = (g.work.calls, core::mem::take(&mut g.owed));
         self.work.calls += calls;

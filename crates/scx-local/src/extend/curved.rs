@@ -3,7 +3,11 @@
 //! analytic surface an edge whose curves at a distance have no closed form (an ellipse or a
 //! NURBS curve on a cylinder, cone, sphere or torus), and on a NURBS surface any edge of a face
 //! trimmed within it (holes, not the surface's whole box, or the edge along no one side of it:
-//! the pin's ops `one_face` over `trimmed_within`). The pin's
+//! the pin's ops `one_face` over `trimmed_within`); and an edge along a whole side of a curved
+//! face's box past which one step of the surface would not be one distance (a loft's end, a
+//! cone's ruling, a sphere's or torus's meridian: [`uneven`], the pin's `all_along`,
+//! solidcore#33017), so that every point of the new edge is the distance from the old one
+//! across the surface. The pin's
 //! `topology::brep::trim_extend::curved::extend_trim_on_surface`, its `trimmed`, `corner`,
 //! `offset_by_pieces`, `geodesic`, `piece`, `crosses_itself`, `grown` and `sides_crossed`. An
 //! analytic surface is itself past any box, so it needs no continuation and the face keeps
@@ -27,8 +31,7 @@
 //!   over itself (the distance past the edge's radius of curvature on the surface) is
 //!   [`ExtendRefusal::Folds`].
 //!
-//! - An edge with joints where it is at most once differentiable is offset piece by piece and
-//!   the pieces joined; pieces whose offsets do not meet (a corner within the edge) are
+//! - An edge with interior knots is offset piece by piece between them and the pieces joined; pieces whose offsets do not meet (a corner within the edge) are
 //!   [`ExtendUnsupported::Kinked`].
 //!
 //! Sampled: the offset and the geodesics are measured, not proved (owing
@@ -55,9 +58,10 @@
 //! check after the build is not ported (scx's ops do not check themselves).
 
 use super::{
-    Added, BTreeMap, BTreeSet, Basis, Boundary, Continuation, Curve, EdgeId, EdgeShape, Entity,
-    ExtendRefusal, ExtendUnsupported, Extent1d, FaceId, Grow, Leg, Length, Line, LocalDefect,
-    LocalError, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId, absent, slot,
+    Added, BTreeMap, BTreeSet, Basis, Boundary, Continuation, Curve, Definition, EdgeId, EdgeShape,
+    Entity, ExtendRefusal, ExtendUnsupported, Extent1d, FaceId, Grow, Leg, Length, Line,
+    LocalDefect, LocalError, Measure, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId,
+    absent, slot,
 };
 use scx_num::cert::{Owed, Proofs};
 use scx_num::domain::ParamDomain;
@@ -102,22 +106,78 @@ const SIDES: [Boundary; 4] = [
 
 /// Whether `sheet`'s picked edge takes this route (module docs), chosen up front from the
 /// geometry: one face, one edge picked, the face growing its trim within its surface for it
-/// ([`trims_within`]). `band`: how near a pcurve must run to a side of the box to run along
-/// it.
+/// ([`trims_within`]), or, where the distance is asked all along the edge ([`Measure`]), one
+/// step of its surface past the edge not making one distance along it ([`uneven`]). `band`: how
+/// near a pcurve must run to a side of the box to run along it.
 pub(super) fn takes_curved_trim(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
     band: f64,
-) -> bool {
+    how: Continuation,
+    measure: Measure,
+) -> Result<bool, LocalError> {
     let mut faces = sheet.faces();
     let (Some(f), None) = (faces.next(), faces.next()) else {
-        return false;
+        return Ok(false);
     };
     let mut it = picked.iter();
     let (Some(&e), None) = (it.next(), it.next()) else {
-        return false;
+        return Ok(false);
     };
-    trims_within(f, e, band)
+    Ok(trims_within(f, e, band) || (measure == Measure::AllAlong && uneven(f, e, band, how)?))
+}
+
+/// Whether growing face `f`'s surface past its edge `e` by one step would not make one distance
+/// all along the edge (the pin's `one_face` over `Surface::distance_is_uniform`): a cone's
+/// ruling or a torus's or sphere's meridian, turned round an axis its points are not all as far
+/// from; and an edge along a side of a NURBS or procedural face's box whose rows across it
+/// differ ([`scx_surface::distance_is_uniform`]). An edge along no one side is not this route's
+/// to judge.
+fn uneven(
+    f: scx_brep::Face<'_>,
+    e: EdgeId,
+    band: f64,
+    how: Continuation,
+) -> Result<bool, LocalError> {
+    let s = f.surface();
+    let edge = f.uses().find(|u| u.record().edge == e);
+    let curve = match edge.as_ref().map(|u| &u.edge().geometry().shape) {
+        Some(EdgeShape::Curve { curve, .. }) => curve.clone(),
+        _ => return Ok(false),
+    };
+    let tol = band / super::NEAR;
+    let dom = match (s, &curve) {
+        (Surface::Cone(_), Curve::Line(_)) => return Ok(true),
+        (Surface::Torus(t), Curve::Circle(c)) => {
+            return Ok(super::meridian(
+                t.frame(),
+                t.major().mm(),
+                t.minor().mm(),
+                c,
+                tol,
+            ));
+        }
+        (Surface::Sphere(b), Curve::Circle(c)) => {
+            return Ok(super::meridian(b.frame(), 0.0, b.radius().mm(), c, tol));
+        }
+        (Surface::Nurbs(n), _) => n.domain(),
+        (Surface::Procedural(_), _) => match super::pcurve_box(f) {
+            Some(dom) => dom,
+            None => return Ok(false),
+        },
+        _ => return Ok(false),
+    };
+    let Some(n) = super::net_view(s, dom) else {
+        return Ok(false);
+    };
+    let Some(on) = super::use_sides(f, &n, dom, band) else {
+        return Ok(false);
+    };
+    let mut sides = on.iter().filter(|&&(h, _)| h == e).map(|&(_, side)| side);
+    let (Some(side), None) = (sides.next(), sides.next()) else {
+        return Ok(false);
+    };
+    Ok(!scx_surface::distance_is_uniform(s, dom, side, how.into())?)
 }
 
 /// Whether face `f` grows its trim within its surface past its edge `e`: on a cylinder, cone,
@@ -308,7 +368,7 @@ impl Grow<'_, '_> {
             .ok_or(ExtendRefusal::NotBoundary(e))?
             .face;
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let s = f.surface().clone();
+        let (s, whole) = continued_kind(f)?;
         let outer = f.loops().next().ok_or(ExtendUnsupported::Surface(face))?;
         let mut runs: Vec<Run> = Vec::new();
         for u in outer.uses() {
@@ -365,8 +425,7 @@ impl Grow<'_, '_> {
             side,
         };
 
-        let (on, trim) = if let Surface::Nurbs(net) = &s {
-            let whole = net.domain();
+        let (on, trim) = if let Some(whole) = whole {
             // the sides the grown trim crosses, found on the surface continued as itself
             let (probe, probe_dom) =
                 self.grown(&s, whole, &SIDES, Continuation::Natural, (face, e))?;
@@ -628,9 +687,10 @@ impl Grow<'_, '_> {
     /// `run`'s curve over its interval offset `d` along `s` to `side` (the pin's
     /// `offset_by_pieces`): within a tenth of the tolerance, measured at the stations' span
     /// middles and quarter points ([`geodesic_offset_between`]); piece by piece between the
-    /// curve's knots where it is at most once differentiable (as many as its degree less one:
-    /// a rational circle's quarters, a cubic fit's joints; an interpolating cubic does not
-    /// converge across a jump in the curve's second derivative), a knot within the tolerance
+    /// curve's knots (an interpolating cubic does not converge across a jump in the curve's
+    /// second derivative, a rational circle's quarters or a cubic fit's joints, and across one in
+    /// its third, a cubic's simple knots, too slowly to reach a tenth of the tolerance:
+    /// solidcore#33017), a knot within the tolerance
     /// of an end (along the curve) making no piece; each piece offset on its own (at a knot
     /// where the curve turns, each piece's tangent there its own side's) and the offsets
     /// joined end to end on the curve's own parameters. Two pieces' offsets that do not meet
@@ -654,13 +714,11 @@ impl Grow<'_, '_> {
         // the curve's pieces between its joints, each with its interval
         let parts: Vec<(Curve, Extent1d)> = match &run.curve {
             Curve::Nurbs(c) => {
-                let degree = c.degree();
                 let knots = c.knots();
                 let mut breaks: Vec<f64> = Vec::new();
                 for (i, &k) in knots.iter().enumerate() {
                     let first = i == 0 || knots.get(i - 1) != Some(&k);
-                    let m = knots.iter().filter(|&&x| x == k).count();
-                    if !(first && k > ivl.min() && k < ivl.max() && m + 1 >= degree) {
+                    if !(first && k > ivl.min() && k < ivl.max()) {
                         continue;
                     }
                     // farther than the tolerance from either end along the curve (its speed
@@ -998,6 +1056,28 @@ impl Grow<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// The surface face `f`'s trim grows on and the box it is continued past, `None` for an
+/// analytic one, which is itself past any box: a NURBS surface over its net's box; a blend or
+/// an offset over the face's box; a revolution or an extrusion as its exact form over that box
+/// (as [`scx_surface::extend_by_distance`] continues it).
+fn continued_kind(f: scx_brep::Face<'_>) -> Result<(Surface, Option<Extent2d>), LocalError> {
+    let s = f.surface();
+    let p = match s {
+        Surface::Nurbs(n) => return Ok((s.clone(), Some(n.domain()))),
+        Surface::Procedural(p) => p,
+        _ => return Ok((s.clone(), None)),
+    };
+    let dom = super::pcurve_box(f).ok_or(ExtendUnsupported::Surface(f.id()))?;
+    Ok(match p.definition() {
+        Definition::Revolution(_) | Definition::Extrusion(_) => {
+            let n = p.to_nurbs(&dom)?;
+            let whole = n.domain();
+            (Surface::Nurbs(n.into()), Some(whole))
+        }
+        _ => (s.clone(), Some(dom)),
+    })
 }
 
 /// The box of an analytic face's surface its trim grows on (the pin's probe in
