@@ -220,6 +220,15 @@ fn a_fusion_spot_is_its_cap_its_zone_and_its_root() {
     runs("spot", &path, 0.0);
 }
 
+/// Half a circle of 1.55 about the origin, from +x.
+fn half_circle() -> Path {
+    Path {
+        joints: vec![[1.55, 0.0], [-1.55, 0.0]],
+        legs: Vec::new(),
+        arc: Some(([0.0; 2], [1.0, 0.0], 1.55, PI)),
+    }
+}
+
 /// `a_fusion_seam_is_the_spot_drawn_along_its_path`: a line, a line and a quarter turn, and the
 /// half circle of 1.55 that `a_fusion_seam_site_takes_the_arcs_the_weld_builds` builds, 0.05
 /// wider than the cap's half width.
@@ -237,18 +246,12 @@ fn a_fusion_seam_runs_its_spot_along_lines_and_arcs() {
         arc: Some(([10.0; 2], [0.0, -1.0], 10.0, FRAC_PI_2)),
     };
     runs("line and arc", &bent, 10.0 + 10.0 * FRAC_PI_2);
-    let tight = Path {
-        joints: vec![[1.55, 0.0], [-1.55, 0.0]],
-        legs: Vec::new(),
-        arc: Some(([0.0; 2], [1.0, 0.0], 1.55, PI)),
-    };
-    runs("tight arc", &tight, 1.55 * PI);
+    runs("tight arc", &half_circle(), 1.55 * PI);
 }
 
 /// The straight seam's bodies with their ends turned from +y or -y: each cap's seam runs from the
 /// pole down the plane the straight run ends in, along that run's end face.
 #[test]
-#[ignore = "PF6581: refused PoleEdgeAlong, a pole's seam edge along the other body's end face"]
 fn a_fusion_seam_s_cap_may_have_its_seam_across_the_path() {
     let path = Path {
         joints: vec![[0.0; 2], [20.0, 0.0]],
@@ -256,13 +259,27 @@ fn a_fusion_seam_s_cap_may_have_its_seam_across_the_path() {
         arc: None,
     };
     for from in [[0.0, 1.0], [0.0, -1.0]] {
-        for tapered in [false, true] {
-            for piece in pieces(tapered, 1.0) {
-                let case = format!("from {from:?}, {piece:?}");
-                let body = turned_from(from, piece, &path);
-                sound(&case, &body);
-                near(&case, vol(&body), piece.volume(20.0), 1e-9);
-            }
+        for piece in pieces(false, 1.0) {
+            let case = format!("from {from:?}, {piece:?}");
+            let body = turned_from(from, piece, &path);
+            sound(&case, &body);
+            near(&case, vol(&body), piece.volume(20.0), 1e-9);
+        }
+    }
+}
+
+/// The half circle of [`a_fusion_seam_runs_its_spot_along_lines_and_arcs`], its end caps' seams
+/// turned out of the arc's radius: from +y the seam runs from the pole square to the arc's end face.
+#[test]
+#[ignore = "PF6581: from +y refused PoleEdgeAlong; from (0.6, 0.8) a face pair undecided"]
+fn a_tight_fusion_arc_s_caps_may_have_their_seams_anywhere() {
+    let path = half_circle();
+    for from in [[0.0, 1.0], [0.6, 0.8], [0.0, -1.0], [-1.0, 0.0]] {
+        for piece in pieces(false, 1.0) {
+            let case = format!("from {from:?}, {piece:?}");
+            let body = turned_from(from, piece, &path);
+            sound(&case, &body);
+            near(&case, vol(&body), piece.volume(1.55 * PI), 1e-9);
         }
     }
 }

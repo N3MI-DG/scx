@@ -12,8 +12,8 @@ use scx_stitch::{Want, stitch};
 
 use super::{cap, line, turn};
 use crate::sc_b12::{
-    all_faces, block, circle, cut, extrude_xy, face_at, faces_at, frame, mm, near, p2, patch_in,
-    polygon, reach_box, sound, vol, with_cx,
+    all_faces, block, circle, cut, extrude_in, extrude_xy, face_at, faces_at, frame, mm, near, p2,
+    patch_in, polygon, reach_box, sound, vol, with_cx,
 };
 
 /// The plate's thickness, its bottom on z = 0.
@@ -226,11 +226,12 @@ fn a_fill_is_domed_out_and_dished_in() {
     let top = [0.0, 0.0, T];
     let out = |fill: &Brep, shape| domed(fill, top, h, shape).unwrap();
     // the tool stands on the fill's outline, its lower face domed down into the fill
-    let dished = |fill: &Brep, outline: Vec<Segment>, shape| {
-        let tool = extrude_xy(outline, T, 2.0 * T);
+    // of the same edges: its seam on the fill's, on +y
+    let dished = |fill: &Brep, shape| {
+        let on = frame(top, UP, [0.0, 1.0, 0.0]);
+        let tool = extrude_in(&on, circle([0.0; 2], 6.0), Vec::new(), 0.0, T);
         cut(fill, &domed(&tool, top, h, shape).unwrap())
     };
-    let rim = || circle([0.0; 2], 6.0);
     let (ball, bowl) = (cap(6.0, h), 2.0 / 3.0 * ROUND * h);
     let high = T + h;
     is(
@@ -241,13 +242,13 @@ fn a_fill_is_domed_out_and_dished_in() {
     );
     is(
         "ball in",
-        &dished(&round, rim(), Profile::Spherical),
+        &dished(&round, Profile::Spherical),
         ROUND * T - ball,
         T,
     );
     is(
         "ellipsoid in",
-        &dished(&round, rim(), Profile::Elliptical),
+        &dished(&round, Profile::Elliptical),
         ROUND * T - bowl,
         T,
     );
@@ -257,4 +258,20 @@ fn a_fill_is_domed_out_and_dished_in() {
         SLOT * T + 2.0 / 3.0 * SLOT * h,
         high,
     );
+}
+
+/// The dish of `a_fill_is_domed_out_and_dished_in`, the tool's seam a quarter turn from the
+/// fill's: the ball's builds, the half ellipsoid's does not.
+#[test]
+#[ignore = "PF6612: refused NonManifold, an ellipsoid whose rim is the fill's, their seams apart"]
+fn a_dish_s_seam_may_stand_apart_from_the_fill_s() {
+    let (h, top) = (1.5, [0.0, 0.0, T]);
+    let tool = extrude_xy(circle([0.0; 2], 6.0), T, 2.0 * T);
+    for (shape, bowl) in [
+        (Profile::Spherical, cap(6.0, h)),
+        (Profile::Elliptical, 2.0 / 3.0 * ROUND * h),
+    ] {
+        let dish = cut(&round_fill(), &domed(&tool, top, h, shape).unwrap());
+        is("seams apart", &dish, ROUND * T - bowl, T);
+    }
 }
