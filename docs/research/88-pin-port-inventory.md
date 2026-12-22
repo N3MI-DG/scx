@@ -143496,6 +143496,6 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   needs a map in `Region` that each of them reads.
 - tests: `an_arc_near_a_half_turn_is_one_conic_down_to_the_least_weight_and_then_split`,
   `a_thin_major_ellipse_arc_split_at_its_joint_extrudes_with_walls_that_name_it`,
-  `a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints`, `two_thin_ellipses_side_by_side_are_both_split_at_their_joint`.
+  `a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints`, `a_thin_ellipse_arc_ending_by_its_tip_is_not_split`, `two_thin_ellipses_side_by_side_are_both_split_at_their_joint`.
 - sampled: none. retries: none (which pieces stay one arc is decided by the test). slow-downs: at most three more endpoint tests, on an arc
   that is split only; not measured. solidcore bugs: none.

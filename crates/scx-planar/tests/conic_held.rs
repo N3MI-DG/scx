@@ -636,7 +636,7 @@ fn an_arc_near_a_half_turn_is_one_conic_down_to_the_least_weight_and_then_split(
 #[test]
 fn a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints() {
     let (pi, moved) = (core::f64::consts::PI, 2.5e-7);
-    let sweeps = [pi - 1e-9, pi, pi + 1e-9, 4.0, 5.5];
+    let sweeps = [pi - 1e-9, pi, pi + 1e-9, 4.0, 5.0];
     let moves = [[0.0, moved], [-moved, 0.0], [moved, -moved]];
     for (ratio, sweep) in [0.5, 0.02, 0.005]
         .into_iter()
@@ -686,6 +686,21 @@ fn a_thin_ellipse_arc_of_a_half_turn_or_more_is_split_to_end_at_its_joints() {
                 assert_eq!(meet_at_shared_ends(pieces.clone(), 1e-6), pieces, "{at}");
             }
         }
+    }
+}
+
+/// The same move of an end 0.017 round from the thin ellipse's tip reads back where it was put, within
+/// the test's limit, so the arc is not split.
+#[test]
+fn a_thin_ellipse_arc_ending_by_its_tip_is_not_split() {
+    for mirror in [false, true] {
+        let (arc, ends) = thin_arc(0.02, [0.8, 5.5], mirror, [0.0, 2.5e-7]);
+        let met = arc.moved_to(ends);
+        let [s] = met.segments() else {
+            panic!("{met:?}")
+        };
+        assert_eq!((s.kind(), s.end()), (SegmentKind::Ellipse, ends[1]));
+        assert!(end_misses(s)[1] <= 5e-7);
     }
 }
 

@@ -251,8 +251,11 @@ fn a_thin_major_ellipse_arc_split_at_its_joint_extrudes_with_walls_that_name_it(
     let (a, b, t0, sweep, moved) = (10.0, 0.2, 0.8, 4.0, 2.5e-7);
     let at = |t: f64| p(a * fmath::cos(t), b * fmath::sin(t));
     let (from, to) = (at(t0), at(t0 + sweep));
-    let (sin, cos) = fmath::sin_cos(t0 + sweep);
-    let joint = to + *Vec2::new(b * cos, a * sin).normalized().unwrap() * moved;
+    // The end at `t`, moved out along the normal there.
+    let off = |t: f64| {
+        let (sin, cos) = fmath::sin_cos(t);
+        at(t) + *Vec2::new(b * cos, a * sin).normalized().unwrap() * moved
+    };
     let arc = Segment::ellipse(
         p(0.0, 0.0),
         Vec2::new(a, 0.0),
@@ -262,11 +265,12 @@ fn a_thin_major_ellipse_arc_split_at_its_joint_extrudes_with_walls_that_name_it(
     );
     let want = 0.5 * (a * b * sweep + to.to_vec().cross(from.to_vec()));
     let res = Document::default().resolution();
-    for given in [
-        vec![arc, Segment::line(joint, from)],
-        vec![Segment::line(from, joint), arc.reversed()],
+    // A joint moves the end of the segment before it, so the arc's own end is the one that is off.
+    for (given, which) in [
+        (vec![arc, Segment::line(off(t0 + sweep), from)], 0),
+        (vec![arc.reversed(), Segment::line(off(t0), to)], 0),
+        (vec![Segment::line(off(t0), to), arc.reversed()], 1),
     ] {
-        let which = given.iter().position(Segment::is_general).unwrap();
         let drawn = Region::drawn(given, Vec::new(), res).unwrap();
         let segments = drawn.region().outer().segments();
         assert_eq!(segments.len(), 3);
