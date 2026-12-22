@@ -898,12 +898,70 @@ pub fn pcurve_standing(
             return Err(worst_miss(surface, &ts, &points, i, t, miss));
         }
     }
-    let pc = match closed_form(curve, surface, &points, over)? {
+    // A circle beside a sphere's meridian and off it by more than the tolerance (cut 9.9e-6
+    // beside the pole of a ball of radius 10, within `NEAR` of the meridian's centre) is not
+    // that meridian: it goes past the pole, and its form is the chart's (PF6288).
+    let form = if beside_meridian(curve, surface, &ts, &points, tol) {
+        None
+    } else {
+        closed_form(curve, surface, &points, over)?
+    };
+    let pc = match form {
         Some(pc) => pc,
         None => on_chart(curve, surface, over, tol)?.ok_or(no_form)?,
     };
     let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
     Ok((pc, fit))
+}
+
+/// Whether `curve` is a circle [`closed_form`] would take for a meridian of the sphere
+/// `surface` ([`sphere_meridian`], within `NEAR`) but which leaves that meridian by more than
+/// `tol` over the interval of the samples `ts`, its `points` there.
+///
+/// The circle less the meridian is `f(t) = e + a cos t + b sin t`: `e` the centres' offset,
+/// `a` and `b` what the tilt and the radii leave. Between two samples `h` apart `f` is its
+/// chord to within `h^2 / 8` of its second derivative, at most `|(a, b)|`; so `|f|` is
+/// at most its largest sample plus that, over the whole interval.
+fn beside_meridian(
+    curve: &Curve,
+    surface: &Surface,
+    ts: &[f64; SAMPLES],
+    points: &[Point3; SAMPLES],
+    tol: f64,
+) -> bool {
+    let (Curve::Circle(c), Surface::Sphere(s)) = (curve, surface) else {
+        return false;
+    };
+    let axes = Axes::new(s.frame(), s.sense());
+    let (rho, r) = (c.radius().mm(), s.radius().mm());
+    let Some(d) = meridian_plane(c, &axes, NEAR) else {
+        return false;
+    };
+    // The meridian's point at `t` is `o + r (cos(alpha + s t) d + sin(alpha + s t) z)`.
+    let (alpha, turn) = in_plane(c, d, axes.z);
+    let on = |a: f64| d * fmath::cos(a) + axes.z * fmath::sin(a);
+    let at = |t: f64| on(alpha + turn.sign() * t) * r;
+    let (x, y) = (*c.frame().x(), c.frame().y().as_vec() * c.sense().sign());
+    let a = x * rho - at(0.0);
+    let b = y * rho - at(FRAC_PI_2);
+    let [first, .., last] = *ts;
+    let h = (last - first) / (SAMPLES - 1) as f64;
+    let between = h * h / 8.0 * fmath::hypot(a.length(), b.length());
+    ts.iter()
+        .zip(points)
+        .any(|(&t, &p)| (p - axes.o - at(t)).length() + between > tol)
+}
+
+/// The direction, square to the axis, of the plane through the axis that circle `c` lies in
+/// to within `near`: `None` where its plane leans off the axis, or its centre stands off the
+/// sphere's, by more (as an angle, and over its radius).
+fn meridian_plane(c: &Circle, axes: &Axes, near: f64) -> Option<Vec3> {
+    let fz = *c.frame().z();
+    let off_centre = (c.frame().origin() - axes.o).length();
+    if fz.dot(axes.z).abs() > near || off_centre > near * c.radius().mm() {
+        return None;
+    }
+    axes.z.cross(fz).normalized().map(|d| *d)
 }
 
 /// The lifting check of `pc` against `curve`'s `points` at `ts`: [`PcurveError::Inexact`] at
@@ -3058,13 +3116,7 @@ fn sphere_meridian(
     near: f64,
     slack: f64,
 ) -> Result<Option<Curve2>, PcurveError> {
-    let rho = c.radius().mm();
-    let fz = *c.frame().z();
-    let off_centre = (c.frame().origin() - axes.o).length();
-    if fz.dot(axes.z).abs() > near || off_centre > near * rho {
-        return Ok(None);
-    }
-    let Some(d) = axes.z.cross(fz).normalized() else {
+    let Some(d) = meridian_plane(c, axes, near) else {
         return Ok(None);
     };
     let (t0, t1) = (over.min(), over.max());
@@ -3087,7 +3139,7 @@ fn sphere_meridian(
             fits,
         }
     };
-    let halves = [half(*d), half(-*d)];
+    let halves = [half(d), half(-d)];
     if let Some(h) = halves.iter().find(|h| h.fits) {
         let other = azimuth(axes, h.d, ua, u);
         // Past a pole by more than `POLE_SLACK` (only under a `slack` beyond it): moved
@@ -4241,6 +4293,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// PF6288: on a sphere of radius 10, a circle whose plane passes the poles 9.9e-6 to one
+    /// side is within `NEAR` of the meridian there, and leaves it by that all along. Past the
+    /// tolerance (`5e-6`) it takes the chart's form, chosen before any is built, whichever way
+    /// the circle is off: beside the centre, or leaning past it. Within the tolerance it is
+    /// the meridian: refused where it crosses a pole, and taken from pole to pole. A true
+    /// meridian is one as before.
+    #[test]
+    fn a_circle_beside_a_meridian_takes_the_chart_past_the_tolerance() {
+        let (r, zone) = (10.0, 1e-5);
+        let sphere = Surface::Sphere(Sphere::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let section = |off: f64, lean: f64| {
+            let n = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+            let at = Frame::new(Point3::ORIGIN + n * off, n, Vec3::Y).unwrap();
+            let rho = (r * r - off * off).sqrt();
+            Curve::Circle(Circle::new(at, mm(rho), Sense::Forward).unwrap())
+        };
+        // Parameter 0 is at `y = r`, on the equator: the poles stand a quarter turn each side.
+        let whole = span(-0.3, TAU - 0.3);
+        let half = span(FRAC_PI_2, 3.0 * FRAC_PI_2);
+        let tol = res(0.5 * zone);
+        for (off, lean) in [
+            (0.51 * zone, 0.0),
+            (0.99 * zone, 0.0),
+            (-0.99 * zone, 0.0),
+            (zone, 0.0),
+            (0.0, 0.99 * zone / r),
+            (0.7 * zone, 0.1 * zone / r),
+        ] {
+            let c = section(off, lean);
+            let pc =
+                pcurve_of(&c, &sphere, whole, tol).unwrap_or_else(|e| panic!("{off} {lean}: {e}"));
+            assert!(matches!(pc, Curve2::OnChart(_)), "{off} {lean}: {pc:?}");
+            lifts(&c, &sphere, &pc, whole, r);
+        }
+        for off in [0.0, 1e-12, 0.3 * zone, 0.49 * zone] {
+            let c = section(off, 0.0);
+            let e = pcurve_of(&c, &sphere, whole, tol).unwrap_err();
+            assert!(matches!(e, PcurveError::CrossesPole { .. }), "{off}: {e}");
+            let (pc, _) = pcurve_standing(&c, &sphere, half, tol).unwrap();
+            assert!(matches!(pc, Curve2::AngleLine(_)), "{off}: {pc:?}");
+        }
+        // Beside the pole by more than the tolerance and ending there: neither the meridian
+        // nor, its angle having no value at the pole, the chart's.
+        let e = pcurve_of(&section(0.51 * zone, 0.0), &sphere, half, tol);
+        assert!(!matches!(e, Ok(Curve2::AngleLine(_))), "{e:?}");
     }
 
     /// A circle that stays off the pole by less than rounding can resolve: the walk gives

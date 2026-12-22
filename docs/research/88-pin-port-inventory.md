@@ -141818,11 +141818,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   edge 0 (PF6557); `seam_between` answers no at both, and both fail the same without this rule. The tests name them.
 - The block's mirror image, `x` in [-10, 0], less the same slab fails `Defect(Build)`, as before this change; the pin
   builds the block (PF6554, an ignored test).
-- Left (PF6288): nearer either wall than the zone both frames still refuse, located. A prototype (branch
-  area-pole-sphere-3-rims) keeps the rim's seam crossing as its own vertex and drops the pole whatever its height:
-  4 faces, 4 edges, 4 vertices, volume within 3e-8 in both frames; but the rim then passes the pole nearer than the
-  zone, and its pcurve there reads `TrimShape::Sharp`, or the writer refuses the loop. That is the pcurve writer's
-  and the check's reading of a circle by a pole (scx-brep, scx-check), not the Boolean's topology.
+- Nearer either wall than the zone: PF6288, below.
 - sampled: none. retries: none. slow-downs: two feet per overlap of a seam level with an axis-square plane face
   and at least the zone off it, and one box test per edge of the other side and of the seam's face only where the seam
   is between two walls. An edge nearer the plane (a box resting on another) is answered from its one exact height: asked with
@@ -141890,3 +141886,34 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - #32724: the pin's new `PlaneGeom::dir_to_local` is `scx_num::frame::Frame::dir_to_local`, already here; its test is
   ported (`frame.rs` `a_directions_parts_are_its_parts_along_the_axes`).
 - #32982's `height_above` landed with the PF5069 follow-up (`Endless::wide_height`); the ledger's rows say so.
+
+### PF6288 as built (12-22, area-pole-sphere-6)
+
+- Case: a ball (radius 10) less a strip whose walls are more than the reach apart, a pole within the zone of one of
+  them. In (Z, X) and (Y, Z) all such strips were refused (`PoleBetweenFaces`, or `LooseSpan` at the seam).
+- Pcurve: a circle 9.9e-6 beside the pole is within `NEAR` of the ball's meridian and was given the meridian's form,
+  which misses it by more than the tolerance; no other form was asked. `pcurve_standing` now bounds the circle less
+  the meridian over the whole interval (`beside_meridian`: the largest of its samples plus `h^2 / 8` of the second
+  derivative of `e + a cos t + b sin t`, so the centres' offset, the tilt and the radii all count) and takes the
+  chart's form up front where that is past the tolerance. Within it the meridian stands, refused across a pole and
+  ended on it, as before. Only a circle on a sphere is asked.
+- Boolean: a seam crossing within the resolution of a pole that stands between two walls is a place of its own
+  (`Contact::off_end`), not the pole. Read only for a ball's pole (`pole_of`) whose height off both walls is exact
+  and past half the zone, the walls more than the reach apart. Nearer than that, or off a tilted wall, it is still
+  refused at the pole.
+- A pole within the reach of one wall only is on that wall, as before; where the wall is over half the zone off it the
+  rim is written as the near meridian with its certified gap.
+- Limits in zones, volume within 1e-9 of the closed form; the pin (784a872481) about z, it refuses or spoils all but
+  [-0.5, 100] about y:
+  | strip | about z | about y | pin about z |
+  |---|---|---|---|
+  | [-1, 1], [-1, 0.99], [-0.99, 1] | two caps | two caps | right |
+  | [-0.99, 0.99], [-0.51, 0.51] | two caps | two caps | loses a cap |
+  | [-0.5, 3], [0.2, 1.7] | two caps | two caps | right |
+  | [-3, 0.5], [-1.7, -0.2] | two caps | two caps | refused |
+  | [-0.5, 100] | two caps | two caps | right |
+  | [-0.3, 0.8], [-0.8, 0.3] | refused at the pole | refused at the pole | loses a cap |
+- The full check passes [-1, 1], [-0.5, 100] and [-1, 0.99] about z; on the narrower ones it reads the caps as touching
+  or undecided (PF6524, an ignored test).
+- sampled: none. retries: none. slow-downs: a ball cut through its poles 2.845M to 2.877M instructions (+1.1%), a ball
+  less a corner +0.16%; blocks and drilled blocks within 0.3%. The strip at one zone about z 333M to 185M.

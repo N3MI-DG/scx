@@ -1070,11 +1070,11 @@ fn own_end<'b>(ops: Operands<'b>, side: Side, c: &Contact) -> Option<(scx_brep::
     let m = member(c, side);
     match m.on {
         On::Vertex(v) => Some((ops.of(side).vertex(v)?, 0.0)),
-        On::Edge { edge, .. } => {
+        On::Edge { edge, .. } if c.off_end != Some(side) => {
             let end = end_near(ops, side, edge, m.point)?;
             Some((end, m.point.distance(end.point())))
         }
-        On::Face { .. } => None,
+        On::Edge { .. } | On::Face { .. } => None,
     }
 }
 
@@ -1987,6 +1987,7 @@ fn joined(
         tangent: false,
         sampled: [None, None],
         banded: false,
+        off_end: None,
     })
 }
 

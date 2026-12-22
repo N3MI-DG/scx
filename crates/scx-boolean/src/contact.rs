@@ -36,8 +36,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Surface, curve_on_surface,
-    grown_by, intersect_curve_apart, intersect_curve_ranged, read_as,
+    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Sphere, Surface,
+    curve_on_surface, grown_by, intersect_curve_apart, intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -183,6 +183,10 @@ pub(crate) struct Contact {
     /// Whether a vertex member is held on the other side's face past its own coincidence,
     /// at its measured distance, because both lie in a plane band (`vf`, PF3261, PF3262).
     pub(crate) banded: bool,
+    /// The side whose edge member crosses here within coincidence of an end of its edge, a
+    /// ball's pole that is on neither of the two walls it stands between ([`between_faces`],
+    /// PF6288): the crossing is a place of its own, never that end.
+    pub(crate) off_end: Option<Side>,
 }
 
 impl Contact {
@@ -198,7 +202,16 @@ impl Contact {
             tangent,
             sampled: [None, None],
             banded: false,
+            off_end: None,
         }
+    }
+
+    /// The contact, its member of `side` a crossing off its edge's end where `off`.
+    const fn off_end_where(mut self, off: bool, side: Side) -> Self {
+        if off {
+            self.off_end = Some(side);
+        }
+        self
     }
 
     /// The contact, held in a plane band where `banded` (see its `banded`).
@@ -2432,25 +2445,9 @@ fn pole_apart(
     if matches!(other.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
         return Ok(false);
     }
-    let body = ops.of(side);
-    let Some(vx) = body.vertex(v) else {
+    let Some((k, p)) = pole_of(ops.of(side), v) else {
         return Ok(false);
     };
-    if !vx
-        .edges()
-        .any(|e| matches!(e.shape(), EdgeShape::Collapsed))
-    {
-        return Ok(false);
-    }
-    let walls = walls_at(body, v);
-    let mut spheres = walls.iter().map(|&g| body.face(g).map(Face::surface));
-    let Some(Some(Surface::Sphere(k))) = spheres.next() else {
-        return Ok(false);
-    };
-    if !spheres.all(|w| matches!(w, Some(Surface::Sphere(x)) if x == k)) {
-        return Ok(false);
-    }
-    let p = vx.point();
     // The foot the caller holds (the vertex's, or an end hit's uv on the face itself), else
     // one more.
     let (uv, at) = if let Some(uv) = known {
@@ -2522,6 +2519,27 @@ fn pole_apart(
     near_face(other, side.other(), q, reach, budget, stop)
 }
 
+/// The sphere `v` is a pole of, and its point: a collapsed edge ends there and every face
+/// about it is on that one sphere. `None` for any other vertex, a cone's apex and a torus's
+/// pole among them (not smooth).
+fn pole_of(body: &Brep, v: VertexId) -> Option<(&Sphere, Point3)> {
+    let vx = body.vertex(v)?;
+    if !vx
+        .edges()
+        .any(|e| matches!(e.shape(), EdgeShape::Collapsed))
+    {
+        return None;
+    }
+    let walls = walls_at(body, v);
+    let mut spheres = walls.iter().map(|&g| body.face(g).map(Face::surface));
+    let Some(Some(Surface::Sphere(k))) = spheres.next() else {
+        return None;
+    };
+    spheres
+        .all(|w| matches!(w, Some(Surface::Sphere(x)) if x == k))
+        .then(|| (k, vx.point()))
+}
+
 /// [`between_faces`]'s witness on a face: the pole's foot, its height off the face where
 /// known exactly ([`clearance`]), the normal turned to the pole, and the bend bound.
 type Witness = (Point3, Option<f64>, Vec3, f64);
@@ -2541,12 +2559,14 @@ type Witness = (Point3, Option<f64>, Vec3, f64);
 /// opposed, or a foot within the reach of the other's plane), is not between them. A NURBS
 /// or procedural face has no bound read: never between.
 ///
-/// Between two such faces, the pole is on neither only where it stands, proved, at least
-/// the zone (the resolution) from both ([`clearance`]): it goes with the gap, and a rim crossing the sphere's
-/// seam within the resolution of the pole keeps the pole as that crossing, the other rim
-/// the zone from it (the strip `|x| < d`, `d` the resolution: two clean caps). Nearer to
-/// either face, the seam's crossing and the other rim come within the zone of each other
-/// at the pole, which no placement of the two caps keeps apart: refused,
+/// Between two such faces, the pole is on neither, and goes with the gap: a rim crossing the
+/// sphere's seam within the resolution of the pole crosses it at a place of its own
+/// ([`Contact`]'s `off_end`), so the two rims stand the faces' own distance apart, more than
+/// the reach (PF6288). That is read only where the pole's height off each face is known
+/// exactly ([`clearance`]) and is more than half the zone, the tolerance pcurves are written
+/// to: a rim nearer the pole than that has no pcurve apart from the pole
+/// (`scx_surface::pcurve_of` reads it through the pole). Nearer to either face, or off a face
+/// whose height has no bound here (a tilted wall), it is refused,
 /// [`BooleanUnsupported::PoleBetweenFaces`], located at the pole.
 ///
 /// # Errors
@@ -2582,7 +2602,7 @@ fn between_faces(
 
 /// PF6281: whether the whole seam `ed` of `side`, within `reach` of the plane face `other`,
 /// stands between it and a second face of the same side, as [`between_at`] reads a pole:
-/// at least the zone from both, it is on neither. Decided for the edge as one at its middle,
+/// clear of both, it is on neither. Decided for the edge as one at its middle,
 /// which stands for every point of it where all of these hold:
 ///
 /// - it is a seam: both its uses are of one face, one in each sense, so that face goes on
@@ -2637,8 +2657,8 @@ fn seam_between(
     let p = curve.point(interval.mid());
     // Nearer `other` than [`between_at`] calls clear: decided from the one height, no foot
     // taken (an edge lying on the plane, a box resting on another, asks nothing more).
-    let clear = ops.a.resolution().zone().mm().max(acc);
-    if clearance(other.surface(), p).is_none_or(|h| h < clear) {
+    let clear = ops.a.resolution().approx().mm().max(acc);
+    if clearance(other.surface(), p).is_none_or(|h| h <= clear) {
         return Ok(false);
     }
     if between_at(ops, side, p, acc, other, reach, budget, stop)? != Between::Clear {
@@ -2663,9 +2683,9 @@ fn seam_between(
 enum Between {
     /// Not between `other` and a second face.
     No,
-    /// Between them, at least the zone from both.
+    /// Between them, and proved farther from both than pcurves are written to.
     Clear,
-    /// Between them, nearer either than the zone.
+    /// Between them, nearer either than that, or not proved farther.
     Near,
 }
 
@@ -2717,12 +2737,12 @@ fn between_at(
     let Some((at, h, n, k)) = witness(other, budget)? else {
         return Ok(Between::No);
     };
-    // The other rim stands at least its foot's height from the pole kept as a seam
-    // crossing: clean only where that height, known exactly ([`clearance`]), is at least what
-    // the result's check allows two vertices to be apart and still one: the zone, or the
-    // pole's recorded accuracy where wider. No rounding of copies is spent as clearance
-    // (review zzRC: it grew with the cutter's size and admitted strips a hair narrower).
-    let clear = ops.a.resolution().zone().mm().max(acc);
+    // Each rim stands its face's height from the pole, and has a pcurve of its own beside it
+    // only past the tolerance pcurves are written to, or the pole's recorded accuracy where
+    // wider. The rims' distance from each other is the faces', past the reach (below), so
+    // neither height need be the zone. The heights are exact ([`clearance`]): no rounding of
+    // copies is spent as clearance (review zzRC: it grew with the cutter's size).
+    let clear = ops.a.resolution().approx().mm().max(acc);
     for g in ops.of(fside).faces() {
         if g.id() == other.id() {
             continue;
@@ -2737,7 +2757,7 @@ fn between_at(
         if (gat - at).dot(n) - bent <= reach || (at - gat).dot(gn) - bent <= reach {
             continue;
         }
-        if h.zip(gh).is_some_and(|(h, gh)| h.min(gh) >= clear) {
+        if h.zip(gh).is_some_and(|(h, gh)| h.min(gh) > clear) {
             return Ok(Between::Clear);
         }
         return Ok(Between::Near);
@@ -3611,6 +3631,18 @@ fn ef(
                     on: On::Edge { edge: e, t },
                     point,
                 };
+                // PF6288: a seam's crossing beside a pole that goes with the gap it stands in
+                // is no meeting with the pole.
+                // perf: per crossing, whether an end is a sphere's pole; the feet only for a pole
+                // within the reach of the crossing.
+                let mut off_end = false;
+                if end.is_none() {
+                    for v in ed.ends() {
+                        off_end |= pole_of(ops.of(side), v)
+                            .is_some_and(|(_, q)| q.distance(point) <= reach)
+                            && between_faces(ops, side, v, fc, reach, budget, stop)?;
+                    }
+                }
                 match near {
                     // The vertex tests answer there, and say nothing of a touch: a tangent
                     // hit at the vertex is a touching contact with it, so the merged point
@@ -3655,6 +3687,7 @@ fn ef(
                             )
                             .owing(owed, fside, edge)
                             .owing(touch, side, e)
+                            .off_end_where(off_end, side)
                         }));
                     }
                     Near::Clear if s == UvSide::Inside => contacts.push(
@@ -3668,7 +3701,8 @@ fn ef(
                             reach,
                             tangent,
                         )
-                        .owing(touch, side, e),
+                        .owing(touch, side, e)
+                        .off_end_where(off_end, side),
                     ),
                     // A hit past the face's uv box by up to the reach has its uv clamped
                     // onto the box's side (`intersect_curve`), which reads `Near` the rim

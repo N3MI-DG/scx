@@ -5531,8 +5531,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a ball of radius 10 about z less the slab `|x| < 9.9e-6` (y and z limits +-20).
 - Truth (closed form): two caps, 4188.783984432937.
 - solidcore (pin 784a872481, fixes on): 2094.391992216, 2 faces, valid (`CheckLevel::All`): the other cap is lost. Right with either limit at 1e-5 ([-0.99, 1] and [-1, 0.99] zones), and at `|x| < 1e-5`. The ball about y is refused at all of these: `pin-pole-strip-beside-refused`.
-- scx: refused, located at the pole (`PoleBetweenFaces`, PF6219); building it is PF6288.
-- Row: PF6288. Seen: pin 784a872481.
+- scx (PF6288): two caps, 4 faces, two solids, the closed form within 1e-9. The full check still reports the caps as touching (PF6524).
+- Row: none (scx right). Seen: pin 784a872481.
 
 ### `pin-pole-strip-beside-refused`
 
@@ -5540,8 +5540,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a ball of radius 10 about y, its seam the meridian in `x = 0`, less the slab `|x| < 1e-5` (y and z limits +-20); also the slabs [-0.99, 0.99], [-0.99, 1] and [-1, 0.99] in units of 1e-5.
 - Truth (closed form): two caps; at `|x| < 1e-5` 4188.783921601083.
 - solidcore (pin 784a872481, fixes on): refused, status 1001 at `|x| < 1e-5`, `NotSolid` at the other three. Right at `|x| < 1e-3`.
-- scx: `|x| < 1e-5` builds two caps, Full clean, the closed form within 1e-9 (PF6281); the other three are refused, located at the pole (`PoleBetweenFaces`), row PF6288.
-- Row: none for `|x| < 1e-5` (scx right); PF6288 for the rest. Seen: pin 784a872481.
+- scx: `|x| < 1e-5` builds two caps, Full clean, the closed form within 1e-9 (PF6281); the other three build two caps within 1e-9 of the closed form (PF6288), the full check held up by PF6524.
+- Row: none (scx right). Seen: pin 784a872481.
 
 ### `pin-slit-rim-chamfer-run-on-refused`
 
