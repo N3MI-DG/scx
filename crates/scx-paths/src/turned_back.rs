@@ -23,10 +23,21 @@
 //!   one height are one point, and the track's direction over the stretch holding both stays
 //!   within a half turn: it advances along some direction and never comes back.
 //!
+//! A path taken as lying in a plane may leave it by the rounding of its coordinates
+//! (`bend::one_plane`), which far from the origin is more than the zone. So nothing above is
+//! read as exact: [`Leaves`] bounds how far a carried point is from where the flat motion puts
+//! it, and [`Part::strays`] how far its velocity is, and every comparison allows for them. The
+//! heights differ by more than the first. A section is crossed, or a direction kept, by the
+//! flat velocity widened by the second. On a stretch of outline whose height only rises, two
+//! points that come to one place lie as far apart as the leftover climb between their
+//! sections, times the most the outline runs for its rise: the track must gain more than that.
+//! A joint the path takes as smooth is one here too: its step is within the zone.
+//!
 //! What none of them settles is halved. Each end's section is held clear of the walls the same
 //! way, and of the other end's. Every quantity is an interval over the whole part, so no
 //! sample decides. What stays unsettled at the least part, or past [`MOST_PAIRS`], is not
-//! proved clear, and the sweep is refused as undecided.
+//! proved clear, and the sweep is refused as undecided. All of it is charged to the
+//! operation's budget and polls its stop, which end the operation, not the question.
 //!
 //! That two walls do meet is shown by bounds too (`Walls::meets`). Take a stretch `Q` of the
 //! outline higher within than at both its ends (or lower). At every height just under its top
@@ -38,12 +49,14 @@
 //! tracks and the strip's two ends one simple closed curve, the strip would cover its inside
 //! with one sense, so they are not: a track meets the other, or itself, or an end. The ends
 //! shrink to a point as the height nears the top (or the top is flat, and its own wall is
-//! folded over itself), so walls meet.
+//! folded over itself), so walls meet. It is read only where the path leaves its plane by less
+//! than the zone, so that the walls meet to the resolution.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_curve::{Curve, Curve2};
-use scx_num::budget::Budget;
+use scx_curve::{Curve, Curve2, PropertyError};
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -77,6 +90,45 @@ struct Part {
     at: [Ivl; 2],
     turn: Ivl,
     bend: Ivl,
+    /// Its height over the start, along the plane's normal: 0 for a path in the plane.
+    rise: Ivl,
+    /// The most its tangent climbs out of the plane, per unit along it, and the most that
+    /// changes per unit.
+    lift: f64,
+    climb: f64,
+    /// The most the tangent turns in it, whichever way.
+    round: f64,
+}
+
+impl Part {
+    /// How far the velocity of a carried point, per unit of path along the plane, may be from
+    /// the flat motion's. The tangent `T` adds its `lift`; the frame turns at `T x T'`, which is
+    /// within `bend lift + climb` of the flat `bend B`, on an arm that is within the tilt of
+    /// the flat one.
+    fn strays(&self, by: &Leaves) -> f64 {
+        let bend = self.bend.mag();
+        (self.lift + by.arm * (bend * (self.lift + by.tilt) + self.climb)) * (1.0 + gamma(16))
+    }
+}
+
+/// How far the carried profile may be from its flat motion, which turns it about the plane's
+/// normal `B` and keeps its heights, on a path that leaves the plane.
+///
+/// Let the tangent climb out of the plane by an angle at most `e`. The least turn that takes
+/// the flat tangent to it is at most `e`, there and at the start. Followed by it, the flat
+/// frame carries the tangent as the path's own frame does, and turns about it at `sin e` or
+/// less per unit of the flat tangent's turn, where the path's does not turn. So the two frames
+/// differ by at most `tilt = e (2 + turn)`, `turn` the tangent's whole turn.
+#[derive(Debug, Clone, Copy, Default)]
+struct Leaves {
+    /// The most between the two frames, as an angle.
+    tilt: f64,
+    /// The profile's farthest point from the path's start.
+    arm: f64,
+    /// The most the heights of two carried points differ from their heights in the profile.
+    height: f64,
+    /// The most two carried points move along the plane from where the flat motion puts them.
+    side: f64,
 }
 
 /// A part of the outline: a stretch of one segment's curve.
@@ -93,6 +145,8 @@ struct Held {
     w: [Ivl; 2],
     y: Ivl,
     slope: Ivl,
+    /// The most the curve runs for its height's change, where its height keeps changing.
+    grade: f64,
 }
 
 /// One segment of the outline.
@@ -102,13 +156,89 @@ struct Side {
     hi: f64,
     /// Whether the curve runs as the loop does.
     ahead: bool,
-    /// The side that follows it round its loop.
-    next: usize,
+    /// The side that follows it: an open chain's last has none.
+    next: Option<usize>,
+}
+
+/// A free-form piece of the path as a curve, moved by `-from`.
+struct Span {
+    curve: Curve,
+    from: Vec3,
+    /// The most a control point is rounded by the move, and the degree.
+    pad: f64,
+    degree: u32,
+}
+
+impl Span {
+    /// The piece moved to the path's start where its weights are all 1: its coordinates' own
+    /// size is then not in its enclosures.
+    fn new(ctrl: &[[f64; 4]], p0: Point3) -> Option<Self> {
+        let degree = u32::try_from(ctrl.len().checked_sub(1)?).ok()?;
+        if ctrl.iter().any(|&[.., w]| w != 1.0) {
+            return Some(Self {
+                curve: curve_of(ctrl)?,
+                from: p0 - Point3::ORIGIN,
+                pad: 0.0,
+                degree,
+            });
+        }
+        let moved: Vec<[f64; 4]> = ctrl
+            .iter()
+            .map(|&[x, y, z, w]| [x - p0.x, y - p0.y, z - p0.z, w])
+            .collect();
+        let size = moved
+            .iter()
+            .flat_map(|&[x, y, z, _]| [x.abs(), y.abs(), z.abs()])
+            .fold(0.0, f64::max);
+        Some(Self {
+            curve: curve_of(&moved)?,
+            from: Vec3::ZERO,
+            pad: gamma(4) * size,
+            degree,
+        })
+    }
+}
+
+/// Why the walls were not read to an end.
+enum Halt {
+    /// Something has no enclosure, or there are too many pairs: undecided.
+    Unread,
+    /// The operation's budget ran out or its caller stopped it.
+    Ended(PropertyError),
+}
+
+/// The operation's budget and stop.
+struct Work<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    /// The pairs looked at.
+    seen: u64,
+}
+
+impl Work<'_> {
+    fn charge(&mut self, units: usize) -> Result<(), Halt> {
+        self.budget
+            .charge(units as u64)
+            .map_err(|e| Halt::Ended(PropertyError::Exhausted(e)))?;
+        self.stop
+            .check()
+            .map_err(|_| Halt::Ended(PropertyError::Stopped))
+    }
+
+    /// One pair more, of `units`.
+    fn pair(&mut self, units: usize) -> Result<(), Halt> {
+        self.charge(units)?;
+        self.seen += 1;
+        if self.seen > MOST_PAIRS {
+            return Err(Halt::Unread);
+        }
+        Ok(())
+    }
 }
 
 struct Walls {
     segs: Vec<PathSeg>,
-    curves: Vec<Option<Curve>>,
+    spans: Vec<Option<Span>>,
     parts: Vec<Part>,
     sides: Vec<Side>,
     /// The start's place, the start tangent `U`, `B x U` and `B`.
@@ -120,6 +250,9 @@ struct Walls {
     ey: [f64; 3],
     /// The angle from the tangent to the section's normal, turned to face along the path.
     lean: f64,
+    /// The part of the section's normal in the path's plane.
+    across: f64,
+    leaves: Leaves,
     zone: f64,
 }
 
@@ -168,6 +301,15 @@ fn turned(a: Ivl) -> [Ivl; 2] {
     [about(fmath::cos(mid)), about(fmath::sin(mid))]
 }
 
+fn widened(a: Ivl, by: f64) -> Ivl {
+    Ivl::checked(a.lo - by, a.hi + by)
+}
+
+/// The vector `d` along `x`.
+fn read(x: Vec3, [dx, dy, dz]: [Ivl; 3]) -> Ivl {
+    dx * Ivl::from(x.x) + dy * Ivl::from(x.y) + dz * Ivl::from(x.z)
+}
+
 fn apart(a: [Ivl; 2], b: [Ivl; 2], by: f64) -> bool {
     let [ax, ay] = a;
     let [bx, by_] = b;
@@ -178,13 +320,24 @@ fn apart(a: [Ivl; 2], b: [Ivl; 2], by: f64) -> bool {
 impl Walls {
     fn new(
         segs: &[PathSeg],
-        loops: &[&[Segment]],
+        (loops, closed): (&[&[Segment]], bool),
         plane: &Frame,
         normal: Vec3,
         (p0, t0): (Point3, Vec3),
         zone: f64,
-    ) -> Option<Self> {
-        let axes = [t0, normal.cross(t0), normal];
+        work: &mut Work<'_>,
+    ) -> Result<Self, Halt> {
+        // each side with itself and every other: more than the search takes is not begun
+        let count: usize = loops.iter().map(|l| l.len()).sum();
+        work.charge(count)?;
+        if (count as u64).saturating_mul(count as u64 + 1) / 2 > MOST_PAIRS {
+            return Err(Halt::Unread);
+        }
+        let along = (t0 - normal * normal.dot(t0))
+            .normalized()
+            .ok_or(Halt::Unread)?
+            .as_vec();
+        let axes = [along, normal.cross(along), normal];
         let read = |v: Vec3| axes.map(|a| a.dot(v));
         let n = read(plane.z().as_vec());
         let [nu, nv, _] = if n[0] < 0.0 { n.map(|c| -c) } else { n };
@@ -192,24 +345,29 @@ impl Walls {
         for chain in loops {
             let first = sides.len();
             for (i, s) in chain.iter().enumerate() {
-                let (curve, over) = s.to_curve().ok()?;
+                let (curve, over) = s.to_curve().map_err(|_| Halt::Unread)?;
                 let from = curve.point(over.min());
                 let ahead = from.distance(s.start()) <= from.distance(s.end());
+                let next = if i + 1 < chain.len() {
+                    Some(first + i + 1)
+                } else {
+                    closed.then_some(first)
+                };
                 sides.push(Side {
                     curve,
                     lo: over.min(),
                     hi: over.max(),
                     ahead,
-                    next: first + (i + 1) % chain.len(),
+                    next,
                 });
             }
         }
         let mut walls = Self {
             segs: segs.to_vec(),
-            curves: segs
+            spans: segs
                 .iter()
                 .map(|s| match s {
-                    PathSeg::Bezier(b) => curve_of(b.ctrl()),
+                    PathSeg::Bezier(b) => Span::new(b.ctrl(), p0),
                     _ => None,
                 })
                 .collect(),
@@ -221,30 +379,90 @@ impl Walls {
             ex: read(plane.x().as_vec()),
             ey: read(plane.y().as_vec()),
             lean: fmath::atan2(nv, nu),
+            across: fmath::hypot(nu, nv) * (1.0 - gamma(16)),
+            leaves: Leaves::default(),
             zone,
         };
         let mut near = 0.0;
         for piece in 0..segs.len() {
+            // a free-form piece's enclosure is charged by its degree, as a curve's search is
+            let degree = walls
+                .spans
+                .get(piece)
+                .and_then(Option::as_ref)
+                .map_or(0, |s| s.degree as usize);
             for k in 0..PARTS {
+                work.charge(((degree + 1) * (degree + 1)).div_ceil(16))?;
                 let at = |k: u32| piece as f64 + f64::from(k) / f64::from(PARTS);
-                let part = walls.part(at(k), at(k + 1), near)?;
+                let part = walls.part(at(k), at(k + 1), near).ok_or(Halt::Unread)?;
                 near = part.turn.mid();
                 walls.parts.push(part);
             }
         }
-        Some(walls)
+        walls.leaves = walls.leaving().ok_or(Halt::Unread)?;
+        Ok(walls)
+    }
+
+    /// How far the path's leaving its plane may move the carried profile ([`Leaves`]).
+    fn leaving(&self) -> Option<Leaves> {
+        let mut arm = 0.0_f64;
+        for side in 0..self.sides.len() {
+            let h = self.held(self.whole(side)?)?;
+            let [x, y] = h.w;
+            let far = (x.square() + y.square() + h.y.square()).sqrt();
+            arm = arm.max(far.hi);
+        }
+        let (mut lift, mut round) = (0.0_f64, 0.0_f64);
+        let mut rise: Option<Ivl> = None;
+        for p in &self.parts {
+            lift = lift.max(p.lift);
+            round += p.round;
+            rise = Some(rise.map_or(p.rise, |r| r.hull(p.rise)));
+        }
+        // the step at each joint, under the hull of the tangents either side of it
+        for (a, b) in self.parts.iter().zip(self.parts.iter().skip(1)) {
+            if b.lo.fract() == 0.0 {
+                let both = a.turn.hull(b.turn);
+                round += both.hi - both.lo;
+            }
+        }
+        let rise = rise?;
+        let tilt = lift * (2.0 + round) * (1.0 + gamma(64));
+        let side = 2.0 * tilt * arm * (1.0 + gamma(8));
+        let height = (rise.hi - rise.lo + side) * (1.0 + gamma(8));
+        (tilt < 0.5 && height.is_finite()).then_some(Leaves {
+            tilt,
+            arm,
+            height,
+            side,
+        })
+    }
+
+    /// The whole of a side.
+    fn whole(&self, side: usize) -> Option<Cell> {
+        let s = self.sides.get(side)?;
+        Some(Cell {
+            side,
+            lo: s.lo,
+            hi: s.hi,
+        })
+    }
+
+    /// The units a pair is charged: its stretches are looked for among all the path's parts.
+    fn unit(&self) -> usize {
+        1 + self.segs.len()
     }
 
     /// The path over `lo` to `hi`, within one piece, its tangent's angle lifted near `near`.
     fn part(&self, lo: f64, hi: f64, near: f64) -> Option<Part> {
         let piece = (lo.floor() as usize).min(self.segs.len().checked_sub(1)?);
         let (a, b) = (lo - piece as f64, hi - piece as f64);
-        let [u, v, _] = self.axes;
+        let [u, v, n] = self.axes;
         let spot = |p: Point3| {
             let d = p - self.p0;
             [d.dot(u), d.dot(v)]
         };
-        let (at, turn, bend) = match *self.segs.get(piece)? {
+        let (at, turn, bend, [rise, lift, climb, round]) = match *self.segs.get(piece)? {
             PathSeg::Line { a: from, b: to } => {
                 let d = to - from;
                 let (p, q) = (spot(from.lerp(to, a)), spot(from.lerp(to, b)));
@@ -253,7 +471,26 @@ impl Walls {
                     Some(Ivl::checked(p.min(q), p.max(q)))
                 };
                 let turn = angle(Ivl::from(d.dot(u)), Ivl::from(d.dot(v)))?;
-                ([over(0)?, over(1)?], turn, Ivl::from(0.0))
+                let d = [(from.x, to.x), (from.y, to.y), (from.z, to.z)]
+                    .map(|(p, q)| Ivl::from(q) - Ivl::from(p));
+                let run = (read(u, d).square() + read(v, d).square()).sqrt();
+                let up = |p: Point3, x: f64| {
+                    let d = [(self.p0.x, p.x), (self.p0.y, p.y), (self.p0.z, p.z)]
+                        .map(|(p, q)| Ivl::from(q) - Ivl::from(p));
+                    read(n, d) * Ivl::from(x)
+                };
+                let height = |x: f64| up(from, 1.0 - x) + up(to, x);
+                (
+                    [over(0)?, over(1)?],
+                    turn,
+                    Ivl::from(0.0),
+                    [
+                        height(a).hull(height(b)),
+                        read(n, d) / run,
+                        Ivl::from(0.0),
+                        Ivl::from(0.0),
+                    ],
+                )
             }
             PathSeg::Arc {
                 a: from,
@@ -261,7 +498,6 @@ impl Walls {
                 axis,
                 angle: sweep,
             } => {
-                let [_, _, n] = self.axes;
                 let sweep = if axis.dot(n) < 0.0 { -sweep } else { sweep };
                 let [cu, cv] = spot(centre);
                 let d = from - centre;
@@ -278,40 +514,72 @@ impl Walls {
                 } else {
                     bend
                 };
-                ([sum(r * c, cu), sum(r * s, cv)], sum(round, quarter), bend)
+                // the arc's plane, tilted off the path's by the rounding of its axis
+                let tilt = 2.0 * axis.cross(n).length() / axis.length() + gamma(16);
+                (
+                    [sum(r * c, cu), sum(r * s, cv)],
+                    sum(round, quarter),
+                    bend,
+                    [
+                        widened(
+                            Ivl::from(n.dot(from - self.p0)),
+                            2.0 * tilt * radius + gamma(8) * (from - self.p0).length(),
+                        ),
+                        Ivl::from(tilt),
+                        Ivl::from(2.0 * tilt / radius),
+                        Ivl::from(sweep.abs() * (b - a) * (1.0 + gamma(8))),
+                    ],
+                )
             }
             PathSeg::Bezier(_) => {
-                let curve = self.curves.get(piece)?.as_ref()?;
+                let span = self.spans.get(piece)?.as_ref()?;
                 // the second derivative centred on the third: its plain hull is the whole span's,
                 // which reads a bend's tightest curvature all along the span
-                let jet = curve.enclose_jet2_hull_centred(Ivl::new(a, b));
-                let along = |x: Vec3, d: [Ivl; 3]| {
-                    let [dx, dy, dz] = d;
-                    dx * Ivl::from(x.x) + dy * Ivl::from(x.y) + dz * Ivl::from(x.z)
-                };
+                let jet = span.curve.enclose_jet2_hull_centred(Ivl::new(a, b));
                 let p = [
-                    sum(jet.point.x, -self.p0.x),
-                    sum(jet.point.y, -self.p0.y),
-                    sum(jet.point.z, -self.p0.z),
-                ];
+                    sum(jet.point.x, -span.from.x),
+                    sum(jet.point.y, -span.from.y),
+                    sum(jet.point.z, -span.from.z),
+                ]
+                .map(|x| widened(x, span.pad));
+                // a derivative is the control points' differences, times the degree each time
+                let once = 2.0 * f64::from(span.degree);
                 let [d1, d2] = jet.d.map(|d| [d.x, d.y, d.z]);
-                let (x1, y1) = (along(u, d1), along(v, d1));
-                let (x2, y2) = (along(u, d2), along(v, d2));
-                let speed = (x1.square() + y1.square()).sqrt();
+                let d1 = d1.map(|x| widened(x, once * span.pad));
+                let d2 = d2.map(|x| widened(x, once * once * span.pad));
+                let (x1, y1, z1) = (read(u, d1), read(v, d1), read(n, d1));
+                let (x2, y2, z2) = (read(u, d2), read(v, d2), read(n, d2));
+                let square = x1.square() + y1.square();
+                let speed = square.sqrt();
                 if !speed.is_positive() {
                     return None;
                 }
                 let bend = (x1 * y2 - y1 * x2) / (speed * speed * speed);
-                ([along(u, p), along(v, p)], angle(x1, y1)?, bend)
+                (
+                    [read(u, p), read(v, p)],
+                    angle(x1, y1)?,
+                    bend,
+                    [
+                        read(n, p),
+                        z1 / speed,
+                        (z2 * square - z1 * (x1 * x2 + y1 * y2)) / (square * square),
+                        bend * speed * Ivl::checked(b - a, b - a),
+                    ],
+                )
             }
             PathSeg::Helix { .. } => return None,
         };
-        bend.is_finite().then_some(Part {
+        let read = [bend, rise, lift, climb, round];
+        read.iter().all(|x| x.is_finite()).then_some(Part {
             lo,
             hi,
             at,
             turn: lifted(turn, near),
             bend,
+            rise,
+            lift: lift.mag(),
+            climb: climb.mag(),
+            round: round.mag(),
         })
     }
 
@@ -353,16 +621,19 @@ impl Walls {
             Some(if from { sum(r, *self.at.get(i)?) } else { r })
         };
         let (x, y) = (jet.point.x, jet.point.y);
+        let slope = read(2, d.x, d.y, false)?;
+        let speed = (d.x.square() + d.y.square()).sqrt();
         Some(Held {
             w: [read(0, x, y, true)?, read(1, x, y, true)?],
             y: read(2, x, y, true)?,
-            slope: read(2, d.x, d.y, false)?,
+            slope,
+            grade: speed.hi / slope.mig() * (1.0 + gamma(16)),
         })
     }
 
     /// The outline from `a` to `b` where they are one stretch of it whose height only rises or
-    /// only falls.
-    fn one_way_up(&self, a: Cell, b: Cell) -> Option<[Ivl; 2]> {
+    /// only falls, and the most it runs for its height's change there.
+    fn one_way_up(&self, a: Cell, b: Cell) -> Option<([Ivl; 2], f64)> {
         let steady = |h: &Held| h.slope.lo > 0.0 || h.slope.hi < 0.0;
         if a.side == b.side {
             let h = self.held(Cell {
@@ -371,12 +642,12 @@ impl Walls {
                 hi: a.hi.max(b.hi),
             })?;
             if steady(&h) {
-                return Some(h.w);
+                return Some((h.w, h.grade));
             }
         }
         for (a, b) in [(a, b), (b, a)] {
             let (s, t) = (self.sides.get(a.side)?, self.sides.get(b.side)?);
-            if s.next != b.side || (a.side == b.side && a == b) {
+            if s.next != Some(b.side) || (a.side == b.side && a == b) {
                 continue;
             }
             // `a` on to its side's end, `b` back to its side's start
@@ -395,19 +666,22 @@ impl Walls {
             let up = |h: &Held, ahead: bool| (h.slope.lo > 0.0) == ahead;
             if steady(&h) && steady(&k) && up(&h, s.ahead) == up(&k, t.ahead) {
                 let ([hx, hy], [kx, ky]) = (h.w, k.w);
-                return Some([hx.hull(kx), hy.hull(ky)]);
+                return Some(([hx.hull(kx), hy.hull(ky)], h.grade.max(k.grade)));
             }
         }
         None
     }
 
-    /// The directions of the tracks of the offsets `w` over `parts`, from the start tangent.
-    fn directions(&self, w: [Ivl; 2], parts: &[Part]) -> Option<Ivl> {
+    /// The directions of the tracks of the offsets `w` over `parts`, from the start tangent,
+    /// of every velocity within `by` of the flat motion's.
+    fn directions(&self, w: [Ivl; 2], parts: &[Part], by: impl Fn(&Part) -> f64) -> Option<Ivl> {
         let [wx, wy] = w;
         let mut near = self.lean;
         let mut all: Option<Ivl> = None;
         for p in parts {
-            let a = lifted(angle(Ivl::from(1.0) - p.bend * wy, p.bend * wx)?, near);
+            let by = by(p);
+            let (ahead, aside) = (Ivl::from(1.0) - p.bend * wy, p.bend * wx);
+            let a = lifted(angle(widened(ahead, by), widened(aside, by))?, near);
             near = a.mid();
             let a = a + p.turn;
             all = Some(all.map_or(a, |b| b.hull(a)));
@@ -416,9 +690,18 @@ impl Walls {
     }
 
     /// Whether the offsets `w` cross every section over `parts` the way the path does.
+    ///
+    /// The flat velocity `v` crosses a section at `across |v| cos` of the angle to its normal's
+    /// part in the plane; the true one's crossing is within `strays`, and the section's tilt
+    /// times its size, of that.
     fn crosses_one_way(&self, w: [Ivl; 2], parts: &[Part]) -> bool {
         let turn = parts.iter().map(|p| p.turn).reduce(Ivl::hull);
-        let (Some(turn), Some(d)) = (turn, self.directions(w, parts)) else {
+        let by = |p: &Part| {
+            let strays = p.strays(&self.leaves);
+            let speed = 1.0 + p.bend.mag() * self.leaves.arm + strays;
+            (strays + self.leaves.tilt * speed) / self.across * (1.0 + gamma(16))
+        };
+        let (Some(turn), Some(d)) = (turn, self.directions(w, parts, by)) else {
             return false;
         };
         let normal = sum(turn, self.lean);
@@ -439,21 +722,32 @@ impl Walls {
 
     fn pair_clear(&self, (a, b): (Cell, Cell), (s, t): ([f64; 2], [f64; 2])) -> Option<bool> {
         let (h, k) = (self.held(a)?, self.held(b)?);
-        if h.y.hi < k.y.lo || k.y.hi < h.y.lo {
+        let off = self.leaves;
+        if h.y.hi + off.height < k.y.lo || k.y.hi + off.height < h.y.lo {
             return Some(true);
         }
         let ([s0, s1], [t0, t1]) = (s, t);
         let near = Self::track(h.w, &self.over(s0, s1)?)?;
-        if apart(near, Self::track(k.w, &self.over(t0, t1)?)?, self.zone) {
+        if apart(
+            near,
+            Self::track(k.w, &self.over(t0, t1)?)?,
+            self.zone + off.side,
+        ) {
             return Some(true);
         }
         let both = self.over(s0.min(t0), s1.max(t1))?;
         if self.crosses_one_way(h.w, &both) || self.crosses_one_way(k.w, &both) {
             return Some(true);
         }
-        Some(self.one_way_up(a, b).is_some_and(|w| {
-            self.directions(w, &both)
-                .is_some_and(|d| d.hi - d.lo < PI - ANGLE_SLACK)
+        Some(self.one_way_up(a, b).is_some_and(|(w, grade)| {
+            // points `d` apart on the outline that come to one height climbed `d / grade`
+            // less the tilt of `d` between their sections, by the stray velocity alone
+            let kept = 1.0 - off.tilt * grade;
+            let by = |p: &Part| p.strays(&off) * (1.0 + grade / kept) * (1.0 + gamma(16));
+            kept > 0.0
+                && self
+                    .directions(w, &both, by)
+                    .is_some_and(|d| d.hi - d.lo < PI - ANGLE_SLACK)
         }))
     }
 
@@ -482,23 +776,31 @@ impl Walls {
             return false;
         };
         let ([c, s], [x, y], [ox, oy], [px, py]) = (turned(turn), walls, own, at);
-        let off = |v: Ivl, from: Ivl| v.lo > from.hi + self.zone || v.hi < from.lo - self.zone;
-        off((x - ox) * c + (y - oy) * s, Ivl::from(0.0)) || off((y - py) * c - (x - px) * s, along)
+        let off = |v: Ivl, from: Ivl, by: f64| v.lo > from.hi + by || v.hi < from.lo - by;
+        // off the true section's plane by `across` of what it is off the flat one's, less what
+        // the leftover motion and the section's tilt take from it
+        let (leaves, dx, dy) = (self.leaves, x - ox, y - oy);
+        let far = dx.mag() + dy.mag() + leaves.height;
+        let lost = (leaves.height + leaves.side + leaves.tilt * far) / self.across;
+        off(dx * c + dy * s, Ivl::from(0.0), self.zone + lost)
+            || off((y - py) * c - (x - px) * s, along, self.zone + leaves.side)
     }
 
     /// How far the profile's points lie along a section's line from the path
     /// ([`Self::off_section`]), read over its outline's steps.
-    fn along(&self) -> Option<Ivl> {
+    fn along(&self, work: &mut Work<'_>) -> Result<Ivl, Halt> {
         let [c, s] = turned(Ivl::from(self.lean));
         let mut all: Option<Ivl> = None;
         for side in 0..self.sides.len() {
             for k in 0..OUTLINE_STEPS {
-                let [x, y] = self.held(self.step(side, k)?)?.w;
+                work.charge(1)?;
+                let held = self.step(side, k).and_then(|c| self.held(c));
+                let [x, y] = held.ok_or(Halt::Unread)?.w;
                 let here = y * c - x * s;
                 all = Some(all.map_or(here, |a| a.hull(here)));
             }
         }
-        all
+        all.ok_or(Halt::Unread)
     }
 
     /// Whether one of `cells` is still wider than [`FINE_OUTLINE`] of the `outline`, or than
@@ -533,80 +835,110 @@ impl Walls {
         Some(widest > moved)
     }
 
-    fn clear(&self, budget: &mut Budget) -> Option<bool> {
+    /// Whether the walls are proved clear of each other and of the ends' sections, and those
+    /// of each other; `false` where a least part is not.
+    fn clear(&self, work: &mut Work<'_>) -> Result<bool, Halt> {
         let whole = [0.0, self.segs.len() as f64];
-        let cells: Vec<Cell> = self
-            .sides
-            .iter()
-            .enumerate()
-            .map(|(side, s)| Cell {
-                side,
-                lo: s.lo,
-                hi: s.hi,
-            })
+        let cells: Vec<Cell> = (0..self.sides.len())
+            .filter_map(|i| self.whole(i))
             .collect();
         let mut outline: Option<[Ivl; 2]> = None;
         for &c in &cells {
-            let [x, y] = self.held(c)?.w;
+            work.charge(1)?;
+            let [x, y] = self.held(c).ok_or(Halt::Unread)?.w;
             outline = Some(outline.map_or([x, y], |[a, b]| [a.hull(x), b.hull(y)]));
         }
-        let outline = outline?;
-        let along = self.along()?;
-        let mut seen = 0_u64;
-        let mut count = |budget: &mut Budget| -> Option<()> {
-            seen += 1;
-            (seen <= MOST_PAIRS && budget.charge(1).is_ok()).then_some(())
-        };
+        let outline = outline.ok_or(Halt::Unread)?;
+        let along = self.along(work)?;
         // the end sections keep clear of the walls
         for end in [false, true] {
-            let mut todo: Vec<_> = cells.iter().map(|&c| (c, whole, 0)).collect();
-            while let Some((c, s, depth)) = todo.pop() {
-                count(budget)?;
-                if self.cap_clear(c, s, end, along)? {
-                    continue;
-                }
-                if depth == MOST_HALVINGS {
-                    return Some(false);
-                }
-                if self.outline_first(&[c], &[s], &outline)? {
-                    todo.extend(halves(c).map(|c| (c, s, depth + 1)));
-                } else {
-                    todo.extend(halved(s).map(|s| (c, s, depth + 1)));
+            for &c in &cells {
+                if !self.cell_clear_of(c, whole, end, (along, &outline), work)? {
+                    return Ok(false);
                 }
             }
         }
         // and of each other: every point of one off the other
-        let [start, stop] = whole.map(|x| self.over(x, x));
-        let (start, stop) = (start?, stop?);
-        let mut todo: Vec<_> = cells.iter().map(|&c| (c, 0)).collect();
-        while let Some((c, depth)) = todo.pop() {
-            count(budget)?;
-            let w = self.held(c)?.w;
-            let (first, last) = (Self::track(w, &start)?, Self::track(w, &stop)?);
-            if self.off_section(last, first, &start, along) {
-                continue;
+        let ends = whole.map(|x| self.over(x, x));
+        let [Some(start), Some(stop)] = ends else {
+            return Err(Halt::Unread);
+        };
+        for &c in &cells {
+            let mut todo = vec![(c, 0)];
+            while let Some((c, depth)) = todo.pop() {
+                work.pair(self.unit())?;
+                let w = self.held(c).ok_or(Halt::Unread)?.w;
+                let (first, last) = (Self::track(w, &start), Self::track(w, &stop));
+                let (first, last) = (first.ok_or(Halt::Unread)?, last.ok_or(Halt::Unread)?);
+                if self.off_section(last, first, &start, along) {
+                    continue;
+                }
+                if depth == MOST_HALVINGS {
+                    return Ok(false);
+                }
+                todo.extend(halves(c).map(|c| (c, depth + 1)));
             }
-            if depth == MOST_HALVINGS {
-                return Some(false);
-            }
-            todo.extend(halves(c).map(|c| (c, depth + 1)));
         }
-        // every two parts of the walls
-        let mut todo = Vec::new();
+        // every two parts of the walls, one pair of sides after the other: only what is left of
+        // one is held
         for (i, &a) in cells.iter().enumerate() {
             for &b in cells.iter().skip(i) {
-                todo.push(((a, b), (whole, whole), 0));
+                if !self.two_clear((a, b), whole, &outline, work)? {
+                    return Ok(false);
+                }
             }
         }
-        while let Some(((a, b), (s, t), depth)) = todo.pop() {
-            count(budget)?;
-            if self.pair_clear((a, b), (s, t))? {
+        Ok(true)
+    }
+
+    /// [`Self::cap_clear`] of all of the side `c` over the path `whole`, by halves.
+    fn cell_clear_of(
+        &self,
+        c: Cell,
+        whole: [f64; 2],
+        end: bool,
+        (along, outline): (Ivl, &[Ivl; 2]),
+        work: &mut Work<'_>,
+    ) -> Result<bool, Halt> {
+        let mut todo = vec![(c, whole, 0)];
+        while let Some((c, s, depth)) = todo.pop() {
+            work.pair(self.unit())?;
+            if self.cap_clear(c, s, end, along).ok_or(Halt::Unread)? {
                 continue;
             }
             if depth == MOST_HALVINGS {
-                return Some(false);
+                return Ok(false);
             }
-            let outline_first = self.outline_first(&[a, b], &[s, t], &outline)?;
+            let first = self.outline_first(&[c], &[s], outline);
+            if first.ok_or(Halt::Unread)? {
+                todo.extend(halves(c).map(|c| (c, s, depth + 1)));
+            } else {
+                todo.extend(halved(s).map(|s| (c, s, depth + 1)));
+            }
+        }
+        Ok(true)
+    }
+
+    /// [`Self::pair_clear`] of all of the sides `pair` over the path `whole`, by halves.
+    fn two_clear(
+        &self,
+        pair: (Cell, Cell),
+        whole: [f64; 2],
+        outline: &[Ivl; 2],
+        work: &mut Work<'_>,
+    ) -> Result<bool, Halt> {
+        let mut todo = vec![(pair, (whole, whole), 0)];
+        while let Some(((a, b), (s, t), depth)) = todo.pop() {
+            work.pair(self.unit())?;
+            if self.pair_clear((a, b), (s, t)).ok_or(Halt::Unread)? {
+                continue;
+            }
+            if depth == MOST_HALVINGS {
+                return Ok(false);
+            }
+            let outline_first = self
+                .outline_first(&[a, b], &[s, t], outline)
+                .ok_or(Halt::Unread)?;
             // a part against itself: the two mixed halves are one pair
             let own = a == b && s == t;
             for i in 0..2 {
@@ -615,25 +947,69 @@ impl Walls {
                         continue;
                     }
                     let next = if outline_first {
-                        let (p, q) = (*halves(a).get(i)?, *halves(b).get(j)?);
+                        let (Some(&p), Some(&q)) = (halves(a).get(i), halves(b).get(j)) else {
+                            continue;
+                        };
                         ((p, q), (s, t))
                     } else {
-                        ((a, b), (*halved(s).get(i)?, *halved(t).get(j)?))
+                        let (Some(&p), Some(&q)) = (halved(s).get(i), halved(t).get(j)) else {
+                            continue;
+                        };
+                        ((a, b), (p, q))
                     };
                     todo.push((next.0, next.1, depth + 1));
                 }
             }
         }
-        Some(true)
+        Ok(true)
     }
 
     /// Whether two walls are shown to meet: some stretch of the outline, higher (or lower)
     /// within than at both its ends, crosses the section at the path's start forwards and the
     /// one at `at` backwards, all of it (module docs).
-    fn meets(&self, at: f64) -> bool {
+    fn meets(&self, at: f64, work: &mut Work<'_>) -> Result<bool, Halt> {
         let (Some(start), Some(tight)) = (self.over(0.0, 0.0), self.over(at, at)) else {
-            return false;
+            return Ok(false);
         };
+        if self.leaves.height + self.leaves.side > self.zone {
+            return Ok(false);
+        }
+        // stretches of six steps, one from every step: an extreme lies well inside one
+        let steps = f64::from(OUTLINE_STEPS);
+        for side in 0..self.sides.len() {
+            for k in 0..OUTLINE_STEPS {
+                let over = [f64::from(k) / steps, f64::from(k + 6) / steps];
+                if self.peaks(side, over, work)?
+                    && self.turns_back(side, over, (&start, &tight), work)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the outline's height is more half way over the stretch from `a` to `b` than at
+    /// both its ends, or less.
+    fn peaks(&self, side: usize, [a, b]: [f64; 2], work: &mut Work<'_>) -> Result<bool, Halt> {
+        work.charge(1)?;
+        let height = |x: f64| self.held(self.place(side, x)?).map(|h| h.y);
+        let (Some(from), Some(mid), Some(to)) = (height(a), height(0.5 * (a + b)), height(b))
+        else {
+            return Ok(false);
+        };
+        Ok(mid.lo > from.hi.max(to.hi) || mid.hi < from.lo.min(to.lo))
+    }
+
+    /// Whether some stretch round the extreme within `over` crosses the section at `start`
+    /// forwards and the one at `tight` backwards, all of it.
+    fn turns_back(
+        &self,
+        side: usize,
+        mut over: [f64; 2],
+        (start, tight): (&[Part], &[Part]),
+        work: &mut Work<'_>,
+    ) -> Result<bool, Halt> {
         // how fast the offsets `w` cross the section: the sign is the path's own at the start
         let (cos, sin) = (fmath::cos(self.lean), fmath::sin(self.lean));
         let rounded = Ivl::new(-ANGLE_SLACK, ANGLE_SLACK);
@@ -641,52 +1017,37 @@ impl Walls {
             (Ivl::from(1.0) - p.bend * wy) * (Ivl::from(cos) + rounded)
                 + p.bend * wx * (Ivl::from(sin) + rounded)
         };
-        let turns_back = |w: [Ivl; 2]| {
-            start.iter().all(|p| speed(w, p).lo > 0.0) && tight.iter().all(|p| speed(w, p).hi < 0.0)
-        };
-        // whether the outline's height is more half way over the stretch than at its ends, or less
-        let peaks = |side: usize, [a, b]: [f64; 2]| {
-            let height = |x: f64| self.held(self.place(side, x)?).map(|h| h.y);
-            let (Some(from), Some(mid), Some(to)) = (height(a), height(0.5 * (a + b)), height(b))
-            else {
-                return false;
+        for _ in 0..MOST_HALVINGS {
+            work.charge(1)?;
+            let Some(w) = self.stretch(side, over) else {
+                return Ok(false);
             };
-            mid.lo > from.hi.max(to.hi) || mid.hi < from.lo.min(to.lo)
-        };
-        let shown = |side: usize, mut over: [f64; 2]| {
-            for _ in 0..MOST_HALVINGS {
-                let Some(w) = self.stretch(side, over) else {
-                    return false;
-                };
-                if turns_back(w) {
-                    return true;
-                }
-                if tight.iter().any(|p| speed(w, p).lo > 0.0) {
-                    return false;
-                }
-                // the half of it round the same extreme: five of them, so that one has it well
-                // inside its middle
-                let [a, b] = over;
-                let (eighth, half) = (0.125 * (b - a), 0.5 * (b - a));
-                let Some(next) = (0..=4_u32)
-                    .map(|j| a + f64::from(j) * eighth)
-                    .map(|a| [a, a + half])
-                    .find(|&w| peaks(side, w))
-                else {
-                    return false;
-                };
-                over = next;
+            if start.iter().all(|p| speed(w, p).lo > 0.0)
+                && tight.iter().all(|p| speed(w, p).hi < 0.0)
+            {
+                return Ok(true);
             }
-            false
-        };
-        // stretches of six steps, one from every step: an extreme lies well inside one
-        let steps = f64::from(OUTLINE_STEPS);
-        (0..self.sides.len()).any(|side| {
-            (0..OUTLINE_STEPS).any(|k| {
-                let over = [f64::from(k) / steps, f64::from(k + 6) / steps];
-                peaks(side, over) && shown(side, over)
-            })
-        })
+            if tight.iter().any(|p| speed(w, p).lo > 0.0) {
+                return Ok(false);
+            }
+            // the half of it round the same extreme: five of them, so that one has it well
+            // inside its middle
+            let [a, b] = over;
+            let (eighth, half) = (0.125 * (b - a), 0.5 * (b - a));
+            let mut next = None;
+            for j in 0..=4_u32 {
+                let from = a + f64::from(j) * eighth;
+                if self.peaks(side, [from, from + half], work)? {
+                    next = Some([from, from + half]);
+                    break;
+                }
+            }
+            let Some(next) = next else {
+                return Ok(false);
+            };
+            over = next;
+        }
+        Ok(false)
     }
 
     /// The point of the outline at `x` along `side`, as its loop runs, as a part of the whole
@@ -694,7 +1055,7 @@ impl Walls {
     fn place(&self, side: usize, x: f64) -> Option<Cell> {
         let s = self.sides.get(side)?;
         if x > 1.0 {
-            return self.place(s.next, x - 1.0);
+            return self.place(s.next?, x - 1.0);
         }
         let x = if s.ahead { x } else { 1.0 - x };
         let at = (s.lo + (s.hi - s.lo) * x).clamp(s.lo, s.hi);
@@ -712,25 +1073,25 @@ impl Walls {
             let (lo, hi) = (p.lo.min(q.lo), p.hi.max(q.hi));
             self.held(Cell { side, lo, hi }).map(|h| h.w)
         };
-        let next = self.sides.get(side)?.next;
-        if a >= 1.0 {
-            return self.stretch(next, [a - 1.0, b - 1.0]);
-        }
         if b <= 1.0 {
             return within(a, b, side);
+        }
+        let next = self.sides.get(side)?.next?;
+        if a >= 1.0 {
+            return self.stretch(next, [a - 1.0, b - 1.0]);
         }
         let ([x, y], [u, v]) = (within(a, 1.0, side)?, within(0.0, b - 1.0, next)?);
         Some([x.hull(u), y.hull(v)])
     }
 
-    /// The `k`-th of the [`OUTLINE_STEPS`] equal steps along `side`, as its loop runs, and past
-    /// its end those of the side that follows.
+    /// The `k`-th of the [`OUTLINE_STEPS`] equal steps along `side`, as its loop runs.
     fn step(&self, side: usize, k: u32) -> Option<Cell> {
         let s = self.sides.get(side)?;
-        if k >= OUTLINE_STEPS {
-            return self.step(s.next, k - OUTLINE_STEPS);
-        }
-        let k = if s.ahead { k } else { OUTLINE_STEPS - 1 - k };
+        let k = if s.ahead {
+            k
+        } else {
+            (OUTLINE_STEPS - 1).checked_sub(k)?
+        };
         let at = |k: u32| s.lo + (s.hi - s.lo) * (f64::from(k) / f64::from(OUTLINE_STEPS));
         Some(Cell {
             side,
@@ -750,26 +1111,48 @@ fn halves(c: Cell) -> [Cell; 2] {
 }
 
 /// Whether the walls the outline `loops` on `plane` sweeps along `segs`, an open run without
-/// corners in the plane of unit normal `normal`, keep clear of each other (module docs).
-/// `tight` is the place, a piece and its parameter, where the sections turn back.
+/// corners in the plane of unit normal `normal`, keep clear of each other (module docs):
+/// `closed` loops, or the runs of an open chain, whose ends do not join. `tight` is the place,
+/// a piece and its parameter, where the sections turn back.
+///
+/// # Errors
+///
+/// [`PropertyError::Exhausted`] or [`PropertyError::Stopped`]: `budget` ran out or `stop` was
+/// set.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clear(
     segs: &[PathSeg],
-    (loops, plane): (&[&[Segment]], &Frame),
+    (loops, closed, plane): (&[&[Segment]], bool, &Frame),
     normal: Vec3,
     start: (Point3, Vec3),
     tight: (usize, f64),
     zone: f64,
     budget: &mut Budget,
-) -> Standing {
-    let Some(walls) = Walls::new(segs, loops, plane, normal, start, zone) else {
-        return Standing::Undecided;
+    stop: &Stop,
+) -> Result<Standing, PropertyError> {
+    let mut work = Work {
+        budget,
+        stop,
+        seen: 0,
     };
-    let (piece, x) = tight;
-    if walls.meets(piece as f64 + x) {
-        return Standing::Crosses;
-    }
-    match walls.clear(budget) {
-        Some(true) => Standing::Clear,
-        _ => Standing::Undecided,
+    let mut read = || {
+        let walls = Walls::new(segs, (loops, closed), plane, normal, start, zone, &mut work)?;
+        let (piece, x) = tight;
+        if walls.meets(piece as f64 + x, &mut work)? {
+            return Ok(Standing::Crosses);
+        }
+        Ok(if walls.clear(&mut work)? {
+            Standing::Clear
+        } else {
+            Standing::Undecided
+        })
+    };
+    match read() {
+        Ok(found) => Ok(found),
+        Err(Halt::Unread) => Ok(Standing::Undecided),
+        Err(Halt::Ended(why)) => Err(why),
     }
 }
+
+#[cfg(test)]
+mod tests;

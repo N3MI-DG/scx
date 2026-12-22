@@ -254,7 +254,9 @@ pub enum PathSweepCause {
     /// onto the path's start in its plane, is not a region at the resolution.
     Cap(PlanarError),
     /// The search for a free-form span's greatest curvature, which decides whether the
-    /// profile reaches its centre of curvature (PF1091), gave no answer.
+    /// profile reaches its centre of curvature (PF1091), gave no answer; or the budget ran out
+    /// or the caller stopped while the walls of a leaning profile were being proved clear of
+    /// each other there (PF6369).
     Bend(PropertyError),
     /// The swept walls fold through themselves round this bend, and the operation keeps the
     /// fold: a plain sweep of it, a marked sweep ([`crate::SweepFold::Allow`]) combined other
@@ -551,6 +553,14 @@ impl<'a> Carried<'a> {
         }
     }
 
+    /// Whether each of its loops' last segment joins its first.
+    const fn closed(self) -> bool {
+        match self {
+            Carried::Region(_) => true,
+            Carried::Chain(c) => c.closed(),
+        }
+    }
+
     /// The farthest it reaches from its plane's origin.
     fn reach(self) -> f64 {
         match self {
@@ -843,19 +853,21 @@ fn swept(
             let mut standing = |at: (usize, f64)| match across {
                 Some(a) if !walk.closed && walk.corners.is_empty() => crate::turned_back::clear(
                     &segs,
-                    (&profile.loops(), plane),
+                    (&profile.loops(), profile.closed(), plane),
                     a.normal,
                     (start.0, start.1.as_vec()),
                     at,
                     zone,
                     budget,
-                ),
-                _ => Standing::Undecided,
+                    cx.stop,
+                )
+                .map_err(PathSweepCause::Bend),
+                _ => Ok(Standing::Undecided),
             };
             if let Some((fold, x)) = back {
                 // turned-back sections of a leaning profile need not make its walls cross: read
                 // where one bend decides
-                match standing((fold.piece, x)) {
+                match standing((fold.piece, x))? {
                     Standing::Clear => walls_clear = true,
                     other => return Err(folds(fold, x, other == Standing::Crosses)),
                 }
@@ -866,7 +878,7 @@ fn swept(
                 // turns back, but the guard below reads the reach whichever way the path bends
                 // and refuses every such sweep, so the walls' own proof takes its place; what
                 // that does not clear the guard refuses, naming the places
-                walls_clear = standing((0, 0.0)) == Standing::Clear;
+                walls_clear = standing((0, 0.0))? == Standing::Clear;
             }
             (Vec::new(), most)
         }

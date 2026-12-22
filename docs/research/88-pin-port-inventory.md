@@ -146056,3 +146056,27 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   known -> match.
 - sampled: the skin is `Owed::PathSkin` as before; the proof that the walls keep clear is not sampled. retries: none.
   slow-downs: none on a sweep the one-way rule clears; the search otherwise, on sweeps refused before; not measured.
+
+## area-lab-star-sweep-10 as built (12-22): PF6369, the proof that the walls keep clear, after review
+
+Three gaps in `scx_paths::turned_back`, none met by the user's lens:
+
+- **Which ends join.** The last side was taken as going on to the first for an open chain too, so its two ends rising
+  through one height could be read as one wall. A side's successor is now `None` at the end of a chain
+  (`Polycurve::closed`). Test: an open chain rising at 14 and at 12 inside the bow, whose tracks cross, is refused; at 10
+  and 8.5 it builds.
+- **A path not quite in its plane.** `bend::one_plane` lets a path leave its plane by 64 roundings of its largest
+  coordinate, 7e-5 at 1e10. `Leaves` bounds what that does to a carried point: with `e` the most the tangent climbs, the
+  true frame is within `e (2 + turn)` of the flat one. `Part::strays` bounds the velocity's difference. Heights must
+  differ by more than the first; a section is crossed, and a direction kept, by the flat velocity widened by the second;
+  on one rising stretch of outline the track must also gain more than the outline runs for the climb left over. `Crosses`
+  is said only where the leftover is within the zone. Free-form pieces are read from the path's start, so their
+  coordinates' size is not in the bounds. Test: walls 2e-5 apart in height at 1e10, clear in the plane, not proved with
+  one control point 6.1e-5 off it.
+- **Work.** Pairs of sides are taken one after the other, not listed first. The set-up, the reading of the outline and
+  the search charge the operation's budget and poll its stop; either ends the operation
+  (`PathSweepCause::Bend`, `Exhausted` or `Stopped`) and is no longer read as undecided. A profile with more pairs of
+  sides than the search takes (200,000, so 632 sides) is refused as undecided before the set-up.
+
+The full check of every sampled lens stays as `every_sampled_leaning_profile_passes_the_full_check`, ignored in the
+ordinary lane (PF6925). sampled: none new. retries: none.
