@@ -145974,3 +145974,28 @@ goes on refusing there.
   defect carries (`LocalError::kind`), so no retry stands in for it: `a_budget_spent_on_a_tiny_rings_tangency_is_exhausted`.
 - sampled: none. retries: none. slow-downs: the shell alone, 21 M instructions before, 36.5 M now, with one wall more in the
   body (the pin: 8.6 to 10.3 G).
+
+## PF6007 as built, first slice (12-22): a round's end cap goes onto the net it continues
+
+- **The case.** The case lab's `wedge_dimple_notch` at r 0.5 on its NURBS twin: 18 faces where the analytic body
+  and the pin have 14. Each side round's end cap runs a notch wall on past its old edge; scx merged a cap into the wall
+  only where both are `Surface::Plane`.
+- **Pin route.** `is_topological_with` (solidcore-kernel `topology/edge.rs`) lets a face cover the other where it is
+  analytic or `is_planar`, and samples the cover. `made_merge::net_cover` is that admission, proved: no plane is read off a
+  net, so it holds with geometry promotion disabled.
+- **The proof** (`Surface::continued_along`): the affine map between the two faces' parameters is guessed from their partials at
+  one point, and the distance of one surface from the other through that map is bounded over the absorbed face's whole
+  region by a mean value form in interval arithmetic, with the normals' sides. It is asked of the two surfaces as they are in the
+  draft by then, the kept one already run on over the region, to three times the records' rounding. A net that bends 1e-7 mm
+  past its trim under the cap is refused.
+  The kept surface is widened only on the sides the region passes: widened on every side at each merge, a net already run on
+  once had a span a rounding long put on its end, and no third face went onto it.
+- **Only under promotion:** a face on a plane takes a net's face, as that face comes out analytic.
+- **Fits.** `own_splits::put` fits the pcurves where the surface is a net (a rail has no exact form there), and declines
+  the move where a fit is an estimate or would raise an edge's accuracy. The fit is the certified one in both modes: a
+  sampled one is always declined, and left the caps apart under Sample alone.
+- `scx_surface::recognize` reads the normals on the surface as given, not on the net cut to the face: a cut 5e-14 from a knot
+  leaves a span whose tangents are rounding.
+- **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
+  what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
+  stop, ends the operation (`made_merge::share`).
