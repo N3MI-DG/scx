@@ -12778,6 +12778,7 @@ impl scx_brep::Located for GeomError {
             | Self::Valley { edge, .. }
             | Self::ValleyInCap { edge, .. }
             | Self::JointAtOneFoot { edge, .. }
+            | Self::JointPastRail { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }
