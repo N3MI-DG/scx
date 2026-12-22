@@ -2831,7 +2831,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 **The band of the groove's wall left between two rounds, where it pinches to nothing at four points, is kept as one face whose inside falls into four pieces.**
 
 - Input: the case lab's `torus_groove_rim` point `after_rim_round_0_5` (rows `PF6361`, `PF6363`): the block with a torus groove 12 / 5 and the ball of radius 10 in it, the groove's upper rim rounded 1, then the upper circle where ball and torus meet rounded 0.5.
-- Truth: both rounds touch the wall at tube angle 120 degrees at the four cube-face middles, `(9.5, 4.330127)` in `(rho, z)`, so the band's two boundary circles meet at four points and its inside is four pieces. A face's inside is one connected piece (ISO 10303-42), and loops that touch are joined into one only where they touch as a tree (docs/04, 12-04); four touches round a ring are not one. Past 0.5 the band is four pieces with no touch at all.
+- Truth: both rounds touch the wall at tube angle 120 degrees at the four cube-face middles, `(9.5, 4.330127)` in `(rho, z)`, so the band's two boundary curves meet at four points and its inside is four pieces. A face's inside is one connected piece (ISO 10303-42), and loops that touch are joined into one only where they touch as a tree (docs/04, 12-04); four touches round a ring are not one. Past 0.5 the band is four pieces with no touch at all.
 - solidcore (pin 784a872481): 31 faces, the band one pinched face; its own check passes and the volume is right (6541.821523581).
 - scx: 34 faces, the band four faces sharing the four vertices, Full clean; volume within 5e-6 mm3 of the pin's.
 - Row: none (scx right; `scx-lab` `tests/groove_sphere.rs` holds the split). Seen: pin 784a872481.

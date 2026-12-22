@@ -19,7 +19,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, RollWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -97,8 +97,17 @@ fn round(b: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Result<Brep, I
     })
 }
 
-/// The round of `r` refused as too large, naming `limit` less the fit margin at the middle of
-/// a cube face (`rho`, `z`), where that contact is.
+fn full_clean(b: &Brep) {
+    let report = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(b, cx, scx_check::Scope::Full)
+    })
+    .unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+}
+
+/// The round of `r` refused as too large, naming a size under `limit` by the fit margin, at the
+/// middle of a cube face (`rho`, `z`), where that contact is; asked for, exactly that size
+/// builds.
 fn assert_names(b: &Brep, r: f64, limit: f64, [rho, z]: [f64; 2], proofs: Proofs) {
     let what = format!("{r} {proofs:?}");
     let e = round(b, upper(b, true), r, proofs).unwrap_err();
@@ -121,6 +130,50 @@ fn assert_names(b: &Brep, r: f64, limit: f64, [rho, z]: [f64; 2], proofs: Proofs
         across < 1e-3 && (out - rho).abs() < 1e-3 && (at.z - z).abs() < 1e-3,
         "{what}: at {at:?}"
     );
+    let again = round(b, upper(b, true), fits, proofs);
+    full_clean(&again.unwrap_or_else(|e| panic!("{what}: at {fits}: {e:?}")));
+}
+
+/// Picks of two sizes have no one size to name: the round past the rim keeps its own refusal,
+/// which says where it leaves the wall.
+#[test]
+fn picks_of_two_sizes_keep_the_refusal_past_the_rim() {
+    let b = body();
+    let lower = b
+        .edges()
+        .filter(|e| {
+            let on = |pick: fn(&Surface) -> bool| {
+                e.fins()
+                    .any(|f| b.face(f.face).is_some_and(|f| pick(f.surface())))
+            };
+            on(|s| matches!(s, Surface::Sphere(_)))
+                && on(|s| matches!(s, Surface::Torus(_)))
+                && e.start().point().z < 0.0
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = |edges, r| BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [ask(upper(&b, true), 1.1), ask(lower, 0.5)];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let e = with_cx(proofs, |cx| {
+            blend_with(&b, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                InsertError::Unrolled {
+                    why: RollWhy::Concave,
+                    ..
+                }
+            ),
+            "{proofs:?}: {e:?}"
+        );
+    }
 }
 
 #[test]
@@ -142,7 +195,9 @@ fn a_junction_round_past_the_rims_round_names_a_half() {
     let b = body();
     let rim = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
     let z = 2.5 * 3.0_f64.sqrt();
-    for r in [0.501, 0.7] {
-        assert_names(&rim, r, 0.5, [9.5, z], Proofs::Sample);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for r in [0.501, 0.7] {
+            assert_names(&rim, r, 0.5, [9.5, z], proofs);
+        }
     }
 }

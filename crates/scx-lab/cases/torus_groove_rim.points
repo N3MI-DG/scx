@@ -143,7 +143,7 @@ point junction_round_1_0294
   expect match
 
 point junction_round_1_03
-  note The junction round just past 35/34 = 1.0294118: both refuse. scx names the largest size, 35/34 less the fit margin.
+  note The junction round just past 35/34 = 1.0294118: both refuse. scx names a size it has built, 35/34 less the fit margin.
   row PF6362
   mode sample
   param blend none
@@ -288,7 +288,7 @@ point after_rim_chamfer_0_1
   scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25: both refuse. scx names the largest size its contacts allow.
+  note The lower rim chamfered 1, then the lower junction rounded 0.25: both refuse. scx names a smaller size it has built.
   row PF6364
   mode sample
   param blend chamfer

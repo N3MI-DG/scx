@@ -1865,6 +1865,7 @@ fn ordinary(
     let mut edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     edges.sort_unstable();
     edges.dedup();
+    let as_asked = opts;
     let rolled;
     let opts = if edges.len() > 1 && opts.edge_overflow != crate::EdgeOverflow::RollPast {
         rolled = BlendOptions {
@@ -1880,23 +1881,19 @@ fn ordinary(
     let doc = *cx.doc;
     blend_given(body, asks, opts, cx)
         .map_err(|refused| {
-            // a concave overflow whose fit does not build keeps its own refusal: that fit is
-            // no size, and its site not where the round leaves (row PF6362)
-            let concave = match &refused {
+            if matches!(
+                refused,
                 InsertError::Unrolled {
                     why: RollWhy::Concave,
                     ..
-                } => Some(refused.clone()),
-                _ => None,
-            };
+                }
+            ) {
+                return concave_named(body, asks, as_asked, refused, cx);
+            }
             let refused = cap_refused_as_too_large(body, asks, refused, cx);
-            let named = match opts.named_fit {
+            match opts.named_fit {
                 crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
                 crate::NamedFit::Estimated => refused,
-            };
-            match (concave, named) {
-                (Some(own), InsertError::TooLarge { fits, .. }) if fits <= 0.0 => own,
-                (_, named) => named,
             }
         })
         .and_then(|mut made| {
@@ -2130,7 +2127,7 @@ fn scaled_to_unit_weight(
 /// wall, its contact past the groove's rim): the pin refuses it by its class
 /// (`ConcaveOverflow`) and names the largest size whose rails stay on their faces
 /// (`note_fit_on_its_faces` in `create_fillet_brep`).
-// perf: such a refusal costs the fit's search and, in [`fit_named_if_built`], one blend at
+// perf: such a refusal costs the fit's search and, in [`fit_named_if_built`] or [`concave_named`], one blend at
 // the fit, as the pin's does
 fn cap_refused_as_too_large(
     body: &Brep,
@@ -2190,6 +2187,19 @@ fn fit_named_if_built(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
+    let Some(each) = at_named_fit(asks, &refused) else {
+        return refused;
+    };
+    match blend_given(body, &each, opts, cx) {
+        Ok(_) => refused,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
+        Err(_) => unnamed(refused),
+    }
+}
+
+/// `asks` at the size `refused` names; `None` where they have no one size, or it names none
+/// under it.
+fn at_named_fit(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<BlendAsk>> {
     // the ask's size and the size its fit is named in
     let one = |s: &crate::Size| match s {
         crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
@@ -2198,17 +2208,13 @@ fn fit_named_if_built(
         _ => None,
     };
     let first = asks.first().and_then(|a| one(&a.size));
-    let Some((fit_in, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
-        return refused;
-    };
-    let Some(fits) = named_fit(&refused, fit_in, asked) else {
-        return refused;
-    };
+    let (fit_in, asked) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first))?;
+    let fits = named_fit(refused, fit_in, asked)?;
     if !(fits.is_finite() && fits > 0.0 && fits < asked) {
-        return refused;
+        return None;
     }
     let at = Length::from_mm(fits);
-    let each: Vec<BlendAsk> = asks
+    let each = asks
         .iter()
         .map(|a| BlendAsk {
             size: match fit_in {
@@ -2219,10 +2225,42 @@ fn fit_named_if_built(
             ..a.clone()
         })
         .collect();
-    match blend_given(body, &each, opts, cx) {
-        Ok(_) => refused,
+    Some(each)
+}
+
+/// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`), named
+/// too large with a size below its limit only where the same request at that size is built by
+/// [`blend_with`], as the caller would ask for it; its own refusal, with where the round
+/// leaves, where no such check could be made (picks of several sizes, a size only estimated:
+/// [`crate::NamedFit::Estimated`]) or the check fails.
+// perf: such a refusal costs the fit's search and one whole blend at the fit, as the pin's
+// does; not measured
+fn concave_named(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    own: InsertError,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    if opts.named_fit != crate::NamedFit::Built {
+        return own;
+    }
+    let named = cap_refused_as_too_large(body, asks, own.clone(), cx);
+    if matches!(named, InsertError::Exhausted(_) | InsertError::Stopped) {
+        return named;
+    }
+    let Some(each) = at_named_fit(asks, &named) else {
+        return own;
+    };
+    // the check's own refusal is not read: no size is looked for under it
+    let opts = BlendOptions {
+        named_fit: crate::NamedFit::Estimated,
+        ..opts.clone()
+    };
+    match blend_with(body, &each, &opts, cx) {
+        Ok(_) => named,
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
-        Err(_) => unnamed(refused),
+        Err(_) => own,
     }
 }
 
