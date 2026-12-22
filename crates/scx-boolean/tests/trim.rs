@@ -1189,3 +1189,81 @@ fn split_faces_still_imprints_a_touch() {
     let done = run(|cx| scx_boolean::split_faces(&tube, &[face], &[tool], cx)).unwrap();
     assert_eq!(done.body.faces().len(), 2);
 }
+
+/// Two walls of one tool, across the flat z = 0 at x = 0 and x = 3.5 coincidences, each in a
+/// shell of its own; `turned` per wall, `swapped` makes the second first.
+fn two_walls(turned: [bool; 2], swapped: bool, gap: f64) -> Brep {
+    let mut s = SheetDraft::new();
+    let mut walls = [(0.0, turned[0]), (gap, turned[1])];
+    if swapped {
+        walls.reverse();
+    }
+    for (i, (x, turned)) in walls.into_iter().enumerate() {
+        if i > 0 {
+            s.new_shell();
+        }
+        s.polygon(
+            &[
+                [x, -1.0, -5.0],
+                [x, 11.0, -5.0],
+                [x, 11.0, 5.0],
+                [x, -1.0, 5.0],
+            ],
+            [if turned { -1.0 } else { 1.0 }, 0.0, 0.0],
+        );
+    }
+    s.finish()
+}
+
+/// Each wall of a tool cuts by itself, however near the next: two parallel ones across a flat
+/// target, 3.5 coincidences apart, part it in three, in either order and turned either way.
+/// (The strip between is on opposite sides of the two walls, and near both.)
+#[test]
+fn two_near_walls_of_one_tool_both_cut() {
+    let doc = Document::default();
+    let target = polygons(&[(
+        &[
+            [-10.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [-10.0, 10.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    let gap = 3.5e-5;
+    for turned in [[false, false], [true, false], [false, true], [true, true]] {
+        for swapped in [false, true] {
+            let tool = two_walls(turned, swapped, gap);
+            let name = format!("turned {turned:?}, swapped {swapped}");
+            let got = parted(&name, &target, &tool, [-5.0, 5.0, 0.0], doc);
+            near(&name, &got, &[10.0 * gap, 10.0 * (10.0 - gap), 100.0]);
+        }
+    }
+}
+
+/// A shallow crossing that ends at the target's boundary is a crossing: the plane z = 0.0005 x
+/// passes through the flat at x = 0, though the end strip x in [-0.01, 0] is nowhere farther
+/// than half the coincidence from it, since nothing comes back. Either is the target.
+#[test]
+fn a_shallow_crossing_beside_the_rim_cuts() {
+    let doc = Document::default();
+    let at = |k: f64, x0: f64, y: [f64; 2]| {
+        polygons(&[(
+            &[
+                [x0, y[0], k * x0],
+                [10.0, y[0], k * 10.0],
+                [10.0, y[1], k * 10.0],
+                [x0, y[1], k * x0],
+            ],
+            [-k, 0.0, 1.0],
+        )])
+    };
+    let k = 0.0005;
+    let (flat, slope) = (at(0.0, -0.01, [0.0, 10.0]), at(k, -1.0, [-1.0, 11.0]));
+    let got = parted("flat", &flat, &slope, [5.0, 5.0, 0.0], doc);
+    near("flat", &got, &[0.1, 100.0]);
+    let (flat, slope) = (at(0.0, -1.0, [-1.0, 11.0]), at(k, -0.01, [0.0, 10.0]));
+    let got = parted("slope", &slope, &flat, [5.0, 5.0, 5.0 * k], doc);
+    let l = scx_num::fmath::hypot(k, 1.0);
+    near("slope", &got, &[0.1 * l, 100.0 * l]);
+}
