@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Blended, EdgeLaw, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind, identify, remove};
@@ -405,4 +405,61 @@ fn a_round_tangent_on_four_sides_is_read_along_its_length_and_comes_off() {
 #[test]
 fn a_ring_beside_a_nurbs_cylinder_wall_comes_off_to_the_sharp_cylinder() {
     ring_with_nurbs_side(p(-5.0, 0.0, 2.0));
+}
+
+/// A chain of two NURBS rounds, a straight one running on into one round a corner. Wherever
+/// the budget runs out, in a projection or in a seam proof of either face, the reading is
+/// exhausted: never a shorter chain read as whole, never a face read as no fillet.
+#[test]
+fn a_budget_short_anywhere_never_shortens_a_nurbs_chain() {
+    let b = line_and_arc(4.0);
+    let half = 2.5 * core::f64::consts::SQRT_2;
+    let edges = vec![
+        edge_at(&b, p(5.0, 0.0, 4.0)),
+        edge_at(&b, p(10.0 + half, 5.0 - half, 4.0)),
+    ];
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let got = with_cx(|cx| blend(&b, &[ask], cx)).unwrap();
+    let rounds: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+    assert_eq!(rounds.len(), 2);
+    let body = rounds
+        .iter()
+        .fold(got.done.body, |body, &f| as_nurbs(&body, f));
+    let read = |limit: Option<u64>| {
+        let doc = Document::default();
+        let mut pc = limit.map_or_else(PlainCx::new, PlainCx::with_budget);
+        let out = identify(&body, rounds[0], &mut pc.cx(&doc));
+        (out, pc.charged())
+    };
+    let (whole, total) = read(None);
+    let Recognised::Found(whole) = whole.unwrap() else {
+        panic!("no chain")
+    };
+    assert_eq!(whole.faces().len(), 2);
+    let mut proofs = 0;
+    // Limits spread over the whole reading, and every one of the last few, which cut the
+    // chain's final seam proof.
+    let spread = (0..24).map(|i| i * total / 24);
+    for limit in spread.chain(total.saturating_sub(12)..total) {
+        match read(Some(limit)).0 {
+            Err(e) => {
+                assert_eq!(
+                    e.kind(),
+                    scx_num::error::ErrorKind::Exhausted,
+                    "{limit}: {e:?}"
+                );
+                proofs += u32::from(matches!(e, scx_local::LocalError::SeamProofExhausted(_)));
+            }
+            Ok(out) => panic!("limit {limit} of {total}: {out:?}"),
+        }
+    }
+    assert!(proofs > 0, "no limit fell in a seam proof");
+    let Recognised::Found(exact) = read(Some(total)).0.unwrap() else {
+        panic!("no chain at the exact budget")
+    };
+    assert_eq!(exact.faces(), whole.faces());
 }
