@@ -66,10 +66,19 @@
 //!   line (its end control point twice, the next two on one line through it, exactly) stops so
 //!   in the image too: rounded on their own the points would make a cusp there, whose radius
 //!   falls to zero. [`Curve::transformed_within`] puts them back on one line and says how far
-//!   the curve moved, once for both ends, and every record that reads the curve is charged it
-//!   whatever its basis ([`charged`]): the edge's, its uses' and its end vertices'. The step is
-//!   set by the largest coordinate, so far from the origin the move alone can pass the
-//!   resolution. Where there was no record the image's own gap is measured ([`first_records`]).
+//!   the curve moved, once for both ends. The step is set by the largest coordinate, so far from
+//!   the origin the move, and the map's rounding beside it, can pass the resolution. So the
+//!   image's record of every entity that reads the curve (the edge, its uses, the vertices at
+//!   its ends) covers all of it ([`Bounds::map_use`]), by the source's record alone:
+//!   - **a record**, where a similarity carried the entity exactly and its reach is known: the
+//!     bound scaled, both images' rounding and the move, as a certificate takes them, whatever
+//!     the basis, which stays;
+//!   - **a record** otherwise (a pcurve made again or rounded, a map that is not a similarity, a
+//!     procedural face): the bound scaled and the move, and no less than the image's gap,
+//!     measured;
+//!   - **none**: what the map makes of the resolution (none, or [`Bounds::widened_zone`]), and
+//!     no less than the image's gap, measured. A use always gets that; an edge or a vertex with
+//!     none keeps none where the gap is within the resolution, which none says.
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
 //!   `to_nurbs(box)` mapped by its control points, over the box of the face's uses (their
@@ -345,7 +354,7 @@ impl Rounding {
         if r.own == 0.0 {
             kept
         } else {
-            (kept + r.own) * (1.0 + gamma(1.0))
+            (kept + r.own) * (1.0 + gamma(2.0))
         }
     }
 }
@@ -357,7 +366,8 @@ struct Reach {
     at: f64,
     /// How far the image surface's own definition stands from the map's exact image of the
     /// old one at the entity's points, past what `at` covers: 0 but for a placed path sweep,
-    /// whose placement is composed with the map ([`placed_error`]).
+    /// whose placement is composed with the map ([`placed_error`]); and, for an image that is not
+    /// measured, a mended curve's move ([`Bounds::unmeasured`]).
     own: f64,
 }
 
@@ -619,71 +629,96 @@ impl Bounds {
     }
 
     /// The image of an edge's or a vertex's record: [`Bounds::map_use`]'s for geometry the map
-    /// carried exactly, `None` where the map changed it and took it within the resolution
+    /// carried exactly, no record where the map changed it and took it within the resolution
     /// (never for a Sampled or Deferred record: dropping it would read as a bound; never for a certificate
-    /// a similarity keeps: the identity keeps it at any size, module docs). It is charged with
-    /// `moved` ([`charged`]) before that is asked.
+    /// a similarity keeps: the identity keeps it at any size, module docs). What a mended curve
+    /// adds is charged before that is asked.
     fn map(
         &self,
         rec: Option<&Arc<Recorded>>,
         entity: Entity,
-        moved: f64,
+        mended: Option<f64>,
         reach: impl FnOnce() -> Option<Reach>,
-    ) -> Result<Option<Arc<Recorded>>> {
-        let image = charged(
-            self.map_use(rec, entity, Carried::Exact, reach)?,
-            moved,
-            entity,
-        )?;
+    ) -> Result<Image> {
+        let image = self.map_use(rec, entity, Carried::Exact, mended, reach)?;
         let changed =
             rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
-        Ok(image.filter(|r| {
+        let stays = |r: &Arc<Recorded>| {
             !changed
                 || r.acc.length().mm() > self.zone.mm()
                 || r.basis.owes().is_some()
                 || matches!(r.basis, Basis::Certified(_))
-        }))
+        };
+        Ok(Image {
+            rec: image.rec.filter(stays),
+            ..image
+        })
     }
 
     /// A use's bound after the map, kept at any size: a use's `None` says its pcurve is exact
     /// (01 §2.1). A certificate stays one under a similarity where `carried` is
     /// [`Carried::Exact`] and `reach` gives the entity's reach (module docs): its bound then
     /// takes the map's arithmetic ([`Rounding::kept`]), and the surface image's own error
-    /// where its definition is rebuilt from mapped data ([`Reach::own`]). `reach` is read only
-    /// for such a certificate. `Overflow` naming `entity` where the scaled bound is not finite.
+    /// where its definition is rebuilt from mapped data ([`Reach::own`]). `Overflow` naming
+    /// `entity` where the scaled bound is not finite.
+    ///
+    /// `mended`: the entity reads a curve put back on a stop's line, which moved it by that much
+    /// where the entity reads it (0 at an end that stayed). Any record there takes the map's
+    /// arithmetic as a certificate does, and the move ([`charged`]); where that is not all the
+    /// image can be off by, [`Image::covers`] is false (module docs, Ends at rest). `reach` is
+    /// read only for these and for a certificate.
     fn map_use(
         &self,
         rec: Option<&Arc<Recorded>>,
         entity: Entity,
         carried: Carried,
+        mended: Option<f64>,
         reach: impl FnOnce() -> Option<Reach>,
-    ) -> Result<Option<Arc<Recorded>>> {
+    ) -> Result<Image> {
         let Some(rec) = rec else {
-            return Ok(self.widened_zone.clone());
+            let rec = self.widened_zone.clone();
+            return Ok(Image {
+                allowed: self.reach(rec.as_ref()),
+                rec,
+                covers: mended.is_none(),
+            });
         };
         let certified = matches!(rec.basis, Basis::Certified(_));
-        let kept_at = if self.similar && carried == Carried::Exact && certified {
+        let read = certified || mended.is_some();
+        let kept_at = if self.similar && carried == Carried::Exact && read {
             reach()
         } else {
             None
         };
-        if self.grow == 1.0 && !certified {
-            return Ok(Some(Arc::clone(rec)));
-        }
-        let (acc, basis) = match (rec.basis, kept_at) {
-            (Basis::Certified(mut c), Some(r)) => {
-                c.bound = Length::from_mm(self.rounding.kept(c.bound.mm(), r));
-                let acc = self.rounding.kept(rec.acc.length().mm(), r);
-                (Length::from_mm(acc), Basis::Certified(c))
-            }
-            (Basis::Certified(mut c) | Basis::Unproven(mut c), _) => {
-                c.bound = c.bound * self.grow;
-                (rec.acc.length() * self.grow, Basis::Unproven(c))
-            }
-            (b, _) => (rec.acc.length() * self.grow, b),
+        let scaled = if let Some(r) = kept_at {
+            let kept = |b: Length| Length::from_mm(self.rounding.kept(b.mm(), r));
+            rebound(rec, rec.basis, kept, entity)?
+        } else if self.grow == 1.0 && !certified {
+            Arc::clone(rec)
+        } else {
+            let basis = match rec.basis {
+                Basis::Certified(c) => Basis::Unproven(c),
+                b @ (Basis::Unproven(_)
+                | Basis::Measured
+                | Basis::Stated
+                | Basis::Sampled { .. }
+                | Basis::Deferred { .. }
+                | Basis::Decided { .. }) => b,
+            };
+            rebound(rec, basis, |b| b * self.grow, entity)?
         };
-        let acc = Accuracy::new(acc).ok_or(TransformError::Overflow { entity })?;
-        Ok(Some(Arc::new(Recorded { acc, basis })))
+        Ok(Image {
+            allowed: self.reach(Some(&scaled)),
+            rec: Some(charged(scaled, mended.unwrap_or(0.0), entity)?),
+            covers: mended.is_none() || kept_at.is_some(),
+        })
+    }
+
+    /// How far an image that was not measured can be off, from its source's record `rec`: the
+    /// recorded length, or the resolution where that is more or there was none, scaled, both
+    /// images' rounding and the move, which `r` holds. `r` reads the source's geometry.
+    fn unmeasured(&self, rec: Option<&Arc<Recorded>>, r: Reach) -> f64 {
+        self.rounding.kept(self.reach(rec).mm(), r)
     }
 
     /// The length a bound reaches: the recorded one, at least the resolution.
@@ -692,26 +727,30 @@ impl Bounds {
     }
 }
 
-/// An image's record charged with how far the image curve it reads was moved past the map's own
-/// rounding ([`EdgeImage::moved`]): added to its accuracy and its certificate's bound, whatever
-/// the basis, which stays. No record stays none ([`first_records`]).
-fn charged(
+/// A record's image ([`Bounds::map_use`]).
+struct Image {
     rec: Option<Arc<Recorded>>,
-    moved: f64,
+    /// The length the source's record reaches scaled, before the move is charged, and at least
+    /// the resolution.
+    allowed: Length,
+    /// Whether `rec` (none being the resolution's, or a use's exact pcurve's) covers all the
+    /// map did to the entity. False only for one that reads a mended curve: it is then raised to
+    /// the image's gap ([`raised`]).
+    covers: bool,
+}
+
+/// `rec` with `basis`, its accuracy and its certificate's bound taken through `to`.
+fn rebound(
+    rec: &Recorded,
+    basis: Basis,
+    to: impl Fn(Length) -> Length,
     entity: Entity,
-) -> Result<Option<Arc<Recorded>>> {
-    let Some(rec) = rec else {
-        return Ok(None);
-    };
-    if moved == 0.0 {
-        return Ok(Some(rec));
-    }
-    let more = |b: Length| Length::from_mm((b.mm() + moved) * (1.0 + gamma(4.0)));
+) -> Result<Arc<Recorded>> {
     let cert = |c: Cert| Cert {
-        bound: more(c.bound),
+        bound: to(c.bound),
         ..c
     };
-    let basis = match rec.basis {
+    let basis = match basis {
         Basis::Certified(c) => Basis::Certified(cert(c)),
         Basis::Unproven(c) => Basis::Unproven(cert(c)),
         b @ (Basis::Measured
@@ -720,8 +759,29 @@ fn charged(
         | Basis::Deferred { .. }
         | Basis::Decided { .. }) => b,
     };
-    let acc = Accuracy::new(more(rec.acc.length())).ok_or(TransformError::Overflow { entity })?;
-    Ok(Some(Arc::new(Recorded { acc, basis })))
+    let acc = Accuracy::new(to(rec.acc.length())).ok_or(TransformError::Overflow { entity })?;
+    Ok(Arc::new(Recorded { acc, basis }))
+}
+
+/// An image's record charged with how far the image curve it reads was moved past the map's own
+/// rounding ([`EdgeImage::moved`]): added to its accuracy and its certificate's bound, whatever
+/// the basis, which stays.
+fn charged(rec: Arc<Recorded>, moved: f64, entity: Entity) -> Result<Arc<Recorded>> {
+    if moved == 0.0 {
+        return Ok(rec);
+    }
+    let more = |b: Length| Length::from_mm((b.mm() + moved) * (1.0 + gamma(4.0)));
+    rebound(&rec, rec.basis, more, entity)
+}
+
+/// `rec` no less than the image's `gap` (mm), its basis kept; a first record where there is none.
+fn raised(rec: Option<Arc<Recorded>>, gap: f64, entity: Entity) -> Result<Arc<Recorded>> {
+    let gap = Length::from_mm(gap);
+    match rec {
+        None => measured(gap, entity),
+        Some(rec) if rec.acc.length() >= gap => Ok(rec),
+        Some(rec) => rebound(&rec, rec.basis, |b| b.max(gap), entity),
+    }
 }
 
 /// How far the ends of `image` over its edge's `interval` were moved past the map's own
@@ -752,10 +812,10 @@ fn ends_moved(
     ]
 }
 
-/// A first record of `gap` (mm). Measured: it is read on the image as built, and what the
+/// A first record of `gap`. Measured: it is read on the image as built, and what the
 /// entity had no record of before the map is not proved by it.
-fn measured(gap: f64, entity: Entity) -> Result<Arc<Recorded>> {
-    let acc = Accuracy::new(Length::from_mm(gap)).ok_or(TransformError::Overflow { entity })?;
+fn measured(gap: Length, entity: Entity) -> Result<Arc<Recorded>> {
+    let acc = Accuracy::new(gap).ok_or(TransformError::Overflow { entity })?;
     Ok(Arc::new(Recorded {
         acc,
         basis: Basis::Measured,
@@ -776,102 +836,82 @@ fn lift_gap(
     Some(gap.upper()).filter(|g| g.is_finite())
 }
 
-/// Gives the entities that had no record and read a moved image curve ([`EdgeImage::moved`]) the
-/// one they now need, from the gaps of the images as built and not from what no record said
-/// before: a use could be exact or up to the resolution off (01 §2.1, row PF818).
-///
-/// - A use: its lift's gap from the curve ([`lift_gap`]), always, since its pcurve is no longer
-///   exact up to rounding.
-/// - An edge: the largest over its faces of the least gap of a use's lift there, which bounds
-///   the curve's gap from the face; a vertex: its point's from each end there that was moved.
-///   Either only past the resolution, which no record says it is within.
-///
-/// A gap nothing bounds, or a face the map does not move (a patch's neighbour), is taken as the
-/// resolution, both images' rounding and the move.
-fn first_records(
+/// How far the image of the use `u` of the face `f` stands from its edge's mended image curve
+/// (mm): its lift's gap, measured on the images `surface` and `geom` ([`lift_gap`]). Where nothing
+/// bounds that, what the use's record, or none, leaves it ([`Bounds::unmeasured`]), and no less
+/// than `written`, the reach a pcurve made again keeps to.
+fn use_gap(
     bounds: &Bounds,
-    faces_of: impl Fn(EdgeId) -> BTreeSet<FaceId>,
-    ends_of: impl Fn(EdgeId) -> Option<[VertexId; 2]>,
-    vertices: &mut [(VertexId, Point3, Option<Arc<Recorded>>)],
-    edges: &mut [EdgeImage],
-    faces: &mut [(FaceId, FaceRecord)],
-) -> Result<()> {
-    let zone = bounds.zone.mm();
-    let mut ends = BTreeMap::<VertexId, f64>::new();
-    for e in edges.iter_mut().filter(|e| e.moved > 0.0) {
-        let EdgeShape::Curve { curve, interval } = &e.shape else {
-            continue;
+    a: &Affine,
+    (f, u): (&FaceRecord, &EdgeUse),
+    (surface, geom): (&Surface, &UseGeom),
+    image: &EdgeImage,
+    written: Length,
+) -> f64 {
+    let found = match (geom, &image.shape) {
+        (UseGeom::Pcurve { curve: on, .. }, EdgeShape::Curve { curve, interval }) => {
+            lift_gap(surface, on, curve, *interval, bounds.zone.mm())
+        }
+        _ => None,
+    };
+    found.unwrap_or_else(|| {
+        let off = bounds.reach(u.bound.as_ref()).mm();
+        let points = (image.near + off) * (1.0 + gamma(1.0));
+        // A procedural surface whose frames are not read is taken at the points alone.
+        let r = Reach {
+            at: surface_reach(&f.surface, points).unwrap_or(points),
+            own: surface_own(&f.surface, a, points).unwrap_or(0.0) + image.moved,
         };
-        let (entity, moved) = (e.id.into(), e.moved);
-        let near = curve_reach(curve, *interval);
-        let slack = |at: f64| bounds.rounding.kept(zone, Reach { at, own: moved });
-        let mut edge_gap = 0.0_f64;
-        for id in faces_of(e.id) {
-            let found = faces.binary_search_by_key(&id, |f| f.0).ok();
-            let Some((_, f)) = found.and_then(|i| faces.get_mut(i)) else {
-                edge_gap = edge_gap.max(slack(near));
-                continue;
-            };
-            let surface = &f.surface;
-            let mut least = f64::INFINITY;
-            for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                if u.edge != e.id || (u.bound.is_some() && e.accuracy.is_some()) {
-                    continue;
-                }
-                let UseGeom::Pcurve { curve: on, .. } = &u.geom else {
-                    continue;
-                };
-                let gap = lift_gap(surface, on, curve, *interval, zone)
-                    .unwrap_or_else(|| slack(surface_reach(surface, near).unwrap_or(near)));
-                least = least.min(gap);
-                if u.bound.is_none() {
-                    u.bound = Some(measured(gap, entity)?);
-                }
-            }
-            if least.is_finite() {
-                edge_gap = edge_gap.max(least);
-            }
-        }
-        if e.accuracy.is_none() && edge_gap > zone {
-            e.accuracy = Some(measured(edge_gap, entity)?);
-        }
-        let Some([start, end]) = ends_of(e.id) else {
-            continue;
-        };
-        let at = [(start, interval.min()), (end, interval.max())];
-        for ((v, t), end_moved) in at.into_iter().zip(e.ends_moved) {
-            let found = vertices.binary_search_by_key(&v, |x| x.0).ok();
-            if end_moved > 0.0
-                && let Some((_, point, None)) = found.and_then(|i| vertices.get(i))
-            {
-                let gap = vertex_curve_gap(*point, curve, t)
-                    .map_err(|_| TransformError::Overflow { entity: v.into() })?;
-                let most = ends.entry(v).or_insert(0.0);
-                *most = most.max(gap.upper());
-            }
-        }
-    }
-    for (id, _, accuracy) in vertices {
-        if let Some(&gap) = ends.get(id)
-            && gap > zone
-        {
-            *accuracy = Some(measured(gap, (*id).into())?);
-        }
-    }
-    Ok(())
+        bounds.unmeasured(u.bound.as_ref(), r).max(written.mm())
+    })
+}
+
+/// The reach a use's pcurve is made to: the larger of the use's and the edge's own, scaled
+/// (either can part it from the surface), and the move of the curve, once.
+fn written_reach(remade: &Image, edge: &EdgeImage) -> Length {
+    remade.allowed.max(edge.allowed) + Length::from_mm(edge.moved)
 }
 
 /// An edge's new geometry part, and how its parameter moved.
 pub(super) struct EdgeImage {
     pub(super) id: EdgeId,
     pub(super) shape: EdgeShape,
-    pub(super) accuracy: Option<Arc<Recorded>>,
+    accuracy: Option<Arc<Recorded>>,
     pub(super) shift: ParamShift,
     /// How far the image curve was moved past the map's own rounding
     /// ([`Curve::transformed_within`]).
-    pub(super) moved: f64,
+    moved: f64,
     /// How far each end of the edge was, at most that ([`ends_moved`]).
-    pub(super) ends_moved: [f64; 2],
+    ends_moved: [f64; 2],
+    /// [`Image::allowed`] and [`Image::covers`] of the edge's record.
+    allowed: Length,
+    covers: bool,
+    /// How far the source curve reaches ([`edge_reach`]), where the image was moved; else 0.
+    near: f64,
+}
+
+impl EdgeImage {
+    /// The edge `id` as it is, its geometry `g`: the image where nothing maps it. `zone` is the
+    /// resolution.
+    pub(super) fn still(id: EdgeId, g: &crate::record::EdgeGeom, zone: Length) -> Self {
+        let allowed = g.accuracy.as_deref().map(|r| r.acc.length().max(zone));
+        Self {
+            id,
+            shape: g.shape.clone(),
+            accuracy: g.accuracy.clone(),
+            shift: ParamShift::NONE,
+            moved: 0.0,
+            ends_moved: [0.0; 2],
+            allowed: allowed.unwrap_or(zone),
+            covers: true,
+            near: 0.0,
+        }
+    }
+
+    /// How far the curve was mended, where it was ([`Bounds::map_use`]).
+    fn mended(&self) -> Option<f64> {
+        (self.moved > 0.0).then_some(self.moved)
+    }
 }
 
 #[derive(Default)]
@@ -951,12 +991,17 @@ impl Draft {
     // Certificates read ALL incident edges, even across a moving
     // boundary. Ask for the stars together so a cold draft needs
     // at most one edge walk, not one per certified vertex.
-    fn certified_reaches(&self, patch: Option<&Patch>) -> BTreeMap<VertexId, f64> {
+    // The records at the ends of a mended curve (`mended`) are read like them.
+    fn certified_reaches(
+        &self,
+        patch: Option<&Patch>,
+        mended: &BTreeMap<VertexId, f64>,
+    ) -> BTreeMap<VertexId, f64> {
         let mut reaches = records(&self.t.vertices, patch.map(|p| &p.vertices))
-            .filter(|(_, v)| {
-                v.accuracy
-                    .as_ref()
-                    .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+            .filter(|(id, v)| {
+                v.accuracy.as_ref().is_some_and(|r| {
+                    matches!(r.basis, Basis::Certified(_)) || mended.contains_key(id)
+                })
             })
             .map(|(id, _)| (id, 0.0_f64))
             .collect::<BTreeMap<_, _>>();
@@ -1061,17 +1106,19 @@ impl Draft {
                     }
                     Some(r)
                 };
-                let accuracy = bounds.map(g.accuracy.as_ref(), id.into(), moved, reach)?;
+                let mended = (moved > 0.0).then_some(moved);
+                let image = bounds.map(g.accuracy.as_ref(), id.into(), mended, reach)?;
                 // Where the two surfaces meet moves by up to their images' error over the
                 // sine of their angle there, which no bound here reads: an intersection claim
                 // holds only where both images are exact (row PF4190), and is otherwise kept
                 // as the claim on each surface, which the bound above covers.
                 let exact = bounds.permutes && faces_of(id).all(|f| exact_faces.contains(&f));
                 let accuracy = if exact {
-                    accuracy
+                    image.rec
                 } else {
-                    accuracy.map(on_surfaces)
+                    image.rec.map(on_surfaces)
                 };
+                let near = mended.and_then(|_| edge_reach(g)).unwrap_or(0.0);
                 Ok(EdgeImage {
                     id,
                     shape,
@@ -1079,10 +1126,13 @@ impl Draft {
                     shift,
                     moved,
                     ends_moved,
+                    allowed: image.allowed,
+                    covers: image.covers,
+                    near,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        // How far the ends of the edges at a vertex were moved, where any was.
+        // The vertices at the ends of mended curves, and how far the most moved end there was.
         let mut at_vertex = BTreeMap::<VertexId, f64>::new();
         for e in edges.iter().filter(|e| e.moved > 0.0) {
             let ends = self.t.edges.get(e.id).map(|g| g.ends);
@@ -1092,6 +1142,8 @@ impl Draft {
             }
         }
         let mut reaches = None;
+        // Those whose records are to be raised to their images' gaps, in table order.
+        let mut open = Vec::new();
         let mut vertices = records(&self.t.vertices, patch.map(|p| &p.vertices))
             .map(|(id, v)| {
                 let overflow = || TransformError::Overflow { entity: id.into() };
@@ -1102,13 +1154,17 @@ impl Draft {
                 // A vertex's claim reads its point and the ends of its edges' curves.
                 let reach = || {
                     let point = v.point.to_vec().length() * (1.0 + gamma(4.0));
-                    let near = reaches.get_or_insert_with(|| self.certified_reaches(patch));
+                    let near =
+                        reaches.get_or_insert_with(|| self.certified_reaches(patch, &at_vertex));
                     let at = point.max(*near.get(&id)?);
                     Some(Reach { at, own: 0.0 })
                 };
-                let moved = at_vertex.get(&id).copied().unwrap_or(0.0);
-                let accuracy = bounds.map(v.accuracy.as_ref(), id.into(), moved, reach)?;
-                Ok((id, point, accuracy))
+                let mended = at_vertex.get(&id).copied();
+                let image = bounds.map(v.accuracy.as_ref(), id.into(), mended, reach)?;
+                if !image.covers {
+                    open.push(id);
+                }
+                Ok((id, point, image.rec))
             })
             .collect::<Result<Vec<_>>>()?;
         let edge_image = |id: EdgeId| {
@@ -1117,7 +1173,9 @@ impl Draft {
                 .ok()
                 .and_then(|i| edges.get(i))
         };
-        let mut faces = records(&self.t.faces, patch.map(|p| &p.faces))
+        // The least gap of a use's lift from an open edge's image, on each face.
+        let mut lifts = BTreeMap::<(EdgeId, FaceId), f64>::new();
+        let faces = records(&self.t.faces, patch.map(|p| &p.faces))
             .map(|(id, f)| {
                 // A surface of revolution under a map that is not a similarity: its exact
                 // NURBS image over the box of its uses, in the same uv (module docs, Refit).
@@ -1150,26 +1208,22 @@ impl Draft {
                                     u.bound.as_ref(),
                                     u.edge.into(),
                                     Carried::Remade,
+                                    image.mended(),
                                     || None,
                                 )?;
-                                let remade = charged(remade, image.moved, u.edge.into())?;
-                                // The pcurve is made to the larger of the use's and
-                                // the edge's bounds: either can part it from the surface.
-                                let reach = bounds
-                                    .reach(remade.as_ref())
-                                    .max(bounds.reach(image.accuracy.as_ref()))
-                                    + Length::from_mm(image.moved);
+                                let written = written_reach(&remade, image);
                                 // `pcurve_of` reads the approximation tolerance, half the zone.
                                 // A reach is at least the zone, so the fallback to the document's
                                 // resolution never fires.
-                                let res = Resolution::new(reach * 2.0)
+                                let res = Resolution::new(written * 2.0)
                                     .unwrap_or_else(|| doc.resolution());
                                 let (geom, carried) = if refit {
                                     (refit_use(id, u, image)?, Carried::Exact)
                                 } else {
                                     use_image(id, u, image, &surface, &uv, Some(a), res)?
                                 };
-                                let bound = match carried {
+                                let entity = u.edge.into();
+                                let kept = match carried {
                                     Carried::Exact => {
                                         // The use's claim reads the edge's curve and the
                                         // face's surface near it: both images' reach.
@@ -1195,17 +1249,26 @@ impl Draft {
                                                 own: surface_own(&f.surface, a, points)?,
                                             })
                                         };
-                                        let entity = u.edge.into();
-                                        let kept = bounds.map_use(
+                                        bounds.map_use(
                                             u.bound.as_ref(),
                                             entity,
                                             carried,
+                                            image.mended(),
                                             reach,
-                                        )?;
-                                        charged(kept, image.moved, entity)?
+                                        )?
                                     }
                                     Carried::Remade | Carried::Rounded => remade,
                                 };
+                                let mut bound = kept.rec;
+                                if !kept.covers || !image.covers {
+                                    let images = (&surface, &geom);
+                                    let gap = use_gap(&bounds, a, (f, u), images, image, written);
+                                    let least = lifts.entry((u.edge, id)).or_insert(f64::INFINITY);
+                                    *least = least.min(gap);
+                                    if !kept.covers {
+                                        bound = Some(raised(bound, gap, entity)?);
+                                    }
+                                }
                                 let mut out = EdgeUse::new(u.edge, u.sense, geom);
                                 out.bound = bound;
                                 Ok(out)
@@ -1247,14 +1310,53 @@ impl Draft {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        first_records(
-            &bounds,
-            |e| faces_of(e).collect(),
-            |e| self.t.edges.get(e).map(|g| g.ends),
-            &mut vertices,
-            &mut edges,
-            &mut faces,
-        )?;
+        // The vertices' gaps, from the ends of every edge there, read before the edges change.
+        let mut gaps = BTreeMap::<VertexId, f64>::new();
+        for e in self.touched.star(&self.t, &open) {
+            let (Some(image), Some(g)) = (edge_image(e), self.t.edges.get(e)) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = &image.shape else {
+                continue;
+            };
+            for (v, t) in g.ends.into_iter().zip([interval.min(), interval.max()]) {
+                let found = vertices.binary_search_by_key(&v, |x| x.0).ok();
+                if open.binary_search(&v).is_ok()
+                    && let Some((_, point, _)) = found.and_then(|i| vertices.get(i))
+                {
+                    let gap = vertex_curve_gap(*point, curve, t)
+                        .map_err(|_| TransformError::Overflow { entity: v.into() })?;
+                    let most = gaps.entry(v).or_insert(0.0);
+                    *most = most.max(gap.upper());
+                }
+            }
+        }
+        for (id, _, accuracy) in &mut vertices {
+            if let Some(&gap) = gaps.get(id)
+                && (accuracy.is_some() || gap > zone.mm())
+            {
+                *accuracy = Some(raised(accuracy.take(), gap, (*id).into())?);
+            }
+        }
+        // An edge's gap is the largest over its faces of the least of a use's lift there, which
+        // bounds the curve's from the face. A face the map does not move (a patch's neighbour)
+        // is not measured.
+        for e in edges.iter_mut().filter(|e| !e.covers) {
+            let slack = || {
+                let rec = self.t.edges.get(e.id).and_then(|g| g.accuracy.as_ref());
+                let r = Reach {
+                    at: e.near,
+                    own: e.moved,
+                };
+                bounds.unmeasured(rec, r)
+            };
+            let gap = faces_of(e.id)
+                .map(|f| lifts.get(&(e.id, f)).copied().unwrap_or_else(slack))
+                .fold(0.0, f64::max);
+            if e.accuracy.is_some() || gap > zone.mm() {
+                e.accuracy = Some(raised(e.accuracy.take(), gap, e.id.into())?);
+            }
+        }
 
         // Write them, through the writes that log each record and reset its cells.
         for (id, point, accuracy) in vertices {
@@ -1908,5 +2010,145 @@ mod turned_over {
         let image = mapped(&rim, &uv, &blend);
         assert!(matches!(image, Some(Curve2::AngleLine(_))), "{image:?}");
         carried(&rim, image.as_ref().unwrap(), &uv);
+    }
+}
+
+/// Row PF6632: what [`Bounds`] makes of a record that reads a mended curve.
+#[cfg(test)]
+mod mended {
+    use super::*;
+
+    const ZONE: Length = Length::from_mm(1.0e-5);
+
+    fn entity() -> Entity {
+        Entity::Edge(EdgeId::from_raw(0))
+    }
+
+    fn of(mm: f64) -> Arc<Recorded> {
+        measured(Length::from_mm(mm), entity()).unwrap()
+    }
+
+    /// The map `k x + (0, 0, z)`.
+    fn map(k: f64, z: f64) -> (Affine, Bounds) {
+        let scale = Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+        let a = Affine::translation(Vec3::new(0.0, 0.0, z)) * scale;
+        (a, Bounds::new(&a, ZONE).unwrap())
+    }
+
+    /// Where the image is not measured, what stands for its gap is the source's own bound, or the
+    /// resolution, scaled, the move and both images' rounding of the source where it lies: a
+    /// source far out brought back to the origin was rounded at its far coordinates.
+    #[test]
+    fn an_unmeasured_image_takes_the_sources_bound_scaled_and_its_rounding() {
+        let moved = 2.0e-6;
+        for k in [0.5, 1.0, 1.125, 25.4] {
+            for (at, z) in [(10.0, 0.0), (1.0e10, -1.0e10 * k)] {
+                let (_, bounds) = map(k, z);
+                let r = Reach { at, own: moved };
+                // each image is rounded by up to half a unit of its last place
+                let round = k * at * UNIT;
+                for (rec, from) in [
+                    (None, 1.0e-5),
+                    (Some(3.0e-6), 1.0e-5),
+                    (Some(4.0e-5), 4.0e-5),
+                ] {
+                    let got = bounds.unmeasured(rec.map(of).as_ref(), r);
+                    let least = k * from + moved + 2.0 * round;
+                    assert!(got >= least, "{k} {at:e} {rec:?}: {got:e} under {least:e}");
+                    // four terms a coordinate and the shift, and a similarity's drift
+                    let most = (k * from + moved) * (1.0 + 1e-12) + 400.0 * round;
+                    assert!(got <= most, "{k} {at:e} {rec:?}: {got:e} over {most:e}");
+                }
+            }
+        }
+    }
+
+    /// A pcurve made again reads the larger of the use's and the edge's reaches, scaled, and the
+    /// curve's move once, though each of their images' records was charged it.
+    #[test]
+    fn a_made_pcurves_reach_takes_the_move_once() {
+        let moved = 3.0e-6;
+        for (k, on_use, on_edge, scaled) in [
+            (1.0, None, None, 1.0e-5),
+            (1.0, Some(4.0e-5), None, 4.0e-5),
+            (1.0, Some(2.0e-5), Some(6.0e-5), 6.0e-5),
+            (2.0, None, None, 2.0e-5),
+            (2.0, Some(4.0e-5), Some(3.0e-5), 8.0e-5),
+            (0.5, Some(4.0e-5), Some(1.6e-5), 2.0e-5),
+            (0.5, None, Some(1.6e-5), 1.0e-5),
+        ] {
+            let (_, bounds) = map(k, 0.0);
+            let image = |rec: Option<f64>, carried| {
+                let rec = rec.map(of);
+                bounds
+                    .map_use(rec.as_ref(), entity(), carried, Some(moved), || None)
+                    .unwrap()
+            };
+            let (of_use, of_edge) = (
+                image(on_use, Carried::Remade),
+                image(on_edge, Carried::Exact),
+            );
+            assert!(!of_use.covers && !of_edge.covers);
+            let edge = EdgeImage {
+                id: EdgeId::from_raw(0),
+                shape: EdgeShape::Collapsed,
+                accuracy: of_edge.rec,
+                shift: ParamShift::NONE,
+                moved,
+                ends_moved: [0.0; 2],
+                allowed: of_edge.allowed,
+                covers: false,
+                near: 0.0,
+            };
+            let got = written_reach(&of_use, &edge).mm();
+            assert!(
+                (got - scaled - moved).abs() < 1e-18,
+                "{k} {on_use:?} {on_edge:?}: {got:e}"
+            );
+        }
+    }
+
+    /// The four things a record can be before the map, and what its image is where it reads a
+    /// mended curve: none, scaled, kept with both images' rounding (at an end that stayed too),
+    /// raised to the measured gap.
+    #[test]
+    fn an_image_says_whether_it_covers_what_the_map_did() {
+        let far = 6.0e10;
+        let (_, up) = map(1.125, far);
+        let (_, rigid) = map(1.0, far);
+        let reach = || Some(Reach { at: 50.0, own: 0.0 });
+        let image = |b: &Bounds, rec: Option<f64>, mended, reach: &dyn Fn() -> Option<Reach>| {
+            let rec = rec.map(of);
+            b.map_use(rec.as_ref(), entity(), Carried::Exact, mended, reach)
+                .unwrap()
+        };
+        let mm = |i: &Image| i.rec.as_ref().map(|r| r.acc.length().mm());
+        // nothing mended: as it was
+        assert_eq!(mm(&image(&rigid, None, None, &reach)), None);
+        assert!(image(&rigid, None, None, &reach).covers);
+        assert_eq!(mm(&image(&rigid, Some(1.0e-5), None, &reach)), Some(1.0e-5));
+        // no record: the resolution's image, which is not enough
+        for (b, want) in [(&rigid, None), (&up, Some(1.0e-5 * 1.125))] {
+            let i = image(b, None, Some(1.0e-10), &reach);
+            assert_eq!(mm(&i), want);
+            assert!(!i.covers);
+            let i = raised(i.rec, 1.526e-5, entity()).unwrap();
+            assert_eq!(i.acc.length().mm().to_bits(), 1.526e-5_f64.to_bits());
+        }
+        // a record: both images' rounding, half a step of numbers of this size each
+        for (b, k) in [(&rigid, 1.0), (&up, 1.125)] {
+            for moved in [0.0, 1.0e-10] {
+                let i = image(b, Some(1.0e-5), Some(moved), &reach);
+                assert!(i.covers);
+                assert!(mm(&i).unwrap() >= 1.0e-5 * k + moved + 7.6e-6);
+                // its reach is not known: scaled and the move, and never lowered
+                let i = image(b, Some(1.0e-5), Some(moved), &|| None);
+                assert!(!i.covers);
+                let least = mm(&i).unwrap();
+                assert!((least - 1.0e-5 * k - moved).abs() < 1e-18);
+                let i = raised(i.rec, 1.0e-6, entity()).unwrap();
+                assert_eq!(i.acc.length().mm().to_bits(), least.to_bits());
+            }
+        }
     }
 }

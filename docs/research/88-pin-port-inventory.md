@@ -144906,11 +144906,15 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   then a cusp in the stored numbers, and a turned, moved or scaled oloid had 2 or 4 false `CurveShape` Radius findings.
 - **Now** (`scx-curve/src/straight_stop.rs`): where the source is a straight stop exactly (`stops_straight`), the image's four
   points are put on one line, all on one power-of-two grid. How far any point is left from the map's own
-  image, read once after both ends (with fewer than eight points they share some, and one can move twice), is added to every
-  record that reads the curve, whatever its basis: the edge's, its uses' and its end vertices'. The charge comes
-  before a record under the resolution is dropped. The step is as coarse as the largest coordinate's numbers, so 2^36 mm out
-  along z an exact edge moves 1.4e-5 mm in x and y. So where there was no record the image's own gap is measured: a use always
-  gets it, an edge or a vertex only past the resolution. An end whose
+  image is read once after both ends (with fewer than eight points they share some, and one can move twice). The step is as
+  coarse as the largest coordinate's numbers, so 2^36 mm out along z an exact edge moves 1.4e-5 mm in x and y, and the map's own
+  rounding of z parts a vertex from its edge's end by 1.5e-5. So the image's record of each entity that reads the curve (the
+  edge, its uses, the vertices at its ends) is decided by the source's record:
+  a record a similarity carried exactly takes both images' rounding and the move, whatever its basis, as a certificate does;
+  any other record is scaled, takes the move, and is no less than the image's gap, measured;
+  no record becomes what the map makes of the resolution, and is no less than the image's gap, measured (a use always gets that,
+  an edge or a vertex with none only past the resolution). A pcurve made again keeps to the scaled reaches and one move.
+  An end whose
   knots are not clamped is no such stop. Any other curve keeps the map's own image.
 - Not covered: PF2421's three rib ends, which are not exact stops as built, so a map still breaks two of them.
 - sampled: none. retries: none. slow-downs: a turned oloid +2.2% instructions, its image turned again +2.7%.

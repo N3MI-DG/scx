@@ -1004,19 +1004,26 @@ fn patch_certificates_include_stationary_edges_with_or_without_adjacency() {
 /// A triangle on the plane of `frame`, its corners in space and in the plane's uv, its edges
 /// between the corners `sides` names, in the loop's order. The first corner to the one its edge
 /// `resting` ends at is the line `x = y` from 6 to 36, that edge a cubic of seven points that
-/// stops at both ends along it, the fourth shared by the two. Every record is `rec`; with the
-/// body, that edge.
+/// stops at both ends along it, the fourth shared by the two; the cubic stands at height
+/// `heights[0]` and the vertices at its ends `heights[1]` above their corners, where the other
+/// edges end. Every record is `rec`; with the body, that edge.
 fn resting_triangle(
     frame: Frame,
     corners: [([f64; 3], [f64; 2]); 3],
     sides: [(usize, usize, Sense); 3],
     resting: usize,
+    heights: [f64; 2],
     rec: Option<&Arc<Recorded>>,
 ) -> (Brep, EdgeId) {
     let mut d = Draft::new();
     let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-    let ends = corners.map(|([x, y, z], _)| {
-        let mut v = VertexRecord::new(Point3::new(x, y, z));
+    let [z, rise] = heights;
+    let mut k = 0;
+    let ends = corners.map(|([x, y, up], _)| {
+        let (from, to, _) = sides[resting];
+        let up = if k == from || k == to { up + rise } else { up };
+        k += 1;
+        let mut v = VertexRecord::new(Point3::new(x, y, up));
         v.accuracy = rec.cloned();
         d.add_vertex(v).unwrap()
     });
@@ -1030,7 +1037,7 @@ fn resting_triangle(
             let uv = |x: f64| [0, 1].map(|c| a[c] + (b[c] - a[c]) * ((x - 6.0) / 30.0));
             (
                 KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 0.5, 0.5, 1., 1., 1., 1.]),
-                at.map(|x| [x, x, 0.0]).to_vec(),
+                at.map(|x| [x, x, z]).to_vec(),
                 at.map(uv).to_vec(),
             )
         } else {
@@ -1076,6 +1083,7 @@ fn flat_triangle(rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
         corners,
         [(0, 1, on), (1, 2, on), (0, 2, back)],
         2,
+        [0.0; 2],
         rec,
     )
 }
@@ -1083,6 +1091,12 @@ fn flat_triangle(rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
 /// [`resting_triangle`] on the upright plane `x = y`, square to which a shift of its resting
 /// edge's x against its y takes the edge off it.
 fn upright_triangle(rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
+    lifted_triangle([0.0; 2], rec)
+}
+
+/// [`upright_triangle`] with the resting edge's curve and the two vertices at its ends at
+/// `heights`, off its pcurve, the other edges (at height 0) and each other.
+fn lifted_triangle(heights: [f64; 2], rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
     let frame = Frame::new(
         Point3::ORIGIN,
         Vec3::new(1.0, -1.0, 0.0),
@@ -1100,6 +1114,7 @@ fn upright_triangle(rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
         corners,
         [(0, 1, on), (1, 2, on), (2, 0, on)],
         0,
+        heights,
         rec,
     )
 }
@@ -1244,4 +1259,79 @@ fn a_record_scaled_under_the_resolution_and_moved_past_it_is_kept() {
     covers(e.end().accuracy(), end_gap);
     assert_eq!(m.edges().filter(|e| e.accuracy().is_none()).count(), 2);
     assert_eq!(m.vertices().filter(|v| v.accuracy().is_none()).count(), 1);
+}
+
+/// Asserts that the records of the resting edge `side`, of its use and of the vertices at its ends
+/// cover the image's own gaps, no record being the resolution's; and the vertices' gap.
+fn assert_side_covered(m: &Brep, side: EdgeId, what: &str) -> f64 {
+    let zone = doc().resolution().zone().mm();
+    let (edge_gap, end_gap) = side_gaps(m, side);
+    let says = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm());
+    let e = m.edge(side).unwrap();
+    assert!(says(e.accuracy()) >= edge_gap, "{what}: {edge_gap:e}");
+    for v in [e.start(), e.end()] {
+        let got = says(v.accuracy());
+        assert!(got >= end_gap, "{what}: vertex {got:e} for {end_gap:e}");
+    }
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        panic!("the side has a curve");
+    };
+    let face = m.faces().next().unwrap();
+    let u = face.uses().find(|u| u.edge().id() == side).unwrap();
+    let UseGeom::Pcurve { curve: on, .. } = u.geom() else {
+        panic!("the side's use has a pcurve");
+    };
+    let bound = says(u.bound());
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.0;
+        let gap = (curve.point(t) - face.surface().point(on.point(t))).length();
+        assert!(bound >= gap, "{what}: use {bound:e} for {gap:e}");
+    }
+    end_gap
+}
+
+/// Row PF6632: far out the map rounds a vertex and the end of its edge's curve to numbers a whole
+/// step apart, more than the resolution though both started inside it. A scale over 1 gives an
+/// entity with no record the resolution's own image, which does not cover that; nor does a
+/// record that was there, scaled. Near the origin the same scale leaves the resolution's image.
+#[test]
+fn a_record_at_a_mended_end_covers_the_maps_rounding() {
+    let had = |mm: f64| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        })
+    };
+    let step = 1.525e-5;
+    // The heights, the scale, the shift in x and y that takes both ends off their line, and what
+    // was recorded.
+    let small = [1.0e-10, 0.0];
+    for (heights, k, [x, y], before) in [
+        ([6.78e-6, 6.79e-6], 1.125, small, None),
+        ([6.78e-6, 6.79e-6], 1.125, small, Some(had(1.0e-5))),
+        ([7.6e-6, 7.7e-6], 1.0, small, None),
+        ([7.6e-6, 7.7e-6], 1.0, small, Some(had(1.0e-5))),
+        (
+            [1.52e-5, 1.53e-5],
+            0.5,
+            [10.0 / 3.0, 5.0 / 3.0],
+            Some(had(1.6e-5)),
+        ),
+    ] {
+        let (b, side) = lifted_triangle(heights, before.as_ref());
+        let scale = Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+        for z in [0.0, FAR] {
+            let a = Affine::translation(Vec3::new(x, y, z)) * scale;
+            let what = format!("{heights:?} {k} {before:?} at {z:e}");
+            let m = moved(&b, &a).0;
+            let end_gap = assert_side_covered(&m, side, &what);
+            assert_eq!(end_gap > step, z == FAR, "{what}: {end_gap:e}");
+            if z == 0.0 && k > 1.0 && before.is_none() {
+                for v in m.vertices() {
+                    let r = v.accuracy().unwrap().acc.length().mm();
+                    assert_eq!(r.to_bits(), (1.0e-5 * k).to_bits(), "{what}: {r:e}");
+                }
+            }
+        }
+    }
 }

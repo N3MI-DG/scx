@@ -300,6 +300,21 @@ fn an_oloid_moved_far_is_clean() {
     assert_image_clean(&Affine::translation(by), 1.0);
 }
 
+/// As the turned one, turned about z, the axis of its first circle.
+#[test]
+fn an_oloid_turned_about_z_is_clean() {
+    assert_image_clean(
+        &Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.7).unwrap(),
+        1.0,
+    );
+}
+
+/// As the turned one, moved by less than its own size.
+#[test]
+fn an_oloid_moved_a_little_is_clean() {
+    assert_image_clean(&Affine::translation(Vec3::new(0.1, 0.2, 0.3)), 1.0);
+}
+
 /// As the turned one, scaled to a tenth.
 #[test]
 fn an_oloid_scaled_down_is_clean() {
