@@ -6,8 +6,9 @@
 //! The body: a cylinder of radius 5 to z 12, its side a NURBS face with its seam at `s`
 //! degrees, under a ridge roof (two planes through y = 0, z = 8, slopes 0.6 each side).
 //! The whole rim is chamfered 1. The ridge's ends are sharp corners, so each plane's rim is
-//! its own chain, and the seam splits one of them in two. Truth: the seam-free body, which
-//! the pin builds with the seam at a ridge end (`s` = 0), 501.910445313506; the pin's own
+//! its own chain, and the seam splits one of them in two. Truth: the seam-free body with 1
+//! held along each face at every station ([`SEAM_FREE`]). The pin keeps each chain's middle
+//! offsets, 501.910445313506 with the seam at a ridge end (`s` = 0); the pin's own
 //! answers move with `s` (508.578126 at 30, 507.374545 at 60, 505.697201 at 90), as scx's
 //! did before (docs/12 `chamfer-wedge-at-link-middle`).
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -31,8 +32,14 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-/// The pin's seam-free body (seam at a ridge end), probe at the pin 45f4a1dfd5.
-const SEAM_FREE: f64 = 501.910_445_313_506;
+/// The held chamfer's volume (rulings D59, D70 = B): on each half `y >= 0` the rim is
+/// `(5 cos t, 5 sin t, 8 - 3 sin t)`, and at every station the section square to it is the
+/// corner between the slope's line and the cylinder's ellipse arc, each 1 long from the rim,
+/// cut by the chord. Its integral along the rim, run on past the ridge and clipped by the
+/// mirror plane `y = 0` (the mitre), with `|X_t . (X_l x X_s)|` for the measure: Chebyshev in
+/// `t`, Gauss-Legendre in the section, 60 and 90 stations agree to 1e-9. The body before is
+/// `200 pi - 100`.
+const SEAM_FREE: f64 = 513.349_070_401;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))

@@ -205,8 +205,8 @@ fn ask(e: EdgeId, size: Size) -> BlendAsk {
 }
 
 /// `size` on the side edge of the shaft whose seam was made at `seam` degrees, within
-/// [`FIT_BUDGET`], to the pin's volume, the blend one face.
-fn built(size: &Size, pin: f64, seam: f64) {
+/// [`FIT_BUDGET`], to the volume `want`, the blend one face.
+fn built(size: &Size, want: f64, seam: f64) {
     let body = shaft_seam(seam);
     let asked = ask(side_edge(&body), size.clone());
     let before = vol(&body);
@@ -223,8 +223,8 @@ fn built(size: &Size, pin: f64, seam: f64) {
     sound(&out);
     let v = vol(&out);
     assert!(
-        (v - pin).abs() <= 1e-8 * pin,
-        "{size:?} seam {seam}: {v} (pin {pin})"
+        (v - want).abs() <= 1e-8 * want,
+        "{size:?} seam {seam}: {v} (want {want})"
     );
     assert_eq!(counts(&out), [5, 9, 6], "{size:?} seam {seam}");
 }
@@ -246,14 +246,17 @@ const ROUND_FIT_VOLUME: f64 = 2_248.518_916_113;
 
 /// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees, as measured
 /// by the side edge's sampled search (`past_side::most_over`, the pin's), not a proved
-/// maximum of the ball over the edge. The pin names
-/// 0.9774 at the seam, read at the pieces' middles (row `PF2971`). Both distances roll the
-/// same ball, the round's fit, the one at the peak's wedge and the other at the middles', so
-/// this chamfer is the pin's body at its own fit: its volume is the pin's. (Within a budget
-/// four times [`FIT_BUDGET`] the run on past the net's open end goes further and gives
-/// 2079.478140, alike with the seam at the peak or turned off it.)
+/// maximum of the ball over the edge.
 const CHAMFER_FIT: f64 = 0.277_640_278_613_715_1;
-const CHAMFER_FIT_VOLUME: f64 = 2_079.133_556_136;
+
+/// The shaft with that distance held along the flat and the cylinder at every station
+/// (rulings D59, D70 = B): the edge is `(5 cos t, 5 sin t, (5 cos t - 3) / tan 8)`, and the
+/// section square to it the corner between the flat's line and the cylinder's arc, each the
+/// distance long, cut by the chord; integrated along the edge and clipped by the bottom cap
+/// `z = 0` (Chebyshev in `t`, Gauss-Legendre in the section; 120 and 220 stations agree to
+/// 1e-9). It takes 0.6893 off 2291.305695872. The pin's fixed offsets, read at the peak where
+/// the faces part by 8 degrees, take 212 (2079.133556136): 0.2776 there, several mm lower down.
+const CHAMFER_FIT_VOLUME: f64 = 2_290.616_366_247;
 
 #[test]
 fn the_seam_free_chamfer_fit_builds() {

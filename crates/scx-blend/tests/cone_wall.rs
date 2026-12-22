@@ -376,6 +376,21 @@ fn split_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
     (body, edges)
 }
 
+/// The trapezoid turned 0.4 rad, its ruling chamfered 1, 1.5 and 2 with the distance held along
+/// the plane and round the cone at every station (rulings D59, D70 = B): the section square to
+/// the ruling at `(5 + t / 2, t, 0)` is the corner between the plane's line and the cone's arc,
+/// each the distance long, cut by the chord; integrated along the ruling run on past both ends
+/// and clipped by the caps `y = 0`, `y = 10` and the far side at 0.4 rad (Chebyshev in `t`,
+/// Gauss-Legendre in the section, two orders agreeing to 1e-9; at 2, which the far side clips,
+/// to 3e-6). The pin takes the feet of the ball of offset `d`, which lie past `d` round the
+/// narrowing cone: 109.609847832629, 98.338571099306 and 79.664758226997.
+const HELD_1: f64 = 110.972_551_265;
+const HELD_1_5: f64 = 103.758_522_655;
+const HELD_2: f64 = 93.573_467;
+/// The held chamfer is a net fitted to its sections, 3e-6 and 5e-6 off at 1 and 1.5; a mean
+/// distance of 1e-6 over its 11 x 1.4 to 11 x 2.8 is 1.5e-5 to 3.1e-5.
+const HELD_WITHIN: f64 = 2e-5;
+
 /// Row PF1290: the blend on both pieces of the split ruling is the blend on the whole one
 /// (`wedge`), as in the pin (303f928276, every SolidCraft fix), which builds these at the
 /// one-ruling volumes. A round takes the split out first (`own_splits`, the two cone records
@@ -408,7 +423,7 @@ fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling()
         (
             Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.0))),
             Section::Chord,
-            109.609_847_832_629,
+            HELD_1,
         ),
     ] {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -434,15 +449,20 @@ fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling()
         )
         .unwrap()
         .value;
-        assert!((v - truth).abs() < 1e-7, "{what}: {v} against {truth}");
+        let within = if section == Section::Chord {
+            HELD_WITHIN
+        } else {
+            1e-7
+        };
+        assert!((v - truth).abs() < within, "{what}: {v} against {truth}");
     }
 }
 
 /// Ruling 12-07 (PF1290's chamfer leaving the face): equal chamfers 1.5 and 2 on both pieces
 /// of the split ruling, whose rails leave the cone over the far side edge, take the split out
 /// up front as the round does (`own_splits`, the pieces collinear on one plane face, the two
-/// cone records one surface) and build the one-ruling chamfer: the pin's volumes on the whole
-/// ruling (`chamfers_on_the_cone_wall_take_the_pin_s_volume`, turn 0.4; the pin builds the split
+/// cone records one surface) and build the one-ruling chamfer, its
+/// distances held (`HELD_1_5`, `HELD_2`; the pin builds the split
 /// ones too, keeping two cone faces: docs/12 `split-ruling-chamfer-one-cone-face`), one cone
 /// face left, and a full check (`Scope::Full`) Solid. Before, both were refused (`ConeWall`:
 /// the region takes one edge).
@@ -456,7 +476,7 @@ fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
             .count()
     };
     assert_eq!(cones(&body), 2);
-    for (d, pin) in [(1.5, 98.338_571_099_306), (2.0, 79.664_758_226_997)] {
+    for (d, held) in [(1.5, HELD_1_5), (2.0, HELD_2)] {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ask = BlendAsk {
@@ -482,11 +502,11 @@ fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
         .value;
         let whole = chamfered(0.4, d).unwrap();
         assert!(
-            (v - pin).abs() < 1e-9 * pin,
-            "d {d}: {v} against the pin's {pin}"
+            (v - held).abs() < HELD_WITHIN,
+            "d {d}: {v} against the held distances' {held}"
         );
         assert!(
-            (v - whole).abs() < 1e-9 * pin,
+            (v - whole).abs() < 1e-9 * whole,
             "d {d}: {v} against the whole ruling's {whole}"
         );
     }
