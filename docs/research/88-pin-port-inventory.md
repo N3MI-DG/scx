@@ -142548,3 +142548,28 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF6121 as built (12-22, area-lab-six-edge-rib-5): drafted six-round corners
+
+- Case: `six_edge_vertex`, six rounds at one vertex with a drafted tower or wing. scx refused (`blend_setback_fill`): on
+  drafted faces a round's two rail crossings lie at different distances along it, so its rib is no plane section. The pin builds.
+- `mixed/convex_nxn.rs` `hole`: each round ends on a rib between its crossings with the rails beside it, as the pin's
+  regular topology does (`make_convex_nxn_corner_topology`). `rib` differs from the pin's `calc_cross_section` on purpose:
+  the round's arc carried along its axis by a cubic whose end slopes turn the rib onto the partner's rail (degree 5,
+  on the cylinder exactly). Only so do the two sides' tangency conditions agree at a crossing; the pin's rib does not
+  meet them on drafted faces. Its patch leaves the rounds by up to 6.5 degrees, drafted or not
+  (docs/12 `convex-nxn-patch-creased-at-its-rounds`). Brett ruled for the smooth corner (12-22, D104).
+- Which corner: `crossing_class` first, from the edges alone, never one tried and then the other. Eight rounds convex and
+  concave in turn, each convex edge running straight on through the vertex to within `PARALLEL_ANGLE_RAD` (0.5 degrees): PF5994's
+  setback past the crossings. Every other corner of more than four rounds: the ribs.
+- One law: at no lift the curve is the round's section. A lift no larger than the rounding of its own coordinates
+  (`lift_rounding`) is taken as none and the rib kept as the arc, degree 2 (`// perf:`). The rounding count is first order and
+  made by hand, and its 8 motions (`MOTIONS`) are a stated allowance, not derived; a body moved more often takes the lifted arm, the
+  same shape at more cost.
+- `HoleError::RibOffSection`, public, is gone: nothing makes it now.
+- Results (Sample, 26 faces, 60 edges, 36 vertices): 3826.997581 at 5 in, 4195.625968 at 5 out, the same for the tower and either
+  wing, 3674.199723 for the tower at 10 in. The pin: 3827.499620, 4195.026952, 3675.101390. A free patch has no closed form:
+  the test asserts what the patch must be (on its rounds, tangent to them), not a volume from the pin.
+- Lab: six points and `tower_in_10` recorded as known differences (this row). The NURBS twins refuse, drafted `blend_end_faces`
+  and untapered `blend_via_setback` (row PF6552). `all_in` and `mixed` stay refused at another vertex (row PF6385).
+- sampled: none new. retries: none. slow-downs: the drafted corners under Prove take 14 to 22 s (row PF6532); they refused before.
