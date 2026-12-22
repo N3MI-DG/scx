@@ -38,6 +38,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`convex-nxn-patch-creased-at-its-rounds`](#convex-nxn-patch-creased-at-its-rounds): six rounds at one vertex, three convex and three concave, meet a corner patch that leaves every round at up to 6.5 degrees, not tangent.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
+- [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void outward fills the void in (inward fixed by #32578).
@@ -559,6 +560,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Rails ending apart on two or three faces (ledger-blend-60, 12-06): `[1, 1.5]`, `[1, 2]`, `[1.5, 2.5]` ends each round at the farther of its crossings (1.6080, 1.6162, 1.1616 along x, y and down z), a five-sided corner; solidcore takes 15.921412613 with a four-sided patch on its held radii, scx 17.441456 (the n-sided fill tangent to the three cones and the faces, `scx_blend::law_hole`), inside the asked laws' quadrature bounds 15.657 to 18.632. `[1, 2]`, `[2, 1]`, `[1.5, 1.5]`: solidcore refuses (`ExecutiveStepFailed`, valid input), scx 15.064994, inside 12.296 to 17.359.
 - Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`, `law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built", "ledger-blend-53 slice 2 as built", "ledger-blend-60 port slice 1 as built".
 - Seen: pin 303f928276 (blend-rounds3's probe, 12-06).
+
+### `variable-round-on-a-line-and-arc-chain-refused`
+
+**A variable-radius round along a line and two arcs that meet it smoothly is refused.**
+
+- Input: a plate 40 x 5 x 10 with its two front upright edges rounded 5; its front top line and the two arcs, one tangent chain, rounded by a rolling-ball law 2 to 3 along its length, or 2 to 3 at the middle to 2, straight or through a cubic, from either end.
+- Truth: every ball of the law touches both faces, so the round exists. The volumes left are 1833.138574, 1832.174705 and 1827.908128: over each point near the edge the plate is left up to the highest ball, integrated apart from both kernels. The radius changing, the ball at a line and arc's joint touches the two rounds on two circles; it fills between them, or the rounds cross.
+- solidcore: refuses all of them (`NotSolidBecause`).
+- scx: builds them, within 1e-5 of the truth (row PF6400).
+- Evidence: `crates/scx-blend/tests/law_chain.rs`; the case lab's `variable_fillets` points `chain_a_*` and `chain_b_*`; research 88, "PF6400 as built".
+- Seen: pin 784a872481 (12-22).
 
 ### `thin-step-shell-cavity-too-big`
 

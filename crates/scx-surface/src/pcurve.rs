@@ -707,7 +707,7 @@ pub fn pcurve_through(
                 return None;
             };
             let net = (&[p0, p1, p2], &[w0, w1, w2]);
-            let pc = arc_pcurve(c, net, iso.knot_vector(), (axis, f), over, tol)?;
+            let pc = arc_pcurve(c, net, iso.knot_vector(), (axis, f), over, tol)?.pcurve;
             lifted(&pc, curve, surface, &ts, &points, tol).ok()?;
             Some(pc)
         })
@@ -786,7 +786,7 @@ pub fn pcurve_standing(
     // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
     // before.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(pc) = conic_iso(c, s, over, tol)
+        && let Some(RowArc { pcurve: pc, .. }) = conic_iso(c, s, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -796,7 +796,7 @@ pub fn pcurve_standing(
     // the exact angle line on those arcs. The layouts are told apart by their knots, so at
     // most one of the two forms is made for a face.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(pc) = turn_iso(c, s, over, tol)
+        && let Some(RowArc { pcurve: pc, .. }) = turn_iso(c, s, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -1182,6 +1182,47 @@ fn lift_rounding(curve: &Curve, surface: &Surface, points: &[Point3; SAMPLES]) -
     };
     let size = points.iter().fold(0.0_f64, |m, &p| m.max(big(p)));
     gamma(64) * size.max(from(on_curve)).max(from(on_surface))
+}
+
+/// How far `curve`, a circle, stands from `pc`'s image on the NURBS `surface` over all of
+/// `over`, at most, where `pc` is the form [`pcurve_of`] makes along a control row of the
+/// surface; `None` for any other. That form's row is within `res.approx()` of the circle, not
+/// the circle itself, and the two share a parameter. No search.
+///
+/// The row's points are read from the circle's centre, in radii, against the circle's own arcs
+/// made there ([`scx_nurbs::deviation::distance`]), so the bound does not grow with where the two
+/// lie: a coordinate less the centre's rounds by a unit of the difference. Added to it are the
+/// length of the interval past the row's ends and what the making is rounded by. It is an upper
+/// bound, never zero: a row that is the circle's own reads as rounding.
+///
+/// The making: the stored centre and axes are the circle, whatever their own rounding, and its
+/// arcs are their affine image of a unit circle's, so only the arcs' angles, sines and weights
+/// and the form's own numbers round, under 64 units together of a radian, of the interval's ends
+/// and of the row's knots against their span.
+#[must_use]
+pub fn circle_row_gap(
+    curve: &Curve,
+    pc: &Curve2,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+) -> Option<Length> {
+    let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface) else {
+        return None;
+    };
+    let tol = res.approx().mm();
+    let row = [conic_iso, turn_iso]
+        .into_iter()
+        .filter_map(|form| form(c, s, over, tol))
+        .find(|row| row.pcurve == *pc)?;
+    let off = row.off_circle(c)?;
+    let knots = row.iso.domain();
+    let (s0, s1) = (knots.min(), knots.max());
+    let made = gamma(64)
+        * (1.0 + over.min().abs().max(over.max().abs()) + (s0.abs() + s1.abs()) / (s1 - s0));
+    // the image and the circle each leave the arcs' end by at most the angle past it
+    let radii = (off + 2.0 * row.past + made) * (1.0 + gamma(8));
+    Some(Length::from_mm(c.radius().mm() * radii))
 }
 
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`, for a curve
@@ -1705,7 +1746,7 @@ fn conic_iso(
     surface: &NurbsSurface<3>,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<RowArc> {
     let axes: Vec<ParamAxis> = [ParamAxis::U, ParamAxis::V]
         .into_iter()
         .filter(|&a| one_arc(surface, a))
@@ -1773,8 +1814,8 @@ fn turn_iso(
     surface: &NurbsSurface<3>,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
-    let mut found: Vec<(ParamAxis, usize, Curve2)> = Vec::new();
+) -> Option<RowArc> {
+    let mut found: Vec<(ParamAxis, usize, RowArc)> = Vec::new();
     for axis in [ParamAxis::U, ParamAxis::V] {
         let along = surface.knot_vector(other(axis));
         let Some((arcs, n)) = turn_layout(along) else {
@@ -1795,17 +1836,20 @@ fn turn_iso(
             }
         }
     }
-    match found.as_slice() {
-        [(_, _, pc)] => Some(pc.clone()),
-        [(a, 0, pc), (b, j, _)]
-            if a == b
+    let one = match found.as_slice() {
+        [_] => true,
+        [(a, 0, _), (b, j, _)] => {
+            a == b
                 && surface.period(*a).is_some()
-                && *j + 1 == surface.knot_vector(*a).point_count() =>
-        {
-            Some(pc.clone())
+                && *j + 1 == surface.knot_vector(*a).point_count()
         }
-        _ => None,
-    }
+        _ => false,
+    };
+    found
+        .into_iter()
+        .next()
+        .filter(|_| one)
+        .map(|(_, _, arc)| arc)
 }
 
 /// How far, in radians, a circle's interval may run past the ends of the row's arcs in
@@ -1853,7 +1897,7 @@ fn turn_pcurve(
     (axis, f): (ParamAxis, f64),
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<RowArc> {
     let (o, fx, sy) = (
         circle.frame().origin(),
         *circle.frame().x(),
@@ -1889,7 +1933,8 @@ fn turn_pcurve(
     let reference = NurbsCurve::new(kv.clone(), pts, Some(ws)).ok()?;
     let (rp, rw): (Vec<[f64; 3]>, Vec<f64>) = row.iter().copied().unzip();
     let iso = NurbsCurve::new(kv.clone(), rp, Some(rw)).ok()?;
-    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
+    let off = scx_nurbs::deviation::distance(&iso, &reference).ok()?;
+    if off > tol {
         return None;
     }
     // The angle along the row, `s (t - t0)`, from 0 to `n pi/2`: `t0` moved by whole turns so
@@ -1904,6 +1949,10 @@ fn turn_pcurve(
     {
         return None;
     }
+    let past = [over.min(), over.max()]
+        .iter()
+        .map(|&t| (-phi(t, t0)).max(phi(t, t0) - FRAC_PI_2 * n as f64))
+        .fold(0.0, f64::max);
     let (start, sense) = if s > 0.0 {
         (-t0, Sense::Forward)
     } else {
@@ -1913,9 +1962,57 @@ fn turn_pcurve(
         ParamAxis::U => AngleAxis::V,
         ParamAxis::V => AngleAxis::U,
     };
-    AngleLine2::new(arcs, along, start, sense, f, 0.0)
-        .ok()
-        .map(Curve2::AngleLine)
+    let line = AngleLine2::new(arcs, along, start, sense, f, 0.0).ok()?;
+    Some(RowArc {
+        pcurve: Curve2::AngleLine(line),
+        iso,
+        angles: [t0, s * FRAC_PI_4],
+        past,
+    })
+}
+
+/// A circle's pcurve along a control row of a NURBS surface ([`conic_iso`], [`turn_iso`]), and
+/// what its certificate read.
+struct RowArc {
+    pcurve: Curve2,
+    /// The row.
+    iso: NurbsCurve<3>,
+    /// The angle of the row's first point on the circle, and from each of its points to the next
+    /// (half an arc), the way the row runs.
+    angles: [f64; 2],
+    /// How far, in radians, the interval runs past the row's arcs (at most the slack the form
+    /// allows).
+    past: f64,
+}
+
+impl RowArc {
+    /// At most how far, in `circle`'s radii, the row stands from the circle's own standard-form
+    /// arcs at a common parameter, but for the rounding of those arcs ([`circle_row_gap`]): both
+    /// are read from the circle's centre and at weights whose first is one.
+    fn off_circle(&self, circle: &Circle) -> Option<f64> {
+        let frame = circle.frame();
+        let (o, r) = (frame.origin(), circle.radius().mm());
+        let (fx, sy) = (*frame.x(), *frame.y() * circle.sense().sign());
+        let w0 = *self.iso.weights()?.first()?;
+        let row = self.iso.points().iter();
+        let row = row.map(|&p| ((Point3::from(p) - o) / r).to_array());
+        let weights = self.iso.weights()?.iter().map(|w| w / w0);
+        let [t0, step] = self.angles;
+        let half = fmath::cos(step);
+        let (own, own_weights) = (0..self.iso.points().len())
+            .map(|k| {
+                let t = t0 + step * k as f64;
+                let w = if k % 2 == 1 { half } else { 1.0 };
+                let p = (fx * fmath::cos(t) + sy * fmath::sin(t)) / w;
+                (p.to_array(), w)
+            })
+            .unzip();
+        let on = |points, weights| {
+            NurbsCurve::new(self.iso.knot_vector().clone(), points, Some(weights)).ok()
+        };
+        let row = on(row.collect(), weights.collect())?;
+        scx_nurbs::deviation::distance(&row, &on(own, own_weights)?).ok()
+    }
 }
 
 /// Whether the iso curves at a fixed parameter along `axis` are one rational quadratic span
@@ -1934,7 +2031,7 @@ fn arc_pcurve(
     (axis, f): (ParamAxis, f64),
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<RowArc> {
     let [p0, _, p2] = *pts;
     let [w0, _, w2] = *w;
     let (s0, s1) = (kv.knots().first().copied()?, kv.knots().last().copied()?);
@@ -1985,7 +2082,8 @@ fn arc_pcurve(
         Some(vec![w0, w0 * half, w0]),
     )
     .ok()?;
-    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
+    let off = scx_nurbs::deviation::distance(&iso, &reference).ok()?;
+    if off > tol {
         return None;
     }
     // The angle's start: whole turns so the interval's middle is nearest the arc's.
@@ -1997,6 +2095,10 @@ fn arc_pcurve(
         return None;
     }
     // The quarter arc's span the same rate would give ([`Arcs::mobius`]).
+    let past = [over.min(), over.max()]
+        .iter()
+        .map(|&t| (t - mid).abs() - 0.5 * extent)
+        .fold(0.0, f64::max);
     let span = (s1 - s0) * fmath::tan(0.125 * PI) / fmath::tan(0.25 * extent);
     let arcs = Arcs::mobius(span).ok()?;
     // `psi = t - mid` running along the iso, or `mid - t` against it.
@@ -2009,9 +2111,13 @@ fn arc_pcurve(
         ParamAxis::U => AngleAxis::V,
         ParamAxis::V => AngleAxis::U,
     };
-    AngleLine2::on_arc(arcs, 0.5 * (s0 + s1), along, start, sense, f)
-        .ok()
-        .map(Curve2::AngleLine)
+    let line = AngleLine2::on_arc(arcs, 0.5 * (s0 + s1), along, start, sense, f).ok()?;
+    Some(RowArc {
+        pcurve: Curve2::AngleLine(line),
+        iso,
+        angles: [t0, 0.5 * sweep],
+        past,
+    })
 }
 
 /// The other parameter direction.

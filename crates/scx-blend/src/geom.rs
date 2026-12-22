@@ -3744,7 +3744,7 @@ fn ready(
         if plain && law_varies(blend) && run.exact().is_some() {
             return Ok(EndAt::Corner(v));
         }
-        if plain && law_varies(blend) && law_corner_at(body, plan, v) {
+        if plain && law_varies(blend) && law_corner_at(body, plan, v, res) {
             return match crate::law_corner::net_kind(body, plan, v, res) {
                 Some(_) => Ok(EndAt::Corner(v)),
                 None => Err(GeomError::RollingBallLaw { edge: e }),
@@ -3902,7 +3902,7 @@ fn ready(
                         && kind == Some(CornerKind::Join(JoinKind::Plain))
                         && match at {
                             EndAt::Corner(v) => {
-                                run.exact().is_some() || law_corner_at(body, plan, *v)
+                                run.exact().is_some() || law_corner_at(body, plan, *v, res)
                             }
                             _ => false,
                         })
@@ -10853,9 +10853,12 @@ fn law_varies(blend: &Blend) -> bool {
 
 /// Whether the rolling-ball law of the two rounds at the plain join `v` has a corner there:
 /// their radii's slopes along the edges, each away from `v`, do not cancel (the pin's
-/// `corner_parameters` test, a share of their size). A touch circle reads the radius and its
-/// slope alone, so where they cancel the two pieces' circles are one. Unread: a corner.
-fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId) -> bool {
+/// `corner_parameters` test, a share of their size), or they cancel but the ball's centre
+/// runs at another speed on either side. A touch circle's plane is square to the centre's
+/// velocity, so a changing radius has two circles where the edge's curvature jumps (a line
+/// into an arc: the centre runs at `1` and at `1 - r / R` of the edge's speed), read off the
+/// runs ([`crate::law_corner::net_kind`]). Unread: a corner.
+fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -> bool {
     let slope = |e: EdgeId| -> Option<f64> {
         let (run, _) = plan.chains().iter().find_map(|c| c.run_ending(e, v))?;
         let edge = body.edge(e)?;
@@ -10877,10 +10880,27 @@ fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId) -> bool {
     };
     match plan.corner(v).map(crate::Corner::blended) {
         Some(&[a, b]) => match (slope(a), slope(b)) {
-            (Some(x), Some(y)) => (x + y).abs() > LAW_SLOPE_SHARE * (1.0 + x.abs() + y.abs()),
+            (Some(x), Some(y)) => slopes_corner(x, y).unwrap_or_else(|| {
+                crate::law_corner::net_kind(body, plan, v, res)
+                    != Some(crate::law_corner::Kind::Matching)
+            }),
             _ => true,
         },
         _ => true,
+    }
+}
+
+/// Whether two slopes of a law at a break, each away from it, make a corner there, the same
+/// either way round: they do where they do not cancel, and do not where neither moves the
+/// radius. `None` where they cancel and the radius moves: the touch circles decide.
+fn slopes_corner(x: f64, y: f64) -> Option<bool> {
+    let share = LAW_SLOPE_SHARE * (1.0 + x.abs() + y.abs());
+    if (x + y).abs() > share {
+        Some(true)
+    } else if x.abs().max(y.abs()) > share {
+        None
+    } else {
+        Some(false)
     }
 }
 
@@ -12394,8 +12414,8 @@ impl scx_brep::Located for GeomError {
 mod tests {
     use super::{
         FaceRail, Leg, Lift, Off, Projected, ends_meet, in_face_box, leaves_at, lift_over,
-        nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected, to_feet,
-        within_reach,
+        nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected, slopes_corner,
+        to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
@@ -12409,6 +12429,23 @@ mod tests {
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// Slopes about the share's size, 0.75 and 1.25 of it, that cancel to half of it: one is
+    /// inside the share and one is not, and the circles are read whichever comes first.
+    #[test]
+    fn a_law_corners_slopes_are_read_the_same_either_way_round() {
+        let k = super::LAW_SLOPE_SHARE;
+        for (x, y, want) in [
+            (0.75 * k, -1.25 * k, None),
+            (0.25 * k, -0.5 * k, Some(false)),
+            (0.75 * k, 1.25 * k, Some(true)),
+            (0.02, -0.02, None),
+            (0.02, 0.01, Some(true)),
+        ] {
+            assert_eq!(slopes_corner(x, y), want, "{x} {y}");
+            assert_eq!(slopes_corner(y, x), want, "{y} {x}");
+        }
+    }
 
     /// Row PF5970: a rail's pcurve on the round (the row `v = 1`) and a cut's crossing it at
     /// one degree, the shallow meeting at `case_32`'s groove tip, meet at their one common point

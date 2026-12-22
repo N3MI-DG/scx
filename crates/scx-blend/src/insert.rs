@@ -18604,6 +18604,7 @@ impl Insert<'_> {
     ) -> Result<EdgeId, InsertError> {
         let key = (vertex, slot);
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
+            self.stood_on(id, rib);
             return Ok(id);
         }
         let id = self.rib(vertex, rib.curve(), rib.over())?;
@@ -18625,6 +18626,7 @@ impl Insert<'_> {
     ) -> Result<EdgeId, InsertError> {
         let key = (vertex, None);
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
+            self.stood_on(id, rib);
             return Ok(id);
         }
         let (curve, over) = (rib.curve(), rib.over());
@@ -18679,6 +18681,7 @@ impl Insert<'_> {
                 ((near(a, p) && near(b, q)) || (near(a, q) && near(b, p))).then_some(id)
             });
         if let Some(id) = made {
+            self.stood_on(id, rib);
             return Ok(id);
         }
         let id = self.rib(vertex, rib.curve(), over)?;
@@ -18697,9 +18700,11 @@ impl Insert<'_> {
     ) -> Result<EdgeId, InsertError> {
         let key = (vertex, Some(slot));
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
+            self.stood_on(id, rib);
             return Ok(id);
         }
         let id = self.free_rib(vertex, rib.curve(), rib.over())?;
+        self.stood_on(id, rib);
         self.ribs.push((key, id));
         Ok(id)
     }
@@ -20453,9 +20458,7 @@ impl Insert<'_> {
         if let (Some(rec), Some(g)) = (rib.sampled.as_ref(), self.draft.edge_mut(id)) {
             g.accuracy = Some(Arc::clone(rec));
         }
-        if let Some(s) = rib.stands {
-            self.stood.push((id, s.mm()));
-        }
+        self.stood_on(id, rib);
         if let (Some(_), Some(rec)) = (rib.standoff, rib.sampled.as_ref()) {
             self.held.push((id, Arc::clone(rec)));
         }
@@ -20464,6 +20467,15 @@ impl Insert<'_> {
         }
         if rib.sampled.is_some() && matches!(rib.curve, Curve::Nurbs(_)) {
             self.bendable.push(id);
+        }
+    }
+
+    /// Notes `rib`'s proved distance ([`Rib::stands`]) for edge `id`'s uses. Each face that
+    /// shares the edge brings its own rib of it, fitted on its own surface, so this is asked
+    /// for every one of them, not only the rib the edge was made from (row `PF6400`).
+    fn stood_on(&mut self, id: EdgeId, rib: &Rib) {
+        if let Some(s) = rib.stands {
+            stand(&mut self.stood, id, s.mm());
         }
     }
 
@@ -25067,6 +25079,15 @@ fn surface_net(surface: &Surface) -> Option<Surface> {
         .map(|net| Surface::Nurbs(Arc::new(net.clone())))
 }
 
+/// Holds `off` for edge `id` in `stood`, the larger where it holds one already: one bound
+/// for all the edge's uses, whichever face came first.
+pub(crate) fn stand(stood: &mut Vec<(EdgeId, f64)>, id: EdgeId, off: f64) {
+    match stood.iter_mut().find(|s| s.0 == id) {
+        Some((_, had)) => *had = had.max(off),
+        None => stood.push((id, off)),
+    }
+}
+
 /// The record of a use proved to be within `b` of its edge.
 pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
     let length = Length::from_mm(b);
@@ -27361,6 +27382,27 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// An edge two faces fit at unequal distances is held at the larger, whichever face
+    /// comes first, and a face that has none (a closed form) takes nothing away; another
+    /// edge's bound is its own (row `PF6400`).
+    #[test]
+    fn a_shared_edge_stands_at_the_larger_distance_in_either_order() {
+        let doc = scx_brep::Document::default();
+        let cube =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+                .unwrap()
+                .body;
+        let ids: Vec<_> = cube.edges().map(scx_brep::Edge::id).collect();
+        for pair in [[2e-7, 7e-7], [7e-7, 2e-7]] {
+            let mut stood = Vec::new();
+            super::stand(&mut stood, ids[1], 1e-7);
+            for off in pair {
+                super::stand(&mut stood, ids[0], off);
+            }
+            assert_eq!(stood, [(ids[1], 1e-7), (ids[0], 7e-7)]);
+        }
+    }
 
     /// Row PF2482 (research 99 §9.3): a vertex's Deferred record is passed on as a Sampled one
     /// is (`Insert::pass_on`): onto a vertex with none it is the record, at the gap given;
