@@ -144737,3 +144737,47 @@ Slow-downs: none.
   `a_far_weighted_chain_is_not_moved_past_its_gap_by_raising_its_degree`,
   `a_short_first_span_before_a_knot_of_full_multiplicity_takes_the_whole_bend` (the limitation, in PF6270's notes above).
 - sampled: none new. retries: none.
+
+
+## PF6438 as built (2026-12-22): a ruled run-on is read for steps on the surface it runs on from
+
+- **Case.** `shell/15513-thicken-two-span-loft-sheet-bent-seam-250#3`: Prove and the pin build it, Sample and Defer refused
+  it (`offset_defect`).
+- **Cause.** A layer's offset is fitted on its face's net run on ruled past each side (`extended_base`), and the fit takes a
+  knot of its base more than once only where a partial is seen to step there (`joints`, `NurbsSurface::steps`). Across a
+  narrow run-on the limit of rounding hides every step: it grows as the inverse of the width to the order, times the
+  spans' ratio to the degree. The case's first face, run on by 1e-5: the second partial steps 3.6e3 at v = 0 where
+  the limit is 5.1e17, the third 4.0e4 at v = 1 (1.0e23); run on by 0.01, the third is hidden at both. So the fit had to resolve
+  the joints by halving. (Computed from the saved nets with the module's formulas; the widths are samples, not the case's own.)
+- **Fix.** `extended_over` by `SideContinuity::Ruled` keeps the surface it runs on from (`ruled_from`, as `canal`: no part of
+  equality, dropped by any new net), and `steps` reads that surface: its inner knots on its own spans; at its old ends
+  whether it has a partial past the first there, since the run-on has none by construction in the homogeneous points (`KnotVector::at_end`); in
+  the run-on, only at its strips' own joints (next). A face straight across its end keeps one polynomial and no joint; `extended`, the end polynomial
+  carried on, is read as before.
+- **Strips** (review 1222fA). A run-on past 0.9 of the domain is made of several strips, each linear in the homogeneous points.
+  Where the weights run across the end the next strip leaves it at another slope of them, by `w (cb - 1) (1 / e + p / h)`
+  (`cb` the largest ratio of the second row's weights to the end row's): the first partial is one, the second steps.
+  A bilinear patch of weights 1 and 2 run on to -1.8: -5/9 below -0.9, 5/9 above. `extended_over` and `ruled_around` read
+  the ratio on the actual rows as each strip is set on, before the seam's knot is removed, and keep the knots that kink
+  (`RuledFrom::kinks`); `steps` answers yes there. The ratio does not depend on the strip's width, so a narrow last strip hides none.
+  Weights that carry on, and a polynomial net, leave one tangent and no joint.
+- The pin's `offset_knots` takes such a knot three times by its multiplicity alone. Here a third partial's step takes it
+  twice, a second's three times, as on main.
+- Prove's fits change with it. No Prove landing moves in the difftest suites, and under Sample only this case's.
+- **Run on again** (review 1222hF). A surface run on a second time keeps the surface it first ran on from and the joints of
+  every strip since (`RuledFrom`, flat: one surface and a list of knots, no more than the net's strips), never the surfaces between; a box
+  its domain already holds gives it back unchanged. An end between two run-ons steps where the next strip kinks, as a joint
+  inside one call does; its homogeneous partials past the first are zero on both sides. As there, what a knot's removal moved the
+  net by (1e-7) is not read: the answer chooses where to cut a fit and is no premise of a bound.
+- Costs (op only, instructions:u, release, one reading each; Sample main / branch / pin, then Prove). Thicken: the bent seam sheet
+  refused at 3.13 G / 41.0 G / 6.78 G, 99.3 / 93.7 / 23.9 G (the branch 6.1 and 3.9 times the pin: PF6873); 3-span loft in
+  136.0 / 136.1 / 5.16 G, 136.1 / 136.1 / 24.2 G, and out 134.3 / 134.4 / 5.40 G, 134.4 / 134.3 / 24.5 G, as main (PF6873); a sphere
+  patch 7.22 / 7.23 / 2.46 G, 7.31 / 7.31 / 3.89 G. The offset's fit alone at 1e-5, run on by 0.01: a wave 108204 M / 22 M / 15 M,
+  10835 / 223 / 116 M; the loft 3084502 / 75 / 57 M, 15757 / 395 / 219 M; a dome 48533 / 14 / 11 M, 7485 / 112 / 58 M. With no
+  run-on 29 / 29 / 23 M, 175 / 175 / 69 M. Not measured again since the change of the point above.
+- Tests: `a_bent_seam_sheet_thickens_under_every_mode`, `a_narrow_ruled_run_on_steps_where_the_surface_bends_at_its_end`,
+  `a_polynomial_run_on_has_no_step_at_its_old_end`, `a_long_ruled_run_on_steps_between_its_strips_where_its_weights_kink`
+  (both ways of running on, both ends, both directions, degrees 1 to 3, polynomial and even-weight controls),
+  `a_run_on_that_adds_nothing_keeps_nothing`, `a_surface_run_on_many_times_keeps_one_surface`,
+  `a_surface_run_on_again_steps_where_it_first_ran_on`, `a_surface_run_on_again_knows_its_first_strips`. The two gaps leave `proofs::SAMPLE_KNOWN`.
+- sampled: no new site. retries: none.

@@ -138,18 +138,6 @@ struct Gap {
 
 /// The known gaps under Sample.
 const SAMPLE_KNOWN: &[Gap] = &[
-    Gap {
-        suite: "rig",
-        key: "shell/15513-thicken-two-span-loft-sheet-bent-seam-250",
-        lands: "failed #3 thicken offset_defect rig=none",
-        row: "PF6438",
-    },
-    Gap {
-        suite: "rig",
-        key: "shell/15513-thicken-two-span-loft-sheet-bent-seam-250#3",
-        lands: "thicken failed offset_defect pin=built",
-        row: "PF6438",
-    },
     // The same body as Prove's, its volume 3.5e-5 mm3 (1.4e-9 of it) off a truth held to 1e-9:
     // the net round's sampled fit. Judging a Sample value by the body's own estimate is the row.
     Gap {
