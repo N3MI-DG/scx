@@ -21,7 +21,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -229,19 +229,19 @@ fn bent(body: &Brep, face: FaceId, along: Vec3, from: f64, by: Vec3) -> Brep {
         [p.x, p.y, p.z]
     };
     let (ku, kv, points) = if swap {
-        let points = [a, b]
+        let points: Vec<_> = [a, b]
             .iter()
             .flat_map(|w| rows.iter().map(|(t, off)| point(*t, *w, *off)))
             .collect();
-        (straight, quadratic, points)
+        (straight, quadratic, Net::new(2, 4, points))
     } else {
-        let points = rows
+        let points: Vec<_> = rows
             .iter()
             .flat_map(|(t, off)| [a, b].map(|w| point(*t, w, *off)))
             .collect();
-        (quadratic, straight, points)
+        (quadratic, straight, Net::new(4, 2, points))
     };
-    let made = NurbsSurface::new(ku, kv, points, None).unwrap();
+    let made = NurbsSurface::new(ku, kv, points.unwrap(), None).unwrap();
     let mut draft = body.edit();
     draft
         .edit_face(face, |rec| rec.surface = Surface::Nurbs(Arc::new(made)))
