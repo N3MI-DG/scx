@@ -3734,6 +3734,10 @@ fn ready(
         if !kept {
             return Err(refused);
         }
+        // the crossing is the scan's: a pair of them within one cell is not seen
+        if let Some(slot) = owed.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = Some(Owed::RailEnd);
+        }
         if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
             *slot = t;
         }
