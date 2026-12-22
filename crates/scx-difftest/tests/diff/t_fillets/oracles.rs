@@ -48,7 +48,7 @@ use scx_num::fmath::{self, hypot, powi};
 use super::{BUDGET, Cx, Document, NoTrace, Scratch, Settings, Stop};
 use scx_brep::EdgeShape;
 use scx_brep::op::PlainCx;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 
 /// The spandrel of a unit round: the corner square less the quarter disc.
@@ -56,6 +56,11 @@ const SPANDREL: f64 = 1.0 - PI / 4.0;
 
 /// The case's first call through scx: the body's volume before and after the blend.
 fn blended(key: &str) -> (f64, f64) {
+    blended_to(key, Document::default().resolution().zone().mm())
+}
+
+/// [`blended`] at the resolution `res`.
+fn blended_to(key: &str, res: f64) -> (f64, f64) {
     let cs = super::pt_calls();
     let c = cs
         .iter()
@@ -64,11 +69,12 @@ fn blended(key: &str) -> (f64, f64) {
         .unwrap();
     let o = super::open(&c.record).unwrap();
     let (asks, opts) = super::asks(c, &o).map_err(|l| l.why()).unwrap();
-    let doc = Document::default();
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+    let body = o.body.edit().finish(&doc).unwrap().0;
     let settings = Settings::new().with_budget(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let d = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+    let d = scx_blend::blend_with(&body, &asks, &opts, &mut cx)
         .map_err(|e| format!("{key}: {e:?}"))
         .unwrap();
     (
@@ -560,10 +566,19 @@ fn boss_chamfer_removed(s0: f64, r: f64, start: f64) -> (f64, f64) {
 /// Gauss-Legendre in the section).
 const BOSS_HELD_REMOVED: f64 = 5.023_684_545;
 
+/// The area of that chamfer's net: the chord between the two feet times the edge's speed,
+/// integrated from 90 to 300 degrees (the clip at the slot's wall left out).
+const BOSS_HELD_NET: f64 = 16.714_5;
+
 /// Row PF1377: the sloped boss's chamfer. The pin keeps fixed offsets, those of its edge's
 /// middle (194.468 degrees, the faces' normals 82.823974564848 degrees apart there, a probe on
 /// ba1011fe0d, 12-09), and takes [`boss_chamfer_removed`] of them, 7.215678070072; scx holds the
 /// distances at every station ([`BOSS_HELD_REMOVED`]).
+///
+/// The chamfer is a traced net, each point of it within the accuracy asked of the exact
+/// surface, so the volume is owed to that accuracy times the net's area ([`BOSS_HELD_NET`]),
+/// 1.7e-4 at 1e-5 and 3.3e-6 at 2e-7. The miss is the trace's alone where it falls with the
+/// accuracy: at the finest it is at most a quarter of the worst at the two coarsest.
 #[test]
 fn sloped_boss_chamfer_takes_off_its_held_distances_volume() {
     let (key, s0, d) = ("pt-93c8cb20ea20bcd1", 1.5, 1.0);
@@ -576,10 +591,17 @@ fn sloped_boss_chamfer_takes_off_its_held_distances_volume() {
         7.215_678_070_072,
         pin_want,
     );
-    let (before, after) = blended(key);
-    let got = before - after;
+    let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
+        let (before, after) = blended_to(key, acc);
+        let miss = before - after - BOSS_HELD_REMOVED;
+        assert!(
+            miss.abs() <= acc * BOSS_HELD_NET,
+            "{key} to {acc}: off {miss:e}"
+        );
+        miss.abs()
+    });
     assert!(
-        (got - BOSS_HELD_REMOVED).abs() <= 1e-9 * BOSS_HELD_REMOVED,
-        "{key}: removed {got:.12} against {BOSS_HELD_REMOVED:.12}"
+        misses[3] <= 0.25 * misses[0].max(misses[1]),
+        "{key}: the misses do not fall: {misses:?}"
     );
 }

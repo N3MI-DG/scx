@@ -21,7 +21,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 
 /// The body `key` of the captured record `path` (under the pin cases' directory), opened as
 /// the rig opens it.
@@ -44,7 +44,18 @@ fn blended(
     kind: &str,
     size: f64,
 ) -> Result<Brep, InsertError> {
-    let doc = Document::default();
+    blended_at(&Document::default(), &o.body, o, picks, kind, size)
+}
+
+/// [`blended`] on `body`, `o`'s at `doc`'s resolution.
+fn blended_at(
+    doc: &Document,
+    body: &Brep,
+    o: &scx_import_sc::Opened,
+    picks: &[u64],
+    kind: &str,
+    size: f64,
+) -> Result<Brep, InsertError> {
     let picked: Vec<Json> = picks
         .iter()
         .map(|i| serde_json::json!({ "index": i }))
@@ -57,11 +68,11 @@ fn blended(
     });
     let (asks, opts) = {
         let mut plain = PlainCx::new();
-        let cx = plain.cx(&doc);
+        let cx = plain.cx(doc);
         scx_rig::blend::asks(
             "blend_dropping",
             &tree(&p).unwrap(),
-            scx_rig::Operand::opened(&o.body, &o.index),
+            scx_rig::Operand::opened(body, &o.index),
             &cx,
         )
         .map_err(|l| format!("{l:?}"))
@@ -69,8 +80,8 @@ fn blended(
     };
     let (settings, stop) = (Settings::new(), Stop::new());
     let mut scratch = Scratch::new();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend_with(&o.body, &asks, &opts, &mut cx).map(|b| b.done.body)
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_blend::blend_with(body, &asks, &opts, &mut cx).map(|b| b.done.body)
 }
 
 fn volume(body: &Brep) -> f64 {
@@ -144,15 +155,28 @@ fn a_sloped_boss_chamfer_names_the_length_from_its_edge_to_the_slots_wall() {
         let made = blended(&boss, &[4], "chamfer", named).expect("the size named builds");
         assert!(solid(&made), "chamfer {named}");
     }
-    let before = volume(&boss.body);
-    for (d, off) in [(0.5, 1.389_803_067_1), (0.99, 5.269_021_048_0)] {
-        let made = blended(&boss, &[4], "chamfer", d).unwrap();
-        assert!(solid(&made), "chamfer {d}");
-        let v = volume(&made);
+    // a traced net is owed to the accuracy asked times its area: the chord between the feet
+    // times the edge's speed, from 90 to 311.81 degrees. The miss is the trace's alone where it
+    // falls with the accuracy: at the finest at most a quarter of the worst at the two coarsest
+    for (d, off, net) in [
+        (0.5, 1.389_803_067_1, 8.946_3),
+        (0.99, 5.269_021_048_0, 17.627_1),
+    ] {
+        let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
+            let doc = Document::with_resolution(Resolution::new(Length::from_mm(acc)).unwrap());
+            let body = boss.body.edit().finish(&doc).unwrap().0;
+            let made = blended_at(&doc, &body, &boss, &[4], "chamfer", d).unwrap();
+            assert!(solid(&made), "chamfer {d} to {acc}");
+            let miss = volume(&body) - volume(&made) - off;
+            assert!(
+                miss.abs() <= acc * net,
+                "chamfer {d} to {acc}: off {miss:e}"
+            );
+            miss.abs()
+        });
         assert!(
-            (v - (before - off)).abs() < 1e-9 * before,
-            "chamfer {d}: {v} against {}",
-            before - off
+            misses[3] <= 0.25 * misses[0].max(misses[1]),
+            "chamfer {d}: the misses do not fall: {misses:?}"
         );
     }
 }

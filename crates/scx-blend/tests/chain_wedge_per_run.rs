@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -161,32 +161,51 @@ fn rim(body: &Brep) -> Vec<EdgeId> {
 }
 
 fn chamfered(seam: f64) -> Brep {
-    let body = roofed(seam);
+    chamfered_to(seam, Document::default().resolution().zone().mm())
+}
+
+/// [`chamfered`] at the resolution `res`.
+fn chamfered_to(seam: f64, res: f64) -> Brep {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+    let body = roofed(seam).edit().finish(&doc).unwrap().0;
     let ask = BlendAsk {
         edges: rim(&body),
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
         section: Section::Chord,
     };
-    let made = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    let made = blend(&body, &[ask], &mut PlainCx::new().cx(&doc)).unwrap();
     let b = made.done.body;
-    let found = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(
         found.class == Class::Solid && found.list.is_empty() && found.undecided.is_empty(),
-        "seam {seam}: not Full-clean: {found:?}"
+        "seam {seam} to {res}: not Full-clean: {found:?}"
     );
     b
 }
 
-/// The seam splits one plane's rim off its middle: the chamfer is the seam-free one, to the
-/// trace's sampled accuracy (within 5e-8 relative; the per-link reading was 1.3% apart).
+/// The area of the two halves' nets: the chord between the feet times the rim's speed over each
+/// half turn (the clip at the ridge left out).
+const NETS: f64 = 2.0 * 27.465_5;
+
+/// The seam splits one plane's rim off its middle: the chamfer is the seam-free one (the
+/// per-link reading was 1.3% apart). It is a traced net, each point of it within the accuracy
+/// asked of the exact surface, so the volume is owed to that accuracy times the nets' area
+/// ([`NETS`]): 5.5e-4 at 1e-5, 1.1e-5 at 2e-7. The miss is the trace's alone where it falls with
+/// the accuracy: at the finest it is at most a quarter of the worst at the two coarsest.
 #[test]
 fn a_seam_off_the_rims_middle_leaves_the_chamfer_seam_free() {
     for seam in [30.0, 60.0, 150.0, -60.0, 95.0] {
-        let v = volume_of(&chamfered(seam));
-        let rel = (v - SEAM_FREE) / SEAM_FREE;
+        let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
+            let miss = volume_of(&chamfered_to(seam, acc)) - SEAM_FREE;
+            assert!(
+                miss.abs() <= acc * NETS,
+                "seam {seam} to {acc}: off {miss:e}"
+            );
+            miss.abs()
+        });
         assert!(
-            rel.abs() < 5e-8,
-            "seam {seam}: {v} vs {SEAM_FREE} ({rel:e})"
+            misses[3] <= 0.25 * misses[0].max(misses[1]),
+            "seam {seam}: the misses do not fall: {misses:?}"
         );
     }
 }
