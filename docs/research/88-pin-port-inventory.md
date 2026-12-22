@@ -144329,3 +144329,16 @@ chosen from the input kinds before any conversion, the same in either order and 
 - What the pin's drop takes and `lying_through` does not (by reading, no case made): a run that leaves the surface
   part-way across the face; a run between the reach less the reading's bound and the reach; a line, circle or
   ellipse edge on such a face. Each keeps its point hit, and the cut goes on to build or to refuse by name.
+
+## PF6628 as built (2026-12-22)
+
+A sheet whose spline wall has a seam over a notch with a refitted top was refused (`NonManifold`, `ThinnerThanResolution`) or gave no
+answer in 60 s. One cause: `general/mod.rs` ran the survey of a NURBS pair before the reading of its sides that finds a shared region.
+Over a region the two walls share, the survey either halves the pair's critical points without end or gives up only after seconds, and it may
+answer the pair as crossing or apart. The pin asks its `CoincidenceCheck` before any search.
+
+`rim_curves::rim_stretch`, which already decides from the sides before the survey, now asks for the region first where
+`region::may_share` finds a point of a side of one patch inside the other, within the tolerance, with normals and bends that agree (seven points a
+side; the pin's limits). A pair with a region is answered there. A pair without one goes on as before, its sides not read twice.
+Sampled as before, `Owed::CoincidentPatches`. A region on which none of those points falls still goes to the survey first.
+Still refused by name: notch width 2 with the seam at 1.6, width 20 at 12 and 16 (`ThinnerThanResolution`, the walls' own pair).
