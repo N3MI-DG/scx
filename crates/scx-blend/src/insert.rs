@@ -2014,7 +2014,7 @@ fn ordinary(
             if matches!(
                 refused,
                 InsertError::Unrolled {
-                    why: RollWhy::Concave,
+                    why: RollWhy::Concave | RollWhy::FarEdge { .. },
                     ..
                 }
             ) {
@@ -2257,6 +2257,11 @@ fn scaled_to_unit_weight(
 /// wall, its contact past the groove's rim): the pin refuses it by its class
 /// (`ConcaveOverflow`) and names the largest size whose rails stay on their faces
 /// (`note_fit_on_its_faces` in `create_fillet_brep`).
+///
+/// And so is a ball rolling on its face's far edge whose round is not built
+/// ([`RollWhy::FarEdge`], row PF5502). The size named is the largest at which the rails stay on
+/// the faces asked, no far edge touched: some sizes between it and the one asked, whose balls
+/// roll on the far edge clear of what held this one back, may build too.
 // perf: such a refusal costs the fit's search and, in [`fit_named_if_built`] or [`concave_named`], one blend at
 // the fit, as the pin's does
 fn cap_refused_as_too_large(
@@ -2268,7 +2273,7 @@ fn cap_refused_as_too_large(
     if !matches!(
         refused,
         InsertError::Unrolled {
-            why: RollWhy::Cap { .. } | RollWhy::Concave,
+            why: RollWhy::Cap { .. } | RollWhy::Concave | RollWhy::FarEdge { .. },
             ..
         }
     ) {
@@ -2358,7 +2363,8 @@ fn at_named_fit(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<BlendAsk
     Some(each)
 }
 
-/// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`), named
+/// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`; one that
+/// rolls on the far edge and is not built, [`RollWhy::FarEdge`], row `PF5502`), named
 /// too large with a size below its limit only where the same request at that size is built by
 /// [`blend_with`], as the caller would ask for it; its own refusal, with where the round
 /// leaves, where no such check could be made (picks of several sizes, a size only estimated:
@@ -8459,7 +8465,7 @@ fn blend_metered(
     // comes in `create_fillet_brep` after its trace and corners refuse
     // (a lone round keeping a face's far edge, row PF3892, is not read here: the pin's check
     // reads the kept round's rails, which stay on the face)
-    if crate::outline::decided(body, &plan, asks, opts, budget, cx.stop)?.is_none()
+    if crate::outline::decided(body, &plan, asks, opts, cx.promotes(), budget, cx.stop)?.is_none()
         && let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)?
     {
         return Err(refused);
@@ -11893,7 +11899,7 @@ fn once(
     }
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
-    // refused falls through to the routed path owing ScxRetry (RD72, `on_edge` module docs)
+    // not built is refused (`on_edge` module docs)
     if plan
         .overflows()
         .iter()

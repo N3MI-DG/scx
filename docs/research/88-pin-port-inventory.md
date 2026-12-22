@@ -146907,3 +146907,63 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   notes `Owed::LensBound` (79), which `scx_mass::Mass::removed_owed` gives beside the volume, also after a reload; the
   sum `Mass::removed` is no bound then (PF6834).
 - sampled: `LensBound`, pending. retries: none.
+
+
+
+## PF5502 as built (12-22): the edge roll on bodies mixing planes and nets
+
+- Wrong before: a concave round wider than its wall, on a body with any one face written as a net, was built rolled past the
+  wall's top edge (a rib 1 high, r 1.25 and 2: 6.664 and 15.433 added; right 6.159 and 10.074;
+  the excess is `20 (r - c)`, `c` the foot's distance from the wall, so 40 at r 5, where 19.125 is right).
+- Two causes, one fallback. (1) `on_edge::gates` read the kept face, the face rolled off and the ends by kind, so a net there was
+  no roll. (2) A Boolean writes every net of a body that is a plane, cone or sphere as that surface; the roll's reach check took
+  each such far face for one the union had reached, and dropped the right body. Either way the crease trim built the round past
+  the edge.
+- Built: `flat::read_as` (over the face) and `flat::whole_plane` (over the whole net, for a cut that runs past the face) read the
+  faces; `on_edge::only_read` tells a face only written again from one reached; a decided roll that is not built is refused
+  (`RollWhy::FarEdge`) and no longer handed to the crease trim, which has no right answer for it. RD72's retry is gone.
+- A foot past the end of a net it rests on is off the surface, not only off the trim: `roll` now refuses both (`OffFace`), so
+  an L bracket whose two inside faces are both too short is refused on nets as on planes (it built with the foot in the air).
+- Tests (scx-blend `edge_contact.rs`), each on every body with one face, all but one and all faces as nets, in Prove and Sample,
+  against closed forms: the rib (r 1.25, 2, 5), the slanted ends, the round boss, the L wall; the L bracket stays refused.
+- sampled: none (each reading is `recognize`'s certificate). retries: RD72 removed (three `ScxRetry` sites). slow-downs: one
+  recognition per net the gates read, none on an analytic face; costs below. solidcore bugs: none new.
+- The size named by a `RollWhy::FarEdge` refusal is the faces' fit, checked by building it, as for `RollWhy::Concave`. The one case
+  in the suite that reaches it: the notch round 13.1 beside a low floor round (`roll_end_off_face.rs`), its floor 10 wide and its
+  wall 13 high, so the rail leaves the floor first: 10 less the pin's margin 0.01, 9.99, which builds.
+- What the old fallback answered: with it made to fail, the whole suite of the base had one failure, that same notch, refused either
+  way. No body of the suite was built through it. On 115 further rounds (walls passed by 1e-8 to 1e-2, a channel's walls, a post
+  under the round, a square boss and pocket with one to four edges asked), Sample and Prove, base and branch give the same answers but for
+  the L wall all in nets passed by 1e-4 to 1e-2, which the base refused and which now builds. Every wrong body the base
+  built in the mixed-face tests here owed its retry.
+- The pin (4ea5c83307), the rib and the boss with one face, all but one and all faces as nets: the rib is right on every one
+  (6.15928, 10.07362, 19.12472); the boss at 0.6 is refused on every one, as on planes (docs/12 `boss-rim-edge-roll-refused`).
+- Cost, instructions of the blend alone (release, Sample), the rib on a plate with a hole of n sides, base and branch:
+
+  | body | r 0.9 (no roll) | r 2 (rolls) |
+  |---|---|---|
+  | n 600, analytic | 29.4M, 29.4M | 181.5M, 181.5M |
+  | n 600, the faces at the edge as nets | 249.5M, 249.9M | 2754M refused, 308.6M |
+  | n 600, all 610 faces as nets | 521.9M, 521.9M | 6534M refused, 581.1M |
+  | n 4, all 14 faces as nets | 194.1M, 194.1M | 675.3M refused, 69.9M |
+- Promotion disabled (PF6194): whether the ball touches the far edge is read all the same, since the crease trim would build the
+  round past it. A net on the kept face, the face rolled off or an open arc's end is not stood on: refused by name
+  (`Touch::promoted`, `FarEdge`, or the size that fits). A net at a straight edge's end cuts the strip itself, and the
+  round is built on the body's own nets. The setting reaches `on_edge::end_cut` from `roll` and from `outline`.
+- An end face flat and square to the edge on a surface that is not read as a plane has a reach of nothing, and the strip's cap
+  would lie on it: the strip is swept past it by the region's width, as past a plane a hair off square (PF6378).
+  That width is room for the cut only (`Touch::past`). The foot is tested on the kept face over the edge less the ends' true
+  reach (`Touch::reach`, `Touch::foot`): less the width, a strip shorter than twice its width was not tested at all.
+- A budget that runs out, or a stop, inside the gates is the answer (`flat::Halt`), as in every step of the region (sweep, cut,
+  union); none of them is read as "not a roll" or "not built".
+- `only_read` proves the rewrite on the two bodies: the same loops (edges, order, senses, a seam's two uses), each edge with the
+  same curve, interval and end points, and the surface `analytic_reading` gives for the net. Equal edge ids alone are not
+  enough: a face whose neighbour moved keeps them (unit test).
+- Tests added: every mix of the rib, the slanted rib, the boss and the L wall with promotion disabled, and the boss at a plate's corner
+  with nets at the arc's ends, each right or refused by name; an L wall whose end is a net flat on its trim and bent beyond it
+  (the round ends on the net); budgets from 1 up to the one the round needs, all exhausted; the gates at every budget.
+- A strip 6 long and 4 wide with a square net end, promotion disabled: all 6 of its foot is tested; on a floor 3 wide it is
+  refused with the size it is refused with on planes, on one 10 wide it is built.
+  No wrong body was found that the untested foot had let through: 46 rounds (brackets 1 to 20 long, floors short of the foot
+  and past it, the ribs), planes, each face and all as nets, both modes, promotion on and off, give the same answers with the
+  foot tested less the width and less the reach; the union had refused the short floors by itself.

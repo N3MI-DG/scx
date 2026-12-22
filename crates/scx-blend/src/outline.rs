@@ -102,7 +102,7 @@ use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
-use crate::on_edge::{EndCut, RolledPast, Sect, Touch, face_edges, faces_of};
+use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan,
@@ -539,6 +539,7 @@ pub(crate) fn decided(
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Touch>, InsertError> {
@@ -549,7 +550,7 @@ pub(crate) fn decided(
         return Ok(None);
     };
     budget.charge(1)?;
-    touch(body, plan, edge, r, budget, stop)
+    touch(body, plan, edge, r, promotes, budget, stop)
 }
 
 /// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
@@ -589,7 +590,7 @@ pub(crate) fn keep(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Kept>, InsertError> {
-    let Some(t) = decided(body, plan, asks, opts, budget, cx.stop)? else {
+    let Some(t) = decided(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? else {
         cx.stop.check()?;
         return Ok(None);
     };
@@ -606,11 +607,10 @@ pub(crate) fn keep(
     {
         return Err(refused);
     }
-    let (support, _) =
-        crate::on_edge::kept_support(body, &t, def_res).ok_or(InsertError::KeptEdge {
-            chain: 0,
-            cause: CreaseError::NoRound,
-        })?;
+    let (support, _) = crate::on_edge::kept_support(&t, def_res).ok_or(InsertError::KeptEdge {
+        chain: 0,
+        cause: CreaseError::NoRound,
+    })?;
     let rim_curve = match body.edge(t.far).map(scx_brep::Edge::shape) {
         Some(EdgeShape::Curve { curve, .. }) => curve.clone(),
         _ => {
@@ -731,7 +731,7 @@ fn rolled_blend(body: &Brep, t: &Touch, res: Resolution) -> Option<Blend> {
     let Curve::Circle(c) = &t.spine else {
         return None;
     };
-    let (kept, _) = crate::on_edge::kept_support(body, t, res)?;
+    let (kept, _) = crate::on_edge::kept_support(t, res)?;
     let s_off = body.face(t.off)?.surface().clone();
     let a: Vec3 = t.sect.frame.y().into();
     let o = t.sect.frame.origin();
@@ -987,7 +987,8 @@ fn setup(
 
 /// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
 /// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
-/// not.
+/// not. `promotes` ([`Cx::promotes`]) is whether a NURBS end face may cut the strip as its
+/// plane ([`crate::on_edge::end_cut`]).
 ///
 /// # Errors
 ///
@@ -998,6 +999,7 @@ fn touch(
     plan: &Plan,
     e: EdgeId,
     r: f64,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Touch>, InsertError> {
@@ -1119,7 +1121,7 @@ fn touch(
     {
         return Ok(None);
     }
-    let (length, cuts, past) = match spine {
+    let (length, cuts, swept) = match spine {
         Spine::Straight { du } => {
             let length = (ends3[1] - ends3[0]).dot(du);
             if length.is_nan() || length <= tol {
@@ -1132,7 +1134,9 @@ fn touch(
             for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
-                    None => crate::on_edge::end_cut(body, *g, at, &line, tol),
+                    None => {
+                        crate::on_edge::end_cut(body, *g, at, &line, tol, promotes, budget, stop)?
+                    }
                 };
                 let Some(cut) = cut else {
                     return Ok(None);
@@ -1145,16 +1149,28 @@ fn touch(
             if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
                 cuts.clear();
             }
-            let Some(past) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
+            let Some(swept) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
                 return Ok(None);
             };
-            (length, cuts, past)
+            (length, cuts, swept)
         }
-        Spine::Turned { .. } => (0.0, Vec::new(), 0.0),
+        Spine::Turned { .. } => (
+            0.0,
+            Vec::new(),
+            Swept {
+                reach: 0.0,
+                past: 0.0,
+            },
+        ),
+    };
+    let Some(kept_as) = body.face(kept).map(|f| f.surface().clone()) else {
+        return Ok(None);
     };
     Ok(Some(Touch {
         edge: e,
         kept,
+        kept_as,
+        promoted: false,
         off,
         onto,
         far,
@@ -1165,7 +1181,8 @@ fn touch(
         ends,
         length,
         cuts,
-        past,
+        reach: swept.reach,
+        past: swept.past,
         arc_cuts: [None, None],
         arc_foot: Some(over),
         p,
@@ -1229,7 +1246,8 @@ fn rolled(
     // rolls past, as the pin's does once its outline gives the round up (row `PF5959`; a
     // decided ball whose arc stays clear of the axis is taken, a spindle too, row `PF6105`)
     // perf: the outline's reading is taken a second time here (the keep route read it first)
-    if law == EdgeOverflow::KeepEdges && touch(body, plan, e, r, budget, stop)?.is_some() {
+    // (an arc has no end cut, so the promotion setting changes nothing there)
+    if law == EdgeOverflow::KeepEdges && touch(body, plan, e, r, true, budget, stop)?.is_some() {
         return Ok(None);
     }
     let Some((pe, [s0, s1], _)) = sides_at(lines, c2, r, [r0, r1], tol) else {
@@ -1322,9 +1340,14 @@ fn rolled(
     ) {
         return Ok(None);
     }
+    let Some(kept_as) = body.face(kept).map(|f| f.surface().clone()) else {
+        return Ok(None);
+    };
     Ok(Some(Touch {
         edge: e,
         kept,
+        kept_as,
+        promoted: false,
         off,
         onto,
         far,
@@ -1335,6 +1358,7 @@ fn rolled(
         ends,
         length: 0.0,
         cuts: Vec::new(),
+        reach: 0.0,
         past: 0.0,
         arc_cuts: [None, None],
         arc_foot: Some(over),
