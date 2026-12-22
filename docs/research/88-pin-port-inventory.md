@@ -142239,6 +142239,9 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   (`Spread::most`). Whether it is on it (`Spread::on`, which decides only if a better ruling is looked for, and the two
   refusals above) is read point by point against the rounding of that point's own terms, a line where it passes nearest the
   frame's origin as well as at its ends, so the size of a far end hides nothing beside the near one.
+- A turn through a vertex leaves the edges ending there out of its crossing test only where each is proved to meet the seam,
+  spread included, nowhere outside that vertex's zone (`through::clear_but_at`): an angle that only grows meets the seam's
+  nominal angle once, but could meet a ruling standing off it farther along.
 - Read for a cylinder, a cone, a sphere and a torus. A surface of revolution kept as a procedure is still taken from its own
   `u = 0`, unproved, as before.
 - `seam::lift`: an arc of the rim the seam's kept end slides on is no landing place for the end that leaves its feature; it
