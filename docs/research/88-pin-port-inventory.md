@@ -148382,11 +148382,29 @@ As built (`scx-plastic` `emboss/slab.rs`):
 - A cylindrical wall that goes round whole between two circles about its axis takes the ring between two cylinders, the pin's own route.
 - A hole drilled through a flat or cylindrical wall (its neighbour a cylinder, the rim one closed curve round it) is closed in the slab and taken out again as that cylinder, so it stays
   open and straight. The pin fills it under raised text (D105 is open). Volumes over such holes are main's to 1e-9.
-- pin-shape: other openings of a curved wall (a slot, a hole across two faces of a partial wall) get sides square to the wall. A slot 1 x 2 at y = 7 through a rod of radius 30, under a letter 20 x 3 sunk 1:
-  main -59.154, now -58.932: a wedge up to 0.22 thick is left beside the slot. Raised 1: 59.076 and 59.040.
+- pin-shape: under raised text, other openings of a curved wall (a slot, a hole across two faces of a partial wall) get sides square to the wall. A slot 1 x 2 at y = 7 through a
+  rod of radius 30, under a letter 20 x 3 raised 1: 59.040, main 59.076 (PF6890). Sunk 1 it is main's: -59.154379, no wedge beside the slot.
 
-A letter that runs past the wall's edge is now cut off square there. Beside the 45 degree chamfer, 2 past: raised 24 before and 32 now, sunk -40 before and -32 now (the chamfer keeps its material). The pin refuses both.
-Bent by 1e-6 radians across the letter: raised refused before and 16 now, sunk -23.999992 before and -16 now.
+**Text past the wall's edge.** Raised text is cut off square there. Sunk text takes what is under its outline down to its depth, past the edge too (`emboss/under.rs`):
+- A flat wall, one held as a spline too: the slab is the outline of the wall and of the faces that go down from it, seen square to the wall, sunk. On each way out it stops at the first foot, level ledge,
+  rise or opening, or where the side turns under. A round side that turns is parted at its lowest line and where it stands square, with `split_faces`. Another layer of the body is left alone.
+- Any other wall: what the body loses when the wall is moved in with its neighbours carried on to it, under the profile, joined to the square slab. Chosen by the wall's surface, up front.
+- Only where a neighbour is not square to the wall within the resolution, over the stretch the letter covers and its whole depth.
+- What decides is proved: faces' heights enclosed, an edge's lowest and highest point (`Curve::ends_along`), a side convex along all of an edge (`convex_along`). Not decided is refused:
+  `EmbossCause::Turns`, with the profile, the face and a point of it. That is a cylinder that turns with its axis not in the wall's plane, a sphere or torus that is a trough, a spline side that can be level.
+
+Volume removed by a letter 6 x 4, 2 past the edge. The pin refuses every one of these ("the sketch is not fitting the selected target face").
+
+| edge | depth | main | here |
+|---|---|---|---|
+| chamfer 1 x 1 | 2 | 38 | 38 |
+| two chamfers | 2 / 3 | 41.25 / 65 | the same |
+| draft 5 degrees | 2 | 32.699909 | the same |
+| chamfer 1 onto a ledge | 2 | 40 | 38: the ledge is not cut |
+| groove 2 deep | 2 / 3 | refused, `TopologyChanges` | 40 / 64 |
+| fillet, radius 1 | 0.5 / 1 / 2 | 10 / 20 / 40 | 9.228374 / 16 + pi / 36 + pi |
+
+Over the fillet main moved the round down with the wall, so its floor bent down past the edge and cut below the depth asked for. The floor is now flat.
 
 Cost, the emboss alone, 1e9 instructions (raised; sunk is within 18%):
 

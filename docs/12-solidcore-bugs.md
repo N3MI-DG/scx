@@ -6608,3 +6608,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6779): 48 and -48; the slab starts at the face.
 - Evidence: scx-plastic `tests/emboss.rs` `a_letter_near_a_leaning_side_is_whole`.
 - Row: none (scx right). Seen: SolidCraft 784a872481, `crates/feature-plastic`.
+
+### `emboss-refuses-past-the-edge`
+
+**solidcore refuses to sink a letter that runs past the end of the face it is on, whatever is beyond the edge.**
+- Input: a block's top ending at x = 38, a letter 6 x 4 from x = 34 to 40, sunk 0.5 to 3. Beside the top: a chamfer, two chamfers, a side drafted 5 degrees, a chamfer onto a ledge, a groove, a fillet.
+- Truth: the material under the letter down to its depth: for a chamfer 1 x 1 sunk 2, 38; for a fillet of radius 1 sunk 1, 16 + pi.
+- solidcore (4ea5c83307, `emboss_project_face`, run in a probe): "the sketch is not fitting the selected target face ... profile 1 of 1 lies off it" for all six at each depth.
+- scx (PF6779): built, to the closed form, clean.
+- Evidence: scx-plastic `tests/emboss.rs` `sunk_text_goes_down_past_the_edge_to_the_foot`, `text_sunk_over_a_rounded_edge_has_a_flat_floor`.
+- Row: none (scx right). Seen: SolidCraft 4ea5c83307, `crates/feature-plastic`.

@@ -13,6 +13,7 @@
 //! | `emboss_project_face` | [`emboss`] (partial: below) |
 //! | `emboss_anchor`, `cylinder_emboss_anchor` | [`emboss_anchor`] (whole; the cylinder-only form is its cylinder arm) |
 //! | slab: `offset_faces` of the face as a sheet, then `thicken` | private `slab`: the wall's faces as a sheet ([`Brep::without_faces`]), thickened ([`scx_offset::thicken`]) from the wall itself, not from a little behind it: the pin's overlap passes out of a side that leans under the wall |
+//! | a sketch past the face's edge: refused | sunk text goes on down past the edge (private `under`, PF6779); raised text ends square at it |
 //! | cylinder slab: the ring between two cylinders | the same ring in `slab`, for a wall that goes round whole between two square ends, less the holes drilled through it |
 //! | `wall_angles`, `face_axial_bounds` | private `wall_angles`, `axial_bounds` |
 //! | `crate::boolean` `Intersect`, `Union`, `Cut`; `join_pieces` | [`scx_boolean::boolean`], pieces unioned one by one into a tool |
