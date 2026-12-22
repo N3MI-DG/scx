@@ -2692,8 +2692,8 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
 /// degree under which two faces run on smoothly. A line of 3 run on into a cubic quarter of
 /// radius 5 (handles `h`): the curvature jumps by the quarter's own at its start, `k = 2 (5 -
 /// h) / (3 h^2)` = 0.19571, and a disc of radius `r` leaning `theta` turns its wall by a sine
-/// of at most `b sin(theta) (1 + b / (1 - b)) / (1 - b)`, `b = k r` (0.5 degrees at theta
-/// 0.8097). Just under it one wall, just over it two; either way the volume is `pi r^2 L
+/// of at most `b sin(theta) (1 + b / (1 - b)) / (cos(theta) - b)`, `b = k r` (0.5 degrees at
+/// theta 0.8096). Just under it one wall, just over it two; either way the volume is `pi r^2 L
 /// cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a free-form
 /// oval too (four cubics), a wall for each of its four pieces.
 #[test]
@@ -2718,7 +2718,7 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
     let b = 2.0 * (rho - h) / (3.0 * h * h) * r;
     let turn = |theta: f64| {
         let step = b * fmath::sin(theta) * (1.0 + b / (1.0 - b));
-        fmath::asin(step / (1.0 - b)).to_degrees()
+        fmath::asin(step / (fmath::cos(theta) - b)).to_degrees()
     };
     // quarters of handle `e` over half axes `r` and `k`: each `r k (1/2 + 3 e / 5 - 3 e^2 / 20)`
     let (k, e) = (1.5, 0.55);
@@ -2782,6 +2782,82 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
             );
             let want = area * polyline_length(&path) * fmath::cos(th);
             near(volume(&body), want, 1e-6, &format!("{theta} {proofs:?}"));
+        }
+    }
+}
+
+/// PF6371, t2's review: where a side of the profile runs nearly along the path, the wall turns
+/// much farther at a joint than any point's track does. A rectangle of half sides 1 along `d =
+/// (0.1, 0, sqrt(0.99))` and 0.05 along y, centred on a path that leaves along z: a line of 3,
+/// then a parabola bending towards y at `k`. The wall along `d` has its normal along `d x V`,
+/// of length 0.1 where the point moves at 1, and at `w = 0.8 d + 0.05 y` it turns by
+/// `atan(0.8 k 0.99 / 0.1)` nearly: 2.28 degrees at `k = 0.005`, though the track turns by 0.23;
+/// 0.23 degrees at a tenth of that. So the first is cut there and the second is one skin. The
+/// volume is `A L |n . t|`, the sections' area times the path's length across them.
+#[test]
+fn a_side_nearly_along_the_path_creases_by_its_normals_turn() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let (s, c) = (0.1_f64, 0.99_f64.sqrt());
+    let along = Vec3::new(s, 0.0, c);
+    let normal = along.cross(Vec3::Y);
+    let plane = Frame::new(Point3::ORIGIN, normal, along).unwrap();
+    let on = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [
+        on(-1.0, -0.05),
+        on(1.0, -0.05),
+        on(1.0, 0.05),
+        on(-1.0, 0.05),
+    ];
+    let sides = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(sides, Vec::new(), doc().resolution()).unwrap();
+    for (k, walls) in [(0.005_f64, 2), (0.0005, 1)] {
+        // the wall's own turn at that point, from the two velocities
+        let w = along * 0.8 + Vec3::Y * 0.05;
+        let v = Vec3::Z * (1.0 - k * w.y) + Vec3::Y * (k * w.z);
+        let (n1, n2) = (along.cross(Vec3::Z), along.cross(v));
+        let turn = fmath::atan2(n1.cross(n2).length(), n1.dot(n2)).to_degrees();
+        assert_eq!(turn > 0.5, walls == 2, "{turn}");
+        let l = 4.0;
+        let path = segs(vec![
+            cubic([0.0, 1.0, 2.0, 3.0].map(|z| p3(0.0, 0.0, z))),
+            cubic([
+                p3(0.0, 0.0, 3.0),
+                p3(0.0, 0.0, 3.0 + l / 3.0),
+                p3(0.0, k * l * l / 6.0, 3.0 + 2.0 * l / 3.0),
+                p3(0.0, k * l * l / 2.0, 3.0 + l),
+            ]),
+        ]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{k} {proofs:?}");
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let body = sweep_point_path(
+                &region,
+                &plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+            // the pin's stations (Sample) also start a new skin where a straight span ends
+            let walls = if proofs == Proofs::Sample { 2 } else { walls };
+            assert_eq!(body.faces().count(), 4 * walls + 2, "{what}");
+            let mut plain = scx_brep::op::PlainCx::new();
+            let report =
+                scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{what}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            near(volume(&body), 0.2 * polyline_length(&path) * s, 1e-6, &what);
         }
     }
 }

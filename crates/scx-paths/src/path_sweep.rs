@@ -217,8 +217,10 @@ const RAMP: f64 = 2.0;
 /// Samples of a free-form span's tangent for its turn (the station count).
 const TURN_SAMPLES: usize = 64;
 /// The most a cubic spline through the points of a kinked line strays from it, over the kink's
-/// step in slope times the spacing beside it: computed for even spacing 0.085, spacing
-/// doubling away from the kink 0.089, one side twice as fine as the other 0.113 (PF6371).
+/// step in slope times the spacing beside it, as sampled (PF6371): computed for even spacing
+/// 0.085, spacing doubling away from the kink 0.089, one side twice as fine as the other 0.113.
+/// No bound for every spacing: how far the skin runs from the swept surface between its
+/// stations is owed in every mode ([`Owed::PathSkin`]).
 const KINK_ROUNDED: f64 = 0.125;
 /// The degree of a closed path's tube across its sections (the solid loft's, `loft`'s
 /// `MAX_DEGREE`).
@@ -1661,6 +1663,14 @@ struct Walk<'a> {
     closed: bool,
 }
 
+/// An upper bound of the sine of the angle a wall turns by at a joint, less than a quarter
+/// turn, from `step >= |d x E|` and `across <= |n . V'|` (derived at [`Walk::creased`], for any
+/// law); `None` where they do not bound it so.
+fn wall_turn(step: f64, across: f64) -> Option<f64> {
+    let sine = step / across * (1.0 + gamma(4));
+    (across > 0.0 && step >= 0.0 && sine < 1.0).then_some(sine)
+}
+
 impl<'a> Walk<'a> {
     /// The walk of `segs`, its joints read for a section reaching at most `reach`
     /// (`scx_make::is_smooth_joint`, the exact sweep's rule).
@@ -2239,21 +2249,34 @@ impl<'a> Walk<'a> {
     /// The joints (fractions, of [`Walk::joints`]) where an oblique profile's walls crease
     /// (PF2847, [`creases`]), and the stations that hold one skin across the others (PF6371).
     ///
-    /// A point `w` of the profile, carried rigidly by the rotation-minimising frame, moves at
-    /// `V = t + (t x k) x w = t (1 - k . w) + k (t . w)`, `k` the path's curvature vector, and
-    /// keeps its `t . w` all along the path: at most `side = reach |n x t0|` for a profile of
-    /// normal `n`, nothing for one square to the path. Where the curvature jumps by `dk`, `V`
-    /// jumps by `dk (t . w) - t (dk . w)`, of which `t`'s part square to `V` is at most `|k|
-    /// side / |V|`: so the walls turn there by a step of at most
-    /// `|dk| side (1 + |k| reach / m)` across their run, `m = 1 - |k| reach` the least
-    /// `|V|` ([`Walk::lean`]'s fold bound keeps it above 0), an angle whose sine is at most
-    /// that over `m`.
+    /// **The turn of a wall at a joint, under any law** ([`wall_turn`]). At the point `w` of the
+    /// outline, off the path's, the section's unit tangent is `d`, square to the section's
+    /// normal `n`, and the point moves at `V`: the wall's normal is along `N = d x V`. Across
+    /// the joint `d` and `n` stay (the sections are continuous) and `V` steps to `V'`. Write
+    /// `V' = a V + E` with `a > 0`, whatever part of the step runs along `V`: it turns nothing.
+    /// Then `N' = a N + d x E`, so `N'` lies within `|d x E|` of the line of `N`, and the sine
+    /// of the turn is at most `|d x E| / |N'|`. As `d` is square to `n`, `|d x V'| >= |n . V'|`.
+    /// So the sine is at most `|d x E| / |n . V'|`. The speed `|V'|` is no such bound: where a
+    /// side of the profile runs nearly along the tangent, `|d x V'|` is far below it. A law
+    /// that turns or scales the section adds its own velocity to `V`, its step to `E`.
+    ///
+    /// **Carried rigidly** by the rotation-minimising frame, `V = t + (t x k) x w = t (1 - k .
+    /// w) + k (t . w)`, `k` the path's curvature vector, and `t . w` and `n . t` keep their
+    /// values all along the path. With `|w| <= reach`, the plane's origin within `offset` of
+    /// the path: `|t . w| <= side = reach |n x t0| + offset`, and
+    ///
+    /// - `n . V = n . t + w . (n x (t x k))`, so `|n . V| >= |n . t0| - |k| reach`
+    ///   ([`Walk::lean`]'s fold bound keeps it above 0);
+    /// - where the curvature steps by `dk`, `V' - V = dk (t . w) - t (dk . w)`, and `t = (V - k
+    ///   (t . w)) / (1 - k . w)`: so `a = (1 - k' . w) / (1 - k . w) > 0` and `E = (t . w) (dk +
+    ///   k (dk . w) / (1 - k . w))`, `|d x E| <= |E| <= |dk| side (1 + |k| reach / (1 - |k|
+    ///   reach))`.
     ///
     /// - A turn that may reach the angle under which two faces run on smoothly
     ///   ([`PARALLEL_ANGLE_RAD`]) is an edge of the body: the skin is cut there.
     /// - Under it the walls have no edge there. One cubic skin across the joint rounds the
-    ///   step off by at most [`KINK_ROUNDED`] of the step times the stations' spacing beside
-    ///   it; where that may pass the zone, stations are added either side, the nearest close
+    ///   step off by about [`KINK_ROUNDED`] of the step times the stations' spacing beside
+    ///   it (sampled, part of what [`Owed::PathSkin`] owes); where that may pass the zone, stations are added either side, the nearest close
     ///   enough and each next twice as far, up to the spacing there was. A drawn helix's fit
     ///   spline steps so at every fit point (0.06 degrees, its frame 1.8 degrees off the
     ///   profile), where the jump alone cut its walls into a face a span.
@@ -2261,7 +2284,7 @@ impl<'a> Walk<'a> {
         &self,
         joints: &[f64],
         at: &[f64],
-        (reach, side): (f64, f64),
+        (reach, side, across): (f64, f64, f64),
         zone: f64,
     ) -> Result<(Vec<f64>, Vec<f64>), PathSweepCause> {
         let smooth = fmath::sin(PARALLEL_ANGLE_RAD);
@@ -2273,11 +2296,12 @@ impl<'a> Walk<'a> {
             let (Some((_, ka)), Some((kb, _))) = (a.curvatures(), b.curvatures()) else {
                 return Err(PathCause::Interval.into());
             };
-            let bend = ka.length().max(kb.length()) * reach;
-            let least = 1.0 - bend;
-            let step = (kb - ka).length() * side * (1.0 + bend / least);
-            // also where the bound is not finite or the fold bound leaves nothing
-            if !(least > 0.0 && step < smooth * least) {
+            let most = ka.length().max(kb.length());
+            let bend = most * reach * (1.0 + gamma(8));
+            let jump = (kb - ka).length() + gamma(64) * most;
+            let step = jump * side * (1.0 + bend / (1.0 - bend)) * (1.0 + gamma(16));
+            // also where the fold bound leaves nothing to tell the turn by
+            if wall_turn(step, across - bend - gamma(8)).is_none_or(|sine| sine >= smooth) {
                 cut.push(u);
                 continue;
             }
@@ -2448,8 +2472,10 @@ impl<'a> Walk<'a> {
         // sections enough for the skin's degree across them on its own, `ROUND_DEGREE + 1`,
         // but one too short to hold them clear of its joints
         let creased = if oblique {
-            let side = reach * plane.z().as_vec().cross(t0v).length();
-            let (cut, added) = self.creased(&joints, &at, (reach, side), zone)?;
+            let (n, t) = (plane.z().as_vec(), t0.as_vec());
+            let side = reach * n.cross(t).length() + offset + gamma(8) * reach;
+            let sizes = (reach + offset, side, n.dot(t).abs());
+            let (cut, added) = self.creased(&joints, &at, sizes, zone)?;
             at.extend(added);
             at.sort_by(f64::total_cmp);
             cut
