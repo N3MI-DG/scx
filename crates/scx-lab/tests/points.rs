@@ -232,8 +232,10 @@ fn a_refused_point_holds_only_by_its_refusal() {
         .first()
         .and_then(|c| c.answer.as_ref())
         .and_then(|a| a.not_made.as_ref())
-        .map(|n| n.2.clone())
-        .unwrap_or_else(|| unreachable!("a cube of side 0 is refused: {probe:?}"));
+        .map_or_else(
+            || unreachable!("a cube of side 0 is refused: {probe:?}"),
+            |n| n.2.clone(),
+        );
     let f = file(vec![empty("holds", &name), empty("other", "any"), made]);
     let s = check(&source, &f);
     assert_eq!(s.first().map(|c| &c.status), Some(&Status::Holds), "{s:?}");
