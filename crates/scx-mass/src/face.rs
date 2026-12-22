@@ -1545,13 +1545,7 @@ impl Inner<'_> {
             } else {
                 &[&K15]
             };
-            // The normals at the window's ends, for the outer integral: as read there, or at the
-            // outermost node, which points alike wherever the end was not read.
-            let ends = [(a, Approach::Above), (b, Approach::Below)];
-            let outermost = rules.last().map_or([a, b], |r| r.outermost((a, b)));
-            let (mut at_end, mut beside) = ([None; 2], [None; 2]);
-            let keeps = reads.is_some();
-            turn::integrate(
+            let (first, last) = turn::integrate(
                 rules,
                 (a, b),
                 tol,
@@ -1575,13 +1569,6 @@ impl Inner<'_> {
                     if let Some(row) = row {
                         row.set(nrm);
                     }
-                    if keeps {
-                        for (f, at) in beside.iter_mut().zip(&outermost) {
-                            if *at == s {
-                                *f = Some(nrm);
-                            }
-                        }
-                    }
                     self.set.eval(p, nrm, out.value);
                     for (f, v) in peak.f.iter_mut().zip(out.value.iter()) {
                         *f = larger(v.abs(), *f);
@@ -1603,23 +1590,14 @@ impl Inner<'_> {
                 },
                 |line, s, end, row, meter| {
                     meter.charge(1)?;
-                    let from = inside(end);
-                    let n = normal(&line.jet(s, from))?;
-                    for (f, (at, side)) in at_end.iter_mut().zip(&ends) {
-                        if *at == s && *side == from {
-                            *f = Some(n);
-                        }
-                    }
-                    row.set(n);
+                    row.set(normal(&line.jet(s, inside(end)))?);
                     Ok(())
                 },
             )?;
             if let Some(r) = reads.as_deref_mut() {
-                // (a window cut between its nodes may not have come to its ends)
-                let read = at_end.iter().zip(&beside).map(|(e, n)| (*e).or(*n));
-                for (n, (at, side)) in read.zip(ends) {
+                for (n, at, side) in [(first, a, Approach::Above), (last, b, Approach::Below)] {
                     let n = if let Some(n) = n {
-                        n
+                        n.get()
                     } else {
                         meter.charge(1)?;
                         normal(&line.jet(at, side))?

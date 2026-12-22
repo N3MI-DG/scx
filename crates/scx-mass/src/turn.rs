@@ -52,6 +52,11 @@ impl One {
     pub(crate) fn set(&mut self, n: Vec3) {
         self.0 = [n];
     }
+
+    pub(crate) const fn get(self) -> Vec3 {
+        let [n] = self.0;
+        n
+    }
 }
 
 impl Row for One {
@@ -201,7 +206,7 @@ impl<R: Row> Pass<R> {
     }
 
     /// Compares the outermost nodes of `rule` with the normals at the ends of `part` no turn was
-    /// cut at.
+    /// cut at, and keeps what it reads there in their place.
     fn ends<C, N>(
         &mut self,
         part: Part,
@@ -245,6 +250,13 @@ impl<R: Row> Pass<R> {
                 return Err(Fail::Cut);
             }
             self.hidden += hides;
+            let side = if end == End::Start {
+                &mut self.left
+            } else {
+                &mut self.right
+            };
+            std::mem::swap(&mut side.1, &mut self.now);
+            side.0 = at;
         }
         Ok(())
     }
@@ -259,7 +271,9 @@ struct Part {
 
 /// [`kronrod::integrate`] of `sample`, the range cut where its normals turn over as `watch` says
 /// (module docs). Given a row, `sample` writes its normals there too; `normals` reads them alone,
-/// at the places the last sample read them. Both work in `cx`.
+/// at the places the last sample read them. Both work in `cx`. Gives the normals at the range's
+/// start and end, or at its outermost nodes where the ends, pointing alike, were not read; none
+/// where it was not watched or not read up to there.
 // perf: the normals at a range's two ends, where the outermost nodes' do not rule a turn out:
 // up to 2 surface reads beside an inner rule's 15, and 4 a window beside an outer rule's 105.
 // A part with a turn is integrated again from its cuts: what was read of it up to there is
@@ -276,7 +290,7 @@ pub(crate) fn integrate<R, C, S, N>(
     cx: &mut C,
     mut sample: S,
     mut normals: N,
-) -> Result<(), Fail>
+) -> Result<(Option<R>, Option<R>), Fail>
 where
     R: Row,
     S: FnMut(&mut C, f64, Sample<'_>, Option<&mut R>, &mut Meter<'_>) -> Result<(), Fail>,
@@ -284,6 +298,11 @@ where
 {
     let width = stop - start;
     let watched = watch.areas > 0 && width > ROUNDINGS * start.abs().max(stop.abs());
+    if !watched {
+        let whole = |x, out: Sample<'_>, m: &mut Meter<'_>| sample(cx, x, out, None, m);
+        kronrod::integrate(rules, (start, stop), tol, value, error, meter, whole)?;
+        return Ok((None, None));
+    }
     let held = tol.accuracy * tol.floor.first().copied().unwrap_or(0.0);
     let mut whole = Some(Part {
         ends: (start, stop),
@@ -291,6 +310,7 @@ where
     });
     let mut parts = Vec::new();
     let mut cuts = 0;
+    let mut at_ends = (None, None);
     let mut stated = 0.0;
     let mut floor = [0.0; MAX_COMPONENTS];
     while let Some(part) = whole.take().or_else(|| parts.pop()) {
@@ -313,7 +333,7 @@ where
             f64::INFINITY
         });
         let done = kronrod::integrate(rules, (a, b), of_part, value, error, meter, |x, out, m| {
-            let rule = rules.get(pass.rule).filter(|_| watched);
+            let rule = rules.get(pass.rule);
             let row = rule.map(|_| {
                 pass.now.clear();
                 &mut pass.now
@@ -354,13 +374,21 @@ where
             (done, _) => {
                 done?;
                 stated += pass.hidden;
+                if pass.rule > 0 {
+                    if a == start {
+                        at_ends.0 = Some(pass.left.1);
+                    }
+                    if b == stop {
+                        at_ends.1 = Some(pass.right.1);
+                    }
+                }
             }
         }
     }
     for (i, e) in error.iter_mut().take(watch.areas).enumerate() {
         *e += stated * if i == 0 { 1.0 } else { watch.size };
     }
-    Ok(())
+    Ok(at_ends)
 }
 
 /// The first and the last place between the reads of `pair` where one of their normals turns

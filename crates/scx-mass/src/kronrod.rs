@@ -56,13 +56,6 @@ impl Rule {
         !self.sparse || i == 0 || i + 1 == self.nodes.len()
     }
 
-    /// The outermost nodes of `[lo, hi]`, as [`integrate`] places them.
-    pub(crate) fn outermost(&self, (lo, hi): (f64, f64)) -> [f64; 2] {
-        let (mid, half) = (0.5 * (lo + hi), 0.5 * (hi - lo));
-        let x = self.nodes.last().copied().unwrap_or(0.0);
-        [mid - x * half, mid + x * half]
-    }
-
     /// How far past the outermost node a piece's end lies, as a fraction of the half width.
     pub(crate) fn past_last_node(&self) -> f64 {
         1.0 - self.nodes.last().copied().unwrap_or(0.0)
