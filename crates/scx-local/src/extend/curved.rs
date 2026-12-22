@@ -63,6 +63,7 @@ use super::{
     LocalDefect, LocalError, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId, absent,
     slot,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
@@ -145,13 +146,16 @@ pub(super) fn takes_curved_trim(
 ///
 /// # Errors
 ///
-/// [`ExtendRefusal::SeveralUneven`] for several edges picked on one face, one of them so.
+/// [`ExtendRefusal::SeveralUneven`] for several edges picked on one face, one of them so;
+/// [`ExtendRefusal::UnevenInSheet`] for a face of a sheet of several that would step so.
 pub(super) fn steps_unevenly(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
     band: f64,
     d: f64,
     how: Continuation,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, LocalError> {
     if let Some((f, e)) = one_of_each(sheet, picked) {
         return Ok(!trims_within(f, e, band) && uneven(f, e, band, d, how)?);
@@ -162,6 +166,20 @@ pub(super) fn steps_unevenly(
             if uneven(f, e, band, d, how)? {
                 return Err(ExtendRefusal::SeveralUneven(f.id()).into());
             }
+        }
+        return Ok(false);
+    }
+    // perf: on a sheet with a face that can step unevenly, the seams the grown edges run on
+    // over are read for tangency once more than the growth itself reads them.
+    let even =
+        |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_));
+    if sheet.faces().all(even) {
+        return Ok(false);
+    }
+    for (f, e) in super::steps(sheet, picked, budget, stop)? {
+        let f = sheet.face(f).ok_or_else(|| absent(f.into()))?;
+        if !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
+            return Err(ExtendRefusal::UnevenInSheet(f.id()).into());
         }
     }
     Ok(false)
@@ -1516,10 +1534,7 @@ mod tests {
             .into(),
         );
         let over = Extent1d::new(0.0, 1.0).unwrap();
-        let (mut budget, stop) = (
-            scx_num::budget::Budget::unlimited(),
-            scx_num::budget::Stop::new(),
-        );
+        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
         let mut crossed: Vec<Boundary> = Vec::new();
         for i in 0..=SAMPLES {
             let p = c.point(over.evaluate(f64::from(i) / f64::from(SAMPLES)));
@@ -1584,10 +1599,7 @@ mod tests {
         c: &Curve,
         t: f64,
     ) -> Result<Point3, GeodesicOffsetError> {
-        let (mut budget, stop) = (
-            scx_num::budget::Budget::unlimited(),
-            scx_num::budget::Stop::new(),
-        );
+        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
         geodesic_end(
             s,
             dom,

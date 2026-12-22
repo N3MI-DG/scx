@@ -147415,5 +147415,6 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
 - Refused though the surface goes on, not a limit of it: a cone's ruling by 1000 (`GeodesicOffsetError::Winds`: the piece breaks
   are not listed over that box). A torus's meridian by 30, past a second focus, is refused as `Crosses`, not `Folds`.
-- A sheet of several faces grows each face by its own step, the distance met at each side's middle under either measure (the
-  pin's too, `Measure::AtMiddle` for faces it grows one by one).
+- A sheet of several faces grows each face by its own step. One of whose faces would step unevenly is refused under `AllAlong`
+  (`ExtendRefusal::UnevenInSheet`), judged on the picked edges and those the growth runs on to over smooth seams
+  (`extend::steps`); `AtMiddle` grows it as before. The pin grows it with the distance at the middle. Building it all along is PF6811.

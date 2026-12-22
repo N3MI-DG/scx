@@ -251,6 +251,10 @@ pub enum ExtendRefusal {
     /// `PF6909` builds those that share no corner), or ask [`Measure::AtMiddle`], which can
     /// grow several together (not where they meet at a pole or an apex). The face.
     SeveralUneven(FaceId),
+    /// The sheet has several faces, and one step of this one's surface past its edge (a picked
+    /// one, or one that goes on from it over a smooth seam) does not move it the distance all
+    /// along ([`Measure::AllAlong`]): not built (row `PF6811`); [`Measure::AtMiddle`] grows it.
+    UnevenInSheet(FaceId),
     /// The surface has room for the moved edge, but ends before the edge beside it, `neighbour`,
     /// is carried on to meet it. No distance is named: how far the edge could move is set by
     /// where that neighbour would meet it, which is not known short of it.
@@ -370,7 +374,7 @@ pub enum ExtendUnsupported {
 }
 
 /// Where an extended edge is the distance asked from where it was ([`extend_sheet`]), on a
-/// one-face sheet whose surface one step past the edge does not move by one distance (a cone's
+/// sheet whose surface one step past the edge does not move by one distance (a cone's
 /// ruling, a sphere's or torus's meridian, a loft's end); elsewhere the two are one (the pin's
 /// `solidcore_ops::extend::Measure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,7 +390,8 @@ pub enum Measure {
 /// `how` is honoured exactly: on an analytic surface every continuation is the surface.
 /// `measure` says where along an edge `by` is met; one is never answered with the other, so
 /// several edges of a one-face sheet, one of them uneven, are refused all along
-/// ([`ExtendRefusal::SeveralUneven`]). On a sheet of several faces each face grows by its own step, whichever is asked.
+/// ([`ExtendRefusal::SeveralUneven`]), and so is a sheet of several faces, one of which would
+/// step unevenly ([`ExtendRefusal::UnevenInSheet`]).
 ///
 /// The work in the report is the curve-surface intersections made.
 ///
@@ -449,8 +454,8 @@ pub fn extend_sheet(
     };
     // The edge moved the distance all along, where one step of the surface past it is not one
     // distance.
-    let along =
-        measure == Measure::AllAlong && curved::steps_unevenly(sheet, &picked, band, d, how)?;
+    let along = measure == Measure::AllAlong
+        && curved::steps_unevenly(sheet, &picked, band, d, how, x.work.budget, stop)?;
     let (mut made, changes) = if along {
         x.all_along(&picked, proofs, how, cx)?
     } else {
@@ -3365,6 +3370,50 @@ fn grown(
     Ok(grow)
 }
 
+/// The faces `picked` grows and the edge each grows past, as [`grown`] walks them, refusing
+/// nothing: a side that is a crease, or whose continuing edge is not a boundary edge, ends the
+/// walk there. For judging how the faces step, whichever route then grows them.
+fn steps(
+    body: &Brep,
+    picked: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<(FaceId, EdgeId)>, LocalError> {
+    let mut found: BTreeSet<(FaceId, EdgeId)> = BTreeSet::new();
+    let mut todo: Vec<(FaceId, EdgeId)> = Vec::new();
+    for &e in picked {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let fin = edge.fins().next().ok_or(ExtendRefusal::NotBoundary(e))?;
+        todo.push((fin.face, e));
+    }
+    while let Some((f, e)) = todo.pop() {
+        if !found.insert((f, e)) {
+            continue;
+        }
+        for (side, at) in next_to(body, f, e)? {
+            let seam = body.edge(side).ok_or_else(|| absent(side.into()))?;
+            let across = seam.fins().map(|x| x.face).filter(|&g| g != f);
+            for g in across.collect::<BTreeSet<_>>() {
+                let Some(cont) = goes_on(body, g, side, at)? else {
+                    continue;
+                };
+                let free = body.edge(cont).is_some_and(|x| x.fins().len() == 1);
+                if !free || found.contains(&(g, cont)) {
+                    continue;
+                }
+                match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
+                    Ok(Tangency::Tangent { .. }) => todo.push((g, cont)),
+                    Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
+                    | Err(BodyqError::Exhausted { .. }) => {}
+                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                    Err(other) => return Err(LocalDefect::Tangency(other).into()),
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// The sides of face `f` next to its edge `e` round the loop holding `e`, each with the
 /// vertex it shares with `e` (SolidCraft's `next_to`): the edges an extension past `e`
 /// lengthens.
@@ -3973,7 +4022,8 @@ impl scx_brep::Located for ExtendRefusal {
             Self::Crosses(c0)
             | Self::Laps(c0)
             | Self::CrossesFace(c0)
-            | Self::SeveralUneven(c0) => c0.loci(),
+            | Self::SeveralUneven(c0)
+            | Self::UnevenInSheet(c0) => c0.loci(),
             Self::NoEdges | Self::NotPositive | Self::BelowResolution => Vec::new(),
         }
     }
