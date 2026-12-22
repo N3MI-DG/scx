@@ -466,7 +466,13 @@ fn face_check(
         }
         rings.push(ring);
     }
-    match wrapped(surface, hull, &rings, res) {
+    // Where the sampled polygons cover a place twice, the loops themselves decide (PF5100): a
+    // valid body whose polygons do not does no more work.
+    let zone = res.zone().mm();
+    let wraps = |k: &usize| {
+        wrapped_along(surface, hull, &rings, *k, res) && !held_to_one_place(face, *k, zone)
+    };
+    match [0, 1].into_iter().find(wraps) {
         Some(direction) => Err(GeometryCause::FaceWraps {
             face: id,
             direction,
@@ -475,24 +481,577 @@ fn face_check(
     }
 }
 
-/// The first closed direction in which the face of `surface` with the samples `rings`, spanning
-/// `hull`, covers a place twice by more than the zone.
-fn wrapped(
+/// Whether the face of `surface` with the samples `rings`, spanning `hull`, covers a place
+/// twice by more than the zone along the direction `k` (`0` for `u`), which is closed.
+fn wrapped_along(
     surface: &Surface,
     hull: [Option<(f64, f64)>; 2],
     rings: &[Vec<Point2>],
+    k: usize,
     res: Resolution,
-) -> Option<usize> {
+) -> bool {
+    let Some(period) = period_of(surface, k) else {
+        return false;
+    };
+    hull.get(k)
+        .copied()
+        .flatten()
+        .and_then(|h| covered_twice(period, h, rings, k))
+        .is_some_and(|cover| !one_place(surface, rings, k, period, &cover, res))
+}
+
+/// The period of `surface` along `k` (`0` for `u`), where it is closed there.
+fn period_of(surface: &Surface, k: usize) -> Option<f64> {
     let dom = surface.domain();
-    [dom.u, dom.v]
-        .iter()
-        .zip(hull)
-        .enumerate()
-        .find_map(|(k, (d, h))| {
-            let (period, h) = (d.period()?, h?);
-            let cover = covered_twice(period, h, rings, k)?;
-            (!one_place(surface, rings, k, period, &cover, res)).then_some(k)
+    if k == 0 { dom.u } else { dom.v }.period()
+}
+
+/// The most pieces [`held_to_one_place`] cuts a face's loops into: a cap on its work, not a
+/// tolerance. Past it the face keeps the refusal its regular samples gave.
+const FOLLOWED_PIECES: usize = 1 << 12;
+
+/// The most pairs of sides one [`Followed::read`] compares: a cap on its work, as
+/// [`FOLLOWED_PIECES`].
+const FOLLOWED_PAIRS: usize = 1 << 22;
+
+/// Whether what `face` covers twice along the closed direction `k` is proved to be one place
+/// within `zone`, its regular samples having read it as more.
+///
+/// A chord of the samples leaves its pcurve by its sag, and two sides of a loop sampled at
+/// different places leave theirs by different sags: a slot narrower than those (a coil's, a
+/// tenth of a millimetre high, one side of it cut at the cylinder's seam and the other not)
+/// has its sides cross as polygons, and the face reads as covering the slot's place twice
+/// (PF5100). Finer samples alone cannot clear it: whatever their step, a loop may leave its
+/// chords between two of them.
+///
+/// So each side is read, row by row, with the most it may stand off its chord *in that row*
+/// ([`Lane`]): how far the pcurve is from the chord at one parameter does not say that, since
+/// on a side that slants a small step across the rows moves its place in a row by many times as
+/// much. Every side is moved outward by that, the face's starts back and its ends on. The count
+/// of a place then only grows, so what the face covers twice lies in what is read so, and each
+/// such stretch is held to the zone on the surface over all its rows. A stretch that is not has
+/// its sides' pieces halved and is read again. The answer is `false`, and the refusal stands,
+/// where the pieces beside it are followed and it is still too long, where one can be cut no
+/// further, and past the caps on the work.
+///
+/// A loop's corners are taken where they are evaluated, as [`closure`] takes them.
+fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
+    let Some(period) = period_of(&face.surface, k) else {
+        return false;
+    };
+    let Some(mut pieces) = pieces_of(face) else {
+        return false;
+    };
+    let read = Followed {
+        surface: &face.surface,
+        k,
+        period,
+        zone,
+    };
+    while let Some(cut) = read.read(&pieces) {
+        if !cut.contains(&true) {
+            return true;
+        }
+        let mut halved = Vec::with_capacity(2 * pieces.len());
+        for (piece, cut) in pieces.iter().zip(cut) {
+            if !cut {
+                halved.push(*piece);
+            } else if let Some(halves) = piece.halves() {
+                halved.extend(halves);
+            } else {
+                return false;
+            }
+            if halved.len() > FOLLOWED_PIECES {
+                return false;
+            }
+        }
+        pieces = halved;
+    }
+    false
+}
+
+/// A piece of a loop with the chord that stands for it.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    /// Its pcurve, whether the loop runs against it, and its parameters: none for the straight
+    /// step over a joint's gap or a pcurve's break.
+    of: Option<(&'a Curve2, bool, [f64; 2])>,
+    /// The chord's ends, in the loop's direction.
+    ends: [Point2; 2],
+    /// At most how far, in `u` and in `v`, it leaves the chord at one parameter. Infinite where
+    /// its derivative has no enclosure.
+    off: [f64; 2],
+}
+
+impl<'a> Piece<'a> {
+    /// The straight step from `p` to `q`.
+    fn step(p: Point2, q: Point2) -> Self {
+        Self {
+            of: None,
+            ends: [p, q],
+            off: [0.0; 2],
+        }
+    }
+
+    /// `curve` between `a` and `b`, where it stands at `pa` and `pb`, with no break between,
+    /// `against` it or along it.
+    ///
+    /// Its difference from the chord run evenly between its ends is nought at both, and its
+    /// rate lies in the derivative's enclosure less a mean the enclosure holds, so in each
+    /// direction it is at most a quarter of the interval by the enclosure's width.
+    fn new(
+        (curve, against): (&'a Curve2, bool),
+        (a, pa): (f64, Point2),
+        (b, pb): (f64, Point2),
+    ) -> Self {
+        let [d] = curve.enclose_jet_over(a, b).d;
+        let quarter = (Ivl::from(b) - Ivl::from(a)) * Ivl::from(0.25);
+        let off = [d.x, d.y].map(|d| {
+            let off = ((Ivl::from(d.hi) - Ivl::from(d.lo)) * quarter).hi;
+            if off.is_nan() { f64::INFINITY } else { off }
+        });
+        Self {
+            of: Some((curve, against, [a, b])),
+            ends: if against { [pb, pa] } else { [pa, pb] },
+            off,
+        }
+    }
+
+    /// Its two halves, in the loop's direction; `None` where no parameter parts them.
+    fn halves(&self) -> Option<[Self; 2]> {
+        let (curve, against, [a, b]) = self.of?;
+        let mid = a + 0.5 * (b - a);
+        if !(a < mid && mid < b) {
+            return None;
+        }
+        let [p, q] = self.ends;
+        let (pa, pb) = if against { (q, p) } else { (p, q) };
+        let pm = curve.point(mid);
+        let first = Self::new((curve, against), (a, pa), (mid, pm));
+        let last = Self::new((curve, against), (mid, pm), (b, pb));
+        Some(if against {
+            [last, first]
+        } else {
+            [first, last]
         })
+    }
+}
+
+/// The loops of `face` in pieces: each use broken at its pcurve's knots, and the straight steps
+/// over the joints' gaps and the pcurves' breaks, which close each loop as [`overlaps`] does.
+/// `None` once they are more than [`FOLLOWED_PIECES`].
+fn pieces_of(face: &FaceRecord) -> Option<Vec<Piece<'_>>> {
+    let mut pieces: Vec<Piece<'_>> = Vec::new();
+    for l in &face.loops {
+        let first = pieces.len();
+        for u in &l.uses {
+            match &u.geom {
+                UseGeom::Point(p) => pieces.push(Piece::step(*p, *p)),
+                UseGeom::Pcurve { curve, interval } => {
+                    let from = pieces.len();
+                    broken((curve, u.sense == Sense::Reversed), *interval, &mut pieces)?;
+                    if u.sense == Sense::Reversed {
+                        pieces.get_mut(from..)?.reverse();
+                    }
+                }
+            }
+            if pieces.len() > FOLLOWED_PIECES {
+                return None;
+            }
+        }
+        let ring = pieces.get(first..)?;
+        let steps: Vec<_> = ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .filter(|(a, b)| a.ends[1] != b.ends[0])
+            .map(|(a, b)| Piece::step(a.ends[1], b.ends[0]))
+            .collect();
+        pieces.extend(steps);
+    }
+    (pieces.len() <= FOLLOWED_PIECES).then_some(pieces)
+}
+
+/// The pieces of `curve` over `interval` between its knots, along it, into `pieces`. `None` once
+/// those are more than [`FOLLOWED_PIECES`]: the knots left are not read.
+fn broken<'a>(
+    (curve, against): (&'a Curve2, bool),
+    interval: Extent1d,
+    pieces: &mut Vec<Piece<'a>>,
+) -> Option<()> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let knots = match curve {
+        Curve2::Nurbs(n) => n.knots(),
+        _ => &[],
+    };
+    let at = |t: f64, side| curve.jet::<0>(t, side).point;
+    let mut a = lo;
+    for &b in knots.iter().chain([&hi]) {
+        if !(a < b && b <= hi) {
+            continue;
+        }
+        if pieces.len() >= FOLLOWED_PIECES {
+            return None;
+        }
+        let ends = (at(a, Approach::Above), at(b, Approach::Below));
+        pieces.push(Piece::new((curve, against), (a, ends.0), (b, ends.1)));
+        a = b;
+    }
+    Some(())
+}
+
+/// Where a piece crosses the rows, a row being one value of the direction across the closed one.
+#[derive(Clone, Copy)]
+struct Lane {
+    /// The rows it meets, the first and the last.
+    rows: [f64; 2],
+    /// Where its chord stands in those two rows; for [`Course::Within`] the least and the most
+    /// place it takes in any.
+    at: [f64; 2],
+    /// At most how far it stands off the chord in a row.
+    off: f64,
+    course: Course,
+}
+
+/// How a piece crosses the rows of its [`Lane`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Course {
+    /// Each once, down: along `u` the face starts there.
+    Down,
+    /// Each once, up: along `u` the face ends there.
+    Up,
+    /// Not proved: any number of times, between two places.
+    Within,
+}
+
+impl Lane {
+    /// `piece`'s, for the closed direction `k`, and for a [`Course::Within`] one the crossing it
+    /// makes in all, standing for it outside its places.
+    ///
+    /// With `along` and `across` the most the piece leaves its chord by in the two directions
+    /// at one parameter, it meets a row where the chord is no more than `across` from that row,
+    /// so there the chord stands within `|run / rise| across` of its own place in the row and
+    /// the piece within `along` more. Its rate across the rows leaves the chord's by at most the
+    /// width of the rate's enclosure, so where the chord rises by more than that over the piece,
+    /// four times `across`, the piece crosses each row between its ends once and no other.
+    fn of(piece: &Piece<'_>, k: usize) -> [Option<Self>; 2] {
+        let split = |p: Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
+        let [(pa, pr), (qa, qr)] = piece.ends.map(split);
+        let [u, v] = piece.off;
+        let (along, across) = if k == 0 { (u, v) } else { (v, u) };
+        let (run, rise) = (Ivl::from(qa) - Ivl::from(pa), Ivl::from(qr) - Ivl::from(pr));
+        let chord = |[a, b]: [f64; 2], off: f64| {
+            let (rows, at, course) = if pr < qr {
+                ([pr, qr], [a, b], Course::Up)
+            } else {
+                ([qr, pr], [b, a], Course::Down)
+            };
+            Self {
+                rows,
+                at,
+                off,
+                course,
+            }
+        };
+        if along.is_finite() && rise.mig() > 4.0 * across {
+            let slant = Ivl::from(run.mag()) / Ivl::from(rise.mig());
+            let off = (Ivl::from(along) + slant * Ivl::from(across)).hi;
+            return [Some(chord([pa, qa], off)), None];
+        }
+        let about = |p: f64, q: f64, off: f64| {
+            let all = Ivl::from(p).hull(Ivl::from(q)) + Ivl::new(-off, off);
+            [all.lo, all.hi]
+        };
+        let within = Self {
+            rows: about(pr, qr, across),
+            at: about(pa, qa, along),
+            off: 0.0,
+            course: Course::Within,
+        };
+        [Some(within), (pr != qr).then(|| chord([pa, pa], 0.0))]
+    }
+
+    /// Between which places it stands in `row`, one of its own.
+    fn places(&self, row: f64) -> Ivl {
+        let [a, b] = self.at;
+        let at = if self.course == Course::Within {
+            Ivl::new(a, b)
+        } else {
+            let [lo, hi] = self.rows.map(Ivl::from);
+            let part = (Ivl::from(row) - lo) / (hi - lo);
+            let on = Ivl::from(a) + part * (Ivl::from(b) - Ivl::from(a));
+            on + Ivl::new(-self.off, self.off)
+        };
+        // The places between two rows are read off a line through these in plain arithmetic.
+        let slack = 4.0 * f64::EPSILON * at.mag();
+        at + Ivl::new(-slack, slack)
+    }
+
+    /// Its sides across the gap `rows`, moved outward, the face lying past those that run up
+    /// where `back` and past those that run down where not.
+    fn edges(&self, piece: usize, rows: [f64; 2], back: bool) -> impl Iterator<Item = Edge> {
+        let at = rows.map(|row| self.places(row));
+        let edge = |start: bool, count: f64| Edge {
+            side: Side {
+                at: at.map(|x| if start { x.lo } else { x.hi }),
+                start,
+            },
+            step: if start { count } else { -count },
+            lane: *self,
+            piece,
+        };
+        let [first, second] = match self.course {
+            Course::Within => [Some(edge(true, ANY_COUNT)), Some(edge(false, ANY_COUNT))],
+            Course::Down => [Some(edge(!back, 1.0)), None],
+            Course::Up => [Some(edge(back, 1.0)), None],
+        };
+        first.into_iter().chain(second)
+    }
+}
+
+/// A side of the gap between two rows, moved outward ([`held_to_one_place`]).
+struct Edge {
+    side: Side,
+    /// How much the count of a place grows past it.
+    step: f64,
+    /// The lane it is a side of, and which piece's that is.
+    lane: Lane,
+    piece: usize,
+}
+
+/// More than a place may be covered by all the pieces together: what a [`Course::Within`] piece
+/// may cover it by.
+const ANY_COUNT: f64 = 4.0 * FOLLOWED_PIECES as f64;
+
+/// Halvings of a stretch's rows before its length is taken as past the zone: they bring the
+/// bound on the surface's step along a row to where the stretch is, on a side that slants.
+const STRETCH_DEPTH: u32 = 8;
+
+/// The part of a stretch's width a side may stand off its chord by and be taken as followed:
+/// halving it further would not bring the stretch to the zone, or only one within some
+/// hundredths of it. It decides when to stop, for the refusal, never that a stretch is held.
+const FOLLOWED_PART: f64 = 1.0 / 64.0;
+
+/// The reading of [`held_to_one_place`].
+struct Followed<'a> {
+    surface: &'a Surface,
+    k: usize,
+    period: f64,
+    zone: f64,
+}
+
+/// A stretch covered twice between two fractions of a gap: its first and last sides, and the
+/// periods the last is moved on by to stand past the first.
+struct Stretch<'a> {
+    from: &'a Side,
+    to: &'a Side,
+    on: f64,
+}
+
+impl Stretch<'_> {
+    /// Its width at the fraction `s` of the gap.
+    fn width(&self, s: f64) -> f64 {
+        self.to.place(s) - self.from.place(s) + self.on
+    }
+}
+
+impl Followed<'_> {
+    /// Which of `pieces` to halve, none where every stretch covered twice is held to the zone.
+    /// `None` where one is not and halving cannot help, or the work is past its caps.
+    fn read(&self, pieces: &[Piece<'_>]) -> Option<Vec<bool>> {
+        let mut lanes: Vec<(usize, Lane)> = Vec::with_capacity(pieces.len());
+        let mut cut = vec![false; pieces.len()];
+        for (i, piece) in pieces.iter().enumerate() {
+            if let Some(cut) = cut.get_mut(i) {
+                *cut = !piece.off.iter().all(|x| x.is_finite());
+            }
+            lanes.extend(
+                Lane::of(piece, self.k)
+                    .into_iter()
+                    .flatten()
+                    .map(|l| (i, l)),
+            );
+        }
+        if cut.contains(&true) {
+            return Some(cut);
+        }
+        let mut rows: Vec<f64> = lanes.iter().flat_map(|(_, l)| l.rows).collect();
+        if !rows.iter().all(|r| r.is_finite()) {
+            return None;
+        }
+        rows.sort_by(f64::total_cmp);
+        rows.dedup();
+        // A piece lying along the rows to rounding crosses none but those it lies in, which are
+        // not read: all such together no more than the billionth of the height [`overlaps`]
+        // takes as one row.
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+            return Some(cut);
+        };
+        let thin = 1e-9 * (last - first) / pieces.len() as f64;
+        let flat = |l: &Lane| l.course == Course::Within && l.rows[1] - l.rows[0] <= thin;
+
+        lanes.sort_by(|a, b| a.1.rows[0].total_cmp(&b.1.rows[0]));
+        let mut coming = lanes.iter().peekable();
+        let mut across: Vec<&(usize, Lane)> = Vec::new();
+        let (mut left, mut pairs) = (CROSSINGS, FOLLOWED_PAIRS);
+        for w in rows.windows(2) {
+            let &[lo, hi] = w else { continue };
+            across.retain(|(_, l)| l.rows[1] >= hi);
+            while let Some(next) = coming.next_if(|(_, l)| l.rows[0] <= lo) {
+                if next.1.rows[1] >= hi {
+                    across.push(next);
+                }
+            }
+            if across.iter().any(|(_, l)| flat(l)) {
+                continue;
+            }
+            // The count either way round: a clockwise face, or one read along `v`, counts down.
+            for back in [false, true] {
+                let edges: Vec<Edge> = across
+                    .iter()
+                    .flat_map(|(i, l)| l.edges(*i, [lo, hi], back))
+                    .collect();
+                let mut reads = vec![0.0, 1.0];
+                for (i, a) in edges.iter().enumerate() {
+                    for b in edges.iter().skip(i + 1) {
+                        pairs = pairs.checked_sub(1)?;
+                        if !crossings(&a.side, &b.side, self.period, &mut reads, &mut left) {
+                            return None;
+                        }
+                    }
+                }
+                reads.sort_by(f64::total_cmp);
+                reads.dedup();
+                for w in reads.windows(2) {
+                    let &[s, e] = w else { continue };
+                    self.hold(&edges, [lo, hi], [s, e], &mut cut)?;
+                }
+            }
+        }
+        Some(cut)
+    }
+
+    /// Holds each stretch `edges` cover twice between the fractions `part` of the gap `rows`,
+    /// where no two of them cross, to the zone, marking in `cut` the pieces to halve for one
+    /// that is not. `None` where its pieces are followed already.
+    fn hold(&self, edges: &[Edge], rows: [f64; 2], part: [f64; 2], cut: &mut [bool]) -> Option<()> {
+        let mid = 0.5 * (part[0] + part[1]);
+        // Each edge with its place round the period and the whole periods before that.
+        let mut round: Vec<(f64, f64, &Edge)> = edges
+            .iter()
+            .map(|e| {
+                let at = e.side.place(mid);
+                let before = (at / self.period).floor() * self.period;
+                (at - before, before, e)
+            })
+            .collect();
+        round.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The loops are closed, so a row's steps add up to nought, and the count before the
+        // first edge is what the edges' whole periods make it.
+        let turns = |(_, before, e): &(f64, f64, &Edge)| e.step * (before / self.period).round();
+        let mut count = -round.iter().map(turns).sum::<f64>();
+        let twice: Vec<bool> = round
+            .iter()
+            .map(|(_, _, e)| {
+                count += e.step;
+                count > 1.5
+            })
+            .collect();
+        if !twice.contains(&true) {
+            return Some(());
+        }
+        let Some(once) = twice.iter().position(|t| !t) else {
+            return loosen(round.iter().map(|x| x.2), self.period, cut);
+        };
+        // From a place covered once round to itself, past the period's end.
+        let ring = || {
+            round
+                .iter()
+                .zip(&twice)
+                .cycle()
+                .skip(once + 1)
+                .take(round.len())
+        };
+        let wraps = round.len() - once - 1;
+        let mut open: Option<(usize, &(f64, f64, &Edge))> = None;
+        for (i, (edge, twice)) in ring().enumerate() {
+            match open {
+                None if *twice => open = Some((i, edge)),
+                Some((j, first)) if !twice => {
+                    let wrap = if j < wraps && i >= wraps {
+                        self.period
+                    } else {
+                        0.0
+                    };
+                    let stretch = Stretch {
+                        from: &first.2.side,
+                        to: &edge.2.side,
+                        on: first.1 - edge.1 + wrap,
+                    };
+                    if !self.within(&stretch, rows, part, STRETCH_DEPTH) {
+                        let width = stretch.width(part[0]).max(stretch.width(part[1]));
+                        let sides = ring().skip(j).take(i - j + 1).map(|(x, _)| x.2);
+                        loosen(sides, width, cut)?;
+                    }
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// Whether the places of `stretch` over the fractions `part` of the gap `rows` stand within
+    /// the zone of each other, row by row: its width by the most the surface steps along a row
+    /// over the box that holds it, the part halved where that is too much. A stretch of half
+    /// the period is a wrap whatever its length, as in [`one_place`].
+    fn within(&self, stretch: &Stretch<'_>, rows: [f64; 2], part: [f64; 2], depth: u32) -> bool {
+        let [s, e] = part;
+        let width = stretch.width(s).max(stretch.width(e));
+        if width <= 0.0 {
+            return true;
+        }
+        if width.is_nan() || width >= 0.5 * self.period {
+            return false;
+        }
+        let length = || {
+            let row = |s: f64| {
+                Ivl::from(rows[0]) + Ivl::from(s) * (Ivl::from(rows[1]) - Ivl::from(rows[0]))
+            };
+            let over = row(s).hull(row(e));
+            let from = Ivl::from(stretch.from.place(s)).hull(Ivl::from(stretch.from.place(e)));
+            let along = from + Ivl::new(0.0, width);
+            let (u, v) = if self.k == 0 {
+                (along, over)
+            } else {
+                (over, along)
+            };
+            let jet = self
+                .surface
+                .jet1_over(Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?)?;
+            let rate = if self.k == 0 { jet.su } else { jet.sv };
+            Some((rate.norm() * Ivl::from(width)).hi)
+        };
+        if length().is_some_and(|l| l <= self.zone) {
+            return true;
+        }
+        let mid = 0.5 * (s + e);
+        depth > 0
+            && self.within(stretch, rows, [s, mid], depth - 1)
+            && self.within(stretch, rows, [mid, e], depth - 1)
+    }
+}
+
+/// Marks in `cut` the pieces of the `edges` of a stretch `width` wide that may stand off their
+/// chords by a part of it that counts ([`FOLLOWED_PART`]). `None` where there are none.
+fn loosen<'a>(edges: impl Iterator<Item = &'a Edge>, width: f64, cut: &mut [bool]) -> Option<()> {
+    let mut any = None;
+    for e in edges {
+        if e.lane.course == Course::Within || e.lane.off > FOLLOWED_PART * width {
+            *cut.get_mut(e.piece)? = true;
+            any = Some(());
+        }
+    }
+    any
 }
 
 /// Whether the stretches along the closed direction `k` the face covers twice ([`overlaps`])
@@ -714,8 +1273,8 @@ pub(crate) fn past_a_period(domain: UvDomain, loops: &[LoopRecord]) -> [bool; 2]
 /// Between two samples' rows the loops' sides are straight, so a stretch's width is linear in
 /// the row until two sides cross at one place. Its largest is at an end of the gap or at such a
 /// crossing. Rows within a billionth of the height are taken as one, so no read falls across a
-/// segment flat to rounding. Infinite where a side is not finite. The stretch carries where
-/// it starts and the row it was read at.
+/// segment flat to rounding. Infinite where a side is not finite, or the sides cross more than
+/// [`CROSSINGS`] times. The stretch carries where it starts and the row it was read at.
 ///
 /// With it, every stretch at every row read (each gap's ends and the crossings inside it),
 /// for [`one_place`] to hold each to its own width.
@@ -739,6 +1298,7 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
         row: rows.first().copied().unwrap_or(0.0),
     };
     let mut every: Vec<Twice> = Vec::new();
+    let mut left = CROSSINGS;
     for w in rows.windows(2) {
         let &[lo, hi] = w else { continue };
         let mid = lo + 0.5 * (hi - lo);
@@ -754,7 +1314,13 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
                 }
             })
             .collect();
-        if !across.iter().flat_map(|s| s.at).all(f64::is_finite) {
+        let mut reads = vec![0.0, 1.0];
+        let read = across.iter().flat_map(|s| s.at).all(f64::is_finite)
+            && across.iter().enumerate().all(|(i, a)| {
+                let mut rest = across.iter().skip(i + 1);
+                rest.all(|b| crossings(a, b, period, &mut reads, &mut left))
+            });
+        if !read {
             return Overlaps {
                 widest: Twice {
                     width: f64::INFINITY,
@@ -764,12 +1330,6 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
                 reads: Vec::new(),
                 tol,
             };
-        }
-        let mut reads = vec![0.0, 1.0];
-        for (i, a) in across.iter().enumerate() {
-            for b in across.iter().skip(i + 1) {
-                crossings(a, b, period, &mut reads);
-            }
         }
         for s in reads {
             let row = lo + s * (hi - lo);
@@ -806,18 +1366,38 @@ impl Side {
     }
 }
 
-/// The fractions inside the gap at which `a` and `b` stand at one place, whole periods apart.
-fn crossings(a: &Side, b: &Side, period: f64, out: &mut Vec<f64>) {
+/// The most places at which a face's sides may cross, over all its rows, whole periods apart
+/// counted each: a cap on the work of [`overlaps`], not a tolerance. Past it the face is read
+/// as covering a place twice without end, so it is refused.
+const CROSSINGS: usize = 1 << 18;
+
+/// The fractions inside the gap at which `a` and `b` stand at one place, whole periods apart,
+/// into `out`, each taken off `left`. `false` where `left` does not hold them, or they stand so
+/// many periods apart that one turn more is no longer another number, or nowhere finite.
+#[must_use]
+fn crossings(a: &Side, b: &Side, period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
     let (d0, d1) = (a.at[0] - b.at[0], a.at[1] - b.at[1]);
-    let (lo, hi) = (d0.min(d1) / period, d0.max(d1) / period);
-    let mut n = lo.ceil();
-    while n <= hi {
-        let s = (n * period - d0) / (d1 - d0);
-        if s > 0.0 && s < 1.0 {
-            out.push(s);
-        }
-        n += 1.0;
+    // Asked first: `min` and `max` pass over a NaN.
+    if !(d0.is_finite() && d1.is_finite()) {
+        return false;
     }
+    let (lo, hi) = ((d0.min(d1) / period).ceil(), (d0.max(d1) / period).floor());
+    if lo > hi {
+        return true;
+    }
+    // 2^52, half the count to which every whole number is an `f64`.
+    let exact = 1.0 / f64::EPSILON;
+    let turns = hi - lo + 1.0;
+    if !(lo >= -exact && hi <= exact && turns <= *left as f64) {
+        return false;
+    }
+    let turns = turns as usize;
+    *left -= turns;
+    out.extend((0..turns).filter_map(|i| {
+        let s = ((lo + i as f64) * period - d0) / (d1 - d0);
+        (s > 0.0 && s < 1.0).then_some(s)
+    }));
+    true
 }
 
 /// Every stretch covered more than once at the fraction `s` of the gap `sides` cross, round
@@ -1382,6 +1962,18 @@ mod tests {
     use scx_num::vector2d::Vec2;
     use scx_surface::Sphere;
     use scx_testkit::topology::{dog_leg, passes_pole};
+
+    /// The first closed direction in which [`wrapped_along`] holds.
+    fn wrapped(
+        surface: &Surface,
+        hull: [Option<(f64, f64)>; 2],
+        rings: &[Vec<Point2>],
+        res: Resolution,
+    ) -> Option<usize> {
+        [0, 1]
+            .into_iter()
+            .find(|k| wrapped_along(surface, hull, rings, *k, res))
+    }
 
     fn sphere() -> Surface {
         Surface::Sphere(Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap())
@@ -2227,6 +2819,218 @@ mod tests {
             sense,
             UseGeom::Pcurve { curve, interval },
         )
+    }
+
+    /// The regular samples of `face`'s loops, as the face check takes them.
+    fn regular(face: &FaceRecord) -> Vec<Vec<Point2>> {
+        let of = |u: &EdgeUse| {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                panic!("a pcurve")
+            };
+            let mut at: Vec<Point2> = params(*interval).iter().map(|t| curve.point(*t)).collect();
+            if u.sense == Sense::Reversed {
+                at.reverse();
+            }
+            at.pop();
+            at
+        };
+        let ring = |l: &LoopRecord| l.uses.iter().flat_map(of).collect();
+        face.loops.iter().map(ring).collect()
+    }
+
+    /// What the regular samples of `face` say along `u`, and what its loops do.
+    fn read_both(face: &FaceRecord) -> [Option<usize>; 2] {
+        let rings = regular(face);
+        let span = |x: fn(&Point2) -> f64| {
+            let xs = || rings.iter().flatten().map(x);
+            Some((
+                xs().fold(f64::INFINITY, f64::min),
+                xs().fold(f64::NEG_INFINITY, f64::max),
+            ))
+        };
+        let (hull, res) = ([span(|p| p.x), span(|p| p.y)], Resolution::default());
+        let sampled = wrapped(&face.surface, hull, &rings, res);
+        let held = held_to_one_place(face, 0, res.zone().mm());
+        [sampled, (!held).then_some(0)]
+    }
+
+    /// Two controls of PF5100's reading. On a cylinder of period `P` the face lies between a
+    /// left side joining `(P v^2, v)` at `v = i/16`, in two uses, and a right side in one use
+    /// with a point at every `i/32`, `P - P/512` along: it covers each place once, and its
+    /// regular samples read it `P/512` too wide. With the right side's point at `1/32` moved
+    /// `P/256` on it covers places twice there, `P/512 = 0.12 mm`, between samples at 8 and at
+    /// 16 a use alike. The first is no wrap, the second is one.
+    #[test]
+    fn a_wrap_between_samples_is_not_cleared_by_finer_ones() {
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+                .unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let square = |i: u32| period * f64::from(i * i) / 256.0;
+        // The left side at `v = i/32`: its own points at even `i`, midway between at odd.
+        let left = |i: u32| 0.5 * (square(i / 2) + square(i.div_ceil(2)));
+        let side = |is: core::ops::RangeInclusive<u32>| {
+            let at = |i: u32| [square(i), f64::from(i) / 16.0];
+            polyline(&is.map(at).collect::<Vec<_>>())
+        };
+        for (bump, wraps) in [(0.0, None), (period / 256.0, Some(0))] {
+            let right: Vec<[f64; 2]> = (0..=32)
+                .map(|i| {
+                    let on = if i == 1 { bump } else { 0.0 };
+                    let u = left(i) + period - period / 512.0 + on;
+                    [u, f64::from(i) / 32.0]
+                })
+                .collect();
+            let (foot, head) = (right[0], right[32]);
+            let uses = vec![
+                use_of(1, Sense::Forward, polyline(&[[0.0, 0.0], foot])),
+                use_of(2, Sense::Forward, polyline(&right)),
+                use_of(3, Sense::Forward, polyline(&[head, [period, 1.0]])),
+                use_of(4, Sense::Reversed, side(8..=16)),
+                use_of(5, Sense::Reversed, side(0..=8)),
+            ];
+            let shell = crate::id::ShellId::from_raw(0);
+            let face = FaceRecord::new(s.clone(), [shell; 2], vec![LoopRecord::new(uses)]);
+            assert_eq!(read_both(&face), [Some(0), wraps], "{bump}");
+        }
+    }
+
+    /// Two sides that slant by a hundred along for one across, one place apart but for a hair:
+    /// how far a side stands off its chord at one parameter says nothing of how far it does in
+    /// a row. On a cylinder of period `P` the left side is `(t, H t)`, `H = 0.01`, and the right
+    /// one, `W = P - Z` along with `Z` the zone, a quadratic bowed `e` down at its middle. In
+    /// the row `H/2 - e` it stands `e / H` further along, so the face covers `e / H - Z` twice
+    /// there: 4.8e-5 mm at `e = Z/16`, where the bow is under a sixteenth of the zone.
+    #[test]
+    fn a_slanted_sides_bow_is_read_along_the_row() {
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+                .unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let zone = Resolution::default().zone().mm();
+        let (high, wide) = (0.01, period - zone);
+        let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // The parts of the zone `e` is, and whether what is covered twice is longer than it.
+        for (part, wraps) in [
+            (0.0, None),
+            (1.0 / 64.0, None),
+            (1.0 / 32.0, Some(0)),
+            (1.0 / 16.0, Some(0)),
+            (1.0 / 8.0, Some(0)),
+        ] {
+            let bowed = vec![
+                [wide, 0.0],
+                [wide + 0.5, 0.5 * high - 2.0 * part * zone],
+                [wide + 1.0, high],
+            ];
+            let right = scx_nurbs::NurbsCurve::new(knots(), bowed, None).unwrap();
+            let uses = vec![
+                use_of(1, Sense::Forward, polyline(&[[0.0, 0.0], [wide, 0.0]])),
+                use_of(2, Sense::Forward, Curve2::Nurbs(Arc::new(right))),
+                use_of(
+                    3,
+                    Sense::Reversed,
+                    polyline(&[[1.0, high], [wide + 1.0, high]]),
+                ),
+                use_of(4, Sense::Reversed, polyline(&[[0.0, 0.0], [1.0, high]])),
+            ];
+            let shell = crate::id::ShellId::from_raw(0);
+            let face = FaceRecord::new(s.clone(), [shell; 2], vec![LoopRecord::new(uses)]);
+            assert_eq!(read_both(&face)[1], wraps, "{part}");
+        }
+    }
+
+    /// Sides that turn back between two rows: a hump on the right side reaching over the left
+    /// one a period on, and the same hump short of it, each the middle of one smooth use.
+    #[test]
+    fn a_side_that_turns_back_is_read_to_its_turn() {
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+                .unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // The foot runs down to `low` at its middle, and back. The head, a period on and
+        // `0.5` lower, stands under it: they are apart where the foot stays over `-0.5`.
+        for (low, wraps) in [(-0.49, None), (-0.51, Some(0))] {
+            let foot = vec![[0.0, 0.0], [2.0, 2.0 * low], [4.0, 0.0]];
+            let foot = scx_nurbs::NurbsCurve::new(knots(), foot, None).unwrap();
+            let uses = vec![
+                use_of(1, Sense::Forward, Curve2::Nurbs(Arc::new(foot))),
+                use_of(
+                    2,
+                    Sense::Forward,
+                    polyline(&[[4.0, 0.0], [period - 1.0, -2.0], [period + 5.0, -2.0]]),
+                ),
+                use_of(
+                    3,
+                    Sense::Forward,
+                    polyline(&[
+                        [period + 5.0, -2.0],
+                        [period + 5.0, -0.5],
+                        [period - 1.0, -0.5],
+                        [period - 1.0, 1.0],
+                    ]),
+                ),
+                use_of(
+                    4,
+                    Sense::Forward,
+                    polyline(&[[period - 1.0, 1.0], [0.0, 1.0]]),
+                ),
+                use_of(5, Sense::Forward, polyline(&[[0.0, 1.0], [0.0, 0.0]])),
+            ];
+            let shell = crate::id::ShellId::from_raw(0);
+            let face = FaceRecord::new(s.clone(), [shell; 2], vec![LoopRecord::new(uses)]);
+            assert_eq!(read_both(&face)[1], wraps, "{low}");
+        }
+    }
+
+    /// A pcurve of more knots than the cap stops there, its others not taken.
+    #[test]
+    fn a_pcurve_of_too_many_knots_is_not_followed() {
+        let of = |n: u32| {
+            let at = |i| [f64::from(i), 0.0];
+            let curve = polyline(&(0..=n).map(at).collect::<Vec<_>>());
+            let mut pieces = Vec::new();
+            let all = broken(
+                (&curve, false),
+                Extent1d::new(0.0, 1.0).unwrap(),
+                &mut pieces,
+            );
+            (all.is_some(), pieces.len())
+        };
+        assert_eq!(of(4096), (true, FOLLOWED_PIECES));
+        assert_eq!(of(9000), (false, FOLLOWED_PIECES));
+    }
+
+    /// A pair of sides more turns apart than [`CROSSINGS`] holds, or so far apart that a turn
+    /// more is the same number, ends the reading at once with the face refused; one within it
+    /// is read turn by turn.
+    #[test]
+    fn sides_crossing_past_the_cap_are_refused() {
+        let side = |at: [f64; 2]| Side { at, start: false };
+        let read = |by: f64, off: f64| {
+            let (mut out, mut left) = (Vec::new(), CROSSINGS);
+            let held = crossings(
+                &side([off, off + by]),
+                &side([0.0, 0.0]),
+                1.0,
+                &mut out,
+                &mut left,
+            );
+            (held, out.len(), CROSSINGS - left)
+        };
+        assert_eq!(read(3.5, 0.25), (true, 3, 3));
+        assert_eq!(read(0.5, 0.25), (true, 0, 0));
+        assert_eq!(read(1e9, 0.25), (false, 0, 0));
+        assert_eq!(read(4.0, 1e17), (false, 0, 0));
+        assert_eq!(read(f64::INFINITY, 0.0), (false, 0, 0));
+        assert_eq!(read(f64::NAN, 0.0), (false, 0, 0));
+        // The whole reading: a side running 1e9 turns between two rows.
+        let ring = vec![p(0.0, 0.0), p(1.0, 0.0), p(1e9, 1.0), p(0.5, 1.0)];
+        assert!(overlaps(&[ring], 0, 1.0).widest.width.is_infinite());
     }
 
     /// A slit (one edge out and back on one pcurve) and a tree of slits are their own

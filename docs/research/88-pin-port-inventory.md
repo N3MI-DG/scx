@@ -147526,3 +147526,36 @@ alone, and a round end meets the notch's walls tangent.
 - The pin (4ea5c83307, through SolidCraft's shell) refuses 2 and builds 2.001, 2.1 and 2.5, at the closed form the test holds scx to.
 - Test: `repin_c6_offset.rs` `a_round_ended_notch_shelled_past_the_back_leaves_two_cavities` (ignored before).
 - sampled: none. retries: the feature split's own (RD54), as for any notch. slow-downs: none; the split runs only where the offset refused.
+
+
+## PF5100 (coil seam) as built (12-22, area-coil-wrap-1): sampled loops that cross are a wrap unless the loops, read row by row, are proved to say not
+
+- Case: a thin band wound a full turn inside a tube's wall cuts a blind slot across the tube's seam (a sheet-metal
+  helical seam). The subtract was refused by its own finish, `FaceWraps` on the outer wall.
+- Cause: the check reads a face's loops as polygons of 8 samples a use. One side of the slot is cut at the wall's
+  seam and the other is not, so the two sides are sampled at different places, and their chords' sag is more than
+  the slot is wide: the polygons cross where the curves do not.
+- Two earlier forms were wrong. Finer samples say nothing of what a loop does between two of them. Polygons proved to
+  stand near the loops at one parameter say nothing of a row: on a side slanting a hundred along for one across, a bow of
+  a sixteenth of the zone moves its place in a row by six zones.
+- Fix: a face read as wrapped is read again from its pcurves (`held_to_one_place`), broken at their knots. A piece leaves
+  its chord by at most a quarter of its parameter length by the width of its enclosed derivative, `du` and `dv`. Where its
+  chord rises by more than `4 dv` it crosses each row once, within `du + |Du/Dv| dv` of the chord. Where that is not
+  proved (a turn, a stop) it is taken to cover its whole box any number of times, its crossing in all kept. Every side is
+  moved outward by its bound, starts back and ends on. The count of a place then only grows, so what is covered twice is
+  held in what is read so, and each such stretch is held to the zone: its width by the most the surface steps along
+  the row over the box of its rows.
+- A stretch past the zone has the pieces at its sides halved. The refusal stands where those are followed to a
+  sixty-fourth of its width, where one can be cut no further, or past 2^12 pieces (counted as the knots are read). A face
+  not read as wrapped does no more work.
+- Not read: rows inside a piece that lies along them to rounding, together under a billionth of the face's height, which
+  the sampled reading takes as one row. A loop's corners are where they are evaluated.
+- `overlaps` counted a pair of sides' crossings one turn at a time without end; it now takes at most 2^18 a face and
+  refuses past them, or where the sides stand past 2^52 turns apart.
+- Pin: builds the case at the seams tried (0, 0.613 and -0.613), by `boolean::boolean`; its volume is the closed
+  form's, as scx's is now, under Sample and Prove. No pin function's state changes.
+- Tests: `coil_slot::a_thin_slot_from_inside_the_wall_is_cut_across_the_seam`, three seams and every height, on the
+  closed form; `a_slanted_sides_bow_is_read_along_the_row`, `a_side_that_turns_back_is_read_to_its_turn`,
+  `a_wrap_between_samples_is_not_cleared_by_finer_ones`, `a_pcurve_of_too_many_knots_is_not_followed`,
+  `sides_crossing_past_the_cap_are_refused`.
+- sampled: no new site; the overturning is proved, the first reading sampled as before. retries: none. splits: none.
