@@ -584,7 +584,8 @@ pub struct BlendOptions {
 #[non_exhaustive]
 pub enum WallFoot {
     /// The blend stops on the wall carried on down through the face: the material under the
-    /// wall's foot stays (the pin's rounds; new designs, and saved designs reopened).
+    /// wall's foot stays (a wall that leans goes on along its own surface, row `PF6778`, Brett
+    /// D113; the pin's rounds; new designs, and saved designs reopened).
     #[default]
     Stop,
     /// The blend's exact section is cut under the wall's foot too, the wall standing whole

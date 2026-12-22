@@ -136,6 +136,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
 - [`cone-rod-inside-subtract-negative`](#cone-rod-inside-subtract-negative): a cone less a rod lying inside it along its ruling, turned a hair about the ruling, gives an invalid body of minus the rod's volume.
 - [`round-cuts-under-a-square-wall-beside-a-leaning-one`](#round-cuts-under-a-square-wall-beside-a-leaning-one): a round that stops on a wall cuts under it once a second wall on the same face leans, even 13 mm away.
+- [`round-under-a-leaning-boss-jumps-with-its-size`](#round-under-a-leaning-boss-jumps-with-its-size): what a round leaves under a leaning boss jumps as the round grows past the foot, from the boss's own sides to straight down.
 
 **Wrong intersections, projections and sections**
 
@@ -1618,8 +1619,19 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: solidcore's own rule is to stop a round on the walls carried on through the face. What A gives back is then `10 (r t - (t sqrt(r^2 - t^2) + r^2 asin(t / r)) / 2)`, `t = r - 1.5`: 1.952483 at 3, 0.105166 at 2, whatever B is. B carried on along its slope gives back 1.094954 at 3, so the round takes `360 (1 - pi / 4) - 1.952483 - 1.094954` = 74.209224.
 - solidcore (784a872481, fixes on, release probe): 76.161708 at 3 and 34.281014 at 2, the same as with B alone; 76.344720 at 3 with B's front leaning out; all pass its check. Of the 15 mm^3 of the block under A's front, x 5..15, y 1.5..3, z 9..10, it keeps 13.047516. With A alone it keeps 15 and takes 75.304178, the truth, and with B square 74.327936, also the truth. With B at 28..33 the round of 2 is refused (`TooLarge`, 1.499).
 - Mechanism (source read): `plan` puts the feet of every wall square to the face, B's two sides and its back with A's four, in one list and asks `loops` to close it. B's three stay open, its front being a leaning foot, so `loops` gives up on all of them and A's closed loop goes with them; as an open run A has no leaning wall, so it is left out there too.
-- scx: A gives back 1.952483 and 0.105166 beside B square or leaning either way. The whole take beside a leaning B is 74.327936 at 3: B is carried on straight down, not along its slope, which is row `PF6627`'s difference and not A's.
+- scx: A gives back 1.952483 and 0.105166 beside B square or leaning either way. The whole take beside a leaning B is 74.209224 at 3, B carried on along its own slope (row `PF6778`).
 - Row: none for A (scx right). Evidence: scx-blend `tests/wall_foot_setting.rs` `a_wall_is_stopped_on_whatever_stands_beside_it`. Seen: pin 784a872481.
+
+### `round-under-a-leaning-boss-jumps-with-its-size`
+
+**What a round leaves under a leaning boss changes rule as the round grows past the back of the foot.**
+
+- Input: the block 40 x 30 x 10 with a lug 10 wide, its foot over y 1.5..4.5, 4 high, leaning back 1 in 10; the edge y 0, z 10 rounded 3 and 8.
+- Truth: one rule for every size. The sides carried on along their own slopes leave 2.038271 of what the round of 3 would take and 61.919183 at 8; straight down leaves 1.952484 and 55.725070.
+- solidcore (4ea5c83307, fixes on, release probe): 2.038271 at 3 and 55.725070 at 8, the first rule and then the second. At 4.5, where the round's line passes the foot's back, the two differ by 11.5 to 10.8. At a lean of 3 in 4 it builds 3 and refuses 8; cones of any lean over 19 degrees are refused.
+- Mechanism (source read): the line running into the foot is refused as into material and built by `round_into_wall`, along the walls; the whole foot inside the band goes to `keep_features`, which sweeps the footprint along the face's normal, by its own comment a stand-in "until leaning walls are continued along their own lean".
+- scx: the walls' own slopes at every size.
+- Row: `PF6778` (scx follows one rule). Evidence: scx-blend `tests/wall_foot_setting.rs` `a_leaning_lug_s_sides_go_on_below_its_foot`. Seen: pin 4ea5c83307.
 
 ## Wrong intersections, projections and sections
 
