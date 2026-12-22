@@ -677,8 +677,8 @@ fn concave_square_cut(z: f64, sag: f64, split: bool) -> Section {
 
 /// PF6127 (Brett 12-21: keep the pin's answer; `bug:loft-changes-at-a-smooth-split`): a
 /// smooth vertex in the middle of a section's side changes the loft. The concave square (sag
-/// 2) lofted to a circle r 5 at z 20 is the pin's own solid each way, the four sides whole or
-/// each cut at its middle: left free, 3539.690248 whole (the ruled skin of the exact arcs,
+/// 2) lofted to a circle r 5 at z 20 matches the pin's volumes within the allowances below,
+/// the four sides whole or each cut at its middle: left free, 3539.690248 whole (the ruled skin of the exact arcs,
 /// integrated apart from both kernels to 3539.690247847) and 3548.631142 cut; leaving at 15°
 /// and arriving at 30°, 5278.116014 whole and 5105.367867 cut. scx is the pin's to every
 /// digit but on the last, 6.5e-6 above it (held to 1e-5).
