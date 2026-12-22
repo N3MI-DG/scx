@@ -275,7 +275,8 @@ pub fn polygon_sides_on_line(
 /// The first of the edges `changed` that crosses an edge of `polygon` (planar, `u` and `w` unit
 /// vectors spanning its plane from `origin`) other than those beside it, and the edge it crosses. Only
 /// a proper crossing counts: each edge's ends lie more than `coin` either side of the other's
-/// line, so an edge touching another, or one of no length, crosses nothing.
+/// line, so an edge touching another, or one of no length, crosses nothing. Refused where a
+/// distance is past what a number can hold: no side could be read from it.
 // perf: every edge against the three a move changed, once per move (the pin's own scan). Each
 // corner is read once per changed edge, and an edge is measured only where its ends part.
 fn crossed(
@@ -283,42 +284,70 @@ fn crossed(
     changed: [usize; 3],
     (origin, u, w): (Point3, Vec3, Vec3),
     coin: f64,
-) -> Option<(usize, usize)> {
-    type Flat = [f64; 2];
+) -> Result<Option<(usize, usize)>, BodyqError> {
     let n = polygon.len();
-    let flat = |i: usize| -> Option<Flat> {
-        polygon
+    let flat = |i: usize| -> Result<Flat, BodyqError> {
+        let p = polygon
             .get(i)
-            .map(|p| [p.distance_along(origin, u), p.distance_along(origin, w)])
-    };
-    // How far a point lies off the line through `a` and `b`, signed: none for an edge of no
-    // length.
-    let off = |[ax, ay]: Flat, [bx, by]: Flat| {
-        let (dx, dy) = (bx - ax, by - ay);
-        let length = fmath::hypot(dx, dy);
-        (length > coin).then_some(move |[cx, cy]: Flat| (dx * (cy - ay) - dy * (cx - ax)) / length)
+            .ok_or(BodyqError::Refused(BodyqRefusal::Corners))?;
+        Ok([
+            finite(p.distance_along(origin, u))?,
+            finite(p.distance_along(origin, w))?,
+        ])
     };
     let part = |x: f64, y: f64| (x > coin && y < -coin) || (x < -coin && y > coin);
-    changed.into_iter().find_map(|c| {
+    for c in changed {
         let (a, b) = (flat(c)?, flat(next(c, n))?);
-        let off_mine = off(a, b)?;
+        let Some(mine) = FlatLine::through(a, b, coin)? else {
+            continue;
+        };
         let mut from = flat(0)?;
-        let mut from_off = off_mine(from);
+        let mut from_off = mine.off(from)?;
         for j in 0..n {
             let to = flat(next(j, n))?;
-            let to_off = off_mine(to);
+            let to_off = mine.off(to)?;
             if part(from_off, to_off)
                 && j != c
                 && j != before(c, n)
                 && j != next(c, n)
-                && off(from, to).is_some_and(|off_other| part(off_other(a), off_other(b)))
+                && let Some(other) = FlatLine::through(from, to, coin)?
+                && part(other.off(a)?, other.off(b)?)
             {
-                return Some((c, j));
+                return Ok(Some((c, j)));
             }
             (from, from_off) = (to, to_off);
         }
-        None
-    })
+    }
+    Ok(None)
+}
+
+/// A place in a polygon's plane.
+type Flat = [f64; 2];
+
+/// The line an edge lies on in its polygon's plane: a point and a unit direction.
+struct FlatLine {
+    at: Flat,
+    unit: Flat,
+}
+
+impl FlatLine {
+    /// The line through `a` and `b`: none where they are within `coin`.
+    fn through(a: Flat, b: Flat, coin: f64) -> Result<Option<Self>, BodyqError> {
+        let ([ax, ay], [bx, by]) = (a, b);
+        let (dx, dy) = (bx - ax, by - ay);
+        let length = finite(fmath::hypot(dx, dy))?;
+        Ok((length > coin).then(|| Self {
+            at: a,
+            unit: [dx / length, dy / length],
+        }))
+    }
+
+    /// How far a point lies off the line, signed. The direction is made unit first: a product of
+    /// two differences overflows on a sheet whose distances do not.
+    fn off(&self, [cx, cy]: Flat) -> Result<f64, BodyqError> {
+        let ([ax, ay], [ux, uy]) = (self.at, self.unit);
+        finite(ux * (cy - ay) - uy * (cx - ax))
+    }
 }
 
 /// Where the line through `p` and `a` meets `target`, in their plane. Refused where that place
@@ -330,33 +359,36 @@ fn cross(
     edge: usize,
 ) -> Result<Result<Point3, Moved>, BodyqError> {
     let d = unit3(a - p)?;
-    let len = p.distance(a);
+    let len = long(a - p)?;
     let (q, e) = target;
-    let n = d.cross(e);
-    let n2 = n.length_squared();
-    if n.length() * len <= coin || n2 == 0.0 {
+    // The sine between them and the plane's normal, taken to scale: a square of the sine is lost
+    // where a very long edge still drifts far from the line.
+    let Some((sine, normal)) = d.cross(e).length_and_unit() else {
+        return Ok(Err(Moved::NeighbourParallel { edge }));
+    };
+    if sine * len <= coin {
         return Ok(Err(Moved::NeighbourParallel { edge }));
     }
     let r = q - p;
-    let (t, s) = (r.cross(e).dot(n) / n2, r.cross(d).dot(n) / n2);
+    let normal = normal.as_vec();
+    let (t, s) = (r.cross(e).dot(normal) / sine, r.cross(d).dot(normal) / sine);
     let (on_first, on_second) = (p + d * t, q + e * s);
     finite_point(on_first)?;
     finite_point(on_second)?;
     // Lines meant to cross in a plane do; skew ones are not this polygon's plane.
-    if (on_first - on_second).length() > coin {
+    if long(on_first - on_second)? > coin {
         return Err(BodyqError::Refused(BodyqRefusal::OffPlane));
     }
     Ok(Ok(on_first))
 }
 
-/// How far a corner slides from `from` to `to`, refused past what a length can hold. Its squares
-/// are taken to scale, so a long slide that can be held is not lost to them.
-fn slide(from: Point3, to: Point3) -> Result<f64, BodyqError> {
-    let way = to - from;
-    if way.max_dimension() == 0.0 {
+/// How long `v` is, refused past what a number can hold. Its squares are taken to scale, so a
+/// length that can be held is not lost to them, however long or short.
+fn long(v: Vec3) -> Result<f64, BodyqError> {
+    if v.to_array() == [0.0; 3] {
         return Ok(0.0);
     }
-    match way.length_and_unit() {
+    match v.length_and_unit() {
         Some((length, _)) => finite(length),
         None => Err(BodyqError::Refused(BodyqRefusal::NotFinite)),
     }
@@ -452,17 +484,18 @@ fn move_edge(
     };
     let (k, k1) = (edge, next(edge, n));
     let (a, b) = (corner(k)?, corner(k1)?);
-    if a.distance(b) <= coin {
+    let length = long(b - a)?;
+    if length <= coin {
         return not_made(Moved::Collapsed { edge: k }, None);
     }
     let drift = limits.map_or(coin, |l| l.drift.mm().max(coin));
-    if unit3(b - a)?.cross(along).length() * a.distance(b) > drift {
+    if finite(long(unit3(b - a)?.cross(along))? * length)? > drift {
         return not_made(Moved::EdgeNotParallel, None);
     }
     let (kp, kq) = (before(k, n), next(k1, n));
     let (p, q) = (corner(kp)?, corner(kq)?);
     for (from, to, edge, slides) in [(p, a, kp, k), (b, q, k1, k1)] {
-        if from.distance(to) <= coin {
+        if long(to - from)? <= coin {
             return not_made(Moved::Collapsed { edge }, Some(slides));
         }
     }
@@ -476,7 +509,7 @@ fn move_edge(
         Err(m) => return not_made(m, Some(k1)),
     };
     // Each on its own: the larger of the two would pass over one that is not a number.
-    let (slid_a, slid_b) = (slide(a, new_a)?, slide(b, new_b)?);
+    let (slid_a, slid_b) = (long(new_a - a)?, long(new_b - b)?);
     let farther = if slid_b > slid_a { k1 } else { k };
     // The answer once both places are known; `on` is the changed edge at fault.
     let answer = |moved: Moved, on: Option<usize>| {
@@ -518,7 +551,7 @@ fn move_edge(
         .collect();
     // The polygon's plane holds the line and the edge before the moved one, which cross.
     let across = unit3(before_a.cross(along))?.cross(along);
-    if let Some((on, edge)) = crossed(&moved, [kp, k, k1], (new_a, along, across), coin) {
+    if let Some((on, edge)) = crossed(&moved, [kp, k, k1], (new_a, along, across), coin)? {
         return answer(Moved::Crosses { edge }, Some(on));
     }
     // Two distances within coincidence are one: a travel given as the distance moved is enough.

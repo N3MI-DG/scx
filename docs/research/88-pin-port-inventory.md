@@ -142597,3 +142597,9 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 - A corner's place on the line, or its slide, that a double cannot hold is refused (`NotFinite`), each corner on its own: as
   NaN it passed the fold, crossing and travel checks. The pin has no such check. A negative coincidence is refused
   (`NotPositive`), as a negative slack is.
+- On a sheet of any size: whether a changed edge crosses another is read with the edge's direction made unit first, and an
+  edge's drift and its meeting with the line with every length and sine taken to scale. The products of two lengths,
+  which the pin compares, pass an `f64` on a sheet over about 1e154 mm, and a crossing there read as none. A distance
+  that still is no number is refused (`NotFinite`). Tests: `mid_move_limits.rs`
+  `a_crossing_is_seen_on_a_sheet_of_any_size`, `a_crossing_that_cannot_be_read_is_refused`,
+  `a_drift_is_read_on_an_edge_of_any_length`.

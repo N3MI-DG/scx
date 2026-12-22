@@ -254,6 +254,78 @@ fn a_long_slide_that_a_length_holds_is_too_far() {
     }
 }
 
+/// A sheet notched from the top down to y = 4, its bottom moved through the notch (y = 6) or under
+/// it (y = 2), as drawn and 2^515 times as large, where a product of two of its lengths is past the
+/// largest double. A power of two scales every step exactly, so the answers are the same.
+#[test]
+fn a_crossing_is_seen_on_a_sheet_of_any_size() {
+    let drawn = [
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (6.0, 10.0),
+        (4.0, 4.0),
+        (3.0, 10.0),
+        (0.0, 10.0),
+    ];
+    for s in [1.0, fmath::powi(2.0, 515)] {
+        let sheet = drawn.map(|(x, y)| p(x * s, y * s));
+        let through = within(&sheet, 0, &at(6.0 * s), limits(0.0, 7.0 * s));
+        assert_eq!(through.moved, Moved::Crosses { edge: 3 }, "{s}");
+        assert_eq!(through.travel, Some([mm(6.0 * s); 2]));
+        assert_eq!(
+            strict(&sheet, 0, &at(6.0 * s)),
+            Moved::Crosses { edge: 3 },
+            "{s}"
+        );
+
+        let mut under = sheet.to_vec();
+        under[0] = p(0.0, 2.0 * s);
+        under[1] = p(10.0 * s, 2.0 * s);
+        let got = within(&sheet, 0, &at(2.0 * s), limits(0.0, 7.0 * s));
+        assert_eq!(got.moved, Moved::Polygon(under.clone()), "{s}");
+        assert_eq!(strict(&sheet, 0, &at(2.0 * s)), Moved::Polygon(under));
+    }
+}
+
+/// Two corners farther apart than the largest double: which side of an edge the far one lies on
+/// cannot be read, so the move is refused, not made.
+#[test]
+fn a_crossing_that_cannot_be_read_is_refused() {
+    let sheet = [
+        p(-1.5e308, 0.0),
+        p(-1.4e308, 0.0),
+        p(-1.4e308, 0.5e308),
+        p(1.5e308, 1.0e308),
+        p(-1.5e308, 1.2e308),
+    ];
+    // A power of two, so that no corner's place on the line is rounded.
+    let line = at(-fmath::powi(2.0, 1000));
+    let got = move_edge_onto_line_within(&sheet, 0, &line, coin(), &limits(0.0, 1e302));
+    refused(got, BodyqRefusal::NotFinite);
+    refused(
+        move_edge_onto_line(&sheet, 0, &line, coin()),
+        BodyqRefusal::NotFinite,
+    );
+}
+
+/// An edge 2^600 long that rises by 2^20 (1 km) over its length drifts from the line by that,
+/// though the square of its angle's sine, 2^-1160, is no double above 0.
+#[test]
+fn a_drift_is_read_on_an_edge_of_any_length() {
+    let (far, rise) = (fmath::powi(2.0, 600), fmath::powi(2.0, 20));
+    let sheet = [p(0.0, 0.0), p(far, rise), p(far, far), p(0.0, far)];
+    let got = within(&sheet, 0, &at(-1.0), limits(rise / 2.0, far));
+    assert_eq!(got.moved, Moved::EdgeNotParallel);
+    assert_eq!(strict(&sheet, 0, &at(-1.0)), Moved::EdgeNotParallel);
+
+    // The same edge beside the one moved: it does meet the line, 2^580 away, 1 up of 2^20.
+    let beside = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, rise), p(-far, rise)];
+    let got = within(&beside, 0, &at(1.0), limits(0.0, 1.0));
+    assert_eq!((&got.moved, got.limiting), (&Moved::TooFar, Some(0)));
+    slides(&got, [far / rise, 1.0]);
+}
+
 #[test]
 fn a_coincidence_below_zero_or_not_finite_is_refused() {
     let sheet = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
