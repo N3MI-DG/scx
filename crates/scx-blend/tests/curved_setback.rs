@@ -21,8 +21,8 @@ use core::f64::consts::PI;
 
 use scx_blend::{
     BlendAsk, BlendOptions, Corner, CrossingMiss, CurvedFace, EdgeSetback, FillMade, HoleError,
-    LeastSetback, SectionForm, SetBack, SetbackError, Size, SpringForm, SpringWhy, least_setback,
-    plan, setback_fill, setback_hole, setbacks,
+    LeastSetback, PlanError, SectionForm, SetBack, SetbackError, Size, SpringForm, SpringWhy,
+    TraceError, least_setback, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
@@ -989,19 +989,62 @@ fn a_crossing_in_a_hole_of_its_face_is_refused() {
     refused_for(&bored, 2.0, v, CrossingMiss::OffFace);
 }
 
+/// Row `PF6266` (t2 review 1221zzTK): where a round's least is taken, its ball's contact with
+/// its other face is held to that face, trimmed. The corner of
+/// [`a_crossing_in_a_hole_of_its_face_is_refused`]: the chord's ball at its least, about
+/// `(2, √60, 8)`, touches the top at the crossing and the flat at `(4, √60, 8)`. A blind bore of
+/// radius 0.3 into the flat there leaves the crossing on the top's face and that contact off
+/// the flat's.
+#[test]
+fn a_far_contact_in_a_hole_where_the_least_is_taken_is_refused() {
+    let y = 60.0_f64.sqrt();
+    let into = Frame::new(
+        p(3.5, y, 8.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let bore = with_cx(|cx| scx_make::cylinder(&into, mm(0.3), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let bored = with_cx(|cx| boolean(&d_prism(0.0), &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    refused_for(&bored, 2.0, p(4.0, SQRT84, 10.0), CrossingMiss::OffFace);
+}
+
 /// Row `PF6266` (t2 review 1221zzTK): a rail that meets a sharp edge's curve past the edge's
 /// end is refused. On the slanted disc with the chord and the arc rounded and the ellipse left
 /// sharp, the chord's rail on the flat runs `r / tan 55°` below the top (the material's angle
 /// there is 110 degrees). With the ellipse divided about 1.06 below the top, the edge at the
 /// corner ends there while both its faces run on: a round of 2, whose rail is 1.4 down, is
 /// refused, and one of 0.5, 0.35 down, has the undivided body's least.
+///
+/// That least is in closed form: both balls are at the chord's rail's crossing with the arc's
+/// on the top, `(x, √((10 - r)² - x²))` with `x` the rail's (`r` under the top and `r` in from
+/// the flat), and the chord's round, the longer, clears there. At the ellipse, the chord's
+/// ball touches the top's plane outside the disc for `r = 2` (`10.02` from the axis): the
+/// nearer crossing's far contact, which is not held to its face.
 #[test]
 fn a_rail_past_the_end_of_a_sharp_edge_is_refused() {
     let tol = Document::default().resolution().approx().mm();
     let (whole, top) = slanted();
     let least = |body: &Brep, r: f64| beside_a_sharp_edge(body, r, top).0.unwrap().length.mm();
-    assert!(least(&whole, 2.0) > 0.0);
-    let x = 4.0 - 5.0 * fmath::tan(20_f64.to_radians());
+    let (sin, cos) = fmath::sin_cos(20_f64.to_radians());
+    let closed = |r: f64| {
+        let x = 4.0 - (10.0 - r) * sin / cos - r / cos;
+        let y = ((10.0 - r) * (10.0 - r) - x * x).sqrt();
+        let arc = 10.0 * (fmath::atan2(y, x) - fmath::atan2(top.y, top.x));
+        assert!(top.y - y > arc, "the chord's round clears last");
+        top.y - y
+    };
+    let got = least(&whole, 2.0);
+    assert!(
+        (got - closed(2.0)).abs() <= 2e-3 * tol,
+        "{got} is not {}",
+        closed(2.0)
+    );
+    let x = 4.0 - 5.0 * sin / cos;
     let ellipse = edge_at(&whole, p(x, (100.0 - x * x).sqrt(), 5.0));
     let EdgeShape::Curve { curve, interval } = whole.edge(ellipse).unwrap().shape() else {
         panic!("the ellipse has a curve");
@@ -1016,21 +1059,27 @@ fn a_rail_past_the_end_of_a_sharp_edge_is_refused() {
     draft.split_edge(ellipse, lo + (hi - lo) * down).unwrap();
     let divided = draft.finish(&Document::default()).unwrap().0;
     refused_for(&divided, 2.0, top, CrossingMiss::OffEdge);
-    let (short, same) = (least(&divided, 0.5), least(&whole, 0.5));
-    assert!(
-        same > 0.0 && (short - same).abs() <= 2e-3 * tol,
-        "{short} is not {same}"
-    );
+    for body in [&whole, &divided] {
+        let got = least(body, 0.5);
+        assert!(
+            (got - closed(0.5)).abs() <= 2e-3 * tol,
+            "{got} is not {}",
+            closed(0.5)
+        );
+    }
 }
 
-/// Row `PF6266` (t2 review 1221zzTK): the crossing with the known least of
+/// Row `PF6266` (t2 review 1221zzTK): the setback queries far from the origin, **not the whole
+/// public path**: [`plan()`] itself refuses this body 1e9 off (`TraceError::Stalled`, asserted
+/// here), so no blend is built there, and the queries are given the plan made at the origin,
+/// the moved body keeping its edges' and faces' ids. The crossing with the known least of
 /// [`a_crossing_in_a_hole_of_its_face_is_refused`] and its section feet, at the origin and
 /// moved `1e9` along each axis, where the body's coordinates are held to about `1.2e-7`: the
 /// solve works from the corner, so the answers move by the coordinates' own rounding alone
 /// (six of it: each foot reads two faces and an edge). The rounds' feet are the balls' in
 /// closed form: the chord's ball at its setback `3` (`1.5 r`) is at `(2, √84 - 3, 8)`.
 #[test]
-fn a_corner_a_million_kilometres_off_is_the_corner_at_the_origin() {
+fn the_setback_queries_a_million_kilometres_off_are_those_at_the_origin() {
     let tol = Document::default().resolution().approx().mm();
     let y = 60.0_f64.sqrt();
     let want = 10.0 * (fmath::atan2(y, 2.0) - fmath::atan2(SQRT84, 4.0));
@@ -1041,16 +1090,26 @@ fn a_corner_a_million_kilometres_off_is_the_corner_at_the_origin() {
         let stop = Stop::new();
         let asks = [p(4.0, 0.0, 10.0), p(-10.0, 0.0, 10.0)].map(|q| ask(edge_at(&here, q), 2.0));
         let res = Document::default().resolution().approx();
-        // planned where it stands: the plan's rail trace stalls (`Stalled`) on the body moved
-        // 1e9, before any corner; moved, the body keeps its edges' and faces' ids
-        let plan = plan(&here, &asks, res, &mut budget, &stop).unwrap();
+        let planned = plan(&here, &asks, res, &mut budget, &stop).unwrap();
         let mut draft = here.edit();
         let doc = Document::default();
         let shift = Affine::translation(Vec3::new(o, o, o));
         draft.transform(&shift, &doc).unwrap();
         let body = draft.finish(&doc).unwrap().0;
+        // the public path stops here at 1e9: when it no longer does, plan the moved body
+        match plan(&body, &asks, res, &mut budget, &stop) {
+            Ok(_) => assert!(
+                o == 0.0,
+                "the plan is made at {o}: plan the moved body here"
+            ),
+            Err(PlanError::Trace {
+                cause: TraceError::Stalled { .. },
+                ..
+            }) if o > 0.0 => {}
+            Err(e) => panic!("at {o}: {e:?}"),
+        }
         let v = p(o + 4.0, o + SQRT84, o + 10.0);
-        let corner = plan
+        let corner = planned
             .corners()
             .iter()
             .find(|c| {
@@ -1058,7 +1117,7 @@ fn a_corner_a_million_kilometres_off_is_the_corner_at_the_origin() {
                     .is_some_and(|x| (x.point() - v).length() < tol)
             })
             .unwrap_or_else(|| panic!("at {o}: no corner"));
-        let least = least_setback(&body, &plan, &asks, corner, &mut budget, &stop)
+        let least = least_setback(&body, &planned, &asks, corner, &mut budget, &stop)
             .unwrap_or_else(|e| panic!("at {o}: {e:?}"));
         assert!(
             (least.length.mm() - want).abs() <= 2e-3 * tol + held,
@@ -1066,7 +1125,7 @@ fn a_corner_a_million_kilometres_off_is_the_corner_at_the_origin() {
             least.length.mm()
         );
         let opts = BlendOptions::default();
-        let sets = setbacks(&body, &plan, &asks, corner, &opts, &mut budget, &stop)
+        let sets = setbacks(&body, &planned, &asks, corner, &opts, &mut budget, &stop)
             .unwrap_or_else(|e| panic!("at {o}: {e:?}"));
         let chord = &sets[0];
         assert!((chord.chosen.mm() - 3.0).abs() <= 1e-9, "at {o}");

@@ -141580,8 +141580,9 @@ bytes again after the read did not show it: the loss was stable.
     rounding).
   - Tests: `general/tests.rs` (station past an end, at a knot; a small ball and a nearer sheet; unresolved contacts;
     contact normals); curved_setback.rs `a_crossing_in_a_hole_of_its_face_is_refused`,
-    `a_rail_past_the_end_of_a_sharp_edge_is_refused`, `a_corner_a_million_kilometres_off_is_the_corner_at_the_origin`
-    (planned at the origin: the plan's rail trace stalls at 1e9).
+    `a_rail_past_the_end_of_a_sharp_edge_is_refused` (its leasts in closed form),
+    `a_far_contact_in_a_hole_where_the_least_is_taken_is_refused`, `the_setback_queries_a_million_kilometres_off_are_those_at_the_origin`
+    (the queries only, on the plan made at the origin: `plan` itself refuses the body at 1e9, `Stalled`, asserted).
   - Pin (784a872481), the slanted disc of `a_slanted_flat_s_round_ends_oblique_and_is_refused`: ellipse and arc rounded
     1, chord sharp, builds mitred (volume 1992.560768); with a setback of 1.5 or 3 at the corner it refuses
     (`CornerRefused`), as it does with the flat upright. All three edges rounded with a setback of 3 build, 1990.325413.
