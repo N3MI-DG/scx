@@ -588,9 +588,7 @@ impl Walk<'_, '_> {
         self.charge(self.pieces.len())?;
         let p = self.uv(m)?;
         let mut through = Vec::new();
-        // perf: one pass of the pieces a new point, beside the walk's own (a guided mesh of 20
-        // paths of 200 stations takes 14% more instructions in all than before paths were
-        // split so; 60 paths over each other take 43% fewer).
+        // perf: one pass of the pieces a new point, beside the walk's own.
         for &[x, y] in self.pieces.iter() {
             if along(self.uv(x)?, self.uv(y)?, p, self.slack, self.scale).is_some() {
                 through.push([x.min(y), x.max(y)]);

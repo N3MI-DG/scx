@@ -145870,10 +145870,15 @@ unplaced.
   `guided::chart_slack`, each axis its own), so on a chart or an edge far from its origin only equal ones are. No
   sample or point already there moves. A path runs through any point on it but for that rounding.
   A face's points are filed by cell; every scan is charged and asks the stop; pieces over each other are split once.
+  A chart may be far narrower along one axis than the other: a piece's steps are counted at a pace near one unit, not
+  over `[0, 1]`, where `Line2` refuses a velocity under 1e-12 (`v` over 2^-37); and which of two points is nearer, and
+  how far along a piece one is, are measured in the scaled `uv` (in the chart's own numbers two paths a few roundings
+  apart there gave a folded mesh).
 - cost of a guided mesh (instructions, release, a bump of 1 mm at chord 0.005, main then this; the pin not measured, it
-  has no harness for a body of nets): a grid of 10 paths 1.008e8, 1.011e8; of 40, 3.42e8, 3.57e8; at chord 0.0002, 10
-  paths 5.24e8, 4.48e8, 40 paths 2.29e9, 2.33e9; 60 paths over each other 4.99e8, 2.84e8; 20 paths of 200 stations
-  1.90e9, 2.17e9. No guides: 7.7e7 both. Budget units about double, the scans charged: 8.3e6 to 1.6e7 on the last.
+  has no harness for a body of nets): a grid of 10 paths 1.009e8, 9.28e7; of 40, 3.42e8, 2.15e8; at chord 0.0002, 10
+  paths 5.25e8, 3.47e8, 40 paths 2.29e9, 1.19e9; 60 paths over each other 2.88e8, 2.23e8; 20 paths of 200 stations
+  1.90e9, 1.17e9. No guides: 7.7e7 both. The gain is the walk's test of a constraint's ends against the piece's box
+  before the exact predicates. Budget units about double, the scans charged: 8.3e6 to 1.6e7 on the last.
 - cost (instructions, `patch_edges_report` at G1, before and after): box top 1.31e8, 1.25e8; two-edge side 1.49e8,
   1.42e8; triangle 2.50e8, 2.42e8; cylinder end 4.12e9, 1.64e9 (the pin 1.42e9).
 - sampled: none new. retries: none.
