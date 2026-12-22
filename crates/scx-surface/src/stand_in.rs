@@ -1279,9 +1279,9 @@ mod tests {
             )
             .unwrap(),
         ));
-        let holds = |over: &Extent2d| {
+        let holds = |base: &Surface, over: &Extent2d| {
             offset_on_quadric(
-                &base,
+                base,
                 &plane,
                 over,
                 Length::from_mm(100.0),
@@ -1292,9 +1292,9 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(!holds(&whole));
+        assert!(!holds(&base, &whole));
         let clear = clear_of_poles(&base, &whole, false);
-        assert!(clear.min().y > 0.0 && holds(&clear));
+        assert!(clear.min().y > 0.0 && holds(&base, &clear));
 
         // no offset surface is made over the row itself: its normal has no bound there
         let made = Offset::new(
@@ -1322,6 +1322,23 @@ mod tests {
         };
         assert!(again(whole).is_err());
         assert_eq!(again(clear).as_ref(), Ok(&claim));
+
+        // the same patch with one more knot before its start: the row that knot adds is a true
+        // point, but no point of the surface is drawn from it
+        let kv = KnotVector::new(1, vec![-1.0, 0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [e, 0.0, 1.0 + e],
+            [1.0 + e, 1.0, 1.0 + e],
+        ];
+        let n = NurbsSurface::new(k(), kv, Net::new(2, 3, pts).unwrap(), None).unwrap();
+        assert!(!n.one_point_exactly(ParamAxis::U, 0.0));
+        let base = Surface::Nurbs(Arc::new(n));
+        assert!(!holds(&base, &whole));
+        assert!(holds(&base, &clear_of_poles(&base, &whole, false)));
     }
 
     /// Row `PF6442`: a sphere's pole row whose weighted points were rounded is no exact pole: an
