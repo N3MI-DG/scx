@@ -448,8 +448,7 @@ point hole_vertex_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point lens_on_spline
-  note One lens reaching out in the bow's plane (R19d): scx refuses the sweep, the pin builds.
-  row PF6369
+  note One lens reaching out in the bow's plane (R19d): its sections turn back at the bend, its walls stay clear of each other. V = A L cos(lean) = 538.918367; the sections sweep about 0.2 past the walls, which the body leaves out.
   mode sample
   param L 10.0
   param ang 90.0
@@ -470,12 +469,10 @@ point lens_on_spline
   param twist 0.0
   param w 2.0
   pin {"area":524.6226629857999,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051498}
-  expect known
-  scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
+  expect match
 
 point lens_on_spline_nurbs
-  note NURBS twin of lens_on_spline: One lens reaching out in the bow's plane (R19d): scx refuses the sweep, the pin builds.
-  row PF6369
+  note NURBS twin of lens_on_spline: One lens reaching out in the bow's plane (R19d): its sections turn back at the bend, its walls stay clear of each other. V = A L cos(lean) = 538.918367; the sections sweep about 0.2 past the walls, which the body leaves out.
   mode sample
   param L 10.0
   param ang 90.0
@@ -496,8 +493,7 @@ point lens_on_spline_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":524.6226629857999,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051498}
-  expect known
-  scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
+  expect match
 
 point arc10_untwisted
   note The tip on the bend's axis (R19e): V = A rp th = 1895.605069; the lens arcs' spindle walls close to a pole there.

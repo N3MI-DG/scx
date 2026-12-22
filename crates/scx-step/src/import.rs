@@ -465,10 +465,23 @@ impl fmt::Display for Apart {
 #[non_exhaustive]
 pub enum Note {
     /// The face's `same_sense` disagreed with its loops (its outer loop runs clockwise about
-    /// the normal it names): the loops are kept and the normal taken from them.
+    /// the normal it names): the loops are kept and the normal taken from them. Or its loop
+    /// passes both poles of its surface, and the faces beside it show that its bound is written
+    /// the wrong way round: the bound is turned (row PF6038).
     TurnedFace {
         /// The face.
         face: u64,
+    },
+    /// The face's loop passes both poles of its surface, so it is one of the two faces between
+    /// its two meridians, and the faces beside it contradict it without showing which: either
+    /// fits the file with one mistake in it. The narrower was taken, which is not certain to be
+    /// what was meant (row PF6038; at half a turn neither is narrower, and the loop is
+    /// followed). A face the file does settle is a [`Note::TurnedFace`].
+    NarrowerLune {
+        /// The face.
+        face: u64,
+        /// Whether that turned the face over; else it is the face as written.
+        turned: bool,
     },
     /// The edge's `same_sense` disagreed with its vertices on a curve that does not close:
     /// the vertices are kept and the edge runs the way they say.

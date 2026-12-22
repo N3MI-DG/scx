@@ -146587,6 +146587,184 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
 - sampled: none. retries: none. slow-downs: one scan of a curve's cuts per oblique cut left on it
   past the reach, and of its two faces' uses where a true cut lies either side.
 
+## PF6038 as built (12-22): a face between two poles written the wrong way round
+
+- A face whose loop passes both poles of its surface is one of the two lunes between its meridians, and only the loop's way round says
+  which. A narrow one with its bound, or its `same_sense`, the wrong way round read as the rest of the turn, with no finding.
+- `scx_step::assemble::seam::lunes`, `Assembler::settle_lunes`, asks the faces beside it (the pin's `settle_lunes` and `lune_confirmed`,
+  #34147). It runs between the split at the poles and the seams. A face put right is noted (`Note::TurnedFace`): where its bound is
+  wrong the bound is turned, so nothing after it turns the shell.
+- A flat through the axis, right by its own loop and lying between the meridian and the axis, has the solid on one side. The lune on that
+  side is kept. One on the other side that runs the shared edge the same way as the flat has its bound wrong: it is the other lune. One
+  that runs the edge against the flat has two one-slip readings (its `same_sense` wrong, or the other lune written inside out): the
+  narrower is taken, as the pin takes it, and noted whether or not that turns the face (`Note::NarrowerLune`).
+- In a cavity or a sheet, and beside a flat past the axis or a face of the same surface, only the way the edge is run speaks: one run
+  the same way by both leaves both readings open, and the narrower is taken and noted.
+- A flat wrong by its own loop has no say beside one that is right. Where none is right: a sheet's lune stands, and so does one in a
+  closed shell that runs the edge as the flat does (the flat's own bound, turned, puts that right); a closed shell whose faces run their
+  edges against each other all the same has every loop wrong or every flat's `same_sense`, and the narrower is taken and noted, unless
+  the flats' normals agree with the lune.
+- Run on the pin (4ea5c83307): 4.7 rad with `same_sense` wrong gives a body that fails its own check, no volume; scx reads 2 pi - 4.7 there.
+- Different on purpose: the pin reads every lune it cannot confirm the narrow way. scx keeps one that nothing speaks about, and reads a
+  wide one with its bound wrong as wide (`bug:wide-lune-with-a-reversed-bound-read-narrow`).
+- Route: the pin's, a decision before the seams, and nothing tried twice. The parity and volume passes that follow are unchanged.
+- tests: `a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over` and
+  `flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles` (ports, no longer ignored),
+  `a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide`,
+  `a_right_face_between_two_poles_keeps_its_width_on_every_wall`,
+  `a_wide_half_vase_that_is_a_narrow_one_inside_out_is_read_narrow`,
+  `a_half_vase_whose_flats_are_both_wrong_by_their_bounds_keeps_its_width`,
+  `a_half_vase_shaped_void_keeps_its_width_whatever_its_flats_bounds`,
+  `a_contradictory_half_vase_shaped_void_is_the_narrower_and_says_so`; each on a turned spline, its net run either way about (read as the revolution it is), that net stretched, either way (which stays a net), and a ball.
+  Sheets, on the ball: `a_flat_wrong_by_itself_turns_no_lune_of_a_sheet`,
+  `a_lune_of_a_sheet_against_a_right_flat_is_the_narrower_and_says_so`.
+- Proved, not sampled: each side of the lune lies in one half-plane through the axis, within the build's allowance, by the control
+  points of its edges over their intervals; both poles and that side lie on the flat's own plane, within the allowance less the rounding;
+  angles grow with `u` by construction on a ball and a revolution, and on a net by the turn of its middle parallel, each eighth of it in
+  a hull clear of the axis. A net's end row taken as a pole from samples (`Owed::SplinePoleSampled`) settles nothing
+  (`a_lune_to_a_pole_known_from_samples_is_not_settled`, asked of the assembler: a file with such a row waits for its pcurves). Where one is not proved the lune is not settled, and stands as written.
+- sampled: none.
+  retries: none. slow-downs: +0.15 % on right files (400 half vases in one file: 128.31 G to 128.50 G instructions). Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.
+
+
+## PF6216 as built (12-22, area-hole-rim-d-3 to e-1): a held chamfer round a rim past the break-out
+
+- Case: `hole_rim_over_round`, R 10, chamfer 10 pi / 3 and wider. The foot on the round reaches the round's
+  lower end and the hole breaks out through the block's bottom-left edge. scx refused (`blend_unrolled`), as the
+  pin does (`NoRoom`). The chamfer is built and cuts that edge in two: one closed solid.
+- Round a closed chain the plan continues every face of the links, not only the one along the chain
+  (`plan_body`), so the round's rail runs on on its cylinder as the wall's runs on below the bottom. The crease
+  trim then cuts the sheet at the bottom and the round, by row `PF5366`'s route (`insert::leaves_closed_not_line`) as
+  it stood: the rails run off the wall, a face of every link.
+- `Tracer::in_wedge` asks that the tangent lines at the feet keep crossing on one side. That belongs to setbacks,
+  which are measured from where those lines meet. A chamfer held from the edge (`Size::Chords`) measures each foot
+  from the edge along its own face, so its feet may turn through parallel, as they do here at the round's end.
+- What it does need is that the wedge at the edge never turns over. `wedge::keeps_side` proves that along the edge
+  once per run. A crease that closes at a vertex passes by its slope (`Sides::closing`): the product is proved
+  monotone on the end's piece and nonzero at its inner end, so a turn can only lie toward the vertex. Every point of
+  the stretch it could turn over must be proved nearer than the body's zone to the vertex itself, the curve's end's
+  distance from it included. A longer one, or one as long, is refused.
+- Past an end of the edge, `wedge::PastEnd` proves it outward from the end, on the faces the sections start on
+  there: the next link's where the run rolled off it, else the edge's own carried on, whose surface the spine may
+  leave. A start is the root of the section's own equations: the point of the face in the station's plane at `tau = 0`
+  of the graph its length is read on (`section_arc`), `(S - c) . D = 0` and `(S - c) . (F - c) = 0`, `F` the run's foot.
+  On a face rolled off, which holds the spine, it is the foot along the normal, `(S - c) . S_i = 0`. The equations are
+  the same in every piece; only the box and the preconditioner change. Each root starts from the face's own use at the
+  vertex and is followed in overlapping Krawczyk boxes (`Foot::follow`), each holding the piece before's root, so a
+  face that passes the edge twice is read on the right sheet. What is not proved is refused (`LeavesWedge`).
+- The face a section starts on is the first lead that holds, as the station reads it. It must be one lead over the
+  whole stretch (`trace::one_lead`); a switch is refused.
+- Neither proof looks at the chord: row PF6641 does (`Blend::chord_crosses`), on this row's runs as on any.
+- The march asks PF6641's chord as it goes (`Tracer::chords_clear`), at each knot while both rails are proved on their
+  faces; `chord_clear` reads the knots left. A roll-on piece is read whole by its caller, which knows the face rolled off.
+  On a top that hangs over the valley a chamfer of 16 crossed its chord and was then followed to a limit point of its
+  sections (the foot's rate 233 mm to a unit of the spine at t 2.5855, the face's section there 93 degrees to the chord,
+  by hand): 16,600 spans down to a step of nothing. It is refused at the first crossed knot instead.
+- Past the edge's end a sampled march proves the wedge of the span it keeps (`Tracer::held`), as `Foot::follow` reads the
+  feet as far round as the span's deviation. Asked of a span still to be halved, 0.014 off for a chamfer of 0.01
+  (`loft_bottom_loop_bevel`), it refused, and the refusal was read as the rail running out short of its mitre.
+- A trace that goes on from a run's end reads the wedge behind it from that run's spans (`Tracer::held_before`), and
+  refuses unless they end at its first knot with the same feet (`Tracer::ends_at`).
+- The 3e-6 to 4e-6 mm3 left against the truths is the fit's. At a document resolution of 1e-5, 1e-6 and 1e-7 the
+  10.5 chamfer stands 3.1e-6, 3e-7 and 2e-9 off, the 12 one 4.4e-6, 4.6e-7 and 2.1e-7 (the integrator's own last
+  change there is 3e-8), and the built net 1.2e-6 and 1.2e-7 mm at most off the exact chords. The volume's asked
+  accuracy, 1e-6 to 1e-13, moves no digit.
+- Cost (op only, instructions, release, one core, against PF6641 on the same main): R 10, sizes 0.5 and 8: Sample 1.7 and
+  2 % more, Prove 25 and 23 %; 9.8: 4 and 14 %; 10.4: 12 and 11 %; R 8 at 9: 4 and 12 %. Past the break-out, refused before:
+  10.5 7.5 G to 14.0 G Sample, 6.9 G to 14.8 G Prove. Nearly all of it is `wedge::keeps_side`, 1.3 G under Prove at 8, in the
+  control hull of a charted curve (`OnChart::hull_local`, row PF6293). On a main before that row the same proof's whole cost was
+  2 to 5.4 % of Prove; the change was not bisected.
+- PF6115's cost, as above: nothing on the analytic faces, nor on NURBS faces at 0.5, 8 and R 8 at 9 (under 0.3 %). Refused
+  before, now built from NURBS faces: 9.8 4.6 G to 12.1 G Sample, 10.4 6.1 G to 15.6 G, 10.5 6.1 G to 16.3 G, 12 6.1 G to
+  16.5 G; the analytic faces take 6.9, 14.0, 14.0 and 13.4 G.
+- Truths: a second section integrator, given with the pin's refusals in docs/12
+  `rim-chamfer-past-the-wall-foot-refused`.
+- On NURBS faces (row PF6115) the same rim takes the same trim under Sample. The crease has no closed form for an
+  arc there and names the first face it reads (`RollWhy::NotPlane`), the wall or a link's other face as the edge's
+  uses are ordered; the route opened for neither, and now opens for a NURBS face of any link. The lab's twins at
+  9.8, 9.9, 10.2, 10.4, 10 pi / 3 and 10.5 build. Not built: a block met from the same three boxes in a
+  scx-blend test, holed then rounded, is refused at 9.8 under Sample too, by the trim (`RunsOff`, no sheet).
+  Why it differs from the lab's body is not known.
+- Not built: d 10 exactly (PF5548), and R 8 where the foot crosses the round's
+  smooth seam onto the left face.
+- sampled: none new. retries: none.
+## area-lab-star-sweep-3 as built (12-22): PF6369 a leaning profile whose sections turn back
+
+- Case (user case 19, R19d): a lens reaching 10 along a bow whose tightest radius is 8.33 (drawn as a sketch spline) or
+  6.25 (as a 3D fit spline), leaning 16.7 or 11.3 degrees where it starts. scx refused it; the pin builds 527.057850
+  and 538.918368, which are A L cos(lean).
+- Geometry: a point `f` towards the bend's centre crosses its section at `cos(lean) - kappa f`, below 0 past `f = R
+  cos(lean)` (7.98 and 6.13), so the lens's far tip turns back. A square section's point would run back along its own
+  track; a leaning one slides sideways by `sin(lean)`, so its track never comes back on itself. The walls keep clear of
+  each other and bound a solid of the carried volume. They cross only farther out: on these bows between reach 15 and
+  16, and between 12 and 14 (sampled outlines).
+- The pin's own body was sampled along its edges (reach 10, both bows): its two tip edges lie within 5e-7 of the exact
+  tracks, never cross themselves or each other, though the inner one runs back, and its check is clean. At reach 25 it
+  builds a body whose walls cross on the sketch spline (docs/12 `leaning-sweep-walls-cross`).
+- Known difference: the turned-back sections sweep a sliver past the walls, about 0.2 of 538.9 on the 3D spline
+  (rastered on a 0.02 grid) and at most 0.07 of 527.1 on the sketch spline (the turned-back volume). The body is what
+  its walls enclose, as the pin's; the union of all sections is PF6675.
+- Route: no pin route to port, the pin does not check. `scx_paths` `turned_back` proves the walls clear by interval
+  enclosures of the tracks, pair by pair (heights, boxes, one-way crossing, a direction within a half turn), and each
+  end's section clear of them. Clear: it builds. Not: `LawFault::Folds`, naming the least radius met, the reach towards
+  it, the place, and whether the walls are shown to meet or only not shown clear. Both verdicts rest on enclosures: that
+  walls meet is shown on a stretch of the outline round an extreme of its height that crosses the path's first section
+  forwards and a tight one backwards (derived in the module docs). The old rule (every point crosses
+  its section one way) still clears a sweep first, and the search runs only where it does not.
+- The one-way rule reads the reach by side on a path in one plane: a profile wholly outside the bend is not refused. The
+  guard behind it reads the reach both ways, so where the outer side alone passes a bend's radius the walls' own proof
+  takes its place.
+- A disc at 0.995 of the reach a 350 degree ring of cubic spans allows builds too: its sections turn back by thousandths.
+- Still refused, undecided: a path not in one plane, a closed one, one with corners, once a section turns back. A
+  profile square to the path is held to the bend's radius as before (`TightArc`).
+- Tests: `a_leaning_profile_builds_until_its_walls_cross` (reach just under and over the turn-back, 10, 12 and 25; a disc
+  outside the bend builds, inside it is shown to cross; a square section either side of the radius; analytic and
+  free-form profiles, both modes), the lab's `a_lens_that_turns_back_on_the_bow_builds`; points `lens_on_spline` and twin
+  known -> match.
+- sampled: the skin is `Owed::PathSkin` as before; the proof that the walls keep clear is not sampled. retries: none.
+  slow-downs: none on a sweep the one-way rule clears; the search otherwise, on sweeps refused before; not measured.
+
+## area-lab-star-sweep-10 as built (12-22): PF6369, the proof that the walls keep clear, after review
+
+Three gaps in `scx_paths::turned_back`, none met by the user's lens:
+
+- **Which ends join.** The last side was taken as going on to the first for an open chain too, so its two ends rising
+  through one height could be read as one wall. A side's successor is now `None` at the end of a chain
+  (`Polycurve::closed`). Test: an open chain rising at 14 and at 12 inside the bow, whose tracks cross, is refused; at 10
+  and 8.5 it builds.
+- **A path not quite in its plane.** `bend::one_plane` lets a path leave its plane by 64 roundings of its largest
+  coordinate, 7e-5 at 1e10. `Leaves` bounds what that does to a carried point: with `e` the most the tangent climbs, the
+  true frame is within `e (2 + turn)` of the flat one. `Part::strays` bounds the velocity's difference. Heights must
+  differ by more than the first; a section is crossed, and a direction kept, by the flat velocity widened by the second;
+  on one rising stretch of outline the track must also gain more than the outline runs for the climb left over. `Crosses`
+  is said only where the leftover is within the zone. Free-form pieces are read from the path's start, so their
+  coordinates' size is not in the bounds. Test: walls 2e-5 apart in height at 1e10, clear in the plane, not proved with
+  one control point 6.1e-5 off it.
+- **Work.** Pairs of sides are taken one after the other, not listed first. The set-up, the reading of the outline and
+  the search charge the operation's budget and poll its stop; either ends the operation
+  (`PathSweepCause::Bend`, `Exhausted` or `Stopped`) and is no longer read as undecided. A profile with more pairs of
+  sides than the search takes (200,000, so 632 sides) is refused as undecided before the set-up.
+
+The full check of every sampled lens stays as `every_sampled_leaning_profile_passes_the_full_check`, ignored in the
+ordinary lane (PF6925). sampled: none new. retries: none.
+
+## PF6918 as built (12-22): a foot box narrower than its proof's rounding is given room
+
+- **The dependence.** `Search::feet` (`scx-surface` `nurbs_hits.rs`) cuts a range of the curve into pieces and looks for each piece's
+  foot in the box proved for the range. Where the curve runs along a parameter line that box is as narrow across it as
+  its proof's rounding. A piece whose own enclosures round wider has no Krawczyk image strictly inside it, however short the piece, and
+  the search ended undecided. That it seldom happened was luck: the boxes were usually wider than they had to be.
+- **The fix.** `Search::foot_roomy`: where neither the box nor its image met with it proves the foot, the same certified test is asked over
+  the hull of the box and its image, grown each way by the image's width. It proves one foot there for each `t` of the piece.
+  The room holds the box and the box holds a foot of each `t`, so it is the same foot. One box, stated up front from an image
+  already taken; the piece goes on in it.
+- **Checked.** A flat net off the origin with a line along `u`: the box 2e-15 wide proves nothing for pieces from 0.1 to 1e-14 long, the box
+  with room proves every one. With slice 1 of `PF6275`'s other sum taken from the span's end on, not one length past it (a trial, not
+  kept), the full suites had failed 14 unit tests and 6 difftests; with this fix they fail one, `one_wing_straight_and_one_out`,
+  which stands at its work limit (row `PF6926`).
+- perf: one more image and proof for a piece whose box proves nothing, in place of cutting it to the rounding.
+- sampled: none. retries: none (a refinement: one box, the same test). pin-shape: none; the pin does not prove feet.
+
 ## PF6388 as built (12-22): a foot round on nets, taller than its boss, is capped by the top
 
 The NURBS twin of a low box on a ball, its foot rounded past the box's top, was refused `blend_via_setback`. It now builds

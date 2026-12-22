@@ -671,7 +671,7 @@ fn closed_facing(
         );
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let mut budget: Budget = cx.budget();
+    let mut budget = cx.budget();
     let mut work = planning(body, (res, tol), &mut budget, cx.stop, distances);
     work.grown = (strict && !reach.is_empty()).then(BTreeMap::new);
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for

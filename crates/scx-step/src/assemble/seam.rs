@@ -52,6 +52,7 @@ use about::{
 
 mod about;
 mod bands;
+mod lunes;
 mod round_slit;
 mod slit;
 
@@ -1905,24 +1906,26 @@ impl Assembler<'_> {
         })
     }
 
-    /// Face `gi`, on a plane, has its loops the right way round (the pin's `plane_settled`):
-    /// written about the plane's natural normal by the exact pcurve writer, they bound a region
-    /// ([`FaceRecord::is_bounded_region`], the certified signed area). Loops the writer cannot
-    /// place, or whose sign does not show, settle nothing.
+    /// Face `gi`, on a plane, has its loops the right way round (the pin's `plane_settled`,
+    /// [`Self::plane_way`]).
     fn plane_settled(&self, gi: usize) -> bool {
-        let Some(g) = self.faces.get(gi) else {
-            return false;
-        };
+        self.plane_way(gi) == Some(true)
+    }
+
+    /// Whether face `gi`, on a plane, has its loops the right way round: written about the
+    /// plane's natural normal by the exact pcurve writer, they bound a region
+    /// ([`FaceRecord::is_bounded_region`], the certified signed area), or all the plane but one.
+    /// `None` for loops the writer cannot place, or whose sign does not show.
+    fn plane_way(&self, gi: usize) -> Option<bool> {
+        let g = self.faces.get(gi)?;
         let about: Vec<Vec<(EdgeId, Sense)>> = if g.natural {
             g.loops.clone()
         } else {
             g.loops.iter().map(|l| reversed(l)).collect()
         };
-        let Ok(records) = self.draft.exact_loops(&g.surface, &about, self.doc) else {
-            return false;
-        };
+        let records = self.draft.exact_loops(&g.surface, &about, self.doc).ok()?;
         let sides = [ShellId::from_raw(0); 2];
-        FaceRecord::new(g.surface.clone(), sides, records).is_bounded_region() == Some(true)
+        FaceRecord::new(g.surface.clone(), sides, records).is_bounded_region()
     }
 
     /// A ring torus face with no bounds at all, both its seams left out by the writer (pin

@@ -108,6 +108,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
+- [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
@@ -160,6 +161,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Files in and out**
 
+- [`wide-lune-with-a-reversed-bound-read-narrow`](#wide-lune-with-a-reversed-bound-read-narrow): a half vase wider than half a turn whose curved face has its bound the wrong way round is read as the rest of the turn.
+- [`contradictory-lune-read-the-near-way`](#contradictory-lune-read-the-near-way): a half vase one of whose flats has its bound the wrong way round is read the nearest way round.
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
 - [`step-pmi-applies-to-star`](#step-pmi-applies-to-star): a STEP export writes `*` for a datum size's `applies_to`, an explicit attribute, so the size says it applies to nothing.
 - [`step-pmi-datum-name`](#step-pmi-datum-name): a STEP export writes a datum's letters as its name, which AP242 requires empty.
@@ -1332,6 +1335,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - The open chain's sheet too (`sweep_sheet_point_path_with`, a line and a circle chain, theta 70, r 1.54, along the S-curve of two rho 5 quarters and along a line of 3 into one): the pin's S-curve ring is one face, +2.0e-5 in area, and its S-curve band is refused by SMLib's check (an edge 1.3e-3 off its surface); the line into the quarter is -7.4e-7 (band) and +2.7e-8 (ring). scx cuts the sheet the same way (PF2862, `scx_make::loft::loft_sheet_with_corners`): within 1e-9, a face per span (it was -4.4e-5 to +7.3e-5, one face, before). Test: `an_oblique_chain_is_cut_where_the_path_s_curvature_jumps`.
 - A drawn helix too (PF6371, user case 19 R19f, pin17 as SolidCraft runs it): the star section (area 120.677966735) along the 3D fit spline through 49 points of half a turn of radius 20, pitch 40. The spline leaves 1.79 degrees off the profile's normal and its end spans bend up to twice as hard as the helix, so at the first and last inner fit points the walls crease, by up to 15.6 and 2.4 degrees at the spikes' tips. Truth A L cos(lean) = 7953.381606. The pin: 18 faces, one skin over both creases, 7953.381180. scx: 50 faces (an edge at those two, none at the 45 between, where the walls turn by 0.06 degrees at most); it cut at all 47 before (770 faces, 7953.381553).
 - Evidence: research 88, "PF2847 as built" and "PF2862 as built"; the probes of cs-review-2 (12-11).
+- Seen: current pin.
+
+### `leaning-sweep-walls-cross`
+
+**A long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.**
+
+- Input: a lens of two arcs, tips at x = -25 and 25, half width 2, on z = 0, swept with `SweepFrame::Follow` along the cubic of degree 3, knots 0 0 0 0 1 1 2 2 2 2, through (0,0,0), (0.5,0,5/3), (1,0,10/3), (1,0,20/3), (0.5,0,25/3), (0,0,10): a bow leaving 16.7 degrees off the profile's normal, tightest radius 25/3 half way.
+- Truth: the lens turns back past 7.98 from the path. At reach 10 and 12 its walls still keep clear of each other, and the body is the pin's (volume A L cos(lean), 527.057850 at 10). At 25 the outlines at most heights cross themselves: the last section lies at 33.4 degrees to the first and meets it 18.2 from the path. No solid has these walls.
+- solidcore (54472e42f5, `solidcore_ops::sweep::sweep_placed`, every upstream fix on): volume 1308.917381, 4 faces, 6 edges, `check(All)` with no failure. On the bow with (1/3,0,5/3) and (1/3,0,25/3) instead it refuses the same lens, `VolumeNegative`.
+- scx: refused `LawFault::Folds`, naming the bend's radius, the reach and the place (PF6369). Test: `path_sweep::a_leaning_profile_builds_until_its_walls_cross`.
+- Evidence: research 88, "area-lab-star-sweep-3 as built".
 - Seen: current pin.
 
 ### `offset-in-past-profile-no-effect`
@@ -5249,12 +5263,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `rim-chamfer-past-the-wall-foot-refused`
 
-**solidcore refuses an equal chamfer on a hole's rim through a round once the chamfer is wider than the hole's wall is tall under the round; the chamfer keeps its definition and the bottom face trims it. scx builds it at the truth up to the hole's break-out.**
+**solidcore refuses an equal chamfer on a hole's rim through a round once the chamfer is wider than the hole's wall is tall under the round; the chamfer keeps its definition and the bottom face trims it. scx builds it at the truth, past the hole's break-out too.**
 
 - Input: the `chamfer-held-at-feet-short-on-a-round` block (`[0, 50] x [0, 50] x [0, 10]`, its top edge at `x = 0` rounded r 10, a through hole r 5 about the vertical axis at `(10, 25)`) with an equal chamfer d on the hole's whole top rim (SolidCraft user case `the_toilet`, row `PF5366`; `crates/scx-blend/tests/toilet_rim_chamfer.rs`). Under the round the wall is `sqrt(100 - (x - 10)^2)` tall, least at `(5, 25)`: `sqrt(75)` = 8.660; on the top plane it is 10; at `10 pi / 3` = 10.472 the foot on the round reaches the round's bottom edge and the hole breaks out.
 - Truth (Brett's ruling D59 law, each foot d along its face's section in the plane square to the rim, the wall continued below the bottom): the body less the round and the hole 23154.281761, less the chamfer's wedge with each section's polygon clipped to `z >= 0`, by a section integrator at 20 and 40 Gauss intervals per quarter, 32 and 64 chords per face section, Richardson: d 8.7 21392.036492, 9 21250.603204, 9.99 20754.626525, 10 20749.4388, 10.01 20744.248944, 10.2 20645.426405 (research 88, "PF5366 as built" and "PF5366 slice 2"). Past 8.660 the chamfer meets the bottom face along a crease outside the hole, between the two points where the wall's foot leaves the wall; past 10 the crease runs all the way round and the wall is left only under the round.
-- solidcore (row `PF5366`'s report, pin 3c52d2d4a3 lineage): builds the chamfer up to d 8.05 only and refuses every larger size.
-- scx: from row `PF5366` (the pin's crease trim of the sheet traced past the wall, `trim_at_creases`, round the closed rim) builds 8.7, 9, 9.99, 10.01 and 10.2 within 3e-5 of the truth (8.7, 9 and 10.2 checked Full clean by its tests) (8.7: 21392.036464; 9: 21250.603176, 11 faces; 10.2: 20645.426380, 9 faces); refuses 10.6 (past the break-out, right), naming the wall. Still refused: exactly 10 (the wall's rail on the plane lies on the bottom circle and leaves it tangent under the round; the split refuses that contact as undecided) and 9.8 to 9.9 (the plan finds a second leave of the round's rail at the round's bottom edge near the rim's end, a wrong root of the foot: the truth's foot there is at about `(9.99, 39.9, 10)`), each a later scx row.
+- solidcore (row `PF5366`'s report, pin 3c52d2d4a3 lineage): builds the chamfer up to d 8.05 only and refuses every larger size. On the case lab's body (the hole cut first, then the round; 12-22) it builds 8, 8.01 and 8.02 (21695.949383896) and refuses every size tried from 8.03 to 10.5, `NoRoom` or `BlendFailed`.
+- scx: from row `PF5366` (the pin's crease trim of the sheet traced past the wall, `trim_at_creases`, round the closed rim) builds 8.7, 9, 9.99, 10.01 and 10.2 within 3e-5 of the truth (8.7, 9 and 10.2 checked Full clean by its tests) (8.7: 21392.036464; 9: 21250.603176, 11 faces; 10.2: 20645.426380, 9 faces); and, from row `PF6216`, at and past the break-out, where the chamfer keeps its law on the round and the wall carried on below the bottom and the bottom trims it, the block's bottom-left edge left open (Brett's ruling): `10 pi / 3` 20503.402512, 10.5 20488.739843, 10.6 20436.347993, 11 20225.174651, 12 19682.225544, 11 faces each, against a second section integrator's 20503.402509, 20488.739840, 20436.347990, 20225.174655 and 19682.225548. Still refused: exactly 10 (the wall's rail on the plane lies on the bottom circle and leaves it tangent under the round; the split refuses that contact as undecided), a later scx row.
 - Row: `PF5366` (scx's own case). Evidence: research 88, "PF5366 slice 2"; coord pictures `PF5366/toilet-d9.png`, `PF5366/toilet-d10.2.png`.
 - Seen: pin 3c52d2d4a3.
 
@@ -5647,6 +5661,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none for the pin (scx right where it builds). Evidence: scx-offset `tests/thicken_past_bend.rs` `a_cylinder_sector_thickened_to_nearly_its_axis_keeps_its_angle`.
 - Seen: pin 64e7045992.
 
+### `wide-lune-with-a-reversed-bound-read-narrow`
+
+**A wrong solid from a file with one slip (pin #34147): a half vase between two poles, wider than half a turn, whose curved face alone has its bound written the wrong way round.** solidcore reads the rest of the turn, a valid body, and says nothing.
+- Input (plain values, scx-step `tp_step.rs` `vase`, fault `Loop`): the vase of `contradictory-lune-read-the-near-way` below, 4.7 rad wide, both flats right, the curved face's FACE_OUTER_BOUND orientation `.F.`.
+- Truth: both flats, right by their own loops, have the solid on the wide side: 2700 / 7 x 4.7 = 1812.86 mm3.
+- solidcore (pin 4ea5c83307, run 12-22): 2700 / 7 x (2 pi - 4.7) = 610.66 mm3, valid by its own check, no note. `settle_lunes` confirms a lune only where all agrees, and reads any other the nearest way round.
+- scx (PF6038): 1812.86 mm3, the curved face turned over and noted; the same on the rational net and on a ball (`a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide`).
+- Row: none (scx right). Seen: pin 4ea5c83307.
+
 ### `contradictory-lune-read-the-near-way`
 
 **A differing answer on a file that contradicts itself (pin #34147, repin-c20): a half vase between two poles, 4.7 rad wide, whose near flat alone has its bound written the wrong way round.** solidcore settles nothing and reads the curved face the nearest way round, the rest of the turn; scx reads the width the curved face's own loop and the far flat give.
@@ -5654,7 +5677,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the file is inconsistent, so no single reading is forced. Two of the three faces (the curved face's loop and the far flat) agree on 4.7 rad, 2700 / 7 x 4.7 = 1812.86 mm3.
 - solidcore (pin da0f968e06, `a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`): 2700 / 7 x (2 pi - 4.7) = 610.66 mm3.
 - scx: 1812.86 mm3 (`a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`, the narrow 1.2 rad file reads the same way on both).
-- Row: none (a differing answer on purpose; the reversed-bound cases scx does get wrong are PF6038).
+- Row: none (a differing answer on purpose; a reversed bound on the curved face itself is read right since PF6038).
 - Seen: pin da0f968e06.
 
 ### `pin-chamfer-volume-changes-over-nurbs`

@@ -1184,6 +1184,9 @@ impl<'a> Assembler<'a> {
         // left out) gets those walls back, before anything is measured on its edges.
         self.walls(budget, cx.stop)?;
         self.split_at_poles()?;
+        // Which side of its loop a face between two poles is on, by the faces beside it, before
+        // its seams and gaps are read on it.
+        self.settle_lunes();
         self.seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
         self.pole_meridians(budget, cx.stop)?;
