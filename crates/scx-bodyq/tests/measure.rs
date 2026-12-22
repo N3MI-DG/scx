@@ -176,6 +176,35 @@ fn a_point_at_a_cones_apex_is_on_its_wall_with_no_normal() {
     }
 }
 
+/// A point off a block's corner along (-1, -1, 0), square to the bottom: within the corner's
+/// box band (0.9 of the zone along each axis) but 1.27 zones off the bottom's plane. It is on the
+/// corner, and on a side face with that face's normal; the bottom, asked for, does not hold it,
+/// which is refused and is not a bottom with no normal there.
+#[test]
+fn a_face_at_the_points_vertex_that_misses_the_point_is_refused() {
+    let mm = Length::from_mm(10.0);
+    let frame = Frame::new(p(0.0, 0.0, 0.0), v(1.0, 1.0, 0.0), v(0.0, 0.0, 1.0)).unwrap();
+    let c = block(&frame, [mm, mm, mm], &Document::default()).unwrap();
+    let off = 0.9 * c.body.resolution().zone().mm();
+    let at = [p(-off, -off, 0.0)];
+    let classify =
+        |face| classify_with_normals(&c.body, &at, face, &mut Budget::unlimited(), &Stop::new());
+    let ClassifiedPoint::On {
+        face,
+        normal: Some(n),
+    } = classify(None).unwrap()[0]
+    else {
+        panic!("not on a side");
+    };
+    assert!(face != c.faces.bottom && n.dot(v(1.0, 1.0, 0.0)).abs() < 1e-12);
+    assert_eq!(
+        classify(Some(NormalFace::Face(c.faces.bottom))),
+        Err(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: scx_brep::Entity::Face(c.faces.bottom)
+        }))
+    );
+}
+
 #[test]
 fn a_plane_face_has_its_outward_normal_and_a_round_wall_none() {
     let c = cube();
