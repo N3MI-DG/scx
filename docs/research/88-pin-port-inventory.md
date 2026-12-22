@@ -143000,3 +143000,13 @@ of the net read. No new constant.
   above and below; a wider plate, a plate of the same oval and the oval's own wall above a slot each hide it, from 10 to
   a thousandth in front.
 - sampled: none. retries: none. slow-downs: none (one comparison; not measured).
+## PF6655 as built (12-22): a conic's extremes over a range far from 0
+
+- `scx_curve::extent::angles` (the stationary angles behind `enclose_tight_over`, `ends_along`, `extent_over` and `AxialRange::add`) formed
+  `atan2(q, p) + k pi` in `f64`, so its error grew with the range's distance from 0: a unit circle's least x over `[2^48, 2^48 + 4]` came
+  out as -0.99993. Of a range that starts more than a turn from 0 it now takes the same range turned to start within half a turn of 0
+  (`fmath` reduces a finite angle against enough digits of pi for a full-precision result), where the points are the same. The pin gives -1.0.
+- `enclose_tight_over` could fail to hold the arc: past about 2^28 radians, of a circle or ellipse not along the axes, the miss (the square of
+  the angle's error over 2) is more than the enclosures' own widening of 1e-15. It holds it now.
+- tests: scx-curve `extent.rs` `a_circle_reaches_its_extremes_however_far_from_0_its_range_is`, all four, to 2^50.
+- sampled: none. retries: none. slow-downs: one `sin_cos` and one `atan2` a call, only for a range that starts more than a turn from 0.
