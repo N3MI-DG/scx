@@ -1183,7 +1183,7 @@ point edges_all_seam_short_link
   expect ahead
 
 point edges_all_seam_short_link_nurbs
-  note NURBS twin of edges_all_seam_short_link (Brett's design a hair off 45, turn 45 - 1e-3 rad), promotion disabled: no NURBS edge reads as a line nor face as a plane, so the seam corner keeps the one pass and scx refuses (blend_unrolled, PF6099); the pin builds its notched corner, 4302.304985 (28 faces; truth 4302.054064896564, bug:pin-sphere-box-mixed-corner-not-rolled).
+  note NURBS twin of edges_all_seam_short_link (Brett's design a hair off 45, turn 45 - 1e-3 rad), promotion disabled: the upright rounds go first (PF6099), then the junction's round refuses on the sphere's net (geom_rib_needs_general); the pin builds its notched corner, 4302.304985 (28 faces; truth 4302.054064896564, bug:pin-sphere-box-mixed-corner-not-rolled).
   row PF6099
   mode sample
   param angle 44.94270422048692
@@ -1200,10 +1200,10 @@ point edges_all_seam_short_link_nurbs
   param w 6.0
   pin {"area":1321.823768442735,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984652603}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":3,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
   twin scx PF6099 verdict right=analytic
   twin pin pin-sphere-box-mixed-corner-not-rolled verdict right=undecided
-  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985); scx builds the truth on the analytic input and, promotion disabled, refuses the NURBS images (blend_unrolled, PF6099)
+  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985); scx builds the truth on the analytic input and, promotion disabled, refuses the NURBS images (geom_rib_needs_general, PF6099)
 
 point edges_all_seam_in_setback_wd
   note Brett's report a5f7a74a (PF6331): 13 x 10 box turned 45, every edge rounded 3; the seam crosses a junction edge 1.5 from the corner, inside the upright round's setback. scx rolls it (PF6274): truth 4875.831431947879, the junction band's parametric integral (GL 24/48/64 agree to 1e-12); allowance 1e-9 of it. The pin refuses BlendFailed.
