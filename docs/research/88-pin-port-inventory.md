@@ -141473,3 +141473,24 @@ bytes again after the read did not show it: the loss was stable.
   on, a hit just past a line's run, a shifted periodic run, in-run hits); the kept_contact positive test now checks
   no findings or undecided items (Import and Full) and that exactly the two vertices on the recorded edges keep their
   edge's record, standing past the tolerance and within it of the far wall.
+## PF5739 as built (12-21, area-tangent-walls-rb-1): two cylinders of one radius, walls tangent, blended
+- Case: case lab `two_cylinders` rb = RA (bucket A of PF5730's sweep), lean 60 and 90, round and chamfer 0.05 and
+  0.1: scx refused `blend_via_setback` (rails at the tangent vertex not proved apart) where the pin builds. The
+  12-19 fix (762c2f7c13, `law_split::meet_only_at_ends`) never landed; PF5982's span-by-span rails-apart read
+  (d16aac58fb, 5768108e65) on main already builds all 8 points in both modes, so no code change here: the slice
+  is the tests. Lab point `tangent_walls_round` already holds (expect match); nothing to adopt.
+- Results on main 34cefa5645: rounds at the pin's volume (Prove within 2e-12 rel, Sample within 3.1e-9 rel);
+  7/14/5 against the pin's 8/13/7 (one blend face per branch across B's seam vertex: representation only).
+  Sample Full check clean; Prove leaves the two blends' tangent touch at a vanishing vertex undecided (`Unresolved`,
+  about 1e-5 from the vertex): scx-check reads a vanishing face only against its own supports (PF5286), and
+  neither blend supports the other; the pin's check samples. Row PF6379 (Prove reading of two faces vanishing at one
+  vertex); the test accepts at most that one undecided pair, under Prove only, and none.
+- Chamfers: scx adds (4/3) d^2 at lean 90 (one held ball radius) against the pin's held setback (8/3) d^2, the
+  truth under D50 b / D59: PF5758 (pin #34846) moves it. Settled as truth = 8/3; the test
+  `tangent_cylinder_walls_chamfer_holds_its_setback` asserts it, ignored until PF5758.
+- Tests: scx-blend `tangent_walls.rs`, both modes. Rounds against the pin at a comparison scale (the blend faces'
+  area times the section tolerance plus an integration allowance: a first-order estimate, not a certified volume
+  bound). Chamfers, a regression guard under PF5758 that passes before and after it: at lean 90 the gain within
+  [(4/3) d^2, (8/3) d^2], at lean 60 positive and at most the pin's, each with that allowance; the truth at both
+  leans is the ignored test. The pin's lean 90 volumes are checked against 9 pi - 8/3 + (8/3) d^2, no blend built.
+- sampled: none. retries: none. slow-downs: none (tests only).
