@@ -270,8 +270,7 @@ pub(crate) fn seam_end_to_turn(
 fn cut_across_seam(body: &Brep, asks: &[BlendAsk], v: VertexId) -> bool {
     let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     let around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
-    let (ours, others): (Vec<EdgeId>, Vec<EdgeId>) =
-        around.map(|e| e.id()).partition(|&e| asked(e));
+    let (ours, others): (Vec<EdgeId>, Vec<EdgeId>) = around.map(Edge::id).partition(|&e| asked(e));
     let &[e] = ours.as_slice() else {
         return false;
     };

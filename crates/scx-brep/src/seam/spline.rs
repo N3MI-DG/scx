@@ -52,6 +52,11 @@
 //! the end back to the vertex it left and joins the arc's two pieces again as one pcurve
 //! running on (a fitted pcurve of the face has no exact form to write anew).
 //!
+//! **A seam end on a rim's corner** (row PF6562: a boss's seam ending on the front edge of the
+//! block it stands over). The rim runs on through the seam's end, but an edge off the face ends
+//! there too, so the vertex cannot slide: the end lifts off it as off a feature, and may land
+//! on the rim's own two arcs beside it, as on a cylinder (the `lift` module).
+//!
 //! **A rim of any curve.** A rim's arc is read as one `v` iso line where its pcurve is a
 //! horizontal line, or any pcurve whose proved `v` range is no wider than a billionth of
 //! the net's `v` domain: a round's traced intersection with a coaxial land is one parallel
@@ -338,7 +343,8 @@ enum Meets {
 /// `u` change sides of the line once, so the curve crosses it once (a rational B-spline
 /// with positive weights crosses a line no more often than its control polygon does), and
 /// its ends lie on either side; the root is then found by bisection to the last bit. Any
-/// other form whose `u` range holds such a line is [`Meets::Unsure`].
+/// other form (a circle's angle map onto a net, row PF6562): where [`rises_once`] proves it,
+/// else [`Meets::Unsure`].
 fn meets(curve: &Curve2, ivl: Extent1d, to: f64, period: f64, tol: f64) -> Meets {
     let (lo, hi) = (ivl.min(), ivl.max());
     let Some(e) = curve.extent_over(lo, hi, tol).map(|e| e.x_interval()) else {
@@ -386,7 +392,7 @@ fn meets(curve: &Curve2, ivl: Extent1d, to: f64, period: f64, tol: f64) -> Meets
                 }
             })
         }
-        _ => false,
+        _ => rises_once(curve, (lo, hi), c, tol),
     };
     if !once {
         return Meets::Unsure;
@@ -409,6 +415,38 @@ fn meets(curve: &Curve2, ivl: Extent1d, to: f64, period: f64, tol: f64) -> Meets
     } else {
         Meets::No
     }
+}
+
+/// Whether `curve` over `over`, whose ends lie on either side of `u = c`, is proved to meet
+/// that line once: `over` is halved until each piece's proved `u` range is clear of `c`, or `u`
+/// is strictly monotone on it (the enclosure of `u'` keeps one sign), with one sense on all of
+/// these. Two meetings would need `u` to come back over `c` between them, on a piece of the
+/// other sense or one said to be clear. Not proved where a piece is still neither after
+/// [`HALVINGS`].
+fn rises_once(curve: &Curve2, over: (f64, f64), c: f64, tol: f64) -> bool {
+    let mut sense: Option<bool> = None;
+    let mut pieces = vec![(over.0, over.1, HALVINGS)];
+    while let Some((a, b, left)) = pieces.pop() {
+        if let Some(x) = curve.extent_over(a, b, tol).map(|e| e.x_interval())
+            && (x.min() - tol > c || x.max() + tol < c)
+        {
+            continue;
+        }
+        let [d] = curve.enclose_jet_over(a, b).d;
+        if d.x.is_finite() && d.x.mig() > 0.0 {
+            let up = d.x.lo > 0.0;
+            if *sense.get_or_insert(up) != up {
+                return false;
+            }
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if left == 0 || !(m > a && m < b) {
+            return false;
+        }
+        pieces.extend([(a, m, left - 1), (m, b, left - 1)]);
+    }
+    true
 }
 
 /// Which rims the move may carry.
@@ -652,7 +690,8 @@ fn pole(c: &Closed, g: &UseGeom, end: usize, reach: f64) -> Option<f64> {
 
 /// The layout of a seam whose end `end` (at `left`) lies on a feature and whose other end
 /// lies on `rim` (module docs): the arcs it may land on are the iso lines of the seam's loop
-/// off the rim's `v` that do not end at `left`. `None` where the seam's uses are in two
+/// off the rim's `v` that do not end at `left`, or, where the face's two edges at `left` run on
+/// through it on one parallel, those two as well. `None` where the seam's uses are in two
 /// loops or no such arc is there.
 fn lifting(
     rec: &FaceRecord,
@@ -667,20 +706,28 @@ fn lifting(
         return None;
     }
     let ours: Vec<EdgeId> = rim.pieces.iter().map(|p| p.edge).collect();
+    let ends_at_left = |edge: EdgeId| {
+        edges
+            .iter()
+            .any(|(id, ends)| *id == edge && ends.contains(&left))
+    };
+    let iso_v = |at: At| geom(rec, at).and_then(|g| iso(g, reading)).map(|l| l.v);
+    let beside: Vec<Option<f64>> = uses
+        .iter()
+        .filter(|&&(edge, _)| edge != seam && ends_at_left(edge))
+        .map(|&(_, at)| iso_v(at))
+        .collect();
+    // a rim that runs on through `left`, where an edge off the face ends too (row PF6562)
+    let through = matches!(beside[..], [Some(a), Some(b)] if (a - b).abs() <= tol);
     let mut arcs = Vec::new();
     let mut rest = Vec::new();
     for &(edge, at) in uses {
         if edge == seam || ours.contains(&edge) {
             continue;
         }
-        let at_left = edges
-            .iter()
-            .any(|(id, ends)| *id == edge && ends.contains(&left));
         let arc = at.lp == s0.lp
-            && !at_left
-            && geom(rec, at)
-                .and_then(|g| iso(g, reading))
-                .is_some_and(|l| (l.v - rim.v).abs() > tol);
+            && (through || !ends_at_left(edge))
+            && iso_v(at).is_some_and(|v| (v - rim.v).abs() > tol);
         if arc {
             arcs.push((edge, at));
         } else {
@@ -1715,6 +1762,38 @@ mod tests {
         assert_eq!(meets(&wavy, all, 0.45, 1.0, 1e-12), Meets::Unsure);
         assert_eq!(meets(&up, all, 0.95, 1.0, 1e-12), Meets::No);
         assert_eq!(meets(&up, all, 0.1, 1.0, 1e-12), Meets::No);
+    }
+
+    /// A circle's angle map onto a closed net's `u`, whole or half a turn of it, meets each iso
+    /// line once, a joint of its four arcs too; a pcurve that comes back over the line and
+    /// crosses it again is not said to meet it once.
+    #[test]
+    fn an_angle_map_meets_an_iso_line_once() {
+        use core::f64::consts::{PI, TAU};
+        use scx_curve::arcs::Arcs;
+        use scx_curve::{AngleAxis, AngleLine2};
+        use scx_num::frame::Sense;
+        let period = 21.0 * PI;
+        let map = |sense| {
+            let arcs = Arcs::turn(period);
+            Curve2::AngleLine(AngleLine2::new(arcs, AngleAxis::U, 0.0, sense, 0.0, 0.0).unwrap())
+        };
+        for (lo, hi) in [(PI, TAU), (0.25, TAU - 0.25)] {
+            let over = Extent1d::new(lo, hi).unwrap();
+            for part in [0.625, 0.7, 0.75, 0.875] {
+                for (sense, to) in [(Sense::Forward, part), (Sense::Reversed, -part)] {
+                    let c = map(sense);
+                    let to = to * period;
+                    let Meets::Once(t) = meets(&c, over, to, period, 1e-9 * period) else {
+                        panic!("{lo} {part} {sense:?}");
+                    };
+                    assert!((c.point(t).x - to).abs() < 1e-12 * period, "{lo} {part}");
+                }
+            }
+        }
+        let back = spline(vec![[0.1, 0.0], [0.9, 0.3], [0.1, 0.6], [0.9, 0.9]]);
+        assert!(!rises_once(&back, (0.0, 1.0), 0.5, 1e-12));
+        assert!(rises_once(&back, (0.0, 1.0), 0.15, 1e-12));
     }
 
     /// A rim's arc reads as one `v` iso line where it is a horizontal line, or, read
