@@ -545,3 +545,71 @@ fn closed_rows_pair_the_way_they_run() {
     };
     assert_eq!(p[1], ((1, 1), (0, 7)));
 }
+
+/// A 4 x 4 bicubic net on `[0, 1]²` whose homogeneous points are given, with one corner
+/// whose point times its weight is not the homogeneous point it came from.
+fn rational_patch() -> NurbsSurface<3> {
+    let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut weighted = Vec::new();
+    for i in 0..4_u8 {
+        for j in 0..4_u8 {
+            weighted.push([1.5 + f64::from(i), f64::from(j), 7.0 + f64::from(i * j)]);
+        }
+    }
+    weighted[0] = [1.5, 0.0, 7.1];
+    let mut weights = vec![1.0; 16];
+    weights[0] = 0.71;
+    NurbsSurface::from_homogeneous(
+        kv.clone(),
+        kv,
+        Net::new(4, 4, weighted).unwrap(),
+        Net::new(4, 4, weights).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Every edit of the net leaves the homogeneous points of the unmoved controls as they were,
+/// bit for bit, and makes the moved ones from their new place.
+#[test]
+fn an_edit_keeps_the_homogeneous_points_it_does_not_move() {
+    let s = rational_patch();
+    let corner = s.points().get(0, 0).unwrap()[0];
+    assert_ne!(
+        corner * 0.71,
+        1.5,
+        "the corner does not survive the round trip"
+    );
+    let to = [3.0, 1.0, 20.0];
+    let edits = [
+        s.with_points_moved(&[((1, 1), to)], 1e-9).unwrap(),
+        // The corner named, but put where it is.
+        s.with_points_moved(
+            &[((0, 0), *s.points().get(0, 0).unwrap()), ((1, 1), to)],
+            1e-9,
+        )
+        .unwrap(),
+        s.displace(&[((1, 1), 1.0), ((0, 0), 0.0)], [0.5, 0.0, 0.0])
+            .unwrap(),
+        s.displaced(&Picks::Points(vec![(1, 1)]), [0.5, 0.0, 0.0], None, 1e-9)
+            .unwrap(),
+    ];
+    for e in &edits {
+        assert_eq!(e.weights(), s.weights());
+        for (i, j) in (0..4).flat_map(|i| (0..4).map(move |j| (i, j))) {
+            let (now, was) = (e.weighted_points().unwrap(), s.weighted_points().unwrap());
+            if (i, j) == (1, 1) {
+                // Its weight is one.
+                assert_eq!(now.get(i, j), e.points().get(i, j));
+                assert_ne!(now.get(i, j), was.get(i, j));
+            } else {
+                assert_eq!(now.get(i, j), was.get(i, j), "({i}, {j})");
+            }
+        }
+    }
+    // A moved corner is made from its new place and its weight.
+    let e = s.with_points_moved(&[((0, 0), to)], 1e-9).unwrap();
+    assert_eq!(
+        *e.weighted_points().unwrap().get(0, 0).unwrap(),
+        to.map(|x| x * 0.71)
+    );
+}

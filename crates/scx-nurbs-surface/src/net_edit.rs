@@ -649,7 +649,8 @@ impl NurbsSurface<3> {
     /// The surface with the control points `moves` names moved: `((i, j), to)` puts point
     /// `(i, j)` at `to`, its weight kept, and every point tied to it ([`Self::net_ties`]
     /// within `tol`) there too, so a closed surface stays closed and a pole a point (a later
-    /// move wins). The pin's ops `move_cvs`, on the surface.
+    /// move wins). A point left where it was, named or not, keeps its homogeneous point bit
+    /// for bit ([`Self::with_points`]). The pin's ops `move_cvs`, on the surface.
     ///
     /// # Errors
     ///

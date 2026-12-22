@@ -586,13 +586,35 @@ impl<const D: usize> NurbsSurface<D> {
     /// The same surface with the control points `points` (a net of the same shape), on the
     /// same knots and, for a rational surface, the same weights: a control-point edit. Every
     /// check of [`Self::new`] runs on the new points.
+    ///
+    /// A point equal to the one it replaces keeps its homogeneous point `w P` bit for bit, so
+    /// the surface is unchanged wherever only such points reach. Made again from `P` and `w`
+    /// it could differ by a rounding: `(1.5 / 0.71) * 0.71 > 1.5` in `f64`.
     pub fn with_points(&self, points: Net<[f64; D]>) -> Result<Self> {
-        Self::new(
+        check_net(&self.u, &self.v, &points, |row, col| NetCause::NotFinite {
+            row,
+            col,
+        })?;
+        let rational = match &self.rational {
+            None => None,
+            Some(Rational { weights, weighted }) => {
+                let weighted = points
+                    .zip_map(&self.points, |p, was| (p != was).then_some(*p))
+                    .zip_map(weights, |moved, &w| moved.map(|p| p.map(|x| x * w)))
+                    .zip_map(weighted, |moved, &kept| moved.unwrap_or(kept));
+                check_finite(&weighted, |row, col| NetCause::WeightedNotFinite {
+                    row,
+                    col,
+                })?;
+                Some((weights.clone(), weighted))
+            }
+        };
+        Ok(Self::from_valid_parts(
             self.u.clone(),
             self.v.clone(),
             points,
-            self.weights().cloned(),
-        )
+            rational,
+        ))
     }
 
     /// Whether the surface has weights.
