@@ -395,6 +395,118 @@ fn a_copy_that_meets_the_end_but_for_rounding_starts_there() {
     );
 }
 
+/// Copies that fill a path as long as all their steps together fit it, however the rounding of
+/// each station falls on the way, and one more does not.
+#[test]
+fn copies_that_fill_a_path_fit_it_over_many_steps() {
+    for (step, steps) in [(0.1, 10), (0.1, 1000), (0.7, 300), (1.1, 777), (12.7, 400)] {
+        let end = step * f64::from(steps);
+        let open = |count| ChordRun {
+            end: Some(end),
+            turned_about: None,
+            ..run(step, count)
+        };
+        let count = steps as usize + 1;
+        let copies = chord_copies(only_to(end), along_x(), &open(count)).unwrap();
+        let last = copies.last().unwrap().station;
+        assert!((last - end).abs() < 1e-9, "{step} x {steps}: {last}");
+        assert_eq!(
+            chord_copies(only_to(end), along_x(), &open(count + 1)),
+            Err(ChordStepError::PastEnd),
+            "{step} x {steps}"
+        );
+    }
+}
+
+/// An arc of radius 100 and length 1 has ends 200 sin(0.005) = 0.99999583 apart: no two of its
+/// points are 1 apart, by 4e-6, which is no rounding.
+#[test]
+fn a_bend_whose_ends_are_short_of_the_step_has_no_next_station() {
+    assert_eq!(
+        next_station(&circle(100.0), 0.0, 1.0, Some(1.0)),
+        Err(ChordStepError::PastEnd)
+    );
+}
+
+/// What is missing at the end is not weighed against the path's length: a quarter of a link left
+/// on a path 100000 long is no link, nor is one short by a ten-millionth.
+#[test]
+fn a_long_paths_last_link_is_as_long_as_the_others() {
+    let end = 100_000.0;
+    for s in [99_999.75, 99_999.000_000_1] {
+        assert_eq!(
+            next_station(&only_to(end), s, 1.0, Some(end)),
+            Err(ChordStepError::PastEnd),
+            "{s}"
+        );
+    }
+    assert_eq!(
+        next_station(&only_to(end), 99_999.0, 1.0, Some(end)),
+        Ok(end)
+    );
+}
+
+/// `next_station` moves no start: one past the end by the last bit is refused, where
+/// `chord_copies` starts its original at the end.
+#[test]
+fn a_start_just_past_the_end_is_refused_by_next_station_alone() {
+    let late = 1.0 + f64::EPSILON;
+    assert_eq!(
+        next_station(&only_to(1.0), late, 0.5, Some(1.0)),
+        Err(ChordStepError::PastEnd)
+    );
+    let open = ChordRun {
+        from: late,
+        end: Some(1.0),
+        ..run(0.5, 1)
+    };
+    assert_eq!(chord_copies(only_to(1.0), along_x(), &open), Ok(Vec::new()));
+}
+
+/// The last copy lies toward the start after it only where the path has one. Here the path runs
+/// along X and its last quarter turns up along Y, too short for a link: the last copy, at the
+/// corner, keeps the path's own direction there. Where the end is a link away but for rounding
+/// the last copy lies toward it, whatever the path's direction.
+#[test]
+fn the_last_copy_looks_ahead_only_to_a_whole_link() {
+    let (corner, end) = (99_999.75, 100_000.0);
+    let path = |d: f64| {
+        (0.0..=end)
+            .contains(&d)
+            .then(|| p(d.min(corner), (d - corner).max(0.0), 0.0))
+    };
+    let short = ChordRun {
+        from: corner - 1.0,
+        end: Some(end),
+        ..run(1.0, 2)
+    };
+    let copies = chord_copies(path, along_x(), &short).unwrap();
+    assert_eq!(copies.len(), 1);
+    assert!((copies[0].station - corner).abs() < 1e-9, "{copies:?}");
+    assert!(copies[0].turn.abs() < 1e-9, "{copies:?}");
+
+    let whole = ChordRun {
+        end: Some(0.3),
+        ..run(0.1, 3)
+    };
+    let up = |_: f64| Some(Vec3::new(0.0, 1.0, 0.0));
+    let copies = chord_copies(only_to(0.3), up, &whole).unwrap();
+    let turns: Vec<f64> = copies.iter().map(|c| c.turn).collect();
+    assert_eq!(turns, [0.0, 0.0]);
+}
+
+/// Two stations whose sum is past the largest double are halved between them, not past the end.
+/// The path stays at one point up to 1.5e308 and is a step away from there on.
+#[test]
+fn stations_too_large_to_add_are_still_halved_between() {
+    let (s, step, end) = (1.0e308, 0.6e308, 1.7e308);
+    let path = |d: f64| {
+        let x = if d < 1.5e308 { 0.0 } else { step };
+        (s..=end).contains(&d).then(|| p(x, 0.0, 0.0))
+    };
+    assert_eq!(next_station(&path, s, step, Some(end)), Ok(1.5e308));
+}
+
 /// (0,0) to (8,0) to (8,8) to (4,8), 20 long: the point 14 along, (8,6), is 10 from the start,
 /// though the points 10 and 20 along are both nearer than 10.
 #[test]

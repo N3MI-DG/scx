@@ -141806,8 +141806,11 @@ SolidCraft's `cad_geom::{path, chord_step, lean_geom}` at the pin 784a872481 ont
 - `scx_paths::chord_step` (new): `next_station`, `chord_copies`. The pin's eight parameters are a
   `ChordRun`; `orient` and its normal are one `turned_about`; its `Invalid` is `Spacing` or `Path`.
   Unlike the pin's, the path is never asked for a point past its `end` (the pin's first probe, a whole
-  step on, was); an end short of the step by the pin's allowance for rounding is the station. The
-  probes can step over a point the spacing away, in `chord_copies` as in `next_station`.
+  step on, was). An end nearer than the step is the station only when rounding accounts for what is
+  missing: the last-bit rounding of the stations, gathered copy by copy in `chord_copies`, and of the
+  distance between the two points. The pin's `beyond` (1e-5 of the end and 1e-6) is kept only for the
+  start a caller gives `chord_copies`, which moves it back to the end; `next_station` refuses any start
+  past the end. The probes can step over a point the spacing away, in `chord_copies` as in `next_station`.
 - An arc or helix that turns by 0 has no direction (`tangents`, `along`: `None`), and `of_sketch` gives
   no segment for an arc of sweep 0: `signum` had read a way from the zero's sign.
 - `scx_paths::lean_wall` (new): `LeanWall`, `turn_share`, `slid_off`, with `UnitVec3` directions.

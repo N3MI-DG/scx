@@ -13,6 +13,7 @@
 //! | `next_station`, `chord_copies`, `ChordCopy`, `ChordStepError` | the same names |
 //! | `chord_copies(.., normal, orient, from, step, n, end)` | [`ChordRun`]; `orient` and its normal are one `turned_about` |
 
+use scx_num::certified::UNIT;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -104,8 +105,9 @@ fn point_at(point: &impl Fn(f64) -> Option<Point3>, d: f64) -> Result<Point3, Ch
 /// down by up to [`BISECTIONS`] halvings. A straight line is never longer than the path, so it is at
 /// least `step` further on; from there the path is probed every `step / `[`PROBES_PER_STEP`] up
 /// to the first probe that far away, then bisected. `end` is the furthest an open path's points
-/// go and its last probe: `point` is never asked past it. An end that falls short of `step` by no
-/// more than the pin's allowance for rounding is the station.
+/// go and its last probe: `point` is never asked past it. An end nearer than `step` is the station
+/// only when rounding alone can account for what is missing: that of `s`, of `end` and of the
+/// distance between their points. An `s` past `end`, by however little, is refused.
 ///
 /// A path that comes `step` away and back within one probe is stepped over: the probes are the
 /// pin's sampling, not a proof that the station is the first.
@@ -121,6 +123,43 @@ pub fn next_station(
     step: f64,
     end: Option<f64>,
 ) -> Result<f64, ChordStepError> {
+    Ok(next_rounded(point, Station::given(s), step, end)?.at)
+}
+
+/// A station, and the most rounding can have moved it by.
+#[derive(Debug, Clone, Copy)]
+struct Station {
+    at: f64,
+    rounding: f64,
+}
+
+impl Station {
+    /// A station as its caller gives it: the double nearest the one meant.
+    fn given(at: f64) -> Self {
+        Self {
+            at,
+            rounding: UNIT * at.abs(),
+        }
+    }
+}
+
+/// The most rounding can move the distance between the points `a` and `b`, about `step` apart.
+/// Each coordinate is a double nearest the path's own; the differences, squares, sums and root
+/// of [`Point3::distance`] then move it by a share of at most 3.5 [`UNIT`], taken as 4.
+fn distance_rounding(a: Point3, b: Point3, step: f64) -> f64 {
+    let size = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
+    UNIT * size(a) + UNIT * size(b) + 4.0 * UNIT * step
+}
+
+/// [`next_station`] from a start that carries rounding of its own. The station found carries that
+/// on, with the last halving's width and the rounding of the distance it was found by.
+fn next_rounded(
+    point: &impl Fn(f64) -> Option<Point3>,
+    from: Station,
+    step: f64,
+    end: Option<f64>,
+) -> Result<Station, ChordStepError> {
+    let s = from.at;
     if !(step.is_finite() && step > 0.0 && s.is_finite()) {
         return Err(ChordStepError::Spacing);
     }
@@ -133,17 +172,20 @@ pub fn next_station(
     let probe = step / PROBES_PER_STEP as f64;
     let (mut lo, mut hi) = (s, up_to_end(s + step));
     let mut tries = 0;
-    loop {
-        let reached = away(hi)?;
+    let rounding = loop {
+        let there = point_at(point, hi)?;
+        let reached = there.distance(at);
+        let rounding = from.rounding + distance_rounding(at, there, step);
         if reached >= step {
-            break;
+            break rounding;
         }
         // An open path's points stop at its end, so none past it is any further away.
         if let Some(end) = end
             && hi >= end
         {
-            return if hi > s && step - reached <= end_allowance(end) {
-                Ok(end)
+            let last = Station::given(end);
+            return if hi > s && step - reached <= rounding + last.rounding {
+                Ok(last)
             } else {
                 Err(ChordStepError::PastEnd)
             };
@@ -154,20 +196,26 @@ pub fn next_station(
         if tries > MAX_REACH_STEPS * PROBES_PER_STEP {
             return Err(ChordStepError::TooTight);
         }
-    }
+    };
     for _ in 0..BISECTIONS {
-        let mid = 0.5 * (lo + hi);
+        let mid = lo.midpoint(hi);
         if away(mid)? < step {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    Ok(hi)
+    Ok(Station {
+        at: hi,
+        // two doubles side by side are at most twice the unit roundoff apart
+        rounding: rounding + 2.0 * UNIT * hi.abs(),
+    })
 }
 
-/// How far past an open path's `end` a station may come out by rounding (the pin's figures).
-fn end_allowance(end: f64) -> f64 {
+/// How far past an open path's `end` an original may be asked to start and still start at the end
+/// (the pin's figures, `beyond`). It is for the start a caller gives and for nothing else: no
+/// spacing is shortened by it.
+fn start_allowance(end: f64) -> f64 {
     end * 1e-5 + 1e-6
 }
 
@@ -179,8 +227,12 @@ fn end_allowance(end: f64) -> f64 {
 ///
 /// Each start is found by [`next_station`]'s probes, [`PROBES_PER_STEP`] a step, so where the path
 /// comes the spacing away and back between two probes that start is stepped over, and the copy and
-/// all after it lie further on. An open path is never asked for anything past its end; a first
-/// station past it by no more than the allowance for rounding is taken as the end.
+/// all after it lie further on. An open path is never asked for anything past its end.
+///
+/// The original's start is held to the path: one past the end by no more than the pin's allowance
+/// (`1e-5` of the end and `1e-6`) is moved back to the end. [`next_station`] moves no start, and
+/// refuses any past the end. Neither shortens a spacing: the last copy may start at an end nearer
+/// than the step only by what rounding can have gathered over the copies before it.
 ///
 /// # Errors
 ///
@@ -199,22 +251,22 @@ pub fn chord_copies(
         turned_about,
     } = *run;
     let from = match end {
-        Some(end) if from > end + end_allowance(end) => return Err(ChordStepError::PastEnd),
+        Some(end) if from > end + start_allowance(end) => return Err(ChordStepError::PastEnd),
         Some(end) if from > end => end,
         _ => from,
     };
     let mut starts = Vec::with_capacity(count.saturating_add(1).min(MAX_PREALLOCATED));
-    let mut s = from;
-    starts.push(s);
+    let mut s = Station::given(from);
+    starts.push(s.at);
     for _ in 1..count {
-        s = next_station(&point, s, step, end)?;
-        starts.push(s);
+        s = next_rounded(&point, s, step, end)?;
+        starts.push(s.at);
     }
     // The start after the last copy, which the last one lies toward, when the path has one.
     if turned_about.is_some()
-        && let Ok(after) = next_station(&point, s, step, end)
+        && let Ok(after) = next_rounded(&point, s, step, end)
     {
-        starts.push(after);
+        starts.push(after.at);
     }
     // The direction copy `i` lies along: to the next copy's start, else the path's.
     let along = |i: usize| -> Result<Vec3, ChordStepError> {
