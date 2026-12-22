@@ -3505,6 +3505,9 @@ pub(crate) struct Cap {
     /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
     /// edge.
     pub(crate) on: Option<FaceId>,
+    /// Whether the plane is a given one that is no face's ([`CapOn::Tangent`]): the rails then
+    /// cross it off the vertex's own station.
+    pub(crate) tilted: bool,
     /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
     /// `PF934`): set only by [`crate::free_cap::two_caps`], on each of two rounds that end
     /// apart whose cap has a flush wall (rows `PF993`, `PF1018`). `None` for every other cap.
@@ -3547,7 +3550,9 @@ pub(crate) enum CapOn {
     End(EndPlane),
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
-    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`). A straight edge's only.
+    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
+    /// supports' side edges ([`crate::free_cap::side_line_plane`], row `PF6385`). A straight
+    /// edge's only.
     Tangent(Vec3),
 }
 
@@ -4710,6 +4715,7 @@ pub(crate) fn cap_by(
             CapOn::End(p) => Some(p.face),
             CapOn::Square | CapOn::Held | CapOn::Tangent(_) => None,
         },
+        tilted: matches!(on, CapOn::Tangent(_)),
         wall: None,
         sides,
         retried: {
