@@ -144744,3 +144744,21 @@ Slow-downs: none.
   `a_far_weighted_chain_is_not_moved_past_its_gap_by_raising_its_degree`,
   `a_short_first_span_before_a_knot_of_full_multiplicity_takes_the_whole_bend` (the limitation, in PF6270's notes above).
 - sampled: none new. retries: none.
+
+
+## PF5863 as built (12-22): a moved revolved face is fitted over all it is used on
+
+- A face read as a revolution is offset by offsetting its meridian. That offset is a fit over the face's own range. Moved in, the face runs
+  on past its old ends to a neighbour that stays, and there the fit's own polynomial was continued: 1.38e-5 off the exact offset at 0.30
+  and 7.69e-5 at 0.50 on a parabola arc's wall, against a zone of 1e-5, with a bound that covered the old range only.
+- `scx_surface::continued_along_meridian` continues the generator first, which is exact, by the margins past the meridian's ends.
+  `scx-offset` `meet_revolved` then fits its offset over all of it, so the certified bound covers the part used. The sides the turn ends at
+  are continued after, as before: those rows are circular arcs.
+- The continuation goes only as far as the offset is proved regular and both meridians clear of the axis, in steps halved down to 2^-10 of
+  the way. So a margin wider than the edge needs refuses nothing that built (row PF1737's spheroid bore), and an edge that needs more
+  finds the net ends short and is refused as a gap.
+- Different from the pin on purpose: it continues the offset Ruled (`bug:offset-face-continued-ruled-past-unmoved-neighbour`, D84).
+- tests: `a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends`, at 0.25, 0.30, 0.40 and 0.50: distances read past
+  both ends of the arc, and the volume by closed form.
+- sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over the continuation too.
+- Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's.
