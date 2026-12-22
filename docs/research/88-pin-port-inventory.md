@@ -144884,12 +144884,23 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
 - Which arc: a piece is kept only where both rail ends, the new corners on the side edges, lie on it, and only between them.
   A second branch in the box holds neither.
 - The pin's `calc_end_edge_geom` marches the end edge with no box of the face.
-- Not held: an arc past the end of a net. A net twin may end at its face's own edge (a cone's does); the net is not run on for
-  the arc, and the end is refused as before (t2's 1222iG: a continuation has to be certified regular and connected up to the
-  rib first). A concave blend's end (`fills`, PF3215) keeps its rule.
+- A net twin may end at its face's own edge (a cone's does), below the arc. It is run on past that side (`run_on`), all the sides the
+  arc and the rail ends pass (`end_box` too) together, over one box; how far is only a search. The proof is on the net the face takes,
+  after the last rib, over every rib cut on it (`run_on::one_sheet`, `Insert::one_sheets`): regular past the old domain; about each
+  rib's box a larger convex one mapped one to one (the symmetric part of the partials' matrix positive definite over a tiling);
+  what the rib's box holds past the old domain clear of the rest of that box and of the other ribs' parts. That net is read off the
+  face itself. A direction it repeats along is not continued and keeps its period, and a rib may cross the seam there: boxes are taken
+  whole periods over. Only where the net's two end rows are the same to the bit (points, weights and `w P`) and the period is exactly the domain's length (`wraps`):
+  a period is recorded within rounding too, and across such a cut the net jumps, so there the cut is an end. The ends continued have to be clamped, so the old patch is the same bit for bit. Each rib's records carry both
+  nets' distances from the exact continuation (`charge_grown`, PF6348), and with them stay within the zone. An arc not proved so is
+  refused, `RibNeedsGeneral`. 512 boxes a question at most, counted before they are placed; the stop is polled at each.
+- Not held: a concave blend's end (`fills`, PF3215) keeps its rule. A net that closes on itself without repeating (a cone's or a
+  sphere's twin) has a seam in `u` its end pieces are carried past: the part of an arc written there lies over the net's other end,
+  which the proof reads as another place of the face, so where another rib runs the net on that part is refused, `RibNeedsGeneral`, in
+  both modes.
 - Tests: `scx-blend` `sphere_box_upright_chamfer`, on both forms and in both modes at the volume's closed form or integral, Full
-  clean: the lab's box; the same turned onto the sphere's seam; 6 x 4; a box on a cone (hyperbolas; its net twin refused); a post across a ball's
-  cavity, both ends on one face, so two branches lie in each end's box; an arc 0.354 from the pole, clear of the
+  clean: the lab's box; the same turned onto the sphere's seam; 6 x 4; a box on a cone (hyperbolas, past the end of its net twin), and turned onto the cone's seam
+  (the three uprights clear of the seam; all four as made, refused on nets); a post across a ball's cavity, both ends on one face, so two branches lie in each end's box; an arc 0.354 from the pole, clear of the
   seam. An arc through the pole, or beside it across the net's seam, is only held to be right where it builds.
 - sampled: no new site. retries: none new (the march after a refused cut is as before).
 ## PF6777 as built, slice 1 (12-22, area-lab-side-edges-1): a round ends on a curved underside, its outline split
