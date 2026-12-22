@@ -654,7 +654,9 @@ impl Spine {
 ///
 /// `None` where the degree is under two, `at` is not inside or at an end of the domain, the
 /// knot is a break already (multiplicity over `p` inside the domain), the span on `side` is
-/// empty, or the move is zero or passes `most` over that one span.
+/// empty, or the move of the control points is zero, passes `most` or is not finite. That is
+/// read from the points as moved, not from `D`: a rational curve's neighbour of the joint
+/// goes where the derivative puts it, by `w_k / w_nb` times what `D` gives there.
 fn tangent_end(
     n: &scx_nurbs::NurbsCurve<3>,
     at: f64,
@@ -752,8 +754,15 @@ fn tangent_end(
                 &knots.iter().map(|&u| share(u)).collect::<Vec<_>>(),
             )
         };
-        moved = moved.max((new - was).length());
+        let step = (new - was).length();
+        if !(step.is_finite() && step <= most) {
+            return None;
+        }
+        moved = moved.max(step);
         *q = new.to_array();
+    }
+    if moved <= 0.0 {
+        return None;
     }
     let weights = faded.weights().map(<[f64]>::to_vec);
     let out = scx_nurbs::NurbsCurve::new(faded.knot_vector().clone(), points, weights).ok()?;
@@ -1067,6 +1076,62 @@ mod tests {
                 let speed = j.d[0].length();
                 let bend = j.d[0].cross(j.d[1]).length() / (speed * speed * speed);
                 assert!((bend - 1.0).abs() < 0.02, "{t}: {bend}");
+            }
+        }
+    }
+
+    // The segment from (0, 0) to (3, 0) as one cubic with evenly spaced controls and weights
+    // falling tenfold from one to the next, met at its heavy end by a line through the origin
+    // turned 1e-5 rad. The derivative there is 3 * 0.1 * (1, 0, 0), so turning it moves the
+    // next control 1e-5 / 0.3 * 0.3 = 1e-5, ten times what the fading cubic has there (a third
+    // of the derivative's difference, 1e-6). The control's basis function is 3/8 at
+    // t = 10/11, so the curve itself would move 3.75e-6: with a gap of 2e-6 the piece is left as
+    // it is, run forwards or backwards, past the spine's top or its bottom; with one of 1.1e-5 it
+    // is turned, moved by 1e-5.
+    #[test]
+    fn a_rational_piece_is_not_moved_past_its_gap_by_its_weights() {
+        let kv = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let kv = kv.unwrap();
+        let points = [0.0, 1.0, 2.0, 3.0].map(|x| [x, 0.0, 0.0]);
+        let weights = [1.0, 0.1, 0.01, 0.001];
+        let piece = |backwards: bool| {
+            let (mut p, mut w) = (points.to_vec(), weights.to_vec());
+            if backwards {
+                p.reverse();
+                w.reverse();
+            }
+            let n = scx_nurbs::NurbsCurve::new(kv.clone(), p, Some(w)).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (sn, c) = scx_num::fmath::sin_cos(1e-5);
+        for after in [true, false] {
+            // travelling towards the piece past the top, away from it past the bottom
+            let along = Vec3::new(c, sn, 0.0) * if after { 1.0 } else { -1.0 };
+            let line = Line::new(Point3::ORIGIN, along).unwrap();
+            for backwards in [false, true] {
+                let what = format!("after {after}, backwards {backwards}");
+                let at = if backwards { 1.0 } else { 0.0 };
+                // whether the piece's parameter grows away from the joint
+                let forward = !backwards;
+                let joined = |gap: f64| {
+                    Spine::from(Curve::Line(line))
+                        .joined(after, 0.0, piece(backwards), at, forward, gap)
+                        .unwrap()
+                };
+                let tight = joined(2e-6);
+                assert_eq!(
+                    tight.clone().tangent_at_last_joint(after),
+                    (tight, 0.0),
+                    "{what}"
+                );
+                let (s, moved) = joined(1.1e-5).tangent_at_last_joint(after);
+                assert!((moved - 1e-5).abs() < 1e-9, "{what}: {moved}");
+                let [below, above] =
+                    [Approach::Below, Approach::Above].map(|side| s.jet::<1>(0.0, side).d[0]);
+                assert!(
+                    (below - above).length() < 1e-14,
+                    "{what}: {below:?} {above:?}"
+                );
             }
         }
     }
