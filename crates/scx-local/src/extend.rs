@@ -407,7 +407,9 @@ pub fn extend_sheet(
     };
     // The edge moved the distance all along, where one step of the surface past it is not one
     // distance; what stopped that, where it does not build.
-    let (offset, missed) = if curved::steps_unevenly(sheet, &picked, band, how)? {
+    let (offset, missed) = if !crate::LOOK_MIDDLE.load(core::sync::atomic::Ordering::Relaxed)
+        && curved::steps_unevenly(sheet, &picked, band, how)?
+    {
         match x.all_along(&picked, proofs, how, cx)? {
             Ok(made) => (Some(made), None),
             Err(why) => (None, Some(why)),

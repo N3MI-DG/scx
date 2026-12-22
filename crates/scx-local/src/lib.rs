@@ -44,6 +44,8 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+#[doc(hidden)]
+pub static LOOK_MIDDLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 mod beyond;
 pub mod blend;
 mod crevice;

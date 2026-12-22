@@ -2790,3 +2790,295 @@ fn an_edge_moved_past_its_centre_across_a_loft_grows_at_its_middle_and_says_so()
     assert!(rel(area, 420.850_867_663_091_8) < 1e-7, "{area}");
     assert_eq!(class(&out.body), Class::Sheet);
 }
+
+/// The dome: a sphere's quarter to latitude 60 degrees as `kind`, and the surface's box.
+fn dome_of(kind: &str) -> (Surface, Extent2d) {
+    use std::sync::Arc;
+    let ball = Sphere::new(plain(), mm(4.0), Sense::Forward).unwrap();
+    let (lo, hi) = (
+        ball.from_step(Point2::new(0.0, 0.0)),
+        ball.from_step(Point2::new(PI / 2.0, PI / 3.0)),
+    );
+    let bx = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+    if kind == "a-sphere" {
+        return (Surface::Sphere(ball), bx);
+    }
+    if kind == "b-exact" {
+        let n = ball.to_nurbs(&bx).unwrap();
+        let d = n.domain();
+        return (Surface::Nurbs(Arc::new(n)), d);
+    }
+    let (nu, nv) = (9_u32, 7_u32);
+    let us: Vec<f64> = (0..nu).map(|i| f64::from(i) / f64::from(nu - 1)).collect();
+    let vs: Vec<f64> = (0..nv).map(|i| f64::from(i) / f64::from(nv - 1)).collect();
+    let mut pts = Vec::new();
+    for &u in &us {
+        for &v in &vs {
+            // speed across the edge at u = 0: 1 + k of the even one's
+            let k = match kind {
+                "c-even" => 0.0,
+                "d0-uneven-same-on-every-row" => 0.6,
+                _ => 0.6 * (2.0 * v - 1.0) * (2.0 * v - 1.0) - 0.3 + 0.3 * v,
+            };
+            let a = PI / 2.0 * (u + k * u * (1.0 - u));
+            let b = PI / 3.0 * v;
+            pts.push([
+                4.0 * fmath::cos(b) * fmath::cos(a),
+                4.0 * fmath::cos(b) * fmath::sin(a),
+                4.0 * fmath::sin(b),
+            ]);
+        }
+    }
+    let grid = scx_nurbs_surface::Net::new(nu as usize, nv as usize, pts).unwrap();
+    let n = scx_nurbs_surface::fit::interpolate(&grid, &us, &vs, (3, 3)).unwrap();
+    let d = n.domain();
+    (Surface::Nurbs(Arc::new(n)), d)
+}
+
+fn dome_look(kind: &str, d: f64) {
+    let (s, bx) = dome_of(kind);
+    let mut set = scx_brep::op::Settings::new();
+    set.disable_geometry_promotion = true;
+    let doc = doc();
+    let mut off = 0.0_f64;
+    for i in 0..=60 {
+        for j in 0..=60 {
+            let uv = Point2::new(
+                bx.x_min() + (bx.x_max() - bx.x_min()) * f64::from(i) / 60.0,
+                bx.y_min() + (bx.y_max() - bx.y_min()) * f64::from(j) / 60.0,
+            );
+            off = off.max((s.point(uv).distance(Point3::ORIGIN) - 4.0).abs());
+        }
+    }
+    let (b, side) = {
+        let (mut scr, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let cx = &mut scx_brep::op::Cx::new(&doc, &set, &mut scr, &stop, &scx_brep::op::NoTrace);
+        let b = face(&s, &Bound::Box(bx), cx).unwrap().body;
+        let m = s.point(Point2::new(bx.x_min(), 0.5 * (bx.y_min() + bx.y_max())));
+        let e = edge_through(&b, [m.x, m.y, m.z]);
+        (b, e)
+    };
+    let len = |c: &scx_curve::Curve, a: f64, z: f64| {
+        let n = 4000;
+        let at = |i: i32| c.point(a + (z - a) * f64::from(i) / f64::from(n));
+        (0..n).map(|i| at(i).distance(at(i + 1))).sum::<f64>()
+    };
+    println!(
+        "DOME {kind} d {d}: off the ball by {off:.2e}, area before {:.6}",
+        total_area(&b)
+    );
+    for middle in [false, true] {
+        let rule = if middle { "middle" } else { "all along" };
+        scx_local::LOOK_MIDDLE.store(middle, core::sync::atomic::Ordering::Relaxed);
+        let (mut scr, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let cx = &mut scx_brep::op::Cx::new(&doc, &set, &mut scr, &stop, &scx_brep::op::NoTrace);
+        let out = match extend_sheet(&b, &[side], mm(d), Continuation::Natural, cx) {
+            Ok(o) => o,
+            Err(err) => {
+                println!("DOME {kind} d {d} {rule}: REFUSED {err:?}");
+                continue;
+            }
+        };
+        let o = &out.body;
+        println!(
+            "DOME {kind} d {d} {rule}: BUILT area {:.6} faces {} edges {} warnings {:?}",
+            total_area(o),
+            o.faces().count(),
+            o.edges().count(),
+            out.report.warnings
+        );
+        for e in o.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let (a, z) = (interval.min(), interval.max());
+            let new = e.id() == side;
+            println!(
+                "DOME   edge {:?}{} length {:.6}",
+                e.id(),
+                if new { " NEW" } else { "" },
+                len(curve, a, z)
+            );
+            if !new {
+                continue;
+            }
+            let up = curve.point(a).z < curve.point(z).z;
+            for (name, f) in [("base", 0.0), ("middle", 0.5), ("top", 1.0)] {
+                let f = if up { f } else { 1.0 - f };
+                let p = curve.point(a + f * (z - a));
+                // unwrapped past half a turn: the way is against y first
+                let turn = |y: f64, x: f64| {
+                    let t = fmath::atan2(-y, x);
+                    if t < 0.0 { t + 2.0 * PI } else { t }
+                };
+                let rho = p.x.hypot(p.y);
+                println!(
+                    "DOME     {name}: ({:.5}, {:.5}, {:.5}) radius {:.5} | square to the old edge {:.5} | round the axis {:.5}",
+                    p.x,
+                    p.y,
+                    p.z,
+                    p.distance(Point3::ORIGIN),
+                    4.0 * turn(p.y, p.x.hypot(p.z)),
+                    rho * turn(p.y, p.x)
+                );
+            }
+        }
+        // the grown surface's own length across, from the old side to the new
+        for f in o.faces() {
+            let Surface::Nurbs(n) = f.surface() else {
+                continue;
+            };
+            let dom = n.domain();
+            if dom.x_min() >= bx.x_min() {
+                println!(
+                    "DOME   surface box u from {} (old {})",
+                    dom.x_min(),
+                    bx.x_min()
+                );
+                continue;
+            }
+            for (name, v) in [
+                ("base", bx.y_min()),
+                ("middle", 0.5 * (bx.y_min() + bx.y_max())),
+                ("top", bx.y_max()),
+            ] {
+                let at = |i: i32| {
+                    f.surface().point(Point2::new(
+                        dom.x_min() + (bx.x_min() - dom.x_min()) * f64::from(i) / 4000.0,
+                        v,
+                    ))
+                };
+                let l: f64 = (0..4000).map(|i| at(i).distance(at(i + 1))).sum();
+                println!(
+                    "DOME   surface across at the {name}: {l:.5} (box u from {:.5})",
+                    dom.x_min()
+                );
+            }
+        }
+    }
+}
+#[test]
+fn zz_dome_01() {
+    dome_look("a-sphere", 1.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_02() {
+    dome_look("a-sphere", 3.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_03() {
+    dome_look("a-sphere", 6.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_04() {
+    dome_look("a-sphere", 6.28);
+    panic!("look");
+}
+#[test]
+fn zz_dome_05() {
+    dome_look("a-sphere", 6.3);
+    panic!("look");
+}
+#[test]
+fn zz_dome_06() {
+    dome_look("b-exact", 1.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_07() {
+    dome_look("b-exact", 3.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_08() {
+    dome_look("b-exact", 6.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_09() {
+    dome_look("b-exact", 6.28);
+    panic!("look");
+}
+#[test]
+fn zz_dome_10() {
+    dome_look("b-exact", 6.3);
+    panic!("look");
+}
+#[test]
+fn zz_dome_11() {
+    dome_look("c-even", 1.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_12() {
+    dome_look("c-even", 3.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_13() {
+    dome_look("c-even", 6.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_14() {
+    dome_look("c-even", 6.28);
+    panic!("look");
+}
+#[test]
+fn zz_dome_15() {
+    dome_look("c-even", 6.3);
+    panic!("look");
+}
+#[test]
+fn zz_dome_16() {
+    dome_look("d0-uneven-same-on-every-row", 1.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_17() {
+    dome_look("d0-uneven-same-on-every-row", 3.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_18() {
+    dome_look("d0-uneven-same-on-every-row", 6.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_19() {
+    dome_look("d0-uneven-same-on-every-row", 6.28);
+    panic!("look");
+}
+#[test]
+fn zz_dome_20() {
+    dome_look("d0-uneven-same-on-every-row", 6.3);
+    panic!("look");
+}
+#[test]
+fn zz_dome_21() {
+    dome_look("d-uneven-along-the-edge", 1.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_22() {
+    dome_look("d-uneven-along-the-edge", 3.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_23() {
+    dome_look("d-uneven-along-the-edge", 6.0);
+    panic!("look");
+}
+#[test]
+fn zz_dome_24() {
+    dome_look("d-uneven-along-the-edge", 6.28);
+    panic!("look");
+}
+#[test]
+fn zz_dome_25() {
+    dome_look("d-uneven-along-the-edge", 6.3);
+    panic!("look");
+}
