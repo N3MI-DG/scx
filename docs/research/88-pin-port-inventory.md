@@ -145999,3 +145999,20 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
+
+## PF6918 as built (12-22): a foot box narrower than its proof's rounding is given room
+
+- **The dependence.** `Search::feet` (`scx-surface` `nurbs_hits.rs`) cuts a range of the curve into pieces and looks for each piece's
+  foot in the box proved for the range. Where the curve runs along a parameter line that box is as narrow across it as
+  its proof's rounding. A piece whose own enclosures round wider has no Krawczyk image strictly inside it, however short the piece, and
+  the search ended undecided. That it seldom happened was luck: the boxes were usually wider than they had to be.
+- **The fix.** `Search::foot_roomy`: where neither the box nor its image met with it proves the foot, the same certified test is asked over
+  the hull of the box and its image, grown each way by the image's width. It proves one foot there for each `t` of the piece.
+  The room holds the box and the box holds a foot of each `t`, so it is the same foot. One box, stated up front from an image
+  already taken; the piece goes on in it.
+- **Checked.** A flat net off the origin with a line along `u`: the box 2e-15 wide proves nothing for pieces from 0.1 to 1e-14 long, the box
+  with room proves every one. With slice 1 of `PF6275`'s other sum taken from the span's end on, not one length past it (a trial, not
+  kept), the full suites had failed 14 unit tests and 6 difftests; with this fix they fail one, `one_wing_straight_and_one_out`,
+  which stands at its work limit (row `PF6926`).
+- perf: one more image and proof for a piece whose box proves nothing, in place of cutting it to the rounding.
+- sampled: none. retries: none (a refinement: one box, the same test). pin-shape: none; the pin does not prove feet.
