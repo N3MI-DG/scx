@@ -146625,3 +146625,57 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   (`a_lune_to_a_pole_known_from_samples_is_not_settled`, asked of the assembler: a file with such a row waits for its pcurves). Where one is not proved the lune is not settled, and stands as written.
 - sampled: none.
   retries: none. slow-downs: +0.15 % on right files (400 half vases in one file: 128.31 G to 128.50 G instructions). Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.
+
+
+## PF6216 as built (12-22, area-hole-rim-d-3 to e-1): a held chamfer round a rim past the break-out
+
+- Case: `hole_rim_over_round`, R 10, chamfer 10 pi / 3 and wider. The foot on the round reaches the round's
+  lower end and the hole breaks out through the block's bottom-left edge. scx refused (`blend_unrolled`), as the
+  pin does (`NoRoom`). The chamfer is built and cuts that edge in two: one closed solid.
+- Round a closed chain the plan continues every face of the links, not only the one along the chain
+  (`plan_body`), so the round's rail runs on on its cylinder as the wall's runs on below the bottom. The crease
+  trim then cuts the sheet at the bottom and the round, by row `PF5366`'s route (`insert::leaves_closed_not_line`) as
+  it stood: the rails run off the wall, a face of every link.
+- `Tracer::in_wedge` asks that the tangent lines at the feet keep crossing on one side. That belongs to setbacks,
+  which are measured from where those lines meet. A chamfer held from the edge (`Size::Chords`) measures each foot
+  from the edge along its own face, so its feet may turn through parallel, as they do here at the round's end.
+- What it does need is that the wedge at the edge never turns over. `wedge::keeps_side` proves that along the edge
+  once per run. A crease that closes at a vertex passes by its slope (`Sides::closing`): the product is proved
+  monotone on the end's piece and nonzero at its inner end, so a turn can only lie toward the vertex. Every point of
+  the stretch it could turn over must be proved nearer than the body's zone to the vertex itself, the curve's end's
+  distance from it included. A longer one, or one as long, is refused.
+- Past an end of the edge, `wedge::PastEnd` proves it outward from the end, on the faces the sections start on
+  there: the next link's where the run rolled off it, else the edge's own carried on, whose surface the spine may
+  leave. A start is the root of the section's own equations: the point of the face in the station's plane at `tau = 0`
+  of the graph its length is read on (`section_arc`), `(S - c) . D = 0` and `(S - c) . (F - c) = 0`, `F` the run's foot.
+  On a face rolled off, which holds the spine, it is the foot along the normal, `(S - c) . S_i = 0`. The equations are
+  the same in every piece; only the box and the preconditioner change. Each root starts from the face's own use at the
+  vertex and is followed in overlapping Krawczyk boxes (`Foot::follow`), each holding the piece before's root, so a
+  face that passes the edge twice is read on the right sheet. What is not proved is refused (`LeavesWedge`).
+- The face a section starts on is the first lead that holds, as the station reads it. It must be one lead over the
+  whole stretch (`trace::one_lead`); a switch is refused.
+- Neither proof looks at the chord: row PF6641 does (`Blend::chord_crosses`), on this row's runs as on any.
+- The march asks PF6641's chord as it goes (`Tracer::chords_clear`), at each knot while both rails are proved on their
+  faces; `chord_clear` reads the knots left. A roll-on piece is read whole by its caller, which knows the face rolled off.
+  On a top that hangs over the valley a chamfer of 16 crossed its chord and was then followed to a limit point of its
+  sections (the foot's rate 233 mm to a unit of the spine at t 2.5855, the face's section there 93 degrees to the chord,
+  by hand): 16,600 spans down to a step of nothing. It is refused at the first crossed knot instead.
+- Past the edge's end a sampled march proves the wedge of the span it keeps (`Tracer::held`), as `Foot::follow` reads the
+  feet as far round as the span's deviation. Asked of a span still to be halved, 0.014 off for a chamfer of 0.01
+  (`loft_bottom_loop_bevel`), it refused, and the refusal was read as the rail running out short of its mitre.
+- A trace that goes on from a run's end reads the wedge behind it from that run's spans (`Tracer::held_before`), and
+  refuses unless they end at its first knot with the same feet (`Tracer::ends_at`).
+- The 3e-6 to 4e-6 mm3 left against the truths is the fit's. At a document resolution of 1e-5, 1e-6 and 1e-7 the
+  10.5 chamfer stands 3.1e-6, 3e-7 and 2e-9 off, the 12 one 4.4e-6, 4.6e-7 and 2.1e-7 (the integrator's own last
+  change there is 3e-8), and the built net 1.2e-6 and 1.2e-7 mm at most off the exact chords. The volume's asked
+  accuracy, 1e-6 to 1e-13, moves no digit.
+- Cost (op only, instructions, release, one core, against PF6641 on the same main): R 10, sizes 0.5 and 8: Sample 1.7 and
+  2 % more, Prove 25 and 23 %; 9.8: 4 and 14 %; 10.4: 12 and 11 %; R 8 at 9: 4 and 12 %. Past the break-out, refused before:
+  10.5 7.5 G to 14.0 G Sample, 6.9 G to 14.8 G Prove. Nearly all of it is `wedge::keeps_side`, 1.3 G under Prove at 8, in the
+  control hull of a charted curve (`OnChart::hull_local`, row PF6293). On a main before that row the same proof's whole cost was
+  2 to 5.4 % of Prove; the change was not bisected.
+- Truths: a second section integrator, given with the pin's refusals in docs/12
+  `rim-chamfer-past-the-wall-foot-refused`.
+- Not built: d 10 exactly (PF5548), the NURBS twin past the break-out, and R 8 where the foot crosses the round's
+  smooth seam onto the left face.
+- sampled: none new. retries: none.

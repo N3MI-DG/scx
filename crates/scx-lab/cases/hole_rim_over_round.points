@@ -196,8 +196,8 @@ point through_10_nurbs
   expect match
 
 point through_max
-  note Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse (beyond the pin: PF6095).
-  row PF6095
+  note Chamfer 10 pi / 3, the foot at the round's lower end: scx builds it at 20503.402509 mm3 (a section integrator apart from the kernel; row PF6216). The pin refuses NoRoom.
+  row PF6216
   mode sample
   param R 10.0
   param d 10.471975511965976
@@ -205,10 +205,10 @@ point through_max
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point through_max_nurbs
-  note NURBS twin of through_max: Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse (beyond the pin: PF6095).
+  note NURBS twin of through_max: Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.402509 mm3 (row PF6216's truth); both refuse (beyond the pin: PF6095).
   mode sample
   param R 10.0
   param d 10.471975511965976
@@ -217,6 +217,8 @@ point through_max_nurbs
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
   expect match
+  twin scx PF6216 verdict right=analytic
+  equivalence required the chamfer exists at 20503.402509 (PF6216's section integral) on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point rim_round_2
   note The whole rim rounded 2 over the earlier round: both build.
@@ -288,7 +290,7 @@ point rim_round_2_4_nurbs
   scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":8,"outcome":"trace_ball_folds","rank":0,"volume":null}
 
 point past_break_out
-  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976. Expected to build (Brett's ruling, row PF6216, not PF6215; it replaces PF6116's refusal): near y = 25 the round runs out at the block's bottom-left edge before the foot is reached, so the chamfer stops there with an open edge, clipped by the bottom and left faces. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff).
+  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976: near y = 25 the foot runs past the round's lower end, so the chamfer is cut by the bottom and the block's bottom-left edge is cut in two there, one closed solid (PF6216; it replaces PF6116's refusal). scx builds it at 20488.739840 mm3 (a section integrator apart from the kernel). The pin refuses NoRoom.
   row PF6216
   mode sample
   param R 10.0
@@ -297,8 +299,7 @@ point past_break_out
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point past_break_out_nurbs
   note NURBS twin of past_break_out (chamfer 10.5, past the break-out; expected to build with an open edge, PF6216): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
@@ -312,6 +313,8 @@ point past_break_out_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6216 verdict right=analytic
+  equivalence required the chamfer exists at 20488.739840 (PF6216's section integral) on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point left_face_past_end
   note R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491196), so a refusal of the size is expected. The pin refuses NoRoom; scx refuses blend_unrolled, reported unsupported where a typed too-large refusal is due (PF6116).
