@@ -144698,6 +144698,93 @@ Slow-downs: none.
 - Cost, measured as PF6377's, moved 0.2 past the ridge: the recess as a ring in the chamfer 43.1M (Sample) and 41.9M (Prove), beside a
   second recess 83.1M and 81.2M. Main refuses both, at 4.7M and 5.2M. The pin's cost of refusing was not measured. A chamfer no
   recess touches (1.12M) and one that notches a recess (2.64M) cost what they do without this row.
+
+
+## PF6609, PF6656, PF6243 as built (12-22): each mixed corner rolls its ball or is refused by name
+
+- Corner: one convex ball round between two concave ones of one radius, the concave two sharing a face (the floor). A post on a
+  plate or a sphere, its uprights and its junction rounded in one blend. The rounded solid is the uprights rounded first, then the
+  junction's ball rolled on round them.
+- Before: the pin's one-pass concave N x N patch served every floor but an analytic one bending both ways. Off three stored planes
+  that patch is tangent to its neighbours and is not the ball: on a flat floor stored as a net 2286.256690 for 2286.215939, and
+  2237.508907 for 2234.629532 with uprights 2.9, clean in both modes. One unequal corner also sent every other corner of the plan
+  back to it.
+- Rule now (`corner::saddle::rolled`), corner by corner: a corner of one ball radius takes the two passes, whatever its floor is made
+  of. The one pass stays only where it is known to be the ball's own ring torus (`one_pass_rolls`): three stored planes, the convex
+  edge square to the floor, `R` below the fold. A net is never recognized as a plane; it takes the two passes.
+- What goes first: the convex rounds joined at their vertices, whole. A group that also ends on a corner of another kind (two concave
+  radii) can go neither first nor second, and is refused (`RollRefusedWhy::Shared`).
+- Room is read off the body the first pass built (`insert::room_left`): each edge beside the corner keeps a piece longer than ten
+  tolerances, by a lower bound (chords, less the piece's recorded accuracy at both ends). This is what the second pass has to roll
+  along, not a check of the result. Either side of the threshold is safe: longer, the second pass builds the ball or refuses; shorter, the
+  blend is refused (`NoRoom`). The one pass is not tried after it, so the bound's error picks no other solid.
+- `NoArc`: the first pass built and each edge kept its piece, but no run of edges between the convex round and the floor joins them.
+  A first pass that refuses, an undecided intersection included, returns its own refusal, never `NoRoom` or `NoArc`.
+- Two concave radii at a corner: no ball of one radius fits, so the body has no true volume. The corner keeps the pin's patch, which
+  is a blend tangent to its three rounds and not a rolled ball: asked 1 and 0.8, its radius misses by up to 0.21. The equal
+  corners beside it are the ball.
+- PF6243, a cylinder floor: the mirrored ring's body is 24288.819661858600 by an independent integral (line and surface, 16 to 40
+  Gauss points agreeing to 1e-13); the two passes give 24288.819661859856, the one pass gave 24290.584859027 and the pin
+  24291.623298279. `pt-8d024e2f5657e09f` is the same body and call, so it moves from differs 1e-4 to 1e-3 of the pin.
+- Twins that differ. (1) `Shared` on a flat floor: stored planes build, since each equal corner is right in one pass; the net is refused.
+  (2) Between 5e-5 and 7e-5 of room left, a stored plane past the fold builds (its room is in closed form, with no accuracy
+  to take off) and the net is refused; below the fold stored planes build with less.
+- The proved contact search (`corner::rolled_contact`, fc0b47fde5) is gone: it chose between two solids, and no choice is left.
+- Main (a2eb53858b's fork point 43f50e0f71) against this, 6 x 6 post, all radii 1 unless said; "off" is how far the asked ball misses
+  the floor or the post at the worst corner point. Every build is without findings unless said.
+
+| case | main | off | now | off |
+|---|---|---|---|---|
+| plate, net, Prove / Sample | 8497.106246 | 3.6e-2 | 8497.065495 (closed form) | 7e-8 |
+| plate, leaning 0.2 rad, planes | 8497.647727 | 0.14 | 8497.354192 | 3e-15 |
+| plate, leaning, net | 8497.660625 | 0.15 | 8497.354192 | 2e-6 |
+| sphere 12, net, Prove / Sample | 7635.707021 / 7635.794908 | 0.04 / 0.13 | 7635.681110 / 7635.681105 | 1e-6 |
+| cylinder 12, analytic | 13966.795545, 4 findings | 0.58 | 13966.137603 | 9e-8 |
+| cylinder 12, net, Prove / Sample | 13966.376211 / 13966.445336 | 0.14 / 0.19 | 13966.137603 / 13966.137598 | 1e-6 |
+| cylinder 12, leaning, analytic | 13965.453132, 4 findings | 0.60 | 13964.781878 | 1e-7 |
+| half disc on a wall, analytic | 1668.318023 | 0.13 | 1668.069744 | 3e-15 |
+| disc segment near a graze, analytic | invalid, 10 findings | - | 6016.576265 | see note |
+| disc segment near a graze, net | refused | - | 6016.576264 | 7e-8 |
+
+  Note: on the analytic segment the reading stepped over the torus's seam, so its ball was not read there; its volume is the net's.
+- Builds of main refused now; in each, main's equal corners were not the ball: `Shared` on a net plate (8492.268167), a leaning plate, analytic
+  and net (8492.381819, 8492.400090), a sphere's net (7631.057467, 7631.101429) and a cylinder's net (13961.676239, 13961.712804);
+  the half disc's net under Sample (1668.453554 for 1668.069744; its second pass finds a rib that ends at no rail's end). No build that
+  was right is among them.
+- Refused under `Prove` on nets, main read on the same bodies. The 6 mm post on a sphere of 10, all equal (the stations' planes fold,
+  row PF6099): main 4306.552206120, clean, for 4306.534891833, its ball 0.031 off. The same post with one junction side 0.8: main
+  4306.417044480, clean; no true volume, but its two equal corners are 0.031 off, so they are not the ball either. The post with one flat
+  (a knot line crossed): main refuses it the same way, and under `Sample` too, where it now builds 4326.664770869 for 4326.664771673. No
+  right body is lost.
+- The cylinder's nets under `Prove` leave 2 pairs undecided in the full check (nothing found wrong; the volume is 3e-7 from the analytic
+  body's). Each is an upright's round and the corner's round rolled along it, at two of the four corners. The two are tangent all along
+  the rail they share, and the intersector stops there with a cell of 9e-6, under the resolution, neither proved apart nor free of a
+  crossing (`SsiError::Unresolved`): on the rail, 0.0045 to 0.057 from its lower end. The other two corners, rails split alike, are
+  decided. Main's patch is another surface, not rolled along that rail. Same kind as `sphere_box_every_edge`'s pairs (row PF6275).
+- Cost, 1e9 instructions, the blend alone, release (the pin's probe is release too, fixes on, pin 54472e42f5). "Pin twice" is
+  the pin asked for the uprights and then for the junction: the ball's solid. Its one call builds that solid only on the square plate
+  (leaning, 8497.354154 for 8497.354192).
+
+| 6 x 6 post, uprights and junction 1 | main Sample | now Sample | main Prove | now Prove | pin | pin twice |
+|---|---|---|---|---|---|---|
+| cylinder 12, analytic | 0.40 (4 findings) | 1.19 | 17.0 (4 findings) | 11.3 | 66.1 | 14.2 |
+| cylinder 12, net | 2.68 | 5.76 | 182.9 | 10.7 | 79.9 | 30.5 |
+| sphere 12, analytic (unchanged) | 1.57 | 1.57 | 20.2 | 20.2 | 69.5 | 22.8 |
+| sphere 12, net | 2.90 | 7.97 | 110.9 | 40.9 | 83.0 | 37.7 |
+| plate, net | 0.80 | 3.35 | 56.5 | 14.8 | 16.5 | 15.6 |
+| plate, leaning, analytic | 0.26 | 0.49 | 0.71 | 5.65 | 0.77 | 1.16 |
+| plate, leaning, net | 0.90 | 4.24 | 129.0 | 15.8 | 15.2 | 15.2 |
+| cylinder, no room (uprights 3), analytic | 0.080 | 0.162 | 0.085 | 0.317 | 0.392 | - |
+| cylinder, no room, net | 0.84 | 1.25 | 3.25 | 2.20 | 4.41 | - |
+| plate, no room, analytic | 0.060 | 0.014 | 0.065 | 0.019 | 0.166 | - |
+| plate, no room, net | 0.58 | 1.17 | 1.83 | 1.57 | 4.03 | - |
+
+  Only the leaning analytic plate under `Prove` is over twice the pin (5.65 against 1.16): the certified nets of its corner canals.
+  Wall time, analytic cylinder, Sample: 19 to 65 ms, its refusal 5 to 12 ms (CI's checked build: 48 to 778, 10 to 773). Main's
+  cheaper figures are for another solid. The first pass is 0.15 of the cylinder's 1.19; the rest is the junction's ten canal faces.
+  What is done twice is the plan: traced whole to choose the route, then by each pass for its own edges (0.005 analytic, 0.4 to 0.8 on
+  the nets, a tenth of the blend). One pass is enough only between stored planes, and is taken there up front.
+- tests: `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
 - sampled: none new. retries: none.
 ## PF6774 slice 1 as built (12-22): an intersection's memo of its pieces has a bound
 

@@ -595,6 +595,16 @@ pub enum InsertError {
         /// The edge of the face not proved clear of the seam.
         edge: EdgeId,
     },
+    /// A corner of one convex round and two concave ones of one radius whose ball is not
+    /// rolled (row `PF6656`, [`crate::corner`]'s rolled corner): its rounds are built in two
+    /// passes, and here they cannot be. The one pass's patch is no round of the asked radius
+    /// there, so none is built.
+    RollRefused {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// Why not.
+        why: RollRefusedWhy,
+    },
     /// The round between two plane faces that only touch at a vertex of the chain was not cut
     /// ahead of the chain's rounds (row `PF2082`, the pin's `touching_faces_first` and its
     /// `CornerUnsupported` there): the cut would take other material, or did not finish.
@@ -1173,6 +1183,7 @@ impl InsertError {
             | Self::CornerPick { .. }
             | Self::SeamCrossed { .. }
             | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
+            Self::RollRefused { why, .. } => why.kind(),
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1233,6 +1244,7 @@ impl InsertError {
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamCrossed { .. } => "blend_seam_crossed",
             Self::SeamUnresolved { .. } => "blend_seam_unresolved",
+            Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
             Self::GrooveTip { .. } => "blend_groove_tip",
@@ -1572,6 +1584,11 @@ impl fmt::Display for InsertError {
             Self::SeamUnresolved { .. } => write!(
                 f,
                 "whether the round's trim clears a cylinder's seam is not established (row PF6107)"
+            ),
+            Self::RollRefused { why, .. } => write!(
+                f,
+                "the corner's ball is not rolled between the outer round and the two beside it: \
+                 {why} (row PF6656)"
             ),
             Self::ClosedTurn { cause, .. } => write!(
                 f,
@@ -2667,6 +2684,49 @@ fn mixed_setback_checked(
             at: corner_point(body, c.vertex()),
         }),
         None => Ok(()),
+    }
+}
+
+/// Why a corner's ball is not rolled ([`InsertError::RollRefused`], row `PF6656`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RollRefusedWhy {
+    /// The convex round, built, leaves a concave edge no piece surely longer than ten
+    /// tolerances.
+    NoRoom,
+    /// The convex round is built and leaves each concave edge its piece, but no run of edges
+    /// between that round and the face the two share joins the pieces: the round ends off that
+    /// face, or something else lies between. The first pass's own refusals, an intersection
+    /// not decided among them, are never this: they are returned as they are.
+    NoArc,
+    /// The concave edge comes back to the corner: it has no far end.
+    Closed,
+    /// The convex round runs on into one that ends on a corner built in one pass (two concave
+    /// rounds of unequal radii, say), so it cannot be built ahead of that corner's.
+    Shared,
+}
+
+impl RollRefusedWhy {
+    /// What kind of failure: a lack of room refuses the sizes asked, the rest are not built.
+    #[must_use]
+    pub const fn kind(self) -> ErrorKind {
+        match self {
+            Self::NoRoom => ErrorKind::Refused,
+            _ => ErrorKind::Unsupported,
+        }
+    }
+}
+
+impl fmt::Display for RollRefusedWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoRoom => "the outer round leaves an edge beside it no room",
+            Self::NoArc => "the outer round leaves no arc between the edges beside it",
+            Self::Closed => "an edge beside the outer round comes back to the corner",
+            Self::Shared => {
+                "the outer round runs on to a corner whose inner rounds are not of one radius"
+            }
+        })
     }
 }
 
@@ -9609,6 +9669,47 @@ fn other_faces_parallel(
     }
 }
 
+/// Whether the first pass `done` of a rolled corner's rounds left each edge beside it a piece the
+/// second pass can roll along (row `PF6656`), read off the body it built. The length is a lower
+/// bound: chords, less each piece's recorded accuracy at both its ends. The bound's rounding
+/// decides no solid: past it the second pass builds the rolled ball or refuses, short of it
+/// the blend is refused, and the one pass is taken in neither case.
+///
+/// # Errors
+///
+/// [`RollRefusedWhy::NoRoom`] at the first corner without ten tolerances.
+fn room_left(
+    body: &Brep,
+    done: &Done<NoItems>,
+    saddle: &corner::saddle::Saddle,
+) -> Result<(), InsertError> {
+    let least = |e: EdgeId| -> f64 {
+        let Some(edge) = done.body.edge(e) else {
+            return 0.0;
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return 0.0;
+        };
+        let at = |i: u8| curve.point(interval.evaluate(f64::from(i) / 8.0));
+        let off = crate::chain::accuracy(&done.body, edge);
+        let long: f64 = (0..8).map(|i| (at(i + 1) - at(i)).length()).sum();
+        (long - 2.0 * off).max(0.0)
+    };
+    let room = corner::saddle::ROOM * body.resolution().approx().mm();
+    for c in &saddle.corners {
+        for run in &c.runs {
+            let left: f64 = run.iter().flat_map(|&e| left_of(done, e)).map(least).sum();
+            if left <= room {
+                return Err(InsertError::RollRefused {
+                    vertex: c.vertex,
+                    why: RollRefusedWhy::NoRoom,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
 /// where it lives on, and the edges cut from it (the pin reads them by the edge's tag).
 fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
@@ -10069,7 +10170,8 @@ fn disputed_refusal(
 ///
 /// Either pass's refusal, as [`blend_once`] gives it; [`InsertError::Full`] where a saddle
 /// corner's pair keeps no piece or its arc is not found after a first pass that built, which
-/// the corner's own proofs rule out (scx's defect, not a refusal of the input).
+/// the corner's own proofs rule out (scx's defect, not a refusal of the input);
+/// [`InsertError::RollRefused`] where a rolled corner's is.
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -10078,17 +10180,22 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
-    // the pin's saddle corners of three plane rounds, else the convex rounds ending on a
-    // concave chain (row PF6218, `corner::saddle::rolled`): two kinds of corner the plan
-    // decides, never one tried after the other refused
-    let saddle = match corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? {
-        Some(saddle) => saddle,
-        None => {
-            match corner::saddle::rolled(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? {
-                Some(rolled) => rolled,
-                None => return Ok(None),
-            }
-        }
+    // the pin's saddle corners of three plane rounds, and the convex rounds ending on a concave
+    // chain (row PF6218, `corner::saddle::rolled`): each corner decides for itself, from the
+    // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
+    // apart from it is found again in the pass that holds its rounds
+    let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
+    let held: Vec<VertexId> = saddle
+        .iter()
+        .flat_map(|s| s.corners.iter().map(|c| c.vertex))
+        .collect();
+    // perf: two passes where the one pass's patch would be another solid (row PF6656): 1.9 to 4.7
+    // times that patch under `Sample`, below half the pin's own work on it, and a refusal for want of
+    // room comes after the first pass. The decision reads the whole plan, whose edges each pass
+    // traces again: a tenth of a net's blend
+    let rolled = corner::saddle::rolled(body, plan, asks, opts, &held)?;
+    let Some(saddle) = rolled.or(saddle) else {
+        return Ok(None);
     };
     saddle_passes(body, plan, asks, opts, &saddle, cx, budget)
 }
@@ -10137,6 +10244,9 @@ fn saddle_passes(
     // both passes on what `budget` has left, each noting its own work
     let mut left = Budget::new(budget.remaining());
     let first = cx.metered(&mut left, |cx| blend_once(body, &lead, opts, cx))?;
+    if saddle.rolled {
+        room_left(body, &first.done, saddle)?;
+    }
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
@@ -10193,8 +10303,15 @@ fn saddle_passes(
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     if !second.is_empty() {
         let at = &first.done.body;
-        let made_faces: Vec<FaceId> = first.made.iter().map(MadeFace::face).collect();
         for c in &saddle.corners {
+            // the corner's own odd round: where two corners share both pair runs, each round
+            // leaves an arc between them, and each corner's is its own (row PF6609)
+            let made_faces: Vec<FaceId> = first
+                .made
+                .iter()
+                .filter(|m| m.edge() == c.odd)
+                .map(MadeFace::face)
+                .collect();
             let pieces = c.runs.clone().map(|run| {
                 run.iter()
                     .flat_map(|&e| left_of(&first.done, e))
@@ -10225,14 +10342,9 @@ fn saddle_passes(
             // ellipse's arc, at `corner::saddle::leaning_setbacks`); the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
             // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
-            // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
-            // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
-            // NURBS image within the resolution), its round leaving each side along a line at
-            // R cot(phi / 2) off it, and was taken only where each pair edge's run (on through
-            // vertices where only a seam parts it, row PF6274) has its far end past every such
-            // line on it by ten tolerances, so each run keeps a piece ending on the arc on the
-            // curved floor as well.
-            // A miss is scx's own defect, hence `Full`, not a room refusal.
+            // on a concave chain (`corner::saddle::rolled`, row PF6218) had its pieces read
+            // above; one whose round leaves no arc between them is refused by name.
+            // Any other miss is scx's own defect, hence `Full`, not a room refusal.
             // Two indices, never mixed: `build` is the second-pass ask the arc is rounded in
             // (the one holding the run's first surviving piece, which the arc meets), `asked`
             // the caller's ask holding the pair edge itself, read from `asks` before any ask
@@ -10248,7 +10360,14 @@ fn saddle_passes(
                 return Err(InsertError::Full);
             };
             if arcs.is_empty() {
-                return Err(InsertError::Full);
+                return Err(if saddle.rolled {
+                    InsertError::RollRefused {
+                        vertex: c.vertex,
+                        why: RollRefusedWhy::NoArc,
+                    }
+                } else {
+                    InsertError::Full
+                });
             }
             for arc in arcs {
                 if bridged.iter().any(|&(a, _)| a == arc) {
@@ -10500,7 +10619,7 @@ fn rim_passes(
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
 /// corner's pair along the face they share (the pin's `find_arc_chain`): edges between a face
-/// the first pass made (`made`) and a face both pairs' pieces bound, from a vertex of the
+/// the corner's odd round made (`made`) and a face both pairs' pieces bound, from a vertex of the
 /// first pair's pieces to one of the second's. One edge where one does (the arc), else the
 /// shortest run of them (an arc split by a seam), by a breadth-first walk over those edges;
 /// empty where none joins them.
@@ -26487,6 +26606,7 @@ impl scx_brep::Located for InsertError {
             | Self::WrapSeam { vertex }
             | Self::Rib { vertex }
             | Self::NearStraight { vertex, .. }
+            | Self::RollRefused { vertex, .. }
             | Self::CornerPick { vertex, .. } => vertex.loci(),
             Self::NoHeight { vertex, at } => [vertex.loci(), at.loci()].concat(),
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
@@ -26637,6 +26757,7 @@ impl InsertError {
             | Self::NearStraight { vertex, .. }
             | Self::CornerPick { vertex, .. }
             | Self::NoHeight { vertex, .. }
+            | Self::RollRefused { vertex, .. }
             | Self::MixedSetback { vertex, .. } => vertex.loci(),
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
             Self::RailsCross { vertex, edges, .. }
