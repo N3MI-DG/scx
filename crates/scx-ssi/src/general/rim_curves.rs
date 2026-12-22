@@ -1567,3 +1567,153 @@ pub(super) fn runs_near(
     }
     Ok(None)
 }
+
+/// A region decided and its answer built, each once ([`rim_stretch`], row PF6628).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::cast_precision_loss)]
+mod once_tests {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net as Points, NurbsSurface};
+
+    use super::super::intersect_sampled;
+    use super::*;
+
+    const TOL: f64 = 1e-6;
+
+    /// The patch of degree `d` along u (simple inner knots a unit apart) and of degree 1 along
+    /// `y`, whose `n` rows of control points are at `[x, z] = at(i, y)` on the two ends of `y`.
+    fn patch(
+        d: usize,
+        n: usize,
+        y: [f64; 2],
+        at: impl Fn(usize, f64) -> [f64; 2],
+    ) -> (Surface, Extent2d) {
+        let spans = n - d;
+        let mut ku = vec![0.0; d];
+        ku.extend((0..=spans).map(|i| i as f64));
+        ku.extend(vec![spans as f64; d]);
+        let points = (0..n)
+            .flat_map(|i| y.map(|y| (i, y)))
+            .map(|(i, y)| {
+                let [x, z] = at(i, y);
+                [x, y, z]
+            })
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(d, ku).unwrap(),
+            KnotVector::new(1, vec![y[0], y[0], y[1], y[1]]).unwrap(),
+            Points::new(n, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let e = Extent2d::from_bounds(0.0, y[0], spans as f64, y[1]).unwrap();
+        (Surface::Nurbs(Arc::new(s)), e)
+    }
+
+    /// A sheet over the floor `z = 0`, `[0, 4]` each way: it lies on the floor from `x = 2` out
+    /// and turns up and over. With `dips` it comes down to touch the floor from above along a
+    /// line inside both patches. With `to_rim` it goes on over the floor's side `x = 0` and
+    /// ends along that side, rising from it on one side of `y = 2.5` and falling on the other:
+    /// a crossing stretch on both rims with a touch on it.
+    fn sheet(dips: bool, to_rim: bool) -> (Surface, Extent2d) {
+        let mut rows = vec![
+            [2.0, 0.0],
+            [3.0, 0.0],
+            [4.0, 0.0],
+            [5.0, 0.0],
+            [6.0, 0.0],
+            [8.0, 1.0],
+            [8.0, 4.0],
+            [4.0, 6.0],
+        ];
+        if dips {
+            // `(2 + 4 (-1) + 2) / 6 = 0` at the knot, with no slope there.
+            rows.extend([[1.5, 2.0], [1.0, -1.0], [0.5, 2.0]]);
+        }
+        rows.extend([[0.4, 4.0], [0.3, 6.0]]);
+        let free = rows.len();
+        if to_rim {
+            rows.extend([[-1.0, 6.0], [-1.0, 0.0], [0.0, 0.0]]);
+        }
+        patch(3, rows.len(), [1.0, 6.0], |i, y| {
+            let [x, z] = rows[i];
+            if i == free + 1 {
+                [x, y - 2.5]
+            } else if i == free + 2 {
+                [x, z]
+            } else {
+                [x + 0.2 * y, z]
+            }
+        })
+    }
+
+    /// The pair shares a region in every case. Where the sheet dips to the floor again the
+    /// answer beside the region cannot be decided: the pair is refused at a point of the region
+    /// for the units of one reading of the sides, one decision and one attempt, with and
+    /// without a rim stretch with a touch, and never goes to the survey (`rim_stretch` hands a
+    /// pair over by `Err`). Where it does not dip the same steps give the answer.
+    #[test]
+    fn a_region_whose_answer_is_undecided_is_tried_once_and_refused() {
+        let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+        let acc = [Accuracy::new(Length::from_mm(TOL)).unwrap(); 2];
+        let tol = coincident(res, acc[0], acc[1]).mm();
+        let stop = Stop::new();
+        let floor = patch(1, 2, [0.0, 4.0], |i, _| [4.0 * i as f64, 0.0]);
+        for (dips, to_rim, turned) in [
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let case = format!("dips {dips}, to the rim {to_rim}, turned {turned}");
+            let other = sheet(dips, to_rim);
+            let [a, b] = ordered(usize::from(turned), [&floor, &other]);
+            let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+            let images = Sides::imaged(s, e).images;
+            let pair = Pair::of(s, &images, e, acc, res, tol, Rule::CERTIFIED);
+            assert!(pair.own && may_share(pair.s, pair.e, tol), "{case}");
+
+            let mut once = Budget::unlimited();
+            let found = pair.rims(&mut once, &stop).unwrap().unwrap();
+            assert_eq!(pair.touching(&found).is_some(), to_rim, "{case}");
+            let region = pair.region(&found, &mut once, &stop).ok().flatten();
+            let region = region.unwrap_or_else(|| panic!("no region: {case}"));
+            let at = region.witness();
+            let built = pair.answer_beside(found, Some(region), &mut once, &stop);
+            assert_eq!(matches!(built, Err(Cut::Undecided)), dips, "{case}");
+            assert_eq!(built.is_ok(), !dips, "{case}");
+
+            let mut used = Budget::unlimited();
+            let got = rim_stretch(s, e, acc, res, Rule::CERTIFIED, &mut used, &stop).unwrap();
+            let Ok(got) = got else {
+                panic!("sent to the survey: {case}");
+            };
+            assert_eq!(used.used(), once.used(), "{case}");
+            assert_eq!(got.err(), dips.then_some(at), "{case}");
+
+            let whole = intersect_sampled(
+                s[0],
+                e[0],
+                s[1],
+                e[1],
+                acc,
+                res,
+                Length::from_mm(1e-3),
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            match whole {
+                Ok((t, owed)) => {
+                    assert!(!dips && !t.coincident.is_empty(), "{case}");
+                    assert_eq!(owed, Some(Owed::CoincidentPatches), "{case}");
+                }
+                Err(SsiError::Unresolved { at: p, .. }) => {
+                    assert!(dips && (p - at).length() < TOL, "{case}: {p:?}");
+                }
+                Err(x) => panic!("{case}: {x:?}"),
+            }
+        }
+    }
+}

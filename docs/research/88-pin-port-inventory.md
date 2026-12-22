@@ -144340,6 +144340,10 @@ answer the pair as crossing or apart. The pin asks its `CoincidenceCheck` before
 For two patches that are NURBS as given, `rim_curves::rim_stretch`, which already decides from the sides before the survey, now asks for the region first where
 `region::may_share` finds a point of a side of one patch inside the other, within the tolerance, with normals and bends that agree (seven points a
 side; the pin's limits). A pair with a region is answered there. A pair without one goes on as before, its sides not read twice.
+The decision and the building are two steps, each taken once. With a region found, the answer beside it is built once; if that is undecided the pair is refused
+(`Unresolved`) at a point of the region, not built again and not searched. With the region decided absent, that decision is kept: the ordinary rim answer and the
+reading after the survey do not ask for it again. `rim_curves::trace`, which finds a region after a survey that refused, refuses in the same way.
 Sampled as before, `Owed::CoincidentPatches`. A region on which none of those points falls still goes to the survey first.
 Still refused by name: notch width 2 with the seam at 1.6, width 20 at 12 and 16 (`ThinnerThanResolution`, the walls' own pair).
+Over 44 seams (widths 0.5, 2 and 20, Prove and Sample) the other 41 build, volume within 1.8e-13. The cut at width 0.5, seam 0.25: 408 M instructions, the pin 269 M.
 A pair with a closed form keeps the survey first: asked first, two spheres of a chamfered dimple (r 2) that the survey answers came back `Unresolved`; not traced.
