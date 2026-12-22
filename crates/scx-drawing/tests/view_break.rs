@@ -1,0 +1,505 @@
+// Written for solidcorex. Apache-2.0.
+//! Broken views (PF5075, research 107 slice S9): the tests of SolidCraft's `cad_geom::drawing_break`
+//! and of the app's map over it, on scx's types, and closed forms for the cut strokes, the marks
+//! and the box, which those do not test.
+
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+use scx_drawing::view_break::{
+    Band, BreakError, BreakMap, BrokenView, CutStroke, MAX_BREAKS, MAX_CUT_WORK, Placement,
+    cut_coordinate, same_shortening_axis, zigzag,
+};
+use scx_num::extent2d::Extent2d;
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_profile::Seg2;
+
+/// The app's largest paper coordinate (mm).
+const PAPER: f64 = 100_000.0;
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn band(start: f64, end: f64, gap: f64) -> Band {
+    Band { start, end, gap }
+}
+
+fn near(a: Point2, b: Point2) {
+    assert!(a.distance(b) < 1e-8, "{a:?} against {b:?}");
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-9, "{a} against {b}");
+}
+
+/// Breaks that shorten the view square to their lines.
+fn normal_map(angle: f64, factor: f64, bands: &[Band]) -> Result<BreakMap, BreakError> {
+    let axis = UnitVec2::from_angle(angle).map_or(UnitVec2::X, UnitVec2::perp);
+    BreakMap::new(angle, axis, factor, bands, PAPER)
+}
+
+/// Upright break lines: a band's coordinates are x.
+fn map(factor: f64, bands: &[Band]) -> BreakMap {
+    normal_map(-FRAC_PI_2, factor, bands).unwrap()
+}
+
+/// A view at (100, 50) on the sheet, at full size.
+fn view(bands: &[Band]) -> BrokenView {
+    BrokenView::new(p(100.0, 50.0), map(1.0, bands)).unwrap()
+}
+
+fn line(a: Point2, b: Point2) -> Seg2 {
+    Seg2::Line { a, b }
+}
+
+fn cut(view: &BrokenView, path: &[Seg2]) -> CutStroke {
+    view.stroke(path, 0.01, MAX_CUT_WORK).unwrap()
+}
+
+#[test]
+fn shortening_keeps_true_length_and_a_fixed_paper_gap_at_every_scale() {
+    for factor in [0.25, 0.5, 1.0, 2.0] {
+        let m = map(factor, &[band(60.0, 140.0, 5.0)]);
+        let shown = m.to_paper(p(200.0, 0.0)).unwrap().unwrap();
+        near(shown, p(120.0 * factor + 5.0, 0.0));
+        near(m.to_model(shown).unwrap().unwrap(), p(200.0, 0.0));
+        close(m.shortening(), 80.0 * factor - 5.0);
+        assert_eq!(m.to_paper(p(100.0, 0.0)), Ok(None));
+        assert_eq!(m.to_model(p(60.0 * factor + 2.5, 0.0)), Ok(None));
+    }
+}
+
+/// An edge keeps its direction on one side of every band or along the shortening axis; one across a
+/// band at a slant is turned, and one that ends in a removed band has none to show.
+#[test]
+fn a_line_keeps_its_direction_unless_it_crosses_a_break_at_a_slant() {
+    let m = map(0.5, &[band(60.0, 140.0, 5.0)]);
+    for (a, b, keeps) in [
+        (p(160.0, 50.0), p(200.0, 10.0), true),
+        (p(0.0, 0.0), p(40.0, 30.0), true),
+        (p(0.0, 50.0), p(160.0, 50.0), true),
+        (p(200.0, 50.0), p(0.0, 50.0), true),
+        (p(40.0, 0.0), p(160.0, 50.0), false),
+        (p(0.0, 0.0), p(100.0, 0.0), false),
+        (p(10.0, 10.0), p(10.0, 10.0), false),
+    ] {
+        assert_eq!(m.keeps_direction(a, b), Ok(keeps), "{a:?} {b:?}");
+        let placed = BrokenView::new(p(7.0, -3.0), m.clone()).unwrap();
+        let [a, b] = [a, b].map(|q| placed.placement().to_paper(q));
+        assert_eq!(placed.keeps_direction(a, b), Ok(keeps), "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn line_clipping_keeps_both_sides_and_reversed_paths() {
+    let m = map(0.5, &[band(60.0, 140.0, 5.0)]);
+    let (a, b) = (p(0.0, 10.0), p(200.0, 10.0));
+    let pieces = m.line(a, b).unwrap();
+    let want = [[p(0.0, 5.0), p(30.0, 5.0)], [p(35.0, 5.0), p(65.0, 5.0)]];
+    assert_eq!(pieces.len(), 2);
+    for (got, want) in pieces.iter().flatten().zip(want.iter().flatten()) {
+        near(*got, *want);
+    }
+    let back: Vec<Point2> = m.line(b, a).unwrap().into_iter().flatten().collect();
+    for (got, want) in back.iter().rev().zip(want.iter().flatten()) {
+        near(*got, *want);
+    }
+}
+
+#[test]
+fn several_bands_in_any_order() {
+    let m = map(1.0, &[band(170.0, 130.0, 4.0), band(60.0, 30.0, 3.0)]);
+    assert_eq!(m.bands(), [band(30.0, 60.0, 3.0), band(130.0, 170.0, 4.0)]);
+    let shown = m.to_paper(p(200.0, 12.0)).unwrap().unwrap();
+    near(shown, p(137.0, 12.0));
+    near(m.to_model(shown).unwrap().unwrap(), p(200.0, 12.0));
+    assert_eq!(m.line(p(0.0, 0.0), p(200.0, 0.0)).unwrap().len(), 3);
+    for (got, want) in m.paper_gaps().iter().zip([[30.0, 33.0], [103.0, 107.0]]) {
+        close(got[0], want[0]);
+        close(got[1], want[1]);
+    }
+    near(
+        map(1.0, &[]).to_paper(p(200.0, 12.0)).unwrap().unwrap(),
+        p(200.0, 12.0),
+    );
+}
+
+#[test]
+fn slanted_cuts_keep_a_level_plate_and_its_holes_in_line() {
+    let angle = (-42.0_f64).to_radians();
+    let m = BreakMap::new(angle, UnitVec2::X, 1.0, &[band(75.0, 130.0, 8.0)], PAPER).unwrap();
+    for x in [25.0, 215.0] {
+        close(m.to_paper(p(x, 35.0)).unwrap().unwrap().y, 35.0);
+    }
+    for y in [0.0, 70.0] {
+        let pieces = m.line(p(0.0, y), p(240.0, y)).unwrap();
+        assert_eq!(pieces.len(), 2);
+        pieces.iter().flatten().for_each(|q| close(q.y, y));
+    }
+}
+
+#[test]
+fn alignment_and_the_gap_along_the_axis_hold_when_turned_scaled_and_reversed() {
+    for angle in [-140.0_f64, -90.0, -42.0, 30.0, 90.0, 135.0].map(f64::to_radians) {
+        let n = UnitVec2::from_angle(angle).unwrap().perp();
+        for factor in [0.25, 0.5, 1.0, 2.0] {
+            for axis in [UnitVec2::X, -UnitVec2::X] {
+                let bands = [band(n.x * 80.0, n.x * 160.0, 5.0)];
+                let m = BreakMap::new(angle, axis, factor, &bands, PAPER).unwrap();
+                for x in [25.0, 215.0] {
+                    let shown = m.to_paper(p(x, 0.0)).unwrap().unwrap();
+                    close(shown.y, 0.0);
+                    near(m.to_model(shown).unwrap().unwrap(), p(x, 0.0));
+                }
+                let pieces = m.line(p(0.0, 0.0), p(240.0, 0.0)).unwrap();
+                assert_eq!(pieces.len(), 2);
+                close(pieces[1][0].x - pieces[0][1].x, 5.0);
+                close(m.shortening(), 80.0 * factor - 5.0);
+            }
+        }
+    }
+    let bands = [band(30.0, 60.0, 5.0)];
+    let m = BreakMap::new(-FRAC_PI_4, UnitVec2::Y, 1.0, &bands, PAPER).unwrap();
+    let shown = m.to_paper(p(10.0, 100.0)).unwrap().unwrap();
+    assert_eq!(shown.x, 10.0);
+    near(m.to_model(shown).unwrap().unwrap(), p(10.0, 100.0));
+}
+
+#[test]
+fn lines_along_the_shortening_axis_are_refused() {
+    for angle in [0.0, 1e-8, PI] {
+        let made = BreakMap::new(angle, UnitVec2::X, 1.0, &[band(0.0, 100.0, 5.0)], PAPER);
+        assert_eq!(made, Err(BreakError::AlongAxis));
+    }
+    assert!(same_shortening_axis(UnitVec2::X, -UnitVec2::X));
+    assert!(!same_shortening_axis(UnitVec2::X, UnitVec2::Y));
+}
+
+#[test]
+fn slanted_and_level_lines_use_the_same_map() {
+    for angle in [0.0, FRAC_PI_4, FRAC_PI_2, -FRAC_PI_4] {
+        let m = normal_map(angle, 0.5, &[band(20.0, 60.0, 5.0)]).unwrap();
+        let (normal, tangent) = (*m.normal(), -*m.normal().perp());
+        let model = (normal * 100.0 + tangent * 30.0).to_point();
+        let shown = m.to_paper(model).unwrap().unwrap();
+        near(shown, (normal * 35.0 + tangent * 15.0).to_point());
+        near(m.to_model(shown).unwrap().unwrap(), model);
+        let across = m.line(Point2::ORIGIN, (normal * 100.0).to_point());
+        assert_eq!(across.unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn break_lines_stay_and_lines_in_removed_bands_go() {
+    let m = normal_map(0.0, 1.0, &[band(20.0, 60.0, 5.0)]).unwrap();
+    near(m.to_paper(p(10.0, 20.0)).unwrap().unwrap(), p(10.0, 20.0));
+    near(m.to_paper(p(10.0, 60.0)).unwrap().unwrap(), p(10.0, 25.0));
+    assert_eq!(m.line(p(0.0, 40.0), p(100.0, 40.0)), Ok(Vec::new()));
+    assert_eq!(m.line(p(0.0, 20.0), p(100.0, 20.0)).unwrap().len(), 1);
+}
+
+#[test]
+fn slanted_break_lines_survive_the_roundoff_of_their_coordinates() {
+    for end in [60.0, 800_000_000.0] {
+        for degrees in -179..180 {
+            let angle = f64::from(degrees).to_radians();
+            // The far band's lines are past the app's paper at half scale.
+            let m = normal_map(angle, 0.5, &[band(20.0, end, 5.0)]).unwrap();
+            let (normal, tangent) = (*m.normal(), -*m.normal().perp());
+            let at = |across: f64, along: f64| (normal * across + tangent * along).to_point();
+            assert_eq!(m.to_model(at(12.5, 3.5)), Ok(None), "{degrees}");
+            for coordinate in [20.0, end] {
+                let model = at(coordinate, 7.0);
+                let shown = m.to_paper(model).unwrap().unwrap();
+                let back = m.to_model(shown).unwrap().unwrap();
+                assert!(back.distance(model) <= 32.0 * f64::EPSILON * coordinate + 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn hostile_breaks_are_refused_by_name() {
+    let one = |b: Band| normal_map(0.0, 1.0, &[b]).unwrap_err();
+    for b in [
+        band(f64::NAN, 10.0, 1.0),
+        band(0.0, f64::INFINITY, 1.0),
+        band(0.0, 0.0, 1.0),
+        band(0.0, 10.0, 0.0),
+        band(0.0, 10.0, 10.0),
+        band(0.0, 10.0, f64::NAN),
+        band(0.0, 2e9, 1.0),
+    ] {
+        assert_eq!(one(b), BreakError::Band, "{b:?}");
+    }
+    assert_eq!(normal_map(f64::NAN, 1.0, &[]), Err(BreakError::Angle));
+    assert_eq!(normal_map(2e6, 1.0, &[]), Err(BreakError::Angle));
+    for b in [
+        band(1e9 - 1e-6, 1e9, 1e-8),
+        band(100_000.0, 100_010.0, 1.1e-9),
+        band(0.0, 800_000_000.0, 1e-6),
+    ] {
+        assert_eq!(one(b), BreakError::Indistinct, "{b:?}");
+    }
+    for second in [band(10.0, 30.0, 1.0), band(20.0, 30.0, 1.0)] {
+        let made = normal_map(0.0, 1.0, &[band(0.0, 20.0, 1.0), second]);
+        assert_eq!(made, Err(BreakError::Overlap));
+    }
+    let start = |i: usize| f64::from(u32::try_from(i).unwrap()) * 20.0;
+    let mut bands: Vec<Band> = (0..MAX_BREAKS)
+        .map(|i| band(start(i), start(i) + 10.0, 1.0))
+        .collect();
+    assert!(normal_map(0.0, 1.0, &bands).is_ok());
+    bands.push(band(2000.0, 2010.0, 1.0));
+    assert_eq!(normal_map(0.0, 1.0, &bands), Err(BreakError::TooManyBreaks));
+    for factor in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        let made = BreakMap::new(-FRAC_PI_2, UnitVec2::X, factor, &[], 100.0);
+        assert_eq!(made, Err(BreakError::Placement));
+        let place = Placement::new(Point2::ORIGIN, factor);
+        assert_eq!(place, Err(BreakError::Placement));
+    }
+}
+
+#[test]
+fn hostile_points_are_refused() {
+    let m = map(1.0, &[]);
+    assert!(m.shortening().is_sign_positive());
+    for bad in [p(f64::NAN, 0.0), p(1e6, 0.0)] {
+        assert_eq!(m.to_paper(bad), Err(BreakError::Coordinate));
+    }
+    let far = m.to_model(p(f64::INFINITY, 0.0));
+    assert_eq!(far, Err(BreakError::Coordinate));
+    let none = m.line(Point2::ORIGIN, Point2::ORIGIN);
+    assert_eq!(none, Err(BreakError::NoLength));
+}
+
+#[test]
+fn a_view_off_the_origin_keeps_slanted_rails_in_line_at_half_scale() {
+    let n = core::f64::consts::FRAC_1_SQRT_2;
+    let bands = [band(20.0 * n, 60.0 * n, 3.0)];
+    let m = BreakMap::new(-FRAC_PI_4, UnitVec2::X, 0.5, &bands, 1000.0).unwrap();
+    let broken = BrokenView::new(p(11.0, -9.0), m).unwrap();
+    for y in [0.0, 8.0] {
+        let model = p(80.0, y);
+        let unbroken = broken.placement().to_paper(model);
+        let shown = broken.paper_point(unbroken).unwrap().unwrap();
+        assert!(shown.distance(p(34.0, -9.0 + y * 0.5)) < 1e-12);
+        let back = broken.model_point(shown).unwrap().unwrap();
+        assert!(back.distance(model) < 1e-12);
+    }
+}
+
+/// A step too short to have a direction is kept or removed whole, so its stroke stays joined.
+#[test]
+fn a_step_too_short_to_cut_goes_with_its_middle() {
+    let v = view(&[band(40.0, 80.0, 5.0)]);
+    let at = |x: f64| v.placement().to_paper(p(x, 0.0));
+    let step = |x: f64| v.line(at(x), at(x + 5e-10)).unwrap();
+    assert_eq!(step(20.0).len(), 1);
+    assert_eq!(step(60.0).len(), 0);
+    near(step(100.0)[0][0], p(165.0, 50.0));
+    assert_eq!(v.line(at(1.0), at(1.0)), Ok(Vec::new()));
+}
+
+/// A circle of radius 10 about x = 40, where the band starts: its left half stays, from its top
+/// round to its bottom, and its right half goes.
+#[test]
+fn an_arc_is_cut_where_it_crosses_a_break_line() {
+    let v = view(&[band(40.0, 80.0, 5.0)]);
+    let circle = |x: f64, start: f64| Seg2::Arc {
+        centre: v.placement().to_paper(p(x, 0.0)),
+        radius: 10.0,
+        start,
+        sweep: TAU,
+    };
+    let kept = v.arc(&circle(40.0, 0.0)).unwrap();
+    assert_eq!(kept.len(), 1);
+    near(kept[0].start().unwrap(), p(140.0, 60.0));
+    near(kept[0].end().unwrap(), p(140.0, 40.0));
+    near(kept[0].point(0.5).unwrap(), p(130.0, 50.0));
+    // Past the band it moves by 40 - 5 and stays whole, even where it touches the line.
+    for x in [90.0, 100.0] {
+        let kept = v.arc(&circle(x, 1.0)).unwrap();
+        assert_eq!(kept.len(), 1);
+        let Seg2::Arc { centre, sweep, .. } = kept[0] else {
+            panic!("an arc stays one: {kept:?}")
+        };
+        near(centre, p(100.0 + x - 35.0, 50.0));
+        assert_eq!(sweep, TAU);
+    }
+    assert_eq!(v.arc(&circle(60.0, 0.0)), Ok(Vec::new()));
+    let not_an_arc = v.arc(&line(p(0.0, 0.0), p(1.0, 0.0)));
+    assert_eq!(not_an_arc, Err(BreakError::NotAnArc));
+}
+
+/// A plate 120 by 20 whose outline starts in the middle of its left side.
+fn plate(v: &BrokenView) -> Vec<Seg2> {
+    let corners = [
+        (0.0, 10.0),
+        (0.0, 0.0),
+        (120.0, 0.0),
+        (120.0, 20.0),
+        (0.0, 20.0),
+        (0.0, 10.0),
+    ];
+    let at: Vec<Point2> = corners
+        .iter()
+        .map(|&(x, y)| v.placement().to_paper(p(x, y)))
+        .collect();
+    at.windows(2).map(|w| line(w[0], w[1])).collect()
+}
+
+#[test]
+fn a_broken_plate_is_two_runs_and_marked_across_its_height() {
+    let v = view(&[band(40.0, 80.0, 5.0)]);
+    let stroke = cut(&v, &plate(&v));
+    // The run that starts mid-side carries on from the one that ends there.
+    assert_eq!(stroke.runs.len(), 2);
+    assert_eq!(stroke.runs[0].len(), 4);
+    near(stroke.runs[0][0].start().unwrap(), p(140.0, 70.0));
+    near(stroke.runs[0][3].end().unwrap(), p(140.0, 50.0));
+    near(stroke.runs[1][0].start().unwrap(), p(145.0, 50.0));
+    assert!(!stroke.ends_at_start);
+    assert_eq!(stroke.cut_points.len(), 4);
+    // 5 segments cut, 7 pieces kept.
+    assert_eq!(stroke.work, 12);
+    let marks = v
+        .end_marks(&stroke.outline, Some(&stroke.cut_points))
+        .unwrap();
+    assert_eq!(marks, v.end_marks(&stroke.outline, None).unwrap());
+    assert_eq!(marks.len(), 2);
+    for ([low, high], x) in marks.into_iter().zip([140.0, 145.0]) {
+        close(low.x, x);
+        close(high.x, x);
+        close((low.y - high.y).abs(), 20.0);
+        close(low.y.min(high.y), 50.0);
+    }
+    let whole = Extent2d::spanning(p(100.0, 50.0), p(220.0, 70.0)).unwrap();
+    let left = v.boundary(whole).unwrap();
+    near(left.min(), p(100.0, 50.0));
+    near(left.max(), p(185.0, 70.0));
+}
+
+#[test]
+fn a_closed_stroke_the_breaks_miss_stays_whole() {
+    let v = view(&[band(200.0, 240.0, 5.0)]);
+    let stroke = cut(&v, &plate(&v));
+    assert_eq!(stroke.runs.len(), 1);
+    assert!(stroke.ends_at_start && stroke.cut_points.is_empty());
+    let none = v.end_marks(&stroke.outline, Some(&stroke.cut_points));
+    assert_eq!(none, Err(BreakError::NoCrossing));
+}
+
+/// A slot whose round end reaches just to the break line, drawn as two arcs that meet there: with
+/// the cut points known it crosses nothing, so the plate round it is marked.
+#[test]
+fn a_stroke_that_only_touches_a_break_line_is_no_crossing() {
+    let v = view(&[band(40.0, 80.0, 5.0)]);
+    let centre = v.placement().to_paper(p(35.0, 10.0));
+    let quarter = |start: f64| Seg2::Arc {
+        centre,
+        radius: 5.0,
+        start,
+        sweep: FRAC_PI_2,
+    };
+    let slot = cut(&v, &[quarter(-FRAC_PI_2), quarter(0.0)]);
+    assert!(slot.cut_points.is_empty());
+    let mut outline = cut(&v, &plate(&v));
+    outline.outline.extend(slot.outline);
+    let marks = v.end_marks(&outline.outline, Some(&outline.cut_points));
+    assert_eq!(marks.unwrap().len(), 2);
+    let unknown = v.end_marks(&outline.outline, None);
+    assert_eq!(unknown, Err(BreakError::ManyCrossings));
+}
+
+#[test]
+fn a_curve_is_cut_as_chords_within_the_limit_given() {
+    let v = view(&[band(40.0, 80.0, 5.0)]);
+    let at = |x: f64, y: f64| v.placement().to_paper(p(x, y));
+    // y = 0 to 0 over x = 0 to 120, 15 high: a cubic with x linear in its parameter.
+    let curve = Seg2::Cubic {
+        p0: at(0.0, 0.0),
+        p1: at(40.0, 20.0),
+        p2: at(80.0, 20.0),
+        p3: at(120.0, 0.0),
+    };
+    let stroke = cut(&v, &[curve]);
+    assert_eq!(stroke.runs.len(), 2);
+    let ends = |run: &[Seg2]| {
+        let (first, last) = (run.first().unwrap(), run.last().unwrap());
+        (first.start().unwrap(), last.end().unwrap())
+    };
+    let (_, left) = ends(&stroke.runs[0]);
+    let (right, far) = ends(&stroke.runs[1]);
+    // At x = 40 and 80 the curve is 60 (1/3)(2/3) = 13.33 high.
+    for (got, x) in [(left, 140.0), (right, 145.0)] {
+        close(got.x, x);
+        assert!((got.y - 50.0 - 40.0 / 3.0).abs() < 0.01, "{got:?}");
+    }
+    near(far, p(185.0, 50.0));
+    let short = v.stroke(&[curve], 0.01, stroke.work - 1);
+    assert_eq!(short, Err(BreakError::TooMuchWork));
+    assert!(v.stroke(&[curve], 0.01, stroke.work).is_ok());
+    for chord in [0.0, f64::NAN] {
+        let none = v.stroke(&[curve], chord, MAX_CUT_WORK);
+        assert_eq!(none, Err(BreakError::Curve));
+    }
+}
+
+/// A break line being placed, across the box of the view's plane and the break already there.
+#[test]
+fn a_new_break_line_is_shown_across_the_view_s_box() {
+    let plane = Extent2d::spanning(p(0.0, 0.0), p(120.0, 20.0)).unwrap();
+    let v = view(&[band(40.0, 80.0, 5.0)]);
+    let upright = v.cut_line(plane, -FRAC_PI_2, 100.0).unwrap();
+    assert_eq!(upright.len(), 1);
+    close(upright[0][0].x, 165.0);
+    close((upright[0][0].y - upright[0][1].y).abs(), 20.0);
+    // Along the plate, it is cut by the break there is.
+    let level = v.cut_line(plane, 0.0, 10.0).unwrap();
+    assert_eq!(level.len(), 2);
+    assert_eq!(v.cut_line(plane, -FRAC_PI_2, 130.0), Ok(Vec::new()));
+    assert_eq!(v.cut_line(plane, -FRAC_PI_2, 60.0), Ok(Vec::new()));
+    let bad = v.cut_line(plane, f64::NAN, 1.0);
+    assert_eq!(bad, Err(BreakError::Angle));
+    close(cut_coordinate(-FRAC_PI_2, p(30.0, 7.0)).unwrap(), 30.0);
+}
+
+/// A line through two opposite corners of a box meets two sides at each, at points a roundoff
+/// apart: it still goes from corner to corner.
+#[test]
+fn a_break_line_through_a_box_s_corners_goes_from_corner_to_corner() {
+    let place = Placement::new(Point2::ORIGIN, 1e-6).unwrap();
+    for i in 1..200 {
+        let far = p(1e8 + f64::from(i) * 0.37, 7e7 - f64::from(i) * 1.3);
+        let plane = Extent2d::spanning(Point2::ORIGIN, far).unwrap();
+        let angle = far.to_vec().angle();
+        let coordinate = cut_coordinate(angle, Point2::ORIGIN).unwrap();
+        let ends = place.cut_line(plane, angle, coordinate).unwrap().unwrap();
+        close(ends[0].distance(ends[1]), far.to_vec().length() * 1e-6);
+    }
+}
+
+#[test]
+fn a_break_that_takes_the_whole_view_leaves_no_box() {
+    let v = view(&[band(-10.0, 130.0, 5.0)]);
+    let whole = Extent2d::spanning(p(100.0, 50.0), p(220.0, 70.0)).unwrap();
+    assert_eq!(v.boundary(whole), Err(BreakError::NothingLeft));
+}
+
+#[test]
+fn a_zigzag_runs_from_end_to_end_with_low_teeth_on_a_short_mark() {
+    for (length, height) in [(48.0, 0.7), (12.0, 0.5)] {
+        let (a, b) = (p(3.0, 4.0), p(3.0 + length, 4.0));
+        let teeth = zigzag([a, b]);
+        assert_eq!(teeth.len(), 12);
+        assert_eq!(teeth[0].start(), Some(a));
+        assert_eq!(teeth[11].end(), Some(b));
+        for (i, tooth) in teeth.iter().enumerate().take(11) {
+            let want = if i % 2 == 0 { height } else { -height };
+            close(tooth.end().unwrap().y - 4.0, want);
+        }
+    }
+    assert!(zigzag([p(1.0, 1.0); 2]).is_empty());
+    assert!(zigzag([p(0.0, 0.0), (Vec2::X * f64::INFINITY).to_point()]).is_empty());
+}
