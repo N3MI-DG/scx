@@ -641,18 +641,62 @@ struct Step {
     added: Added,
 }
 
-/// The seam at a corner as one face's plan carries it on: the curve over its new interval, and
-/// whether the corner is at the interval's upper end.
+/// The seam at a corner as one face's plan carries it on past the corner.
 #[derive(Clone)]
 struct Carry {
     curve: Curve,
+    /// The seam's whole new interval.
     over: Extent1d,
+    /// The part of `over` past the old corner.
+    past: Extent1d,
+    /// Whether the corner is at the upper end of `over`.
     at_max: bool,
 }
 
 impl Carry {
-    /// Where `p` lies on the carried seam short of its new end, or `None`: past that end, or
-    /// farther than `tol` from the curve.
+    /// The seam that ran over `was` to `corner`, at its upper end where `at_max`, carried on
+    /// along `curve` over `over`. The old corner's parameter is where it was, taken by the whole
+    /// periods the interval's kept end was; a line put for the seam's curve has a parameter of its
+    /// own, and one foot. `None` where neither is at the corner, to `tol`, or nothing lies past
+    /// it: the curve is not the seam carried on.
+    fn of(
+        (curve, over): (&Curve, Extent1d),
+        was: Extent1d,
+        at_max: bool,
+        corner: Point3,
+        tol: f64,
+    ) -> Option<Self> {
+        let shift = if at_max {
+            over.min() - was.min()
+        } else {
+            over.max() - was.max()
+        };
+        let turned = if curve.domain().period().is_some() {
+            shift
+        } else {
+            0.0
+        };
+        let from = match curve {
+            Curve::Line(l) => l.invert(corner, None).foot().at,
+            _ if at_max => was.max() + turned,
+            _ => was.min() + turned,
+        };
+        let past = if at_max {
+            Extent1d::new(from, over.max())
+        } else {
+            Extent1d::new(over.min(), from)
+        }?;
+        (past.length() > 0.0 && curve.point(from).distance(corner) <= tol).then(|| Self {
+            curve: curve.clone(),
+            over,
+            past,
+            at_max,
+        })
+    }
+
+    /// Where `p` lies on the seam past the old corner and short of its new end, or `None`: past
+    /// that end, or farther than `tol` from that part of the curve. The part before the corner
+    /// is no witness: the curve may come back to where it already ran.
     fn passes(
         &self,
         p: Point3,
@@ -660,12 +704,16 @@ impl Carry {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, LocalError> {
-        let t = self.curve.invert_within(p, None, budget, stop)?.foot().at;
+        let t = self
+            .curve
+            .invert_within(p, Some(&self.past), budget, stop)?
+            .foot()
+            .at;
         let t = match self.curve.domain().period() {
-            Some(per) => past(t, self.over.min(), per),
+            Some(per) => past(t, self.past.min(), per),
             None => t,
         };
-        let inside = t > self.over.min() && t < self.over.max();
+        let inside = t > self.past.min() && t < self.past.max();
         Ok((inside && self.curve.point(t).distance(p) <= tol).then_some(t))
     }
 
@@ -685,14 +733,19 @@ impl Carry {
     }
 }
 
-/// Whether one vertex at `a` holds an edge that ends at `b`: they are within `tol` (the
-/// vertex's reach and the edge's, a zone each), what rounding the two places can hide charged.
-/// Else an edge from `a` to `b` is longer than both reaches.
-fn one_place(a: Point3, b: Point3, tol: f64) -> bool {
-    let size = [a.x, a.y, a.z, b.x, b.y, b.z]
-        .into_iter()
-        .fold(0.0, |m: f64, c| m.max(c.abs()));
-    a.distance(b) + 8.0 * f64::EPSILON * size <= tol
+/// Whether two ends of a seam are one vertex: `Some(true)` where a vertex at `near` holds an edge
+/// that ends at `far`, within `tol` of it (the vertex's reach and the edge's, a zone each);
+/// `Some(false)` where the rest of the seam from the one to the other, `leg` its two ends on its own
+/// curve, is longer than both reaches; `None` where neither is so: `near` is too far off
+/// that curve for either.
+///
+/// Points this near differ by coordinates whose differences are exact, so how far they stand from
+/// the origin is no part of it: each distance is off by a few roundings of itself.
+fn one_place(near: Point3, far: Point3, leg: [Point3; 2], tol: f64) -> Option<bool> {
+    if near.distance(far) <= tol {
+        return Some(true);
+    }
+    (leg[0].distance(leg[1]) > tol).then_some(false)
 }
 
 /// An edge's middle and the directions across it there ([`Grow::outward`]).
@@ -1666,8 +1719,11 @@ impl Grow<'_, '_> {
                 let [(near, ..), (far, long, face)] = on.as_slice() else {
                     return Err(ExtendUnsupported::Vertex(v).into());
                 };
-                if one_place(near.point, far.point, self.work.tol) {
-                    return Ok(End::Moves(near.point));
+                let ends = [k.point(near.t), k.point(far.t)];
+                match one_place(near.point, far.point, ends, self.work.tol) {
+                    Some(true) => return Ok(End::Moves(near.point)),
+                    Some(false) => {}
+                    None => return Err(ExtendRefusal::Parts(s).into()),
                 }
                 let over = Extent1d::new(near.t.min(far.t), near.t.max(far.t))
                     .ok_or(ExtendUnsupported::Vertex(v))?;
@@ -3102,6 +3158,9 @@ impl Grow<'_, '_> {
         let parts = || LocalError::from(ExtendRefusal::Parts(c.seam));
         let seam = body.edge(c.seam).ok_or_else(|| absent(c.seam.into()))?;
         let at_max = seam.ends()[1] == c.v;
+        let EdgeShape::Curve { interval: was, .. } = seam.geometry().shape else {
+            return Err(parts());
+        };
         let mut ends = Vec::with_capacity(2);
         for f in c.faces {
             let (plan, _) = made.get(&f).ok_or_else(|| absent(f.into()))?;
@@ -3110,25 +3169,31 @@ impl Grow<'_, '_> {
             else {
                 return Err(parts());
             };
-            let carry = Carry {
-                curve: curve.clone(),
-                over: *over,
-                at_max,
-            };
+            let carry = Carry::of((curve, *over), was, at_max, c.old, tol).ok_or_else(parts)?;
             ends.push((f, p, carry));
         }
-        let [(fa, pa, ka), (fb, pb, kb)] = ends.as_slice() else {
+        let [a, b] = ends.as_slice() else {
             return Err(parts());
         };
-        // the longer is the one whose seam runs past the other's end
-        let past_b = ka.passes(*pb, tol, self.work.budget, self.work.stop)?;
-        let past_a = kb.passes(*pa, tol, self.work.budget, self.work.stop)?;
-        let one = one_place(*pa, *pb, tol);
-        let ((near, shared), (long, far, carry), t) = match (past_b, past_a) {
-            (Some(t), _) => ((*pb, kb), (*fa, *pa, ka), Some(t)),
-            (None, Some(t)) => ((*pa, ka), (*fb, *pb, kb), Some(t)),
-            (None, None) if one => ((*pa, ka), (*fb, *pb, kb), None),
-            (None, None) => return Err(parts()),
+        // The longer is the one whose seam, past the old corner, runs through the other's end. Each
+        // through the other's is an order only between two ends of one place: else a curve
+        // comes back on itself, and says nothing of which is the shorter.
+        let past_b = a.2.passes(b.1, tol, self.work.budget, self.work.stop)?;
+        let past_a = b.2.passes(a.1, tol, self.work.budget, self.work.stop)?;
+        let by_b = match (past_a, past_b) {
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            // one place or refused below: the nearer the old corner, whichever face is first
+            _ => b.1.distance(c.old) < a.1.distance(c.old),
+        };
+        let ((_, near, shared), (long, far, carry), t) =
+            if by_b { (b, a, past_b) } else { (a, b, past_a) };
+        let (near, long, far) = (*near, *long, *far);
+        let ordered = past_a.is_some() != past_b.is_some();
+        let from = t.map_or(near, |t| carry.curve.point(t));
+        let one = match one_place(near, far, [from, far], tol) {
+            Some(false) if !ordered => return Err(parts()),
+            one => one.ok_or_else(parts)?,
         };
         // the shared length lies on the longer face's surface too, as the draft will write it
         let grown = made.get(&long).and_then(|(p, _)| p.surfaces.get(&long));
@@ -4368,5 +4433,85 @@ mod tests {
             &stop,
         );
         assert_eq!(got.unwrap(), Some(beside.curve));
+    }
+
+    /// Row `PF6811`, review 1222qS: whether two ends are one place is the same wherever they stand.
+    /// The default tolerance is 2e-5; at x = 2^33 a coordinate shows steps of 1.9e-6.
+    #[test]
+    fn one_place_is_read_the_same_far_from_the_origin() {
+        let tol = 2e-5;
+        for x in [0.0, 2f64.powi(33), 2f64.powi(34)] {
+            let at = |z: f64| Point3::new(x, 0.0, z);
+            for (gap, want) in [(0.0, true), (8e-6, true), (1.99e-5, true), (2.01e-5, false)] {
+                let (a, b) = (at(13.0), at(13.0 + gap));
+                assert_eq!(one_place(a, b, [a, b], tol), Some(want), "{gap} at {x}");
+            }
+        }
+        // the shorter end stands 1.5e-5 off the longer's curve, 1.5e-5 short of its end along it:
+        // too far for one vertex, and too short a rest for an edge
+        let (near, far) = (Point3::new(1.5e-5, 0.0, 0.0), Point3::new(0.0, 0.0, 1.5e-5));
+        assert_eq!(one_place(near, far, [Point3::ORIGIN, far], tol), None);
+    }
+
+    /// Row `PF6811`, review 1222qS: a seam carried on that comes back to where it already ran is no
+    /// witness there. The seam runs up the y axis to the origin; its curve goes on round and comes
+    /// back down the same line, 1e-6 beside it. A point of the old seam, though on the curve twice
+    /// over, is found past the corner only.
+    #[test]
+    fn a_seam_is_followed_past_its_old_corner_only() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let points = [
+            [0.0, -10.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 5.0, 0.0],
+            [1e-6, 5.0, 0.0],
+            [1e-6, -5.0, 0.0],
+        ];
+        let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let curve: Curve = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None)
+            .unwrap()
+            .into();
+        let (was, over) = (
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Extent1d::new(0.0, 4.0).unwrap(),
+        );
+        let k = Carry::of((&curve, over), was, true, Point3::ORIGIN, 2e-5).unwrap();
+        // nearest on the old seam (t = 0.6), and 1e-6 off the way back (t = 3.9)
+        let t = k.passes(Point3::new(0.0, -4.0, 0.0), 2e-5, &mut budget, &stop);
+        assert!((t.unwrap().unwrap() - 3.9).abs() < 1e-3);
+        let t = k.passes(Point3::new(0.0, -8.0, 0.0), 2e-5, &mut budget, &stop);
+        assert_eq!(t.unwrap(), None, "on the old seam alone");
+        // the seam run the other way, its corner at the interval's start
+        let back = Extent1d::new(3.0, 4.0).unwrap();
+        let k = Carry::of(
+            (&curve, over),
+            back,
+            false,
+            Point3::new(1e-6, 5.0, 0.0),
+            2e-5,
+        )
+        .unwrap();
+        let t = k.passes(Point3::new(0.0, -4.0, 0.0), 2e-5, &mut budget, &stop);
+        assert!((t.unwrap().unwrap() - 0.6).abs() < 1e-3);
+        // a curve that is not at the old corner there is not the seam carried on
+        assert!(Carry::of((&curve, over), was, true, Point3::new(0.0, 1.0, 0.0), 2e-5).is_none());
+        // round a circle the kept end may have moved by whole turns
+        let circle = Circle::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward);
+        let circle: Curve = circle.unwrap().into();
+        let k = Carry::of(
+            (&circle, Extent1d::new(TAU - 1.0, TAU + 1.0).unwrap()),
+            Extent1d::new(-1.0, 0.0).unwrap(),
+            true,
+            Point3::new(10.0, 0.0, 0.0),
+            2e-5,
+        )
+        .unwrap();
+        let on = |a: f64| circle.point(a);
+        let t = k
+            .passes(on(0.5), 2e-5, &mut budget, &stop)
+            .unwrap()
+            .unwrap();
+        assert!((t - TAU - 0.5).abs() < 1e-9);
+        assert_eq!(k.passes(on(-0.5), 2e-5, &mut budget, &stop).unwrap(), None);
     }
 }

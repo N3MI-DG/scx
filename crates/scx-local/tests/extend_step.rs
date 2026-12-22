@@ -10,7 +10,7 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, EdgeId};
 use scx_check::Class;
-use scx_local::{Continuation, Measure, extend_sheet};
+use scx_local::{Continuation, ExtendRefusal, LocalError, LocalRefusal, Measure, extend_sheet};
 use scx_make::{Bound, face, sheet};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -19,6 +19,9 @@ use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Surface};
 
 use crate::common::{doc, edge_through, mm, one_area, plain, rel, stepped, total_area, with_cx};
+
+/// How far along x the walls are moved to stand far from the origin.
+const FAR: f64 = 8_589_934_592.0;
 
 /// A wall over the line from `p` to `q` in z = 0, `up[0]` high at `p` and `up[1]` at `q`.
 type Wall = ([f64; 2], [f64; 2], [f64; 2]);
@@ -128,7 +131,8 @@ fn a_top_at_30_degrees_to_the_crease_steps_beside_a_level_one() {
 /// A level top beside one whose slope carries the crease on by `f` times the tolerance (two zones)
 /// more, moved 5. To the tolerance one vertex holds both ends (its reach and the edge's, a zone
 /// each); past it the step is an edge longer than both. Either way both tops keep their distance,
-/// no edge is as short as the tolerance and the sheet is Full clean at its own resolution.
+/// no edge is as short as the tolerance and the sheet is Full clean at its own resolution. The same
+/// 2^33 along x (review 1222qS), where the step's own coordinates still differ by what they did.
 #[test]
 fn a_step_shorter_than_the_tolerance_is_one_vertex() {
     let tol = doc().resolution().xsect().mm();
@@ -143,7 +147,14 @@ fn a_step_shorter_than_the_tolerance_is_one_vertex() {
         let slope = (sec * sec - 1.0).sqrt();
         let slant: Wall = ([0.0, 0.0], [0.0, 20.0], [8.0, 8.0 - 20.0 * slope]);
         let level: Wall = ([0.0, 0.0], [20.0, 0.0], [8.0, 8.0]);
-        for of in [[slant, level], [level, slant]] {
+        let along = |(p, q, up): Wall, x: f64| ([p[0] + x, p[1]], [q[0] + x, q[1]], up);
+        for (of, x) in [
+            ([slant, level], 0.0),
+            ([level, slant], 0.0),
+            ([slant, level], FAR),
+            ([level, slant], FAR),
+        ] {
+            let of = of.map(|w| along(w, x));
             let b = walls(&of);
             let out = grown(&b, &tops(&b, &of), 5.0);
             let extra = usize::from(steps);
@@ -154,7 +165,7 @@ fn a_step_shorter_than_the_tolerance_is_one_vertex() {
             let near = out
                 .vertices()
                 .map(scx_brep::Vertex::point)
-                .filter(|p| p.x.abs() < 1e-9 && p.y.abs() < 1e-9 && p.z > 1.0)
+                .filter(|p| (p.x - x).abs() < 1e-9 && p.y.abs() < 1e-9 && p.z > 1.0)
                 .map(|p| p.z)
                 .fold(f64::INFINITY, f64::min);
             assert!((near - 13.0).abs() < 1e-9, "{f}: the shorter end, {near}");
@@ -282,4 +293,52 @@ fn a_curved_crease_steps_along_its_own_curve() {
         0.0,
     );
     stepped(&out, [near.x, near.y, near.z], [75f64.sqrt(), -5.0, 0.0]);
+}
+
+/// The free stretch of the longer wall runs into a third face: a level lid over the crease that
+/// shares no edge with either wall. The slanted wall's rest goes from 50 to 60 through a lid at 55: refused,
+/// naming it. One at 61 is clear of both.
+#[test]
+fn a_step_that_runs_into_a_third_face_is_refused() {
+    let slant: Wall = ([0.0, 0.0], [0.0, 20.0], [40.0, 40.0 - 20.0 * 3f64.sqrt()]);
+    let level: Wall = ([0.0, 0.0], [20.0, 0.0], [40.0, 40.0]);
+    let walls = walls(&[slant, level]);
+    let lid = |z: f64| {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let pts = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let r = Region::new(outline(&pts), vec![], doc().resolution()).unwrap();
+        sheet(&[r], &frame.unwrap(), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    for (z, hit) in [(55.0, true), (61.0, false)] {
+        let b = with_cx(|cx| scx_stitch::gather(&[&walls, &lid(z)], cx).unwrap()).body;
+        let picks = tops(&b, &[slant, level]);
+        let out = with_cx(|cx| {
+            extend_sheet(
+                &b,
+                &picks,
+                mm(10.0),
+                Continuation::Natural,
+                Measure::AllAlong,
+                cx,
+            )
+        });
+        if hit {
+            let err = out.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::CrossesFace(_)))
+                ),
+                "{err}"
+            );
+        } else {
+            stepped(&out.unwrap().body, [0.0, 0.0, 50.0], [0.0, 0.0, 60.0]);
+        }
+    }
 }
