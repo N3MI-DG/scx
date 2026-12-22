@@ -2265,8 +2265,15 @@ fn traced_mitre(
             over = rib.domain();
             let rib = Curve::Nurbs(Arc::new(rib));
             let (tc, tx) = (over.clamp_value(tc), over.clamp_value(tx));
-            ta = rail_foot(n.rails[0][0], rib.point(tc), budget, stop)?.0;
-            tb = rail_foot(n.rails[1][0], rib.point(tc), budget, stop)?.0;
+            // the re-traced rib's own end is on both shared rails, as the branch's was (row
+            // `PF6158`): the snapped interval may have moved it
+            let end = rib.point(tc);
+            let (fa, da) = rail_foot(n.rails[0][0], end, budget, stop)?;
+            let (fb, db) = rail_foot(n.rails[1][0], end, budget, stop)?;
+            if !(da <= reach && db <= reach) {
+                return Err(CornerError::Trace(SsiError::Uncertified { at: end }));
+            }
+            (ta, tb) = (fa, fb);
             side = rib.point(tx);
             retraced = Some((rib, on));
         }

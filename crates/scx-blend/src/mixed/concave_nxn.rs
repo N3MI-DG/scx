@@ -458,9 +458,9 @@ pub(crate) fn corner(
     // refined fill; not yet traced to its caller
     let pin_first = crate::overflow::leaves_past(body, plan, v)
         || !crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
-    // the corner's shape by the fill `pin` names: the sides, their pcurves, the side on `T`
-    // and the face
-    let shape = |all: &mut [Vec<BlendFace>], pin: bool| -> Result<Shaped, CornerError> {
+    // the corner's sides as the fill `pin` names takes them: their pcurves, their fields and
+    // the side on `T`
+    let lay = |all: &mut [Vec<BlendFace>], pin: bool| -> Result<Laid, CornerError> {
         // a chamfered K (row `PF2421`): the corner kinks at fa and fb, where K's flat strip and
         // A's or B's round meet at an angle ([`kinked_fill`]); the sides leave those points at
         // zero speed, K's side the line between them
@@ -527,27 +527,73 @@ pub(crate) fn corner(
                 }
             }
         }
-        let size = 1.0
-            + points
-                .iter()
-                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
-                .fold(0.0, f64::max)
-            + fa.distance(tb).max(fb.distance(ta));
-        // (row `PF2253`) the ring saddle torus where the sides lie on one, decided from the
-        // shapes before any fill is made
-        let ring = match (&top_chart, pin) {
-            (TChart::Plane(p), false) => {
+        Ok(Laid {
+            pcs: [pc_k, pc_a, pc_b],
+            slopes: [s0, s1],
+            sides: [side_k, side_a, side_b],
+            conic,
+            across,
+        })
+    };
+    let size = 1.0
+        + points
+            .iter()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(0.0, f64::max)
+        + fa.distance(tb).max(fb.distance(ta));
+    // the one fill of the corner, named before any face is made (rows `PF2845`, `PF6158`):
+    // the pin's past the corner and for `A` and `B` of two sizes (`pin_first`); the kinked fill
+    // beside a chamfered `K`; the ring torus where the sides lie on one (row `PF2253`); the
+    // exact G1 fill where the corner has one. Its conditions are the first-order and twist
+    // equations at the four corner points ([`exact_sides`]): where they have no solution (the
+    // twists do not agree, or a side's tangent leaves its neighbour's tangent plane: the NURBS
+    // wall's corners at `K` 1.5, the drafted wall's at draft 0) no exact G1 patch of these
+    // sides exists, and the corner is the pin's own fill, which it builds every concave N x N
+    // corner with (`corner_blend_4` and WR-547): its ribs Sampled ([`Owed::MixedCorner`])
+    let exact = if pin_first {
+        None
+    } else if chamfer {
+        Some((lay(all, false)?, Filling::Kinked))
+    } else if let Some(laid) = solvable(lay(all, false))? {
+        let ring = match &top_chart {
+            TChart::Plane(p) => {
                 let shape = |all: &mut [Vec<BlendFace>], i: usize| {
                     Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.surface.clone())
                 };
                 let rounds = [shape(all, k)?, shape(all, a)?, shape(all, b)?];
-                ring_torus(p, &rounds, points, &side_t, [s0, s1], tol, size)
+                ring_torus(p, &rounds, points, &side_t, laid.slopes, tol, size)
             }
             _ => None,
         };
-        let face = if let Some(t) = ring {
-            Surface::Torus(t)
-        } else if kinked {
+        match ring {
+            Some(t) => Some((laid, Filling::Ring(t))),
+            None => {
+                solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
+            }
+        }
+    } else {
+        None
+    };
+    let (laid, filling) = match exact {
+        Some(x) => x,
+        None => (lay(all, true)?, Filling::Pin),
+    };
+    let pin = matches!(filling, Filling::Pin);
+    let Laid {
+        pcs: [pc_k, pc_a, pc_b],
+        sides: [side_k, side_a, side_b],
+        conic,
+        across,
+        ..
+    } = laid;
+    let nurbs = |srf: &Srf| -> Result<Surface, CornerError> {
+        Ok(Surface::Nurbs(Arc::new(
+            algebra::srf_to_bspline(srf).map_err(patch)?,
+        )))
+    };
+    let face = match filling {
+        Filling::Ring(t) => Surface::Torus(t),
+        Filling::Kinked => {
             // K's ribbon along L, K's rail direction, toward T
             let x = match &face_at(all, x_of(&xs, k)?)?.exact {
                 Some(scx_surface::blend::ExactRound::Plane(pl)) => pl.frame().x().as_vec(),
@@ -556,7 +602,7 @@ pub(crate) fn corner(
             let toward = (ta - fa) + (tb - fb);
             let along = if toward.dot(x) >= 0.0 { x } else { -x };
             let reach = 0.5 * (fa.distance(ta) + fb.distance(tb));
-            let srf = kinked_fill(
+            nurbs(&kinked_fill(
                 &side_k.0,
                 along * reach,
                 &side_a,
@@ -564,49 +610,20 @@ pub(crate) fn corner(
                 &conic,
                 &across,
                 size,
-            )?;
-            Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(patch)?))
-        } else {
-            coons_face(
-                pin,
-                [
-                    &(side_k.0.clone(), side_k.1.clone()),
-                    &(side_a.0.clone(), side_a.1.clone()),
-                    &(side_b.0.clone(), side_b.1.clone()),
-                ],
-                &conic,
-                &across,
-                &top_chart,
-                &side_t,
-                [(&srf_k, k0, k1), (&srf_a, a0, a1), (&srf_b, b0, b1)],
-                size,
-            )?
-        };
-        Ok(Shaped {
-            pin,
-            pcs: [pc_k, pc_a, pc_b],
-            sides: [side_k, side_a, side_b],
-            conic,
-            face,
-        })
+            )?)?
+        }
+        Filling::Exact(q) => {
+            let [s0, s1, s2, s3] = &*q;
+            nurbs(&algebra::coons(s0, s1, s2, s3).map_err(patch)?)?
+        }
+        Filling::Pin => pin_face(
+            [&side_k.0, &side_a.0, &side_b.0],
+            &conic,
+            &top_chart,
+            &side_t,
+            [(&srf_k, k0, k1), (&srf_a, a0, a1), (&srf_b, b0, b1)],
+        )?,
     };
-    // (row `PF2845`) where the exact G1 fill has no solution (the corner's twists do not
-    // agree, or a side's tangent leaves its neighbour's tangent plane at a corner: the
-    // NURBS wall's corners at `K` 1.5, the drafted wall's at draft 0), the corner is the
-    // pin's own fill, which it builds every concave N x N corner with (`corner_blend_4` and
-    // WR-547): its ribs Sampled ([`Owed::MixedCorner`]), as past the corner. Decided by the
-    // exact fill's own solves, which have no other answer there; not a retry of one method
-    let shaped = match shape(all, pin_first) {
-        Err(e) if !pin_first && !chamfer && exact_unmet(&e) => shape(all, true)?,
-        r => r?,
-    };
-    let Shaped {
-        pin,
-        pcs: [pc_k, pc_a, pc_b],
-        sides: [side_k, side_a, side_b],
-        conic,
-        face,
-    } = shaped;
 
     // the rails trimmed to the corner's points
     let unit = Extent1d::new(0.0, 1.0).ok_or(refuse(ConcaveNxNStep::NoRoom))?;
@@ -717,15 +734,38 @@ pub(crate) fn corner(
     })
 }
 
-/// A concave N x N corner's shape ([`corner`]): whether it is the pin's fill, the pcurves
-/// of `K`'s, `A`'s and `B`'s sides on their rounds, those sides with their fields, the side
-/// on `T` and the face.
-struct Shaped {
-    pin: bool,
+/// A concave N x N corner's sides as its fill takes them ([`corner`]): `K`'s, `A`'s and `B`'s
+/// pcurves on their rounds, how `K`'s side leaves its two ends in `K`'s parameters, those
+/// sides with their fields, and the side on `T` with its transversal field.
+struct Laid {
     pcs: [Vec<[f64; 2]>; 3],
+    slopes: [f64; 2],
     sides: [(Crv, Crv, Crv); 3],
     conic: Crv,
-    face: Surface,
+    across: Crv,
+}
+
+/// The one fill a concave N x N corner's face is made by, chosen in [`corner`] before the
+/// face is.
+enum Filling {
+    /// The pin's fill ([`pin_face`]).
+    Pin,
+    /// The fill kinked at `fa` and `fb` beside a chamfered `K` ([`kinked_fill`]).
+    Kinked,
+    /// The ring saddle torus ([`ring_torus`]).
+    Ring(scx_surface::Torus),
+    /// The exact G1 Coons patch of these solved sides ([`exact_sides`]).
+    Exact(Box<[Side; 4]>),
+}
+
+/// The answer of a step of the exact fill's conditions: `None` where they have no solution
+/// ([`exact_unmet`]); every other error is passed on.
+fn solvable<T>(r: Result<T, CornerError>) -> Result<Option<T>, CornerError> {
+    match r {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if exact_unmet(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The exact G1 fill's conditions have no solution (row `PF2845`): the twists at the
@@ -741,73 +781,49 @@ const fn exact_unmet(e: &CornerError) -> bool {
     )
 }
 
-/// The corner face where it is not the ring torus: the pin's fill past the corner (`pin`,
-/// row `PT67h`) refined to the sides' tangent planes, else the exact G1 Coons fill
-/// ([`exact_fill`]).
-#[allow(clippy::too_many_arguments)]
-fn coons_face(
-    pin: bool,
-    [side_k, side_a, side_b]: [&(Crv, Crv); 3],
+/// The corner face by the pin's fill (rows `PT67h`, `PF2845`) of `K`'s, `A`'s and `B`'s sides
+/// and the side on `T`, refined and its side rows projected into the sides' tangent planes,
+/// as the pin's WR-547 (`PF1119`).
+fn pin_face(
+    [side_k, side_a, side_b]: [&Crv; 3],
     conic: &Crv,
-    across: &Crv,
     top_chart: &TChart,
     side_t: &TSide,
     [(srf_k, k0, k1), (srf_a, a0, a1), (srf_b, b0, b1)]: [(&Srf, [f64; 2], [f64; 2]); 3],
-    size: f64,
 ) -> Result<Surface, CornerError> {
-    let (srf, on) = if pin {
-        // each side's support and its uv there: the rounds' straight lines, the conic in T's
-        // chart
-        let round = |srf: &Srf| -> Result<Arc<Surface>, MixedStep> {
-            Ok(Arc::new(Surface::Nurbs(Arc::new(algebra::srf_to_bspline(
-                srf,
-            )?))))
-        };
-        let table = patch(MixedStep::Table);
-        let on = [
-            Some((
-                round(srf_k).map_err(patch)?,
-                uv_curve(&[k0, k1]).ok_or(table)?,
-            )),
-            // T's surface in the side's chart parameters: the plane, or the patch the side
-            // was composed with (row `PF2059`)
-            Some((
-                match top_chart {
-                    TChart::Plane(p) => Arc::new(Surface::Plane(*p)),
-                    TChart::Turn(TurnChart { srf, .. }) | TChart::Own(OwnChart { srf, .. }) => {
-                        round(srf).map_err(patch)?
-                    }
-                },
-                side_t.chart_curve().ok_or(table)?,
-            )),
-            Some((
-                round(srf_b).map_err(patch)?,
-                uv_curve(&[b0, b1]).ok_or(table)?,
-            )),
-            Some((
-                round(srf_a).map_err(patch)?,
-                uv_curve(&[a0, a1]).ok_or(table)?,
-            )),
-        ];
-        let srf = pin_fill(
-            [&side_k.0, conic, &side_b.0, &side_a.0],
-            on.clone(),
-            FieldFit::Even(FIELD_PIECES),
-            FillBlend::Homogeneous,
-        )
-        .map_err(patch)?;
-        (srf, Some(on))
-    } else {
-        let srf = exact_fill(side_k, side_a, side_b, conic, across, size)?;
-        (srf, None)
+    // each side's support and its uv there: the rounds' straight lines, the conic in T's
+    // chart
+    let round = |srf: &Srf| -> Result<Arc<Surface>, CornerError> {
+        Ok(Arc::new(Surface::Nurbs(Arc::new(
+            algebra::srf_to_bspline(srf).map_err(patch)?,
+        ))))
     };
-    // the pin's fill refined and its side rows projected into the sides' tangent planes, as
-    // the pin's WR-547 (`PF1119`)
-    let face = match &on {
-        Some(on) => tangent_to_sides(&srf, on),
-        None => algebra::srf_to_bspline(&srf),
-    };
-    Ok(Surface::Nurbs(Arc::new(face.map_err(patch)?)))
+    let table = patch(MixedStep::Table);
+    let on = [
+        Some((round(srf_k)?, uv_curve(&[k0, k1]).ok_or(table)?)),
+        // T's surface in the side's chart parameters: the plane, or the patch the side
+        // was composed with (row `PF2059`)
+        Some((
+            match top_chart {
+                TChart::Plane(p) => Arc::new(Surface::Plane(*p)),
+                TChart::Turn(TurnChart { srf, .. }) | TChart::Own(OwnChart { srf, .. }) => {
+                    round(srf)?
+                }
+            },
+            side_t.chart_curve().ok_or(table)?,
+        )),
+        Some((round(srf_b)?, uv_curve(&[b0, b1]).ok_or(table)?)),
+        Some((round(srf_a)?, uv_curve(&[a0, a1]).ok_or(table)?)),
+    ];
+    let srf = pin_fill(
+        [side_k, conic, side_b, side_a],
+        on.clone(),
+        FieldFit::Even(FIELD_PIECES),
+        FillBlend::Homogeneous,
+    )
+    .map_err(patch)?;
+    let face = tangent_to_sides(&srf, &on).map_err(patch)?;
+    Ok(Surface::Nurbs(Arc::new(face)))
 }
 
 /// The ring saddle torus the corner face is where the four sides lie on one (row `PF2253`):
@@ -959,25 +975,26 @@ fn x_of(xs: &[At; 3], i: usize) -> Result<At, CornerError> {
     xs.get(i).copied().ok_or(CornerError::Faces)
 }
 
-/// The exact G1 fill (`PT67g'b2`, module docs): the Coons patch of the four sides and their
-/// ribbons, each ribbon meeting the adjacent sides at the corners and the twists agreeing.
-fn exact_fill(
-    side_k: &(Crv, Crv),
-    side_a: &(Crv, Crv),
-    side_b: &(Crv, Crv),
-    conic: &Crv,
-    across: &Crv,
-    size: f64,
-) -> Result<Srf, CornerError> {
+/// The sides of the exact G1 fill (`PT67g'b2`, module docs), `K`'s, `T`'s, `B`'s and `A`'s,
+/// with their ribbons solved: each ribbon meeting the adjacent sides at the corners and the
+/// twists agreeing, which are the conditions for the Coons patch of them ([`algebra::coons`])
+/// to be G1 along every side.
+///
+/// # Errors
+///
+/// [`ConcaveNxNStep::Patch`] with [`MixedStep::SideLeavesTangentPlane`] or
+/// [`MixedStep::TwistsIncompatible`] where the conditions have no solution ([`solvable`]).
+fn exact_sides(laid: &Laid, size: f64) -> Result<[Side; 4], CornerError> {
+    let [side_k, side_a, side_b] = &laid.sides;
     let mut sides: [Side; 4] = Default::default();
     for (s, (c, dir)) in sides.iter_mut().zip([
-        side_k.clone(),
-        (conic.clone(), across.clone()),
-        side_b.clone(),
-        side_a.clone(),
+        (&side_k.0, &side_k.1),
+        (&laid.conic, &laid.across),
+        (&side_b.0, &side_b.1),
+        (&side_a.0, &side_a.1),
     ]) {
-        s.c = c;
-        s.dir = dir;
+        s.c = c.clone();
+        s.dir = dir.clone();
         algebra::side_ends(s).map_err(patch)?;
     }
     // first order: each ribbon's end = the adjacent side's tangent there
@@ -1009,8 +1026,7 @@ fn exact_fill(
         false,
     )
     .map_err(patch)?;
-    let [s0, s1, s2, s3] = &sides;
-    algebra::coons(s0, s1, s2, s3).map_err(patch)
+    Ok(sides)
 }
 
 /// The fill of a corner whose `K` is a chamfer (row `PF2421`, ruling 12-09 amended): G1 to
@@ -1035,7 +1051,7 @@ fn exact_fill(
 ///   round's tangent plane, spanned by the round's `S_v` along the side (`T`, since the
 ///   side's own derivative vanishes at its start) and `S_u`: 0 with zero derivative at the
 ///   kinked end, the side on `T`'s tangent at the mate, twists solved with `T`'s.
-/// - `T`'s side is the interpolant and its field, as [`exact_fill`] takes it.
+/// - `T`'s side is the interpolant and its field, as [`exact_sides`] takes it.
 /// - `K`'s ribbon is `along` (in `K`'s plane, transversal to the line, toward `T`) times
 ///   the quartic `16 u^2 (1 - u)^2`, 0 to second order at both ends: `K` is flat, so it is in
 ///   `K`'s tangent plane everywhere.
@@ -1073,7 +1089,7 @@ fn kinked_fill(
         algebra::side_ends(s).map_err(patch)?;
     }
     // first order: B's and A's kinked ends meet K's zero-speed ends (0), the others as
-    // [`exact_fill`]
+    // [`exact_sides`]
     for (s, e, from, at) in [
         (1, 0, 2, 1.0),
         (1, 1, 3, 1.0),
