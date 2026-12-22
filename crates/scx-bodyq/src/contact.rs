@@ -865,8 +865,13 @@ fn face_cell<'a>(
 /// point halve the same trim pieces down the same ranges, so the pcurves' enclosures one
 /// cell works out serve the next (scx's counterpart of the pin's trim boxes, made once a
 /// face, `query::contact::trim_boxes`). The answers are [`Face::side_of_cell`]'s, bit for bit.
+///
+/// And each plane face's [`rim_box`], for the cells near its boundary.
 #[derive(Default)]
-struct Sides<'a>(BTreeMap<FaceId, scx_brep::CellSides<'a>>);
+struct Sides<'a>(
+    BTreeMap<FaceId, scx_brep::CellSides<'a>>,
+    BTreeMap<FaceId, Option<Extent3d>>,
+);
 
 /// Each edge's [`ends`], worked out once a search for one body: every projection onto a face
 /// that falls outside it asks its edges' ends, and a collapsed edge's are read from the boxes of
@@ -889,6 +894,42 @@ impl<'a> Sides<'a> {
             .or_insert_with(|| face.cell_sides())
             .side_of(uv)
     }
+
+    /// The box `bx` of a cell near the boundary of `face`, cut to the face's [`rim_box`].
+    fn cut(&mut self, face: Face<'a>, bx: Extent3d) -> Extent3d {
+        let rim = *self.1.entry(face.id()).or_insert_with(|| rim_box(face));
+        // (a cell that misses the box holds no point of the face: it is kept as it is)
+        rim.and_then(|r| bx.intersect(r)).unwrap_or(bx)
+    }
+}
+
+/// A box of a plane face, which lies in the hull of its edges: their boxes', grown by the
+/// face's accuracy and theirs, which the edges stand for the trims to within. `None` for
+/// another surface or an edge with no box. A cell astride a round rim reaches past it, and its
+/// box with it: a disc's cells reach past a plane the disc hangs just under, where `u` and `v`
+/// do not lie along the plane (row PF6524).
+fn rim_box(face: Face<'_>) -> Option<Extent3d> {
+    let Surface::Plane(_) = face.surface() else {
+        return None;
+    };
+    let mm = |acc: Option<Accuracy>| acc.map_or(0.0, |x| x.length().mm());
+    let mut off = mm(face.accuracy());
+    let mut all: Option<Extent3d> = None;
+    for u in face.uses() {
+        off = off.max(mm(u.edge().accuracy().map(|r| r.acc)));
+        let bx = whole_edge(u.edge())?.bx;
+        all = Some(all.map_or(bx, |a| a.union(bx)));
+    }
+    let all = all?;
+    let (lo, hi, pad) = (all.min(), all.max(), off + ROUND * scale(&all));
+    Extent3d::from_bounds(
+        lo.x - pad,
+        lo.y - pad,
+        lo.z - pad,
+        hi.x + pad,
+        hi.y + pad,
+        hi.z + pad,
+    )
 }
 
 /// The cell of `face` over `uv` (`parent` its parent cell's side): `Ok(None)` when its
@@ -919,6 +960,11 @@ fn cell<'a>(
             None => return Ok(Some(None)),
         },
         None => bx,
+    };
+    let bx = if side == UvSide::Near && parent.is_some() {
+        sides.cut(face, bx)
+    } else {
+        bx
     };
     Ok(Some(Some(Cell { face, uv, bx, side })))
 }
