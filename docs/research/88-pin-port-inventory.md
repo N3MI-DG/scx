@@ -143013,15 +143013,26 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   faces, and two transversal lines over the whole height both walls share. Read by stage 2 (a seam farther than the
   reach from both lines meets the other wall nowhere), stage 3 (nor is it merged with what bounds that wall) and
   stage 4 (the walls' rims meet on the lines and do not run along each other).
-- **The caps follow it.** Two flush end faces whose rims run through one of the two lines keep the region they share
-  however narrow it is (`share_a_corner`): measured again against the reach, a strip 1.0000000000013e-5 wide was dropped
-  between walls already read as crossing (the pin's own test case `pt-e3856ff3499a3a4c`). So the common part has four
-  faces, two walls and two ends, and records no edge wider than it is (Brett, D103).
-- **Read as before:** a touch, a band, a coincident or leaning pair, a wall that ends at anything but a flat face (PF6645),
+  The seam still bounds its own wall's face; it only gives no contact with the opposite wall.
+- **The caps follow it.** Two flush end faces that are the walls' whole ends (one loop, of nothing but the wall's rim, in
+  one arc or several) share the lens's end however narrow it is (`share_an_end`): measured again against the reach, a
+  strip 1.0000000000013e-5 wide was dropped between walls already read as crossing (the pin's own test case
+  `pt-e3856ff3499a3a4c`). So the common part has four faces, two walls and two ends, on six edges, and records no edge
+  wider than it is (Brett, D103). A trimmed end keeps the general width rule: two faces whose rims both run through a
+  corner of the lens may share no area (a cap split by the chord through that corner).
+- **A parted rim.** Where an edge of a wall's rim ends inside the lens, the whole edge can stand within the reach of the
+  other wall. It was read as a run along it (`Overlap`) and left undecided; it meets that wall on the lines alone too.
+- **Scope.** Plain parallel cylinders only, one decision per pair of walls. Read as before: a touch, a band, a coincident or leaning pair, a wall that ends at anything but a flat face (PF6645),
   a line a trim cuts short, and a pair with a seam within the reach of one of its lines (slice 2).
 - **Pin.** 784a872481 reads the overlap of 1e-5 as a touch, and most of the turns up to 1.2e-5 fail in it:
   `bug:parallel-cylinders-zone-overlap-two-lumps`. No pin function was ported.
 - **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: seams in the lens and just past its lines, unequal and staggered
   rods, caps framed at a corner of their box, a chamfered rod; each against the closed form, both orders, with the
-  contract check.
-- sampled: none. retries: none. slow-downs: SLOWDOWNS
+  contract check. Also the common part's faces and edges, and a cap split at a corner of the lens.
+- **Probed** beside main: 2,136 operations (rods flush, staggered, unequal and along a skew axis; a pin in a plate's hole,
+  through and flush; tubes; split caps; caps in both frames), each against its closed form and the contract check. Right:
+  1,402 on main, 1,724 now, none that main had right lost. Most of the rest are overlaps under the zone, chamfered rods and a
+  seam within reach of a line.
+- sampled: none. retries: none. slow-downs: a plate with 64 holes against 64 pins, instructions of the operation alone:
+  where each hole's seam lies on a pin's wall +1.8% united (357.6M for 351.4M; the pin 3,714M) and +1.2% cut
+  (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
