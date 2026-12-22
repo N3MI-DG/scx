@@ -102,7 +102,7 @@ point tangent_walls_round
   expect match
 
 point tangent_walls_round_nurbs
-  note NURBS twin of tangent_walls_round: The cylinders' walls tangent (rb = 1, equal radii), rounded: the pin builds it on the NURBS images; scx refuses them (trace_tangent_end, PF6047) where it builds the analytic base.
+  note NURBS twin of tangent_walls_round: The cylinders' walls tangent (rb = 1, equal radii), rounded: both build it on the NURBS images (scx refused them, trace_tangent_end, until PF6047).
   row PF6047
   mode sample
   param blend round
@@ -111,10 +111,9 @@ point tangent_walls_round_nurbs
   param rb 1.0
   param size 0.1
   pin {"area":57.87163318641953,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910894003}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":3,"outcome":"trace_tangent_end","rank":0,"volume":null}
-  twin scx PF6047 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect match
+  twin scx PF6047 patches right=both
+  equivalence required the bodies match but for one face split: the NURBS image of the upright cylinder is not periodic, so the round's face crossing its seam is split there (8 faces, as the pin gives on both inputs), where the analytic cylinder needs no split (7); volumes agree to 2e-9 and areas to 2e-6
 
 point round_past_rod_end
   note Boss rb 0.49 leaning 30.5 degrees, round 0.1: the joint stays short of the rod's end disc but the round's rail on the rod runs over its rim; scx builds the round cut by the disc's plane (derived 20.420525683889, PF6104); the pin refuses (TooLarge).
