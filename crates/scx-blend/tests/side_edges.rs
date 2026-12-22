@@ -164,6 +164,38 @@ fn on_a_deep_wall(wing: &Brep) -> Brep {
     )
 }
 
+/// A wing along `y` whose underside is three planes meeting at `(5, 5, 0)`: with `u = 5 - x`
+/// and `w = y - 5`, `z = -0.9 w` beside the wall `y = 5`, `z = -0.9 u - k w` beside the wall
+/// `x = 5`, and `z = -0.3 u - 0.3 w` between them.
+fn fan(k: f64) -> Brep {
+    let at = |u: f64, w: f64, z: f64| Point3::new(5.0 - u, 5.0 + w, z);
+    // where the last two planes' shared edge reaches w = 10
+    let s = 10.0 * (0.3 - k) / 0.6;
+    let pts = [
+        at(0.0, 0.0, 0.0),
+        at(10.0, 0.0, 0.0),
+        at(10.0, 5.0, -4.5),
+        at(10.0, 10.0, -6.0),
+        at(s, 10.0, -0.3 * s - 3.0),
+        at(0.0, 10.0, -10.0 * k),
+        at(0.0, 0.0, 10.0),
+        at(10.0, 0.0, 10.0),
+        at(10.0, 10.0, 10.0),
+        at(0.0, 10.0, 10.0),
+    ];
+    let rings: [&[usize]; 8] = [
+        &[1, 2, 0],
+        &[2, 3, 4, 0],
+        &[4, 5, 0],
+        &[9, 8, 7, 6],
+        &[6, 7, 1, 0],
+        &[7, 8, 3, 2, 1],
+        &[8, 9, 5, 4, 3],
+        &[9, 6, 0, 5],
+    ];
+    with_cx(|cx| scx_make::polyhedron(&pts, &rings, cx).unwrap().body)
+}
+
 fn vertex_at(b: &Brep, at: Point3) -> VertexId {
     b.vertices()
         .find(|v| v.point().distance(at) < 1e-8)
@@ -281,8 +313,7 @@ fn a_round_down_a_post_ends_on_the_curved_floor_however_it_is_split() {
 }
 
 /// Controls: ends the curved underside must not close. The level edge its surface holds is
-/// shorter than the round, whose rail runs past it onto the falling plane beyond; and a wall
-/// that runs on below the vertex, split there in its own plane, whose side edge is no cliff.
+/// shorter than the round, whose rail runs past it onto the falling plane beyond.
 #[test]
 fn a_curved_underside_closes_only_the_end_its_held_edge_reaches() {
     for (name, b) in [
@@ -290,11 +321,6 @@ fn a_curved_underside_closes_only_the_end_its_held_edge_reaches() {
         (
             "short, arch",
             split(&wings(Under::Step(30.0), Under::Arch(5.0))),
-        ),
-        ("deep", split(&on_a_deep_wall(&wing_y(Under::Belly(0.0))))),
-        (
-            "deep, down",
-            split(&on_a_deep_wall(&wing_y(Under::Belly(-5.0)))),
         ),
     ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
@@ -305,5 +331,51 @@ fn a_curved_underside_closes_only_the_end_its_held_edge_reaches() {
                 vol(&made.unwrap()) - vol(&b)
             );
         }
+    }
+}
+
+/// The wall `y = 5` runs on 8 below the vertex, so its rail never reaches the wing's edge on it:
+/// both rails end on the curved underside continued, level there. Split, the outline also cuts
+/// the wall below the vertex, in one plane. A square end left up to 0.389 mm^3 of the sharp corner.
+#[test]
+fn a_round_on_a_wall_that_runs_on_ends_on_the_curved_underside() {
+    for under in [
+        Under::Belly(0.0),
+        Under::Belly(5.0),
+        Under::Belly(-5.0),
+        Under::Belly(15.0),
+        Under::Arch(0.0),
+        Under::Arch(5.0),
+        Under::Arch(-5.0),
+        Under::Arch(15.0),
+    ] {
+        let b = on_a_deep_wall(&wing_y(under));
+        let fill = upright() - over_section(|t| under.height(t));
+        let ends = [
+            Point3::new(5.0 + R, 5.0, 0.0),
+            Point3::new(5.0, 5.0 + R, under.height(R)),
+        ];
+        fills(&split(&b), fill, ends);
+        // whole, a level arch curving down is refused (`Unrolled`)
+        if !matches!(under, Under::Arch(0.0)) {
+            fills(&b, fill, ends);
+        }
+    }
+}
+
+/// The same wall and a wing whose underside is three planes: the round ends on the one its
+/// other rail reaches, run on beside the wing (the pin's 18.262573 and 18.036109 mm^3).
+#[test]
+fn a_round_on_a_wall_that_runs_on_ends_on_the_plane_beside_the_wing() {
+    for (deg, pin) in [(5.0_f64, 18.262_573), (-5.0, 18.036_109)] {
+        let k = fmath::tan(deg.to_radians());
+        let b = on_a_deep_wall(&fan(k));
+        let fill = upright() - (0.9 - k) * over_section(|t| t);
+        assert!((fill - pin).abs() < 2e-6, "{fill}");
+        let ends = [
+            Point3::new(5.0 + R, 5.0, 0.9 * R),
+            Point3::new(5.0, 5.0 + R, -k * R),
+        ];
+        fills(&b, fill, ends);
     }
 }

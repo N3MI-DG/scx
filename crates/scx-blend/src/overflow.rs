@@ -1182,6 +1182,11 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
                 matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
+                    // the cut by one curved end face's surface, the outline split (PF6777)
+                    || matches!(
+                        plan.corner(v).and_then(crate::Corner::hold),
+                        Some(crate::free_cap::EndHold::Crowded(_))
+                    )
             }
             _ => false,
         }

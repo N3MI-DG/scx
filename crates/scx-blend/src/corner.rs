@@ -3462,7 +3462,9 @@ impl Spoke {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SpokeKind {
     /// The edge leans away from the round: the spoke is a new line on the support from the
-    /// foot to the vertex (on a cylinder along the round, its arc in the cap's plane).
+    /// foot to the vertex (on a cylinder along the round, its arc in the cap's plane). Also
+    /// where the edge runs away to the other side of the round's edge, the support running on
+    /// past the vertex (row `PF6777`).
     Lean,
     /// The edge is a line from the vertex through the foot and on past it: it is split at
     /// the foot, and its piece to the vertex is the spoke, between the cap and its other
@@ -4683,7 +4685,12 @@ pub(crate) fn cap_by(
             }
         // At a step the end wall may run straight away from the foot.
         // Its continuation to the foot is a new spoke, like a lean.
+        // On an end face's plane, a support that runs on past the vertex, its edge there away
+        // from the round: the plane cuts it in a new line on the round's side (row PF6777).
         } else if lean > LEAN
+            || (matches!(cap_on, CapOn::End(_))
+                && crate::free_cap::into_support(body, face, e, v)
+                    .is_some_and(|into| tau.dot(into) < -LEAN))
             || (next_rule == Next::Landing
                 && line
                 && tau.dot(w) < 0.0
