@@ -2,6 +2,7 @@
 //! Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and
 //! centre marks, on `scx-planar`'s validated regions.
 //!
+//! - [`dash_phase`]: a dash pattern carried on along the consecutive pieces of one path;
 //! - [`line_family`]: families of parallel dashed lines clipped to a polygon or circular
 //!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23);
 //! - [`paper_gaps`]: a paper stroke cut around crossings and boxes, extended past its ends and
@@ -10,5 +11,6 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod dash_phase;
 pub mod line_family;
 pub mod paper_gaps;

@@ -49,7 +49,9 @@
 //! own supports only, and neither blend supports the other). The pin's check samples and
 //! passes it. Under Prove at most that one undecided pair is accepted, and nothing else; none
 //! passes too, for when the checker reads it (row `PF6379`, a Prove reading of two faces
-//! vanishing at one vertex).
+//! vanishing at one vertex). The reproducer is each of [`ROUNDS`] under Prove; the pair is the
+//! round of the branch through (1, 0, 1), at lean 90, and that of the branch through
+//! (-1, 0, 1), and the point left is by the tangent vertex (0, 1, 0).
 
 #![allow(
     clippy::unwrap_used,

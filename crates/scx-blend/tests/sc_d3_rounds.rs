@@ -542,52 +542,67 @@ fn drafted_corner_cut(t: f64, cyl: f64, off: f64, zs: f64) -> (f64, f64, f64) {
 /// slab between the floor round and the upright round's own cut and the faces' tolerance
 /// (1e-4) over their areas. Every corner of both pockets (30 x 20 and 20 x 30) adds it.
 #[test]
-#[ignore = "PF5106: the drafted corner adds 4.627, not 4.127"]
 fn an_upright_round_after_a_drafted_pocket_s_floor_round_is_the_same_at_every_corner() {
+    drafted_corners_alike(1.0, 2.0);
+}
+
+/// [`drafted_corners_alike`] at the wider upright round, 1 degree and R 3.
+#[test]
+fn a_wider_upright_round_after_a_drafted_pocket_s_floor_round_is_the_same_at_every_corner() {
+    drafted_corners_alike(1.0, 3.0);
+}
+
+/// [`drafted_corners_alike`] at the steeper draft, 3 degrees and R 2.
+#[test]
+fn an_upright_round_after_a_steeper_pocket_s_floor_round_is_the_same_at_every_corner() {
+    drafted_corners_alike(3.0, 2.0);
+}
+
+/// Every corner of both pockets, drafted `draft` degrees and its upright edge rounded `big_r`,
+/// adds the closed form above.
+fn drafted_corners_alike(draft: f64, big_r: f64) {
     let (depth, r) = (5.0_f64, 1.0_f64);
-    for (draft, big_r) in [(1.0_f64, 2.0_f64), (1.0, 3.0), (3.0, 2.0)] {
-        let t = fmath::tan(draft.to_radians());
-        let s = (1.0 + t * t).sqrt();
-        let (a0, tangents, l0) = drafted_corner_cut(t, big_r - r, r, r - depth);
-        let (af, upright_tangents, _) = drafted_corner_cut(t, big_r, 0.0, r - depth);
-        let filled = |rho: f64| a0 + rho * (tangents - l0) + rho * rho * (1.0 - PI / 4.0);
-        let want = r * a0
-            + r * r * (tangents - l0) * PI / 4.0
-            + r * r * r * (1.0 - PI / 4.0) * 2.0 / 3.0
-            + af * (depth - r);
-        let slab = 2.0_f64.sqrt() * t * r * ((filled(r) - af).abs() + (s - 1.0) * upright_tangents);
-        let bound = slab + 1e-4 * (PI / 2.0 * big_r * depth + PI / 2.0 * r * PI / 2.0 * big_r);
-        for (hx, hy) in [(15.0_f64, 10.0_f64), (10.0, 15.0)] {
-            let base = cut(
-                &block([-30.0, -30.0, 0.0], [60.0, 60.0, 10.0]),
-                &drafted_pocket(hx, hy, depth, draft),
+    let t = fmath::tan(draft.to_radians());
+    let s = (1.0 + t * t).sqrt();
+    let (a0, tangents, l0) = drafted_corner_cut(t, big_r - r, r, r - depth);
+    let (af, upright_tangents, _) = drafted_corner_cut(t, big_r, 0.0, r - depth);
+    let filled = |rho: f64| a0 + rho * (tangents - l0) + rho * rho * (1.0 - PI / 4.0);
+    let want = r * a0
+        + r * r * (tangents - l0) * PI / 4.0
+        + r * r * r * (1.0 - PI / 4.0) * 2.0 / 3.0
+        + af * (depth - r);
+    let slab = 2.0_f64.sqrt() * t * r * ((filled(r) - af).abs() + (s - 1.0) * upright_tangents);
+    let bound = slab + 1e-4 * (PI / 2.0 * big_r * depth + PI / 2.0 * r * PI / 2.0 * big_r);
+    for (hx, hy) in [(15.0_f64, 10.0_f64), (10.0, 15.0)] {
+        let base = cut(
+            &block([-30.0, -30.0, 0.0], [60.0, 60.0, 10.0]),
+            &drafted_pocket(hx, hy, depth, draft),
+        );
+        // the floor loop: the pocket's floor is z = 5, its walls drawn in by depth t
+        let (fx, fy, floor_z) = (hx - depth * t, hy - depth * t, 10.0 - depth);
+        let floor: Vec<EdgeId> = [
+            [fx, 0.0, floor_z],
+            [-fx, 0.0, floor_z],
+            [0.0, fy, floor_z],
+            [0.0, -fy, floor_z],
+        ]
+        .iter()
+        .map(|&p| edge_at(&base, p))
+        .collect();
+        let floored = vol(&mitre_first(&base, &[ask(floor.clone(), r)]).unwrap());
+        // the upright corner edge, 2 below the pocket's top
+        let (cx, cy, cz) = (hx - 2.0 * t, hy - 2.0 * t, 8.0);
+        for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            let at = format!("{draft} deg, R {big_r}, pocket {hx} x {hy}, corner {sx} {sy}");
+            let upright = edge_at(&base, [sx * cx, sy * cy, cz]);
+            let b = mitre_first(&base, &[ask(floor.clone(), r), ask(vec![upright], big_r)])
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            sound(&at, &b);
+            let added = vol(&b) - floored;
+            assert!(
+                (added - want).abs() < bound,
+                "{at}: added {added} against {want}, within {bound}"
             );
-            // the floor loop: the pocket's floor is z = 5, its walls drawn in by depth t
-            let (fx, fy, floor_z) = (hx - depth * t, hy - depth * t, 10.0 - depth);
-            let floor: Vec<EdgeId> = [
-                [fx, 0.0, floor_z],
-                [-fx, 0.0, floor_z],
-                [0.0, fy, floor_z],
-                [0.0, -fy, floor_z],
-            ]
-            .iter()
-            .map(|&p| edge_at(&base, p))
-            .collect();
-            let floored = vol(&mitre_first(&base, &[ask(floor.clone(), r)]).unwrap());
-            // the upright corner edge, 2 below the pocket's top
-            let (cx, cy, cz) = (hx - 2.0 * t, hy - 2.0 * t, 8.0);
-            for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
-                let at = format!("{draft} deg, R {big_r}, pocket {hx} x {hy}, corner {sx} {sy}");
-                let upright = edge_at(&base, [sx * cx, sy * cy, cz]);
-                let b = mitre_first(&base, &[ask(floor.clone(), r), ask(vec![upright], big_r)])
-                    .unwrap_or_else(|e| panic!("{at}: {e:?}"));
-                sound(&at, &b);
-                let added = vol(&b) - floored;
-                assert!(
-                    (added - want).abs() < bound,
-                    "{at}: added {added} against {want}, within {bound}"
-                );
-            }
         }
     }
 }

@@ -21,12 +21,14 @@
 use scx_curve::arcs::HomeArc;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_nurbs::KnotVector;
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::ParamAxis;
 
 use super::spine::Spine;
-use super::{Blend, KnotLine};
+use super::{Blend, KnotLine, station};
 use crate::Surface;
+use crate::patch::Patch;
 use crate::procedural::base;
 
 /// The interior knots of `kv` strictly between `lo` and `hi`, increasing, each once.
@@ -158,7 +160,7 @@ pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4]
                 .iter()
                 .copied()
                 .filter(|&k| dom.min() < k && k < dom.max())
-                .filter(|&k| (a - k).abs() <= super::station::on_knot(k))
+                .filter(|&k| (a - k).abs() <= station::on_knot(k))
                 .min_by(|p, q| (a - p).abs().total_cmp(&(a - q).abs()));
             if let (Some(k), Some(slot)) = (nearest, out.get_mut(i)) {
                 let crease = creased.get(i).is_some_and(|(_, ks)| ks.contains(&k));
@@ -271,7 +273,121 @@ pub(super) fn within(inner: [Ivl; 4], outer: [Ivl; 4]) -> bool {
         .all(|(i, o)| o.lo <= i.lo && i.hi <= o.hi)
 }
 
+/// An end foot placed on the knot line its run arrives at ([`Blend::end_on_line`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndOnLine {
+    /// The foot's parameters, on the line.
+    pub foot: Point2,
+    /// The farthest its point stands from the end's points, rounded up, in mm: what the
+    /// foot's reading and its move are out by together. It is spent from the allowance the
+    /// end was placed within, so the closing piece has only the rest.
+    pub off: f64,
+}
+
 impl Blend {
+    /// The foot `foot` of a run's end on support `support`, read by inversion, on the interior
+    /// knot line the run arrives at from the foot `from`; `None` where the foot is to be kept
+    /// as it was read (row PF6047).
+    ///
+    /// An end standing on a knot line is read on it only to the inversion's rounding, which
+    /// can put it a unit in the last place past the line, off the piece the run arrives on, and
+    /// the closing piece ([`Blend::tangent_close`]) is then refused for a crossing the run does
+    /// not make. The pin reads such a foot on the side it moves in (`sm_FeetOnKnots`) and moves
+    /// nothing; here its margin (`1e-9 (1 + |k|)`) only finds the lines the foot may stand on.
+    /// It is a length of the parameter, not of space: it can hold a whole patch. So a
+    /// coordinate is moved only where all of these name one line:
+    ///
+    /// - the run crosses that line and no other on its way to the foot (a foot short of a line
+    ///   is on its piece already, and one past the domain's end is on the end piece, which runs
+    ///   on there: neither is moved);
+    /// - the line is within the margin;
+    /// - no other line within the margin at or past the foot, a domain's end included, may be
+    ///   the end's too. One is ruled out only where it is proved farther than the allowance
+    ///   `within` from one of `ends` (a lower distance, [`station::clearance`]): one whose
+    ///   enclosure straddles the allowance, or has no enclosure, leaves the foot as read. Where
+    ///   the foot is past a line along both parameters each rival is asked with the other
+    ///   parameter as read, on its line and on each of its rivals: a line too far off beside
+    ///   the foot as read may be near the end once the other parameter is placed;
+    /// - the foot with every such coordinate moved stands, read on the piece the run arrives
+    ///   on, less than `within` from each of `ends`, the points the end is meant to be at.
+    #[must_use]
+    pub fn end_on_line(
+        &self,
+        support: usize,
+        from: Point2,
+        foot: Point2,
+        ends: [Point3; 2],
+        within: f64,
+    ) -> Option<EndOnLine> {
+        let s = self.supports().get(support)?.surface();
+        let Surface::Nurbs(n) = s else {
+            return None;
+        };
+        let side = |a: f64, x: f64| {
+            if x < a {
+                Approach::Above
+            } else {
+                Approach::Below
+            }
+        };
+        let sides = [side(from.x, foot.x), side(from.y, foot.y)];
+        let point = |uv: Point2| {
+            let jet = Patch::at_from(s, uv, sides)?.jet1(Ivl::from(uv.x), Ivl::from(uv.y))?;
+            Some(jet.p)
+        };
+        // the end may stand at `uv`: not proved farther than the allowance from either point
+        let may_be = |uv: Point2| {
+            point(uv).is_none_or(|p| !ends.iter().any(|&e| station::clearance(p, e) > within))
+        };
+        let off = |uv: Point2| {
+            let p = point(uv)?;
+            let [a, b] = ends.map(|e| station::reach(p, e));
+            (a.is_finite() && b.is_finite()).then_some(a.max(b))
+        };
+        // the coordinate on the one line crossed, and that line's rivals; as read, with none,
+        // where no line is crossed
+        let line = |axis: ParamAxis, a: f64, x: f64| {
+            let kv = n.knot_vector(axis);
+            let mut crossed = knots(kv, a.min(x), a.max(x));
+            let Some(k) = crossed.next() else {
+                return Some((x, Vec::new()));
+            };
+            let near = |q: f64| (x - q).abs() <= station::on_knot(q);
+            if crossed.next().is_some() || !near(k) {
+                return None;
+            }
+            let d = kv.domain();
+            let past = |q: f64| if x < a { q <= x } else { q >= x };
+            let mut rivals: Vec<f64> = kv
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&q| d.min() <= q && q <= d.max() && past(q) && near(q))
+                .collect();
+            rivals.dedup();
+            Some((k, rivals))
+        };
+        let (u, past_u) = line(ParamAxis::U, from.x, foot.x)?;
+        let (v, past_v) = line(ParamAxis::V, from.y, foot.y)?;
+        let rival = past_u.iter().any(|&q| {
+            [foot.y, v]
+                .iter()
+                .chain(&past_v)
+                .any(|&y| may_be(Point2::new(q, y)))
+        }) || past_v
+            .iter()
+            .any(|&q| [foot.x, u].iter().any(|&x| may_be(Point2::new(x, q))));
+        if rival {
+            return None;
+        }
+        let on = Point2::new(u, v);
+        if on == foot {
+            return None;
+        }
+        let off = off(on)?;
+        (off < within).then_some(EndOnLine { foot: on, off })
+    }
+
     /// The one interior knot line of a NURBS support that the feet cross from `from` to `to`
     /// (each line between them, ends included); `None` for none or more than one.
     #[must_use]

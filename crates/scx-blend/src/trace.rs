@@ -440,7 +440,9 @@ impl Run {
     /// `SE1h`, `SE1j`) or a net with its period (research 88 `PF717`),
     /// [`Owed::TraceContraction`] where the certified march's steps are held far under the
     /// rails' own by its box test (row `BB1b`), [`Owed::SampledTrace`] where the caller
-    /// samples (row PF3742, a decision site: its faces record `Basis::Decided`). Such a run's
+    /// samples (row PF3742, a decision site: its faces record `Basis::Decided`), also in place
+    /// of [`Owed::TraceAtSeam`] where the run has an end where its faces meet tangentially (row
+    /// PF6047). Such a run's
     /// net is built by the pin's sampled fit and recorded as owing this. `None` for a
     /// certified trace.
     #[must_use]
@@ -2730,37 +2732,58 @@ struct ChainSamples<'a> {
 impl ChainSamples<'_> {
     /// Whether every link of the chain may be traced sampled; a link whose ends cannot be
     /// read is traced certified, and so is its chain.
-    fn allows(&self, budget: &mut Budget) -> bool {
-        *self.answer.get_or_init(|| self.read(budget))
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::Exhausted`] and [`TraceError::Stopped`]: an interrupted reading is no
+    /// answer, and is not kept as one.
+    fn allows(&self, budget: &mut Budget) -> Result<bool, TraceError> {
+        if let Some(&known) = self.answer.get() {
+            return Ok(known);
+        }
+        let read = self.read(budget)?;
+        Ok(*self.answer.get_or_init(|| read))
     }
 
-    fn read(&self, budget: &mut Budget) -> bool {
+    fn read(&self, budget: &mut Budget) -> Result<bool, TraceError> {
         if self.past {
-            return false;
+            return Ok(false);
         }
-        self.chain.links().iter().enumerate().all(|(k, link)| {
-            let e = link.edge();
-            let Ok((joins, _)) = link_context(self.body, self.chain, k, *link) else {
-                return false;
+        for (k, link) in self.chain.links().iter().enumerate() {
+            let allowed = match self.link_allows(k, *link, budget) {
+                Ok(allowed) => allowed,
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                // its ends cannot be read
+                Err(_) => false,
             };
-            let scale = self.scales.get(k).copied().unwrap_or(1.0);
-            curve_of(self.body, e).is_ok_and(|(_, ts)| {
-                let within = self.tol / scale;
-                vanishing(self.body, e, ts, joins, within, budget, self.stop).is_ok_and(|v| {
-                    samples_from_end(
-                        self.body,
-                        self.asked,
-                        self.section,
-                        e,
-                        v,
-                        within,
-                        budget,
-                        self.stop,
-                    )
-                    .unwrap_or(false)
-                })
-            })
-        })
+            if !allowed {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn link_allows(
+        &self,
+        k: usize,
+        link: crate::chain::Link,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let e = link.edge();
+        let (joins, _) = link_context(self.body, self.chain, k, link)?;
+        let within = self.tol / self.scales.get(k).copied().unwrap_or(1.0);
+        let (_, ts) = curve_of(self.body, e)?;
+        let v = vanishing(self.body, e, ts, joins, within, budget, self.stop)?;
+        samples_from_end(
+            self.body,
+            self.asked,
+            self.section,
+            e,
+            v,
+            within,
+            budget,
+            self.stop,
+        )
     }
 }
 
@@ -5742,8 +5765,10 @@ fn run<R: Reach>(
     // first knot, its knots solved and its spans measured in `f64`; the mark rides on the
     // tracer (`Tracer::sampled`) to the run and the faces built from it (`Basis::Decided`).
     // A run already sampled for its own reason keeps that kind (asked before either arm runs),
-    // and so does every link of a chain scx finishes by a certified step the sampled march
-    // does not feed ([`ChainSamples`], asked once per chain): on past a net's open end
+    // but for one sampled at a seam with an end where its faces meet tangentially, which takes
+    // this one (row PF6047, in `when` below). Every link of a
+    // chain scx finishes by a certified step the sampled march does not feed keeps its kind
+    // too ([`ChainSamples`], asked once per chain): on past a net's open end
     // ([`Tracer::past`]), whose net past
     // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
     // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
@@ -5756,25 +5781,41 @@ fn run<R: Reach>(
     // its face (row PF1955, [`Tracer::ruled`]) is sampled too, as the pin's trace on its
     // extended base is (row PF5130): the certified march meets a knot line of each support
     // at one station where a wall stands on a round's spring line, and crosses neither.
+    // a stop or an exhausted budget met while the fork is asked is the run's own refusal
+    let mut halted = None;
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),
         tracer,
         |(), t| {
-            Ok(t.sampled.is_none()
-                && t.past == [false; 2]
-                && whole.is_some_and(|w| w.allows(budget))
-                && samples_from_end(
-                    body,
-                    rims.asked_edges(),
-                    section,
-                    e,
-                    t.vanish,
-                    tol / t.scale,
-                    budget,
-                    stop,
-                )
-                .unwrap_or(false))
+            // row PF6047: a run sampled only for its support's own seam (a NURBS image
+            // unrolled there, `Owed::TraceAtSeam`) with an end where its faces meet
+            // tangentially is the pin's sampled trace too: the pin starts every trace at its
+            // tangent end (`c3_trace_start`), as only this one does
+            // ([`Tracer::start_at_tangent_end`]); marched toward that end it ran out short of
+            // it, and the corner there read as a turn
+            let eligible = t.sampled.is_none()
+                || (t.sampled == Some(Owed::TraceAtSeam) && t.vanish != [None, None]);
+            let Some(whole) = whole.filter(|_| eligible && t.past == [false; 2]) else {
+                return Ok(false);
+            };
+            let asked = whole.allows(budget).and_then(|all| {
+                Ok(all
+                    && samples_from_end(
+                        body,
+                        rims.asked_edges(),
+                        section,
+                        e,
+                        t.vanish,
+                        tol / t.scale,
+                        budget,
+                        stop,
+                    )?)
+            });
+            Ok(asked.unwrap_or_else(|x| {
+                halted = Some(x);
+                false
+            }))
         },
         |(), t| Ok::<_, Infallible>(t),
         |(), lic, t| sampled::tracer(lic, t),
@@ -5782,6 +5823,9 @@ fn run<R: Reach>(
         Ok(d) => d.settle_with(|_| ()),
         Err(never) => match never {},
     };
+    if let Some(x) = halted {
+        return Err(x);
+    }
     // The decision site ExitSamples's one fork (row PF4301): under the caller's
     // `Proofs::Sample` the march reads where each rail leaves its face by samples of its feet
     // ([`Tracer::sampled_exit`]) in place of the certified search's proved sub-cells
@@ -9631,7 +9675,9 @@ fn seam_at_joint(
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
 /// face turns from `e` (row `PF4882`: a cylinder's rim chamfered whole under a ridge roof, its
 /// seam at the ridge's end), leaning back along `e` there ([`leans_toward`] `e`, at the blend's
-/// `size`): a NURBS face with no period that closes exactly along one axis, as
+/// `size`), or leaving it between the two rails' run-ons ([`between_run_ons`], row `PF6352`:
+/// a box's corner on a sphere's NURBS twin, its seam down the sphere from the corner): a NURBS
+/// face with no period that closes exactly along one axis, as
 /// [`seam_at_joint`] reads it at a joined end. The rail beside `e` on that face meets the cut
 /// before the turn's vertex and runs on across it to the turn's mitre, which cuts it back
 /// where the two rails cross; the pin traces it so on the face's domain continued past its
@@ -9660,13 +9706,29 @@ fn seam_at_turn(
             let Surface::Nurbs(n) = face.surface() else {
                 return false;
             };
-            // another asked edge on `f` at `v`: the turn's two blends share `f`
-            let turns_on_f = |v: VertexId| {
-                body.vertex(v).is_some_and(|vx| {
-                    vx.edges().any(|x| {
-                        x.id() != e && rims.is_asked(x.id()) && x.fins().any(|fin| fin.face == f)
-                    })
+            // the other asked edges on `f` at `v`: the turn's two blends share `f`
+            let turning = |v: VertexId| -> Vec<EdgeId> {
+                body.vertex(v).map_or_else(Vec::new, |vx| {
+                    vx.edges()
+                        .filter(|x| {
+                            x.id() != e
+                                && rims.is_asked(x.id())
+                                && x.fins().any(|fin| fin.face == f)
+                        })
+                        .map(scx_brep::Edge::id)
+                        .collect()
                 })
+            };
+            // the seam leaning back along `e`, or leaving `v` between the run-ons of `e` and
+            // the other blend's edge past `v` (row PF6352): either way one rail or the other
+            // crosses it on the way to the mitre
+            let crossed = |x: EdgeId, v: VertexId| {
+                let others = turning(v);
+                !others.is_empty()
+                    && (leans_toward(body, x, e, v, size)
+                        || others
+                            .iter()
+                            .any(|&o| between_run_ons(body, x, [e, o], v, size)))
             };
             d.u.period().is_none()
                 && d.v.period().is_none()
@@ -9681,14 +9743,35 @@ fn seam_at_turn(
                                 && body.edge(x).is_some_and(|xe| {
                                     turns.iter().any(|&v| {
                                         (v == xe.start().id() || v == xe.end().id())
-                                            && turns_on_f(v)
-                                            && leans_toward(body, x, e, v, size)
+                                            && crossed(x, v)
                                     })
                                 })
                         })
                 })
         })
     })
+}
+
+/// Whether seam `x` leaves the turn's vertex `v` between the run-ons past `v` of its two edges
+/// `pair` (row `PF6352`): inside the wedge of the two directions opposite the edges', off either
+/// by more than the zone over the blend's `size` ([`leans_toward`]'s measure). Each rail runs on
+/// past `v` to the turn's mitre where they cross, so the seam between the run-ons is crossed by
+/// one of them. Two edges running on from one another (a rim a seam's vertex splits) have no
+/// wedge, wherever the seam leaves, and a tangent that cannot be read lies between nothing.
+fn between_run_ons(body: &Brep, x: EdgeId, pair: [EdgeId; 2], v: VertexId, size: f64) -> bool {
+    let on = |e: EdgeId| crate::runout::leaving(body, e, v);
+    let (Some(seam), [Some(a), Some(b)]) = (on(x), pair.map(on)) else {
+        return false;
+    };
+    let zone = body.resolution().zone().mm();
+    // the run-ons -a and -b turn one to the other about `up`, by the sine that is its length
+    let up = a.cross(b);
+    let Some(axis) = up.normalized().map(Vec3::from) else {
+        return false;
+    };
+    up.length() * size > zone
+        && (-a).cross(seam).dot(axis) * size > zone
+        && seam.cross(-b).dot(axis) * size > zone
 }
 
 /// Whether the closed edge `e` runs once round the NURBS face `f` across its own cut (an edge
@@ -9838,7 +9921,8 @@ impl<'a> Tracer<'a> {
     /// `SampledTrace`'s sampled arm under `Proofs::Sample` (`Owed::SampledTrace`), whose
     /// sampled march from that ball the pin's is. A run sampled for its own reason (a seam
     /// unrolled, a round's net, the contraction), which Prove takes too, keeps the edge's
-    /// plane there, as a certified one does.
+    /// plane there, as a certified one does; under `Proofs::Sample` one unrolled at a seam with
+    /// an end where its faces meet tangentially is the caller's sampled trace (row PF6047).
     fn bounds_cylinder_pair(&self) -> bool {
         self.sampled == Some(Owed::SampledTrace)
     }
@@ -9847,7 +9931,8 @@ impl<'a> Tracer<'a> {
     /// row PF3872): only the trace the caller samples (`Owed::SampledTrace`, made by the
     /// decision site's sampled arm under `Proofs::Sample`). The pin's other sampled traces
     /// (across a seam, on a round, held by the contraction), which Prove mode takes too, keep
-    /// their proved knot stations. A knot with a foot past its support's own domain is
+    /// their proved knot stations, but for a run across a seam with an end where its faces meet
+    /// tangentially, which is the caller's under `Proofs::Sample` (row PF6047). A knot with a foot past its support's own domain is
     /// proved there too (row PF4119, [`Tracer::knot_at_once`]).
     fn knots_by_newton(&self) -> bool {
         self.sampled == Some(Owed::SampledTrace)
@@ -10576,12 +10661,8 @@ impl<'a> Tracer<'a> {
         let Some((t_end, v)) = self.vanish_at(dir) else {
             return Ok(Closing::Unproved);
         };
-        let spine_end = self.blend.spine().point(t_end);
-        let p = match self.body.vertex(v).map(scx_brep::Vertex::point) {
-            Some(q) if !((q - spine_end).length() <= self.tol) => q,
-            _ => spine_end,
-        };
-        let Some(c) = self.closing_to(cur, t_end, p, budget, stop)? else {
+        let ends = self.end_points(t_end, v);
+        let Some(c) = self.closing_to(cur, t_end, ends, budget, stop)? else {
             return Ok(Closing::Unproved);
         };
         if let Some(open) = on_faces
@@ -10592,34 +10673,53 @@ impl<'a> Tracer<'a> {
         Ok(Closing::Closed(t_end, c))
     }
 
-    /// The closing piece from `cur` to the feet of `p` at the end's parameter `t_end`, each
-    /// foot on its knot's own turn ([`same_turn`]); `None` where a foot is not found or the
-    /// piece is not certified ([`Blend::tangent_close`]).
+    /// The points the vanishing end at the spine parameter `t_end` and the vertex `v` is meant
+    /// to be at: first the one its feet are read from ([`Self::closing`]), the spine's end
+    /// where it lies within the tolerance of the vertex, else the vertex; then the vertex.
+    fn end_points(&self, t_end: f64, v: VertexId) -> [Point3; 2] {
+        let spine_end = self.blend.spine().point(t_end);
+        match self.body.vertex(v).map(scx_brep::Vertex::point) {
+            Some(q) if !((q - spine_end).length() <= self.tol) => [q, q],
+            Some(q) => [spine_end, q],
+            None => [spine_end, spine_end],
+        }
+    }
+
+    /// The closing piece from `cur` to the feet of the end's points `ends`
+    /// ([`Self::end_points`]) at the end's parameter `t_end`, each foot on its knot's own turn
+    /// ([`Self::end_feet`]); `None` where a foot is not found or the piece is not certified
+    /// ([`Blend::tangent_close`]) within what the feet left of the tolerance.
     fn closing_to(
         &self,
         cur: &RailKnot,
         t_end: f64,
-        p: Point3,
+        ends: [Point3; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<TangentClose>, TraceError> {
-        let Some(end) = self.end_feet(cur, p, budget, stop)? else {
+        let Some((end, tol)) = self.end_feet(cur, ends, budget, stop)? else {
             return Ok(None);
         };
-        Ok(self.blend.tangent_close(cur, t_end, end, self.tol).ok())
+        Ok(self.blend.tangent_close(cur, t_end, end, tol).ok())
     }
 
-    /// The feet of the end point `p` on each support, each found from `cur`'s and taken on
-    /// its own turn ([`same_turn`]); `None` where a foot is not found.
+    /// The feet on each support of the end's first point ([`Self::end_points`]), each found
+    /// from `cur`'s and taken on its own turn ([`same_turn`]), with the tolerance left for the
+    /// closing piece; `None` where a foot is not found. A foot read a rounding past the knot
+    /// line the run arrives at is placed on it ([`Blend::end_on_line`], row PF6047), and how
+    /// far the placed foot stands from the end's points is taken off the tolerance, so that it
+    /// is spent once. With no foot placed the tolerance is whole.
     fn end_feet(
         &self,
         cur: &RailKnot,
-        p: Point3,
+        ends: [Point3; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<[Point2; 2]>, TraceError> {
+    ) -> Result<Option<([Point2; 2], f64)>, TraceError> {
+        let [p, _] = ends;
         let x = cur.x();
         let mut end = [Point2::ORIGIN; 2];
+        let mut off = 0.0_f64;
         for (k, (s, slot)) in self.blend.supports().iter().zip(&mut end).enumerate() {
             budget.charge(1)?;
             let seed = Point2::new(
@@ -10634,11 +10734,15 @@ impl<'a> Tracer<'a> {
                         s.surface().domain(),
                         self.unrolled.get(k).copied().flatten(),
                     );
+                    if let Some(on) = self.blend.end_on_line(k, seed, *slot, ends, self.tol) {
+                        *slot = on.foot;
+                        off = off.max(on.off);
+                    }
                 }
                 Err(_) => return Ok(None),
             }
         }
-        Ok(Some(end))
+        Ok(Some((end, self.tol - off)))
     }
 
     /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
@@ -10735,13 +10839,8 @@ impl<'a> Tracer<'a> {
         let Some((t_end, v)) = self.vanish_at(dir) else {
             return Ok(None);
         };
-        let spine_end = self.blend.spine().point(t_end);
-        let p = match self.body.vertex(v).map(scx_brep::Vertex::point) {
-            Some(q) if !((q - spine_end).length() <= self.tol) => q,
-            _ => spine_end,
-        };
         // the end's feet, as the closing piece from `k0` takes them
-        let Some(end) = self.end_feet(k0, p, budget, stop)? else {
+        let Some((end, tol)) = self.end_feet(k0, self.end_points(t_end, v), budget, stop)? else {
             return Ok(None);
         };
         let from = k0.near().uv;
@@ -10753,7 +10852,7 @@ impl<'a> Tracer<'a> {
             stop.check()?;
             let piece = if s >= whole {
                 self.blend
-                    .tangent_close(k0, t_end, end, self.tol)
+                    .tangent_close(k0, t_end, end, tol)
                     .ok()
                     .map(|c| (*k0, c))
             } else {
@@ -10770,7 +10869,7 @@ impl<'a> Tracer<'a> {
                 {
                     Ok(Ok(k)) if !self.folds(&k) => self
                         .blend
-                        .tangent_close(&k, t_end, end, self.tol)
+                        .tangent_close(&k, t_end, end, tol)
                         .ok()
                         .map(|c| (k, c)),
                     _ => None,
@@ -13693,11 +13792,10 @@ mod tests {
         assert!(round_of(&rev(slant, Extent1d::new(0.0, 4.0).unwrap()), p, tol).is_none());
     }
 
-    /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
-    /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic
-    /// (periodic) side crosses no support's seam (research 80, `SE1h`).
-    #[test]
-    fn a_rim_on_a_nurbs_side_names_the_seam_it_crosses() {
+    /// A cylinder of radius 5 and height 4 with its top rim, and the same with its side
+    /// replaced by its NURBS image over one turn (no period): the rim there crosses the side's
+    /// own seam.
+    fn drums() -> [(Brep, EdgeId); 2] {
         use scx_brep::{Document, EdgeShape};
         use scx_num::frame::Frame;
         use std::sync::Arc;
@@ -13720,27 +13818,63 @@ mod tests {
                 .unwrap()
                 .id()
         };
-        assert_eq!(seam_of_edge(&body, rim_of(&body)), None);
-        let side = body
+        let face = body
             .faces()
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            .unwrap()
-            .id();
-        let face = body.face(side).unwrap();
+            .unwrap();
         let turn = face.surface().domain().u.period().unwrap();
         let over = Extent2d::from_bounds(0.0, 0.0, turn, h).unwrap();
         let image = face.surface().to_nurbs(&over).unwrap();
         let mut draft = body.clone().into_draft();
-        draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(image));
-        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        let rim = rim_of(&body);
+        draft.face_mut(face.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        let nurbs = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        [body, nurbs].map(|b| {
+            let rim = rim_of(&b);
+            (b, rim)
+        })
+    }
+
+    /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
+    /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic
+    /// (periodic) side crosses no support's seam (research 80, `SE1h`).
+    #[test]
+    fn a_rim_on_a_nurbs_side_names_the_seam_it_crosses() {
+        let [(periodic, on_periodic), (body, rim)] = drums();
+        assert_eq!(seam_of_edge(&periodic, on_periodic), None);
         let (face, seam) = seam_of_edge(&body, rim).unwrap();
-        assert_eq!(face, side);
-        let face = body.face(side).unwrap();
+        let face = body.face(face).unwrap();
+        assert!(matches!(face.surface(), Surface::Nurbs(_)));
         assert!(
             face.loops()
                 .any(|lp| lp.uses().filter(|u| u.record().edge == seam).count() == 2)
         );
+    }
+
+    /// Row PF6047's control: a run sampled for its support's own seam takes the caller's sampled
+    /// trace only for an end where its faces meet tangentially. The rim of the drum with a NURBS
+    /// side is closed and its faces are square to each other, so its run owes
+    /// [`Owed::TraceAtSeam`] whatever the caller's proofs. Read on the run: a finished body's
+    /// record names the plan's later sampled decisions over it ([`scx_num::cert::Basis::join`]).
+    #[test]
+    fn a_run_across_a_seam_with_no_tangent_end_keeps_its_kind_under_sample() {
+        let [_, (body, rim)] = drums();
+        let chain = Chain::new(&body, &[rim]).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let rims = closed::Rims::new(&body).asked(&[rim]).under(proofs);
+            let traced = trace_on_rims(
+                &body,
+                &chain,
+                &Size::Radius(Length::from_mm(1.0)),
+                Section::Circle,
+                Length::from_mm(5e-6),
+                &rims,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let kinds: Vec<_> = traced.runs().iter().map(Run::sampled).collect();
+            assert_eq!(kinds, [Some(Owed::TraceAtSeam)], "{proofs:?}");
+        }
     }
 
     /// A foot keeps its bits within half a period of its knot, takes the whole periods it is
@@ -14953,6 +15087,33 @@ mod tests {
             let got = tangent_end(&body, e, t, within, &mut budget, &stop).unwrap();
             assert_eq!(got, tangent, "{within}");
         }
+    }
+
+    /// Whether a chain may be traced sampled is not answered by an interrupted reading (row
+    /// PF6047): it is the budget's refusal, not a chain traced certified, and the next reading
+    /// is made anew.
+    #[test]
+    fn a_chains_interrupted_reading_is_no_answer() {
+        let (body, e) = tee();
+        let chain = Chain::new(&body, &[e]).unwrap();
+        let stop = Stop::new();
+        let asked = [e];
+        let whole = ChainSamples {
+            body: &body,
+            chain: &chain,
+            asked: &asked,
+            section: Section::Chord,
+            tol: 5e-6,
+            scales: vec![1.0],
+            past: false,
+            stop: &stop,
+            answer: std::cell::OnceCell::new(),
+        };
+        assert!(matches!(
+            whole.allows(&mut Budget::new(0)),
+            Err(TraceError::Exhausted(_))
+        ));
+        assert!(whole.allows(&mut Budget::unlimited()).unwrap());
     }
 
     /// The body with its resolution `r`.

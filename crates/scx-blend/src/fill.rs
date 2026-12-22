@@ -275,6 +275,14 @@ pub enum FillError {
         /// The corner's vertex.
         vertex: scx_brep::VertexId,
     },
+    /// The n-sided patch of the crossing of two convex ridges set back past the crossings
+    /// (row `PF5994`, [`crate::mixed::convex_nxn::fill`]) is not proved to meet its sides
+    /// within the resolution, or to be one sheet over one axis (regular, unfolded, free of
+    /// self-contact), which tangency alone does not show.
+    ConvexNxNNotOneToOne {
+        /// The corner's vertex.
+        vertex: scx_brep::VertexId,
+    },
     /// The rolling ball's corner was asked ([`crate::CornerChoice::RollingBall`], rows
     /// `PF5190`, `PF5508`) where no rolling ball builds it ([`RollingBallWhy`]): refused by
     /// name, never set back in its place.
@@ -322,12 +330,13 @@ impl FillError {
             | Self::SetbackTooShort { .. }
             | Self::SetbackUncertifiedWithinRails { .. }
             | Self::LawNotG1 { .. } => ErrorKind::Refused,
-            Self::ConvexNxNNotG1 { .. } => ErrorKind::Unsupported,
             Self::RollingBall { why, .. } => why.kind(),
             Self::Setback { why, .. } => why.kind(),
-            Self::BelowG2 { .. } | Self::UnlikeSections { .. } | Self::TangentOnly { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::ConvexNxNNotG1 { .. }
+            | Self::ConvexNxNNotOneToOne { .. }
+            | Self::BelowG2 { .. }
+            | Self::UnlikeSections { .. }
+            | Self::TangentOnly { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -350,6 +359,7 @@ impl FillError {
             }
             Self::LawNotG1 { .. } => "setback_fill_law_not_g1",
             Self::ConvexNxNNotG1 { .. } => "setback_fill_convex_nxn_not_g1",
+            Self::ConvexNxNNotOneToOne { .. } => "setback_fill_convex_nxn_not_one_to_one",
             Self::RollingBall { why, .. } => why.name(),
             Self::Setback { .. } => "setback_unsupported",
         }
@@ -411,6 +421,10 @@ impl core::fmt::Display for FillError {
             Self::ConvexNxNNotG1 { .. } => write!(
                 f,
                 "convex N x N corner: its n-sided patch is not proved tangent along every side"
+            ),
+            Self::ConvexNxNNotOneToOne { .. } => write!(
+                f,
+                "convex N x N corner: its n-sided patch is not proved one sheet over its axis"
             ),
             Self::RollingBall { why, .. } => write!(f, "rolling-ball corner: {why}"),
             Self::Setback { why, .. } => write!(f, "setback corner: {why}"),
@@ -1742,6 +1756,7 @@ impl scx_brep::Located for FillError {
             Self::Curved(c0) => c0.loci(),
             Self::LawNotG1 { vertex }
             | Self::ConvexNxNNotG1 { vertex }
+            | Self::ConvexNxNNotOneToOne { vertex }
             | Self::RollingBall { vertex, .. }
             | Self::Setback { vertex, .. } => vertex.loci(),
             Self::Planar(..)

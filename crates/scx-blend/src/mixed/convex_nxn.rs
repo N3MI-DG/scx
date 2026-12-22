@@ -37,29 +37,38 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line2};
-use scx_make::{Neighbour, PatchSide};
+use scx_make::{Neighbour, PatchError, PatchSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::ExactRound;
+use scx_surface::certificate::SpanBound;
 use scx_surface::{Surface, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep};
 use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, crossing, pin_fill};
+use super::flat_gap::hull_gap;
 use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
 use super::{MixedError, Solved, run_faces, trim_to};
 use crate::corner::{
-    At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, closed_setbacks, ends_at,
-    face_at, line_away,
+    At, BlendOptions, CornerError, CornerEvent, CornerFace, CornerRoute, EdgeSetback, SetbackError,
+    SetbackWhy, SidesFrom, bend_of, classify, closed_setbacks, crossing_stations, ends_at, face_at,
+    line_away, rail_lines, setbacks, span_room, unasked_least,
 };
 use crate::fill::{CornerFill, FillError};
 use crate::law_hole::{hole_fill, point_spring};
-use crate::setback::{HoleError, HoleSection, SectionForm, SetbackHole, loop_order, section};
+use crate::plan::Bend;
+use crate::setback::{
+    HoleError, HoleSection, SectionForm, SetbackHole, SpringForm, loop_of, loop_order, section,
+};
 use crate::{BlendAsk, BlendFace, Corner, FaceEnd, Plan, Rib};
 
 /// The step of the convex N x N corner that refuses ([`MixedError::ConvexNxN`]).
@@ -494,19 +503,481 @@ pub(crate) fn hole(
     Ok(out)
 }
 
-/// The convex N x N corner of more than four rounds filled ([`hole`]): the pin's n-sided
-/// patch over the rounds' sections ([`hole_fill`]), proved G1 along every side. Each section
-/// is its arc as one rational quadratic span over `[0, 1]`, exactly the circle's points, beside
-/// its round's cylinder read as a cone of slope zero (the arc's centre, the circle's axis, the
-/// radius from the centre to the arc's start): the patch is then made tangent to it along the
-/// whole arc (`on_curved`), where the cylinder neighbour holds it along the axis only and
-/// leaves the outer joins 0.75 degrees off at r 3 (t2 1220zzLK).
+/// How the convex N x N corner of more than four rounds ends its rounds, chosen once for the
+/// whole corner from its rails' crossings before anything is built (rows `PF5933`, `PF5994`;
+/// t2 1221zzRT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Every round's two crossings lie at one station along its edge, the corner not the
+    /// crossing class: each round ends at them, on its section ([`hole`], row `PF5933`).
+    AtCrossings,
+    /// The crossing of two continuing convex ridges ([`crossing_class`]), its rounds' crossings
+    /// apart or not: every round is set back past both its crossings ([`crossing_hole`], row
+    /// `PF5994`). Two ridges crossing square have every round's two crossings at one station;
+    /// ended there, the patch is 0.06 to 0.10 rad off its rounds (`two_rotated_boxes` at r 1).
+    PastCrossings,
+}
+
+/// The corner's [`Ends`]: on each round the stations of its two crossings, from the vertex's
+/// foot on its line ([`crate::corner::crossing_stations`], the foot its sections stand on, row
+/// `PF5999`), compared at the body's accuracy, the hole's coincidence. Every round's two
+/// within it: [`Ends::AtCrossings`]. One round's resolved apart: [`HoleError::RibOffSection`]
+/// (the drafted corners of row `PF6121` are not this route's). The crossing class is
+/// [`Ends::PastCrossings`] either way. Work: two 2 x 2 solves a round.
 ///
 /// # Errors
 ///
-/// [`FillError::Hole`] as [`hole`]; [`FillError::Patch`] as [`scx_make::n_sided_tangent`];
-/// [`FillError::ConvexNxNNotG1`] where a side is not proved tangent to its round, or the
-/// patch's faces to each other, within [`scx_make::G1_ANGLE`].
+/// [`HoleError::Setback`] where a crossing has no closed form; [`HoleError::Unresolved`]
+/// where a station is not finite; [`HoleError::RibOffSection`] as above.
+fn ends(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Result<Ends, HoleError> {
+    let v = corner.vertex();
+    let tol = body.resolution().approx().mm();
+    let mut apart = None;
+    for &e in corner.blended() {
+        let (_, [s0, s1]) = crossing_stations(body, plan, asks, corner, e)?;
+        if !(s0.is_finite() && s1.is_finite()) {
+            return Err(HoleError::Unresolved { vertex: v });
+        }
+        if (s0 - s1).abs() > tol && apart.is_none() {
+            apart = Some(e);
+        }
+    }
+    if crossing_class(body, plan, corner) {
+        return Ok(Ends::PastCrossings);
+    }
+    match apart {
+        None => Ok(Ends::AtCrossings),
+        Some(edge) => Err(HoleError::RibOffSection { edge }),
+    }
+}
+
+/// Whether `corner` (already the convex N x N corner of more than four ball rounds along
+/// lines between planes, no face's corner concave: [`crate::corner::mixed_convex_nxn`]) is
+/// the crossing of two continuing convex ridges (row `PF5994`): eight rounds, in the faces'
+/// loop about the vertex convex and concave in turn, each convex round's edge running on
+/// straight through the vertex as the convex round opposite it (the two ridges' halves),
+/// the four concave rounds along the edges where the ridges' faces meet. Work: the loop and
+/// four dot products.
+fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    if blended.len() != 8 {
+        return false;
+    }
+    let mut faces = Vec::with_capacity(blended.len());
+    for &e in blended {
+        let Some(edge) = body.edge(e) else {
+            return false;
+        };
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let &[a, b] = fins.as_slice() else {
+            return false;
+        };
+        faces.push([a, b]);
+    }
+    let Ok(order) = loop_of(v, &faces) else {
+        return false;
+    };
+    let edge_at = |k: usize| order.get(k % 8).and_then(|&(i, _)| blended.get(i).copied());
+    let mut dirs = Vec::with_capacity(8);
+    let mut convex = Vec::with_capacity(8);
+    for k in 0..8 {
+        let Some(e) = edge_at(k) else {
+            return false;
+        };
+        let (Some((a, _)), Some(bend)) = (line_away(body, e, v), bend_of(plan, e)) else {
+            return false;
+        };
+        dirs.push(a);
+        convex.push(bend == Bend::Convex);
+    }
+    let first = convex.first().copied().unwrap_or(false);
+    convex
+        .iter()
+        .enumerate()
+        .all(|(k, &c)| c == (first == (k % 2 == 0)))
+        && (0..8).filter(|k| convex.get(*k) == Some(&true)).all(|k| {
+            match (dirs.get(k), dirs.get((k + 4) % 8)) {
+                (Some(&a), Some(&b)) => (a + b).length() <= PARALLEL_ANGLE_RAD,
+                _ => false,
+            }
+        })
+}
+
+/// Whether `corner` is set back by this route, past its rails' crossings: the crossing class
+/// ([`crossing_class`]) where the corner is routed here, or will be once its faces, planes
+/// written as NURBS surfaces, are put on their planes ([`crate::flat::flattens`]). So a
+/// setback asked there is one this corner takes ([`crate::corner::mixed_setback`], row
+/// `PF5803`). Work: the corner's route and its class.
+pub(crate) fn sets_back(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
+    let here = match classify(body, plan, asks, corner, opts) {
+        CornerRoute::ConvexNxN => n_sided(corner),
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Mixed,
+            why: SetbackWhy::NotPlanar,
+            ..
+        } => true,
+        _ => false,
+    };
+    here && crossing_class(body, plan, corner)
+}
+
+/// The hole of the crossing class (row `PF5994`, [`Ends::PastCrossings`]): the setback hole
+/// ([`crate::setback::setback_hole`]), every round set back to its default or the setback
+/// asked, past both its crossings (its least is the farther, [`setbacks`]), its section the
+/// arc of its ball about the centre found from the vertex's foot on its line (row `PF5999`),
+/// and on each face the parabola spring between the two rails' ends, its reaches to the
+/// rails' crossing positive ([`crate::setback::spring`], [`HoleError::Pinched`] else). Then
+/// checked as a whole, as the hole's own rules do not: each edge's two final end claims
+/// together ([`end_claims`]); each spring on its face's side of both edges at the vertex
+/// ([`HoleError::SpringSide`]); each clear of the face's other edges and their rounds' rails,
+/// and of the other set-back corners' springs on its face ([`HoleError::SpringClearance`]).
+///
+/// Work: the setback hole; per face its edges and the springs of the set-back corners at its
+/// other vertices, a unit each and one for each corner of the plan looked through.
+///
+/// # Errors
+///
+/// [`FillError::Hole`] with [`crate::setback::setback_hole`]'s, with [`HoleError::Setback`]
+/// ([`crate::corner::SetbackError::TooLong`]) where the claims at an edge's ends overlap, and
+/// with [`HoleError::SpringSide`] or [`HoleError::SpringClearance`]; [`FillError::Patch`]
+/// where `stop` is set or the budget runs out.
+fn crossing_hole(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackHole, FillError> {
+    let v = corner.vertex();
+    let hole = match crate::setback::setback_hole(body, plan, asks, corner, opts) {
+        Err(HoleError::Setback(SetbackError::TooLong { edge, largest }))
+            if opts.asked(edge, v).is_some() =>
+        {
+            let largest = asked_room(body, plan, asks, opts, v, edge, largest, budget, stop)?;
+            return Err(HoleError::Setback(SetbackError::TooLong { edge, largest }).into());
+        }
+        hole => hole?,
+    };
+    end_claims(body, plan, asks, opts, &hole, budget, stop)?;
+    let at = body
+        .vertex(v)
+        .ok_or(HoleError::NoLoop { vertex: v })?
+        .point();
+    for spring in &hole.springs {
+        let face = spring.faces[0];
+        let SpringForm::Parabola { crossing: x } = spring.form else {
+            return Err(HoleError::SpringSide { face }.into());
+        };
+        let (Some((a, _)), Some((b, _))) = (
+            line_away(body, spring.from, v),
+            line_away(body, spring.to, v),
+        ) else {
+            return Err(HoleError::SpringSide { face }.into());
+        };
+        let [p, q] = spring.ends;
+        let tri = [p, x, q];
+        if !tri.iter().all(|&y| inside_corner(at, a, b, y)) {
+            return Err(HoleError::SpringSide { face }.into());
+        }
+        clear_on_face(
+            body,
+            plan,
+            asks,
+            opts,
+            [spring.from, spring.to],
+            face,
+            tri,
+            v,
+            budget,
+            stop,
+        )?;
+    }
+    Ok(hole)
+}
+
+/// Whether `y` lies strictly inside the plane corner at `at` between the unit directions `a`
+/// and `b` (less than a half turn apart): `y - at = s a + t b` (in their plane) with `s`, `t`
+/// both positive.
+fn inside_corner(at: Point3, a: Vec3, b: Vec3, y: Point3) -> bool {
+    let d = y - at;
+    let c = a.dot(b);
+    let det = 1.0 - c * c;
+    if det.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return false;
+    }
+    let s = (d.dot(a) - c * d.dot(b)) / det;
+    let t = (d.dot(b) - c * d.dot(a)) / det;
+    s > 0.0 && t > 0.0
+}
+
+/// Each round of `hole`'s setback at its vertex and the claim at its edge's far end held
+/// together (t2 1221zzRT): [`crate::corner::room`] reserves the far corner's least only, where
+/// a far corner that is set back too ([`far_setback`]) claims its own setback. Both must fit
+/// on the edge short of its margin ([`crate::corner::span_room`]).
+///
+/// # Errors
+///
+/// [`HoleError::Setback`] with [`crate::corner::SetbackError::TooLong`] naming the edge and
+/// the largest setback the far claim leaves, or [`far_setback`]'s; [`FillError::Patch`] where
+/// `stop` is set or the budget runs out.
+fn end_claims(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    hole: &SetbackHole,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), FillError> {
+    let v = hole.vertex;
+    for s in &hole.setbacks {
+        let Some(edge) = body.edge(s.edge) else {
+            return Err(HoleError::NoCentre { edge: s.edge }.into());
+        };
+        let [a, b] = edge.ends();
+        let far = if a == v { b } else { a };
+        if far == v {
+            continue;
+        }
+        let Some(c) = set_back_at(body, plan, asks, opts, far, budget, stop)? else {
+            continue;
+        };
+        let theirs = setbacks(body, plan, asks, c, opts, budget, stop)
+            .map_err(HoleError::Setback)?
+            .into_iter()
+            .find(|x| x.edge == s.edge)
+            .ok_or(HoleError::NoCentre { edge: s.edge })?
+            .chosen
+            .mm();
+        let span = span_room(body, s.edge).map_err(HoleError::Setback)?;
+        let taken = s.chosen.mm() + theirs;
+        if taken.is_nan() || span.is_nan() || taken > span {
+            return Err(HoleError::Setback(SetbackError::TooLong {
+                edge: s.edge,
+                largest: Length::from_mm(span - theirs),
+            })
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// The largest setback that may be asked along `e` at `v`: `largest`, what the far corner's
+/// rails leave, less the quarter of the radius an unasked setback there keeps past them, so
+/// that the size a refusal names is one both ends hold.
+///
+/// # Errors
+///
+/// [`set_back_at`]'s; [`HoleError::Setback`] where the far end has no closed form.
+#[allow(clippy::too_many_arguments)]
+fn asked_room(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    v: VertexId,
+    e: EdgeId,
+    largest: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Length, FillError> {
+    let Some([a, b]) = body.edge(e).map(scx_brep::Edge::ends) else {
+        return Ok(largest);
+    };
+    let far = if a == v { b } else { a };
+    if far == v || opts.asked(e, far).is_some() {
+        return Ok(largest);
+    }
+    let Some(c) = set_back_at(body, plan, asks, opts, far, budget, stop)? else {
+        return Ok(largest);
+    };
+    let theirs = unasked_least(body, plan, asks, c, e).map_err(HoleError::Setback)?;
+    let span = span_room(body, e).map_err(HoleError::Setback)?;
+    Ok(Length::from_mm(largest.mm().min(span - theirs)))
+}
+
+/// Charges `work` units of the checks' scans and polls `stop`.
+///
+/// # Errors
+///
+/// [`FillError::Patch`] with [`PatchError::Stopped`] or [`PatchError::Exhausted`].
+fn step(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), FillError> {
+    stop.check().map_err(|_| PatchError::Stopped)?;
+    budget.charge(work as u64).map_err(PatchError::Exhausted)?;
+    Ok(())
+}
+
+/// The corner of `plan` at `w` where it is set back: by a setback fill
+/// ([`CornerRoute::ViaSetback`]) or by this route past the crossings
+/// ([`Ends::PastCrossings`]); `None` for any other corner, or none. Work: a unit for each
+/// corner of the plan.
+///
+/// # Errors
+///
+/// [`ends`]'s, where the corner there does not build either; [`FillError::Patch`] where
+/// `stop` is set or the budget runs out.
+fn set_back_at<'p>(
+    body: &Brep,
+    plan: &'p Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    w: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<&'p Corner>, FillError> {
+    step(plan.corners().len(), budget, stop)?;
+    let Some(c) = plan.corners().iter().find(|c| c.vertex() == w) else {
+        return Ok(None);
+    };
+    let set_back = match classify(body, plan, asks, c, opts) {
+        CornerRoute::ViaSetback { .. } => true,
+        CornerRoute::ConvexNxN => n_sided(c) && ends(body, plan, asks, c)? == Ends::PastCrossings,
+        _ => false,
+    };
+    Ok(set_back.then_some(c))
+}
+
+/// Spring triangle `tri` (its ends and its rails' crossing, which hold it) at vertex `v` on
+/// plane `face`, between the rounds along `own`, clear of what else is on the face (t2
+/// 1221zzRT): of each of the face's edges but `own` by more than its round's rail reach there
+/// (zero for a sharp edge), and of the springs of the set-back corners ([`set_back_at`]) at
+/// the face's other vertices. Each spring is held by the hull of all its controls, and a
+/// contact is decided exactly ([`hull_gap`], t2 1221zzTZ); clear is by more than the body's
+/// accuracy, under which the points themselves are not told apart.
+///
+/// # Errors
+///
+/// [`HoleError::SpringClearance`] naming the face, where it is not clear or that is not
+/// decided; the other corners' own where their springs have no closed form;
+/// [`FillError::Patch`] where `stop` is set or the budget runs out.
+#[allow(clippy::too_many_arguments)]
+fn clear_on_face(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    own: [EdgeId; 2],
+    face: FaceId,
+    tri: [Point3; 3],
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), FillError> {
+    let blocked = HoleError::SpringClearance { face };
+    let f = body.face(face).ok_or(blocked)?;
+    let Surface::Plane(plane) = f.surface() else {
+        return Err(blocked.into());
+    };
+    let n = Vec3::from(plane.normal(Point2::new(0.0, 0.0)));
+    let apart = body.resolution().approx().mm();
+    let clear = |held: &[Point3], reach: f64| match hull_gap(&tri, held, n) {
+        Some(gap) if gap > reach + apart => Ok(()),
+        _ => Err(blocked),
+    };
+    let mut others: Vec<VertexId> = Vec::new();
+    for u in f.uses() {
+        step(1, budget, stop)?;
+        let edge = u.edge();
+        if own.contains(&edge.id()) {
+            continue;
+        }
+        let [a, b] = edge.ends();
+        let (Some(pa), Some(pb)) = (body.vertex(a), body.vertex(b)) else {
+            return Err(blocked.into());
+        };
+        let (pa, pb) = (pa.point(), pb.point());
+        if line_away(body, edge.id(), a).is_none() {
+            return Err(blocked.into());
+        }
+        let reach = if crate::corner::planned_of(plan, edge.id()).is_some() {
+            let mut most = 0.0_f64;
+            for end in [a, b] {
+                for (fc, [alpha, beta], _) in
+                    rail_lines(body, plan, asks, edge.id(), end).map_err(HoleError::Setback)?
+                {
+                    if fc == face {
+                        let len = (pb - pa).length();
+                        most = most.max(alpha.abs()).max((alpha + beta * len).abs());
+                    }
+                }
+            }
+            most
+        } else {
+            0.0
+        };
+        clear(&[pa, pb], reach)?;
+    }
+    // a vertex off the two rounds, or at their far ends
+    for u in f.uses() {
+        for w in u.edge().ends() {
+            step(others.len() + 1, budget, stop)?;
+            if w != v && !others.contains(&w) {
+                others.push(w);
+            }
+        }
+    }
+    for w in others {
+        let Some(c) = set_back_at(body, plan, asks, opts, w, budget, stop)? else {
+            continue;
+        };
+        // the springs are the same for a round of a Gn section (`smooth`)
+        let theirs = crate::setback::hole(body, plan, asks, c, opts, true)?;
+        for s in theirs.springs.iter().filter(|s| s.faces.contains(&face)) {
+            let mut held = s.controls();
+            step(held.len(), budget, stop)?;
+            if s.weights()
+                .is_some_and(|w| !w.iter().all(|&w| w.is_finite() && w > 0.0))
+            {
+                return Err(blocked.into());
+            }
+            // across a sharp edge each half lies on its own face
+            if let (SpringForm::Crease { .. }, [from, to]) = (s.form, s.faces)
+                && from != to
+            {
+                held = if from == face {
+                    held.into_iter().take(3).collect()
+                } else {
+                    held.into_iter().skip(2).collect()
+                };
+            }
+            clear(&held, 0.0)?;
+        }
+    }
+    Ok(())
+}
+
+/// The convex N x N corner of more than four rounds filled: the pin's n-sided patch
+/// ([`hole_fill`]) over the hole its [`Ends`] choose, once for the whole corner. At the
+/// crossings, the rounds' sections there ([`hole`], row `PF5933`); past them, the crossing
+/// class's setback hole ([`crossing_hole`], row `PF5994`): eight arcs and eight parabola
+/// springs, sixteen sides, straight to the metered tangent fill (the setback fill's graph
+/// route needs a certificate axis of one sign the mixed corner has not,
+/// `planar_fill/certify.rs`). Each section is its arc as one rational quadratic span over
+/// `[0, 1]`, exactly the circle's points, beside its round's cylinder read as a cone of slope
+/// zero (the arc's centre, the circle's axis, the radius from the centre to the arc's start):
+/// the patch is then made tangent to it along the whole arc (`on_curved`), where the cylinder
+/// neighbour holds it along the axis only and leaves the outer joins 0.75 degrees off at r 3
+/// (t2 1220zzLK); each spring beside its face's plane. The patch must be proved G1 along every
+/// side, inner and outer; past the crossings also each side's edges within the resolution
+/// of its curve, and the patch one-to-one over one axis ([`over_one_axis`]): regular, unfolded
+/// and free of self-contact, which G1 alone does not show.
+///
+/// # Errors
+///
+/// [`FillError::Hole`] as [`ends`], [`hole`] and [`crossing_hole`]; [`FillError::Patch`] as
+/// [`scx_make::n_sided_tangent`]; [`FillError::ConvexNxNNotG1`] where a side is not proved
+/// tangent to its round, or the patch's faces to each other, within [`scx_make::G1_ANGLE`];
+/// [`FillError::ConvexNxNNotOneToOne`] past the crossings where a side is not bounded within
+/// the resolution or the patch is not proved one-to-one over its axis.
 pub(crate) fn fill(
     body: &Brep,
     plan: &Plan,
@@ -516,7 +987,12 @@ pub(crate) fn fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
-    let hole = hole(body, plan, asks, corner, opts)?;
+    let past = ends(body, plan, asks, corner)? == Ends::PastCrossings;
+    let hole = if past {
+        crossing_hole(body, plan, asks, corner, opts, budget, stop)?
+    } else {
+        hole(body, plan, asks, corner, opts)?
+    };
     let side = |s: &HoleSection| {
         let no_ball = || FillError::Hole(HoleError::NoCentre { edge: s.edge });
         let (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) = (s.form, &s.curve) else {
@@ -541,10 +1017,208 @@ pub(crate) fn fill(
         ))
     };
     let (fill, g1) = hole_fill(body, hole, side, budget, stop)?;
+    let vertex = corner.vertex();
     if !g1 {
-        return Err(FillError::ConvexNxNNotG1 {
-            vertex: corner.vertex(),
-        });
+        return Err(FillError::ConvexNxNNotG1 { vertex });
+    }
+    if past {
+        let zone = body.resolution().zone().mm();
+        let bounded = fill
+            .sides
+            .iter()
+            .all(|b| matches!(b, SpanBound::Bounded(d) if d.mm() <= zone));
+        if !bounded || !over_one_axis(body, &fill, budget, stop)? {
+            return Err(FillError::ConvexNxNNotOneToOne { vertex });
+        }
     }
     Ok(fill)
+}
+
+/// Whether `fill`'s patch is proved one-to-one over one axis `d`, the sum of the outward
+/// normals of the hole's faces (row `PF5994`): every face's normal proved within a quarter
+/// turn of `d` (or every one of `-d`; [`face_way`]), so each face is regular and none folds;
+/// and the patch's boundary, seen along `d`, winding once about the vertex with every control
+/// point of it (all weights positive) turning one way about it, so that each half side, held
+/// by its control polygon, turns one way too (variation diminishing) and the boundary is
+/// simple. The boundary read is the patch's own, its faces' outer rows of control points, not
+/// the arcs and parabolas it was made to follow within the resolution (t2 1221zzTZ): what the
+/// fit moved is counted. A patch whose faces each face one way along `d`, joined along inner
+/// sides they share, maps to the plane square to `d` without a fold, once about its boundary:
+/// it is one sheet over that plane, with no self-contact.
+///
+/// Work: one proved normal cone search per face; the boundary's control points, a unit each.
+///
+/// # Errors
+///
+/// [`face_way`]'s; [`FillError::Patch`] where `stop` is set or the budget runs out.
+fn over_one_axis(
+    body: &Brep,
+    fill: &CornerFill,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, FillError> {
+    let hole = &fill.hole;
+    let mut d = Vec3::new(0.0, 0.0, 0.0);
+    for s in &hole.springs {
+        let Some(Surface::Plane(p)) = body.face(s.faces[0]).map(|f| f.surface().clone()) else {
+            return Ok(false);
+        };
+        d += Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    }
+    let Some(d) = d.normalized().map(scx_num::math::UnitVec3::as_vec) else {
+        return Ok(false);
+    };
+    // every face of the patch within a quarter turn of d, all one way
+    let mut way = None;
+    for &f in &fill.faces {
+        let Some(face) = fill.sheet.face(f) else {
+            return Ok(false);
+        };
+        let Some(uv) = face.uv_box() else {
+            return Ok(false);
+        };
+        let Some(here) = face_way(face.surface(), uv, d, budget, stop)? else {
+            return Ok(false);
+        };
+        if way.is_some_and(|w| w != here) {
+            return Ok(false);
+        }
+        way = Some(here);
+    }
+    // the boundary's control points seen along d, turning one way once about the vertex
+    let v = hole.vertex;
+    let zone = body.resolution().zone().mm();
+    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(false);
+    };
+    // the patch's own boundary: each face's row at its least v, then its column at its
+    // greatest u, the halves of two sides of the hole as the patch was made (`n_sided_tangent`)
+    let mut points: Vec<Point3> = Vec::new();
+    // each half's first control point's index in `points`
+    let mut starts: Vec<usize> = Vec::with_capacity(2 * fill.faces.len());
+    // where the half before ends
+    let mut last: Option<Point3> = None;
+    let mut first: Option<Point3> = None;
+    for &f in &fill.faces {
+        let Some(Surface::Nurbs(net)) = fill.sheet.face(f).map(scx_brep::Face::surface) else {
+            return Ok(false);
+        };
+        let over = net.domain();
+        for (axis, t) in [(ParamAxis::V, over.y_min()), (ParamAxis::U, over.x_max())] {
+            let Ok(half) = net.iso(axis, t) else {
+                return Ok(false);
+            };
+            step(half.points().len(), budget, stop)?;
+            if half
+                .weights()
+                .is_some_and(|w| !w.iter().all(|&w| w.is_finite() && w > 0.0))
+            {
+                return Ok(false);
+            }
+            let (Some(&from), Some(&to)) = (half.points().first(), half.points().last()) else {
+                return Ok(false);
+            };
+            let (from, to) = (Point3::from_array(from), Point3::from_array(to));
+            if last.is_some_and(|p| p.distance(from) > zone) {
+                return Ok(false);
+            }
+            first = first.or(Some(from));
+            last = Some(to);
+            starts.push(points.len());
+            points.extend(
+                half.points()
+                    .iter()
+                    .take(half.points().len().saturating_sub(1))
+                    .map(|&x| Point3::from_array(x)),
+            );
+        }
+    }
+    if !matches!((first, last), (Some(a), Some(b)) if a.distance(b) <= zone) {
+        return Ok(false);
+    }
+    let flat = |p: Point3| {
+        let r = p - at;
+        r - d * r.dot(d)
+    };
+    let mut turn = 0.0_f64;
+    let mut sign = 0.0_f64;
+    let n = points.len();
+    let mut steps = Vec::with_capacity(n);
+    for k in 0..n {
+        let (Some(&p), Some(&q)) = (points.get(k), points.get((k + 1) % n)) else {
+            return Ok(false);
+        };
+        let (a, b) = (flat(p), flat(q));
+        let step = scx_num::fmath::atan2(a.cross(b).dot(d), a.dot(b));
+        if step.abs().partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+            || (sign != 0.0 && step.signum() != sign)
+        {
+            return Ok(false);
+        }
+        sign = step.signum();
+        turn += step;
+        steps.push(step);
+    }
+    // each half's polygon within less than a half turn, so a line through the vertex meets it
+    // (and the side) at most once
+    for (k, &from) in starts.iter().enumerate() {
+        let to = starts.get(k + 1).copied().unwrap_or(n);
+        let span: f64 = steps
+            .get(from..to)
+            .map_or(f64::INFINITY, |s| s.iter().sum());
+        if span.abs().partial_cmp(&core::f64::consts::PI) != Some(core::cmp::Ordering::Less) {
+            return Ok(false);
+        }
+    }
+    // the steps sum to a whole number of turns, up to their rounding
+    Ok((turn / core::f64::consts::TAU).round().abs() == 1.0)
+}
+
+/// Which way `surface` over `uv` faces about `d`: `Some(true)` where every normal is proved
+/// within a quarter turn of `d`, `Some(false)` where every one is proved within one of `-d`,
+/// `None` where neither is proved.
+///
+/// # Errors
+///
+/// [`FillError::Patch`] with [`PatchError::Stopped`] where `stop` is set, with
+/// [`PatchError::Exhausted`] where the budget runs out, and with the certificate's
+/// own error else.
+fn face_way(
+    surface: &Surface,
+    uv: Extent2d,
+    d: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, FillError> {
+    surface
+        .normal_side_over(uv, d, budget, stop)
+        .map_err(|e| FillError::Patch(e.into()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// A cone search that is stopped or runs out of budget says which, so a caller that
+    /// cancelled, or can give more, is told (t2 1221zzTZ: both were a defect).
+    #[test]
+    fn a_stop_and_a_spent_budget_keep_their_kinds() {
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            scx_num::frame::Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let d = Vec3::new(0.0, 0.0, 1.0);
+        let stop = Stop::new();
+        let e = face_way(&plane, uv, d, &mut Budget::new(0), &stop).unwrap_err();
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted);
+        stop.set();
+        let e = face_way(&plane, uv, d, &mut Budget::unlimited(), &stop).unwrap_err();
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Cancelled);
+    }
 }

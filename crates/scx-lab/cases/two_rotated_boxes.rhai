@@ -32,12 +32,12 @@
 // crossings at the edges' middles; neither class's share is derived, a local section check per
 // class is owed on PF6111); NURBS on it refuses
 // blend_via_setback; its chamfer refuses blend_corner; the pin refuses both
-// (CornerUnsupported). Both, at off 0, s 1: scx refuses the round (blend_setback_fill, NURBS on
-// blend_via_setback) and the chamfer (blend_corner); the pin refuses them (NotSolidBecause,
+// (CornerUnsupported). Both, at off 0, s 1: scx builds the round (PF5994, volume 9915.50203;
+// NURBS on it refuses blend_via_setback) and refuses the chamfer (blend_corner); the pin refuses them (NotSolidBecause,
 // BlendFailed).
 // Known: PF5992 (a near-miss crossing, off -2.96e-5: the blend built but the check refuses
 // InnerPoles), PF5993 (the chamfer at the crossings, inside or outside: both kernels refuse),
-// PF5994 (all 64 edges, `edges` both: both refuse), PF5995 (180 faces for 20 rounds).
+// PF5994 (all 64 edges, `edges` both: the pin refuses), PF5995 (180 faces for 20 rounds).
 
 describe("two_rotated_boxes", "Two cubes, one turned by two composed 45 degree turns so that edges cross edges, joined; the crossing edges blended");
 
