@@ -17,6 +17,10 @@ final-status-level = "slow"
 # A test that is renamed drops out of its band silently: re-read the CI log's slowest tests now and then.
 # over 300 s on the CI runner.
 [[profile.default.overrides]]
+filter = 'package(scx-offset) | package(scx-surfacing) | package(scx-check) | test(~torus) | test(~spline)'
+success-output = "immediate"
+
+[[profile.default.overrides]]
 filter = '(package(scx-boolean) & test(=interference::a_screw_cut_across_its_crevice_is_built_clear_of_its_ends_whatever_its_seam)) | (package(scx-blend) & test(=screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet)) | (package(scx-blend) & test(=screw_blade_runout::a_helical_edge_rounds_through_its_oblique_caps_on_its_flank_carried_past_its_domain)) | (package(scx-blend) & test(=screw_blade_runout::a_helical_edge_rounds_past_half_a_turn_through_its_oblique_end_caps))'
 priority = 100
 

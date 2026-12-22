@@ -2883,7 +2883,41 @@ fn near_touch(
         allowed: reach,
         why,
     };
-    let (near, why) = match faces_contact(body, &[ia], body, &[ib], aim, budget, stop) {
+    #[allow(clippy::disallowed_types, clippy::disallowed_methods)]
+    let t0 = std::time::Instant::now();
+    let mut part = Budget::new(budget.remaining());
+    let asked = faces_contact(body, &[ia], body, &[ib], aim, &mut part, stop);
+    budget.record(part.used());
+    if part.used() > 5000 || t0.elapsed().as_millis() > 20 {
+        let kind = |f: Face<'_>| {
+            let s = format!("{:?}", f.surface());
+            let edges: Vec<String> = f
+                .uses()
+                .map(|u| match u.edge().shape() {
+                    EdgeShape::Curve { curve, .. } => {
+                        format!("{curve:?}").chars().take(5).collect()
+                    }
+                    EdgeShape::Collapsed => "point".to_string(),
+                })
+                .collect();
+            format!("{} {edges:?}", s.chars().take(9).collect::<String>())
+        };
+        let (g, end) = match &asked {
+            Ok(g) => (Some(*g), String::new()),
+            Err(ContactError::Short { reached, why }) => (Some(*reached), format!("{why:?}")),
+            Err(e) => (None, format!("{e:?}")),
+        };
+        println!(
+            "NEARTRACE {ia:?} {} | {ib:?} {} | used {} ms {:.1} allowed {allowed:e} {end} gap {:?} at {:?}",
+            kind(a),
+            kind(b),
+            part.used(),
+            t0.elapsed().as_secs_f64() * 1e3,
+            g.map(|g| g.gap),
+            g.and_then(|g| g.witness).map(|w| (w.a, w.b)),
+        );
+    }
+    let (near, why) = match asked {
         Ok(near) => (near, Why::AtAllowance),
         Err(ContactError::Short { reached, why }) => match why {
             Short::Stopped => return Err(CheckError::Cancelled),

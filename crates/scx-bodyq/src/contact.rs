@@ -1715,6 +1715,10 @@ fn keep_pair(from_a: bool, s: Spot, t: Spot, best: &mut Best) -> f64 {
     up
 }
 
+/// Look branch only: which of the search's steps to leave out.
+#[doc(hidden)]
+pub static LOOK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The best-first search from `tops_a` and `tops_b` until `aim` holds.
 fn search<'a>(
     a: Option<&'a Brep>,
@@ -1747,6 +1751,9 @@ fn search<'a>(
         Aim::Against(allowance) => allowance,
         Aim::Decide { allowance, width } | Aim::Bound { allowance, width } => allowance - width,
     };
+    let look = LOOK.load(std::sync::atomic::Ordering::Relaxed);
+    let on = move |bit: u32| look & bit != 0;
+    let telling = if on(4) { 0.0 } else { telling };
     let mut heap: BinaryHeap<Pair<'a>> = BinaryHeap::new();
     let mut seq = 0_u64;
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
@@ -1763,12 +1770,12 @@ fn search<'a>(
         // perf: boxes no nearer than the best pair hold no nearer one, and boxes further apart
         // than the aim asks settle the pair, before its cells' partials and other bounds are read
         let mut lo = box_gap(&pa.bx(), &pb.bx()).max(floor);
-        if lo >= best.upper {
+        if lo >= best.upper && !on(1) {
             return;
         }
         // (a pair of cells cut from others is asked whatever its boxes say: the edges a part is
         // set aside for find a crossing that cells only close on, two balls' by their seams)
-        if lo <= enough || seq >= started {
+        if lo <= enough || (seq >= started && !on(2)) || on(64) {
             for (i, (p, q)) in [(&pa, &pb), (&pb, &pa)].into_iter().enumerate() {
                 if let Part::Cell(c) = p
                     && no_inner_least(c, &q.bx())
@@ -1780,15 +1787,18 @@ fn search<'a>(
                 }
             }
         }
-        if lo <= enough {
+        if lo >= best.upper && !on(64) {
+            return;
+        }
+        if lo <= enough || on(64) {
             lo = lo.max(lower(&pa, &pb));
-            if lo < best.upper {
+            if lo < best.upper && !on(8) {
                 let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
                 lo = lo.max(along.unwrap_or(0.0));
             }
             // perf: at most two normals and four ranges, only for a pair no other bound parts.
             // Walls a gap `g` apart part in cells of size `sqrt(g r)`, not `g`
-            if lo <= telling {
+            if lo <= telling && !on(32) {
                 lo = lo.max(square_gap(&pa, &pb));
             }
         }
@@ -1909,7 +1919,7 @@ fn search<'a>(
         axis.follow(&best);
         if let Some(g) = axis
             .gap(&top.a, &top.b, true)
-            .filter(|&g| g > top.lower && g > telling)
+            .filter(|&g| g > top.lower && g > telling && !on(16))
         {
             top.lower = g;
             heap.push(top);
