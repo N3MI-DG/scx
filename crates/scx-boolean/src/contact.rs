@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
-use scx_curve::circle_gap::one_circle;
+use scx_curve::circle_gap::{one_circle, one_hyperbola};
 use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Mark, MarkSampled, Owed, Proofs, Site};
@@ -1480,6 +1480,10 @@ fn unnamed_crossings(
 /// two layered discs whose rims are arcs of one circle of radius 37, four searches of 12 to
 /// 17 ms each, all answered by `g`'s vertices; SD283).
 ///
+/// Nor are two pieces of one hyperbola ([`one_hyperbola`]): the outline of a flat on a cone, on
+/// the body and on what its round takes off (row PF6586), two searches of 60 ms each with the
+/// same answer.
+///
 /// Every boundary edge that the premise of [`unnamed_crossings`] holds for is tried, so there
 /// is no nearest edge to choose and no tie. No distance is compared but the coincidence.
 /// Decided up front: the second search refines the stretch the first answered, and runs only
@@ -1518,6 +1522,11 @@ fn band_crossings(
     }
     if let (Curve::Circle(a), Curve::Circle(b)) = (ec, gc)
         && one_circle(a, s.t, b, *gi, straight)
+    {
+        return Ok(Vec::new());
+    }
+    if let (Curve::Hyperbola(a), Curve::Hyperbola(b)) = (ec, gc)
+        && one_hyperbola(a, s.t, b, *gi, straight)
     {
         return Ok(Vec::new());
     }

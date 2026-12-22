@@ -10,9 +10,11 @@ use core::f64::consts::{PI, TAU};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
+use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Circle, Curve};
+use crate::{Circle, Curve, Hyperbola};
 
 /// The signed distance of a circle or an ellipse from the plane through `o` with unit
 /// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
@@ -193,6 +195,42 @@ pub fn one_circle(a: &Circle, ta: Extent1d, b: &Circle, tb: Extent1d, reach: f64
     arc_gap(a, ta, b) <= reach && arc_gap(b, tb, a) <= reach
 }
 
+/// Whether `a` over `ta` and `b` over `tb` are one hyperbola within `reach`, as [`one_circle`] is
+/// for circles, either way round: with `t` running the same way on both or, the least of the two,
+/// opposite ways, the points at one `|t|` are apart by at most the origins' offset, `cosh t` times
+/// that of the two arms to the turning points and `sinh t` times that of the arms across, each
+/// bounded with its rounding in interval arithmetic and `t` the farthest of either range.
+#[must_use]
+pub fn one_hyperbola(a: &Hyperbola, ta: Extent1d, b: &Hyperbola, tb: Extent1d, reach: f64) -> bool {
+    let far = [ta.min(), ta.max(), tb.min(), tb.max()]
+        .into_iter()
+        .fold(0.0, |m: f64, t| m.max(t.abs()));
+    let arm = |v: Vec3, by: f64| {
+        let by = Ivl::from(by);
+        [v.x, v.y, v.z].map(|x| Ivl::from(x) * by)
+    };
+    let apart = |p: [Ivl; 3], q: [Ivl; 3]| {
+        let ([px, py, pz], [qx, qy, qz]) = (p, q);
+        let (x, y, z) = (px - qx, py - qy, pz - qz);
+        (x * x + y * y + z * z).sqrt()
+    };
+    let arms = |h: &Hyperbola, way: f64| {
+        let f = h.frame();
+        let o = f.origin();
+        (
+            arm(Vec3::new(o.x, o.y, o.z), 1.0),
+            arm(f.x().as_vec(), h.semi_x().mm()),
+            arm(f.y().as_vec(), way * h.semi_y().mm() * h.sense().sign()),
+        )
+    };
+    let (sinh, cosh) = Ivl::from(far).sinh_cosh();
+    [1.0, -1.0].into_iter().any(|way| {
+        let ((oa, xa, ya), (ob, xb, yb)) = (arms(a, 1.0), arms(b, way));
+        let gap = apart(oa, ob) + cosh * apart(xa, xb) + sinh * apart(ya, yb);
+        gap.hi <= reach
+    })
+}
+
 /// [`one_circle`] over the whole of both circles.
 #[must_use]
 pub fn same_circle(a: &Circle, b: &Circle, reach: f64) -> bool {
@@ -282,8 +320,8 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{arc_apart, distance_range, one_circle, same_circle};
-    use crate::{Circle, Curve};
+    use super::{arc_apart, distance_range, one_circle, one_hyperbola, same_circle};
+    use crate::{Circle, Curve, Hyperbola};
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
         let frame = Frame::new(c, z, Vec3::X).unwrap();
@@ -488,5 +526,62 @@ mod tests {
         // The gap, about `d |sin|` from the line of centres, passes the allowance over all
         // but about 4 asin(0.53) of the turn (about 200 of the 314 pieces).
         assert!(decided > 150, "{decided}");
+    }
+
+    /// The outline of an upright flat on a cone, `x = 100 cosh t`, `y = 50 sinh t`, is itself on
+    /// a frame turned over, whichever way either runs; not moved, turned or resized by 1e-6.
+    #[test]
+    fn a_hyperbola_is_one_with_itself_turned_over_and_with_no_other() {
+        let reach = 1e-9;
+        let t = Extent1d::new(-1.3, 0.2).unwrap();
+        let make = |o: [f64; 3], z: Vec3, x: Vec3, semis: [f64; 2], sense: Sense| {
+            let frame = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+            let [a, b] = semis.map(Length::from_mm);
+            Hyperbola::new(frame, a, b, sense).unwrap()
+        };
+        let (o, y, down) = ([0.0, 50.0, 200.0], Vec3::Y, -Vec3::Z);
+        let a = make(o, y, down, [100.0, 50.0], Sense::Forward);
+        let one = |b: &Hyperbola| {
+            let both = [
+                one_hyperbola(&a, t, b, t, reach),
+                one_hyperbola(b, t, &a, t, reach),
+            ];
+            assert_eq!(both[0], both[1]);
+            both[0]
+        };
+        for (z, sense) in [
+            (y, Sense::Forward),
+            (y, Sense::Reversed),
+            (-y, Sense::Forward),
+            (-y, Sense::Reversed),
+        ] {
+            assert!(
+                one(&make(o, z, down, [100.0, 50.0], sense)),
+                "{z:?} {sense:?}"
+            );
+        }
+        let off = 1e-6;
+        let tilted = down + Vec3::X * off;
+        for (what, b) in [
+            (
+                "moved",
+                make([off, 50.0, 200.0], y, down, [100.0, 50.0], Sense::Forward),
+            ),
+            ("turned", make(o, y, tilted, [100.0, 50.0], Sense::Forward)),
+            (
+                "longer",
+                make(o, y, down, [100.0 + off, 50.0], Sense::Forward),
+            ),
+            (
+                "wider",
+                make(o, y, down, [100.0, 50.0 + off], Sense::Forward),
+            ),
+            (
+                "the other branch",
+                make(o, y, -down, [100.0, 50.0], Sense::Forward),
+            ),
+        ] {
+            assert!(!one(&b), "{what}");
+        }
     }
 }
