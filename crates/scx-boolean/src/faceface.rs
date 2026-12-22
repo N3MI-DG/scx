@@ -8760,7 +8760,13 @@ fn sections(
                     }),
                     _ => {
                         ix.owe_run(side, e);
-                        beside.extend(stretched);
+                        // PF5102: the piece is proved off the edge, so the edge's stretch
+                        // stands on the face only where it is not proved to leave it.
+                        for s in stretched {
+                            if !stretch_off(ops, of, points, &s, [i, j], budget, stop)? {
+                                beside.push(s);
+                            }
+                        }
                     }
                 }
             }
@@ -9207,6 +9213,54 @@ fn stretch(
         read: reach,
         bridged: None,
     }))
+}
+
+/// Whether the edge's stretch `s` ([`stretch`]) between the points `ends` is proved to leave
+/// the other face's surface past the reach, each end's held gap given only to the part next to
+/// it ([`window_within`]). [`stretch`] reads the edge on the face by the foot of the section
+/// piece's middle alone, and a section that crosses the edge at a small angle by its middle is
+/// near it there and off it on either side: a pipe's corner after an arc (PF5102), the rim of
+/// the arc's end 1.4e-5 to 2.5e-5 off the next run's cylinder, was put on that cylinder whole
+/// and its pcurve there refused. `false` where the search leaves the gap undecided: the
+/// stretch then stands, owed as before.
+// perf: a curve-surface gap search (up to four, `window_within`), only for the stretch of a
+// piece proved off its edge with a tangent end or a pole beside it.
+fn stretch_off(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    points: [&[Point]; 2],
+    s: &Span,
+    ends: [usize; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(ed), Some(other), [Some(p), Some(q)]) = (
+        ops.of(s.side).edge(s.edge),
+        of.iter().find(|o| o.side == s.side.other()),
+        ends.map(|i| merged(points, i)),
+    ) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve { curve, .. } = ed.shape() else {
+        return Ok(false);
+    };
+    // the point at the stretch's low end first
+    let low = curve.point(s.t.min());
+    let (p, q) = if low.distance(p.at) <= low.distance(q.at) {
+        (p, q)
+    } else {
+        (q, p)
+    };
+    let gaps = [held_gap(ops, p), held_gap(ops, q)];
+    let surface = other.face.surface();
+    match window_within(curve, s.t, gaps, surface, s.read, budget, stop) {
+        Ok(within) => Ok(!within),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The stretches beside a small-angle crossing (`PF1074`): where a merged point `near` lists
