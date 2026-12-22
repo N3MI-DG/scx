@@ -745,7 +745,8 @@ pub enum InsertError {
     /// A setback asked at `vertex`, a corner whose rounds are of both convexities, which the
     /// blend does not set back ([`corner::mixed_setback`], row `PF5803`; the pin's
     /// `CornerRefused`): it sets back only a corner where every edge is rounded and they are
-    /// all convex or all concave, or curvature-continuous rounds of both between planes.
+    /// all convex or all concave, or curvature-continuous rounds of both between planes, or
+    /// two convex ridges crossing with all eight edges rounded (row `PF5994`).
     /// Refused before anything is built, the caller's to fix (the rounds build without the
     /// setback).
     MixedSetback {
@@ -1424,7 +1425,7 @@ impl fmt::Display for InsertError {
                 f.write_str(
                     " is not set back: its rounds are of both convexities, and a corner is set \
                      back only where every edge meeting it is rounded and they are all convex or \
-                     all concave",
+                     all concave, or are two convex ridges crossing",
                 )
             }
             Self::Crowded { .. } => write!(
