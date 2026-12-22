@@ -536,7 +536,9 @@ pub enum LoftRefusal {
         at: [f64; 2],
     },
     /// A flat wall of a lofted sheet has no area or folds over itself: the sections run
-    /// against each other along it. A loft's solid is refused so where a wall with no area
+    /// against each other along it. That includes a wall whose usable area cannot be resolved:
+    /// the area is read round its sides' control points, which may cancel where a curved side's
+    /// own region does not. A loft's solid is refused so where a wall with no area
     /// touches a corner the sections share, or a wall collapses onto a curve the sections share
     /// in some bands only (PF3059).
     Folded {
