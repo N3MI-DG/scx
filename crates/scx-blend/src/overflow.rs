@@ -449,6 +449,13 @@ pub enum RollWhy {
         /// The straight edge.
         edge: EdgeId,
     },
+    /// The rounds of two circles that touch at `vertex` meet in a sharp line there, and the
+    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`). Never the
+    /// ball rolled over the touch in its place (decision D97).
+    TouchUncut {
+        /// Where the circles touch.
+        vertex: VertexId,
+    },
 }
 
 impl RollWhy {
@@ -560,6 +567,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "the blend runs on past the end of its arc into the next arc of the circle, \
                  which is not blended"
+            ),
+            Self::TouchUncut { .. } => write!(
+                f,
+                "the rounds of two circles that touch at a point are to meet in a sharp line \
+                 there, and their crossing is not made at this size"
             ),
             Self::ReachUndecided { .. } => write!(
                 f,
@@ -2897,6 +2909,7 @@ impl scx_brep::Located for RollWhy {
             Self::RunsOff { face, onto, .. } => {
                 [face.loci(), onto.map_or_else(Vec::new, |g| g.loci())].concat()
             }
+            Self::TouchUncut { vertex } => vertex.loci(),
             Self::NotLine { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }

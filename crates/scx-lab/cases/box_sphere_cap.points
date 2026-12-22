@@ -441,7 +441,7 @@ point touch_round_0_25
   param z 0.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_crease","node":3,"outcome":"blend_crease","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
 
 point touch_round_0_25_nurbs
   note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). Both kernels refuse: scx's Boolean the crossing of the two rounds' tori (PF6453).
