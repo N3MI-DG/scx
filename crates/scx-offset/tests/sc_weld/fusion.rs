@@ -245,10 +245,10 @@ fn a_fusion_seam_runs_its_spot_along_lines_and_arcs() {
     runs("tight arc", &tight, 1.55 * PI);
 }
 
-/// The root of the straight seam with its end caps turned from +y or -y: each cap's seam runs
-/// from the pole down the plane the straight run ends in, along that run's end face.
+/// The straight seam's bodies with their ends turned from +y or -y: each cap's seam runs from the
+/// pole down the plane the straight run ends in, along that run's end face.
 #[test]
-#[ignore = "refused Unsupported(PoleEdgeAlong): a pole's seam edge along the other body's end face"]
+#[ignore = "PF6581: refused PoleEdgeAlong, a pole's seam edge along the other body's end face"]
 fn a_fusion_seam_s_cap_may_have_its_seam_across_the_path() {
     let path = Path {
         joints: vec![[0.0; 2], [20.0, 0.0]],
