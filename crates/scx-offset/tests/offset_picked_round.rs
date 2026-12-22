@@ -637,15 +637,34 @@ fn a_t_split_top_moved_keeps_its_split() {
 /// (closed form: the rim round's removed ring by Pappus).
 #[test]
 fn a_hole_rim_round_taking_its_side_shells_straight_past_its_tube_end() {
+    rim_round_shells(0.0);
+}
+
+/// The same with the hole's seam turned round its axis: the round's face starts at the seam,
+/// so its box round the torus does not start at zero, and the pcurves' enclosures can pass a
+/// whole turn there (SolidCraft's #32441, its hole's seam at 0.0989 of a turn: refused
+/// `NoBox` before the box was the face's own enclosure).
+#[test]
+fn a_hole_rim_round_shells_the_same_wherever_its_seam_lies() {
+    for turn in [0.098_937_707_704_096_4, 0.3, 0.5, 0.77] {
+        rim_round_shells(turn);
+    }
+}
+
+/// The block 40 x 40 x 20 with a hole of radius 5, 3 deep, its seam at `turn` of a turn, its
+/// rim rounded 3 (all of its side), shelled closed at three walls: the closed form each time.
+fn rim_round_shells(turn: f64) {
     let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
-    let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+    let (sin, cos) = (2.0 * PI * turn).sin_cos();
+    let x = Vec3::new(cos, sin, 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, x).unwrap();
     let cyl = with_cx(|cx| {
         scx_make::cylinder(&f, Length::from_mm(5.0), Length::from_mm(4.0), cx)
             .unwrap()
             .body
     });
     let holed = with_cx(|cx| boolean(&plate, &cyl, BooleanOp::Subtract, cx).unwrap().body);
-    let part = rounded(&holed, &[Point3::new(-5.0, 0.0, 20.0)], 3.0);
+    let part = rounded(&holed, &[Point3::new(-5.0 * cos, -5.0 * sin, 20.0)], 3.0);
     // the ring a rim round of `r` on a hole of radius `a` takes off the hole's mouth (Pappus):
     // the square of side `r` by the mouth (centroid at `a + r / 2`) less the quarter disc
     // about `a + r` (centroid at `a + r - 4 r / 3 pi`), turned round the axis:
@@ -660,11 +679,15 @@ fn a_hole_rim_round_taking_its_side_shells_straight_past_its_tube_end() {
             - rim(5.0 + t, 3.0 - t);
         let shelled = with_cx(|cx| {
             scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
-                .unwrap()
+                .unwrap_or_else(|e| panic!("seam at {turn}, shelled {t}: {e:?}"))
                 .body
         });
-        close(vol(&shelled), outer - cavity, &format!("shelled {t}"));
+        close(
+            vol(&shelled),
+            outer - cavity,
+            &format!("seam at {turn}, shelled {t}"),
+        );
         let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Full).unwrap().class);
-        assert_eq!(class, Class::Solid, "shelled {t}");
+        assert_eq!(class, Class::Solid, "seam at {turn}, shelled {t}");
     }
 }
