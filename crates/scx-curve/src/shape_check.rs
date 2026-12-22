@@ -902,14 +902,17 @@ impl ShapeCheck {
             .then_some((from, Curve::Nurbs(Arc::new(local))))
     }
 
-    /// Whether the stored control points stop the curve at end `end` along a straight line:
-    /// the end's control point twice, then two more on one line through it, the first of them
-    /// not at it. Decided on the numbers exactly, with no tolerance.
+    /// Whether the stored numbers stop the curve at end `end` along a straight line: the end's
+    /// control point twice, then two more on one line through it, the first of them not at it,
+    /// all four of weight 1 with their homogeneous points the same numbers. Decided exactly,
+    /// with no tolerance.
     ///
-    /// There `C'` and `C'' x C'''` are zero exactly, whatever the weights and the knots: of the
-    /// weighted points about the end the first two are zero, so the second derivative there is
-    /// a multiple of the third point and the third derivative a combination of the third and
-    /// the fourth, and `A'` and `A''` ([`EndJet`]) are combinations of those two.
+    /// The curve read is the homogeneous one, which is what is evaluated: a weight other than 1
+    /// rounds its products, and four points in line can then stand for a curve that does not
+    /// stop. With the four weights 1 the first three derivatives of the weight are zero there
+    /// and those of the curve are combinations of the third and the fourth point less the
+    /// end's. So `C'`, `C'' x C'''` and [`EndJet`]'s `A` and `A' x A''` are zero there exactly,
+    /// whatever the knots.
     fn stops_straight(&self, end: usize) -> bool {
         let pts = self.curve.points();
         let n = pts.len();
@@ -917,7 +920,16 @@ impl ShapeCheck {
         if self.curve.degree() < 3 || n < 4 {
             return false;
         }
-        let at = |k: usize| pts.get(if end == 0 { k } else { n - 1 - k });
+        let index = |k: usize| if end == 0 { k } else { n - 1 - k };
+        let at = |k: usize| pts.get(index(k));
+        let as_stored = |k: usize| match (self.curve.weights(), self.curve.weighted_points()) {
+            (None, None) => true,
+            (Some(w), Some(q)) => w.get(index(k)) == Some(&1.0) && q.get(index(k)) == at(k),
+            _ => false,
+        };
+        if !(0..4).all(as_stored) {
+            return false;
+        }
         let (Some(a), Some(b), Some(c), Some(d)) = (at(0), at(1), at(2), at(3)) else {
             return false;
         };
@@ -937,15 +949,18 @@ impl ShapeCheck {
 
     /// How far from the straight stop at end `end` ([`stops_straight`](Self::stops_straight))
     /// the radius is proved at least `tol`, from the end itself out: nothing is passed over
-    /// unproved. `None` where no first piece is proved (the limit radius is not above `tol`)
-    /// or [`EndJet`] does not read the curve.
+    /// unproved. At most the first span. `None` where no first piece is proved (the limit radius
+    /// is not above `tol`, or the enclosures are too wide to say) or [`EndJet`] does not read
+    /// the curve.
     ///
-    /// On [`Series`]: `A = u e(u)` and `A x A' = u v(u)`, and `v`'s first two terms are zero
-    /// exactly (the second is half the end's `A' x A''`), so `v = u^2 q(u)` and the radius is
-    /// `|e|^3 / (w^2 |q|)`, read by interval Horner over a piece that starts at the end. The
-    /// piece is halved from the first span down until it is proved, at most
-    /// [`GROWS_HALVINGS`] times, a unit of the budget each; [`cleared`](Self::cleared) goes on
-    /// from it.
+    /// [`EndJet`] is read on the stored curve where it is, not moved to the end: `A = w P' -
+    /// w' P` is the same for every origin, and moving the control points rounds them. On its
+    /// [`Series`], `A(end)` and the first two terms of `v` are zero exactly (the second is half
+    /// the end's `A' x A''`), so `A = u e(u)`, `A x A' = u^3 q(u)` and the radius is
+    /// `|e|^3 / (w^2 |q|)`, read by interval Horner. The first piece starts at the end and is
+    /// halved from the first span down until it is proved, at most [`GROWS_HALVINGS`] times;
+    /// then pieces `1/16` longer than their distance from the end, as
+    /// [`cleared`](Self::cleared)'s, until one is not proved. A unit of the budget each.
     fn proved_from_stop(
         &self,
         end: usize,
@@ -953,24 +968,22 @@ impl ShapeCheck {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, PropertyError> {
-        let Some(local) = self.moved(end) else {
+        let c = &*self.curve;
+        let Some(jet) = EndJet::of(c, end) else {
             return Ok(None);
         };
-        let Some(jet) = EndJet::of(&local, end) else {
-            return Ok(None);
-        };
-        let d = local.domain();
-        let (t_end, reach) = (if end == 0 { d.min() } else { d.max() }, d.length());
+        let d = c.domain();
+        let t_end = if end == 0 { d.min() } else { d.max() };
+        let span = distinct_inner(c.knots())
+            .map(|&k| (k - t_end).abs())
+            .fold(d.length(), f64::min);
         let Series { e, v, omega, .. } = jet.series();
         let e = e.get(..jet.terms).unwrap_or(&e);
         let q = v.get(2..2 * jet.terms).unwrap_or(&[]);
-        let mut y = distinct_inner(local.knots())
-            .map(|&k| (k - t_end).abs())
-            .fold(reach, f64::min);
-        for _ in 0..=GROWS_HALVINGS {
+        let mut proved = |x: f64, y: f64| -> Result<bool, PropertyError> {
             budget.charge(1).map_err(PropertyError::Exhausted)?;
             stop.check().map_err(|_| PropertyError::Stopped)?;
-            let u = Ivl::new(0.0, y);
+            let u = Ivl::new(x, y);
             let (ev, qv) = (horner(e, u), horner(q, u));
             let w = omega
                 .iter()
@@ -979,17 +992,28 @@ impl ShapeCheck {
             let bend = Ivl::from(dot(ev, ev).sqrt().lo);
             let turn = Ivl::from(dot(qv, qv).sqrt().hi);
             let w_hi = Ivl::from(w.hi);
-            if bend.lo > 0.0
+            Ok(bend.lo > 0.0
                 && w.lo > 0.0
                 && turn.hi.is_finite()
-                && (bend * bend * bend - Ivl::from(tol) * w_hi * w_hi * turn).lo >= 0.0
-            {
-                let local = Curve::Nurbs(Arc::new(local));
-                return Self::cleared(&local, end, y, (t_end, reach), tol, budget, stop).map(Some);
+                && (bend * bend * bend - Ivl::from(tol) * w_hi * w_hi * turn).lo >= 0.0)
+        };
+        let mut x = span;
+        let mut halvings = 0;
+        while !proved(0.0, x)? {
+            if halvings >= GROWS_HALVINGS {
+                return Ok(None);
             }
-            y *= 0.5;
+            halvings += 1;
+            x *= 0.5;
         }
-        Ok(None)
+        while x < span {
+            let y = (x * (1.0 + 1.0 / 16.0)).min(span);
+            if !proved(x, y)? {
+                break;
+            }
+            x = y;
+        }
+        Ok(Some(x))
     }
 
     /// Whether the radius grows from the exactly stopped end `end` of `local` (the curve moved
@@ -2627,6 +2651,60 @@ mod tests {
         }
     }
 
+    /// Row `PF6392` (its second review): control points in line with a weight whose product
+    /// rounds are not a stop. The evaluated curve is the homogeneous one: here it leaves the end
+    /// at a speed of `3 2^-26` across the line, with a radius of `3.3e-16`. With every weight 1
+    /// the same points are a stop, passed over the whole span, and so are they with weights
+    /// other than 1 past the fourth point.
+    #[test]
+    fn points_in_line_are_a_stop_only_as_they_are_evaluated() {
+        let y = 3.0 * f64::from(1 << 26);
+        let line = |xs: &[f64]| xs.iter().map(|&x| [x, y, 0.0]).collect::<Vec<_>>();
+        let four = line(&[0.0, 0.0, 1.0, 2.0]);
+        let mut five = line(&[0.0, 0.0, 1.0, 2.0, 3.0]);
+        five[4][1] += 1.0;
+        for (points, weights, stops) in [
+            (four.clone(), Some(vec![1.0, 1.3, 1.0, 1.0]), false),
+            (four.clone(), Some(vec![1.0, 1.0, 1.0, 1.3]), false),
+            (four.clone(), Some(vec![2.0; 4]), false),
+            (four.clone(), Some(vec![1.0; 4]), true),
+            (four, None, true),
+            (five.clone(), Some(vec![1.0, 1.0, 1.0, 1.0, 1.3]), true),
+            (five, Some(vec![1.0, 1.0, 1.0, 1.3, 1.0]), false),
+        ] {
+            for reversed in [false, true] {
+                let (mut points, mut weights) = (points.clone(), weights.clone());
+                let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
+                if reversed {
+                    points.reverse();
+                    if let Some(w) = &mut weights {
+                        w.reverse();
+                    }
+                    ends.reverse();
+                }
+                let degree = points.len() - 1;
+                let mut knots = vec![0.0; degree + 1];
+                knots.extend(vec![1.0; degree + 1]);
+                let knots = KnotVector::new(degree, knots).unwrap();
+                let what = format!("{weights:?} reversed {reversed}");
+                let check = ShapeCheck {
+                    curve: Arc::new(NurbsCurve::new(knots, points, weights).unwrap()),
+                    ends,
+                    res: Resolution::DEFAULT,
+                };
+                let end = usize::from(reversed);
+                assert_eq!(check.stops_straight(end), stops, "{what}");
+                assert!(!check.stops_straight(1 - end), "{what}");
+                if stops {
+                    let mut budget = Budget::new(1_000);
+                    let tol = radius_tol(&check);
+                    let past = check.proved_from_stop(end, tol, &mut budget, &Stop::new());
+                    assert!(matches!(past, Ok(Some(x)) if x > 0.0), "{what}: {past:?}");
+                }
+            }
+        }
+    }
+
     /// Row `PF6392`: an end is read as a regular curve slowed to a stop only where
     /// `C'' x C''' = 0`. There the curve passes on its limit radius, above the tolerance
     /// (`k = 0.5`), in both modes, and not below it (`k = 1000`), which the sampled search may
@@ -2645,7 +2723,8 @@ mod tests {
             at: [0.0; 3],
             reversed: false,
         };
-        let uneven = [1.0, 1.0, 1.25, 0.875, 1.5];
+        // the four at the stop are 1, as a stop is decided only then
+        let uneven = [1.0, 1.0, 1.0, 1.0, 1.5];
         for form in [
             plain,
             Stopped {
