@@ -147089,3 +147089,16 @@ sampled: none. retries: none. pin-shape: none.
   bodies, `an_order_wrong_by_an_estimated_lens_is_undecided` (the finish's two causes, the contract with and without the note, Full) and
   `a_note_from_another_edge_decides_no_order`; scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
 - sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.
+
+## PF7002 (window-ends-6) as built (12-22): a blend stops under a leaning cylinder
+- Case: a cylinder of radius 2.4 leaning 3 in 4, its foot starting 1.5 back from a block's edge. Chamfers 2 and 3 with `WallFoot::Stop` asked took 80 and 180: cut under, nothing left below the foot.
+- Cause: `keep_features` keeps a boss that leaves its footprint's column only where its faces lie on its side of the support's plane, and read that from each face's box. The cylinder's face stands on an
+  ellipse, and its box dips below the plane though the face does not. The boss was passed over, and the chamfer's ruling d7 (cut under) took over.
+- Now: where a box dips, the face's edges decide (`edges_hold_above`). The height is linear along the lines of a plane, a cylinder or a cone, so its least on the face is at an edge, or at a cone's apex where the
+  face holds it. The edges of the footprint lie on the plane; the others are read in closed form (`Framed::whole_along`). It is a proof in both modes.
+- What stays is today's rule for a free boss, straight down from its foot: 0.181414 and 2.719878. If row PF6778 changes the rule, these four cases' expected values change with it (0.725655 and 8.238269 for the
+  one leaning back). A builder of that rule must follow the whole contact: at round 3 the cylinder's near side touches the round at depth 1.2 with equal slope and parts from it again, and a stop at the first hit loses the lower piece.
+- Not covered: a boss whose dipping face is no plane, cylinder or cone (a sphere, a torus, an oblique NURBS wall) is still passed over, and cut under with Stop asked.
+  A round with cut under asked is refused (`TooLarge`, naming 1.49) where the leaning cylinder stands off the edge's middle, and builds at the middle; this row does not touch that.
+- sampled: none. retries: none. slow-downs: where a box dips, one read of each edge of the face; not measured.
+- Tests: `wall_foot_setting` `a_blend_stops_under_a_leaning_cylinder`.

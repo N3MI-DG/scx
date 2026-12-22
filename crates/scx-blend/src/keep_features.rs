@@ -60,8 +60,8 @@
 //! Boolean here does the same). A boss stands only on a plane. One whose walls keep inside its
 //! footprint's column (planes and cylinders along the normal, cones about it narrowing away
 //! from the face, capped by planes square to it) is put back by that column; one leaving it
-//! (widening, leaning out or overhanging) whose faces' boxes lie on its side of the support's
-//! plane is put back by a column that is the footprint's below the plane and, above it, a
+//! (widening, leaning out or overhanging) whose faces lie on its side of the support's
+//! plane (by their boxes, or their edges: row `PF7002`) is put back by a column that is the footprint's below the plane and, above it, a
 //! prism holding the boss's boxes, so the boss stands whole on its walls continued down from
 //! the footprint, as the pin's (PF1076). Anything else (a boss on a curved support, or one
 //! reaching below its support's plane) takes the blend as it is, which refuses a footprint in
@@ -1599,9 +1599,10 @@ fn feature(
     {
         None
     } else {
-        // a boss leaving its column is kept whole where its faces' boxes lie on its side of
-        // the support's plane (the prism over the support then holds it, and nothing of the
-        // body below the plane is read from it)
+        // a boss leaving its column is kept whole where its faces lie on its side of the
+        // support's plane (the prism over the support then holds it, and nothing of the body
+        // below the plane is read from it): by their boxes, or, where a box dips below the plane
+        // under a face that does not (a cylinder leaning over it, row PF7002), by their edges
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         // the boxes are grown by the body's resolution, as the footprint's box is: a face
         // box may reach below the plane as far as the footprint's does, and a zone more
@@ -1620,11 +1621,10 @@ fn feature(
             let Some(b) = body.face(f).and_then(scx_brep::Face::bounding_box) else {
                 return Ok(None);
             };
+            let mut low = false;
             for c in corners(b) {
                 let w = c - o;
-                if w.dot(up) < floor {
-                    return Ok(None);
-                }
+                low |= w.dot(up) < floor;
                 let (px, py) = (w.dot(x), w.dot(y));
                 rect = [
                     rect[0].min(px),
@@ -1632,6 +1632,9 @@ fn feature(
                     rect[2].max(px),
                     rect[3].max(py),
                 ];
+            }
+            if low && !edges_hold_above(body, f, &rims, &frame, floor, budget, cx)? {
+                return Ok(None);
             }
         }
         let grow = (rect[2] - rect[0]).max(rect[3] - rect[1]);
@@ -1662,6 +1665,60 @@ fn feature(
         }),
         through: None,
     }))
+}
+
+/// Whether face `f` of a boss is proved to keep above `floor` along `frame`'s z by its edges: those
+/// of `rims`, its footprint's, lie on the frame's plane. The height is linear along each line of a
+/// plane, a cylinder or a cone, so the face's least is at an edge, or at the apex of a cone where
+/// the face holds that. `false` for any other surface and where an edge or the apex is not read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn edges_hold_above(
+    body: &Brep,
+    f: FaceId,
+    rims: &BTreeSet<scx_brep::EdgeId>,
+    frame: &Frame,
+    floor: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => {}
+        Surface::Cone(c) => {
+            let apex = c.pole().point;
+            if (apex - frame.origin()).dot(frame.z().into()) < floor {
+                match scx_bodyq::face_contains(body, f, apex, budget, cx.stop) {
+                    Ok(false) => {}
+                    Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(BodyqError::Exhausted { limit }) => {
+                        return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
+                    }
+                    Ok(true) | Err(_) => return Ok(false),
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    for u in face.uses() {
+        let e = u.edge().id();
+        if rims.contains(&e) {
+            continue;
+        }
+        budget.charge(1)?;
+        let Some(seen) = crate::edge_reach::Framed::new(body, e, frame) else {
+            return Ok(false);
+        };
+        let [least, _] = seen.whole_along(Vec3::new(0.0, 0.0, 1.0));
+        if least.is_nan() || least < floor {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A segment with its y coordinates negated (the frame turned half about its x axis).
