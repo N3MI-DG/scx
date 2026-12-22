@@ -1712,14 +1712,28 @@ pub(crate) fn across_seam_vertices(
     edges: &[EdgeId],
     taken: &mut std::collections::BTreeSet<EdgeId>,
 ) -> Result<Option<Vec<EdgeId>>, TraceError> {
+    let ends = |e: EdgeId| {
+        let e = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        Ok([e.start().id(), e.end().id()])
+    };
+    run_on(edges, taken, ends, |e, v| across_seam_vertex(body, e, v))
+}
+
+/// [`across_seam_vertices`] on any walk: `ends` gives an edge's two ends and `next` the edge
+/// that continues one across an end.
+pub(crate) fn run_on(
+    edges: &[EdgeId],
+    taken: &mut std::collections::BTreeSet<EdgeId>,
+    ends: impl Fn(EdgeId) -> Result<[VertexId; 2], TraceError>,
+    next: impl Fn(EdgeId, VertexId) -> Result<Option<EdgeId>, TraceError>,
+) -> Result<Option<Vec<EdgeId>>, TraceError> {
     let mut added = Vec::new();
     for &e in edges {
-        let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-        for start in [ea.start().id(), ea.end().id()] {
+        for start in ends(e)? {
             let (mut cur, mut at) = (e, start);
             let mut walk = Vec::new();
             for _ in 0..SEAM_STEPS {
-                let Some(n) = across_seam_vertex(body, cur, at)? else {
+                let Some(n) = next(cur, at)? else {
                     break;
                 };
                 if taken.contains(&n) || walk.contains(&n) {
@@ -1727,13 +1741,8 @@ pub(crate) fn across_seam_vertices(
                     break;
                 }
                 walk.push(n);
-                let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
-                let far = if en.start().id() == at {
-                    en.end().id()
-                } else {
-                    en.start().id()
-                };
-                (cur, at) = (n, far);
+                let [a, b] = ends(n)?;
+                (cur, at) = (n, if a == at { b } else { a });
             }
             taken.extend(walk.iter().copied());
             added.append(&mut walk);

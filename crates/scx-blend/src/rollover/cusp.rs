@@ -112,6 +112,57 @@ pub(crate) enum Rolled {
     Refused(Option<Box<InsertError>>),
 }
 
+/// What a Roll-over's two passes blend ([`apart`]).
+#[derive(Debug)]
+struct Apart {
+    /// The edges that wait for the second pass.
+    concave: BTreeSet<EdgeId>,
+    /// The first pass's asks: `asks` without those.
+    lead: Vec<BlendAsk>,
+}
+
+/// `asks` parted for the two passes. The concave rounds' edges `concave` wait for the second,
+/// each with the other asked edges of its own curve across the seams' vertices that part it
+/// (`walk`, [`crate::chain::across_seam_vertices`]): a seam is no feature, so the pieces are one
+/// `B2`. A piece left to the first would run on into the piece at the cusp there, which gives
+/// that pass the asks and the cusp it was made from, without end (row `PF6455`: a boss's arc
+/// parted at its cone's seam, a cusp at one end of it only).
+///
+/// `None`, no Roll-over, where the first pass would run its asks on into any other edge
+/// (`run_on`, [`crate::insert::runs_on_across_seams`], as it does itself on this body). A walk
+/// stops after [`crate::chain::SEAM_STEPS`] pieces, so on a longer run a piece past its end is
+/// left to the first pass and leads back to the edges that wait, and a run the asks hold a part
+/// of grows again. Where there is none, the first pass blends `lead` as it is: some of the
+/// asked edges, fewer than all, and none that waits. So Roll-overs within a first pass end.
+fn apart(
+    asks: &[BlendAsk],
+    mut concave: BTreeSet<EdgeId>,
+    walk: impl Fn(&[EdgeId], &mut BTreeSet<EdgeId>) -> Result<Option<Vec<EdgeId>>, crate::TraceError>,
+    run_on: impl Fn(&[BlendAsk]) -> Result<Option<Vec<BlendAsk>>, InsertError>,
+) -> Result<Option<Apart>, InsertError> {
+    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let from: Vec<EdgeId> = concave.iter().copied().collect();
+    // what each walk finds joins `concave`
+    walk(&from, &mut concave)
+        .map_err(|cause| InsertError::Plan(crate::PlanError::Trace { ask: 0, cause }))?;
+    concave.retain(|e| asked.contains(e));
+    let lead: Vec<BlendAsk> = asks
+        .iter()
+        .map(|a| BlendAsk {
+            edges: a
+                .edges
+                .iter()
+                .copied()
+                .filter(|e| !concave.contains(e))
+                .collect(),
+            ..a.clone()
+        })
+        .filter(|a| !a.edges.is_empty())
+        .collect();
+    let grows = run_on(&lead)?.is_some();
+    Ok((!grows && !concave.is_empty()).then_some(Apart { concave, lead }))
+}
+
 /// `body` with `asks` blended as the Roll-over of `corners` (module docs; at a ledge the second
 /// pass ends at the cliff, [`super::ledge`]). Each [`crate::MadeFace`] is named by the chain
 /// and the ask of `plan` (the plan of `asks` on `body`): the second pass's by `B2`'s.
@@ -128,7 +179,15 @@ pub(crate) fn roll(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Rolled, InsertError> {
-    let concave: BTreeSet<EdgeId> = corners.iter().map(|c| c.concave).collect();
+    let parted = apart(
+        asks,
+        corners.iter().map(|c| c.concave).collect(),
+        |from, taken| crate::chain::across_seam_vertices(body, from, taken),
+        |lead| crate::insert::runs_on_across_seams(body, lead),
+    )?;
+    let Some(Apart { concave, lead }) = parted else {
+        return Ok(Rolled::Refused(None));
+    };
     // the second pass's size and section: one, the concave rounds' (the pin refuses a
     // roll-over's concave rounds of different sizes)
     let mut second_ask: Option<(&crate::Size, scx_surface::blend::Section)> = None;
@@ -145,19 +204,6 @@ pub(crate) fn roll(
     let Some((size, section)) = second_ask else {
         return Ok(Rolled::Refused(None));
     };
-    let lead: Vec<BlendAsk> = asks
-        .iter()
-        .map(|a| BlendAsk {
-            edges: a
-                .edges
-                .iter()
-                .copied()
-                .filter(|e| !concave.contains(e))
-                .collect(),
-            ..a.clone()
-        })
-        .filter(|a| !a.edges.is_empty())
-        .collect();
     let first = match crate::insert::blend_given(body, &lead, opts, cx) {
         Ok(first) => first,
         Err(e) if passes_on(&e) => return Err(e),
@@ -477,5 +523,120 @@ fn same_side(a: &Surface, b: &Surface) -> bool {
         (Surface::Sphere(p), Surface::Sphere(q)) => p.sense() == q.sense(),
         (Surface::Torus(p), Surface::Torus(q)) => p.sense() == q.sense(),
         _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::units::Length;
+
+    use super::*;
+    use crate::chain::{SEAM_STEPS, run_on};
+
+    /// Curves parted at seams' vertices: each `(first, pieces, closed)` the edges from `first` on,
+    /// end to end, the last meeting the first where it is closed.
+    struct Curves(Vec<(u32, u32, bool)>);
+
+    impl Curves {
+        fn of(&self, e: EdgeId) -> (u32, u32, bool) {
+            let on = |&&(first, n, _): &&(u32, u32, bool)| (first..first + n).contains(&e.raw());
+            *self.0.iter().find(on).unwrap()
+        }
+
+        /// Edge `e` runs from vertex `e` (counted with a gap between curves) to the next.
+        fn ends(&self, e: EdgeId) -> [VertexId; 2] {
+            let (first, n, closed) = self.of(e);
+            let last = closed && e.raw() + 1 == first + n;
+            let to = if last { first } else { e.raw() + 1 };
+            [e.raw(), to].map(VertexId::from_raw)
+        }
+
+        fn walk(
+            &self,
+            from: &[EdgeId],
+            taken: &mut BTreeSet<EdgeId>,
+        ) -> Result<Option<Vec<EdgeId>>, crate::TraceError> {
+            let next = |e: EdgeId, v: VertexId| {
+                let (first, n, _) = self.of(e);
+                Ok((first..first + n)
+                    .map(EdgeId::from_raw)
+                    .find(|&x| x != e && self.ends(x).contains(&v)))
+            };
+            run_on(from, taken, |e| Ok(self.ends(e)), next)
+        }
+
+        /// One ask of `edges`, parted for a Roll-over at `cusps`.
+        fn apart(&self, edges: &[u32], cusps: &[u32]) -> Option<(Vec<u32>, Vec<u32>)> {
+            let ask = |edges: Vec<EdgeId>| BlendAsk {
+                edges,
+                size: crate::Size::Radius(Length::from_mm(1.0)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            let ids = |e: &[u32]| e.iter().copied().map(EdgeId::from_raw).collect::<Vec<_>>();
+            let run = |asks: &[BlendAsk]| {
+                let of = |a: &BlendAsk| a.edges.clone();
+                let edges: Vec<EdgeId> = asks.iter().flat_map(of).collect();
+                let mut taken = edges.iter().copied().collect();
+                let more = self.walk(&edges, &mut taken).unwrap();
+                Ok(more.map(|e| vec![ask(e)]))
+            };
+            let cusps = ids(cusps).into_iter().collect();
+            let asks = [ask(ids(edges))];
+            let parted = apart(&asks, cusps, |f, t| self.walk(f, t), run).unwrap()?;
+            let lead = parted.lead.iter().flat_map(|a| &a.edges);
+            Some((
+                parted.concave.iter().map(|e| e.raw()).collect(),
+                lead.map(|e| e.raw()).collect(),
+            ))
+        }
+    }
+
+    /// A curve in as many pieces as a walk takes goes to the second pass whole. In one more, a
+    /// piece past the walk's end is left, which leads back to the pieces that wait: no
+    /// Roll-over.
+    #[test]
+    fn a_run_past_the_walk_s_end_is_not_parted() {
+        let steps = u32::try_from(SEAM_STEPS).unwrap();
+        let all = |n: u32| (0..n).chain([1000]).collect::<Vec<_>>();
+        let curves = |n| Curves(vec![(0, n, false), (1000, 1, false)]);
+        let n = steps + 1;
+        let whole = Some(((0..n).collect(), vec![1000]));
+        assert_eq!(curves(n).apart(&all(n), &[0]), whole);
+        assert_eq!(curves(n + 1).apart(&all(n + 1), &[0]), None);
+        // from its middle the walk reaches both ends of the longer one
+        let whole = Some(((0..=n).collect(), vec![1000]));
+        assert_eq!(curves(n + 1).apart(&all(n + 1), &[5]), whole);
+    }
+
+    /// Another curve of the asks that the walk to them stopped short on would grow in the first
+    /// pass, past the edge the cusp takes from it: no Roll-over.
+    #[test]
+    fn a_run_that_would_grow_again_is_not_parted() {
+        let steps = u32::try_from(SEAM_STEPS).unwrap();
+        let curves = Curves(vec![(0, steps + 3, false), (1000, 1, false)]);
+        let asked: Vec<u32> = (0..=steps).chain([1000]).collect();
+        assert_eq!(curves.apart(&asked, &[1000]), None);
+        let all: Vec<u32> = (0..steps + 3).chain([1000]).collect();
+        let lead = (0..steps + 3).collect();
+        assert_eq!(curves.apart(&all, &[1000]), Some((vec![1000], lead)));
+    }
+
+    /// A closed curve and one with a cusp at each end wait whole, each edge once, and an edge
+    /// the walk finds that is not asked is not blended.
+    #[test]
+    fn a_closed_run_and_a_run_between_two_cusps_wait_whole() {
+        let curves = Curves(vec![(0, 5, true), (100, 6, false), (1000, 1, false)]);
+        let ring = [0, 1, 2, 3, 4, 1000];
+        let whole = Some((vec![0, 1, 2, 3, 4], vec![1000]));
+        assert_eq!(curves.apart(&ring, &[2]), whole);
+        let between = [100, 101, 102, 103, 104, 105, 1000];
+        let whole = Some((vec![100, 101, 102, 103, 104, 105], vec![1000]));
+        assert_eq!(curves.apart(&between, &[100, 105]), whole);
+        assert_eq!(
+            curves.apart(&[100, 1000], &[100]),
+            Some((vec![100], vec![1000]))
+        );
     }
 }

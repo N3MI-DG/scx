@@ -390,6 +390,7 @@ dependencies = [
  "scx-nurbs",
  "scx-planar",
  "scx-record",
+ "scx-ssi",
  "scx-surface",
  "scx-taper",
 ]
