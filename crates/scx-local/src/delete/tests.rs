@@ -794,3 +794,114 @@ fn a_closed_nonperiodic_section_has_two_runs_across_the_cut() {
         assert!(c.point(i.max()).distance(to) < 1e-10);
     }
 }
+
+/// A closed degree one section round the square [0, 2]^2, cut halfway down its left side.
+fn cut_square(knots: Vec<f64>, inner: &[[f64; 3]]) -> Curve {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let mut pts = vec![[0., 1., 0.]];
+    pts.extend_from_slice(inner);
+    pts.push([0., 1., 0.]);
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), pts, None).unwrap(),
+    ))
+}
+
+/// A knot next to one end of the domain, far finer than the parameter at the other end: moved
+/// there it rounds onto the end (8 + 2^-60 = 8). The short run over the cut is still the one
+/// chosen, on the section and on its reverse.
+#[test]
+fn a_fine_knot_beside_the_cut_keeps_the_run_across_it() {
+    let doc = Document::default();
+    let body = scx_make::block(&upright(), [mm(1.); 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = super::planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        super::Distances::Automatic,
+    );
+    let fine = f64::EPSILON / 256.; // 2^-60
+    let square = cut_square(
+        vec![0., 0., fine, 3., 5., 7., 8., 8.],
+        &[[0., 0., 0.], [2., 0., 0.], [2., 2., 0.], [0., 2., 0.]],
+    );
+    let (top, bottom) = (Point3::new(0., 2., 0.), Point3::new(0., 0., 0.));
+    let (cut, far) = (Point3::new(0., 1., 0.), Point3::new(2., 1., 0.));
+    for c in [square.clone(), square.reversed()] {
+        for (from, to) in [(top, bottom), (bottom, top)] {
+            for (q, len) in [(cut, 1.), (far, 7.)] {
+                let nearest = super::arc_near(&mut work, &c, from, to, &[q])
+                    .unwrap()
+                    .unwrap();
+                let through = super::arc_through(&mut work, &c, from, to, &[q])
+                    .unwrap()
+                    .unwrap();
+                for (c, i) in [nearest, through] {
+                    assert!(c.point(i.min()).distance(from) < 1e-10);
+                    assert!(c.point(i.max()).distance(to) < 1e-10);
+                    assert!((i.length() - len).abs() < 1e-10);
+                    // The short run keeps to the left side, the other passes the right one.
+                    let right = c.point(i.mid()).x;
+                    assert!(if len < 2. { right == 0. } else { right > 1. });
+                }
+            }
+        }
+    }
+}
+
+/// Fine knots at both ends of the run over the cut: whichever piece moves, two of them round
+/// together and the run has no curve. It is declined where it is the nearer one, never
+/// answered by the other run, which is still taken where that one is nearer.
+#[test]
+fn a_run_across_the_cut_without_a_curve_is_declined() {
+    let doc = Document::default();
+    let body = scx_make::block(&upright(), [mm(1.); 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = super::planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        super::Distances::Automatic,
+    );
+    let a = f64::EPSILON / 256.; // 2^-60
+    let square = cut_square(
+        vec![0., 0., a, 2. * a, 3. * a, 5., 7., 8., 8.],
+        &[
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+            [0., 2., 0.],
+        ],
+    );
+    let (left, right) = (Point3::new(0., 0., 0.), Point3::new(2., 0., 0.));
+    let (below, above) = (Point3::new(1., 0., 0.), Point3::new(2., 2., 0.));
+    for c in [square.clone(), square.reversed()] {
+        for (from, to) in [(left, right), (right, left)] {
+            assert!(
+                super::arc_near(&mut work, &c, from, to, &[above])
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                super::arc_through(&mut work, &c, from, to, &[above])
+                    .unwrap()
+                    .is_none()
+            );
+            let (c, i) = super::arc_near(&mut work, &c, from, to, &[below])
+                .unwrap()
+                .unwrap();
+            assert!(c.point(i.min()).distance(from) < 1e-10);
+            assert!(c.point(i.mid()).distance(below) < 1e-10);
+            assert!(c.point(i.max()).distance(to) < 1e-10);
+        }
+    }
+}

@@ -214,6 +214,28 @@ fn clipped_post_volume() -> f64 {
     20. * 24. * 20. + segment(-0.125, 12.) - segment(0.0625, 10.)
 }
 
+/// `b` is the clipped post with only its chord rounded: the sharp edge the heal puts back at
+/// `y`'s side runs up the clip plane from the chord to the top, and the volume is the stock's
+/// but for the chord round. That round fills at most the region between two tangents and their
+/// arc, `r^2 (tan(a / 2) - a / 2)` for the turn `a` between the planes, along a chord no
+/// longer than the post's diameter.
+fn keeps_the_clipped_side(b: &Brep, y: f64, stock: f64) {
+    let edge = b.edge(edge_at(b, [-0.75, y, 6.])).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("a collapsed edge");
+    };
+    for i in 0..=8 {
+        let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.);
+        assert!((p.x + p.z / 8.).abs() < 1e-5, "off the clip plane: {p:?}");
+        assert!(p.y * y > 0., "across the post: {p:?}");
+        assert!((0. ..12. + 1e-5).contains(&p.z), "past the edge: {p:?}");
+    }
+    let half = 0.5 * (scx_num::fmath::atan(0.125) + scx_num::fmath::atan(0.0625));
+    let round = 0.35 * 0.35 * (scx_num::fmath::tan(half) - half) * 14.;
+    let off = (vol(b) - stock).abs();
+    assert!(off <= round + 1e-9 * stock, "{off} > {round}");
+}
+
 /// The rolling round ends against the cylindrical chord round.
 /// Healing their corner must take the short arc across the closed
 /// spline's parameter cut. The other arc reverses the repaired loop.
@@ -241,6 +263,7 @@ fn deleting_two_rounds_on_a_clipped_post_restores_the_solid() {
         assert_eq!(full.class, Class::Solid);
         assert!(full.list.is_empty(), "{:?}", full.list);
         assert!(full.undecided.is_empty(), "{:?}", full.undecided);
+        keeps_the_clipped_side(&single, y, want);
         deleted(&single, round_of(&single, 0.35), want, 9);
     }
 }
