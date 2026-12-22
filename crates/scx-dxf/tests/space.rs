@@ -158,6 +158,11 @@ fn a_nearly_straight_run_is_not_an_arc_and_a_full_turn_is_two_halves() {
         [30.0, 390.0],
         [-90.0, 270.0],
         [0.1, 0.1 - 1e-12],
+        // 360 rounded, up and down.
+        [0.0, 360.000_000_000_000_06],
+        [0.0, 359.999_999_999_999_94],
+        [360.0, 0.0],
+        [0.0, 720.0],
     ] {
         let halves = arc_pieces(c, 5.0, turn, &UP).unwrap();
         assert_eq!(halves.len(), 2, "{turn:?}");
@@ -190,6 +195,9 @@ fn ends_a_sketch_takes_as_one_point_are_a_whole_turn() {
     assert!((gap - 1e-6_f64.to_radians()).abs() < 1e-13, "{gap}");
     // Ends as near each other on a short arc are a short arc.
     let short = arc_pieces(Point3::ORIGIN, 1.0, [0.0, 1e-8], &UP).unwrap();
+    assert_eq!(short.len(), 1);
+    let across_0 = [359.999_999_999_9, 0.000_000_000_1];
+    let short = arc_pieces(Point3::ORIGIN, 1e6, across_0, &UP).unwrap();
     assert_eq!(short.len(), 1);
 }
 

@@ -18,11 +18,16 @@ use scx_planar::wire3d::MEET;
 /// 0 to 360 leaves (the pin's allowance).
 const WHOLE_TURN: f64 = 1e-9;
 
+/// Two angles this near a whole number of turns apart, as a part of their difference, are that
+/// many: 360 rounded, up or down (the pin's 2-D reader's allowance). Small enough that a short
+/// arc across 0, from 359.9999999999 to 0.0000000001, stays one.
+const TURN_ROUNDING: f64 = 1e-13;
+
 /// The longest arc (degrees) held by one triple of points. The ends of a longer one are so close
 /// that their rounding turns the chord between them, and with it the circle through the three
 /// points: the centre is off by the rounding times `2 / (turn left out, in radians)`, 1146 here,
 /// which stays under [`MEET`] for a drawing some metres across. It grows without limit from there:
-/// 0.03 mm on a radius of 100 near (1000, 1000, 1000) where the ends are 1e-9 apart.
+/// 0.04 mm on a radius of 100 near (1000, 1000, 1000) where the ends are 1e-9 apart.
 const ONE_ARC: f64 = 359.9;
 
 /// The object coordinate system of an entity with this extrusion direction (groups 210, 220, 230),
@@ -41,6 +46,20 @@ pub fn object_frame(extrusion: Vec3) -> Option<Frame> {
         Vec3::Z
     };
     Frame::new(Point3::ORIGIN, *z, up.cross(*z))
+}
+
+/// Where an `ARC`'s angles (degrees) start, within a turn of 0, and how far it runs
+/// counter-clockwise from there: above 0, and 360 exactly for a whole turn. The angles are
+/// directions, so whole turns more or less change nothing; equal ones are a whole turn.
+pub(crate) fn start_and_sweep([from, to]: [f64; 2]) -> (f64, f64) {
+    let apart = to - from;
+    let turns = (apart / 360.0).round();
+    let turned = turns != 0.0 && (apart - 360.0 * turns).abs() <= TURN_ROUNDING * apart.abs();
+    // `%` is exact, so only the difference of the two angles is rounded.
+    let start = from % 360.0;
+    let sweep = (to % 360.0 - start).rem_euclid(360.0);
+    let whole = turned || sweep == 0.0 || sweep >= 360.0 - WHOLE_TURN;
+    (start, if whole { 360.0 } else { sweep })
 }
 
 /// An `ARC` as arcs held by three points (start, middle, end) in the world. `centre` is in the
@@ -71,14 +90,15 @@ pub fn arc_pieces(
         let local = Point3::new(centre.x + radius * cos, centre.y + radius * sin, centre.z);
         Some(frame.to_world(local)).filter(|p| p.is_finite())
     };
-    // `%` is exact, so only the difference of the two angles is rounded.
-    let from = from % 360.0;
-    let sweep = (to % 360.0 - from).rem_euclid(360.0);
-    let (start, end) = (at(from)?, at(to)?);
-    let whole = sweep == 0.0
-        || sweep >= 360.0 - WHOLE_TURN
-        || (sweep > 180.0 && start.distance_squared(end) < MEET * MEET);
-    let (sweep, end) = if whole { (360.0, start) } else { (sweep, end) };
+    let (from, sweep) = start_and_sweep(degrees);
+    let (start, end) = (at(from)?, at(to % 360.0)?);
+    // The ends of an arc over a half turn that a sketch takes as one point close it.
+    let meet = sweep > 180.0 && start.distance_squared(end) < MEET * MEET;
+    let (sweep, end) = if meet || sweep >= 360.0 {
+        (360.0, start)
+    } else {
+        (sweep, end)
+    };
     let half = at(from + sweep * 0.5)?;
     Some(if sweep > ONE_ARC {
         vec![
