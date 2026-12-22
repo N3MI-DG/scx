@@ -142838,3 +142838,19 @@ strip tried was 50 body sizes long, and halved while it folded.
   `a_sphere_s_pole_rings_...`) and one of scx's own (both kinds unshaped is the unshaped mesh, on a body with no pole).
 - sampled: none. retries: none. slow-downs: the default modes give main's meshes' triangle counts at 0.01 to 0.05 % more
   instructions on the curved bodies above (sheet 225.26M to 225.38M), the box the same.
+## PF5102, PF5097 follow-up as built (12-22)
+
+**Changed payloads in `scx_boolean`'s errors (PF5102), for whoever matches on them.**
+- `NurbsSite::AfterFoot` and `NurbsSite::Imprint` were unit variants and now hold the `BooleanDefect` they stand
+  for: a match needs `AfterFoot(_)`, `Imprint(_)`. The names `NurbsSite::name` gives are unchanged.
+- `BooleanDefect::Loops` has a third field, `cause: &'static str`, the pcurve writer's reason by its stable name
+  (`PcurveWriteError::name`): a match on its fields needs `..` or `cause`.
+- `Display` of both adds the defect or cause in brackets, so a comparison of the whole text changes too.
+
+**The stitch's fill (PF5097).**
+- `scx_stitch::single::joined_shells` relabelled its whole map on each join, quadratic in the count of closed
+  components: each shell now points at a lesser one of its set, halving the path as it is walked. The shell joining
+  alone, release, one run each: 10,000 closed boxes 525 ms before, 35 ms after; 30,000, 3.4 s and 0.11 s. The results
+  are the same (compared on those boxes, on chains and on 2,000 random sets).
+- test `a_sheet_given_closed_with_a_wire_or_a_lone_vertex_is_not_filled`: such a sheet is left void by `Want::Closed`
+  with its wire or vertex, and refused by `Want::Solid` (`SolidOperand`).
