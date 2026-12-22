@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `PF6816`: a cylinder's seam that starts on a rim within coincidence and crosses it
 //! again a little way on. Stage 2 reads that crossing as the touch of the seam's start on both
-//! the rim's faces ([`crate::points::face_touch_of_vertex`]), and each face's section with the
-//! wall ends there ([`crate::faceface`]'s `corner_of`), whichever face has the lower number.
+//! the rim's faces ([`crate::points::face_touch_of_vertex`]), whichever has the lower number,
+//! and the sliver beside the seam is removed once. The bodies are the closed form's either
+//! way; that either face's section may end at the seam's start is
+//! [`crate::faceface`]'s `seam_corner_tests`.
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::fmath;
@@ -26,7 +28,7 @@ const H: f64 = 4.0;
 
 /// `y <= -|z|`, `y >= -1`, over `-1 <= x <= 6`, its volume 7: the rim on the x axis. The face of
 /// `z > 0` first, or the other; the two faces in id order either way.
-fn wedge(upper_first: bool, doc: Document) -> (Brep, [FaceId; 2]) {
+pub(crate) fn wedge(upper_first: bool, doc: Document) -> (Brep, [FaceId; 2]) {
     let p = Point2::new;
     let corners = if upper_first {
         [p(0.0, 0.0), p(-1.0, 1.0), p(-1.0, -1.0)]
@@ -50,7 +52,7 @@ fn wedge(upper_first: bool, doc: Document) -> (Brep, [FaceId; 2]) {
 }
 
 /// The cylinder on the rim's open side, its seam towards the rim, going down into the wedge.
-fn tilted(doc: Document) -> Brep {
+pub(crate) fn tilted(doc: Document) -> Brep {
     let (s, c) = (fmath::sin(TILT), fmath::cos(TILT));
     cyl(
         [R * s, D + R * c, 0.0],
@@ -94,7 +96,7 @@ fn shared() -> f64 {
 }
 
 #[test]
-fn a_seam_touching_a_rim_ends_both_faces_sections_in_either_face_order() {
+fn a_seams_touch_on_a_rim_is_both_faces_and_removes_one_sliver() {
     let doc = Document::default();
     let cylinder = tilted(doc);
     let both = shared();
@@ -123,9 +125,13 @@ fn a_seam_touching_a_rim_ends_both_faces_sections_in_either_face_order() {
             ] {
                 let done = checked(a, b, which, doc);
                 let v = volume(&done.body);
-                // the sliver beside the seam, removed once
-                let removed = done.body.removed();
-                assert_eq!(removed.len(), 1, "{what} {which:?}: {removed:?}");
+                // the sliver beside the seam, on the wall alone, and one beside the base's
+                // circle, on the wall and the base: each once
+                let areas: Vec<f64> = done.body.removed().iter().map(|r| r.area).collect();
+                assert!(
+                    matches!(areas.as_slice(), [p, q] if (p - q).abs() > 1.0),
+                    "{what} {which:?}: {areas:?}"
+                );
                 assert!((v - want).abs() <= 1e-8, "{what} {which:?}: {v} {want}");
             }
         }

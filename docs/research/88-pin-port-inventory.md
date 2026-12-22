@@ -145975,7 +145975,9 @@ goes on refusing there.
 - The touch names every face it was proved on (`VertexTouch::faces`), the crossed rim's two or the one face crossed:
   one crossing left out and one sliver recorded, whichever face a section is of. Named by one face only, as first
   built, which of the rim's faces could end its section at the vertex (`corner_of`, a seam's crossing) hung on their
-  numbers (`seam_on_rim`).
+  numbers: `seam_corner_tests` asks both, with the faces numbered either way. No body was seen to go wrong by it: a
+  tilted cylinder whose seam touches a wedge's rim (`seam_on_rim`) is the closed form's in every operation and order
+  with one face named too.
 - Counted once: the same crossing is also found against each of the rim's faces, a touch each, and each recorded the
   same sliver. The removal is now one per edge and end vertex, at the farthest crossing: such slivers lie one in the
   other along the edge from that end.
