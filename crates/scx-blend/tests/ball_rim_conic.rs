@@ -4,6 +4,13 @@
 //! runs along its face from the rim (ruling D59: along the ball it is the arc's length, where
 //! the pin's is the straight distance).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use core::f64::consts::PI;
 
 use scx_blend::{BlendOptions, SizeError, TraceError, TurnChoice, blend_with, two_distance_conic};
