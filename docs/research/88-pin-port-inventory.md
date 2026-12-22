@@ -146000,6 +146000,7 @@ goes on refusing there.
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
 ## PF6777 as built, slice 3 (12-22, area-lab-side-edges-3d): a round on a wall that runs on past the vertex
+## PF6777 as built, slice 3 (12-22, area-lab-side-edges-3e): a round on a wall that runs on past the vertex
 
 - Case: a wing whose underside is an arc, on a block whose wall runs on 8 below the vertex, the outline split there. One side of the
   round's end is a cliff, the other support runs on. Main built 5 of 8 such bodies wrong (a square end that left up to 0.389 mm^3 of
@@ -146007,8 +146008,16 @@ goes on refusing there.
 - `free_cap::crowded_sides` reads each side of a crowded end: a cliff, or a support running on (a flat seam counts). One of each ends
   the round on the cliff's curved end face, continued (`Held::meets` is then the support itself).
 - That support's rail ends where it crosses the end face's surface nearest the vertex (`runout::end_surface_nearest`; the pin's
-  `rail_crossing_nearest`), not at its leave, the wall's lower edge. `overflow::past_cap` takes that leave as past the end.
+  `rail_crossing_nearest`), not at its leave, the wall's lower edge. Only that leave is taken as past the end, and only where
+  the cliff's rail leaves onto the held end face: the plan (`overflow::past_cap`) and the construction (`geom`) both ask
+  `free_cap::running_rail`. Where the surface crosses the rail past its leave the end is refused `RunOut`.
+- Controls refused: the wing's arc 2 long and a plane beyond it, falling or rising (the wing's rail leaves onto the plane); the wall
+  ended above the vertex; the wall ended 1 below it with the surface crossing its rail 1.5 below.
+- An arc's surface that runs up or down along the wall by 0.5: right, where main left up to 0.82 mm^3 too much or too little.
 - `corner::cap_by` cuts a support that runs on by an end face's plane: a three-plane underside, the pin's 18.262573 and 18.036109.
 - Truth: the arc's height integrated over the round's section, to 1e-6 mm^3; both rails' ends.
 - Not built: the whole (unsplit) level arch curving down, refused `Unrolled` as on main.
-- sampled: the crossing is found by the run-out's scan and bisection, as the other run-out ends. retries: none.
+- Census, 272 bodies, this slice alone: 13 wrong and 7 refused become right, 2 wrong become refused, no right one is lost.
+- Cost: within 0.1 % on bodies built right before.
+- sampled: the crossing is the run-out's scan and bisection, recorded `Owed::RailEnd`; two crossings within one cell are not seen.
+  retries: none.

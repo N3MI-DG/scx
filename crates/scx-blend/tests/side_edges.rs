@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, GeomError, InsertError, Overflow, Size, blend};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, VertexId};
@@ -40,6 +40,9 @@ enum Under {
     Belly(f64),
     /// An arc that curves down: the material outside.
     Arch(f64),
+    /// Level at the vertex on an arc that curves up, for 2, then a plane rising by the angle in
+    /// degrees.
+    Bent(f64),
 }
 
 impl Under {
@@ -52,6 +55,10 @@ impl Under {
         match self {
             Self::Flat => 0.0,
             Self::Step(d) => -(t - 2.0).max(0.0) * fmath::tan(d.to_radians()),
+            Self::Bent(d) => {
+                Self::Belly(0.0).height(t.min(2.0))
+                    + (t - 2.0).max(0.0) * fmath::tan(d.to_radians())
+            }
             Self::Belly(d) => {
                 let (s, c) = part(d);
                 c - (BIG * BIG - (t - s) * (t - s)).sqrt()
@@ -63,13 +70,20 @@ impl Under {
         }
     }
 
-    /// The wing's side view from 5 to 15 out and up to 10, extruded 10 deep from `frame`.
-    fn wing(self, frame: &Frame) -> Brep {
+    /// The wing's side view from 5 to 15 out and up to 10, extruded `len` deep from `frame`.
+    fn wing(self, frame: &Frame, len: f64) -> Brep {
         let p = |t: f64, z: f64| Point2::new(5.0 + t, z);
         let (v, w) = (p(0.0, 0.0), p(10.0, self.height(10.0)));
         let below = match self {
             Self::Flat => vec![Segment::line(v, w)],
             Self::Step(_) => vec![Segment::line(v, p(2.0, 0.0)), Segment::line(p(2.0, 0.0), w)],
+            Self::Bent(_) => {
+                let k = p(2.0, self.height(2.0));
+                vec![
+                    Segment::arc(p(0.0, BIG), v, k, Sense::Forward),
+                    Segment::line(k, w),
+                ]
+            }
             Self::Belly(d) => {
                 let a = d.to_radians();
                 let o = p(BIG * fmath::sin(a), BIG * fmath::cos(a));
@@ -90,7 +104,7 @@ impl Under {
                 Segment::line(top, v),
             ])
             .collect();
-        extruded(ring, frame, 10.0)
+        extruded(ring, frame, len)
     }
 }
 
@@ -141,13 +155,19 @@ fn split(b: &Brep) -> Brep {
 
 /// The wing along `y`.
 fn wing_y(under: Under) -> Brep {
-    under.wing(&Frame::new(Point3::new(-5.0, 0.0, 0.0), X, Y).unwrap())
+    under.wing(
+        &Frame::new(Point3::new(-5.0, 0.0, 0.0), X, Y).unwrap(),
+        10.0,
+    )
 }
 
 /// The box `(-5..5)^2 x 0..10` with a wing on its faces at `x = 5` and at `y = 5`.
 fn wings(x: Under, y: Under) -> Brep {
     let core = block([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
-    let wing_x = x.wing(&Frame::new(Point3::new(0.0, 5.0, 0.0), -Y, X).unwrap());
+    let wing_x = x.wing(
+        &Frame::new(Point3::new(0.0, 5.0, 0.0), -Y, X).unwrap(),
+        10.0,
+    );
     joined(
         &joined(&core, &wing_x, BooleanOp::Union),
         &wing_y(y),
@@ -194,6 +214,27 @@ fn fan(k: f64) -> Brep {
         &[9, 6, 0, 5],
     ];
     with_cx(|cx| scx_make::polyhedron(&pts, &rings, cx).unwrap().body)
+}
+
+/// The wing along `y`, its underside rising by `m` per unit of `x` through `(5, 5, 0)`.
+fn tilted(under: Under, m: f64) -> Brep {
+    let n = Vec3::new(1.0, 0.0, m).normalized().unwrap();
+    let o = Point3::new(5.0, 0.0, 0.0) - n.as_vec() * 30.0;
+    let long = under.wing(&Frame::new(o, n.as_vec(), Y).unwrap(), 60.0);
+    joined(
+        &long,
+        &block([-5.0, 5.0, -20.0], [5.0, 15.0, 10.0]),
+        BooleanOp::Intersect,
+    )
+}
+
+/// `b`'s wall of [`on_a_deep_wall`] ended at `z` from `x = 6` on.
+fn ended(b: &Brep, z: f64) -> Brep {
+    joined(
+        b,
+        &block([6.0, -6.0, -9.0], [16.0, 6.0, z]),
+        BooleanOp::Subtract,
+    )
 }
 
 fn vertex_at(b: &Brep, at: Point3) -> VertexId {
@@ -377,5 +418,65 @@ fn a_round_on_a_wall_that_runs_on_ends_on_the_plane_beside_the_wing() {
             Point3::new(5.0, 5.0 + R, -k * R),
         ];
         fills(&b, fill, ends);
+    }
+}
+
+/// The same with a wing whose arc also runs up or down along `x`: the wall's rail ends on the arc's
+/// surface off the level, as long as the wall is still there. A square end left up to 0.82 mm^3
+/// too much or too little.
+#[test]
+fn a_round_on_a_wall_that_runs_on_ends_on_a_tilted_underside() {
+    for under in [Under::Belly(0.0), Under::Belly(5.0), Under::Arch(5.0)] {
+        for m in [-0.5, 0.5] {
+            let b = on_a_deep_wall(&tilted(under, m));
+            let l = (1.0 + m * m).sqrt();
+            let fill = upright() - over_section(|t| l * under.height(t)) - over_section(|t| m * t);
+            let ends = [
+                Point3::new(5.0 + R, 5.0, m * R),
+                Point3::new(5.0, 5.0 + R, l * under.height(R)),
+            ];
+            fills(&split(&b), fill, ends);
+            if m > 0.0 {
+                // the wall's end below the crossing changes nothing
+                fills(&split(&ended(&b, -1.0)), fill, ends);
+            }
+        }
+    }
+}
+
+/// Controls: the arc's surface ends the round only where it cuts the running wall's rail, and only
+/// where the other rail leaves onto the arc. No body here is built.
+#[test]
+fn a_wall_that_runs_on_is_cut_only_where_the_underside_reaches_it() {
+    let bent = |d: f64| split(&on_a_deep_wall(&wing_y(Under::Bent(d))));
+    let left = |b: &Brep, z: f64, proofs: Proofs| match rounded(b, proofs) {
+        Err(InsertError::Unrolled { overflow, .. }) => match *overflow {
+            Overflow::Leaves { leave, .. } => {
+                assert!((leave.point().z - z).abs() < 1e-6, "{leave:?} for {z}");
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{proofs:?}: {other:?}"),
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        // the wing's rail runs past the arc onto the plane beyond it, below the vertex or above:
+        // the wall's leave, 8 below, is then no end of the round
+        for d in [-30.0, -5.0, 5.0, 30.0] {
+            left(&bent(d), -8.0, proofs);
+        }
+        for under in [Under::Belly(0.0), Under::Belly(5.0), Under::Arch(5.0)] {
+            // the wall ends above the vertex, before the arc's surface
+            let b = split(&ended(&on_a_deep_wall(&wing_y(under)), 2.0));
+            left(&b, 2.0, proofs);
+            // the wall ends 1 below the vertex, and the arc's surface crosses its rail 1.5 below
+            let b = split(&ended(&on_a_deep_wall(&tilted(under, -0.5)), -1.0));
+            match rounded(&b, proofs) {
+                Err(InsertError::Geom {
+                    cause: GeomError::RunOut { .. },
+                    ..
+                }) => {}
+                other => panic!("{under:?} {proofs:?}: {other:?}"),
+            }
+        }
     }
 }
