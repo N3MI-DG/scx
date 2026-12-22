@@ -661,7 +661,7 @@ point arc9_along
   param twist 0.0
   param w 2.0
   pin {"area":1300.373017084471,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1703.740805273597}
-  expect truth 1704.040125770 tol 0.0001 bug controlled-sweep-past-arc-axis
+  expect truth 1704.04012577 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_along_nurbs
   note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
