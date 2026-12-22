@@ -144298,10 +144298,12 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   within 0.5 degrees; that is dropped, for a ridge bent past it changed the body by 0.43 mm^3 and eight faces at r 1 with no
   geometric reason (`tests/ridge_bend.rs`: ridges bent down and sideways and valleys, no jump). The setback takes off more than the
   ribs would, and more so at size: 36.4 against 24.8 mm^3 at r 3, 202.0 against 114.2 at r 6 (straight ridges, valleys 0.7). Every other corner of more than four rounds: the ribs.
-- One law: at no lift the curve is the round's section. A lift no larger than the rounding of its own coordinates
-  (`lift_rounding`) is taken as none and the rib kept as the arc, degree 2 (`// perf:`). The rounding count is first order and
-  made by hand, and its 8 motions (`MOTIONS`) are a stated allowance, not derived; a body moved more often takes the lifted arm, the
-  same shape at more cost.
+- One law: at no lift the curve is the round's section. A lift is left out, the rib kept as the arc of degree 2 (`// perf:`), only where
+  what that moves is bounded (`unlifted`, t2 1222eQ): the place by `max |h_i|`, with half the crossing's gap and the end's move onto the
+  cylinder added, within a quarter of the zone (two ribs a crossing within half of it); the tangent by `3 max |h_i+1 - h_i|` over the
+  chord, the arc's least speed, within a quarter of `G1_ANGLE`. Its second end is then the arc's own, one pair of ends for the
+  section, the patch's side and the rails. No bound grows with the distance from the origin. An earlier hand count of roundings did
+  (it would have dropped a rise of 2e-5 mm at 1e9 mm out). Past the bound the rib is lifted, the same shape at more cost.
 - `HoleError::RibOffSection`, public, is gone: nothing makes it now.
 - Results (Sample, 26 faces, 60 edges, 36 vertices): 3826.997581 at 5 in, 4195.625968 at 5 out, the same for the tower and either
   wing, 3674.199723 for the tower at 10 in. The pin: 3827.499620, 4195.026952, 3675.101390. A free patch has no closed form:

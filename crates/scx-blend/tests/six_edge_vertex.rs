@@ -563,13 +563,19 @@ fn drafted_rounds_end_on_ribs_a_g1_patch_meets(deg: [f64; 3], proofs: Proofs) {
     };
     // six ribs, two feet each, every one at a crossing shared with another rib
     assert_eq!(feet.len(), 12);
-    for &(x, ti, pi) in &feet {
-        let &(_, tj, pj) = feet
-            .iter()
-            .find(|(y, _, p)| {
-                (*y - x).length() <= tol && !(p.axis == pi.axis && p.origin == pi.origin)
+    let mut pairs = std::collections::BTreeSet::new();
+    for (i, &(x, ti, pi)) in feet.iter().enumerate() {
+        let others: Vec<usize> = (0..feet.len())
+            .filter(|&j| {
+                let (y, _, p) = feet[j];
+                (y - x).length() <= tol && !(p.axis == pi.axis && p.origin == pi.origin)
             })
-            .expect("a foot with no other rib");
+            .collect();
+        let &[j] = others.as_slice() else {
+            panic!("the foot at {x:?} has the partners {others:?}");
+        };
+        pairs.insert([i.min(j), i.max(j)]);
+        let (_, tj, pj) = feet[j];
         let along = ti.cross(pj.axis).length();
         assert!(along <= 1e-9, "a rib {along} off its partner's axis");
         let s = normal(pi, x).dot(normal(pj, x));
@@ -577,6 +583,15 @@ fn drafted_rounds_end_on_ribs_a_g1_patch_meets(deg: [f64; 3], proofs: Proofs) {
         let lhs = tj.dot(shape(pi.axis, pi.r, ti));
         let rhs = s * ti.dot(shape(pj.axis, pj.r, tj));
         assert!((lhs - rhs).abs() <= 1e-9 / r, "twist {lhs} {rhs}");
+    }
+    // six pairs of twelve feet, no foot in two: each crossing its own
+    assert_eq!(pairs.len(), 6, "{pairs:?}");
+    let at: Vec<Point3> = pairs.iter().map(|p| feet[p[0]].0).collect();
+    for (i, p) in at.iter().enumerate() {
+        assert!(
+            at[..i].iter().all(|q| p.distance(*q) > 0.1),
+            "one crossing twice"
+        );
     }
 }
 

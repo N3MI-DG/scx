@@ -48,7 +48,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::ExactRound;
 use scx_surface::certificate::SpanBound;
-use scx_surface::{Surface, pcurve_of};
+use scx_surface::{Cylinder, Surface, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep};
 use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, crossing, pin_fill};
@@ -422,10 +422,11 @@ pub(crate) fn n_sided(corner: &Corner) -> bool {
 /// two crossings (the pin's `FilletBrep::calc_cross_section`). Each rib is [`rib`]
 /// ([`SectionForm::Rib`]): the round's arc between its crossings carried along its axis by a
 /// cubic that turns its tangent at each crossing onto the other round's rail, so the patch
-/// can be tangent to both rounds there (why the pin's ellipse rib does not serve: [`rib`]). Where that lift is zero to rounding
-/// (untapered: the crossings at one distance along the round, the rails there square to it)
-/// the rib is the round's section, the arc of its ball ([`SectionForm::Arc`]), as one
-/// rational quadratic. Each spring is a point ([`SpringForm::Point`]); the hole is the
+/// can be tangent to both rounds there (why the pin's ellipse rib does not serve: [`rib`]).
+/// Where that lift is proved less than the corner's ends may stand apart ([`unlifted`];
+/// untapered it is only the coordinates' rounding: the crossings at one distance along the
+/// round, the rails there square to it) the rib is the round's section, the arc of its ball
+/// ([`SectionForm::Arc`]), as one rational quadratic. Each spring is a point ([`SpringForm::Point`]); the hole is the
 /// one the fill machinery of the vertex blend (row `BL14d`) takes, each round's setback its
 /// least ([`crate::corner::setbacks`]) with its section's points its rib's ends.
 ///
@@ -476,7 +477,7 @@ pub(crate) fn hole(
     // on each face, where the rails of the round before it in the loop and the round after
     // cross (the pin's RailXRail vertex), as a point of each round's own rail: one point up
     // to the rails' gap, within the body's accuracy
-    let mut crossings: Vec<[Point3; 2]> = Vec::with_capacity(n);
+    let mut crossings: Vec<([Point3; 2], f64)> = Vec::with_capacity(n);
     for k in 0..n {
         let (i, face) = *order.get(k).ok_or(bad_loop)?;
         let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
@@ -486,10 +487,11 @@ pub(crate) fn hole(
         let pinched = HoleError::Pinched { face };
         let (s, t) = scx_algo::geom::line::line_line_closest_point(p, ai, q, aj).ok_or(pinched)?;
         let (x, y) = (p + ai * s, q + aj * t);
-        if x.distance(y) > tol || x.distance(y).is_nan() {
+        let gap = x.distance(y);
+        if gap > tol || gap.is_nan() {
             return Err(pinched);
         }
-        crossings.push([x, y]);
+        crossings.push(([x, y], gap));
     }
     let mut out = SetbackHole {
         vertex: v,
@@ -505,10 +507,23 @@ pub(crate) fn hole(
         let (sj, aj) = *sets.get(j).ok_or(bad_loop)?;
         let (h, _) = *order.get((k + n - 1) % n).ok_or(bad_loop)?;
         let (_, a_prev) = *sets.get(h).ok_or(bad_loop)?;
-        let [_, from] = *crossings.get((k + n - 1) % n).ok_or(bad_loop)?;
-        let [to, _] = *crossings.get(k).ok_or(bad_loop)?;
-        let faces = [prev_face, next_face];
-        let section = rib(plan, si.edge, ai, [from, to], faces, [a_prev, aj])?;
+        let ([_, from], gap_from) = *crossings.get((k + n - 1) % n).ok_or(bad_loop)?;
+        let ([to, _], gap_to) = *crossings.get(k).ok_or(bad_loop)?;
+        let feet = [
+            RibFoot {
+                at: from,
+                gap: gap_from,
+                face: prev_face,
+                partner: a_prev,
+            },
+            RibFoot {
+                at: to,
+                gap: gap_to,
+                face: next_face,
+                partner: aj,
+            },
+        ];
+        let section = rib(plan, si.edge, ai, &feet, tol)?;
         let [from, to] = section.ends;
         out.sections.push(section);
         out.springs
@@ -523,47 +538,65 @@ pub(crate) fn hole(
     Ok(out)
 }
 
-/// How many motions since it was made a body's coordinates may carry the rounding of
-/// ([`lift_rounding`]).
-const MOTIONS: f64 = 8.0;
-
-/// The most a rib's lift ([`rib`]) can be by rounding alone, where it is exactly none: `reach`
-/// the largest distance of its ends and its axis's point from the origin, `apart` its ends'
-/// distance and `turn` its arc's longest end derivative.
-///
-/// First order, in roundings `u = EPSILON / 2`, each operation on a length up to `reach` one
-/// `u reach`. A crossing:
-/// - its edge's foot 11: `at - o` 2 (`|at - o| <= 2 reach`), the dot 6, times the direction 2,
-///   the sum 1;
-/// - the section's rail end from the foot 6: along the edge 2, across the face 4; back to the
-///   least 3;
-/// - the rails' crossing 26: the plane's normal 14 (two crosses of 3 and two normalisings of
-///   4), the difference 2, the dots 6 and 3, the quotient 1; on to it along the rail 2;
-/// - put on the cylinder 8 (the foot 5, the ratio 2, the product 1);
-///
-/// 56 in all, and 16 for each motion (six operations a coordinate and three roundings in the
-/// matrix's entries, in length `sqrt 3` times those). A unit direction: 4 (normalised), and 16
-/// for each motion (five operations a component, the matrix's three, normalised). So with
-/// `e` a crossing's and `t` a direction's: `dz = (to - from) . z` is off by
-/// `2 e + (t + 4) apart`, and an end's `m / 3 = (a . z)(d . a) / (3 |a x z|^2)`, whose `a . z` is
-/// zero but for `2 t + 3`, by `(2 t + 3) turn / 3`.
-fn lift_rounding(reach: f64, apart: f64, turn: f64) -> f64 {
-    let (e, t) = (56.0 + 16.0 * MOTIONS, 4.0 + 16.0 * MOTIONS);
-    0.5 * f64::EPSILON * (2.0 * e * reach + (t + 4.0) * apart + (2.0 * t + 3.0) * turn / 3.0)
+/// One end of a round's rib ([`rib`]): its crossing with the rail of a round beside it.
+#[derive(Debug, Clone, Copy)]
+struct RibFoot {
+    /// The crossing, as a point of the rib's own round's rail.
+    at: Point3,
+    /// How far the other round's rail is from it there.
+    gap: f64,
+    /// The face both rails are on.
+    face: FaceId,
+    /// The unit direction of the other round's edge.
+    partner: Vec3,
 }
 
-/// Round `edge`'s rib from `ends[0]` to `ends[1]` (on `faces`), its crossings with the rails
-/// of the rounds beside it on those faces, whose edges run along `partners` ([`hole`], row
-/// `PF6121`): its ball's arc about the axis from `ends[0]`, round to the angle of `ends[1]`
+/// Whether a rib may be its section's arc, its lift ([`rib`], Bernstein coefficients `lift`)
+/// left out: what that moves is bounded, not guessed from the size of the coordinates.
+///
+/// - **Place.** The rib is the arc plus `h(t)` along the axis at the same parameter, so no point
+///   moves by more than `max |h_i|` (the cubic is in its coefficients' hull). Its end is
+///   then at most `off + max |h_i|` from its crossing, `off` how far the crossing was moved
+///   onto the cylinder. Two ribs meet at a crossing whose two rail points are `gap` apart: with
+///   each held to half of `tol` less `gap`, their ends stay within `tol` of each other.
+/// - **Direction.** The arc's derivative is square to the axis, so leaving out `h'` turns the
+///   tangent by `atan(|h'| / |arc'|)` at most, `|h'| <= 3 max |h_{i+1} - h_i|`. The quadratic's
+///   speed is `2 r sin(half) / W(t)`, and its weight `W <= 1` (the end weights 1, the middle one
+///   a cosine), so it is at least `2 r sin(half)`, the `chord`. A quarter of
+///   [`scx_make::G1_ANGLE`] each: the two ribs at a crossing spend half of what the patch
+///   must be proved tangent within, which leaves it the other half.
+///
+/// A lift of exactly none leaves nothing out. A bound that is no number keeps the lift.
+fn unlifted(lift: &[f64; 4], chord: f64, ends: [(f64, f64); 2], tol: f64) -> bool {
+    if lift.iter().all(|h| *h == 0.0) {
+        return true;
+    }
+    let most = lift.iter().fold(0.0_f64, |m, h| m.max(h.abs()));
+    let [h0, h1, h2, h3] = *lift;
+    let step = [h1 - h0, h2 - h1, h3 - h2]
+        .iter()
+        .fold(0.0_f64, |m, d| m.max(d.abs()));
+    // the fold drops a NaN, the sum does not
+    lift.iter().sum::<f64>().is_finite()
+        && ends
+            .iter()
+            .all(|(gap, off)| 0.5 * gap + off + most <= 0.5 * tol)
+        && 3.0 * step <= 0.25 * scx_make::G1_ANGLE * chord
+}
+
+/// Round `edge`'s rib from `feet[0]` to `feet[1]`, its crossings with the rails
+/// of the rounds beside it ([`hole`], row
+/// `PF6121`): its ball's arc about the axis from the first, round to the angle of the second
 /// (one rational quadratic, [`crate::law_coons::arc_crv`]), carried along the axis by the
 /// cubic `h` of `h(0) = 0`, `h(1) = dz` (the ends' distance along the axis) whose slopes at
 /// the ends turn the rib's tangent there onto the partner's rail: the rational curve of degree
 /// 5 whose homogeneous points are the arc's times `1 + (h, 0)`, on the round's cylinder
 /// exactly (its radial part is the arc's, whose ends are put on the cylinder first: an arc
 /// between points of unequal distance from the axis leaves it between them). Where `h` is
-/// zero (the ends at one distance along the axis and each partner square to it, to the
-/// rounding of the coordinates, [`lift_rounding`]) the same curve is the round's section, kept as
-/// its arc.
+/// none, or leaving it out is proved to move the rib by less than the ends at the corner may
+/// stand apart (`tol`, [`unlifted`]), the rib is the round's section, kept as its arc, and its
+/// second end is the arc's own, moved back along the rail by `dz`: the one pair of ends the
+/// section, the patch's side and the rails are all given.
 ///
 /// Why the partner's rail: at a crossing `X` of rounds `i` and `j` the patch's sides are the
 /// ribs, `T_i` and `T_j` their tangents, and one twist must serve both sides' tangency:
@@ -584,16 +617,27 @@ fn rib(
     plan: &Plan,
     edge: EdgeId,
     along: Vec3,
-    ends: [Point3; 2],
-    faces: [FaceId; 2],
-    partners: [Vec3; 2],
+    feet: &[RibFoot; 2],
+    tol: f64,
 ) -> Result<HoleSection, HoleError> {
-    let bad = HoleError::NoCentre { edge };
     let not_round = HoleError::NotCircle { edge };
     let (run, _) = crate::runout::run_of(plan, edge).ok_or(not_round)?;
     let Some(ExactRound::Cylinder(cyl)) = run.exact() else {
         return Err(not_round);
     };
+    rib_on(&cyl, edge, along, feet, tol)
+}
+
+/// [`rib`] on the round's cylinder `cyl`.
+fn rib_on(
+    cyl: &Cylinder,
+    edge: EdgeId,
+    along: Vec3,
+    feet: &[RibFoot; 2],
+    tol: f64,
+) -> Result<HoleSection, HoleError> {
+    let bad = HoleError::NoCentre { edge };
+    let faces = feet.map(|f| f.face);
     let frame = cyl.frame();
     let (o, z, r) = (frame.origin(), frame.z().as_vec(), cyl.radius());
     // the axis's point beside `p`, and `p` put on the cylinder square to the axis
@@ -603,10 +647,11 @@ fn rib(
         let k = r.mm() / out.length();
         k.is_finite().then(|| (foot, foot + out * k)).ok_or(bad)
     };
-    let ((centre, from), (_, to)) = (on(ends[0])?, on(ends[1])?);
-    let ends = [from, to];
+    let [a, b] = feet;
+    let ((centre, from), (_, to)) = (on(a.at)?, on(b.at)?);
     let dz = (to - from).dot(z);
-    let round = crate::law_coons::arc_crv(centre, from, to - z * dz).map_err(|_| bad)?;
+    let level = to - z * dz;
+    let round = crate::law_coons::arc_crv(centre, from, level).map_err(|_| bad)?;
     let q = round.seg.first().ok_or(bad)?;
     let [q0, q1, q2] = q.as_slice() else {
         return Err(bad);
@@ -623,23 +668,18 @@ fn rib(
         let m = a.dot(z) * d.dot(a) / a.cross(z).length_squared();
         m.is_finite().then_some(m).ok_or(bad)
     };
-    let [p0, p1] = partners;
-    let (m0, m1) = (slope(d0, p0)?, slope(d1, p1)?);
+    let (m0, m1) = (slope(d0, a.partner)?, slope(d1, b.partner)?);
     // the cubic Hermite lift in Bernstein form
     let lift = [0.0, m0 / 3.0, dz - m1 / 3.0, dz];
-    // perf: a lift no larger than the rounding of the coordinates it is read from is none: the
-    // rib is then the section's arc, one rational quadratic (degree 2, not 5; the patch over
-    // six of degree 5 costs hundreds of times as much), the same curve to that rounding. An
-    // untapered body off the axes' directions reads its square crossings no closer than this.
-    let origin = Point3::new(0.0, 0.0, 0.0);
-    let reach = [from, to, o]
-        .map(|p| p.distance(origin))
-        .into_iter()
-        .fold(0.0, f64::max);
-    let rounding = lift_rounding(reach, to.distance(from), d0.length().max(d1.length()));
-    if lift.iter().all(|h| h.abs() <= rounding) {
-        return arc(edge, along, centre, r.mm(), ends, faces);
+    // perf: one rational quadratic (degree 2, not 5) where the lift is less than the corner's
+    // ends may stand apart: the patch over six sides of degree 5 costs hundreds of times as
+    // much. An untapered body off the axes' directions reads its square crossings no closer
+    // than their rounding.
+    let off = [(a.gap, a.at.distance(from)), (b.gap, b.at.distance(to))];
+    if unlifted(&lift, from.distance(level), off, tol) {
+        return arc(edge, along, centre, r.mm(), [from, level], faces);
     }
+    let ends = [from, to];
     let curve = lifted(q, z, &lift)
         .and_then(|c| to_curve(&c).ok())
         .ok_or(bad)?;
@@ -1124,48 +1164,7 @@ pub(crate) fn fill(
     } else {
         hole(body, plan, asks, corner, opts)?
     };
-    let side = |s: &HoleSection| {
-        let no_ball = || FillError::Hole(HoleError::NoCentre { edge: s.edge });
-        match (s.form, &s.curve) {
-            (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) => {
-                let [p, q] = s.ends;
-                let one_span = crate::law_coons::arc_crv(centre, p, q)
-                    .ok()
-                    .and_then(|c| to_curve(&c).ok())
-                    .ok_or_else(no_ball)?;
-                Ok((
-                    PatchSide::new(
-                        Curve::Nurbs(Arc::new(one_span)),
-                        Extent1d::new(0.0, 1.0).ok_or_else(no_ball)?,
-                    ),
-                    Neighbour::Cone {
-                        origin: centre,
-                        axis: circle.frame().z().as_vec(),
-                        radius: p.distance(centre),
-                        slope: 0.0,
-                    },
-                ))
-            }
-            (
-                SectionForm::Rib {
-                    origin,
-                    axis,
-                    radius,
-                },
-                _,
-            ) => Ok((
-                PatchSide::new(s.curve.clone(), s.over),
-                Neighbour::Cone {
-                    origin,
-                    axis,
-                    radius: radius.mm(),
-                    slope: 0.0,
-                },
-            )),
-            _ => Err(FillError::Hole(HoleError::NotCircle { edge: s.edge })),
-        }
-    };
-    let (fill, g1) = hole_fill(body, hole, side, budget, stop)?;
+    let (fill, g1) = hole_fill(body, hole, patch_side, budget, stop)?;
     let vertex = corner.vertex();
     if !g1 {
         return Err(FillError::ConvexNxNNotG1 { vertex });
@@ -1181,6 +1180,50 @@ pub(crate) fn fill(
         }
     }
     Ok(fill)
+}
+
+/// The patch's side along the section `s` and the round beside it: an arc one rational
+/// quadratic between the section's own ends, a rib its own curve.
+fn patch_side(s: &HoleSection) -> Result<(PatchSide, Neighbour), FillError> {
+    let no_ball = || FillError::Hole(HoleError::NoCentre { edge: s.edge });
+    match (s.form, &s.curve) {
+        (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) => {
+            let [p, q] = s.ends;
+            let one_span = crate::law_coons::arc_crv(centre, p, q)
+                .ok()
+                .and_then(|c| to_curve(&c).ok())
+                .ok_or_else(no_ball)?;
+            Ok((
+                PatchSide::new(
+                    Curve::Nurbs(Arc::new(one_span)),
+                    Extent1d::new(0.0, 1.0).ok_or_else(no_ball)?,
+                ),
+                Neighbour::Cone {
+                    origin: centre,
+                    axis: circle.frame().z().as_vec(),
+                    radius: p.distance(centre),
+                    slope: 0.0,
+                },
+            ))
+        }
+        (
+            SectionForm::Rib {
+                origin,
+                axis,
+                radius,
+            },
+            _,
+        ) => Ok((
+            PatchSide::new(s.curve.clone(), s.over),
+            Neighbour::Cone {
+                origin,
+                axis,
+                radius: radius.mm(),
+                slope: 0.0,
+            },
+        )),
+        _ => Err(FillError::Hole(HoleError::NotCircle { edge: s.edge })),
+    }
 }
 
 /// Whether `fill`'s patch is proved one-to-one over one axis `d`, the sum of the outward
@@ -1397,15 +1440,64 @@ mod tests {
             .body
     }
 
+    /// A corner of six rounds: its body, plan, asks and the corner.
+    struct Six<'a> {
+        body: &'a Brep,
+        plan: &'a Plan,
+        asks: &'a [BlendAsk],
+        corner: &'a Corner,
+    }
+
+    impl Six<'_> {
+        fn hole(&self) -> SetbackHole {
+            let opts = BlendOptions::default();
+            hole(self.body, self.plan, self.asks, self.corner, &opts).unwrap()
+        }
+    }
+
+    /// `f` of the six rounds' corner at `v` of `body`.
+    fn on_corner<T>(body: &Brep, v: VertexId, f: impl FnOnce(&Six<'_>) -> T) -> T {
+        let edges: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| e.ends().contains(&v) && !matches!(e.shape(), EdgeShape::Collapsed))
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(edges.len(), 6);
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(R)),
+            section: Section::Circle,
+        }];
+        let plan = crate::plan::plan(
+            body,
+            &asks,
+            Length::from_mm(1e-7),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let corner = plan
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 6)
+            .unwrap();
+        f(&Six {
+            body,
+            plan: &plan,
+            asks: &asks,
+            corner,
+        })
+    }
+
     /// The untapered tower on its L of wings (`tests/six_edge_vertex.rs`), its vertex
     /// `V = (5, 5, 10)` put `off` its edges' lines as a tolerant one, then moved by `map`, and
     /// `f` of the plan and the hole of its six rounds' corner there.
-    fn on_hole<T>(map: &Map, off: Vec3, f: impl FnOnce(&Plan, &SetbackHole) -> T) -> T {
+    fn on_hole<T>(map: &Map, off: Vec3, f: impl FnOnce(&Six<'_>) -> T) -> T {
         on_moved(&[map.affine], off, f)
     }
 
     /// [`on_hole`] with the body moved by `steps` one after another.
-    fn on_moved<T>(steps: &[Affine], off: Vec3, f: impl FnOnce(&Plan, &SetbackHole) -> T) -> T {
+    fn on_moved<T>(steps: &[Affine], off: Vec3, f: impl FnOnce(&Six<'_>) -> T) -> T {
         let ell = [
             [-5.0, -5.0],
             [15.0, -5.0],
@@ -1448,37 +1540,87 @@ mod tests {
             };
             body = rel::moved(&body, &map).unwrap();
         }
-        let edges: Vec<EdgeId> = body
-            .edges()
-            .filter(|e| e.ends().contains(&v) && !matches!(e.shape(), EdgeShape::Collapsed))
-            .map(scx_brep::Edge::id)
-            .collect();
-        assert_eq!(edges.len(), 6);
-        let asks = [BlendAsk {
-            edges,
-            size: Size::Radius(Length::from_mm(R)),
-            section: Section::Circle,
-        }];
-        let plan = crate::plan::plan(
-            &body,
-            &asks,
-            Length::from_mm(1e-7),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap();
-        let corner = plan
-            .corners()
-            .iter()
-            .find(|c| c.blended().len() == 6)
-            .unwrap();
-        let hole = hole(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
-        f(&plan, &hole)
+        on_corner(&body, v, f)
+    }
+
+    /// The untapered tower on its L of wings as one polyhedron, the tower's two walls at `V`
+    /// leaning in by `k` a unit of height.
+    fn leaning(k: f64) -> Brep {
+        let (c, d) = (5.0 - 10.0 * k, -5.0);
+        let pts = [
+            // the L's foot, then its top, then the two points where the tower's far walls start
+            [d, d, 0.0],
+            [15.0, d, 0.0],
+            [15.0, 5.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [5.0, 15.0, 0.0],
+            [d, 15.0, 0.0],
+            [15.0, d, 10.0],
+            [15.0, 5.0, 10.0],
+            [5.0, 5.0, 10.0],
+            [5.0, 15.0, 10.0],
+            [d, 15.0, 10.0],
+            [5.0, d, 10.0],
+            [d, 5.0, 10.0],
+            // the tower's top
+            [d, d, 20.0],
+            [c, d, 20.0],
+            [c, c, 20.0],
+            [d, c, 20.0],
+        ]
+        .map(|[x, y, z]| Point3::new(x, y, z));
+        let rings: [&[usize]; 12] = [
+            &[5, 4, 3, 2, 1, 0],
+            &[0, 1, 6, 11, 14, 13],
+            &[1, 2, 7, 6],
+            &[2, 3, 8, 7],
+            &[3, 4, 9, 8],
+            &[4, 5, 10, 9],
+            &[5, 0, 13, 16, 12, 10],
+            &[11, 6, 7, 8],
+            &[8, 9, 10, 12],
+            &[11, 8, 15, 14],
+            &[8, 12, 16, 15],
+            &[13, 14, 15, 16],
+        ];
+        let doc = Document::default();
+        scx_make::polyhedron(&pts, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// `f` of `body`'s corner at `V`.
+    fn at_v<T>(body: &Brep, f: impl FnOnce(&Six<'_>) -> T) -> T {
+        let at = Point3::new(5.0, 5.0, 10.0);
+        let v = body.vertices().find(|v| v.point().distance(at) < 1e-9);
+        on_corner(body, v.unwrap().id(), f)
+    }
+
+    /// The feet `s` was made on, as if its rails met their partners' exactly.
+    fn feet(hole: &SetbackHole, k: usize) -> [RibFoot; 2] {
+        let (n, s) = (hole.sections.len(), &hole.sections[k]);
+        [(0, (k + n - 1) % n), (1, (k + 1) % n)].map(|(i, j)| RibFoot {
+            at: s.ends[i],
+            gap: 0.0,
+            face: s.faces[i],
+            partner: hole.sections[j].along,
+        })
+    }
+
+    /// `s`'s curve, the patch's side made of it and its own ends are one pair of points.
+    fn one_pair_of_ends(s: &HoleSection, eps: f64) {
+        let (side, _) = patch_side(s).unwrap();
+        for (c, over) in [(&s.curve, s.over), (&side.curve, side.interval)] {
+            for (t, end) in [(over.min(), s.ends[0]), (over.max(), s.ends[1])] {
+                let d = c.point(t).distance(end);
+                assert!(d <= eps, "{d} off its end: {s:?}");
+            }
+        }
     }
 
     /// Row `PF6121`: untapered, every rib is the round's section as the setback hole makes it
     /// (the arc of its ball, a circle), as before the row: along the axes, turned off them once
-    /// and up to [`MOTIONS`] times, and out at 1e3 and 1e6, where the crossings read a lift of
+    /// and up to eight times, and out at 1e3 and 1e6, where the crossings read a lift of
     /// their rounding. A lifted rib is [`SectionForm::Rib`], on a degree 5 curve.
     #[test]
     fn untapered_no_rib_is_lifted_by_a_rounding() {
@@ -1496,7 +1638,8 @@ mod tests {
             }
         }
         for map in &maps {
-            on_hole(map, Vec3::ZERO, |_, hole| {
+            on_hole(map, Vec3::ZERO, |six| {
+                let hole = six.hole();
                 assert_eq!(hole.sections.len(), 6);
                 for s in &hole.sections {
                     assert!(
@@ -1517,49 +1660,166 @@ mod tests {
             let step =
                 Affine::translation(Vec3::new(out, -out, out) * 0.125) * rel::turned().affine;
             let steps = [step; 8];
-            on_moved(&steps, Vec3::ZERO, |_, hole| {
-                for s in &hole.sections {
+            on_moved(&steps, Vec3::ZERO, |six| {
+                for s in &six.hole().sections {
                     assert!(matches!(s.form, SectionForm::Arc { .. }), "{out}: {s:?}");
                 }
             });
         }
     }
 
-    /// A lift just past the rounding is the general rib's, one just within it the arc's.
+    /// What leaving a lift out may move (t2 1222eQ): the place, with the crossing's own gap and
+    /// the ends' moves onto the cylinder taken off first; the direction, on a short arc; never
+    /// on a bound that is no number. No lift leaves nothing out.
     #[test]
-    fn a_lift_past_the_rounding_is_kept() {
-        on_hole(&Map::IDENTITY, Vec3::ZERO, |plan, hole| {
+    fn a_lift_is_left_out_only_on_a_bound() {
+        let (tol, none) = (5e-6, [(0.0, 0.0); 2]);
+        let up = |h: f64| [0.0, 0.0, h, h];
+        assert!(unlifted(&up(0.49 * tol), 4.0, none, tol));
+        assert!(unlifted(&up(-0.49 * tol), 4.0, none, tol));
+        assert!(!unlifted(&up(0.51 * tol), 4.0, none, tol));
+        assert!(!unlifted(&up(-0.51 * tol), 4.0, none, tol));
+        // the whole crossing's gap is shared by its two ribs, a rib's own move is not
+        for (gap, off, left_out) in [
+            (0.5 * tol, 0.0, true),
+            (0.7 * tol, 0.0, false),
+            (0.0, 0.3 * tol, true),
+            (0.0, 0.4 * tol, false),
+            (f64::NAN, 0.0, false),
+        ] {
+            for ends in [[(gap, off), (0.0, 0.0)], [(0.0, 0.0), (gap, off)]] {
+                assert_eq!(unlifted(&up(0.2 * tol), 4.0, ends, tol), left_out);
+            }
+        }
+        // 1e-6 of lift over a chord of 1e-3 turns the tangent by up to 3e-3
+        assert!(!unlifted(&up(1e-6), 1e-3, none, tol));
+        assert!(unlifted(&up(1e-6), 2e-3, none, tol));
+        assert!(!unlifted(&up(f64::NAN), 4.0, none, tol));
+        assert!(unlifted(&[0.0; 4], 0.0, [(tol, tol); 2], tol));
+    }
+
+    /// The bound does not grow with the distance from the origin (t2 1222eQ's control): a
+    /// quarter arc whose ends are 2e-5 mm apart along the axis is lifted at the origin and
+    /// 1e9 mm out along `x`, where that rise is stored unchanged; one of 1e-6 is left out at both, its
+    /// second end then the arc's own.
+    #[test]
+    fn a_real_rise_is_kept_far_from_the_origin() {
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let made = on_hole(&Map::IDENTITY, Vec3::ZERO, |six| six.hole().sections);
+        let (edge, faces) = (made[0].edge, made[0].faces);
+        for out in [0.0, 1e9] {
+            let o = Point3::new(out, 0.0, 0.0);
+            let cyl = Cylinder::new(
+                Frame::new(o, z, x).unwrap(),
+                Length::from_mm(R),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap();
+            for (rise, lifted) in [(2e-5, true), (-2e-5, true), (1e-6, false)] {
+                let y = Vec3::new(0.0, 1.0, 0.0);
+                // each end's partner runs along the arc's tangent there
+                let foot = |at, partner, face| RibFoot {
+                    at,
+                    gap: 0.0,
+                    face,
+                    partner,
+                };
+                let to = o + y * R + z * rise;
+                let feet = [foot(o + x * R, y, faces[0]), foot(to, x, faces[1])];
+                let s = rib_on(&cyl, edge, z, &feet, 5e-6).unwrap();
+                assert_eq!(
+                    matches!(s.form, SectionForm::Rib { .. }),
+                    lifted,
+                    "{out} {rise}: {s:?}"
+                );
+                assert_eq!(s.ends[1].z, if lifted { rise } else { 0.0 });
+                one_pair_of_ends(&s, 4.0 * f64::EPSILON * (out + 10.0));
+            }
+        }
+    }
+
+    /// The hole's ends against the patch made in it: untapered, turned once and out at 1e3;
+    /// and with the tower's walls leaning by 8e-7, where the lifts (at most `2.42 k`, as the
+    /// test below) are left out, and by 1e-5, where they are not. Each section, the patch's side
+    /// along it and its ends are one pair of points; it meets the next within the
+    /// approximation tolerance; and the made patch's edges run between the same ends within
+    /// the zone.
+    #[test]
+    fn a_section_its_side_and_the_patch_share_their_ends() {
+        let away = Affine::translation(Vec3::new(1e3, -1e3, 1e3));
+        let turned = Map {
+            name: "turned",
+            affine: rel::turned().affine * away,
+            scale: 1.0,
+        };
+        let look = |six: &Six<'_>, lifted: bool| {
+            let hole = six.hole();
+            let res = six.body.resolution();
+            let far = hole.sections[0].ends[0].distance(Point3::new(0.0, 0.0, 0.0));
+            let eps = 16.0 * f64::EPSILON * (far + 10.0);
+            assert_eq!(
+                hole.sections
+                    .iter()
+                    .any(|s| matches!(s.form, SectionForm::Rib { .. })),
+                lifted
+            );
             let n = hole.sections.len();
             for (k, s) in hole.sections.iter().enumerate() {
-                let partners = [(k + n - 1) % n, (k + 1) % n].map(|j| hole.sections[j].along);
-                let origin = Point3::new(0.0, 0.0, 0.0);
-                let reach = s
-                    .ends
-                    .map(|p| p.distance(origin))
-                    .into_iter()
-                    .fold(0.0, f64::max);
-                // a quarter arc: its ends sqrt 2 r apart, its end derivatives sqrt 2 r
-                let root = core::f64::consts::SQRT_2 * R;
-                let [from, to] = s.ends;
-                // at least the bound of `reach` read with no axis point, and at most the one
-                // with every point under 40 mm out
-                let (low, high) = (
-                    lift_rounding(reach, root, root),
-                    lift_rounding(40.0, 5.0, 5.0),
-                );
-                for (dz, lifted) in [(0.9 * low, false), (1.1 * high, true)] {
-                    for dz in [dz, -dz] {
-                        let ends = [from, to + s.along * dz];
-                        let made = rib(plan, s.edge, s.along, ends, s.faces, partners).unwrap();
-                        assert_eq!(
-                            matches!(made.form, SectionForm::Rib { .. }),
-                            lifted,
-                            "{dz}: {made:?}"
-                        );
-                    }
+                one_pair_of_ends(s, eps);
+                let next = &hole.sections[(k + 1) % n];
+                assert!(s.ends[1].distance(next.ends[0]) <= res.approx().mm());
+                assert_eq!(hole.springs[k].ends, [s.ends[1]; 2]);
+            }
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let opts = BlendOptions::default();
+            let made = fill(
+                six.body,
+                six.plan,
+                six.asks,
+                six.corner,
+                &opts,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            for (k, s) in made.hole.sections.iter().enumerate() {
+                let ends: Vec<Point3> = made.rims[2 * k]
+                    .iter()
+                    .flat_map(|e| made.sheet.edge(*e).unwrap().ends())
+                    .map(|v| made.sheet.vertex(v).unwrap().point())
+                    .collect();
+                for end in s.ends {
+                    let d = ends
+                        .iter()
+                        .fold(f64::INFINITY, |m, p| m.min(p.distance(end)));
+                    assert!(d <= res.zone().mm(), "{d} off the patch: {s:?}");
                 }
             }
-        });
+        };
+        on_hole(&Map::IDENTITY, Vec3::ZERO, |six| look(six, false));
+        on_hole(&turned, Vec3::ZERO, |six| look(six, false));
+        for (k, lifted) in [(8e-7, false), (-8e-7, false), (1e-5, true), (-1e-5, true)] {
+            at_v(&leaning(k), |six| look(six, lifted));
+        }
+    }
+
+    /// Either side of the bound the rounded body is a sound solid of the same faces and, the
+    /// rounds adding what they take but for the lean, of the sharp body's volume.
+    #[test]
+    fn either_side_of_the_bound_the_body_is_sound() {
+        for k in [8e-7, -1e-5] {
+            let body = leaning(k);
+            let doc = Document::default();
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let asks = at_v(&body, |six| six.asks.to_vec());
+            let out = crate::blend(&body, &asks, cx).unwrap().done.body;
+            assert_eq!(out.faces().count(), body.faces().count() + 12);
+            let report = scx_check::check(&out, cx, scx_check::Scope::Full).unwrap();
+            assert_eq!(report.class, scx_check::Class::Solid, "{report:?}");
+            assert!(report.list.is_empty(), "{:?}", report.list);
+            assert!(report.undecided.is_empty(), "{:?}", report.undecided);
+        }
     }
 
     /// The rounds stand on their edges' lines, not on the vertex: with it 1e-6 mm off every
@@ -1567,8 +1827,9 @@ mod tests {
     /// vertex's section).
     #[test]
     fn a_tolerant_vertex_moves_no_rib() {
-        let exact = on_hole(&Map::IDENTITY, Vec3::ZERO, |_, hole| hole.sections.clone());
-        on_hole(&Map::IDENTITY, Vec3::new(1e-6, -1e-6, 1e-6), |_, hole| {
+        let exact = on_hole(&Map::IDENTITY, Vec3::ZERO, |six| six.hole().sections);
+        on_hole(&Map::IDENTITY, Vec3::new(1e-6, -1e-6, 1e-6), |six| {
+            let hole = six.hole();
             assert_eq!(hole.sections.len(), exact.len());
             for s in &hole.sections {
                 let was = exact.iter().find(|x| x.edge == s.edge).unwrap();
@@ -1590,7 +1851,8 @@ mod tests {
     }
 
     /// Row `PF6121`: one law: the arc is the rib of no lift, and as the draft goes to zero the
-    /// lifted rib goes to it, position and derivative by the same parameter. Each untapered
+    /// lifted rib goes to it, position and derivative by the same parameter (each made with
+    /// nothing allowed to be left out). Each untapered
     /// rib's far end is moved `e` along its axis and its partners tipped `e` toward it, either
     /// way: the lift's coefficients `[0, m0 / 3, dz - m1 / 3, dz]` are at most
     /// `e (1 + sqrt 2 r / 3)` (a quarter arc's end derivative is `sqrt 2 r`), `2.42 e` at `r = 3`,
@@ -1599,13 +1861,13 @@ mod tests {
     fn the_lifted_rib_goes_to_the_arc_with_its_lift() {
         // the rounding of points of coordinates to 20
         let eps = 64.0 * f64::EPSILON * 20.0;
-        on_hole(&Map::IDENTITY, Vec3::ZERO, |plan, hole| {
-            let n = hole.sections.len();
+        on_hole(&Map::IDENTITY, Vec3::ZERO, |six| {
+            let hole = six.hole();
             for (k, s) in hole.sections.iter().enumerate() {
-                let partners = [(k + n - 1) % n, (k + 1) % n].map(|j| hole.sections[j].along);
+                let exact = feet(&hole, k);
                 let made =
-                    |ends, partners| rib(plan, s.edge, s.along, ends, s.faces, partners).unwrap();
-                assert_eq!(made(s.ends, partners), *s);
+                    |feet: &[RibFoot; 2], tol| rib(six.plan, s.edge, s.along, feet, tol).unwrap();
+                assert_eq!(made(&exact, six.body.resolution().approx().mm()), *s);
                 let SectionForm::Arc { centre, .. } = s.form else {
                     panic!("{s:?}");
                 };
@@ -1636,8 +1898,12 @@ mod tests {
                     .flat_map(|e| [e, -e])
                 {
                     let unit = 1.0 / (1.0 + e * e).sqrt();
-                    let tipped = partners.map(|p| (p + s.along * e) * unit);
-                    let rib = made([from, to + s.along * e], tipped);
+                    let mut feet = exact.map(|f| RibFoot {
+                        partner: (f.partner + s.along * e) * unit,
+                        ..f
+                    });
+                    feet[1].at = to + s.along * e;
+                    let rib = made(&feet, 0.0);
                     assert!(matches!(rib.form, SectionForm::Rib { .. }));
                     let [p, d] = gaps(&rib.curve);
                     let bound = 2.5 * e.abs();
