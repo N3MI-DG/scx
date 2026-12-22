@@ -141420,7 +141420,7 @@ bytes again after the read did not show it: the loss was stable.
   body) goes through this one `Record for Support`; SolidCraft's model cache stores
   `scx_record::encode` under `scx_epoch::KEY` (format and epoch), so it follows; no lab or
   wasm bridge writes a support.
-- **Format version 27** (PF1992, 12-22): the list moves behind the side tags 10 and 11
+- **Format version 28** (PF1992, 12-22): the list moves behind the side tags 10 and 11
   (`front_leads_sided`, `back_leads_sided`). Each entry is a chain of leads (`RolledOff::before`),
   outermost first, each with the side of its seam (`RolledOff::fin`, PF5695) and whether its seam
   ends at a station's vertex (`RolledOff::vertex`, PF5629). Version 24's tags 4 and 5 wrote no

@@ -66,7 +66,7 @@ tags! {
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
         BackLeads = 5, "back_leads";
-        /// Since format version 27: a list of the faces rolled off, at least one, in the
+        /// Since format version 28: a list of the faces rolled off, at least one, in the
         /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
         /// itself rolled off after ([`put_chain`], row `PF1992`).
         FrontLeadsSided = 10, "front_leads_sided";
@@ -196,7 +196,7 @@ impl Record for Support {
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
 /// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
-/// a sense, row `PF5695`, format version 27), the seed's `uv`, then whether it is rolled off
+/// a sense, row `PF5695`, format version 28), the seed's `uv`, then whether it is rolled off
 /// only past a joint and, if so, the joint's spine parameter and whether past means after it.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     lead.surface.put(w)?;

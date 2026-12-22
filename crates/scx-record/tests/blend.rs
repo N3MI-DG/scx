@@ -629,7 +629,7 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
 
 /// Row `PF5695`: a lead keeps the side of its seam its face lies on ([`RolledOff::fin`]: the
 /// length along a led section is signed by it) through a record, in both encodings, either
-/// sense (format version 27, side tags 10 and 11).
+/// sense (format version 28, side tags 10 and 11).
 #[test]
 fn a_lead_keeps_its_side_of_the_seam() {
     for fin in [Sense::Forward, Sense::Reversed] {
@@ -698,7 +698,7 @@ fn a_version_22_body_with_a_lead_is_refused() {
 /// Row `PF5629`: a lead whose seam ends at a vertex a station passes through
 /// ([`SeamVertex`]: the roll-on piece's End plane at an open end on the seam's vertex, where the
 /// section has nothing on the face rolled off) keeps that vertex through a record (format
-/// version 27), in both encodings: dropped, the station there would read
+/// version 28), in both encodings: dropped, the station there would read
 /// the seam again and refuse, another definition. Either end of the span, either side.
 #[test]
 fn a_lead_ending_at_a_seam_vertex_round_trips() {
@@ -732,7 +732,7 @@ fn a_lead_ending_at_a_seam_vertex_round_trips() {
 
 /// Row `PF1992`: a lead rolled off a face that was itself rolled off another
 /// ([`RolledOff::before`]: a roll-on piece that rolls on again) keeps its whole chain through
-/// a record (format version 27), in both encodings, each lead's vertex
+/// a record (format version 28), in both encodings, each lead's vertex
 /// with it: dropped, the station would measure from the face rolled off alone, another
 /// definition.
 #[test]
