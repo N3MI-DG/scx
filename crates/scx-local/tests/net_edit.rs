@@ -1220,3 +1220,141 @@ fn a_box_top_pushed_out_through_its_wall_is_refused() {
         }
     });
 }
+
+/// Limits from 16 units up, each a quarter more than the last, to past `most`.
+fn limits(most: u64) -> impl Iterator<Item = u64> {
+    core::iter::successors(Some(16_u64), |l| Some(l + l / 4)).take_while(move |&l| l < 8 * most)
+}
+
+/// The box's bicubic top with an inner point of its edge raised by 0.3: a top and an edge that
+/// are both splines.
+fn raised_side(b: &Brep, top: FaceId, cx: &mut Cx<'_>) -> Brep {
+    let net = face_net(b, top, cx).unwrap();
+    let [x, y, z] = *net.surface.points().get(0, 1).unwrap();
+    move_face_cvs(b, top, &[((0, 1), [x, y, z + 0.3])], cx)
+        .unwrap()
+        .body
+}
+
+/// A net edit on any budget gives the answer it gives on an unlimited one, or is out of work
+/// (PF5257): never a body whose check was cut short, nor a fault named while the check of the
+/// body before was. The questions share the budget, so one may run out of its share while work
+/// is left for those after it. Edits that are built and edits that are refused, the last on a
+/// top with a spline edge, which is asked against itself.
+#[test]
+fn a_net_edit_on_any_budget_is_out_of_work_or_gives_its_answer() {
+    use scx_num::cert::Proofs;
+    let d = Document::default();
+    let stop = Stop::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        each_box(|b, top, cx| {
+            let (b, [x, y, _], out) = cubic_top(b, top, cx);
+            let side = raised_side(&b, top, cx);
+            for (b, to) in [
+                (&b, [x, y, 0.5]),
+                (&b, [x, y, -4.1]),
+                (&b, [x + out * 2.0, y, 0.5]),
+                (&side, [x, y, 0.5]),
+                (&side, [x, y, -4.1]),
+            ] {
+                let run = |settings: Settings| {
+                    let mut s = Scratch::new();
+                    let mut cx = Cx::new(&d, &settings, &mut s, &stop, &NoTrace);
+                    let r = move_face_cvs(b, top, &[((1, 1), to)], &mut cx);
+                    let work = cx.scratch.charged();
+                    match r {
+                        Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted => (None, work),
+                        Err(e) => (Some(format!("{e:?}")), work),
+                        Ok(r) => (Some(format!("{:?}", r.report.warnings)), work),
+                    }
+                };
+                let (whole, work) = run(settings);
+                assert!(whole.is_some() && work > 16, "{to:?}: {work}");
+                let (mut short, mut done) = (0, 0);
+                for limit in limits(work) {
+                    match run(settings.with_budget(limit)).0 {
+                        None => short += 1,
+                        got => {
+                            assert_eq!(got, whole, "{proofs:?} {to:?} on {limit} of {work}");
+                            done += 1;
+                        }
+                    }
+                }
+                assert!(short > 0 && done > 0, "{to:?}: {short} short, {done} done");
+            }
+        });
+    }
+}
+
+/// A check on any budget finds what it finds on an unlimited one, or says that it ran short
+/// (`Findings::ran_short`), also under `Proofs::Sample`, which files an open pair of faces, or
+/// an edge open against itself, as owed (PF5257).
+#[test]
+fn a_check_on_any_budget_says_that_it_ran_short_or_finds_all() {
+    use scx_num::cert::Proofs;
+    let d = Document::default();
+    let stop = Stop::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        each_box(|b, top, cx| {
+            let (b, _, _) = cubic_top(b, top, cx);
+            let b = raised_side(&b, top, cx);
+            let run = |settings: Settings| {
+                let mut s = Scratch::new();
+                scx_check::check(
+                    &b,
+                    &mut Cx::new(&d, &settings, &mut s, &stop, &NoTrace),
+                    Scope::Full,
+                )
+            };
+            let whole = run(settings).unwrap();
+            assert!(!whole.ran_short());
+            let (mut short, mut done) = (0, 0);
+            for limit in limits(whole.spent.work) {
+                match run(settings.with_budget(limit)) {
+                    Err(scx_check::CheckError::Exhausted { .. }) => short += 1,
+                    Err(e) => panic!("{e:?}"),
+                    Ok(f) if f.ran_short() => short += 1,
+                    Ok(f) => {
+                        let all = |f: &scx_check::Findings| {
+                            format!("{:?} {:?} {:?}", f.list, f.undecided, f.unchecked)
+                        };
+                        assert_eq!(all(&f), all(&whole), "{proofs:?} on {limit}");
+                        done += 1;
+                    }
+                }
+            }
+            assert!(short > 0 && done > 0, "{short} short, {done} done");
+        });
+    }
+}
+
+/// Whether `r` says that the edited faces' crossings were not all settled.
+fn owes<C>(r: &scx_brep::op::Report<C>) -> bool {
+    r.warnings.iter().any(|w| {
+        matches!(
+            w.kind,
+            scx_brep::op::WarningKind::Sampled {
+                owed: scx_num::cert::Owed::EditPairs
+            }
+        )
+    })
+}
+
+/// The top's inner point first moved out until the top is tangent to the wall at their edge
+/// (`s = 1.5`), where the check leaves the faces' order there open and the body stands, owing;
+/// then on to `s = 2`, through the wall (PF6870). The check of the first body did not settle
+/// that the faces kept clear, so the second edit isn't blamed for it: the body stands and owes.
+#[test]
+fn a_crossing_the_body_before_may_have_had_is_owed_not_refused() {
+    each_box(|b, top, cx| {
+        let (b, [x, y, _], out) = cubic_top(b, top, cx);
+        let tangent = move_face_cvs(&b, top, &[((1, 1), [x + out * 1.5, y, 0.5])], cx).unwrap();
+        assert!(owes(&tangent.report), "{:?}", tangent.report);
+        let to = [x + out * 2.0, y, 0.5];
+        let on = move_face_cvs(&tangent.body, top, &[((1, 1), to)], cx).unwrap();
+        assert!(owes(&on.report), "{:?}", on.report);
+        assert!(crosses(&move_face_cvs(&b, top, &[((1, 1), to)], cx)));
+    });
+}

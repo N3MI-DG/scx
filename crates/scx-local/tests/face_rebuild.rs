@@ -1382,12 +1382,13 @@ fn chamfered_tube(cx: &mut Cx<'_>) -> (Brep, FaceId) {
 /// both.
 #[test]
 fn a_rebuild_s_fits_and_its_check_share_one_limit() {
+    use scx_num::cert::Proofs;
     let d = Document::default();
     let stop = Stop::new();
-    let run = |limit: Option<u64>| {
-        let prove = Settings::new().with_proofs(scx_num::cert::Proofs::Prove);
+    let run = |proofs: Proofs, limit: Option<u64>| {
+        let settings = Settings::new().with_proofs(proofs);
         let (mut s, mut t) = (Scratch::new(), Scratch::new());
-        let (b, wall) = chamfered_tube(&mut Cx::new(&d, &prove, &mut s, &stop, &NoTrace));
+        let (b, wall) = chamfered_tube(&mut Cx::new(&d, &settings, &mut s, &stop, &NoTrace));
         let asked = FaceRebuild {
             face: wall,
             degree: [3, 1],
@@ -1397,23 +1398,27 @@ fn a_rebuild_s_fits_and_its_check_share_one_limit() {
             tolerance: 1e-4,
             keep: None,
         };
-        let held = limit.map_or(prove, |l| prove.with_budget(l));
+        let held = limit.map_or(settings, |l| settings.with_budget(l));
         let mut cx = Cx::new(&d, &held, &mut t, &stop, &NoTrace);
         edit_faces(&b, &[asked], &limits, &mut cx).map(|r| (b, r.done))
     };
-    let (before, whole) = run(None).unwrap();
-    let mut asked = PlainCx::new();
-    let check = {
-        let mut cx = asked.cx(&d);
-        let r = scx_check::check_since(&whole.body, &before, &[], &mut cx, Scope::Feature);
-        r.unwrap().spent.work
-    };
-    let fits = whole.report.work - check;
-    assert!(check > 0 && fits > 0, "check {check}, fits {fits}");
-    let short = run(Some(check.max(fits)));
-    assert!(
-        matches!(&short, Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted),
-        "check {check}, fits {fits}: {:?}",
-        short.map(|(_, r)| r.report)
-    );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (before, whole) = run(proofs, None).unwrap();
+        // the edit asks its check proving in every mode
+        let proving = Settings::new().with_proofs(Proofs::Prove);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &proving, &mut scratch, &stop, &NoTrace);
+        let check = scx_check::check_since(&whole.body, &before, &[], &mut cx, Scope::Feature)
+            .unwrap()
+            .spent
+            .work;
+        let fits = whole.report.work - check;
+        assert!(check > 0 && fits > 0, "check {check}, fits {fits}");
+        let short = run(proofs, Some(check.max(fits)));
+        assert!(
+            matches!(&short, Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted),
+            "{proofs:?}, check {check}, fits {fits}: {:?}",
+            short.map(|(_, r)| r.report)
+        );
+    }
 }

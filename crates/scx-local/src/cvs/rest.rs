@@ -21,10 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Draft, Entity, FaceId, VertexId};
-use scx_check::{CheckError, Finding, Scope, check, check_since, orders_since};
+use scx_check::{CheckError, Finding, Findings, Scope, Undecided, check, check_since};
 use scx_curve::{CurveError, ShapeTest};
 use scx_num::budget::{Budget, Exhausted};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_planar::{PlanarError, Region, Segment};
@@ -32,6 +32,7 @@ use scx_surface::Flaw;
 
 use super::NetRefusal;
 use crate::error::LocalError;
+use crate::events::edge_faces;
 use crate::loops::{draft_region_loops, loops_apart, plane_region_spans};
 use crate::replace::LOOP_BOX_PAD;
 
@@ -137,12 +138,29 @@ fn refusal(f: &Finding) -> NetRefusal {
     }
 }
 
-/// The error for a check cut short.
-fn cut_short(e: CheckError) -> LocalError {
-    match e {
-        CheckError::Exhausted { limit } => spent(limit),
-        _ => LocalError::Stopped,
+/// `ask` run proving, on what `budget` has left, and charged to it: out of work where the
+/// budget, or any question's share of it, ran out, whatever else was found.
+fn asked(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    ask: impl FnOnce(&mut Cx<'_>) -> Result<Findings, CheckError>,
+) -> Result<Findings, LocalError> {
+    let limit = budget.limit();
+    let found = cx
+        .metered(budget, |cx| {
+            let proving = cx.settings.with_proofs(Proofs::Prove);
+            ask(&mut Cx::new(
+                cx.doc, &proving, cx.scratch, cx.stop, cx.trace,
+            ))
+        })
+        .map_err(|e| match e {
+            CheckError::Exhausted { .. } => spent(limit),
+            _ => LocalError::Stopped,
+        })?;
+    if found.ran_short() || budget.used() > limit {
+        return Err(spent(limit));
     }
+    Ok(found)
 }
 
 /// The error for work past `limit`.
@@ -150,17 +168,65 @@ fn spent(limit: u64) -> LocalError {
     CurveError::Exhausted(Exhausted { limit }).into()
 }
 
+/// The faces a question at `sites` is about: the faces it names and those at its edges.
+fn faces_at(body: &Brep, (first, second): (Entity, Option<Entity>)) -> BTreeSet<FaceId> {
+    let mut faces = BTreeSet::new();
+    for at in [Some(first), second].into_iter().flatten() {
+        match at {
+            Entity::Face(f) => faces.extend([f]),
+            Entity::Edge(e) => faces.extend(edge_faces(body, e)),
+            Entity::Vertex(v) => faces.extend(
+                body.vertex(v)
+                    .into_iter()
+                    .flat_map(scx_brep::Vertex::edges)
+                    .flat_map(|e| edge_faces(body, e.id())),
+            ),
+            _ => {}
+        }
+    }
+    faces
+}
+
+/// Whether the check of the body before, `before`, settled the question the fault `f` answers.
+/// Two faces that cross each other show at their edge's order, at the pair or in a loop, so an
+/// open question of any of these about the same faces leaves the fault's open too; any other
+/// fault's question is the one at its own place.
+fn settled_before(body: &Brep, before: &Findings, f: &Finding) -> bool {
+    let crossing = matches!(
+        f,
+        Finding::FacesCross { .. } | Finding::RadialOrder { .. } | Finding::LoopsCross { .. }
+    );
+    let faces = faces_at(body, f.sites());
+    !before.undecided.iter().any(|u| {
+        u.sites() == f.sites()
+            || crossing
+                && matches!(
+                    u,
+                    Undecided::FacesCross { .. }
+                        | Undecided::ShellsTouch { .. }
+                        | Undecided::SsiRefused { .. }
+                        | Undecided::FacesTangent { .. }
+                        | Undecided::RadialOrder { .. }
+                        | Undecided::LoopsCross { .. }
+                )
+                && faces.is_subset(&faces_at(body, u.sites()))
+    })
+}
+
 /// Refuses `made`, the edit's result, where `body` was a solid that passes the full check and
 /// `made` is one no more, naming the first fault: the check's questions
 /// ([`scx_check::check_since`]), the gaps and the face pairs asked only of what the edit could
-/// have changed, and the faces' order round each edge it changed certified in every mode
-/// ([`scx_check::orders_since`]). A kink ([`is_kink`]) is no fault. A body that is no solid, or that failed
-/// before, is not judged, as the pin judges none. Two faces that only touch pass, as in the
-/// pin. A question about a face of the edit that is not settled leaves the body standing, owing
-/// [`Owed::EditPairs`]; one the budget cut short ends the edit as out of work. The work is
-/// charged to `budget`, the edit's.
-// perf: a check of the result for each net edit of a solid (PF5257, PF6870), as the pin runs
-// two, of the body and of its result; the body's own only where the result has a fault.
+/// have changed. They are asked proving in every mode, so that a refusal never stands on a
+/// sample (the faces' order at an edge read at one point of it) and nothing open is filed out
+/// of sight. A kink ([`is_kink`]) is no fault. A body that is no solid, or that failed before,
+/// is not judged, as the pin judges none. Two faces that only touch pass, as in the pin.
+///
+/// The body stands, owing [`Owed::EditPairs`], where a question about a face of the edit is not
+/// settled, and where the result has a fault that the check of the body before does not settle
+/// it was free of ([`settled_before`]). Either check cut short by the budget ends the edit as
+/// out of work, before any fault is named. The work is charged to `budget`, the edit's.
+// perf: a proving check of the result for each net edit of a solid (PF5257, PF6870), as the pin
+// runs two, of the body and of its result; the body's own only where the result has a fault.
 pub(super) fn stays_solid(
     body: &Brep,
     made: &Brep,
@@ -170,40 +236,26 @@ pub(super) fn stays_solid(
     if !body.regions().any(scx_brep::Region::is_solid) {
         return Ok(());
     }
-    let limit = budget.remaining();
-    let mut found = cx
-        .metered(budget, |cx| {
-            check_since(made, body, &[], cx, Scope::Feature)
-        })
-        .map_err(cut_short)?;
-    if !cx.proves() {
-        // The check read each edge's order at one point; a face pushed past its edge partway
-        // along is out of order elsewhere on it.
-        let (list, open) = cx
-            .metered(budget, |cx| orders_since(made, body, cx))
-            .map_err(cut_short)?;
-        found.list.extend(list);
-        found.undecided.extend(open);
-    }
-    if let Some(&fault) = found.list.iter().find(|f| !is_kink(f)) {
-        let before = cx
-            .metered(budget, |cx| check(body, cx, Scope::Full))
-            .map_err(cut_short)?;
+    let found = asked(budget, cx, |cx| {
+        check_since(made, body, &[], cx, Scope::Feature)
+    })?;
+    let mut faults = found.list.iter().filter(|f| !is_kink(f)).peekable();
+    let mut open = false;
+    if faults.peek().is_some() {
+        let before = asked(budget, cx, |cx| check(body, cx, Scope::Full))?;
         if before.list.iter().all(is_kink) {
-            return Err(refusal(&fault).into());
+            if let Some(f) = faults.find(|f| settled_before(body, &before, f)) {
+                return Err(refusal(f).into());
+            }
+            open = true;
         }
-        return Ok(());
     }
-    if found.ran_short() || budget.remaining() == 0 {
-        return Err(spent(limit));
-    }
-    // The check owes each face of a pair it could not settle, and each of a pair of two faces
-    // the edit left as they were: only the first are the edit's.
     let touched: BTreeSet<FaceId> = scx_check::faces_since(made, body).into_iter().collect();
-    let owed = found.unchecked.iter().any(|(at, owed)| {
-        *owed == Owed::CrossPairs && matches!(at, Entity::Face(f) if touched.contains(f))
-    });
-    if owed || !found.undecided.is_empty() {
+    open |= found
+        .undecided
+        .iter()
+        .any(|u| !faces_at(made, u.sites()).is_disjoint(&touched));
+    if open {
         cx.scratch.owe(Owed::EditPairs, None);
     }
     Ok(())
