@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, Tool, boolean, split};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, PartError, UseGeom, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
@@ -80,8 +80,9 @@ pub enum CappedFootError {
     Split(BooleanError),
     /// None of the fill lies under the top.
     NoneUnder,
-    /// The part of the fill under the top was not taken.
-    Under(PartError),
+    /// The part of the fill under the top was not taken ([`Brep::part`]), by the kind of its
+    /// failure.
+    Under(ErrorKind),
     /// The fill was not united with the body.
     Union(BooleanError),
     /// The union has no face on a round.
@@ -120,7 +121,7 @@ impl CappedFootError {
             }
             Self::Region(e) => e.kind(),
             Self::Split(e) | Self::Union(e) => e.kind(),
-            Self::Under(e) => e.kind(),
+            Self::Under(kind) => *kind,
             Self::NoneUnder | Self::NoRound => ErrorKind::Defect,
         }
     }
@@ -153,7 +154,7 @@ impl core::fmt::Display for CappedFootError {
             Self::Region(e) => write!(f, "the fill is not written: {e}"),
             Self::Split(e) => write!(f, "the fill is not split by the top: {e}"),
             Self::NoneUnder => write!(f, "none of the fill lies under the top"),
-            Self::Under(e) => write!(f, "the fill under the top is not taken: {e}"),
+            Self::Under(_) => write!(f, "the fill under the top is not taken"),
             Self::Union(e) => write!(f, "the fill is not united with the body: {e}"),
             Self::NoRound => write!(f, "the union has no face on a round"),
         }
@@ -168,11 +169,11 @@ impl scx_brep::Located for CappedFootError {
             Self::Mitre { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::Region(c0) => c0.loci(),
             Self::Split(c0) | Self::Union(c0) => c0.loci(),
-            Self::Under(c0) => c0.loci(),
             Self::Rounds
             | Self::Occupied
             | Self::Shape { .. }
             | Self::NoneUnder
+            | Self::Under(_)
             | Self::NoRound => Vec::new(),
         }
     }
@@ -330,6 +331,21 @@ impl<E: Into<InsertError>> From<E> for Halt {
 }
 
 impl Halt {
+    /// The blend's refusal on the boss standing on `base`.
+    fn refusal(self, base: FaceId) -> InsertError {
+        let cause = match self {
+            Self::End(e) => return e,
+            Self::No(cause) => cause,
+            Self::Not => CappedFootError::Shape {
+                part: FootPart::default(),
+            },
+        };
+        InsertError::CappedFoot {
+            face: base,
+            cause: Box::new(cause),
+        }
+    }
+
     /// A step with no answer while `part` was laid out.
     fn laid(self, part: FootPart) -> Self {
         match self {
@@ -544,13 +560,9 @@ pub(crate) fn capped_foot(
     };
     match fill(body, asks, &foot, top, opts, budget, cx) {
         Ok(made) => Ok(Some(made)),
-        Err(Halt::End(e)) => Err(e),
-        Err(Halt::No(cause)) => {
+        Err(h) => {
             cx.stop.check()?;
-            Err(InsertError::CappedFoot {
-                face: foot.base,
-                cause: Box::new(cause),
-            })
+            Err(h.refusal(foot.base))
         }
     }
 }
@@ -679,7 +691,7 @@ fn fill(
         .done
         .body
         .part(under, cx.doc)
-        .map_err(|e| Halt::No(CappedFootError::Under(e)))?;
+        .map_err(|e| Halt::No(CappedFootError::Under(e.kind())))?;
     owner.retain(|f, _| part.face(*f).is_some());
     // every other face of the part goes to the round beside it
     let mut others = BTreeMap::new();
