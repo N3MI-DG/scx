@@ -142548,3 +142548,52 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## check-overlap-1 and -2 as built (12-22): PF6521, two edges a rounding out of line lie along each other
+
+**The report.** The case lab's cylinder_out_of_nowhere `f1_5_f2_30_nurbs` (a round's rail on the end cap's
+far edge, the edge still whole behind it: a spike 20 mm long) read `EdgesOverlap` under Prove and clean of
+findings under Sample; `none_f2_30_nurbs`, the same fault, read it under both.
+
+**Cause.** Not the check's mode: `loops::run` has no fork, and either body gives one answer under Prove and
+Sample. The two modes build two bodies. Sample's rail is one cubic whose poles are 1.4e-14 off the line at
+one end, Prove's a piecewise one with no lean. `Pair::overlap` proves the run on both (gap at most 7.5e-13,
+length 20, `same` 1e-5), and then `Pair::parts` (PF1693) drops a run from a shared vertex that the crossing
+rules read clear. On Sample's body the slope of the gap is enclosed in [1.33e-16, 1.93e-16], one sign, so the
+window is monotone and `Clear`, a tangent contact; on Prove's it holds zero, so the overlap stands.
+
+**Fix (scx-check `loops.rs`), check-overlap-2.** A run is read on past each end that only one of the two edges
+has (`Pair::past`, `Pair::onward`): along the face's own boundary, both edges as trimmed, from edge to edge.
+
+- The boundary turns there (`Pair::turn`: the sine between the two directions, enclosed, is past twice each edge's
+  recorded accuracy over its size, 1e-9 at least; an edge no longer than that is passed over): the run ends with the edges within reach. The overlap, however
+  they lean and however large the face.
+- It goes on until a window has the gap's slope clear of zero and the gap past the reach: they part. A contact where
+  the crossing rules read the run clear and the gap changes over it by more than 64 units in the last place of the
+  coordinates; undecided at the run's end otherwise.
+- It goes on to a vertex both have: the overlap, or undecided (`Contact`) where the run is clear of zero as above.
+- None proved, or the pair's budget is out: undecided at the run's end.
+
+No face size and no mean rate enters. The first version asked for a mean rate across the face: a wider face cleared the
+same spike, and a second vertex on a touching circle made an overlap of the touch (t2's review, 12-22). A run with
+neither end shared (the middle piece of a circle split twice by its touch) is read on both ways by the same rule.
+
+**What it cannot tell.** A run that lies along the side by more than a rounding (1e-9 over 20 mm), goes on without a
+turn and leaves is a contact, as it is where no vertex splits it. A turn smaller than the edges' recorded accuracies
+leave open is read as none.
+
+**Tests.** scx-check `loops_cross`: the spike at face widths 40, 100 and 200; a plate's straight side, a round wall's
+ruling and an arc, each run back along over 0.5 to 50 mm by an edge 0 to 1e-8 out of line, straight or bent, either way;
+the control leaves by more than a reach. Two expectations of the first version changed from clean to an overlap: 5e-6
+out over 0.5 mm and then a sharp turn. A circle of radius 1000 that touches the side, split at 0.011 to 5 mm from the
+touch, once and six times: clean, as whole. A run on the side to a rounding that goes on and rounds away: undecided at
+its end. scx-repair `truths::a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth` finds 3 where it
+found 1: the healed box's two three-edged sides, 2e-4 wide at most with edges reaching 1e-3, whose long edges the check
+had already found along each other before the heal. The body was not clean before either.
+scx-blend `arm_foot_corner::a_corner_round_whose_rail_meets_the_top_next_to_w_has_no_crossing_loops`: up to about 1.5e-2 past
+the radius where the rail meets the top at W, the cap edge between them is tangent at one end to the edge it borders on each of
+two faces, turns square away at the other, and lies within reach all along (3.9e-6 at 1e-2 long): two overlaps where the
+check was clean. The body and its volume are the pin's, and still no crossing.
+
+retries: none. slow-downs: none; a Full check of the two bodies costs 1.431G instructions for 1.433G before
+under Sample, 1.533G for 1.534G under Prove. sampled: none.
