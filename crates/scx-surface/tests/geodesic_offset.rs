@@ -343,14 +343,10 @@ fn a_geodesic_from_the_seam_reads_the_pieces_across_it() {
     }
 }
 
-/// A flat strip run on by a quarter cylinder of radius 10 tangent to it along y = 0 (one net,
-/// the join a knot line across which the second derivatives jump), and a line that lies `1e-11`
-/// short of the join, as a fitted edge's feet do: offset 5 up the cylinder it is the ruling
-/// turned `5 / 10` round it, offset 5 back over the strip the line at y = -5. Started behind the
-/// join, the first Runge-Kutta stage of the shot up the cylinder read the strip's zero second
-/// derivatives, and no step count settled it (row `PF6493`).
-#[test]
-fn an_edge_a_rounding_short_of_a_joint_starts_on_it() {
+/// A flat strip `x` 0..8, `y` -10..0 run on by a quarter cylinder of radius 10 tangent to it
+/// along y = 0, one net: across the join, a knot line, the second derivatives jump, and the
+/// speed across it goes from 10 to `10 sqrt 2`.
+fn strip_and_quarter() -> Surface {
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let row = [
         ([-10.0, 0.0], 1.0),
@@ -371,28 +367,79 @@ fn an_edge_a_rounding_short_of_a_joint_starts_on_it() {
         Some(scx_nurbs_surface::Net::new(2, 5, weights).unwrap()),
     )
     .unwrap();
-    let dom = net.domain();
-    let s = Surface::Nurbs(std::sync::Arc::new(net));
-    let at = |x: f64| Point3::new(x, -1e-11, 0.0);
-    let line: Curve = Line::through(at(0.0), at(8.0)).unwrap().into();
-    let over = Extent1d::new(0.0, 1.0).unwrap();
-    let mut far = Vec::new();
-    for side in [Side::Left, Side::Right] {
-        let o = offset(&s, &dom, &line, over, 5.0, side, 1e-7).unwrap();
-        sampled(&o);
-        assert!(o.worst.mm() <= 1e-7, "{o:?}");
-        let up = o.curve.point(0.5).z > 1.0;
-        let want = if up {
-            [10.0 * 0.5f64.sin(), 10.0 * (1.0 - 0.5f64.cos())]
-        } else {
-            [-5.0, 0.0]
-        };
-        for p in along(&o, over) {
-            assert!((p.y - want[0]).hypot(p.z - want[1]) <= 1e-7, "{p:?}");
-        }
-        far.push(up);
+    Surface::Nurbs(std::sync::Arc::new(net))
+}
+
+/// `[y, z]` at the signed length `d` from the join of [`strip_and_quarter`], up its cylinder.
+fn from_the_join(d: f64) -> [f64; 2] {
+    if d > 0.0 {
+        [10.0 * (d / 10.0).sin(), 10.0 * (1.0 - (d / 10.0).cos())]
+    } else {
+        [d, 0.0]
     }
-    assert!(far[0] != far[1]);
+}
+
+/// Lines beside the join of [`strip_and_quarter`], offset 5 to either side: the ruling, or the
+/// line of the strip, 5 from the line along the section, whether it starts on the join, a
+/// rounding to either side of it (as a fitted edge's feet do) or runs across it. Started behind
+/// the join, the first Runge-Kutta stage of the shot up the cylinder read the strip's zero
+/// second derivatives, and no step count settled it; its direction read on the other piece, or
+/// carried across the join in the parameters, made it `sqrt 2` too long or too short (row
+/// `PF6493`).
+#[test]
+fn an_offset_from_or_across_a_joint_is_the_distance() {
+    let s = strip_and_quarter();
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for from in [0.0, -1e-11, 1e-11, -3.0, 2.0] {
+        let at = |x: f64| {
+            let [y, z] = from_the_join(from);
+            Point3::new(x, y, z)
+        };
+        let line: Curve = Line::through(at(0.0), at(8.0)).unwrap().into();
+        let mut far = Vec::new();
+        for side in [Side::Left, Side::Right] {
+            let o = offset(&s, &dom, &line, over, 5.0, side, 1e-7).unwrap();
+            sampled(&o);
+            assert!(o.worst.mm() <= 1e-7, "{from}: {o:?}");
+            let up = o.curve.point(0.5).y > at(0.0).y;
+            let want = from_the_join(if up { from + 5.0 } else { from - 5.0 });
+            for p in along(&o, over) {
+                let off = (p.y - want[0]).hypot(p.z - want[1]);
+                assert!(off <= 1e-7, "{from} {side:?}: {p:?} off {off:e}");
+            }
+            far.push(up);
+        }
+        assert!(far[0] != far[1], "{from}");
+    }
+}
+
+/// A geodesic of length 5 from a point on the join of [`strip_and_quarter`], or a rounding to
+/// either side of it, square to the join: up the cylinder and back over the strip (row
+/// `PF6493`).
+#[test]
+fn a_geodesic_from_a_joint_is_as_long_as_asked() {
+    let s = strip_and_quarter();
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+    for y in [0.0, -1e-11, 1e-11] {
+        for d in [5.0, -5.0_f64] {
+            let g = geodesic_from(
+                &s,
+                &dom,
+                Point3::new(4.0, y, 0.0),
+                Vec3::new(0.0, d, 0.0),
+                Length::from_mm(5.0),
+                Length::from_mm(1e-7),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let p = g.curve.point(5.0);
+            let want = from_the_join(d);
+            let off = (p.y - want[0]).hypot(p.z - want[1]).hypot(p.x - 4.0);
+            assert!(off <= 2e-7, "{y:e} {d}: {p:?} off {off:e}");
+        }
+    }
 }
 
 /// Pin `an_offset_winding_too_often_round_a_cylinder_is_refused`: a line up a cylinder of

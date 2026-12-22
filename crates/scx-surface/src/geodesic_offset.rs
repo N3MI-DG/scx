@@ -378,6 +378,7 @@ pub fn geodesic_from(
         Inversion::Inside(f) => f.at,
         Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
     };
+    let uv = shoot.on_break(uv)?;
     let d = shoot.derivs(uv, (0.0, 0.0))?;
     let n: Vec3 =
         d.su.cross(d.sv)
@@ -388,8 +389,7 @@ pub fn geodesic_from(
         .normalized()
         .ok_or(GeodesicOffsetError::NoTangent)?
         .into();
-    let (a, b) = Shoot::parameter_direction(&d, along)?;
-    let start = [uv.x, uv.y, a, b];
+    let start = shoot.leaving_along(uv, &d, along)?;
     let first = d.p;
     // the length on the surface: all of it, or up to the side it meets
     let mut ask = length;
@@ -1006,6 +1006,7 @@ impl Shoot<'_> {
                 if let Some(x) = s.get_mut(axis) {
                     *x = at;
                 }
+                s = self.on_next_piece(s)?;
                 left -= cut;
                 ran += cut;
             } else if out {
@@ -1067,6 +1068,45 @@ impl Shoot<'_> {
         ))
     }
 
+    /// The state of a geodesic leaving `uv` along the unit tangent `w`, `d` the derivatives read
+    /// there on one side: its parameter direction on the piece it runs into, whose first
+    /// derivatives differ from the other's at a joint only tangent (a strip run on by an arc at
+    /// another speed).
+    fn leaving_along(
+        &self,
+        uv: Point2,
+        d: &Derivs,
+        w: Vec3,
+    ) -> Result<[f64; 4], GeodesicOffsetError> {
+        let along = Self::parameter_direction(d, w)?;
+        let ahead = self.derivs(uv, along)?;
+        let (a, b) = if ahead.su == d.su && ahead.sv == d.sv {
+            along
+        } else {
+            Self::parameter_direction(&ahead, w)?
+        };
+        Ok([uv.x, uv.y, a, b])
+    }
+
+    /// State `s` on a break, its parameter direction read again on the piece it runs into: the
+    /// geodesic keeps its direction in space across the joint, and its parameters' rates change
+    /// with the surface's speed where the joint is only tangent. The state itself where the
+    /// first derivatives are the same on both sides.
+    // perf: two surface jets per break crossed.
+    fn on_next_piece(&self, s: [f64; 4]) -> Result<[f64; 4], GeodesicOffsetError> {
+        let [u, v, a, b] = s;
+        let Some(at) = self.inside(Point2::new(u, v)) else {
+            return Ok(s);
+        };
+        let behind = self.derivs(at, (-a, -b))?;
+        let ahead = self.derivs(at, (a, b))?;
+        if behind.su == ahead.su && behind.sv == ahead.sv {
+            return Ok(s);
+        }
+        let (a, b) = Self::parameter_direction(&ahead, behind.su * a + behind.sv * b)?;
+        Ok([u, v, a, b])
+    }
+
     /// The end of the geodesic of length `distance` leaving the curve at its parameter `t`,
     /// square to it, to the side asked, and the curve's unit tangent in the surface carried
     /// along the geodesic to that end (the offset's own direction there, in the tangent plane
@@ -1101,8 +1141,7 @@ impl Shoot<'_> {
             Side::Left => across,
             Side::Right => -across,
         };
-        let (a, b) = Self::parameter_direction(&d, w)?;
-        let start = [foot.x, foot.y, a, b];
+        let start = self.leaving_along(foot, &d, w)?;
         let mut steps = FIRST_STEPS;
         let mut last = self.derivs(self.integrate(start, steps)?.0, (0.0, 0.0))?.p;
         while steps < MAX_STEPS {
