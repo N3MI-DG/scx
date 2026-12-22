@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! The build's edges and vertices with an index by id: a face's boundary is read edge by edge
 //! and vertex by vertex, so a search of the lists for each would make reading the faces
 //! quadratic in the body's edges. Every change goes through these types, so the index cannot
