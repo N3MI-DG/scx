@@ -151,13 +151,18 @@ fn swung(f: &Frame, section: Vec<Segment>, turn: Turn) -> Brep {
     })
 }
 
+/// The body `piece` makes along `path`, its joints turned from +x, as SolidCraft turns them.
 fn drawn(piece: Piece, path: &Path) -> Brep {
+    turned_from([1.0, 0.0], piece, path)
+}
+
+/// [`drawn`], each joint's section turned from the direction `[x, y]`: where its seam lies.
+fn turned_from([x, y]: [f64; 2], piece: Piece, path: &Path) -> Brep {
     let mut bodies: Vec<Brep> = path
         .joints
         .iter()
-        .map(|&[x, y]| {
-            // turned from +x, as SolidCraft turns it
-            let f = frame([x, y, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        .map(|&[a, b]| {
+            let f = frame([a, b, 0.0], [y, -x, 0.0], [x, y, 0.0]);
             swung(&f, piece.section(0.0, false), Turn::Full)
         })
         .collect();
@@ -238,6 +243,28 @@ fn a_fusion_seam_runs_its_spot_along_lines_and_arcs() {
         arc: Some(([0.0; 2], [1.0, 0.0], 1.55, PI)),
     };
     runs("tight arc", &tight, 1.55 * PI);
+}
+
+/// The root of the straight seam with its end caps turned from +y or -y: each cap's seam runs
+/// from the pole down the plane the straight run ends in, along that run's end face.
+#[test]
+#[ignore = "refused Unsupported(PoleEdgeAlong): a pole's seam edge along the other body's end face"]
+fn a_fusion_seam_s_cap_may_have_its_seam_across_the_path() {
+    let path = Path {
+        joints: vec![[0.0; 2], [20.0, 0.0]],
+        legs: vec![[[0.0; 2], [20.0, 0.0]]],
+        arc: None,
+    };
+    for from in [[0.0, 1.0], [0.0, -1.0]] {
+        for tapered in [false, true] {
+            for piece in pieces(tapered, 1.0) {
+                let case = format!("from {from:?}, {piece:?}");
+                let body = turned_from(from, piece, &path);
+                sound(&case, &body);
+                near(&case, vol(&body), piece.volume(20.0), 1e-9);
+            }
+        }
+    }
 }
 
 /// `a_sharp_corner_builds_with_a_notice`: at a half width `p` the path 10 and 10 long covers
