@@ -17,7 +17,7 @@ use scx_brep::op::{Removal, Removed};
 use scx_brep::{Brep, Draft, EdgeId, FinishCause, GeometryCause, StructureCause, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::hash::Rng;
-use scx_record::{Limits, ReadCause, ReadError, decode, encode, write_text};
+use scx_record::{Limits, ReadCause, ReadError, WrittenBy, decode, encode, write_text};
 use scx_testkit::bodies::Kind;
 
 mod common;
@@ -720,4 +720,41 @@ fn a_claim_that_the_sides_hold_is_proved_on_read() {
         dec(&bytes[..bytes.len() - 1]).unwrap_err().cause,
         ReadCause::Truncated
     );
+}
+
+/// Rows `PF6359`, `PF6768`: who wrote a record decides nothing of a body's sides. A body whose
+/// sides hold and one that claims nothing read the same with the writer stated and not; the
+/// inside-out twin that claims them is refused either way, in both encodings, and so is its
+/// record as version 25 wrote it.
+#[test]
+fn the_writer_decides_nothing_of_a_bodys_sides() {
+    let read = |bytes: &[u8], text: &str| {
+        [WrittenBy::Unstated, WrittenBy::ScxMain].map(|by| {
+            [
+                scx_record::decode_written_by(bytes, &doc(), Limits::default(), by),
+                scx_record::read_text_written_by(text, &doc(), Limits::default(), by),
+            ]
+        })
+    };
+    let held = body(Kind::Block, 1, 1);
+    let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+    for (b, hold) in [(&held, true), (&twin, false)] {
+        let (bytes, text) = (encode(b).unwrap(), write_text(b).unwrap());
+        for back in read(&bytes, &text).into_iter().flatten() {
+            let back = back.unwrap();
+            assert_eq!(back.sides_hold(), hold);
+            assert_eq!(encode(&back).unwrap(), bytes);
+        }
+    }
+    let mut claims = encode(&twin).unwrap();
+    *claims.last_mut().unwrap() = 1;
+    let text = write_text(&twin).unwrap();
+    let claims_text = format!("{}true\n", text.strip_suffix("false\n").unwrap());
+    let old = common::as_version(&claims, 25);
+    let old_text = common::as_version_text(&claims_text, 25);
+    for (bytes, text) in [(claims, claims_text), (old, old_text)] {
+        for back in read(&bytes, &text).into_iter().flatten() {
+            assert!(is_orientation(&invalid(back)));
+        }
+    }
 }
