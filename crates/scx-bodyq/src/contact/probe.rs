@@ -142,21 +142,23 @@ pub fn curve_contact(
         }
     }
     // the faces' edges, less those asked for already
-    let rims_b: Vec<Part<'_>> = rims(body, Some(faces))
-        .into_iter()
-        .filter(|p| match p {
-            Part::Piece(super::Piece {
-                of: Of::Edge(e), ..
-            }) => listed.binary_search(&e.id()).is_err(),
-            _ => true,
-        })
-        .collect();
+    let rims_b = || {
+        rims(body, Some(faces))
+            .into_iter()
+            .filter(|p| match p {
+                Part::Piece(super::Piece {
+                    of: Of::Edge(e), ..
+                }) => listed.binary_search(&e.id()).is_err(),
+                _ => true,
+            })
+            .collect()
+    };
     search(
         None,
         body,
         &[Part::Piece(probe)],
         &tops_b,
-        &[],
+        &Vec::new,
         &rims_b,
         aim,
         budget,
