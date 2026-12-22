@@ -102,7 +102,11 @@ fn capped(w: f64, d: f64, r: f64, truth: f64, proofs: Proofs) {
 /// quadrature (as the analytic body's rows `PF6346` and `PF5763` take it).
 #[test]
 fn a_foot_round_on_nets_past_a_low_box_s_top_is_capped_by_it() {
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        capped(2.0, 8.0, 1.0, 4204.226_831_932_7, proofs);
-    }
+    capped(2.0, 8.0, 1.0, 4204.226_831_932_7, Proofs::Sample);
+}
+
+/// The same under Prove.
+#[test]
+fn a_foot_round_on_nets_past_a_low_box_s_top_is_capped_by_it_in_prove() {
+    capped(2.0, 8.0, 1.0, 4204.226_831_932_7, Proofs::Prove);
 }

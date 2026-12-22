@@ -166,6 +166,7 @@ pub(crate) fn fronted_region(
 }
 
 /// How a region's faces are turned: away from a point inside, or as given.
+#[derive(Clone, Copy)]
 enum Fronts<'a> {
     Off(Point3),
     Given(&'a [Sense]),

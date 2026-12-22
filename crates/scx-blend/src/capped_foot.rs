@@ -45,8 +45,8 @@ use crate::{
 /// The steps a rail's crossing of an upright is bisected in: past the last bit of a double.
 const HALVINGS: usize = 80;
 
-/// The samples a pcurve's uv box is read at.
-const BOX_SAMPLES: usize = 64;
+/// The pieces a pcurve is enclosed in for its uv box.
+const BOX_PIECES: usize = 16;
 
 /// The boss read from the body ([`read`]).
 struct Foot {
@@ -255,9 +255,12 @@ impl Draft {
     }
 }
 
+/// An end of a round: its vertex, the rib it shares there, and its cut by a wall with that wall.
+type Ended<'a> = (VertexId, &'a Rib, Option<(&'a Rib, FaceId)>);
+
 /// The rib a round shares with its neighbour at an end, and its cut by the shorter round's
 /// wall there, if any, with that wall.
-fn ribs(end: &FaceEnd) -> Option<(VertexId, &Rib, Option<(&Rib, FaceId)>)> {
+fn ribs(end: &FaceEnd) -> Option<Ended<'_>> {
     match end {
         FaceEnd::Join { vertex, rib } | FaceEnd::Rounded { vertex, rib, .. } => {
             Some((*vertex, rib, None))
@@ -268,7 +271,10 @@ fn ribs(end: &FaceEnd) -> Option<(VertexId, &Rib, Option<(&Rib, FaceId)>)> {
             face,
             gap: None,
             ..
-        } => Some((*vertex, &ribs[0], Some((&ribs[1], *face)))),
+        } => {
+            let [mitre, cut] = &**ribs;
+            Some((*vertex, mitre, Some((cut, *face))))
+        }
         _ => None,
     }
 }
@@ -280,7 +286,7 @@ fn outward(body: &Brep, f: FaceId) -> Option<Sense> {
     let solid = |s| {
         body.shell(s)
             .and_then(|s| body.region(s.record().region))
-            .is_some_and(|r| r.is_solid())
+            .is_some_and(scx_brep::Region::is_solid)
     };
     match (solid(front), solid(back)) {
         (false, true) => Some(Sense::Forward),
@@ -307,19 +313,20 @@ fn held(s: &Surface, on: &[(Curve2, Extent1d)], tol: f64) -> Option<Surface> {
     (bound <= tol).then(|| Surface::Nurbs(Arc::new(grown)))
 }
 
-/// A box about `c` over `o`, from its samples, grown by the widest step between two of them.
+/// A box that holds `c` over `o`: the union of its enclosures over [`BOX_PIECES`] pieces.
 fn uv_box(c: &Curve2, o: Extent1d) -> Option<Extent2d> {
-    let at = |k: usize| c.point(o.min() + o.length() * k as f64 / BOX_SAMPLES as f64);
-    let (mut lo, mut hi, mut step) = (at(0), at(0), 0.0_f64);
-    let mut last = at(0);
-    for k in 1..=BOX_SAMPLES {
-        let q = at(k);
-        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
-        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
-        step = step.max((q - last).length());
-        last = q;
-    }
-    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)?.expanded(step)
+    let at = |k: usize| {
+        if k == BOX_PIECES {
+            o.max()
+        } else {
+            o.min() + o.length() * k as f64 / BOX_PIECES as f64
+        }
+    };
+    let piece = |k: usize| {
+        let e = c.enclose_over(at(k), at(k + 1));
+        Extent2d::from_bounds(e.x.lo, e.y.lo, e.x.hi, e.y.hi)
+    };
+    (1..BOX_PIECES).try_fold(piece(0)?, |b, k| Some(b.union(piece(k)?)))
 }
 
 /// A rail's record: certified, or what the round's rails owe.
@@ -432,8 +439,8 @@ fn fill(
         .chains()
         .iter()
         .filter_map(|c| c.trace())
-        .flat_map(|t| t.runs())
-        .map(|r| r.bound())
+        .flat_map(crate::Trace::runs)
+        .map(crate::Run::bound)
         .fold(0.0, f64::max);
     let reach = crate::insert::vertex_reach(tol, bound);
     for c in &turns {
@@ -775,7 +782,7 @@ fn write(
         }
         // the round's front looks away from the fill: from its middle, away from the edge
         let mid = f.rails()[0].over().mid();
-        let across = [0, 1].map(|j| f.rails()[j].on_blend().point(mid));
+        let across = f.rails().each_ref().map(|r| r.on_blend().point(mid));
         let uv = across[0] + (across[1] - across[0]) * 0.5;
         let above = [scx_nurbs::Approach::Above; 2];
         let n = Vec3::from(some(f.surface().normal(uv, above))?);
@@ -858,11 +865,15 @@ fn write(
                 continue;
             }
             let rail = some(railed.get(&(*edge, *face)))?;
-            let cut = all.iter().flatten().flat_map(|f| f.ends()).find_map(|e| {
-                let (u, _, cut) = ribs(e)?;
-                let (cut, on) = cut?;
-                (u == *v && on == *wall).then_some(cut)
-            });
+            let cut = all
+                .iter()
+                .flatten()
+                .flat_map(BlendFace::ends)
+                .find_map(|e| {
+                    let (u, _, cut) = ribs(e)?;
+                    let (cut, on) = cut?;
+                    (u == *v && on == *wall).then_some(cut)
+                });
             let cut = some(cut)?;
             let sides = vec![
                 (*piece, rail.on_support.clone(), rail.bound.clone()),
