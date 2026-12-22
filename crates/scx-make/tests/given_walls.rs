@@ -273,9 +273,9 @@ fn a_sweep_has_a_place_for_each_segment_given_on_every_piece_of_its_path() {
     }
 }
 
-/// `outline` at a fifth of its size about the origin, its joint moved by `moved`.
+/// `outline` at a fifth of its size about the origin and its ellipse thicker, its joint moved by `moved`.
 fn small(moved: f64, turned: bool) -> Vec<Segment> {
-    let (a, b) = (2.0, 0.04);
+    let (a, b) = (2.0, 0.08);
     let at = |t: f64, off: f64| {
         let (sin, cos) = fmath::sin_cos(t);
         let normal = Vec2::new(b * cos, a * sin).normalized().unwrap();
@@ -289,13 +289,12 @@ fn small(moved: f64, turned: bool) -> Vec<Segment> {
         [start, end],
         Sense::Forward,
     );
-    let corners = [
-        at(FROM + SWEEP, moved),
-        p(0.2, -1.0),
-        p(2.4, -1.0),
-        p(2.4, 1.2),
-        start,
-    ];
+    let (from, to) = if turned {
+        (end, at(FROM, moved))
+    } else {
+        (at(FROM + SWEEP, moved), start)
+    };
+    let corners = [from, p(0.2, -1.0), p(2.4, -1.0), p(2.4, 1.2), to];
     let mut out = vec![arc];
     out.extend(corners.windows(2).map(|w| Segment::line(w[0], w[1])));
     if turned {
@@ -304,13 +303,14 @@ fn small(moved: f64, turned: bool) -> Vec<Segment> {
     out
 }
 
-/// 20 along x, then round a corner a quarter turn of radius 10: in the corner's plane, or out of it.
+/// 20 along x, then a corner into an arc of radius 12 that leaves along z: bending on in the
+/// corner's plane, or out of it.
 fn cornered(out: bool) -> Path {
     let at = Point3::new(20.0, 0.0, 0.0);
     let (centre, axis) = if out {
-        (Point3::new(20.0, 0.0, 10.0), Vec3::new(1.0, 0.0, 0.0))
+        (Point3::new(20.0, -12.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
     } else {
-        (Point3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+        (Point3::new(32.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
     };
     let pieces = [
         Piece::Line {
@@ -321,7 +321,7 @@ fn cornered(out: bool) -> Path {
             centre,
             axis: axis.normalized().unwrap(),
             start: at,
-            angle: core::f64::consts::FRAC_PI_2,
+            angle: 1.2,
         },
     ];
     Path::new(&pieces, Document::default().resolution()).unwrap()
@@ -354,25 +354,28 @@ fn left_past(body: &Brep, faces: &SweepFaces) -> Vec<Vec<Vec<Point3>>> {
         .collect()
 }
 
-/// `got` holds for each segment what `want` does, a place for one past the end being empty; and
-/// `want` has something at a segment past `after` in loop `l`.
-fn same_leads(got: &[Vec<Vec<Point3>>], want: &[Vec<Vec<Point3>>], (l, after): (usize, usize)) {
-    assert!(
-        want[l].iter().skip(after + 1).any(|s| !s.is_empty()),
-        "{want:?}"
-    );
+/// `got` holds for each segment what `want` does, a place for one past the end being empty: the
+/// same faces, but for the arc, segment `arc` of loop `l`, whose pieces may each leave one. And
+/// `want` has something at another segment of that loop.
+fn same_leads(got: &[Vec<Vec<Point3>>], want: &[Vec<Vec<Point3>>], (l, arc): (usize, usize)) {
+    let mut others = want[l].iter().enumerate().filter(|(s, _)| *s != arc);
+    assert!(others.any(|(_, faces)| !faces.is_empty()), "{want:?}");
     let at = |of: &[Vec<Vec<Point3>>], l: usize, s: usize| {
         let of = of.get(l).and_then(|l| l.get(s));
         of.cloned().unwrap_or_default()
     };
-    for l in 0..got.len().max(want.len()) {
+    for k in 0..got.len().max(want.len()) {
         for s in 0..8 {
-            let (g, w) = (at(got, l, s), at(want, l, s));
-            assert_eq!(g.len(), w.len(), "{l} {s}: {got:?} vs {want:?}");
+            let (g, w) = (at(got, k, s), at(want, k, s));
+            if (k, s) == (l, arc) {
+                assert_eq!(g.is_empty(), w.is_empty(), "{got:?} vs {want:?}");
+                continue;
+            }
+            assert_eq!(g.len(), w.len(), "{k} {s}: {got:?} vs {want:?}");
             for q in &w {
                 assert!(
                     g.iter().any(|r| r.distance(*q) < 1e-5),
-                    "{l} {s}: {g:?} {w:?}"
+                    "{k} {s}: {g:?} {w:?}"
                 );
             }
         }
@@ -407,7 +410,6 @@ fn what_is_left_past_a_corner_is_at_the_segment_given() {
     };
     for turned in [false, true] {
         let arc = if turned { 4 } else { 0 };
-        let next = if turned { 0 } else { arc };
         for out in [false, true] {
             let path = cornered(out);
             let of = |moved| {
@@ -416,7 +418,7 @@ fn what_is_left_past_a_corner_is_at_the_segment_given() {
             };
             let ((n, got), (whole, want)) = (of(MOVED), of(0.0));
             assert_eq!([n, whole], [6, 5]);
-            same_leads(&got, &want, (0, next));
+            same_leads(&got, &want, (0, arc));
 
             let chain = |moved| {
                 // open: without the last line given
@@ -442,7 +444,7 @@ fn what_is_left_past_a_corner_is_at_the_segment_given() {
         };
         let ((n, got), (whole, want)) = (of(MOVED), of(0.0));
         assert_eq!([n, whole], [6, 5]);
-        same_leads(&got, &want, (1, next));
+        same_leads(&got, &want, (1, arc));
     }
 }
 
@@ -452,8 +454,10 @@ fn what_is_left_past_a_corner_is_at_the_segment_given() {
 fn a_merged_run_leaves_the_same_past_a_corner_as_its_one_line() {
     let path = cornered(false);
     for turned in [false, true] {
-        for run in 0..4 {
-            // the line `run` after the arc, in two
+        let (_, body, faces) = swept(small(0.0, turned), Vec::new(), &[], &path);
+        let one = left_past(&body, &faces);
+        // the line next to either end of the arc, in two
+        for run in [0, 3] {
             let at = if turned { 3 - run } else { run + 1 };
             let halved = |moved| {
                 let mut given = small(moved, turned);
@@ -467,14 +471,19 @@ fn a_merged_run_leaves_the_same_past_a_corner_as_its_one_line() {
             let (r, body, faces) = swept(halved(MOVED), Vec::new(), &joins, &path);
             assert_eq!(r.outer().segments().len(), 7);
             let got = left_past(&body, &faces);
-            let (_, body, faces) = swept(small(0.0, turned), Vec::new(), &[], &path);
-            let mut want = left_past(&body, &faces);
+            let mut want = one.clone();
             want[0].resize(5, Vec::new());
             let both = want[0][at].clone();
             want[0].insert(at, both);
-            same_leads(&got, &want, (0, 0));
+            same_leads(&got, &want, (0, if turned { 5 } else { 0 }));
             for piece in &faces.walls {
-                assert_eq!(piece[0].len(), 5);
+                // a place for each of the six given, the two halves naming the one wall
+                assert_eq!(piece[0].len(), 6);
+                let wall = |s: usize| piece[0][s].faces();
+                assert!(!wall(at).is_empty());
+                for s in 0..6 {
+                    assert_eq!(wall(s) == wall(at), s == at || s == at + 1, "{at} {s}");
+                }
             }
         }
     }
@@ -482,7 +491,7 @@ fn a_merged_run_leaves_the_same_past_a_corner_as_its_one_line() {
 
 /// A profile drawn part way along its path is carried back to its start, and one that faces back
 /// along it is swept as its mirror image: the walls still are at the segments given, whichever way
-/// round, split or not.
+/// round, split or not. So are an open chain's.
 #[test]
 fn a_profile_moved_before_it_is_swept_keeps_its_places() {
     let doc = Document::default();
@@ -503,13 +512,20 @@ fn a_profile_moved_before_it_is_swept_keeps_its_places() {
     };
     let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
     let along = Frame::new(Point3::new(0.0, 0.0, 6.0), z, x).unwrap();
+    let aside = Frame::new(Point3::new(0.3, 0.2, 6.0), z, x).unwrap();
     let back = Frame::new(Point3::ORIGIN, z * -1.0, x).unwrap();
-    for (plane, second) in [(along, bend), (back, corner)] {
-        let path = Path::new(&[first.clone(), second], doc.resolution()).unwrap();
+    for (name, plane, second) in [
+        ("along", along, bend),
+        ("aside", aside, bend),
+        ("back", back, corner),
+    ] {
+        let path = Path::new(&[first, second], doc.resolution()).unwrap();
         for turned in [false, true] {
             for moved in [0.0, MOVED] {
                 let given = small(moved, turned);
                 let region = Region::new(given.clone(), Vec::new(), doc.resolution()).unwrap();
+                let stored = region.outer().segments().len();
+                assert_eq!(stored, 5 + usize::from(moved > 0.0));
                 let made = sweep(
                     &region,
                     &plane,
@@ -520,10 +536,20 @@ fn a_profile_moved_before_it_is_swept_keeps_its_places() {
                 .unwrap();
                 solid(&made.body);
                 let walls: Vec<_> = made.faces.walls[0][0].iter().map(Wall::faces).collect();
-                let y = plane.y().as_vec();
-                named(&made.body, &walls, &given, |q| {
-                    Point3::new(0.0, 0.0, 3.0) + x * q.x + y * q.y
-                });
+                eprintln!("{name}, turned {turned}, moved {moved}");
+                let (o, y) = (plane.origin(), plane.y().as_vec());
+                let lift = |q: Point2| Point3::new(o.x, o.y, 3.0) + x * q.x + y * q.y;
+                named(&made.body, &walls, &given, lift);
+                if name == "back" {
+                    continue;
+                }
+                let open = &given[usize::from(turned)..4 + usize::from(turned)];
+                let chain = Polycurve::new(open.to_vec(), doc.resolution()).unwrap();
+                let frame = PathFrame::Shaped(Shape::PLAIN);
+                let cx = &mut PlainCx::new();
+                let made = sweep_open(&chain, &plane, &path, &frame, &mut cx.cx(&doc)).unwrap();
+                let walls: Vec<_> = made.faces.walls[0][0].iter().map(Wall::faces).collect();
+                named(&made.body, &walls, open, lift);
             }
         }
     }

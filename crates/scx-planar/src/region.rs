@@ -203,6 +203,13 @@ impl Polycurve {
         self
     }
 
+    /// The chain as if it were given the segments it holds.
+    #[must_use]
+    pub fn renumbered(mut self) -> Self {
+        self.sources = SourceMap::as_given(self.segments.len());
+        self
+    }
+
     /// Whether its last segment ends where its first starts.
     #[must_use]
     pub const fn closed(&self) -> bool {
@@ -671,6 +678,16 @@ impl Region {
             l.sources = l.sources.through(&of.sources);
         }
         self.holes_reversed = self.holes.iter().map(|h| h.sources.turned()).collect();
+        self
+    }
+
+    /// The region as if it were given the segments it holds, the way it holds them.
+    #[must_use]
+    pub fn renumbered(mut self) -> Self {
+        for l in core::iter::once(&mut self.outer).chain(&mut self.holes) {
+            l.sources = SourceMap::as_given(l.segments.len());
+        }
+        self.holes_reversed = vec![false; self.holes.len()];
         self
     }
 

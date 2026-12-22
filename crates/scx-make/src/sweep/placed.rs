@@ -268,14 +268,14 @@ fn shift(plane: &Frame, start: Point3, zone: f64) -> Result<Option<Moved>, MakeE
     }))
 }
 
-/// `region` translated in its plane by `by` (`None`: as it is).
+/// `region` translated in its plane by `by` (`None`: where it is), numbered by the segments it holds.
 ///
 /// # Errors
 ///
 /// The region's refusal of the moved loops ([`MakeError::Refused`]).
 pub(super) fn moved_region(region: &Region, by: Option<Vec2>) -> Result<Region, MakeError> {
     let Some(by) = by else {
-        return Ok(region.clone());
+        return Ok(region.clone().renumbered());
     };
     let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
     let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
@@ -289,14 +289,15 @@ pub(super) fn moved_region(region: &Region, by: Option<Vec2>) -> Result<Region, 
     moved.map_err(|e| crate::pieces::error_of_held(e.into(), region))
 }
 
-/// The chain `chain` translated in its plane by `by` (`None`: as it is).
+/// The chain `chain` translated in its plane by `by` (`None`: where it is), numbered by the segments
+/// it holds.
 ///
 /// # Errors
 ///
 /// The chain's refusal of the moved segments ([`MakeError::Refused`]).
 pub(super) fn moved_chain(chain: &Polycurve, by: Option<Vec2>) -> Result<Polycurve, MakeError> {
     let Some(by) = by else {
-        return Ok(chain.clone());
+        return Ok(chain.clone().renumbered());
     };
     let moved = chain.segments().iter().map(|s| s.translated(by)).collect();
     Ok(Polycurve::new(moved, chain.resolution())?)
