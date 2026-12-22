@@ -145999,3 +145999,16 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
+
+
+## PF6875 as built (12-22, area-revolved-knot-1): a meridian whose speed jumps at a knot offsets
+
+- A revolution whose NURBS meridian changes parametric speed at a knot (a quarter circle and an arc of 1e-3 or 1e-5 rad on
+  equal parameter spans) was refused `Undecided` at the knot: the regularity check and the fit read each piece between two
+  knots, but a piece's enclosure at its end joined the next span's derivatives, hundreds of times shorter.
+- Now a piece reads its own knot span alone (`NurbsCurve::point_within`, `Profile::point_within`, `Meridian::factors`). The
+  pin's `SurfOfRevolution::create_offset_surface` builds all of these inputs; its result's accuracy was not measured.
+- Test `a_meridian_whose_speed_jumps_at_a_knot_offsets_to_its_torus`: turns 1e-1, 1e-3, 1e-5, offsets 0.5 and -0.5, asked 5e-6,
+  against the torus point at the same `uv`, both sides of the knot, within the offset's own bound.
+- sampled: none. retries: none. slow-downs: where main builds too, 1 to 7% cheaper; the refused cases now cost their fit,
+  2.5 to 3.8 G instructions, against the pin's 1 M.

@@ -14,7 +14,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::{cos as cos_of, sin_cos, tan};
+use scx_num::fmath::{cos as cos_of, hypot, sin_cos, tan};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -250,7 +250,7 @@ fn an_offset_from_the_axis_back_to_it_is_cut_at_its_second_crossing() {
     )
     .unwrap();
     let s = revolution(&g);
-    let speed = |t: f64| scx_num::fmath::hypot(8.0 - 16.0 * t, 16.0 * t);
+    let speed = |t: f64| hypot(8.0 - 16.0 * t, 16.0 * t);
     let (mut lo, mut hi) = (0.5_f64, 1.0_f64);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
@@ -306,7 +306,7 @@ fn an_offset_from_apex_to_apex_is_cut_short_of_both() {
         None,
     )
     .unwrap();
-    let speed = |t: f64| scx_num::fmath::hypot(8.0 - 16.0 * t, 8.0);
+    let speed = |t: f64| hypot(8.0 - 16.0 * t, 8.0);
     let (mut lo, mut hi) = (0.0_f64, 0.5_f64);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
@@ -326,7 +326,7 @@ fn an_offset_from_apex_to_apex_is_cut_short_of_both() {
     );
     for v in [a, b] {
         let p = Point3::from_array(m.point_over(v, Approach::Above));
-        assert!(scx_num::fmath::hypot(p.x, p.y) <= 1e-9, "{v}: {p:?}");
+        assert!(hypot(p.x, p.y) <= 1e-9, "{v}: {p:?}");
     }
 }
 
@@ -360,13 +360,13 @@ fn a_barrel_moved_in_past_the_axis_is_cut_at_both_crossings() {
     let half = 44.0_f64.sqrt();
     for (v, z) in [(a, z0 - half), (b, z0 + half)] {
         let p = Point3::from_array(m.point_over(v, Approach::Above));
-        assert!(scx_num::fmath::hypot(p.x, p.y) <= 1e-9, "{v}: {p:?}");
+        assert!(hypot(p.x, p.y) <= 1e-9, "{v}: {p:?}");
         assert!((p.z - z).abs() <= 1e-6, "{v}: {p:?} vs {z}");
     }
     for k in 0..=32 {
         let v = a + (b - a) * f64::from(k) / 32.0;
         let p = Point3::from_array(m.point_over(v, Approach::Above));
-        let r = scx_num::fmath::hypot(p.x - c, p.z - z0);
+        let r = hypot(p.x - c, p.z - z0);
         assert!((r - 12.0).abs() <= made.bound + 1e-9, "{v}: {p:?}");
         assert!(p.x >= -1e-9, "{v}: {p:?}");
     }
@@ -826,7 +826,7 @@ fn a_circle_generator_offsets_to_its_torus() {
             for v in samples() {
                 let p = off.surface.point(Point2::new(u, v));
                 let rho = (p.x * p.x + p.y * p.y).sqrt();
-                let gap = (scx_num::fmath::hypot(rho - 10.0, p.z) - (2.0 + d)).abs();
+                let gap = (hypot(rho - 10.0, p.z) - (2.0 + d)).abs();
                 assert!(gap <= off.bound + 1e-9, "d {d} at ({u}, {v}): {gap:e}");
             }
         }
@@ -1647,4 +1647,58 @@ fn a_moved_ball_s_poles_are_one_point_across_their_bands() {
     );
     assert!(asked(&Surface::Nurbs(Arc::new(split)), 2.0).is_none());
     assert!(asked(&Surface::Nurbs(Arc::new(moved(2.0, false))), 2.0).is_some());
+}
+
+/// A meridian whose parametric speed jumps at a knot (row PF6875): a quarter circle and an arc
+/// of `turn` radians after it, each on half of the parameter, 3 off the axis. One circle, so
+/// its offset is the torus of tube radius `1 + d` out of the tube and `1 - d` into it, at the same
+/// `uv` within the offset's own bound, whichever side of the knot.
+#[test]
+fn a_meridian_whose_speed_jumps_at_a_knot_offsets_to_its_torus() {
+    for turn in [1e-1, 1e-3, 1e-5] {
+        let (half, (sin, cos)) = (0.5 * turn, sin_cos(turn));
+        let at = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-tan(half), 1.0],
+            [-sin, cos],
+        ];
+        let g = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            at.iter().map(|&[x, y]| [3.0 + x, 0.0, y]).collect(),
+            Some(vec![1.0, H, 1.0, cos_of(half), 1.0]),
+        )
+        .unwrap();
+        let s = revolution(&g);
+        for d in [0.5, -0.5] {
+            let mut budget = Budget::new(50_000_000);
+            let o = offset_revolved(&s, d, 5e-6, Proofs::Prove, &mut budget, &Stop::new())
+                .unwrap_or_else(|e| panic!("{turn} {d}: {e:?}"))
+                .unwrap();
+            assert!(o.bound <= 5e-6, "{turn} {d}: {}", o.bound);
+            // how far the point stands from the source's, moved by `e` from the tube's centre
+            let gap = |v: f64, e: f64| {
+                let at = Point2::new(0.7, v);
+                let p = s.point(at);
+                let ring = 3.0 / hypot(p.x, p.y);
+                let centre = Point3::new(p.x * ring, p.y * ring, 0.0);
+                (o.surface.point(at) - (centre + (p - centre) * (1.0 + e))).length()
+            };
+            let e = if gap(0.0, d) < gap(0.0, -d) { d } else { -d };
+            for v in (0..=40).map(|k| f64::from(k) / 40.0).chain([
+                0.5_f64.next_down(),
+                0.5_f64.next_up(),
+                0.5 - 1e-6,
+                0.5 + 1e-6,
+            ]) {
+                let gap = gap(v, e);
+                assert!(
+                    gap <= o.bound + 1e-13,
+                    "{turn} {d} {v}: {gap} over {}",
+                    o.bound
+                );
+            }
+        }
+    }
 }

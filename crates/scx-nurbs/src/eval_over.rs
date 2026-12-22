@@ -311,6 +311,19 @@ impl<const D: usize> NurbsCurve<D> {
         }
     }
 
+    /// `C(u)` for `u` within one piece of the knots, the one `at` (inside it) lies on:
+    /// [`NurbsCurve::point_over`]'s enclosure, where an end of `u` at a knot does not bring in
+    /// the next piece. A scalar carrying derivatives keeps this side's alone, where
+    /// `point_over` joins both sides' (row PF6875: a parametric speed that jumps at a knot).
+    #[must_use]
+    pub fn point_within<T: Ranged>(&self, u: T, at: f64) -> [T; D] {
+        let side = Approach::Above;
+        let Some(jet) = self.jet_on_piece::<T, 1>(self.knot_vector().span_of(at, side), u) else {
+            return [T::undefined(); D];
+        };
+        self.centred(u, side, jet, false).0
+    }
+
     /// `eval` on every piece `u` meets, each with `u` clipped to it, joined; on the one piece
     /// `side` picks for a point. A run of two or more pieces wholly inside `u` is `run`'s
     /// (the first and last piece's spans), where it gives one; else piece by piece.

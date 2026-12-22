@@ -741,6 +741,15 @@ impl Profile {
         }
     }
 
+    /// [`Profile::point`] over a part of the range between two of its breaks, `near` inside it:
+    /// a NURBS generator read on that piece alone, its ends' knots included.
+    fn point_within<T: Trig>(&self, t: T, near: f64) -> Point3<T> {
+        match &self.shape {
+            Shape::Nurbs(n) => Point3::from_array(n.point_within(t, near)),
+            _ => self.point(t, near),
+        }
+    }
+
     fn jet<const D: usize>(&self, t: f64, side: Approach) -> CurveJet<D> {
         match &self.shape {
             Shape::Closed(c) => c.jet(t, side),

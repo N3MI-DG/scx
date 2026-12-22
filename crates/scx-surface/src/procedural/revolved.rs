@@ -1280,7 +1280,8 @@ impl<'a> Meridian<'a> {
     /// first two derivatives.
     fn factors<T: Trig>(&self, s: T, near: f64) -> (T, T, T) {
         let x = D1::u(D1::u(s));
-        let g = self.profile.point_on(x, near, Approach::Above);
+        // every piece lies between two breaks ([`Meridian::pieces`]): its own span's derivatives
+        let g = self.profile.point_within(x, near);
         let p = g.map(|c| c.v.v).to_vec();
         let g1 = g.map(|c| c.v.du).to_vec();
         let g2 = g.map(|c| c.du.du).to_vec();
