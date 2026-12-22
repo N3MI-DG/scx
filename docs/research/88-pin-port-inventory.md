@@ -146164,3 +146164,53 @@ resolution (PF3173) and then returns no body, which is still `Touch`. A refusal 
   name; the other 813 answers are main's. PF6253 slice 2, not in this change, answers those 69 `Overlap`.
 - **Test.** `crates/scx-boolean/tests/pin_in_hole.rs::touches_below_the_zone`: at exactly one zone, an overlap or that refusal, never a touch.
 - sampled: none. retries: none. No pin function was ported.
+## PF6714 as built (12-22): a wall's box stops short of another wall the picked edge ends on
+
+- Case: block 40 x 30 x 10, the edge y 0, z 10 picked from x 0 to 20, where a wall B stands on it; a wall A over x 5..15, 1.5 back. Cut under
+  the walls' feet, a chamfer of 3 took 121.5 for 90 (2: 46 for 40), the rounds alike; with B 3 long 180, the edge past B chamfered too, which was not picked.
+  All passed the Full check. Stopped on the walls (the default) it was right where A stands free on the face
+  (`keep_features` builds that before this route) and wrong where A runs on to the block's back: 110.25 for 78.75, 168.75 with the short B.
+- Cause: `round_into_wall::plan` boxes A by `GROW` sizes, and the box took B's near end away with A. B, square to the edge at its end, gets no
+  column, so the pick ran on through the gap and nothing was given back past B's foot.
+- Now: where the box is not clear of a foot a pick ends on that is in no planned run, the box is cut off half way between the run and that foot
+  (`short_box::short_of`), square to the foot or to the pick, whichever leaves more room. What is left when A is gone is then the part with B alone, and
+  the blend ends on B as it does there, whatever kind of wall B is. Where neither direction tells the two apart the run is not planned and the refusal stands.
+- The foot is read whole, not at points (`short_box::stretches`): each piece is held by its chord grown by half its length times the radius of its
+  derivative's enclosure. The box is clear where no stretch comes within the tolerance of its outline and one point of the foot is outside; the cut keeps short of
+  every stretch. Unclear, or a foot not read, is not clear. (17 points let a line through a box between two of them, and put the cut past a dip.)
+- Places along the cut's direction are enclosed from a nearby point, and the cut is made only where its corners as written are proved short of the foot and past the run
+  (t2's 1222gK: at 2^37 the cut between two places a step apart rounded onto the foot).
+- The stretches' ends are enclosed too, from the face's frame (`Curve::point_about`), and what their boxes leave open is in the radius (t2's 1222hG: written in the
+  part's coordinates at 2^37, a line's foot started 1.35e-5 late and the run beside it passed for clear). A line's or a circle's end carries the roundings of its
+  distance from the frame alone; a net's those of its own coordinates, so far out more of its feet are unclear.
+- A leaning wall's box (PF6516) is held clear of the end walls as a square one's: both go through `clear_of_end_walls`, and a foot in either's run is planned.
+- A foot counts as planned only where a run that survives every check of the plan holds it (`clear_of_end_walls`), read again whenever a run is left out.
+  An acute end alone does not plan it: with its far end on a leaning wall B gets no column, and A's box must still leave it standing.
+- The side a pick ends on that a pick runs on itself (a pocket's rim) is still taken with the box, as before. A right angle written in a turned part
+  no longer counts as the acute one that gives a wall its own column (`closes_to_point`): B was cut under its whole length there (80 for 40).
+  That is a resolution choice: the shorter edge's chord must reach along the other's direction by more than the zone. On a curved edge it reads the end tangent alone.
+- A foot in the box that ends no pick is left as it was: two sets of second walls (square, leaning, cone, dome, on either side) took the exact sums.
+- tests: `wall_foot_setting` `a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on` (B long, 3 long and leaning; A free and run to the back; the part
+  turned; both settings), `a_blend_ends_on_a_leaning_foot_that_gets_no_column`, `a_blend_beside_a_leaning_wall_ends_on_the_wall_its_edge_ends_on` and
+  `a_wall_is_stopped_on_whatever_stands_beside_it`; `short_box` `a_foot_far_out_is_covered_where_it_is` and `a_curved_foot_far_out_is_covered_where_it_is`.
+- The end wall rule (`EndWall`): a wall whose foot ends a picked edge ends that edge's blend in both settings, on its own surface carried on through the face.
+  - Stopped on the walls, the column's part above the run's feet is given back as before. Cut under them, that of the end wall alone is: where the run has other feet, only within the run's
+    own walls, for past them the wall is not there and the blend runs on.
+  - A run with more than one foot also gives back, in both settings, what lies on the end wall's material side past the edge's end, to the part's own extent along the edge's line (all of the part for an edge that is not straight): with the walls gone the
+    blend runs on there, along an edge that was not picked. Each end is given back for its own pick, less the bands of the others, so a cut on another edge stands.
+  - So does a run of one foot, where the box round that foot stops short of the part's end that way: a ridge across the whole part has its far side's foot on another face, and the edge
+    past the ridge was blended.
+    With the edge past the ridge picked too the pair is still refused (`TooLarge`, or `IntoMaterial` for a stopped chamfer) wherever a wall has to be carried on: the box that takes the
+    ridge away holds the other pick's band. The two asked in turn are not tested.
+  - A wall that leans is carried on along its plane: at a lean of `m` along the edge for each 1 up, a chamfer of `d` takes `m d^3 / 6` less than square to the face.
+  - This is not the rule for a wall the blend only reaches from the side, which follows the wall-foot setting. A free wall that leans still goes on straight down
+    there (`keep_features`), one that runs to the part's side along its own slope; which it should be is row PF6778's.
+  - tests: `wall_foot_setting` `a_leaning_wall_that_ends_the_edge_ends_the_blend_in_either_setting`, `an_edge_picked_on_both_sides_of_a_wall_is_blended_up_to_it`;
+    `a_leaning_end_wall_short_of_the_part_s_end_gives_back_all_past_it` (the box used to stop 4 sizes past the wall's feet and left the edge beyond chamfered);
+    `a_ridge_across_the_part_that_ends_the_edge_keeps_the_edge_past_it`;
+    `chamfer_under_overhang` `a_chamfer_cut_under_walls_still_stops_on_the_overhang_that_ends_its_edge`.
+- The pin: chamfers 40 and 90, its rounds beside A refused naming 1.499. solidcore bugs: `round-cuts-under-a-square-wall-beside-a-leaning-one`.
+- sampled: none new; this foot is not read at points, but the plan's heights and its walls carried on as solids still are. retries: none.
+  slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run.
+  Instructions, base 219b67d46c to 77f71347c7 (before that box was carried to the end of the part), chamfer 2: beside a square end wall 83M to 64M stopped, 48M to 30M cut under; beside a leaning end wall that stops short of the part's
+  end, 166M to 194M stopped (round 2: 185M to 215M), 100M to 175M cut under, where both shas took too much (see the test above), so that work is new; with no end wall, unchanged.
