@@ -13,6 +13,7 @@
     clippy::indexing_slicing
 )]
 
+mod edge;
 mod projection;
 mod seam;
 mod spot;
