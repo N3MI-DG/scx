@@ -5939,6 +5939,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (`polyline.rs` as at 54472e42f5): `Some(NaN)`, and a point of three NaN.
 - scx (PF5078): `None`: `crates/scx-algo/src/geom/polyline.rs` `a_polyline_of_no_length_or_a_bad_number_has_no_place`.
 - Row: none (scx right). Seen: pins 784a872481 (the same code), 54472e42f5.
+
 ### `emboss-fit-read-off-the-turned-sketch`
 
 **On a cylinder a sketch turned on its plane is embossed square to the axis, but its fit is read off the turned sketch: a profile that fits is refused, and one wider than the rod builds.**
@@ -5948,6 +5949,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (`emboss_project_pieces`, `lands`): refuses 13 x 18 as not fitting; builds 20.4 x 1, adding 28.560944. Unturned it is right at both.
 - scx: right at both, at eight turns (scx-plastic `emboss.rs::a_turned_sketch_is_read_as_it_is_laid`).
 - Row: none (scx right, PF6541). Seen: pin 784a872481.
+
 ### `moved-edge-crossing-lost-on-a-large-sheet`
 
 **solidcore moves an edge of a very large sheet through a notch and gives the outline that crosses itself.**
@@ -5958,6 +5960,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): the crossed outline, as a move made. `crossed` takes a corner's distance from an edge as a difference of two products of lengths. On the first sheet both products are infinite and their difference is no number, which compares as not apart. On the second it counts places from the moved corner at (-L, 0), where a number steps by 32, and the notch's corners come to one place.
 - scx (PF6411): `Moved::Crosses { edge: 3 }` for both: `crates/scx-bodyq/tests/mid_move_limits.rs` `a_crossing_is_seen_on_a_sheet_of_any_size`, `a_notch_is_crossed_at_the_far_end_of_a_long_sheet`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+
 ### `pin-break-leaves-a-speck`
 
 **SolidCraft's broken view cuts a line at a break line that lies a roundoff inside its end, and shows the piece of no length left there on the other side of the break: a dot by itself, and a view box that reaches out to it.**
