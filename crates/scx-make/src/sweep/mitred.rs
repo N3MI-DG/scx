@@ -88,8 +88,11 @@ pub(super) fn one_stretch(outer: &[Segment], d: (f64, f64), at: f64, pad: f64) -
 
 /// How long the legs' mitre is past each bend's axis, `e tan(turn / 2)`, for the bends this
 /// module sweeps (module docs), `None` for any other: a turn under a half one between two lines
-/// joined to it smoothly, the profile past the axis [`one_stretch`] at every height and no hole
-/// of it reaching there, and the legs longer than their mitres by over the zone.
+/// joined to it smoothly, the profile past the axis by over the zone (the far side's bodies are
+/// that thick), [`one_stretch`] there at every height and no hole of it reaching there, and the
+/// legs longer than their mitres by over the zone. The mitre's own length may be under the zone:
+/// no edge of the body is that long. A free curve that crosses the axis is not taken: its legs'
+/// walls are nets, which the join of the two sides leaves parted along the axis.
 pub(super) fn mitres(
     profile: &Region,
     path: &Path,
@@ -119,14 +122,17 @@ pub(super) fn mitres(
             line(after)?;
             let corners = corner || joints.get(after?)?.1;
             let t = angle.abs();
-            if past <= pad || corners || t >= core::f64::consts::PI || before == after {
+            if past <= zone.max(pad) || corners || t >= core::f64::consts::PI || before == after {
                 return None;
             }
             let short = profile
                 .holes()
                 .iter()
                 .all(|h| walls::reach(h.segments(), b.toward, zone) <= b.radius + pad);
-            (short && one_stretch(outer, b.toward, b.radius, pad))
+            let parted = outer
+                .iter()
+                .any(|s| s.is_general() && crosses(s, b.toward, b.radius));
+            (short && !parted && one_stretch(outer, b.toward, b.radius, pad))
                 .then(|| past * fmath::tan(0.5 * t))
         })
         .collect();
@@ -155,6 +161,40 @@ pub(super) fn mitres(
         }
     }
     out
+}
+
+/// Whether the free curve `s` may lie on both sides of the line `q . d = at`: its controls do.
+fn crosses(s: &Segment, d: (f64, f64), at: f64) -> bool {
+    let d = scx_num::vector2d::Vec2::new(d.0, d.1);
+    let (lo, hi) = walls::extent_along(core::slice::from_ref(s), d);
+    lo < at && at < hi
+}
+
+/// Whether a line of `outer` slanted to the axis `q . d = at` crosses it and runs on past it by
+/// more than the zone, as the legs' mitre holds it: `turn` is the bend's. For a reach past the
+/// axis within the zone, whose vertex the walls would turn in place: it then ends off that line's
+/// walls by as much.
+pub(super) fn slants_past(
+    outer: &[Segment],
+    d: (f64, f64),
+    (at, pad): (f64, f64),
+    turn: f64,
+    zone: f64,
+) -> bool {
+    let place = |x: f64, y: f64| (x * d.0 + y * d.1 - at, y * d.0 - x * d.1);
+    outer
+        .iter()
+        .filter(|s| matches!(s, Segment::Line { .. }))
+        .any(|s| {
+            let (a, b) = (s.start(), s.end());
+            let (a, b) = (place(a.x, a.y), place(b.x, b.y));
+            let (near, far) = if a.0 < b.0 { (a, b) } else { (b, a) };
+            if near.0 >= -pad || far.0 <= pad {
+                return false;
+            }
+            let up = (far.1 - near.1).abs() * (far.0 / (far.0 - near.0));
+            up > pad && fmath::hypot(up, far.0 / fmath::cos(0.5 * turn)) > zone
+        })
 }
 
 /// The pieces before and after piece `i` of `n`.

@@ -2675,6 +2675,21 @@ fn lone_arc(rho: f64, theta: f64) -> Vec<Piece> {
     }]
 }
 
+/// The swept body is Full clean, testkit clean and `truth`, nothing left out.
+fn assert_exact(b: &Brep, faces: &SweepFaces, truth: f64, what: &str) {
+    assert_full(b, what);
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+    assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+    assert!(faces.warnings.is_empty(), "{what}: {:?}", faces.warnings);
+    let mass = measure_to(b, 1e-13).unwrap();
+    assert!(
+        (mass.volume - truth).abs() <= mass.error.volume + 1e-12 * truth,
+        "{what}: {} vs {truth}",
+        mass.volume
+    );
+}
+
 /// The swept body is Full clean, testkit clean, and within its records' bound of `truth`;
 /// each record is `how`, and the sweep warns.
 fn assert_recorded(
@@ -6024,9 +6039,9 @@ fn walled_square(
 /// vertex moves to the walls' meeting, `|e|` from its places, filling the crease (`0.41 |e|`
 /// thick): from the zone on, the bend sweeps on its true arc, exactly the truth with nothing
 /// recorded; under the zone the vertex turns in place, recorded and warned, within the
-/// records' bound of the truth. Past the axis the stretches' walls meet at the section's
-/// true corner: within the pin's band the vertex turns in place there as main built it
-/// (recorded, the volume exact), beyond it the bend sweeps by sides. Every body Full and
+/// records' bound of the truth. Past the axis the stretches are mitred at
+/// the section's true corner from the zone on (row `PF5371`), exactly the truth, and under it the
+/// vertex turns in place there, recorded. Every body Full and
 /// testkit clean. Before, main turned every vertex within the pin's band in place,
 /// collapsing up to `5.8e-5` (radius 1000) of the crease short of the axis, recorded against
 /// ruling (e).
@@ -6034,7 +6049,6 @@ fn walled_square(
 fn a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone() {
     let zone = doc().resolution().zone().mm();
     for rho in [2.0, 1000.0] {
-        let pin = zone.max(scx_num::tol::zone_for_size(rho).mm() * core::f64::consts::SQRT_2);
         for e in [
             1.3e-4, 5e-5, 2e-5, 1.4e-5, 1.2e-5, 1.01e-5, 9e-6, 5e-6, 1e-6, 0.0, -1e-6, -5e-6,
             -9e-6, -1.01e-5, -1.2e-5, -1.4e-5, -2e-5, -5e-5, -1.3e-4,
@@ -6043,7 +6057,7 @@ fn a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone() 
             let (made, truth) = walled_square(e, rho, FRAC_PI_2);
             let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
             let (b, faces) = (m.body, m.faces);
-            let in_place = if e > 0.0 { e <= pin } else { -e < zone };
+            let in_place = e.abs() < zone;
             if in_place && e != 0.0 {
                 assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Collapsed, &what);
                 continue;
@@ -6071,15 +6085,20 @@ fn a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone() 
 
 /// PF3371: a bend between two stretches turning little keeps the pin's band where the
 /// vertex's move to the walls' meeting, `|e| tan(theta / 2)`, stays under the zone: turning
-/// 0.05 rad at radius 1000, the square reaching up to 1.3e-4 past or short of the axis turns
-/// its vertex in place (moved at most 3.3e-6), recorded and warned, Full and testkit clean
-/// within the records' bound of the truth, as main built it.
+/// 0.05 rad at radius 1000, the square reaching up to 1.3e-4 short of the axis turns its vertex
+/// in place (moved at most 3.3e-6), recorded and warned, Full and testkit clean within the
+/// records' bound of the truth. Reaching past it, its stretches are mitred (row `PF5371`),
+/// exactly the truth.
 #[test]
 fn a_bend_between_stretches_turning_little_keeps_the_pins_band() {
     for e in [1.3e-4, 5e-5, 2e-5, -2e-5, -5e-5, -1.3e-4] {
         let what = format!("e = {e:e}");
         let (made, truth) = walled_square(e, 1000.0, 0.05);
         let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        if e > 0.0 {
+            assert_exact(&m.body, &m.faces, truth, &what);
+            continue;
+        }
         assert_recorded(
             &m.body,
             &m.faces,
@@ -6176,14 +6195,13 @@ fn swept_square(
 /// stretch-band-review-1: the rounded square of [`rounded_square`] (from a side's start and
 /// from halfway round a bend), the square (6 high and placed even or 2 / 4 about the path)
 /// reaching `e` past the bends' axes, `e` over the zone and within the pin's band (radius 2:
-/// 1.2e-5; radius 1000: 1.2e-5 to 1e-4). Past the axis each bend's stretches meet at the
-/// section's true corner, so the bend keeps the pin's band there and its vertex turns in
-/// place, as main built it: Full and testkit clean, recorded, within the records' bound of
-/// the truth, `h (24 l + pi (6 - e)^2 - 4 e^2)` (each bend's sector less the stretches'
+/// 1.2e-5; radius 1000: 1.2e-5 to 1e-4). Past the axis each bend's stretches are mitred at the
+/// section's true corner (row `PF5371`): Full and testkit clean, nothing left out, the truth,
+/// `h (24 l + pi (6 - e)^2 - 4 e^2)` (each bend's sector less the stretches'
 /// overlap past the axis, `e^2 tan(pi / 4)` across). Before this fix the walls' band past the
 /// axis was the zone, and every one refused (`TightArc`).
 #[test]
-fn a_closed_path_past_its_bends_axes_keeps_the_pins_band() {
+fn a_closed_path_past_its_bends_axes_is_mitred_within_the_pins_band() {
     for rho in [2.0, 1000.0] {
         let es: &[f64] = if rho < 10.0 {
             &[1.2e-5]
@@ -6198,13 +6216,7 @@ fn a_closed_path_past_its_bends_axes_keeps_the_pins_band() {
                         .unwrap_or_else(|err| panic!("{what}: {err:?}"));
                     let r1 = 6.0 - e;
                     let truth = (y1 - y0) * (24.0 * 20.0 + PI * r1 * r1 - 4.0 * e * e);
-                    assert_recorded(
-                        &m.body,
-                        &m.faces,
-                        truth,
-                        scx_brep::op::Removal::Collapsed,
-                        &what,
-                    );
+                    assert_exact(&m.body, &m.faces, truth, &what);
                 }
             }
         }
@@ -6485,14 +6497,13 @@ fn a_bend_near_a_half_turn_within_the_zone_sweeps_by_sides_or_on_its_arc() {
 
 /// stretch-band-review-1: the square reaching `e` past the axis of a bend between two
 /// stretches, `e` just over the zone and within the pin's band, turning 0.3 to 2.7 rad at
-/// radius 1000 (and 2.2 to 2.7 at radius 2): past the axis the stretches' walls meet at the
-/// section's true corner, so the vertex turns in place as main built it, Full and testkit
-/// clean, recorded, within the records' bound of the truth. Before this fix the band past
-/// the axis narrowed to the zone and these swept by sides, where testkit found gaps
-/// (`UvGap`, `VertexOffEdge`) or the corner join refused (`ChainCutTwice`,
-/// `SpreadPastCoincidence`, `UndecidedSpan`).
+/// radius 1000 (and 2.2 to 2.7 at radius 2): the stretches are mitred past the axis (row
+/// `PF5371`), at the section's true corner, Full and testkit clean, the truth, nothing left out.
+/// Swept by sides they had testkit gaps (`UvGap`, `VertexOffEdge`) or the corner join refused
+/// (`ChainCutTwice`, `SpreadPastCoincidence`, `UndecidedSpan`); then the vertex was turned in
+/// place, the same body with the far side recorded as left out.
 #[test]
-fn a_bend_between_stretches_keeps_the_pins_band_past_the_axis() {
+fn a_bend_between_stretches_is_mitred_within_the_pins_band() {
     let cases: &[(f64, f64, f64)] = &[
         (1000.0, 0.3, 1e-4),
         (1000.0, 0.3, 1.3e-4),
@@ -6511,13 +6522,7 @@ fn a_bend_between_stretches_keeps_the_pins_band_past_the_axis() {
         let what = format!("radius {rho}, turn {theta}, e = {e:e}");
         let (made, truth) = walled_square(e, rho, theta);
         let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
-        assert_recorded(
-            &m.body,
-            &m.faces,
-            truth,
-            scx_brep::op::Removal::Collapsed,
-            &what,
-        );
+        assert_exact(&m.body, &m.faces, truth, &what);
     }
 }
 
@@ -8014,8 +8019,9 @@ fn an_unmirrored_section_past_a_bend_round_a_cornered_path_is_cut_by_the_mitre()
             .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             assert!(
                 made.faces.warnings.is_empty(),
-                "{what}: {:?}",
-                made.faces.warnings
+                "{what}: {:?}, {:?}",
+                made.faces.warnings,
+                made.body.removed()
             );
             let b = made.body;
             assert_full(&b, &what);
@@ -9037,12 +9043,13 @@ fn mitred_fault(
 /// the faces a user counts: the legs' and the bend's flat sides are one face each.
 ///
 /// Before, the legs' walls were united where they run `e (1 - cos theta)` apart past the axis,
-/// which under the resolution was refused (row `PF5372`). Now only a mitre within the
-/// resolution, 1e-5 mm, is, by the same name, or the profile's edge turns in place there.
+/// which under the resolution was refused (row `PF5372`). Now only a reach within the resolution,
+/// 1e-5 mm, is not mitred: the profile's edge turns in place there, or, where a slanted side runs
+/// on by more than the resolution, the bar is refused by the same name.
 #[test]
 fn a_bends_legs_are_mitred_past_its_axis() {
     let reaches = [
-        1e-6, 1e-5, 2e-5, 4.5e-5, 1e-4, 2e-4, 4.5e-4, 1e-3, 1e-2, 0.1,
+        1e-6, 9e-6, 1.05e-5, 1.2e-5, 2e-5, 4.5e-5, 1e-4, 2e-4, 4.5e-4, 1e-3, 1e-2, 0.1,
     ];
     let mut faults = Vec::new();
     for (radius, theta) in [
@@ -9055,9 +9062,7 @@ fn a_bends_legs_are_mitred_past_its_axis() {
         (1000.0, 1.0),
         (2.0, 2.0),
     ] {
-        let k = fmath::tan(0.5 * theta);
-        let beside = [0.9, 0.99, 1.01, 1.1].map(|f| f * 1e-5 / k);
-        for e in reaches.into_iter().chain(beside) {
+        for e in reaches {
             let square = region(&[polygon(&[
                 [radius - 6.0, -3.0],
                 [radius + e, -3.0],
@@ -9085,7 +9090,7 @@ fn a_bends_legs_are_mitred_past_its_axis() {
             ] {
                 let what = format!("{name}, radius {radius}, theta {theta}, e {e:e}");
                 let made = bend_between_legs(section, radius, theta, [10.0, 10.0]);
-                if e.min(e * k) > 1e-5 {
+                if e > 1e-5 {
                     let truth = mitred_volume(area, near, far, theta, 20.0);
                     if let Some(f) = mitred_fault(made, truth, faces) {
                         faults.push(format!("{what}: {f}"));
@@ -9098,7 +9103,7 @@ fn a_bends_legs_are_mitred_past_its_axis() {
                         piece: 1,
                         reach,
                         apart,
-                    })) if (reach - e).abs() < 1e-9 && (apart - e.min(e * k)).abs() < 1e-9 => {}
+                    })) if (reach - e).abs() < 1e-9 && apart <= reach => {}
                     Err(other) => faults.push(format!("{what}: {other:?}")),
                 }
             }
@@ -9167,8 +9172,17 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
             }
         }
         let long = 1.01 * e * k + 2e-5;
-        for legs in [[10.0, 2.0], [long, 10.0], [long, long]] {
-            let made = bend_between_legs(&region(&[outer.clone()]), radius, theta, legs);
+        let short = |over: f64| e * k + over;
+        for legs in [
+            [10.0, 2.0],
+            [long, 10.0],
+            [short(3e-5), short(3e-5)],
+            [short(5e-5), short(5e-5)],
+            [short(1e-4), short(1e-4)],
+            [short(1e-3), short(1e-3)],
+        ] {
+            let made =
+                bend_between_legs(&region(core::slice::from_ref(&outer)), radius, theta, legs);
             let truth = mitred_volume(
                 6.0 * (6.0 + e),
                 108.0,

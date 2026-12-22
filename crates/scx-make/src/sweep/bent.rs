@@ -169,7 +169,7 @@ type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
 
 /// [`reached`], and how long the legs' mitre past each one's axis is where the legs are mitred
 /// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is
-/// reached wherever the mitre and the reach are over the zone, also where the walls' band would
+/// reached also where the walls' band would
 /// turn the profile's vertex in place (row `PF6903`: at a large radius the band is wider than the
 /// sweep's own faces can hold).
 fn bends_reached(
@@ -191,7 +191,7 @@ fn bends_reached(
                 super::walls::past_band(b.radius - b.reach, b.near.past, cap)
                     || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
                         && b.lens_under_zone(profile, zone))
-                    || mitre.is_some_and(|m| m.min(b.reach - b.radius) > zone)
+                    || mitre.is_some()
             })
         })
         .collect();
@@ -331,6 +331,7 @@ pub(super) fn takes(
         return Ok(false);
     }
     let bends = reached(profile, plane, path, zone, closed)?;
+    refuse_slants_in_place(profile, plane, path, &bends, closed, zone)?;
     if bends.iter().all(Option::is_none) {
         return Ok(false);
     }
@@ -1778,6 +1779,61 @@ fn refuse_curves_round_bends_in_a_row(
     Ok(())
 }
 
+/// [`Unsupported::WallsBesideAxis`] at the first bend between two lines that is not reached and
+/// whose profile passes its axis all the same, within the zone, by a line slanted to the axis that
+/// runs on past it by more ([`mitred::slants_past`]). The walls would turn the line's end in place
+/// and it would stand off the line's own walls by over the resolution (rows `PF5371`, `PF6903`: a
+/// pointed bar's tip, a pcurve off its surface); mitred, its far side would be thinner than the
+/// resolution.
+fn refuse_slants_in_place(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    reached: &[Option<Bend>],
+    closed: bool,
+    zone: f64,
+) -> Result<(), MakeError> {
+    let joints: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    let capped = super::walls::capped(path, closed, zone, lever(profile));
+    let line = |i: Option<usize>| {
+        i.and_then(|i| joints.get(i))
+            .is_some_and(|p| matches!(p, Piece::Line { .. }))
+    };
+    let all = axes(profile, plane, path, zone, &capped)?;
+    for (i, (b, at)) in all.iter().zip(reached).enumerate() {
+        let (Some(b), None, Some(Piece::Arc { angle, .. })) = (b, at, joints.get(i)) else {
+            continue;
+        };
+        let [before, after] = mitred::legs(i, joints.len(), closed);
+        let (past, pad) = (b.reach - b.radius, gamma(16) * b.scale);
+        if past > pad
+            && line(before)
+            && line(after)
+            && mitred::slants_past(
+                profile.outer().segments(),
+                b.toward,
+                (b.radius, pad),
+                angle.abs(),
+                zone,
+            )
+        {
+            return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
+                piece: i,
+                reach: past,
+                apart: beside(past, *angle),
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// How far apart the straight walls either side of a bend of `angle` stand at its ends, `past`
+/// past its axis.
+fn beside(past: f64, angle: f64) -> f64 {
+    let half = fmath::sin(0.5 * angle.abs());
+    2.0 * past * half * half
+}
+
 /// [`Unsupported::WallsBesideAxis`] at the first bend of `bends` between two lines whose
 /// stretches' walls past its axis are within the zone of each other (row `PF5372`).
 ///
@@ -1790,9 +1846,8 @@ fn refuse_curves_round_bends_in_a_row(
 /// does not depend on how the union happens to fail. (A turn of a quarter or more parts the
 /// walls by the reach at least, over the zone here: [`super::walls::band`].)
 ///
-/// Where the legs are mitred past the axis ([`mitred::mitres`]) their walls are never beside each
-/// other; what the resolution must hold there is the mitre's own length, `e tan(turn / 2)` (row
-/// `PF5371`).
+/// Where the legs are mitred past the axis ([`mitred::mitres`], row `PF5371`) their walls are
+/// never beside each other.
 fn refuse_walls_beside(
     bends: &[Option<Bend>],
     mitres: &[Option<f64>],
@@ -1810,16 +1865,14 @@ fn refuse_walls_beside(
             continue;
         };
         let past = b.reach - b.radius;
-        let apart = if let Some(mitre) = mitres.get(i).copied().flatten() {
-            mitre.min(past)
-        } else {
-            let [before, after] = mitred::legs(i, n, closed);
-            if !(line(before) && line(after)) || angle.abs() >= FRAC_PI_2 {
-                continue;
-            }
-            let half = fmath::sin(0.5 * angle.abs());
-            2.0 * past * half * half
-        };
+        let [before, after] = mitred::legs(i, n, closed);
+        if mitres.get(i).copied().flatten().is_some()
+            || !(line(before) && line(after))
+            || angle.abs() >= FRAC_PI_2
+        {
+            continue;
+        }
+        let apart = beside(past, *angle);
         if apart <= zone {
             return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
                 piece: b.piece,

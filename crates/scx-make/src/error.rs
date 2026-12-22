@@ -354,17 +354,17 @@ pub enum Unsupported {
         kind: Needed,
     },
     /// A profile reaching past the axis of a bend between two straight stretches, where the
-    /// stretches' walls past the axis run beside each other within the resolution: `reach` past
-    /// the axis, `e`. Where the stretches are mitred there (row `PF5371`), `apart` is the length
-    /// `e tan(turn / 2)` the mitre is run over (or `e` itself, if less); else it is how far apart
-    /// the walls stand, `e (1 - cos turn)`, which the union of the parts cannot tell apart (row
-    /// `PF5372`: it left a body of zero-length edges, or failed).
+    /// stretches' walls past the axis run beside each other within the resolution: `reach`
+    /// past the axis, `e (1 - cos turn)` apart, `apart`. The union of the parts cannot tell the
+    /// walls apart there (row `PF5372`: it left a body of zero-length edges, or failed). A
+    /// profile that is one stretch past the axis at every height is swept there, its walls
+    /// mitred, from the resolution on (row `PF5371`).
     WallsBesideAxis {
         /// The bend.
         piece: usize,
         /// How far the profile reaches past its axis, mm.
         reach: f64,
-        /// What tells the stretches' walls apart, within the resolution, mm.
+        /// How far apart the stretches' walls stand at the bend's end, mm.
         apart: f64,
     },
     /// Guide rails along a path with a corner: the stations' planes at a mitre are not
@@ -786,7 +786,7 @@ impl fmt::Display for MakeError {
                 apart,
             }) => write!(
                 f,
-                "the profile reaches {reach} mm past the axis of path piece {piece}, where the straight walls either side of the bend are told apart by only {apart} mm"
+                "the profile reaches {reach} mm past the axis of path piece {piece}, where the straight walls either side of the bend are only {apart} mm apart"
             ),
             Self::Unsupported(Unsupported::RailsAtCorner) => {
                 write!(
