@@ -899,6 +899,40 @@ fn toilet_holed_first() -> (Brep, Vec<EdgeId>) {
     (rounded, rim)
 }
 
+/// Row `PF6115`: the chamfers past the wall's foot (9.8) and past the break-out (10.5) on the
+/// same body with every face stored as its NURBS form, geometry promotion disabled, as on the
+/// analytic faces: the same solid, so the same chamfer. The crease has no closed form for the
+/// rim's arcs there and names the first face it reads, here the hole's wall, as no plane. Under
+/// Sample, as the case lab runs its twins (`hole_rim_over_round`, where the crease names
+/// another face of the rim). The block met from three boxes in this file is still refused at 9.8
+/// by the trim itself, and is not tested. Truths as above. The pin refuses both.
+#[test]
+fn the_toilet_rim_chamfer_builds_on_nurbs_faces() {
+    let doc = Document::default();
+    let (b, rim) = toilet_holed_first();
+    assert_eq!(rim.len(), 3);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for (d, truth) in [(9.8, 20_852.627_392), (10.5, 20_488.739_840)] {
+        let settings = Settings::new()
+            .with_proofs(scx_num::cert::Proofs::Sample)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: rim.clone(),
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        };
+        let made = blend_with(&twin, &[ask], &BlendOptions::default(), &mut cx);
+        let made = made.unwrap_or_else(|e| panic!("{d}: {e:?}")).done.body;
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d} {report:?}");
+        assert!(report.is_clean(), "{d} {:?}", report.list);
+        let v = vol(&made);
+        assert!((v - truth).abs() < 1e-3, "{d}: {v} {truth}");
+    }
+}
+
 /// The held chamfer's faces of `body`: each face's blend surface.
 fn held_faces(body: &Brep) -> Vec<(Surface, scx_surface::BlendSurface)> {
     body.faces()

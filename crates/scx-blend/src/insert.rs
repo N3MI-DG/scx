@@ -7603,13 +7603,22 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
     let chain = one.chain();
     chain.is_closed()
         && one.bend() == Bend::Convex
-        && matches!(
-            e,
-            InsertError::Unrolled {
-                why: RollWhy::NotLine { .. },
-                ..
-            }
-        )
+        && match e {
+            InsertError::Unrolled { why, .. } => match why {
+                RollWhy::NotLine { .. } => true,
+                // row PF6115: the same rim on faces stored as NURBS surfaces. The crease takes
+                // an arc's faces in no closed form there and names the first one it reads, the
+                // wall or a link's other face as the edge's uses are ordered: the same refusal
+                RollWhy::NotPlane { face } => {
+                    face_of_a_link(body, chain, *face)
+                        && body
+                            .face(*face)
+                            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
         && !plan.overflows().is_empty()
         && plan.overflows().iter().all(|o| match o {
             Overflow::Leaves { leave, .. } => body.edge(leave.edge).is_some_and(|x| {
@@ -7619,6 +7628,14 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
             Overflow::Off { face, .. } => along_every_link(body, chain, *face),
             _ => false,
         })
+}
+
+/// Whether `face` is a face of one of `chain`'s links.
+fn face_of_a_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
+    chain.links().iter().any(|l| {
+        body.edge(l.edge())
+            .is_some_and(|x| x.fins().any(|f| f.face == face))
+    })
 }
 
 /// The face a [`leaves_closed_not_line`] chain's rails leave (row `PF5366`): the face of
@@ -26472,6 +26489,109 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF6115 (t2 1222aU): the gate to the sheet trim takes the crease's refusal of a face that
+    /// is no plane only for a face of the rim's own links stored as a NURBS surface. The rim
+    /// is `hole_rim_over_round`'s, chamfered past the wall's foot on its NURBS twin: a hole of 5
+    /// down through the round of 10 along a 10 mm plate's top edge. Named with the wall or the
+    /// other links' faces the gate opens; with the plate's far side, a NURBS face too, or on the
+    /// analytic body with the hole's wall, it does not.
+    #[test]
+    fn the_sheet_trims_gate_takes_a_face_no_plane_of_the_rim_only() {
+        use super::{
+            BlendAsk, InsertError, RollWhy, Surface, face_of_a_link, leaves_closed_not_line,
+        };
+        use crate::{Chamfer, Size};
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_num::fmath::hypot;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::blend::Section;
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let up = |p| Frame::new(p, Vec3::Z, Vec3::X).unwrap();
+        // the edges every point of which `on` holds of
+        let edges = |b: &Brep, on: &dyn Fn(Point3) -> bool| -> Vec<EdgeId> {
+            b.edges()
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => (0..=4).all(|k| {
+                        on(curve.point(interval.min() + interval.length() * f64::from(k) / 4.0))
+                    }),
+                    EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let mut cx = PlainCx::new();
+        let sides = [mm(50.0), mm(50.0), mm(10.0)];
+        let plate = scx_make::block(&up(Point3::ORIGIN), sides, &mut cx.cx(&doc)).unwrap();
+        let at = up(Point3::new(10.0, 25.0, -1.0));
+        let hole = scx_make::cylinder(&at, mm(5.0), mm(12.0), &mut cx.cx(&doc)).unwrap();
+        let cut = BooleanOp::Subtract;
+        let holed = boolean(&plate.body, &hole.body, cut, &mut cx.cx(&doc)).unwrap();
+        let round = BlendAsk {
+            edges: edges(&holed.body, &|q| {
+                q.x.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9
+            }),
+            size: Size::Radius(mm(10.0)),
+            section: Section::Circle,
+        };
+        let opts = super::BlendOptions::default();
+        let made = super::blend_with(&holed.body, &[round], &opts, &mut cx.cx(&doc)).unwrap();
+        let analytic = made.done.body;
+        let twin = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
+
+        let gate = |b: &Brep, pick: &dyn Fn(&crate::Chain, scx_brep::Face<'_>) -> bool| {
+            let rim = edges(b, &|q| {
+                (hypot(q.x - 10.0, q.y - 25.0) - 5.0).abs() < 1e-6 && q.z > 1.0
+            });
+            assert_eq!(rim.len(), 3);
+            let ask = BlendAsk {
+                edges: rim,
+                size: Size::Chamfer(Chamfer::Equal(mm(9.8))),
+                section: Section::Chord,
+            };
+            let plan = crate::plan::plan_under(
+                b,
+                &[ask],
+                b.resolution().zone(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+                Proofs::Sample,
+            )
+            .unwrap();
+            let [one] = plan.chains() else {
+                panic!("one chain");
+            };
+            let overflow = plan.overflows().first().unwrap();
+            let picked: Vec<bool> = b
+                .faces()
+                .filter(|f| pick(one.chain(), *f))
+                .map(|f| {
+                    let e = InsertError::Unrolled {
+                        overflow: Box::new(*overflow),
+                        why: RollWhy::NotPlane { face: f.id() },
+                    };
+                    leaves_closed_not_line(b, &plan, &e)
+                })
+                .collect();
+            assert!(!picked.is_empty());
+            picked
+        };
+        let nurbs = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+        let own = gate(&twin, &|c, f| face_of_a_link(&twin, c, f.id()) && nurbs(f));
+        assert!(own.iter().all(|&open| open), "{own:?}");
+        let other = gate(&twin, &|c, f| !face_of_a_link(&twin, c, f.id()) && nurbs(f));
+        assert!(other.iter().all(|&open| !open), "{other:?}");
+        let plain = gate(&analytic, &|_, _| true);
+        assert!(plain.iter().all(|&open| !open), "{plain:?}");
+    }
 
     /// Row PF6133, t2 1221zzNX: a run-out end on the ledge whose end piece is settled by the
     /// ledge's plane, and another piece whose crossings of that plane are not bounded (say it
