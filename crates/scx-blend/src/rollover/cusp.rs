@@ -112,6 +112,28 @@ pub(crate) enum Rolled {
     Refused(Option<Box<InsertError>>),
 }
 
+/// The concave rounds' edges of `corners`, each with the other asked edges of its own curve
+/// across the seams' vertices that part it ([`crate::chain::across_seam_vertices`]): a seam is
+/// no feature, so the pieces are one `B2`, and all of it waits for the second pass. A piece
+/// left to the first would run on into the piece at the cusp there, which gives that pass the
+/// asks and the cusp it was made from, without end (row `PF6455`: a boss's arc parted at its
+/// cone's seam, a cusp at one end of it only). No edge of the first pass runs on into this
+/// set, so each Roll-over within a first pass has fewer edges than the one around it.
+fn whole_runs(
+    body: &Brep,
+    asks: &[BlendAsk],
+    corners: &[RollOver],
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    let mut whole: BTreeSet<EdgeId> = corners.iter().map(|c| c.concave).collect();
+    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let from: Vec<EdgeId> = whole.iter().copied().collect();
+    // each walk goes to the end of its run, and what it finds joins `whole`
+    crate::chain::across_seam_vertices(body, &from, &mut whole)
+        .map_err(|cause| InsertError::Plan(crate::PlanError::Trace { ask: 0, cause }))?;
+    whole.retain(|e| asked.contains(e));
+    Ok(whole)
+}
+
 /// `body` with `asks` blended as the Roll-over of `corners` (module docs; at a ledge the second
 /// pass ends at the cliff, [`super::ledge`]). Each [`crate::MadeFace`] is named by the chain
 /// and the ask of `plan` (the plan of `asks` on `body`): the second pass's by `B2`'s.
@@ -128,7 +150,7 @@ pub(crate) fn roll(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Rolled, InsertError> {
-    let concave: BTreeSet<EdgeId> = corners.iter().map(|c| c.concave).collect();
+    let concave = whole_runs(body, asks, corners)?;
     // the second pass's size and section: one, the concave rounds' (the pin refuses a
     // roll-over's concave rounds of different sizes)
     let mut second_ask: Option<(&crate::Size, scx_surface::blend::Section)> = None;

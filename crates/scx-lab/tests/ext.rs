@@ -1177,3 +1177,93 @@ fn tapered_stadium_round_on_split_cones_has_the_rolling_ball_volume() {
         "Sample {v} {whole}"
     );
 }
+
+/// The same round with one boss's break off its tangent point by up to 1e-3 (row PF6455): a cusp
+/// at one end only of an arc its cone's seam parts, whose Roll-over ran without end and
+/// overflowed the stack. It builds at 1e-5, as the pin does, and past that builds or is refused.
+/// The break moves each round's end by about the offset, over a section under 1 mm2, so a built
+/// volume is the exact stadium's within the offset and the sampled reach.
+///
+/// Under Prove the Full check of the body at 1e-5 leaves one touch undecided, and only that one
+/// ([`one_touch_at_most`]).
+#[test]
+fn tapered_stadium_round_off_its_tangent_point_ends() {
+    let whole = RollingStadium::new().whole();
+    for offset in [0.000_01, 0.000_074_6, 0.001] {
+        let point = at(&[
+            ("blend", text("round")),
+            ("size", Value::Num(1.0)),
+            ("rise", Value::Num(10.0)),
+            ("offset", Value::Num(offset)),
+        ]);
+        let case = load(TAPERED_STADIUM, &point).unwrap_or_else(|e| unreachable!("{e}"));
+        for mode in [Mode::Prove, Mode::Sample] {
+            let r = run(&case, &[mode]);
+            let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
+            match m.volume {
+                Some((v, _)) => {
+                    assert!(m.findings.is_empty(), "{offset} {m:?}");
+                    assert!((v - whole).abs() <= offset + 1e-4, "{offset}: {v} {whole}");
+                    if mode == Mode::Prove && m.undecided > 0 {
+                        one_touch_at_most(&case);
+                    } else {
+                        assert!(m.outcome.rank >= 3, "{offset} {m:?}");
+                    }
+                }
+                None => assert!(offset > 0.000_01, "{offset} {m:?}"),
+            }
+        }
+    }
+}
+
+/// The Full check of `case`'s body under Prove finds nothing and leaves at most one pair
+/// undecided, the parted boss's cone against the round of the wall's top edge: both touch the
+/// wall's plane at the vertex they share, the cone within the 1e-6 rad its break turns the plane
+/// from it, so near the vertex the two part by less than the intersector tells apart. What it
+/// could not resolve lies within the zone of that vertex, as the two blends' touch of row
+/// PF6379 does.
+fn one_touch_at_most(case: &scx_lab::Case) {
+    use scx_check::{Class, Scope, Undecided};
+    use scx_lab::run::{shown_body, surface_kind};
+    let body = shown_body(case, Mode::Prove).unwrap_or_else(|e| unreachable!("{e:?}"));
+    let doc = scx_brep::Document::default();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let found = scx_check::check(&body, &mut plain.cx(&doc), Scope::Full)
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+    assert!(found.list.is_empty(), "{found:?}");
+    assert_eq!(found.class, Class::Solid);
+    let [
+        Undecided::SsiRefused {
+            a,
+            b,
+            cause: scx_ssi::SsiError::Unresolved { at, size },
+        },
+    ] = found.undecided.as_slice()
+    else {
+        unreachable!("{:?}", found.undecided)
+    };
+    let zone = scx_num::Resolution::DEFAULT.zone();
+    let kind = |f| body.face(f).map(|f| surface_kind(f.surface()));
+    assert_eq!(
+        [kind(*a), kind(*b)],
+        [Some("cone"), Some("cylinder")],
+        "{:?}",
+        found.undecided
+    );
+    let corners = |f| {
+        body.face(f)
+            .into_iter()
+            .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+            .filter_map(|u| body.edge(u.edge))
+            .flat_map(|e| [e.start(), e.end()])
+            .collect::<Vec<_>>()
+    };
+    let mut shared = corners(*a)
+        .into_iter()
+        .filter(|v| corners(*b).iter().any(|w| w.id() == v.id()));
+    assert!(size.mm() <= zone.mm(), "{size:?}");
+    assert!(
+        shared.any(|v| at.distance(v.point()) <= zone.mm()),
+        "{at:?}"
+    );
+}
