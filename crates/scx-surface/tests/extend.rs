@@ -2606,6 +2606,27 @@ fn distance_is_uniform_on_every_kind_and_side() {
         &natural,
     );
     says("askew", &turned(Point3::new(2.0, 1.0, 1.0)), unit, &none);
+    // a ruling skew to the axis by a little, (10, 0.05, 0.1) from (10, 0, 0), is on no meridian
+    // plane, wherever it and the axis stand together; one on a meridian is, where the
+    // coordinates' own rounding leaves that readable
+    let far = |b: Vec3, x: f64| {
+        let a = Point3::new(x + 10.0, 0.0, 0.0);
+        let line = Curve::from(Line::new(a, b).unwrap());
+        let axis = Point3::new(x, 0.0, 0.0);
+        let r = Revolution::new(&line, ext(0.0, b.length()), axis, Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    for x in [0.0, 1e3, 1e6, 1e9] {
+        let skew = far(Vec3::new(0.0, 0.05, 0.1), x);
+        says(&format!("skew at {x}"), &skew, unit, &none);
+        let on = far(Vec3::new(0.0, 0.0, 0.1), x);
+        for how in EVERY_WAY {
+            assert!(
+                distance_is_uniform(&on, unit, Boundary::VMax, how).unwrap(),
+                "a right cylinder at {x} {how:?}"
+            );
+        }
+    }
 
     // an offset is as its base is
     let moved = |base: Surface| {

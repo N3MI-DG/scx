@@ -535,13 +535,13 @@ pub(crate) fn geodesic_way(
         let by = step.min(left);
         let state = [end.x, end.y, rate.0, rate.1];
         // a stage out of the box, or a step that differs from its two halves, is too long
-        let run = |steps| match shoot.integrate_over(state, steps, by) {
+        let run = |shoot: &mut Shoot<'_>, steps| match shoot.integrate_over(state, steps, by) {
             Ok(next) => Ok(Some(next)),
             Err(GeodesicOffsetError::LeavesSurface) => Ok(None),
             Err(err) => Err(err),
         };
-        let next = match (run(1)?, by > least) {
-            (Some(one), true) => match run(2)? {
+        let next = match (run(&mut shoot, 1)?, by > least) {
+            (Some(one), true) => match run(&mut shoot, 2)? {
                 Some(two) if agree(&shoot, &one, &two, by)? => Some(two),
                 _ => None,
             },
@@ -559,7 +559,12 @@ pub(crate) fn geodesic_way(
                         leaves: true,
                     });
                 }
-                ran += by;
+                // a step the length run does not grow by never ends the way
+                let on = ran + by;
+                if on <= ran {
+                    return Err(GeodesicOffsetError::NotSettled);
+                }
+                ran = on;
                 step = (2.0 * step).min(whole);
             }
             // at the side within the settling
@@ -839,7 +844,7 @@ impl Shoot<'_> {
     /// where they stopped at a side, lie within the settling), and the length it ran where it
     /// stopped at a side of the box (the pin's `geodesic_from`'s `at`).
     fn reach(
-        &self,
+        &mut self,
         start: [f64; 4],
         first: Point3,
         s: f64,
@@ -1071,8 +1076,11 @@ impl Shoot<'_> {
 
     /// One Runge-Kutta step of length `h` from state `s`, whose rates are `k1` (`None`: outside
     /// the box), its stages and end holding the parameters [`Shoot::held`] names; `None` where a
-    /// stage lies outside the box.
-    fn step(&self, s: [f64; 4], k1: Option<[f64; 4]>, h: f64) -> Stepped {
+    /// stage lies outside the box. Each step tried is one unit of the budget, kept or not.
+    fn step(&mut self, s: [f64; 4], k1: Option<[f64; 4]>, h: f64) -> Stepped {
+        self.budget
+            .charge(1)
+            .map_err(|e| GeodesicOffsetError::Surface(SurfaceError::Exhausted(e)))?;
         let add = |s: [f64; 4], r: [f64; 4], f: f64| {
             let mut out = s;
             for (x, r) in out.iter_mut().zip(r) {
@@ -1112,7 +1120,7 @@ impl Shoot<'_> {
     /// classical Runge-Kutta rule, more where the parameter lines bend ([`BENDS`]), and its
     /// parameter direction there; refused where it leaves the box.
     fn integrate(
-        &self,
+        &mut self,
         start: [f64; 4],
         steps: usize,
     ) -> Result<(Point2, (f64, f64)), GeodesicOffsetError> {
@@ -1129,7 +1137,7 @@ impl Shoot<'_> {
     /// ran all of `distance`). The length run is added up step by step (the pin's
     /// `Shoot::integrate_over`).
     fn integrate_over(
-        &self,
+        &mut self,
         start: [f64; 4],
         steps: usize,
         distance: f64,
@@ -1388,7 +1396,7 @@ impl Shoot<'_> {
 
     /// [`Shoot::end_at`] for the geodesic leaving `foot` along `w` ([`Shoot::square_at`]).
     fn end_from(
-        &self,
+        &mut self,
         foot: Point2,
         d: &Derivs,
         w: Vec3,

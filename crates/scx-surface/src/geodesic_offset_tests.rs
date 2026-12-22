@@ -42,3 +42,52 @@ fn a_step_count_that_runs_to_the_cap_is_refused() {
         GeodesicOffsetError::NotSettled
     );
 }
+
+/// Row `PF6493`: a geodesic pays for every step tried, not for its foot alone. A net's quarter
+/// cylinder of radius 5: with the foot found and ten steps left, the way across it and a count
+/// of steps are refused as out of budget, and a count that ends has paid for all its steps.
+#[test]
+fn a_geodesic_s_steps_are_paid_for_after_its_foot() {
+    let k =
+        |p| scx_nurbs::KnotVector::new(p, [vec![0.0; p + 1], vec![1.0; p + 1]].concat()).unwrap();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let row = |x: f64, y: f64| [[x, y, 0.0], [x, y, 8.0]];
+    let pts = [row(5.0, 0.0), row(5.0, 5.0), row(0.0, 5.0)].concat();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(2),
+        k(1),
+        scx_nurbs_surface::Net::new(3, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    let dom = net.domain();
+    let s = Surface::Nurbs(net.into());
+    let (from, along) = (Point3::new(5.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.5));
+    let stop = Stop::new();
+    let out = |limit| {
+        GeodesicOffsetError::Surface(SurfaceError::Exhausted(scx_num::budget::Exhausted {
+            limit,
+        }))
+    };
+    let mut budget = Budget::unlimited();
+    let mut shoot = Shoot::new(&s, &dom, None, 6.0, Side::Left, 1e-6, &mut budget, &stop);
+    let (start, _, _) = shoot.leaving_point(from, along).unwrap();
+    let foot = shoot.budget.used();
+    shoot.integrate_over(start, 256, 6.0).unwrap();
+    assert!(shoot.budget.used() >= foot + 256);
+
+    let mut few = Budget::new(foot + 10);
+    let mut shoot = Shoot::new(&s, &dom, None, 6.0, Side::Left, 1e-6, &mut few, &stop);
+    let (start, _, _) = shoot.leaving_point(from, along).unwrap();
+    assert_eq!(
+        shoot.integrate_over(start, 256, 6.0).unwrap_err(),
+        out(foot + 10)
+    );
+    let way = |limit| {
+        let mm = Length::from_mm;
+        let mut budget = Budget::new(limit);
+        geodesic_way(&s, &dom, from, along, mm(6.0), mm(1e-6), &mut budget, &stop)
+    };
+    assert_eq!(way(foot + 10).unwrap_err(), out(foot + 10));
+    assert!((way(u64::MAX).unwrap().ran - 6.0).abs() < 1e-9);
+}

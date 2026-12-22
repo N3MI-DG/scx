@@ -64,8 +64,9 @@ const WIDTHS: f64 = 4.0;
 /// Why a surface does not hold its geodesics ([`extend_to_hold`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum HoldError {
-    /// The net has no more surface as itself that way: the geodesic at `ray` of those given runs
-    /// out at `reach`, the shortest share of its length of any, within the tolerance. The limit
+    /// The net has no more surface as itself that way: a further move of the sides took no
+    /// geodesic on, and the one at `ray` of those given had then run to `reach`, the shortest
+    /// share of its length of any. `reach` is measured, not proved. The limit
     /// is the net's parametrisation's, not the shape's: another net of the same surface may go
     /// on (a conic's parameter reaches its infinity where its weights put it).
     Ends {
@@ -74,6 +75,9 @@ pub enum HoldError {
         /// How far along it the net goes.
         reach: Length,
     },
+    /// The search ended before its answer was known: the sides moved the most times they may, or
+    /// the next box is past the numbers there are. Nothing is said of how far the net goes.
+    Unsettled,
     /// A geodesic that is not run, or an extension not made for another reason.
     Geodesic(GeodesicOffsetError),
 }
@@ -99,13 +103,29 @@ impl From<SurfaceError> for HoldError {
 ///
 /// [`HoldError::Ends`] where a move of the sides no longer takes a geodesic on by the
 /// tolerance: the net's parameter runs out, or its weights stop being positive, before the
-/// geodesic does. Else a geodesic's own errors and those of [`super::extend`].
+/// geodesic does; [`HoldError::Unsettled`] where the moves end before that is seen. Else a
+/// geodesic's own errors and those of [`super::extend`].
 pub fn extend_to_hold(
     surface: &Surface,
     face: Extent2d,
     from: Extent2d,
     rays: &[Ray],
     tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Held, HoldError> {
+    hold_in(surface, face, from, rays, tolerance, MOVES, budget, stop)
+}
+
+/// [`extend_to_hold`] in at most `moves` moves of the sides.
+#[allow(clippy::too_many_arguments)] // extend_to_hold's inputs, and the moves
+fn hold_in(
+    surface: &Surface,
+    face: Extent2d,
+    from: Extent2d,
+    rays: &[Ray],
+    tolerance: Length,
+    moves: usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Held, HoldError> {
@@ -116,8 +136,7 @@ pub fn extend_to_hold(
     // the share of a move asked: halved each time the net refuses one
     let mut share = 1.0;
     let mut roomed = false;
-    let mut ends: Option<HoldError> = None;
-    for _ in 0..MOVES {
+    for _ in 0..moves {
         // u low, u high, v low, v high: what the geodesics lack, and the room past their ends
         let (mut lacks, mut room) = ([0.0_f64; 4], [0.0_f64; 4]);
         // of the geodesics that leave: the one with the least share of its length run, and
@@ -152,16 +171,19 @@ pub fn extend_to_hold(
             *was = way.ran;
         }
         // Named only once none is taken on: one still gaining may yet pass the others.
-        ends = least.map(|(_, ray, ran)| HoldError::Ends {
-            ray,
-            reach: Length::from_mm(ran),
-        });
-        if !gains && let Some(ends) = ends {
-            return Err(ends);
+        if !gains && let Some((_, ray, ran)) = least {
+            return Err(HoldError::Ends {
+                ray,
+                reach: Length::from_mm(ran),
+            });
         }
         let lacking = lacks.iter().any(|&l| l > 0.0);
         if !lacking && (roomed || room.iter().all(|&r| r == 0.0)) {
-            break;
+            return Ok(Held {
+                surface: on,
+                to,
+                owed: vec![Owed::SurfaceClosure],
+            });
         }
         // The room is asked with every move, and once by itself: near where a net's parameter
         // runs out there is always more to ask.
@@ -182,7 +204,17 @@ pub fn extend_to_hold(
             to.x_max() + u1,
             to.y_max() + v1,
         );
-        let Some(next) = next else { break };
+        let Some(next) = next else {
+            if lacking {
+                return Err(HoldError::Unsettled);
+            }
+            // every geodesic runs whole in this box: only room was asked
+            return Ok(Held {
+                surface: on,
+                to,
+                owed: vec![Owed::SurfaceClosure],
+            });
+        };
         match extend_as_itself(surface, next, budget, stop) {
             Ok(x) => (on, to) = (x, next),
             Err(SurfaceError::Nurbs(err)) if err.kind() == ErrorKind::Refused => {
@@ -198,15 +230,8 @@ pub fn extend_to_hold(
             Err(err) => return Err(err.into()),
         }
     }
-    // a geodesic still leaving after the last move
-    if let Some(ends) = ends {
-        return Err(ends);
-    }
-    Ok(Held {
-        surface: on,
-        to,
-        owed: vec![Owed::SurfaceClosure],
-    })
+    // The last move is not looked at: what was read before it says nothing of the box it made.
+    Err(HoldError::Unsettled)
 }
 
 /// `surface` over the box `to`, continued as itself: [`super::extend`], and an offset as the
@@ -293,4 +318,43 @@ fn sides_left(surface: &Surface, face: Extent2d) -> Result<[bool; 4], SurfaceErr
         v || point(Boundary::VMin),
         v || point(Boundary::VMax),
     ])
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// Row `PF6493`: a flat patch 10 wide has room for a geodesic of 1000 past its side, but one
+    /// move takes a side at most four widths on. Stopped after one or two moves the geodesic is
+    /// still gaining: no reach is named, for the last one read is not the net's.
+    #[test]
+    fn a_search_cut_short_names_no_reach() {
+        let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 8.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 8.0, 0.0],
+        ];
+        let s: Surface = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None)
+            .unwrap()
+            .into();
+        let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let ray = Ray {
+            from: Point3::new(10.0, 4.0, 0.0),
+            along: Vec3::new(1.0, 0.0, 0.0),
+            length: Length::from_mm(1000.0),
+        };
+        let hold = |moves: usize| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let tol = Length::from_mm(1e-6);
+            hold_in(&s, bx, bx, &[ray], tol, moves, &mut budget, &stop)
+        };
+        for moves in [1, 2] {
+            assert_eq!(hold(moves).unwrap_err(), HoldError::Unsettled, "{moves}");
+        }
+        assert!(hold(MOVES).unwrap().to.x_max() >= 101.0);
+    }
 }

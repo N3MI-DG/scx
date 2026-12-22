@@ -928,7 +928,7 @@ impl fmt::Display for ExtendRefusal {
         if let Self::SurfaceEnds { reach, .. } = self {
             return write!(
                 f,
-                "the face's surface ends that way: the edge can move less than {} mm all along it",
+                "the face's surface ends that way, as measured {} mm past the edge at the nearest: the edge cannot move that far all along it",
                 reach.mm()
             );
         }

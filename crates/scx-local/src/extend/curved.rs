@@ -641,6 +641,7 @@ impl Grow<'_, '_> {
                     },
                 }
                 .into(),
+                HoldError::Unsettled => ExtendUnsupported::Offset(o.e).into(),
                 HoldError::Geodesic(GeodesicOffsetError::Surface(err)) => {
                     super::grow_error(err, o.face, o.e)
                 }

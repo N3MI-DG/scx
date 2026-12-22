@@ -15,15 +15,22 @@
 //! right cylinder revolved is uniform round its axis too.
 
 use scx_num::extent2d::Extent2d;
+use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{Boundary, NurbsSurface, SideRows, square_to};
 
 use super::{ContinueAs, form_box};
 use crate::procedural::{Definition, Revolution};
 use crate::{Result, Surface};
 
-/// The pin's tolerance for a generator lying on a meridian plane, relative to `1 + size`
-/// (`SurfOfRevolution::create`: `ANALYTIC_TOL_SCALE * EFF_ZERO`).
-const PIN_PLANAR: f64 = 1e-10;
+/// How far a generator's control points may lie off a meridian plane, over the generator's own
+/// size (the pin's `ANALYTIC_TOL_SCALE * EFF_ZERO`, which it takes of `1 + size` with the size read
+/// from the origin: far out that lets a ruling skew to the axis by).
+const PLANAR: f64 = 1e-10;
+
+/// The most a leg of the generator's control polygon may lean out of the meridian plane, as a
+/// sine: a step along a line leaning by `t` moves the edge short by `t^2 / 2` of it, here below a
+/// rounding.
+const LEAN: f64 = 1e-8;
 
 /// Whether the distance [`super::extend_by_distance`] meets at the middle of `side` of the face
 /// box `dom` is met all along it, continued as `how` says (module docs):
@@ -77,15 +84,24 @@ pub fn distance_is_uniform(
 }
 
 /// Whether revolution `r`'s generator lies on a half-plane of its axis, so its turned copies
-/// are the surface's meridians, square to the parallels.
+/// are the surface's meridians, square to the parallels. Read from the axis and over the
+/// generator's own size, so where the two stand together changes nothing but the rounding of
+/// their coordinates; where that is not small beside the generator the answer is no.
 fn on_meridian(r: &Revolution) -> bool {
     let Some(c) = r.generator_nurbs() else {
         return false;
     };
-    let size = c
-        .points()
+    let points: Vec<Point3> = c.points().iter().map(|&p| Point3::from_array(p)).collect();
+    let Some(&first) = points.first() else {
+        return false;
+    };
+    let size = points.iter().fold(0.0_f64, |m, p| m.max(p.distance(first)));
+    let Some(out) = r.half_plane(&c, PLANAR * size) else {
+        return false;
+    };
+    let across = r.axis().cross(out);
+    points
         .iter()
-        .flatten()
-        .fold(0.0_f64, |m, x| m.max(x.abs()));
-    r.half_plane(&c, PIN_PLANAR * (1.0 + size)).is_some()
+        .zip(points.iter().skip(1))
+        .all(|(&p, &q)| (q - p).dot(across).abs() <= LEAN * p.distance(q))
 }

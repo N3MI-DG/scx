@@ -777,7 +777,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     } else {
         vec![lo, hi]
     };
-    breaks = weighed(source, &breaks, most.saturating_sub(p));
+    breaks = weighed(source, &breaks, most.saturating_sub(p), budget, stop)?;
     let mut params = samples(&breaks, p).ok_or(short)?;
     let mut fits = 0_usize;
     let mut memo = Memo::new();
@@ -912,9 +912,16 @@ fn kept_to<const D: usize>(
 
 /// `breaks` with every span over whose ends the source's weight differs by more than
 /// [`WEIGHT_RATIO`] ([`CurveFn::weight`]) halved until none does, or there are `most` spans:
-/// chosen from the curve before any fit, by the halvings the search itself makes.
+/// chosen from the curve before any fit, by the halvings the search itself makes. Each halving
+/// is one unit of the budget.
 // perf: the source's weight at each break, two for a fit whose span is not halved.
-fn weighed<S: CurveFn<D>, const D: usize>(source: &S, breaks: &[f64], most: usize) -> Vec<f64> {
+pub(super) fn weighed<S: CurveFn<D>, const D: usize>(
+    source: &S,
+    breaks: &[f64],
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, FitError> {
     let at = |t: f64| (t, source.weight(t));
     let far = |a: Option<f64>, b: Option<f64>| {
         a.zip(b)
@@ -922,13 +929,17 @@ fn weighed<S: CurveFn<D>, const D: usize>(source: &S, breaks: &[f64], most: usiz
     };
     let mut ahead: Vec<(f64, Option<f64>)> = breaks.iter().rev().map(|&t| at(t)).collect();
     let Some(mut last) = ahead.pop() else {
-        return breaks.to_vec();
+        return Ok(breaks.to_vec());
     };
     let mut out = vec![last.0];
     while let Some(&next) = ahead.last() {
         let room = out.len() + ahead.len() <= most;
         match middle(last.0, next.0) {
-            Some(m) if room && far(last.1, next.1) => ahead.push(at(m)),
+            Some(m) if room && far(last.1, next.1) => {
+                stop.check()?;
+                budget.charge(1)?;
+                ahead.push(at(m));
+            }
             _ => {
                 out.push(next.0);
                 last = next;
@@ -936,7 +947,7 @@ fn weighed<S: CurveFn<D>, const D: usize>(source: &S, breaks: &[f64], most: usiz
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The breaks with the span `at` halved, and their samples; or why the search ends there

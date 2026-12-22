@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::{Memo, Plug, Source, Unplugged, Work, search, search_by};
+use super::within::{Memo, Plug, Source, Unplugged, Work, search, search_by, weighed};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -1421,4 +1421,39 @@ fn a_fit_keeps_to_the_range_its_curve_keeps_to() {
         }
     }
     assert!(past > 0, "no free fit ran past the side");
+}
+
+/// Row `PF6493`: a line whose weight falls by `2^64` over it, evenly in the exponent.
+struct Fading;
+impl CurveFn<2> for Fading {
+    fn domain(&self) -> Extent1d {
+        Extent1d::new(0.0, 1.0).unwrap()
+    }
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        [t, k::<T>(0.0)]
+    }
+    fn weight(&self, t: f64) -> Option<f64> {
+        Some(scx_num::fmath::exp2(-64.0 * t))
+    }
+}
+
+/// Row `PF6493`: starting spans are halved until the weight changes by no more than 16 over
+/// each: sixteen even spans for `2^64`, fifteen halvings, each one unit of the budget.
+#[test]
+fn the_halvings_by_weight_are_paid_for() {
+    let cut = |limit| {
+        let mut budget = Budget::new(limit);
+        weighed(&Fading, &[0.0, 1.0], 100, &mut budget, &Stop::new()).map(|b| (b, budget.used()))
+    };
+    let (breaks, used) = cut(15).unwrap();
+    let even: Vec<f64> = (0..=16).map(|i| f64::from(i) / 16.0).collect();
+    assert_eq!((breaks, used), (even, 15));
+    let limit = 14;
+    assert_eq!(
+        cut(limit).unwrap_err(),
+        FitError::Exhausted(scx_num::budget::Exhausted { limit })
+    );
 }

@@ -147375,13 +147375,23 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):
   `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
-  stations, to the geodesics' tolerance: less than it by more than that builds, tested at 0.999 of it. From 0.9997 on it is refused as `TooFar`, with no distance named (PF6935: the box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, and the settled geodesics of the offset leave it by 1e-7 to 2e-5 mm). It is measured, as the geodesics are. Where the moved edge has
+  stations, measured, and no promise that every shorter distance builds: 0.999 of it is tested to build; from 0.9997 on it is refused as `TooFar`, with no distance named (PF6935: the box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, and the settled geodesics of the offset leave it by 1e-7 to 2e-5 mm). It is named only by a look at the sides
+  after which a further move took no geodesic on. Where the moves run out first (`MOVES`), or the next box is past the
+  numbers there are while a geodesic still leaves, the search has no answer (`HoldError::Unsettled`) and no distance is
+  named. Where the moved edge has
   room and an edge beside it runs out before it is carried on to meet it, `ExtendRefusal::NeighbourEnds` names that edge
   and no distance.
   **The limit belongs to the parametrisation, not to the shape:** a conic's parameter reaches its infinity where its
   weights put it, so two nets of one ball may stop at different distances. The quarter ball's plain net goes on to 6.28;
   with row `i`'s weights times `0.4^i` its infinity lies 43.048 degrees past the side, and the edge stops at 1.7477 (its top
   end; 2.7207 at latitude 30, 3.0053 at the base). Going past it needs an end piece on another parameter: PF6717 (X).
+- Every Runge-Kutta step tried is one unit of the operation's budget, those of a count that did not settle and of a cut
+  that is thrown away included; so is each halving of the pcurve fit's starting spans. The foot's search was all a
+  geodesic paid before.
+- A revolution's generator is on a meridian plane where its control points are within 1e-10 of the generator's own size of
+  one and each leg of its polygon leans out of it by less than 1e-8, read from the axis. The pin's slack is 1e-10 of
+  `1 + size` from the origin, so far out it takes a skew ruling for a meridian. Unsure is no: the geodesics then find the
+  same edge.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
