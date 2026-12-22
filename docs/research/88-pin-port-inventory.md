@@ -146595,11 +146595,14 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   section tolerance (2e-5) apart, at a pair of their own joints. `glue_vertices` moved the end of a run cut inside its
   cubic, and left two runs that each end at their own piece's end.
 - Fix, two parts. Two such runs within reach are glued, the later carried to the earlier's vertex. Where the joints do
-  not face each other (the slit's half width is 0.05 over each radius, so they lie 6.8e-6 apart along the wall) the run
-  between them is shorter than the gap and holds no part clear of the other curve: it was left whole, and is now
-  carried whole where the gap is wider than the zone.
+  not face each other (the slit's half width is 0.05 over each radius, so they lie 6.8e-6 apart along the wall) what is
+  left of the run between them is the step itself: it is carried whole where the gap is wider than the zone and its
+  control polygon no longer than the gap. A longer run is carried over a short part, or left for the region to refuse.
+- The short part's length is its control polygon's, not the parameter's step by the speed at the end: a cubic a hundred
+  long with a handle of 2e-5 read as too short to hold a part, and the first form of this fix moved all of it.
 - Pin: builds the captured rim (Intersect and Union 131 segments, Subtract 116) by `prism::planar_regions_boolean` at the
   same zone. No pin function's state changes.
-- Test: `boolean_chorded::two_waves_that_part_slowly_from_a_crossing_have_the_closed_form_areas`, joints facing and not.
-- The result's straight sides may stand at either drawing's, within the zone.
+- Test: `boolean_chorded::two_waves_that_part_slowly_from_a_crossing_have_the_closed_form_areas`, joints facing and not, the waves'
+  area read between the straight sides where they stand (at either drawing's or between, within the zone);
+  `profiles::tests`, a long run with a slow start at either end and both, and the step's length either side of the gap.
 - sampled: no new site. retries: none. splits: none.

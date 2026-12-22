@@ -485,7 +485,9 @@ fn rolled_side(r: f64, d: f64, res: Resolution) -> Region {
 #[test]
 fn two_waves_that_part_slowly_from_a_crossing_have_the_closed_form_areas() {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
-    let area = |d: [f64; 2], op: RegionOp| -> f64 {
+    // The area, and where the band's two straight sides stand: each one's mean `y` over the lines
+    // along it.
+    let area = |d: [f64; 2], op: RegionOp| -> (f64, [f64; 2]) {
         let (a, b) = (rolled_side(150.0, d[0], res), rolled_side(147.0, d[1], res));
         let got = boolean_chorded(
             &[&a],
@@ -496,30 +498,43 @@ fn two_waves_that_part_slowly_from_a_crossing_have_the_closed_form_areas() {
             &Stop::new(),
         );
         let got = got.unwrap();
-        if op != RegionOp::Subtract {
-            assert_eq!(got.len(), 1, "{op:?}");
+        let area = got.iter().map(|piece| piece.region.area()).sum();
+        if op == RegionOp::Subtract {
+            return (area, [0.0; 2]);
         }
-        got.iter().map(|piece| piece.region.area()).sum()
+        assert_eq!(got.len(), 1, "{op:?}");
+        let mut sides = [[0.0; 2]; 2];
+        for s in got[0].region.outer().segments() {
+            let (p, q) = (s.start(), s.end());
+            let (dx, dy) = ((q.x - p.x).abs(), (q.y - p.y).abs());
+            if matches!(s, Segment::Line { .. }) && dx > dy {
+                let y = 0.5 * (p.y + q.y);
+                let side = &mut sides[usize::from(y > 1.0)];
+                side[0] += dx * y;
+                side[1] += dx;
+            }
+        }
+        (area, sides.map(|[sum, long]| sum / long))
     };
-    let band = |d: f64| 190.0 * (core::f64::consts::TAU - 2.0 * d);
     // Where the waves lie within the section tolerance, 2e-5, they are read as one: for
     // `|sin y|` up to 0.134, four stretches (one at each end, two at the middle) of 0.135.
     let read_as_one = 4.0 * 0.135 * 2e-5;
-    let d = 1e-3 / 3.0;
     let waves = 2.0 * (0.0075 - 0.00735);
-    let common = area([d, d], RegionOp::Intersect);
-    assert!((common - (band(d) - waves)).abs() < read_as_one, "{common}");
-    let both = area([d, d], RegionOp::Union);
-    assert!((both - (band(d) + waves)).abs() < read_as_one, "{both}");
-    let first = area([d, d], RegionOp::Subtract);
-    assert!((first - waves).abs() < read_as_one, "{first}");
-    // As the sheet's slit unrolls: its half width, 0.05, over each radius. The straight sides
-    // are 6.8e-6 apart, one line at the resolution.
-    let slit = [0.05 / 150.0, 0.05 / 147.0];
-    let common = area(slit, RegionOp::Intersect);
-    let sides = 2.0 * 190.0 * (slit[1] - slit[0]);
-    assert!(
-        (common - (band(slit[1]) - waves)).abs() < read_as_one + sides,
-        "{common}"
-    );
+    // One slit for both, and the sheet's slit unrolled: its half width, 0.05, over each radius,
+    // the straight sides 6.8e-6 apart, one line at the resolution.
+    let d = 1e-3 / 3.0;
+    for d in [[d, d], [0.05 / 150.0, 0.05 / 147.0]] {
+        for (op, wave) in [(RegionOp::Intersect, -waves), (RegionOp::Union, waves)] {
+            let (got, [lo, hi]) = area(d, op);
+            // Each side stands at one drawing's or between the two.
+            let within = |y: f64| y > d[0] - 1e-9 && y < d[1] + 1e-9;
+            assert!(within(lo), "{op:?} {lo}");
+            assert!(within(core::f64::consts::TAU - hi), "{op:?} {hi}");
+            // From side to side, wherever they stand, the waves' own area.
+            let own = got - 190.0 * (hi - lo);
+            assert!((own - wave).abs() < read_as_one, "{d:?} {op:?} {own:e}");
+        }
+        let (first, _) = area(d, RegionOp::Subtract);
+        assert!((first - waves).abs() < read_as_one, "{d:?} {first:e}");
+    }
 }
