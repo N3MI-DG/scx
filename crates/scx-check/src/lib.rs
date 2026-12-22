@@ -754,6 +754,8 @@ struct Leaving {
     solid: bool,
     /// The face's largest principal curvature there (not finite along a stalled side).
     kmax: f64,
+    /// The face's surface's [`scx_surface::Surface::quadric_tan`].
+    quadric: Option<f64>,
     /// The edge's reach.
     rho: f64,
 }
@@ -886,6 +888,7 @@ fn leavings_where(
                 spread,
                 solid,
                 kmax: f64::NAN,
+                quadric: None,
                 rho,
             });
             continue;
@@ -904,6 +907,7 @@ fn leavings_where(
             spread: 2.0 * k * rho + 0.5 * TIED,
             solid,
             kmax: k,
+            quadric: surface.quadric_tan(),
             rho,
         });
     }
@@ -935,6 +939,7 @@ fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
                 [a, b].map(|v| scx_brep::radial_tie::Leave {
                     bend: v.bend,
                     kmax: v.kmax,
+                    quadric: v.quadric,
                 }),
                 a.rho.max(b.rho),
             );
@@ -973,6 +978,7 @@ mod tests {
                 spread: 0.5 * TIED,
                 solid: i % 2 == 0,
                 kmax: 0.0,
+                quadric: None,
                 rho: 0.0,
             })
             .collect()
