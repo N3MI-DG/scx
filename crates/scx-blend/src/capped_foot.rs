@@ -670,8 +670,8 @@ fn fill(
     let by = Surface::Plane(top);
     let up = {
         let n: Vec3 = top.frame().z().into();
-        let along =
-            foot_side(body, foot).ok_or(Halt::Not.laid(FootPart::Uprights))? - top.frame().origin();
+        let along = foot_side(body, foot).ok_or_else(|| Halt::Not.laid(FootPart::Uprights))?
+            - top.frame().origin();
         n.dot(along) < 0.0
     };
     let halves =
