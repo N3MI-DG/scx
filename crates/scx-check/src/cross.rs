@@ -1456,13 +1456,8 @@ fn crossing_planes(
     let (Surface::Plane(x), Surface::Plane(y)) = (&pa, &pb) else {
         return None;
     };
-    let sin = (x.frame().z().as_vec())
-        .cross(y.frame().z().as_vec())
-        .length();
-    let step = 2.0 * off / sin * (1.0 + 16.0 * f64::EPSILON);
-    if sin <= 0.0 || step.is_nan() || step > allowed * WITHIN {
-        return None;
-    }
+    let normals = [x.frame().z().as_vec(), y.frame().z().as_vec()];
+    let step = line_step(normals, off).filter(|&step| step <= allowed * WITHIN)?;
     let (ba, bb) = (
         grown_plane(plane_box(a.surface(), &pa, ea)?, allowed),
         grown_plane(plane_box(b.surface(), &pb, eb)?, allowed),
@@ -1480,6 +1475,28 @@ fn crossing_planes(
         }
         _ => None,
     }
+}
+
+/// An upper bound of `2 off / sin(theta)`, `theta` the angle between planes of these normals (not
+/// quite unit as stored): how far a point within `off` of each plane is from their line at most
+/// ([`crossing_planes`]). Exactly 0 where `off` is, at any angle but none. `None` for parallel planes,
+/// and where `off` is positive and the sine is not proved to be. The cross product is enclosed:
+/// each of its components is a difference of products near 1, so at a small angle its error is far
+/// more than some ulps of the sine.
+fn line_step([m, n]: [Vec3; 2], off: f64) -> Option<f64> {
+    if off == 0.0 {
+        return (m.cross(n).length() > 0.0).then_some(0.0);
+    }
+    let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+    let length = |v: [Ivl; 3]| (v[0].square() + v[1].square() + v[2].square()).sqrt();
+    let (m, n) = (of(m), of(n));
+    let cross = length([
+        m[1] * n[2] - m[2] * n[1],
+        m[2] * n[0] - m[0] * n[2],
+        m[0] * n[1] - m[1] * n[0],
+    ]);
+    let step = Ivl::from(2.0 * off) * length(m) * length(n) / cross;
+    (cross.is_positive() && step.hi.is_finite()).then_some(step.hi)
 }
 
 /// A plane face's box grown past every side by twice the allowance: the closed form cuts the
@@ -9175,6 +9192,36 @@ mod tests {
         let into = Item::on(&inward, 0.0, 100.0 * reach);
         let none = pair.wedge_hold(&into, &mut budget, &stop);
         assert!(matches!(none, Ok(None)), "{none:?}");
+    }
+
+    /// Row PF6386: the step from a point near two planes to their line is bounded from above at a small
+    /// angle too, where the rounded cross product comes out too long: the sine of these normals is
+    /// 1.00000000000002e-6 and comes out 1.00000000003e-6, and the step is 6e-18 over the share.
+    #[test]
+    fn the_step_to_the_line_of_two_planes_is_bounded_at_a_small_angle() {
+        let m = Vec3::new(0.982_004_235_117_270_3, 0.188_858_894_976_500_57, 0.0);
+        let n = Vec3::new(0.982_004_046_257_884_3, 0.188_859_876_980_641_27, 0.0);
+        let off = 3.125_000_000_086_736_6e-13;
+        // From the stored components in 60 digits.
+        let truth = 6.250_000_000_061_859e-7;
+        let share = 1e-5 * WITHIN;
+        for pair in [[m, n], [n, m], [m, n * -1.0]] {
+            let rounded = 2.0 * off / pair[0].cross(pair[1]).length() * (1.0 + 16.0 * f64::EPSILON);
+            assert!(rounded <= share, "the control: {rounded:e}");
+            let Some(step) = line_step(pair, off) else {
+                panic!("the planes are at an angle")
+            };
+            assert!(step >= truth && step > share, "{step:e}");
+            assert!(step <= truth * (1.0 + 1e-8), "{step:e}");
+            // Exact planes have nothing to step over.
+            assert_eq!(line_step(pair, 0.0), Some(0.0));
+        }
+        // Parallel, and at an angle no enclosure tells from none.
+        let near = Vec3::new(m.x, m.y.next_up(), 0.0);
+        assert_eq!(line_step([m, m], 0.0), None);
+        assert_eq!(line_step([m, m], off), None);
+        assert_eq!(line_step([m, near], off), None);
+        assert_eq!(line_step([m, near], 0.0), Some(0.0));
     }
 
     /// Row PF6386: two flat faces are asked as their planes where twice the nets' distance off them,

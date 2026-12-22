@@ -148063,6 +148063,7 @@ was a net: a void's edge lying in the skin from the shared corner was found on p
   inequality on the two parts, each `|r| / sin(theta)` long). It must fit 1/16 of the allowance, the share a traced branch may be
   off by. A net measured flat to rounding passes at any angle, as a plane does; one that is off by more needs a steeper partner, and
   otherwise keeps the traced route. The pieces' claim is that step added to the computed line's own distance from the planes' true line.
+  The sine is enclosed from below and the step rounded up (`line_step`): at 1e-6 the rounded cross product is 3e-11 of itself too long.
 - Past a net's rim a point's foot stops there and tells no side. PF6758's hold and the bound of a piece wholly outside a face
   (`outside_plane`) are read on the net's plane instead, that far off it.
 - The planes' line runs on past the net: a piece of it farther from the net than its own reach is none of the face's (a certified distance
