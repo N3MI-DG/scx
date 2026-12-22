@@ -7,7 +7,9 @@
 //! per use:
 //!
 //! - an exact form ([`scx_surface::pcurve_of`]) of a curve proved within `g` of the
-//!   surface: the chart's gap of `g` ([`crate::chart_gap`], `QK3c`);
+//!   surface: the chart's gap of `g` ([`crate::chart_gap`], `QK3c`) where the form is the
+//!   curve's image through the surface's chart ([`scx_surface::is_chart_image`]), else the
+//!   form's own gap from the curve, searched over the use;
 //! - a fit whose spans all came within the aim: their largest certified bound.
 //!
 //! **Bound to its values.** A proof holds the surface, the edge's curve and interval, and

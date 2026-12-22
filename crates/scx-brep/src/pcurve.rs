@@ -11,7 +11,8 @@
 //! projection's pcurve, and its bound records the certified gap that leaves. And an edge
 //! that records its own accuracy (a traced section's distance from the true intersection,
 //! `QK3c`): its exact form is the chart's of a curve that far off, so the use records that
-//! distance through [`chart_gap`], on the edge's basis. A form that stands off the surface,
+//! distance through [`chart_gap`], on the edge's basis, or its own gap where the form is not
+//! the curve's image through the surface's chart and stands farther off ([`covering`]). A form that stands off the surface,
 //! inside its edge's reach, records its certified distance ([`standing_off`]), and one not proved
 //! within it is refused, [`PcurveWriteError::PastReach`]; `None` is only for one exact up to
 //! rounding (01 §2.1). What is accepted is within the body's resolution: `pcurve_of`'s
@@ -72,9 +73,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
-    flat_projection, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under,
-    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex, spline_off_plane,
-    spline_pcurve, standing_of,
+    flat_projection, is_chart_image, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
+    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex,
+    spline_off_plane, spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -1097,17 +1098,23 @@ impl Draft {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
                         (Ok((pc, standing)), mode) => {
-                            let bound =
-                                off_surfaces(view.accuracy()).and_then(|r| on_chart_of(surface, r));
+                            let bound = off_surfaces(view.accuracy())
+                                .and_then(|r| on_chart_of(surface, r))
+                                .and_then(|r| {
+                                    covering(r, (surface, &pc, curve, interval), zone, re)
+                                });
                             // A curve proved near the surface: its exact form's gap is the
-                            // chart's of that distance. A recorded edge's use has its bound.
+                            // chart's of that distance where the form is the chart's image of
+                            // the curve, else its own. A recorded edge's use has its bound.
                             let proof = bound
                                 .is_none()
                                 .then(|| mode.near())
                                 .into_iter()
                                 .flatten()
                                 .find_map(|n| n.bound_for(curve, &interval, surface))
-                                .and_then(|off| chart_gap(surface, off));
+                                .and_then(|off| {
+                                    exact_gap((surface, &pc, curve, interval), off, zone)
+                                });
                             // The same pcurve given with a certified record keeps it where
                             // the gap would be searched: a procedural offset's rail is fitted
                             // to the image of exactly this pcurve by the surface's definition
@@ -1150,10 +1157,10 @@ impl Draft {
                                         re,
                                     )?,
                                 },
-                                // On it at the samples, but proved only within the gap of
-                                // the curve's proved distance from the surface: that gap is
-                                // the use's, past rounding (the fine width [`Between::Exact`]
-                                // reads), or the faces leak through it where they are measured.
+                                // On it at the samples, but proved only within that gap: it
+                                // is the use's, past rounding (the fine width
+                                // [`Between::Exact`] reads), or the faces leak through it where
+                                // they are measured.
                                 Standing::Exact if bound.is_none() => proof
                                     .filter(|g| g.mm() > zone * EXACT_SHARE)
                                     .and_then(certified),
@@ -2926,12 +2933,16 @@ fn given_bound(
     }
 }
 
-/// The largest gap `|S(p(t)) - C(t)|` that [`pcurve_of`]'s pcurve leaves on `surface` for a
-/// curve standing at most `off` from it (`QK3c`), or `None` for a surface with no such rule.
-/// Its forms are the surface's nearest-point projection (a plane's orthogonal one, a
-/// cylinder's, sphere's or torus's radial one), whose gap is the curve's distance from the
-/// surface, except a cone's, whose ruling and chart keep the height and so miss along the
-/// parallel, `off / cos` of the half-angle (`pcurve_of_projection` gives the same account).
+/// The largest gap `|S(p(t)) - C(t)|` that a curve's image through `surface`'s own chart
+/// leaves for a curve standing at most `off` from it (`QK3c`), or `None` for a surface with no
+/// such rule. That image is the surface's nearest-point projection (a plane's orthogonal one,
+/// a cylinder's, sphere's or torus's radial one), whose gap is the curve's distance from the
+/// surface, except a cone's, which keeps the height and so misses along the parallel, `off /
+/// cos` of the half-angle (`pcurve_of_projection` gives the same account).
+///
+/// It is for such an image only ([`is_chart_image`]). [`pcurve_of`]'s other forms (a ruling, a
+/// parallel, a tube circle) may also stand off the curve along the surface, which `off` does
+/// not see: [`exact_gap`] bounds those by themselves.
 #[must_use]
 pub fn chart_gap(surface: &Surface, off: Length) -> Option<Length> {
     let factor = match surface {
@@ -2967,6 +2978,82 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
         acc: Accuracy::new(bound)?,
         basis,
     }))
+}
+
+/// A use's surface, pcurve, edge curve and interval.
+type Image<'a> = (&'a Surface, &'a Curve2, &'a Curve, Extent1d);
+
+/// The certified gap `|S(p(t)) - C(t)|` of an exact form's pcurve for a curve proved within
+/// `off` of the surface: [`chart_gap`]'s where the pcurve is the curve's image through the
+/// surface's chart ([`is_chart_image`]), with the rounding that image is held to, else
+/// [`lift_gap`]'s. `None` on a surface with no chart, or where no bound is finite.
+fn exact_gap(image: Image<'_>, off: Length, zone: f64) -> Option<Length> {
+    let (surface, pc, curve, over) = image;
+    let chart = chart_gap(surface, off)?;
+    if !is_chart_image(curve, pc, surface) {
+        return lift_gap(image, zone * EXACT_SHARE);
+    }
+    let gap = round_up(chart.mm() + standing_rounding(curve, surface, over));
+    gap.is_finite().then(|| Length::from_mm(gap))
+}
+
+/// The certified largest distance of a pcurve's image from its edge's curve over the whole
+/// use: at most `width` past the distance itself, or where the search ends sooner (its work, or
+/// rounding) the least bound it reached.
+///
+/// perf: a search per line's or conic's use on a cylinder, cone, sphere or torus, and per
+/// conic's on a plane, where the curve is proved near the surface (an import) or its edge
+/// records an accuracy.
+fn lift_gap((surface, pc, curve, over): Image<'_>, width: f64) -> Option<Length> {
+    let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+    let gap = match pcurve_edge_gap(
+        surface,
+        pc,
+        curve,
+        &over,
+        Aim::Width(width),
+        &mut budget,
+        &stop,
+    ) {
+        Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => gap.upper(),
+        Err(_) => return None,
+    };
+    gap.is_finite().then(|| Length::from_mm(gap))
+}
+
+/// `record`, an exact form's bound from its edge's accuracy ([`on_chart_of`]), where it covers
+/// the form's own gap: always for the curve's image through the surface's chart
+/// ([`is_chart_image`]), else where [`lift_gap`] is within it. A wider gap is recorded in its
+/// place, [`certified`]; one with no bound owes it ([`undecided`]).
+///
+/// A record that is no certificate (a sampled edge's mark) also stands where the gap is within
+/// the fine width of an exact use ([`EXACT_SHARE`] of the zone), which is no gap: a curve
+/// recorded at 0 keeps its mark, and is not said to be off by the search's own rounding.
+fn covering(record: Arc<Recorded>, image: Image<'_>, zone: f64, re: f64) -> Option<Arc<Recorded>> {
+    let (surface, pc, curve, over) = image;
+    if is_chart_image(curve, pc, surface) {
+        return Some(record);
+    }
+    let fine = zone * EXACT_SHARE;
+    let covered = match record.basis {
+        // What is proved, which the record's accuracy may be wider than.
+        Basis::Certified(c) | Basis::Unproven(c) => c.bound.mm(),
+        Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. } => record.acc.length().mm().max(fine),
+    };
+    // A sixteenth of it, so that a form well inside is seen to be, and no finer than the
+    // samples' rounding.
+    let width = (covered / 16.0)
+        .max(standing_rounding(curve, surface, over))
+        .min(fine);
+    match lift_gap(image, width) {
+        Some(gap) if gap.mm() <= covered => Some(record),
+        Some(gap) => certified(gap),
+        None => undecided(Length::from_mm(re)),
+    }
 }
 
 /// A use's edge, the edge's curve, the use's geometry and its certified bound, as a face

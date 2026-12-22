@@ -61,7 +61,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
-    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
+    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2, ParamShift,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -935,6 +935,32 @@ fn lifted(
 #[must_use]
 pub fn is_projection(curve: &Curve, pc: &Curve2, plane: &Plane) -> bool {
     on_plane(curve, plane).as_ref() == Some(pc)
+}
+
+/// Whether `pc` sends each of `curve`'s points to its place in `surface`'s own chart, by its
+/// construction and not by a look at samples: a plane's orthogonal projection of a line or a
+/// spline (its affine uv, [`is_projection`]), or a curve through an analytic surface's chart
+/// ([`OnChart`]). Its image is then the curve's nearest point on a plane, cylinder, sphere or
+/// torus, and on a cone the point at its azimuth and height.
+///
+/// `false` for every other form [`pcurve_of`] gives, though its image meets the curve at the
+/// samples to rounding: a ruling is at one azimuth and a parallel at one height, whatever the
+/// line's or the circle's, and a conic's image on a plane keeps its size where its plane leans.
+/// Far from the origin that rounding is wide, and the curve's distance from the surface says
+/// nothing of a move along it.
+#[must_use]
+pub fn is_chart_image(curve: &Curve, pc: &Curve2, surface: &Surface) -> bool {
+    match (surface, pc) {
+        (Surface::Plane(p), Curve2::Line(_) | Curve2::Nurbs(_)) => {
+            matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) && is_projection(curve, pc, p)
+        }
+        (_, Curve2::OnChart(o)) => {
+            o.shift() == ParamShift::NONE
+                && o.curve() == curve
+                && surface.chart().is_some_and(|c| c == *o.chart())
+        }
+        _ => false,
+    }
 }
 
 /// How far a spline `curve` stands from `pc`'s image on `plane` over `over`, at most, where
