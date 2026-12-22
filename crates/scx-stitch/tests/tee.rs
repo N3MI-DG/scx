@@ -117,14 +117,14 @@ impl Fin {
     /// The sheet on its plane.
     fn plane(&self, on: &Place) -> Brep {
         let p = self.corners(on);
-        on_plane(p, Curve::Line(Line::new(p[0], p[1] - p[0]).unwrap()))
+        on_plane(p, &Curve::Line(Line::new(p[0], p[1] - p[0]).unwrap()))
     }
 
     /// The same sheet with its edges running the other way, its edge on the shared line
     /// against that line, its face looking to the other side.
     fn turned(&self, on: &Place) -> Brep {
         let [a, b, c, d] = self.corners(on);
-        on_plane([b, a, d, c], Curve::Line(Line::new(b, a - b).unwrap()))
+        on_plane([b, a, d, c], &Curve::Line(Line::new(b, a - b).unwrap()))
     }
 
     /// The same sheet as a NURBS surface of degree 1 each way.
@@ -143,7 +143,7 @@ impl Fin {
 }
 
 /// The flat sheet of corners `p`, its first edge on `rim` over `[0, 1]`.
-fn on_plane(p: [Point3; 4], rim: Curve) -> Brep {
+fn on_plane(p: [Point3; 4], rim: &Curve) -> Brep {
     let mut d = Draft::new();
     let vs = p.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
     let uses = (0..4)
@@ -451,7 +451,7 @@ fn sheets_on_a_curve_that_stands_still_at_its_middle_are_left_open() {
     let knots = KnotVector::new(1, vec![0.0, 0.0, 0.4, 0.6, 1.0, 1.0]).unwrap();
     let points = [p[0], mid, mid, p[1]].map(|p| [p.x, p.y, p.z]).to_vec();
     let rim = NurbsCurve::new(knots, points, None).unwrap();
-    let still = on_plane(p, Curve::Nurbs(Arc::new(rim)));
+    let still = on_plane(p, &Curve::Nurbs(Arc::new(rim)));
     let (a, b) = (TEE[1].plane(&on), TEE[2].plane(&on));
     let left = sew(&[&still, &a, &b]).report.left;
     let ambiguous =
