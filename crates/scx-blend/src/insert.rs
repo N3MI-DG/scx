@@ -1879,10 +1879,25 @@ fn ordinary(
     corner_picks_checked(body, asks, opts)?;
     let doc = *cx.doc;
     blend_given(body, asks, opts, cx)
-        .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
-        .map_err(|refused| match opts.named_fit {
-            crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
-            crate::NamedFit::Estimated => refused,
+        .map_err(|refused| {
+            // a concave overflow whose fit does not build keeps its own refusal: that fit is
+            // no size, and its site not where the round leaves (row PF6362)
+            let concave = match &refused {
+                InsertError::Unrolled {
+                    why: RollWhy::Concave,
+                    ..
+                } => Some(refused.clone()),
+                _ => None,
+            };
+            let refused = cap_refused_as_too_large(body, asks, refused, cx);
+            let named = match opts.named_fit {
+                crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
+                crate::NamedFit::Estimated => refused,
+            };
+            match (concave, named) {
+                (Some(own), InsertError::TooLarge { fits, .. }) if fits <= 0.0 => own,
+                (_, named) => named,
+            }
         })
         .and_then(|mut made| {
             made.done.body = cut_off_flat_corners(body, made.done.body, doc)?;
