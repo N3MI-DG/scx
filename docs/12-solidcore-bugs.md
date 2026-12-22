@@ -6209,3 +6209,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, fixes on, offset_faces): refuses `d` = -1.479036, 1e-5 short of the rim (`Unsound`, 2 check failures), and `d` = -1.48, 1e-3 past it (`LoopsCross { crossing: Unmerged }`). It builds -1.43, -1.478946, -1.479146, -1.485 and beyond at the truth.
 - scx (row PF6377): builds both, Full clean, at the truth. Before PF6377 `scx_offset::direct` left the chamfer whole through the ball from about -1.4194 to the rim (`FacesCross`), and `offset_faces` refused there.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/recess_breakthrough.rs. Seen: pin 784a872481.
+
+### `chamfer-offset-out-to-its-ridge-refused`
+
+**solidcore refuses a chamfer's offset outward to or past the ridge its two walls meet in. scx closes the edge.**
+- Input: block 21 x 23.5 x 20 at (-10.5, -11.75, -10), the vertical edge at (10.5, 11.75) chamfered 1, the chamfer face offset outward by `t`; the same with a ball recess (radius 3 at (8, 7), (6, 9.5), radius 5 at (4, 9.5), `z` -2 or 4), and the same after a first offset inward by 0.5 or 1.2.
+- Truth: the walls close over the chamfer at `t` = 1/√2, and nothing is left to move past it: the block (9870) less the ball's part inside it, 9759.127959267, 9761.762315607 and 9443.414260043 for the three balls.
+- solidcore (pin 784a872481, fixes on, offset_faces): `NoEffect` at `t` = 1/√2, `OffsetRefused { why: EdgeVanishes }` at 1/√2 + 0.2, for the plain block and each ball alike. It builds 1/√2 - 1e-3 at the truth. After 1.2 inward the radius 3 ball at (6, 9.5) and the radius 5 ball are refused at any of the three (`PastSide`).
+- scx (row PF6506): builds all of them, Full clean, at the truth, the chamfer face gone. Before PR #211 and PF6506, only a chamfer that met the recess closed; the others refused `GapDoesNotClose`.
+- Row: PF6506. Evidence: crates/scx-offset/tests/recess_breakthrough.rs `a_chamfer_moved_out_past_its_ridge_closes`. Seen: pin 784a872481.

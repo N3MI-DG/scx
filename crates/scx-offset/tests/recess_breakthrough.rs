@@ -341,8 +341,8 @@ fn a_direct_offset_through_an_undercut_slot_opens_it() {
     assert!((v - want).abs() < 1e-6, "{v} against {want}");
 }
 
-/// The block less the ball of radius 3 about `(x, y, z)`, its edge chamfered by `c`.
-fn recessed(at: [f64; 3], c: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+/// The block less the ball of radius `r` about `at`, its edge chamfered by `c`.
+fn recessed(at: [f64; 3], r: f64, c: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let block = scx_make::block(
         &frame(-10.5, -11.75, -10.),
         [mm(21.), mm(23.5), mm(20.)],
@@ -350,7 +350,7 @@ fn recessed(at: [f64; 3], c: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     )
     .unwrap()
     .body;
-    let ball = scx_make::sphere(&frame(at[0], at[1], at[2]), mm(R), cx)
+    let ball = scx_make::sphere(&frame(at[0], at[1], at[2]), mm(r), cx)
         .unwrap()
         .body;
     let cut = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
@@ -376,7 +376,7 @@ fn every_offset_found_past_a_recess_rim_is_the_closed_form() {
             let reach = x + y + (R - out) + half;
             for z in [-2., 4.] {
                 for c in [1., 2.5] {
-                    let (body, lid) = recessed([x, y, z], c, cx);
+                    let (body, lid) = recessed([x, y, z], R, c, cx);
                     let d = (reach - (22.25 - c)) / SQRT_2 + 1e-4;
                     let done = direct::move_faces(&body, &[lid], Motion::Offset(mm(d)), cx);
                     let done = done.unwrap();
@@ -531,4 +531,137 @@ fn a_touch_at_the_allowance_is_owed_and_not_exhausted() {
         let v = volume(&done.body);
         assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
     });
+}
+
+/// Row PF6506: a chamfer moved out to or past the ridge its two walls meet in is gone, and the
+/// edge is sharp again, with a recess in the body or none: from where it was, or back out from
+/// a move inward (clear of the recess, into it, or with it wholly inside the chamfer). A thousandth short of the ridge it stays.
+/// Truth: the block less the part of the ball inside it.
+#[test]
+fn a_chamfer_moved_out_past_its_ridge_closes() {
+    let doc = Document::default();
+    let ridge = 0.5_f64.sqrt();
+    let block = 21. * 23.5 * 20.;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let set = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+        // The ball's centre and radius, and how far it stands out of its wall.
+        let balls: [Option<([f64; 2], f64, f64)>; 4] = [
+            None,
+            Some(([8., 7.], 3., 0.5)),
+            Some(([6., 9.5], 3., 0.75)),
+            Some(([4., 9.5], 5., 2.75)),
+        ];
+        for ball in balls {
+            for z in [-2., 4.] {
+                let (body, lid) = match ball {
+                    None => {
+                        let size = [mm(21.), mm(23.5), mm(20.)];
+                        let b = scx_make::block(&frame(-10.5, -11.75, -10.), size, cx);
+                        chamfered(&b.unwrap().body, cx)
+                    }
+                    Some(([x, y], r, _)) => recessed([x, y, z], r, 1., cx),
+                };
+                let gone = ball.map_or(0., |(_, r, out)| {
+                    4. / 3. * PI * r * r * r - PI * out * out * (3. * r - out) / 3.
+                });
+                // At -1.45 the first ball is a ring inside the chamfer; the others notch it.
+                for first in [0., -0.5, -1.2, -1.45] {
+                    let (from, lid) = if first == 0. {
+                        (body.clone(), lid)
+                    } else {
+                        let ask = Motion::Offset(mm(first));
+                        let done = direct::move_faces(&body, &[lid], ask, cx).unwrap();
+                        let kept = done.changes.faces.kept(lid);
+                        let [kept] = kept.as_slice() else {
+                            panic!("{ball:?} {first}: {kept:?}");
+                        };
+                        let kept = *kept;
+                        (done.body, kept)
+                    };
+                    for total in [ridge - 1e-3, ridge, ridge + 0.2] {
+                        let at = format!("{proofs:?} {ball:?} z {z} {first} to {total}");
+                        let ask = Motion::Offset(mm(total - first));
+                        let done = match direct::move_faces(&from, &[lid], ask, cx) {
+                            Ok(done) => done,
+                            Err(e) => panic!("{at}: {e:?}"),
+                        };
+                        let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+                        assert!(
+                            c.is_clean() && c.class == scx_check::Class::Solid,
+                            "{at}: {c:?}"
+                        );
+                        let stays = total < ridge;
+                        let faces = 6 + usize::from(stays) + usize::from(ball.is_some());
+                        assert_eq!(done.body.faces().len(), faces, "{at}");
+                        let kept = done.changes.faces.kept(lid).len();
+                        assert_eq!(kept, usize::from(stays), "{at}");
+                        let leg = (1. - total * SQRT_2).max(0.);
+                        let want = block - gone - 10. * leg * leg;
+                        let v = volume(&done.body);
+                        assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF6506: the same beside a second recess, which the closing chamfer does not reach. The
+/// second ball's own farthest point toward the chamfer is past the chamfer's plane, but the
+/// recess is not: it opens through the side wall by a whole circle, in two arcs at the
+/// ball's seam. Raised to open through the top as well, by part of a circle, it is not read
+/// there, and the move is refused or right.
+#[test]
+fn a_chamfer_closes_beside_a_second_recess_that_does_not_reach_it() {
+    let doc = Document::default();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let set = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+        for (z, whole) in [(6., true), (8.5, false)] {
+            let size = [mm(21.), mm(23.5), mm(20.)];
+            let mut cut = scx_make::block(&frame(-10.5, -11.75, -10.), size, cx)
+                .unwrap()
+                .body;
+            for at in [[6., 9.5, -4.], [10., 5.7, z]] {
+                let ball = scx_make::sphere(&frame(at[0], at[1], at[2]), mm(R), cx).unwrap();
+                let less = scx_boolean::BooleanOp::Subtract;
+                cut = scx_boolean::boolean(&cut, &ball.body, less, cx)
+                    .unwrap()
+                    .body;
+            }
+            // The edge sharp again: the block less its two recesses.
+            let want = volume(&cut);
+            if whole {
+                let ball = 4. / 3. * PI * R * R * R;
+                let cap = |h: f64| PI * h * h * (3. * R - h) / 3.;
+                let truth = 21. * 23.5 * 20. - (2. * ball - cap(0.75) - cap(2.5));
+                assert!((want - truth).abs() < 1e-6, "{want} against {truth}");
+            }
+            let (body, lid) = chamfered(&cut, cx);
+            let inward = direct::move_faces(&body, &[lid], Motion::Offset(mm(-1.2)), cx).unwrap();
+            let kept = inward.changes.faces.kept(lid);
+            let [lid] = kept.as_slice() else {
+                panic!("{proofs:?} z {z}: {kept:?}");
+            };
+            for past in [0., 0.2] {
+                let at = format!("{proofs:?} z {z} past {past}");
+                let ask = Motion::Offset(mm(1.2 + 0.5_f64.sqrt() + past));
+                let done = match direct::move_faces(&inward.body, &[*lid], ask, cx) {
+                    Ok(done) => done,
+                    Err(e) => {
+                        assert!(!whole, "{at}: {e:?}");
+                        continue;
+                    }
+                };
+                let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+                assert!(c.is_clean(), "{at}: {c:?}");
+                assert!(done.changes.faces.kept(*lid).is_empty(), "{at}");
+                let v = volume(&done.body);
+                assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
+            }
+        }
+    }
 }
