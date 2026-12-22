@@ -141898,3 +141898,31 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - **The pin's #35498 (PF6320).** The pin sees the same cause ("the seam is one more edge there") and turns an analytic sphere's seam into the widest gap before the blend, keeping that pass if sound, else running the pass again as before. Not ported: a seam turned to the middle of a chain edge is what PF6154 turns back to a corner, and the second pass is a retry. The analytic sphere already gave the pin's test (`a_corner_on_the_sphere_s_seam_rounds_as_one_off_it`, ported); the two unit tests are of the second pass and have nothing to test here.
 - **The turn on the net (PF6209).** `seam_pieces.rs` `SeamTurn` and `scx_brep::seam::spline::through`: a B-spline closed in `u` by its net, smooth across the cut, has its seam moved in `u` to the chain's corner as the analytic sphere's is (PF6154). No recognition. Only a seam from a pole (a vertex no other edge with a curve ends at) is turned: a cylinder's NURBS side, its seam rim to rim, keeps it. The two pieces the seam parted join by `join_inner`, else the existing proved fitted join.
 - **Faces.** The twin gives 14 faces against the analytic 10: four rounds, and at each of the box's corners the pin's bevel-gap face (PF4342), 1.5e-4 mm2 on the box's side continued past its net's end. They are there at corners off the seam too.
+
+## PF6446 as built (12-22, area-pick-ties-4): a face or an edge is picked at the first of its nearest places
+
+- **Distance.** `scx-bodyq` `pick/least.rs` replaces golden section for a stretch of an edge by a branch and bound: a piece is ruled out only by a proved lower bound above a distance met. The pin has no pick with an aperture, so there is no pin route and no pin figure.
+- **First along the ray.** The bound can close on a distance met at one place while a piece not looked into holds another as near. The pieces that may hold one are then taken in the order of their least depth, until none can come before the first found. A piece whose slope keeps one sign, or whose `f''` is positive, gives its one least, and none where the curve falls on past its end. A stretch as near all along is halved until its first place is known to the zone; where its depth is the same too, an end of the bracket stands for it, so two brackets name one place.
+- **What is handed on** is the chosen place's own distance together with the stretch's bound, never the least distance of another place.
+- **Undecided**, naming the edge: two places apart along the ray whose distances are not known to the zone; a piece that cannot be halved further and may still come first; more than 4096 pieces over the number of spans. Naming the face: two places of different edges, one not known to the zone.
+- **Width.** The search ends within the rounding of the distance (not always within the zone: far from the origin a NURBS curve's rounding is wider), after 64 pieces within the zone, or at a piece that cannot be halved. Within the zone only, the first of the places within the zone of the least is taken, though a later one may be nearer by less.
+- **Limits.** A NURBS edge is evaluated in world coordinates. Dips inside a curved face still come from golden section (PF6597).
+
+Cost, instructions:u for one edge pick and one face pick (the spans rows: one edge pick), optimised dev profile without debug assertions, main d67ef1cf12 against the branch:
+
+| case | main | branch | ratio | work |
+|---|---|---|---|---|
+| cylinder, past the wall | 1.048M | 1.463M | 1.40 | 64 -> 104 |
+| cylinder, slanting | 0.635M | 1.363M | 2.15 | 34 -> 99 |
+| cylinder, down the axis | 0.411M | 0.885M | 2.15 | 40 -> 60 |
+| block, past a corner | 0.247M | 0.333M | 1.35 | 46 -> 58 |
+| cylinder as NURBS, past | 48.46M | 48.32M | 1.00 | 17401 -> 17415 |
+| cylinder as NURBS, slanting | 18.60M | 19.10M | 1.03 | 5622 -> 5687 |
+| cylinder as NURBS, down the axis | 268.6M | 245.7M | 0.91 | 10877 -> 10887 |
+| 5000 spans, straight beside the ray | 32.86M | 46.53M | 1.42 | 10002 -> 10160 |
+| 5000 spans, zigzag | 40.49M | 54.16M | 1.34 | 10002 -> 10162 |
+| 5000 spans, a wave | 61.08M | 73.34M | 1.20 | 9998 -> 10162 |
+
+On the wave main's picks were 0.18211 and 0.20227 off; the branch finds 0.18007 and 0.18014. `stop` is read before each piece is bounded; the scan of the spans' boxes before that (about 7M instructions for 5000) is charged at 32 spans a unit and not interrupted, as `may_reach`'s is.
+
+retries: none. sampled: none. slow-downs: the rows above 1.
