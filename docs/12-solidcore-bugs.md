@@ -120,6 +120,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rim-dip-at-resolution-wrong-solid`](#rim-dip-at-resolution-wrong-solid): a leaning cylinder whose end rim dips 1e-5 into a block's top, its seam at the dip, gives the whole block as their common part; with the seam elsewhere some orders are refused, empty or fail the check.
 - [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
 - [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
+- [`arch-under-a-wide-bar-short`](#arch-under-a-wide-bar-short): a bar wider than an arch's half width, swept round the arch and its closing base, builds a body up to 43% short with no warning.
 - [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
 - [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
@@ -1437,6 +1438,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: one solid, Full clean, 4125 - w, since PF4060.
 - Evidence: research 88, "PF4060 as built".
 - Seen: earlier pin.
+
+### `arch-under-a-wide-bar-short`
+
+**A pin bug (the sweep mitre): a bar swept round a closed arch, reaching past the arch's axis so that its sweep fills the inside, builds a body short of the mitre-trimmed one, with no warning.**
+
+- Input: the arch from (0, -6) up to (0, 0), the half turn of radius 2 about (2, 0) to (4, 0), down to (4, -6), then back to the start by the base; in the `xz` plane, `y` up, under the bar `[-2.5, 2.5]`, 1 high, swept with the plain frame. The base is straight, or goes by (2, -1) (a reflex V into the arch), or by (2, -8) (a V out of it).
+- Truth: the inside is 4 wide and the bar reaches 2.5 in from each side, so the body is the whole of the mitred outline: the half disc of radius 4.5 and, under it, the strip `x` in [-2.5, 6.5] down to the base's offset by 2.5. Closed form: `81 pi / 8 + 76.5` = 108.308626 straight; `81 pi / 8 + 9 (6 + 2.5 sqrt 7.25) + 5.625` = 152.016730 by (2, -1); `81 pi / 8 + 9 (6 + 2.5 sqrt 2) - 2.25` = 115.378431 by (2, -8). A scanline integration of the union of the pieces' bands, each cut by its two mitre lines, gives 108.30813, 152.01673 and 115.37843.
+- solidcore (4ea5c83307, SolidCraft's `kernel-solidcore` `sweep`, release): builds 97.904741 straight, 86.068716 by (2, -1) and 114.524976 by (2, -8), no error.
+- scx: builds the truth, Full clean.
+- Evidence: `crates/scx-make/tests/sweep.rs::a_bar_wider_than_the_arch_it_goes_round_fills_it` (PF6821, PF4065).
+- Seen: pin 4ea5c83307.
 
 ### `sector-mitred-bar-round-short`
 
