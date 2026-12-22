@@ -17,10 +17,10 @@ use std::f64::consts::FRAC_PI_3;
 
 use crate::along_common::doc;
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Facing, JointLine, Line3, Meeting, Moved, Near, OutwardPlane,
-    SheetOnPlane, SheetsMeeting, SideLine, WallsMeet, drafted_planes, facing_planes, joint_lines,
-    move_edge_onto_line, onto_plane, planes_angle, planes_meeting, polygon_area,
-    polygon_sides_along, polygon_sides_on_line,
+    BodyqError, BodyqRefusal, Facing, JointLine, Line3, Meeting, MoveLimits, Moved, Near,
+    OutwardPlane, SheetOnPlane, SheetsMeeting, SideLine, WallsMeet, drafted_planes, facing_planes,
+    joint_lines, move_edge_onto_line, move_edge_onto_line_within, onto_plane, planes_angle,
+    planes_meeting, polygon_area, polygon_sides_along, polygon_sides_on_line,
 };
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -492,6 +492,16 @@ impl Wall {
         }
     }
 
+    /// The wall's thickest section: how far a corner of one face lies from the other's plane.
+    fn thickest(&self) -> f64 {
+        let [a, b] = [0, 1].map(|i| corners(&self.faces[i]));
+        let plane = plane_of(&a, b[0]);
+        let unit = plane.outward * (1.0 / plane.outward.length());
+        b.iter()
+            .map(|c| c.distance_along(plane.point, unit).abs())
+            .fold(0.0, f64::max)
+    }
+
     /// The wall, turned and moved.
     fn carried(&self, by: &impl Fn(Point3) -> Point3) -> Self {
         let turn = |n: Vec3| by(p(n.x, n.y, n.z)) - by(p(0.0, 0.0, 0.0));
@@ -533,6 +543,27 @@ fn meeting(a: &OutwardPlane, b: &OutwardPlane) -> Line3 {
     }
 }
 
+/// What an app allows a side of `sheet` moved onto the line `w`'s halfway plane meets `other` in,
+/// a plane `across_by` thick (none for a face closing the wall): the drift of half a degree over
+/// the side, and a travel of the walls' thicknesses over the sine of the angle they meet at. An
+/// edge of two walls lies at most half that from the line; the other half is for a side beside
+/// it that slants.
+fn allowed(
+    w: &Wall,
+    sheet: &[Point3],
+    k: usize,
+    other: &OutwardPlane,
+    across_by: f64,
+) -> MoveLimits {
+    let side = sheet[k].distance(sheet[(k + 1) % sheet.len()]);
+    let drift = side * fmath::sin(0.5_f64.to_radians());
+    let angle = planes_angle(&w.mid, other, &near(100.0)).unwrap().angle;
+    MoveLimits {
+        drift: mm(drift),
+        travel: mm((w.thickest() + across_by) / fmath::sin(angle) + drift),
+    }
+}
+
 /// The sheets of `walls`, joined as SolidCraft joins them: each side of a sheet along an edge of
 /// its wall's faces (one that is an edge end for end lies along that edge only) moves onto the
 /// line its halfway plane meets the other wall's in, or meets the face closing the wall in, where
@@ -566,16 +597,22 @@ fn joined(walls: &[Wall]) -> (Vec<Vec<Point3>>, Vec<Moved>) {
                 {
                     continue;
                 }
-                let target = match across {
-                    Across::Wall(i) => meeting(&w.mid, &walls[*i].mid),
-                    Across::Closing(plane) => meeting(&w.mid, plane),
+                let (other, across_by) = match across {
+                    Across::Wall(i) => (&walls[*i].mid, walls[*i].thickest()),
+                    Across::Closing(plane) => (plane, 0.0),
                     Across::Other => continue,
                 };
+                let target = meeting(&w.mid, other);
                 let there = polygon_sides_on_line(&sheet, &target, coin()).unwrap();
                 if matches!(across, Across::Closing(_)) && there.contains(k) {
                     continue;
                 }
-                match move_edge_onto_line(&sheet, *k, &target, coin()).unwrap() {
+                let strict = move_edge_onto_line(&sheet, *k, &target, coin()).unwrap();
+                // An app's limits stop none of these moves, and change none.
+                let limits = allowed(w, &sheet, *k, other, across_by);
+                let within = move_edge_onto_line_within(&sheet, *k, &target, coin(), &limits);
+                assert_eq!(within.unwrap().moved, strict, "{limits:?}");
+                match strict {
                     Moved::Polygon(moved) => sheet = moved,
                     other => not_made.push(other),
                 }

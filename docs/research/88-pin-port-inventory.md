@@ -142586,3 +142586,9 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   with both distances and the corner that goes farther. An edge shorter than `coincidence / sin(0.5 deg)` counts as along
   the line up to coincidence, where the pin reads its angle.
 - sampled: none. retries: none. Tests: tests/mid_move_limits.rs.
+- An app's limits checked on every wall of tests/mid_walls.rs, where they change no move: drift `L sin(0.5 deg)`, travel
+  the two walls' thickest sections over the sine of the angle they meet at, plus the drift.
+- Cost of a move with its crossing check, instructions, release, a convex sheet of 10 / 100 / 1000 / 10000 sides: pin 7.0k
+  / 51.9k / 493k / 4.91M, here 5.7k / 33.5k / 310k / 3.07M (as first ported 8.0k / 78.2k / 778k / 7.78M). Sides on a line:
+  pin 4.3k / 16.1k / 133k / 1.30M, here 2.7k / 12.6k / 112k / 1.10M. Sides along an edge: pin 4.3k / 16.1k / 133k /
+  1.30M, here 2.8k / 12.7k / 115k / 1.46M.
