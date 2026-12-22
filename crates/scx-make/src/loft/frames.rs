@@ -97,6 +97,7 @@ pub fn loft_end_frames(
         way: Way::Step,
         within: 0.0,
         piecewise: false,
+        uncapped: false,
     };
     let mut budget = cx.budget();
     let plan = Plan::build(

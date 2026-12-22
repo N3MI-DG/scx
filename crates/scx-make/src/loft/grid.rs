@@ -90,6 +90,10 @@ pub(super) enum Flat {
     /// there, and the wall is no face of a solid), as is a wall collapsed in some bands of its
     /// column only.
     Solid(f64),
+    /// A skin solid's walls with no caps ([`loft_uncapped`](super::loft_uncapped)): as
+    /// [`Flat::Solid`], but a wall collapsed onto a curve the sections share leaves no edge
+    /// there, with no cap to bound.
+    Uncapped(f64),
 }
 
 /// The sides of a skin that are collapsed on a point, and the point: its first and last row
@@ -112,7 +116,7 @@ pub(super) struct Cells {
     pub(super) rows: [Vec<EdgeId>; 2],
     /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
     /// each with the edge of its rows, which the caps share: they have no faces, and are left
-    /// out of `faces`.
+    /// out of `faces`. None under [`Flat::Uncapped`], where nothing is left of them.
     pub(super) gone: Vec<(usize, EdgeId)>,
 }
 
@@ -296,9 +300,10 @@ impl Grid<'_> {
                 let on = span(u, next)?;
                 // A collapsed column's rows are its first row's edge.
                 let collapsed = walls.get(j * bands).is_some_and(|w| w.collapsed);
+                let bare = collapsed && matches!(self.flat, Flat::Uncapped(_));
                 let mut first: Option<EdgeId> = None;
                 for (i, (row, made)) in rows.iter().zip(&mut along).enumerate() {
-                    let Some(row) = row else {
+                    let Some(row) = row.as_ref().filter(|_| !bare) else {
                         made.push(None);
                         continue;
                     };
@@ -512,7 +517,7 @@ impl Grid<'_> {
                 let (zone, solid) = match self.flat {
                     Flat::Skin => (None, false),
                     Flat::Sheet(zone) => (Some(zone), false),
-                    Flat::Solid(zone) => (Some(zone), true),
+                    Flat::Solid(zone) | Flat::Uncapped(zone) => (Some(zone), true),
                 };
                 if let Some(zone) = zone {
                     let refused = |r| MakeError::from(LoftError::Refused(r));
