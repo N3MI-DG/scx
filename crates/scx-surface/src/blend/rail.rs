@@ -1279,8 +1279,14 @@ impl Blend {
         };
         let i = line.index();
         let x0 = from.x();
-        let Some(Surface::Nurbs(n)) = self.supports().get(line.support).map(Support::surface)
+        let Some(support) = self
+            .supports()
+            .get(line.support)
+            .filter(|s| !s.is_smooth_by_kind())
         else {
+            return Ok(None);
+        };
+        let Surface::Nurbs(n) = support.surface() else {
             return Ok(None);
         };
         if t1 == t0 || !t1.is_finite() || !n.turns_across(line.axis, line.knot, at4(x0, i ^ 1)) {

@@ -123,6 +123,9 @@ pub struct Support {
     /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
     /// roll-on piece's one.
     leads: Option<Arc<Vec<RolledOff>>>,
+    /// Whether the surface is the net of a face of a kind smooth by its type
+    /// ([`Support::smooth_by_kind`]).
+    smooth: bool,
 }
 
 /// Row `PF5145` (Brett's ruling D59): where a chamfer held from the edge rolls on past a smooth
@@ -169,6 +172,7 @@ impl Support {
             rail,
             analytic: None,
             leads: None,
+            smooth: false,
         }
     }
 
@@ -189,6 +193,7 @@ impl Support {
             rail,
             analytic: Some(analytic),
             leads: None,
+            smooth: false,
         }
     }
 
@@ -202,7 +207,27 @@ impl Support {
             rail,
             analytic: self.analytic.clone(),
             leads: self.leads.clone(),
+            smooth: self.smooth,
         }
+    }
+
+    /// The same support, its surface the net of a face whose kind is smooth by its type (a
+    /// round, a revolution, any face held by its definition): the face does not turn at the
+    /// net's knot lines, whatever their multiplicity (the pin's `may_kink`: only a stored
+    /// B-spline surface may). A round's net is a skin through its stations' sections, so
+    /// between them the full knot at a section's middle joins its two arcs up to the net's
+    /// fit, which [`scx_nurbs_surface::NurbsSurface::turns_across`] reads exactly and would
+    /// call a turn (row PF6129).
+    #[must_use]
+    pub fn smooth_by_kind(mut self) -> Self {
+        self.smooth = true;
+        self
+    }
+
+    /// Whether the support was marked [`Support::smooth_by_kind`].
+    #[must_use]
+    pub const fn is_smooth_by_kind(&self) -> bool {
+        self.smooth
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
