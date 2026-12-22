@@ -304,6 +304,26 @@ fn named(held: &[Option<Held>], op: Operand, e: Entity) -> Entity {
         .map_or(e, |h| h.back(e))
 }
 
+/// The names of the pieces' entities in one kind's changes put in the body's ids: the origins
+/// by `origin`, a coincidence's operand entity by `id`.
+fn renamed<I: Copy>(
+    ch: &mut scx_brep::EntityChanges<I>,
+    origin: &impl Fn(Origin) -> Origin,
+    id: impl Fn(Operand, I) -> I,
+) {
+    for (_, o) in &mut ch.created {
+        *o = Origins::new(o.iter().map(|&x| origin(x)).collect());
+    }
+    for m in &mut ch.merged {
+        for t in &mut m.taken {
+            *t = origin(*t);
+        }
+    }
+    for co in &mut ch.coincident {
+        co.entity = id(co.operand, co.entity);
+    }
+}
+
 /// The stitch of the pieces with every name of a piece's entity (its lineage's origins,
 /// coincidences and merges, the report's members, cuts and removals, and the edge names)
 /// put in the body's ids. The pieces number in the body's order, so every sorted list stays
@@ -314,23 +334,6 @@ fn named_back(stitched: &mut Stitched, names: &mut EdgeNames, held: &[Option<Hel
         other => other,
     };
     let c = &mut stitched.done.changes;
-    fn kind<I: Copy>(
-        ch: &mut scx_brep::EntityChanges<I>,
-        origin: &impl Fn(Origin) -> Origin,
-        id: impl Fn(Operand, I) -> I,
-    ) {
-        for (_, o) in &mut ch.created {
-            *o = Origins::new(o.iter().map(|&x| origin(x)).collect());
-        }
-        for m in &mut ch.merged {
-            for t in &mut m.taken {
-                *t = origin(*t);
-            }
-        }
-        for co in &mut ch.coincident {
-            co.entity = id(co.operand, co.entity);
-        }
-    }
     let face = |op, f| match named(held, op, Entity::Face(f)) {
         Entity::Face(x) => x,
         _ => f,
@@ -343,9 +346,9 @@ fn named_back(stitched: &mut Stitched, names: &mut EdgeNames, held: &[Option<Hel
         Entity::Vertex(x) => x,
         _ => v,
     };
-    kind(&mut c.faces, &origin, face);
-    kind(&mut c.edges, &origin, edge);
-    kind(&mut c.vertices, &origin, vertex);
+    renamed(&mut c.faces, &origin, face);
+    renamed(&mut c.edges, &origin, edge);
+    renamed(&mut c.vertices, &origin, vertex);
     let r = &mut stitched.report;
     for i in &mut r.identified {
         for (op, v) in &mut i.members {
