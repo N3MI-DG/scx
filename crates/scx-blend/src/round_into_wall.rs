@@ -523,7 +523,9 @@ fn edge_point(body: &Brep, e: EdgeId, s: f64) -> Option<Point3> {
 }
 
 /// Whether the face between edges `a` and `b` closes to a point at their shared vertex: their
-/// directions leaving it make an acute angle (row PF5420).
+/// directions leaving it make an acute angle (row PF5420),
+/// by more than the body's resolution over the shorter of the two (a right angle written in a turned
+/// part is not acute by its last bits, row PF6714).
 fn closes_to_point(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
     let (Some([a0, a1]), Some(eb)) = (ends(body, a), ends(body, b)) else {
         return false;
@@ -536,7 +538,14 @@ fn closes_to_point(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
         return false;
     };
     match (leaving(body, a, v), leaving(body, b, v)) {
-        (Some(da), Some(db)) => da.dot(db) > 0.0,
+        (Some(da), Some(db)) => {
+            let across = |[p, q]: [VertexId; 2]| {
+                let (p, q) = (body.vertex(p), body.vertex(q));
+                p.zip(q).map_or(0.0, |(p, q)| p.point().distance(q.point()))
+            };
+            let short = across([a0, a1]).min(across(eb));
+            da.dot(db) * short > body.resolution().zone().mm()
+        }
         _ => false,
     }
 }
@@ -905,6 +914,102 @@ fn beyond_open_run(pieces: &[Segment], corners: &[Point2; 4]) -> Option<Vec<Segm
     Some(ring)
 }
 
+/// Points of `piece`'s plane with radii, each to `take`, that together hold it: an arc's circle, a
+/// spline's control points. `false` for a kind it does not know.
+fn spread(piece: &Segment, take: &mut impl FnMut(Point2, f64)) -> bool {
+    match *piece {
+        Segment::Line { start, end } => {
+            take(start, 0.0);
+            take(end, 0.0);
+        }
+        Segment::Arc { centre, start, .. } => take(centre, start.distance(centre)),
+        Segment::Circle { centre, radius, .. } => take(centre, radius),
+        // within its control points' box
+        Segment::Cubic { start, c1, c2, end } => {
+            for p in [start, c1, c2, end] {
+                take(p, 0.0);
+            }
+        }
+        Segment::Conic {
+            start, apex, end, ..
+        } => {
+            for p in [start, apex, end] {
+                take(p, 0.0);
+            }
+        }
+        Segment::Bezier(ref b) => {
+            for &p in b.controls() {
+                take(p, 0.0);
+            }
+        }
+        // within its larger axis's circle
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } => take(centre, major.length() * ratio.max(1.0)),
+        _ => return false,
+    }
+    true
+}
+
+/// The convex outline `region` cut off half way between the run `pieces` and the foot `end` of
+/// another wall (its readings), square to the foot or to `along`, whichever leaves more room.
+/// `None` where neither tells the two apart by more than `tolerance`.
+fn short_of(
+    region: &[Segment],
+    pieces: &[Segment],
+    end: &[Point2],
+    along: Vec2,
+    tolerance: f64,
+) -> Option<Vec<Segment>> {
+    let chord = *end.last()? - *end.first()?;
+    let mut best: Option<(f64, Vec2, f64)> = None;
+    for n in [Vec2::new(chord.y, -chord.x), along] {
+        let Some(n) = n.normalized().map(Vec2::from) else {
+            continue;
+        };
+        for n in [n, -n] {
+            let mut run = f64::NEG_INFINITY;
+            for piece in pieces {
+                if !spread(piece, &mut |p, r| {
+                    run = run.max((p - Point2::ORIGIN).dot(n) + r);
+                }) {
+                    return None;
+                }
+            }
+            let foot = end
+                .iter()
+                .map(|&p| (p - Point2::ORIGIN).dot(n))
+                .fold(f64::INFINITY, f64::min);
+            if best.is_none_or(|(room, ..)| foot - run > room) {
+                best = Some((foot - run, n, 0.5 * (foot + run)));
+            }
+        }
+    }
+    let (_, n, at) = best.filter(|&(room, ..)| room > tolerance)?;
+    let past = |p: Point2| (p - Point2::ORIGIN).dot(n) - at;
+    let mut kept: Vec<Point2> = Vec::new();
+    for side in region {
+        let (p, q) = (side.start(), side.end());
+        let (a, b) = (past(p), past(q));
+        if a <= 0.0 {
+            kept.push(p);
+        }
+        if (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0) {
+            kept.push(p + (q - p) * (a / (a - b)));
+        }
+    }
+    (kept.len() > 2).then(|| {
+        let next = kept.iter().cycle().skip(1);
+        kept.iter()
+            .zip(next)
+            .map(|(&p, &q)| Segment::line(p, q))
+            .collect()
+    })
+}
+
 /// The rectangle around `pieces` in their plane (an arc within its circle's box), grown by
 /// `grow`, corner to corner (the pin's `box_around`).
 fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
@@ -921,39 +1026,8 @@ fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
         hy = hy.max(p.y + r);
     };
     for piece in pieces {
-        match *piece {
-            Segment::Line { start, end } => {
-                take(start, 0.0);
-                take(end, 0.0);
-            }
-            Segment::Arc { centre, start, .. } => take(centre, start.distance(centre)),
-            Segment::Circle { centre, radius, .. } => take(centre, radius),
-            // within its control points' box
-            Segment::Cubic { start, c1, c2, end } => {
-                for p in [start, c1, c2, end] {
-                    take(p, 0.0);
-                }
-            }
-            Segment::Conic {
-                start, apex, end, ..
-            } => {
-                for p in [start, apex, end] {
-                    take(p, 0.0);
-                }
-            }
-            Segment::Bezier(ref b) => {
-                for &p in b.controls() {
-                    take(p, 0.0);
-                }
-            }
-            // within its larger axis's circle
-            Segment::Ellipse {
-                centre,
-                major,
-                ratio,
-                ..
-            } => take(centre, major.length() * ratio.max(1.0)),
-            _ => return None,
+        if !spread(piece, &mut take) {
+            return None;
         }
     }
     if ![lx, ly, hx, hy].iter().all(|t| t.is_finite()) {
@@ -1416,6 +1490,49 @@ fn plan(
                     leaning: Some(walls),
                 });
             }
+            // the walls the face's picks end on that get no column of their own (one ruled along
+            // the normal does where the face closes to a point at it), each as the pick's own
+            // way, its foot and that foot's readings
+            let mut end_walls: Vec<(Vec2, EdgeId, Vec<Point2>)> = Vec::new();
+            for &q in &on_face {
+                for ahead in [false, true] {
+                    let Some(g) = beside(&uses, q, ahead) else {
+                        continue;
+                    };
+                    let planned = feet.iter().any(|&(x, _)| x == g) && closes_to_point(body, q, g);
+                    if picked.contains(&g) || planned {
+                        continue;
+                    }
+                    let mut budget = cx.budget();
+                    let concave = concave_edge(body, g, size, &mut budget, cx);
+                    cx.scratch.note_charged(budget.used());
+                    if concave? != Some(true) {
+                        continue;
+                    }
+                    // a wall a pick runs on is blended itself: taken away with the box, as its
+                    // foot is no wall's (above)
+                    let mut next_blended = false;
+                    for w in faces_of(body, g) {
+                        next_blended |= w != f && blended(body, w, g, picked, size, cx)?;
+                    }
+                    if next_blended {
+                        continue;
+                    }
+                    let readings = |e: EdgeId| -> Option<Vec<Point2>> {
+                        (0..=SAMPLES)
+                            .map(|i| {
+                                edge_point(body, e, f64::from(i) / f64::from(SAMPLES))
+                                    .map(|p| seen(&frame, p))
+                            })
+                            .collect()
+                    };
+                    if let (Some(pick), Some(foot)) = (readings(q), readings(g))
+                        && let (Some(&a), Some(&b)) = (pick.first(), pick.last())
+                    {
+                        end_walls.push((b - a, g, foot));
+                    }
+                }
+            }
             for Chain {
                 edges: chain,
                 closed,
@@ -1519,6 +1636,7 @@ fn plan(
                     Segment::line(c2, c3),
                     Segment::line(c3, c0),
                 ];
+                let run_pieces = pieces.clone();
                 let (outer, holes) = if closed {
                     let Some(turn) = turning(body, &chain, &frame) else {
                         continue;
@@ -1571,6 +1689,32 @@ fn plan(
                 } else {
                     (rect, below)
                 };
+                // the box below leaves a wall a pick ends on standing: with its foot cut away
+                // the pick would run on past its end, under that wall and out beyond it, and the
+                // blend with it (row PF6714). Where the run is not clear of that foot it is
+                // not planned
+                let mut below_outline = below_outline;
+                let mut clear = true;
+                for (along, g, foot) in &end_walls {
+                    if run.contains(g)
+                        || foot
+                            .iter()
+                            .all(|&p| scx_planar::loop_winding(&below_outline, p) == Some(0))
+                    {
+                        continue;
+                    }
+                    let cut = below_outline
+                        .iter()
+                        .all(|s| matches!(s, Segment::Line { .. }))
+                        .then(|| short_of(&below_outline, &run_pieces, foot, *along, tolerance));
+                    match cut.flatten() {
+                        Some(cut) => below_outline = cut,
+                        None => clear = false,
+                    }
+                }
+                if !clear {
+                    continue;
+                }
                 columns.push(WallColumn {
                     frame,
                     outer,

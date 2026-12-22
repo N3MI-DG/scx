@@ -736,3 +736,73 @@ fn a_wall_is_stopped_on_whatever_stands_beside_it() {
         }
     }
 }
+
+/// Row `PF6714`: the picked edge ends at x 20 on a wall B standing on it, and a wall A stands
+/// 1.5 back from it. The blend ends on B in both settings, whether B runs on to the block's end
+/// or is 3 long with the block's edge going on past it, which was not picked. Cut under A it
+/// takes 20 of its section, `d^2 / 2` or `r^2 (1 - pi / 4)`; stopped on A, that less 10 of what
+/// lies past A's foot. B leaning along the edge by 1 in 2 is met on its own plane: `d^3 / 12`
+/// less of the chamfer. A free or run to the block's back, and the part turned in its plane.
+/// (The box that took A away took B's foot with it: 46 and 121.5 for 40 and 90 beside the long
+/// wall, 80 and 180 beside the short one, the edge past it chamfered too; and stopped, with A
+/// run to the back, 44.75 and 110.25 for 38.75 and 78.75.)
+#[test]
+fn a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on() {
+    for turn in [0.0_f64, 0.4] {
+        let (c, s) = (scx_num::fmath::cos(turn), scx_num::fmath::sin(turn));
+        let at = |x: f64, y: f64, z: f64| [c * x - s * y, s * x + c * y, z];
+        let slab = |x: [f64; 2], y: [f64; 2], z: [f64; 2]| {
+            let f = frame([0.0; 3], [0.0, 0.0, 1.0], [c, s, 0.0]);
+            let p = polygon(&[[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]);
+            extrude_in(&f, p, vec![], z[0], z[1])
+        };
+        let base = slab([0.0, 40.0], [0.0, 30.0], [0.0, 10.0]);
+        let leaning = {
+            let f = frame([0.0; 3], [s, -c, 0.0], [c, s, 0.0]);
+            let side = polygon(&[[20.0, 10.0], [40.0, 10.0], [40.0, 14.0], [22.0, 14.0]]);
+            extrude_in(&f, side, vec![], -10.0, 0.0)
+        };
+        let ends = [
+            ("long", slab([20.0, 40.0], [0.0, 10.0], [10.0, 14.0]), 0.0),
+            ("short", slab([20.0, 23.0], [0.0, 10.0], [10.0, 14.0]), 0.0),
+            ("leaning", leaning, 1.0),
+        ];
+        for (name, end, lean) in ends {
+            for back in [10.0, 30.0] {
+                let a = slab([5.0, 15.0], [1.5, back], [10.0, 14.0]);
+                let b = union(&union(&base, &end), &a);
+                let e = edge_at(&b, at(16.0, 0.0, 10.0));
+                for d in [2.0_f64, 3.0] {
+                    let t = d - 1.5;
+                    let arc =
+                        0.5 * (t * (d * d - t * t).sqrt() + d * d * scx_num::fmath::asin(t / d));
+                    let chamfered = 10.0 * d * d - lean * d * d * d / 12.0;
+                    let rounded = 20.0 * d * d * (1.0 - PI / 4.0);
+                    let mut cases = vec![
+                        ("chamfer under", chamfer_cut_under(&b, &[e], d), chamfered),
+                        (
+                            "chamfer stop",
+                            chamfer(&b, &[e], d),
+                            chamfered - 5.0 * t * t,
+                        ),
+                    ];
+                    if lean == 0.0 {
+                        let past = 10.0 * (d * t - arc);
+                        cases.push(("round under", round_cut_under(&b, &[e], d), rounded));
+                        cases.push(("round stop", round(&b, &[e], d), rounded - past));
+                    }
+                    for (how, got, want) in cases {
+                        let what = format!("{how} {d}, {name}, A to {back}, turned {turn}");
+                        let got = got.expect(&what);
+                        sound(&what, &got);
+                        let takes = vol(&b) - vol(&got);
+                        assert!(
+                            (takes - want).abs() < 1e-7,
+                            "{what}: {takes} against {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

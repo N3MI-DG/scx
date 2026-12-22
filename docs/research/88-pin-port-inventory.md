@@ -144327,3 +144327,23 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Tests: scx-boolean `sc_b28_tess.rs` `a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across` (both
   plans, the four modes: closed, walls within the chord, no more triangles than the pin); the sphere's poles on both plans.
 - sampled: none new. retries: none. slow-downs: none known (not measured against the first slice).
+
+## PF6714 as built (12-22): a wall's box stops short of another wall the picked edge ends on
+
+- Case: block 40 x 30 x 10, the edge y 0, z 10 picked from x 0 to 20, where a wall B stands on it; a wall A over x 5..15, 1.5 back. Cut under
+  the walls' feet, a chamfer of 3 took 121.5 for 90 (2: 46 for 40), the rounds alike; with B 3 long 180, the edge past B chamfered too, which was not picked.
+  All passed the Full check. Stopped on the walls (the default) it was right where A stands free on the face
+  (`keep_features` builds that before this route) and wrong where A runs on to the block's back: 110.25 for 78.75, 168.75 with the short B.
+- Cause: `round_into_wall::plan` boxes A by `GROW` sizes, and the box took B's near end away with A. B, square to the edge at its end, gets no
+  column, so the pick ran on through the gap and nothing was given back past B's foot.
+- Now: where the box holds part of a foot a pick ends on that is in no planned run, the box is cut off half way between the run and that foot
+  (`short_of`), square to the foot or to the pick, whichever leaves more room. What is left when A is gone is then the part with B alone, and the
+  blend ends on B as it does there, whatever kind of wall B is. Where neither direction tells the two apart the run is not planned and the refusal stands.
+- The side a pick ends on that a pick runs on itself (a pocket's rim) is still taken with the box, as before. A right angle written in a turned part
+  no longer counts as the acute one that gives a wall its own column (`closes_to_point`): B was cut under its whole length there (80 for 40).
+- A foot in the box that ends no pick is left as it was: two sets of second walls (square, leaning, cone, dome, on either side) took the exact sums.
+- tests: `wall_foot_setting` `a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on` (B long, 3 long and leaning; A free and run to the back; the part
+  turned; both settings) and `a_wall_is_stopped_on_whatever_stands_beside_it`.
+- The pin: chamfers 40 and 90, its rounds beside A refused naming 1.499. solidcore bugs: `round-cuts-under-a-square-wall-beside-a-leaning-one`.
+- sampled: the feet's readings, 17 along each, tell only whether the box reaches them, as the plan's other readings do. retries: none.
+  slow-downs: a bend reading at each pick's ends, once a run is planned; not measured.
