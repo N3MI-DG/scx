@@ -5731,6 +5731,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (main f08d0fc324): builds every point at the truth, Sample and Prove, both twins; since PF6194 (geometry promotion off on the twins, main 836e63b2d3) it refuses the NURBS twins of the run-on points (`blend_unrolled`, PF6003; `blend_corner`, PF6289).
 - Row: none (scx right on the analytic block). Seen: pins 201c9b5c48, 3be001b3ab.
 
+### `pin-overhang-edge-beside-wedge-chamfer-refused`
+
+**solidcore refuses a chamfer of a block's bottom edge under an overhang when the overhang's own lower edge is picked with it, though it builds each alone.**
+- Input (PF6516): the box `[-30, 60] x [0, 30] x [0, 20]`, on its side y = 0 an overhang 10 (or 5) out over x -30..40, above the plane `z = t x - y`, t 0.05 (or 0.005); the bottom's edge at y = 0 and the overhang's outer lower edge chamfered 1 in one call.
+- Truth: the cuts are apart, so each takes what it takes alone: 70/3 and `35 (1 + t^2) / sqrt(2 + t^2)` for t 0.05, leaving 64265.621550 of 64313.75 at 10 out.
+- solidcore (pin 784a872481, run in a probe, all fixes on): `NoRoom` for both t at 10 and 5 out; each edge alone builds at the truth.
+- scx (PF6516): builds both at the truth in either order; at 2 out, where the edge stands within two sizes of the side, it refuses as the pin does.
+- Evidence: scx-blend `tests/chamfer_under_overhang.rs` `a_pick_on_the_leaning_wall_itself_is_cut_or_refused`.
+- Row: none (scx right). Seen: pin 784a872481.
+
 ### `pin-groove-rim-chamfer-short-of-option-f`
 
 **solidcore's chamfer of a V-groove's rims on a rod or torus never wraps round the host: from s 1.2 it builds a body that removes far less than option F (D95), and past the wrap threshold s* it keeps the unwrapped answer.**
