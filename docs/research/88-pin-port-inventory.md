@@ -142348,4 +142348,6 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   class. The widest was a ball beside a rod, up to 3.9e-8 over.
 - Tests: scx-make `sc_repin_c25_distance` (the pin's `distance_tests`, with far from the origin, a hair's overlap and
   the coped tube; the NURBS forms of one body, the other and both; the certified bracket).
+- Whether a point is inside its face is asked only of a pair nearer than the best, as the pin does (main asked every
+  round).
 - sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.
