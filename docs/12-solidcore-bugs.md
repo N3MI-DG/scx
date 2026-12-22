@@ -5601,3 +5601,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: `BlendFailed` (`Unported` for the constant law on the arc) on the twin of 31 points whose analytic form it builds.
 - scx: builds most of the twins as the analytic form; those it refuses are known failures with rows in `variable_fillets.points`.
 - Row: none for the pin. Seen: pin 784a872481.
+
+### `log-of-a-whole-power`
+
+**`det::log(x, base)` is `ln x / ln base`, three roundings, so the logarithm of a whole power of the base can fall below the whole number and its floor is one too low.**
+- Input: `log(1000, 10)`.
+- Truth: 3.
+- solidcore (54472e42f5, `cad-geom` `det.rs::log`): 2.9999999999999996, known from the formula and the two correctly rounded logarithms, not run. SolidCraft's viewport grid takes the floor of the same quotient (`grid.rs::level_for_view`, by `std`'s `f64::log`), so a view exactly on a power of ten can get the finer grid.
+- scx (PF5073): `fmath::log` rounds the quotient once; every power of 2, 3, 5, 7, 10 and 12 below `2^53` has its whole logarithm.
+- Evidence: scx-num `tests/fmath.rs::the_logarithm_of_a_power_of_the_base_is_whole`.
+- Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).

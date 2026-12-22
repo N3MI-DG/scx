@@ -141789,3 +141789,17 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF5073 as built (12-22), first part: cad-geom slice S7, the six functions `fmath` lacked (research 107)
+
+- `scx_num::fmath::{exp_m1, ln_1p, log, asinh, acosh, atanh}`, correctly rounded like the rest of
+  `fmath` (research 70 §4.2a). The pin forwards to `libm`, so the last bit can differ (D42).
+- `log(x, base)` is rounded once; the pin divides two rounded logarithms (docs/12
+  `log-of-a-whole-power`).
+- Ledger: `cad_geom::det::*`, the `DetMath` methods included. They have no scx counterpart: a chain
+  calls the function.
+- tests: scx-num `fmath.rs` (against `scx_testkit::mp`, special values, whole powers), `fmath_worst.rs`
+  (CORE-MATH's worst cases for the five that have a file), `fmath_pin.rs`. The pin's two `powi` tests pin
+  `__powidf2`'s bits; `fmath::powi` rounds once instead, so they do not port.
+- sampled: none. retries: none (Ziv's accurate phase is `fmath`'s own design). slow-downs: none, no
+  kernel call changed.
