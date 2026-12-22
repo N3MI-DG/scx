@@ -99,6 +99,7 @@ mod crease_sheet;
 mod crease_trim;
 mod crossing_ends;
 mod delete_later;
+mod edge_reach;
 mod end_face;
 mod end_fits;
 mod error;
