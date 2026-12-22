@@ -670,7 +670,7 @@ impl fmt::Display for TraceError {
                 write!(
                     f,
                     "the rolling ball of radius {radius} folds over itself along the edge \
-                     (its touch circles move back)"
+                     (its touch circles move back), and scx does not build a round past that"
                 )?;
                 match fits {
                     Some(fits) => write!(f, ": a radius below {fits} fits"),
