@@ -642,6 +642,17 @@ impl Blend {
                 .any(|s| !plane(s.surface()) || s.lead().is_some())
     }
 
+    /// The distance of the chamfer held from the edge whose foot on support `k` is `p`, that
+    /// support's point at `uv`: the length along the support's section from the edge to `p`, in
+    /// the plane square to the edge through `p` (row `PF1992`, ruling D59). `over` is the span
+    /// of the spine its station is looked for from. Whatever the blend's own size. `None` where
+    /// no station near `over` has `p` in its plane or the section has no length to it. A length
+    /// read by quadrature, with no enclosure.
+    #[must_use]
+    pub fn held_to(&self, k: usize, p: Point3, uv: Point2, over: [f64; 2]) -> Option<f64> {
+        station::held_to(self, k, p, uv, over)
+    }
+
     /// Whether its size is a law that is zero at an end ([`Law::zero_end`]): the section
     /// there is one point.
     fn vanishes(&self) -> bool {

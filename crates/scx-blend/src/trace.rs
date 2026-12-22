@@ -222,6 +222,9 @@ pub struct Run {
     /// The room the run has past each open end for the net's run on there (row PF1992,
     /// [`room`]); `None` for a run with nothing to run on (a closed form, a roll-on piece).
     room: Option<room::Room>,
+    /// The distance it was asked at where it is an equal chamfer held from the edge at every
+    /// station ([`Run::held_at`]).
+    held_at: Option<f64>,
     /// The tolerance it was traced to.
     tol: f64,
     /// Per support, the certified distance of a closed chamfer's support net from its face's
@@ -339,6 +342,20 @@ impl Run {
     #[must_use]
     pub(crate) fn lim(&self, end: usize) -> Option<f64> {
         self.lims.get(end).copied()
+    }
+
+    /// The distance it was asked at where it is an equal chamfer held from the edge at every
+    /// station (row `PF1992`): a fit of it is read as a length along its faces' sections, in
+    /// that distance, never as a ball's radius. `None` for any other blend.
+    #[must_use]
+    pub(crate) const fn held_at(&self) -> Option<f64> {
+        self.held_at
+    }
+
+    /// The span of the spine it may run over, its reach past each end included.
+    #[must_use]
+    pub(crate) const fn reach(&self) -> [f64; 2] {
+        self.lims
     }
 
     /// The room the run has past its open ends ([`room::Room`]).
@@ -2506,6 +2523,11 @@ trait Reach {
     fn routed(out: Self::Out, _folds: (bool, bool)) -> Self::Out {
         out
     }
+    /// The answer `out` noted with the distance an equal chamfer held from the edge was asked
+    /// at (a run's [`Run::held_at`]); unchanged where the answer carries no run.
+    fn held(out: Self::Out, _d: Option<f64>) -> Self::Out {
+        out
+    }
     /// Whether the ball is judged along the edge before the trace ([`ball_regular`], the
     /// pin's `refuse_irregular_balls`, row `PF1292`): only a whole run is.
     const JUDGES: bool = false;
@@ -2555,6 +2577,10 @@ impl Reach for Whole {
     }
     fn routed(mut out: Run, folds: (bool, bool)) -> Run {
         out.folds = Some(folds);
+        out
+    }
+    fn held(mut out: Run, d: Option<f64>) -> Run {
+        out.held_at = d;
         out
     }
 }
@@ -2852,6 +2878,12 @@ impl LinkAsk<'_, '_> {
         neighbours: bool,
         budget: &mut Budget,
     ) -> Result<R::Out, TraceError> {
+        let held = match self.size {
+            Size::Chamfer(crate::Chamfer::Equal(d)) if self.size.held_law(self.section) => {
+                Some(d.mm())
+            }
+            _ => None,
+        };
         run::<R>(
             self.body,
             self.rims,
@@ -2884,6 +2916,7 @@ impl LinkAsk<'_, '_> {
             budget,
             self.stop,
         )
+        .map(|out| R::held(out, held))
     }
 }
 
@@ -5935,6 +5968,7 @@ fn run<R: Reach>(
                 proofs: tracer.proofs,
                 lims: m.lims,
                 room: None,
+                held_at: None,
                 tol,
                 swapped: [None; 2],
                 ruled: tracer.ruled,
@@ -8270,6 +8304,7 @@ fn march_run<R: Reach>(
             grown,
             periods,
         }),
+        held_at: None,
         tol: tracer.tol,
         swapped: tracer.swapped,
         ruled: tracer.ruled,

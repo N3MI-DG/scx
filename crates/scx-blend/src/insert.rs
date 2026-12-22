@@ -5368,17 +5368,24 @@ fn blend_turned(
         // convexity, or over its end face, refused naming the radius of the ball whose rail
         // still ends there: an equal chamfer names it as its distance, as the pin reads every
         // radius fit of a chamfer through the chamfer's definition (its `chamfer_sized`;
-        // pt-c968874193b59312, row PF1980)
+        // pt-c968874193b59312, row PF1980). One held from the edge at every station names its
+        // own distance already ([`crate::Run::held_at`], row PF1992)
         Err(InsertError::Geom { chain, cause }) if radius_fit(&cause).is_some() => {
             let Some((edge, fits)) = radius_fit(&cause) else {
                 return Err(InsertError::Geom { chain, cause });
             };
-            let named =
-                match chamfer_distance_per_radius(body, asks, edge, &mut cx.budget(), cx.stop) {
-                    Ok(Some(per)) => fits * per,
-                    Ok(None) => fits,
-                    Err(stopped) => return Err(stopped),
-                };
+            let held = (asks.iter().find(|a| a.edges.contains(&edge)))
+                .is_some_and(|a| a.size.held_law(a.section));
+            let per = if held {
+                Ok(None)
+            } else {
+                chamfer_distance_per_radius(body, asks, edge, &mut cx.budget(), cx.stop)
+            };
+            let named = match per {
+                Ok(Some(per)) => fits * per,
+                Ok(None) => fits,
+                Err(stopped) => return Err(stopped),
+            };
             Err(InsertError::Geom {
                 chain,
                 cause: with_fit(cause, named),

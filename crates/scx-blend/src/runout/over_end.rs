@@ -35,7 +35,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::Missed;
-use super::past_side::{FIT_MARGIN, Pair, foot_on};
+use super::past_side::{HeldPair, Pair, fit_margin, foot_on};
 use crate::Run;
 
 /// The most steps of the walk along `C`, each a forty-eighth of the blended edge's length,
@@ -293,11 +293,19 @@ pub(crate) fn fit(
     else {
         return Ok(None);
     };
-    let [o0, o1] = st.offsets();
-    let radius = st.radius();
-    if radius <= 0.0 || (o0.abs() - o1.abs()).abs() > EFF_ZERO * (1.0 + radius) {
-        return Ok(None);
-    }
+    // an equal chamfer held from the edge is judged by its distance, whatever its offsets there
+    // (row `PF1992`; the module docs of `past_side`)
+    let held = HeldPair::of(run, k);
+    let radius = if let Some((_, d)) = held {
+        d
+    } else {
+        let [o0, o1] = st.offsets();
+        let radius = st.radius();
+        if radius <= 0.0 || (o0.abs() - o1.abs()).abs() > EFF_ZERO * (1.0 + radius) {
+            return Ok(None);
+        }
+        radius
+    };
     // the blended edge's length, a polygon of sixteen chords, and its way from the vertex
     let start = vertex.point();
     let (lo, hi) = (interval.min(), interval.max());
@@ -317,7 +325,7 @@ pub(crate) fn fit(
     }) - start;
     let step = length / WALK_PARTS;
     let zone = body.resolution().zone().mm();
-    let margin = FIT_MARGIN * margin_tol;
+    let margin = fit_margin(held.is_some(), margin_tol, zone);
     let most_judged = radius + margin;
     let walk = Walk {
         body,
@@ -329,6 +337,7 @@ pub(crate) fn fit(
             f: sf.surface(),
             side: sf.side(),
             g: sg.surface(),
+            held: held.map(|(h, _)| h),
             radius: most_judged,
             on_g_tol: body
                 .face(g)

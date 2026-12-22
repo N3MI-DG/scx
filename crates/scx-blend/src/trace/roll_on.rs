@@ -1229,6 +1229,7 @@ fn march_piece(
                 grown: [[[f64::NEG_INFINITY, f64::INFINITY]; 2]; 2],
                 periods: [[None; 2]; 2],
             }),
+            held_at: run.held_at,
             tol,
             swapped: [None; 2],
             ruled: tracer.ruled,

@@ -410,6 +410,57 @@ fn held_lengths(
     Ok([short(0, s1, k1)?, short(1, s2, k2)?])
 }
 
+/// How many points along the run [`held_to`] looks for the station nearest a point among.
+const NEAREST_SAMPLES: u32 = 64;
+
+/// The distance of the chamfer held from the edge ([`Size::Chords`]) whose foot on support `k`
+/// is `p`, the point of that support at `uv`: the length along the support's section from the
+/// spine's point to `p` ([`section_arc`], [`led_arc`] where the support was rolled off another
+/// face), in the plane square to the spine through `p`. That plane's station is the spine's
+/// point nearest `p`: the nearest of [`NEAREST_SAMPLES`] steps over `over`, then Newton on
+/// `(p - c) . c' = 0`, past `over` too. `None` where Newton does not settle on a least distance
+/// or the section has no length to `p`. Sampled, as every held length (`Owed::ChamferAlong`).
+pub(super) fn held_to(
+    blend: &Blend,
+    k: usize,
+    p: Point3,
+    uv: Point2,
+    over: [f64; 2],
+) -> Option<f64> {
+    let s = blend.supports().get(k)?;
+    let [lo, hi] = over;
+    let at = |i: u32| lo + (hi - lo) * f64::from(i) / f64::from(NEAREST_SAMPLES);
+    let far = |t: f64| (p - blend.spine().point(t)).length();
+    let mut t = (0..=NEAREST_SAMPLES)
+        .map(at)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))?;
+    let mut settled = false;
+    for _ in 0..32 {
+        let j = blend.spine().jet::<2>(t, Approach::Above);
+        let [d1, d2] = j.d;
+        let w = p - j.point;
+        let slope = w.dot(d2) - d1.dot(d1);
+        // a farthest point, or an end with no speed
+        if slope >= 0.0 || slope.is_nan() {
+            return None;
+        }
+        let step = w.dot(d1) / slope;
+        t -= step;
+        if step.abs() <= 4.0 * f64::EPSILON * (1.0 + t.abs()) {
+            settled = true;
+            break;
+        }
+    }
+    if !settled {
+        return None;
+    }
+    let (c, d) = heading(blend, t);
+    match s.lead_at(t) {
+        None => section_arc(s.surface(), c, d, c, uv),
+        Some(lead) => led_arc(lead, s.surface(), t, c, d, uv).map(|(length, _)| length),
+    }
+}
+
 /// The gradient in the foot's point `F` (at `uv` on `s`) of [`section_arc`]'s length from
 /// `from` in the plane square to `d`: the length grows by `t . dP` as the section's end `P`
 /// moves along it (`t` its unit tangent there, forward along the chord `e = F - from`), and
