@@ -4131,7 +4131,9 @@ const fn corner_refusal(e: &InsertError) -> bool {
 /// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
 /// on past its edges' ends after (its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`;
 /// coordinator 12-06, RD47): a refusal or a case not supported, never a defect, the budget,
-/// the stop, or the caller's own argument (the pin's `Argument`: a body of another document,
+/// the stop, an end no surface closes (the pin's `CornerUnsupported`, which it does not carry on
+/// after: carried on, the fill follows one side's end face and hangs past the other's, row
+/// PF6777), or the caller's own argument (the pin's `Argument`: a body of another document,
 /// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
 /// with no corner).
 fn carries_on(e: &InsertError) -> bool {
@@ -4139,7 +4141,7 @@ fn carries_on(e: &InsertError) -> bool {
         e,
         InsertError::OtherDocument
             | InsertError::ViaSetback {
-                why: SetbackWhy::AtEnd,
+                why: SetbackWhy::AtEnd | SetbackWhy::NoEndSurface,
                 ..
             }
             | InsertError::Plan(

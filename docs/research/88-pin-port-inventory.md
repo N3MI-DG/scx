@@ -146546,3 +146546,17 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   `a_pipe_beside_a_plane_is_not_cut_and_one_that_dips_through_it_is` (the piece's area by the midpoint rule).
 - sampled: none. retries: none. perf: up to three passes over the net's control points a rim, only for a NURBS face against a plane that is
   about to be traced.
+## PF6777 as built, slice 2 (12-22, area-lab-side-edges-2f): no end surface found for a round between two leaning undersides, one an arc
+
+- Case: two wings whose undersides both lean or curve away from the vertex, at least one an arc, other faces between them. No end face
+  holds the other wing's edge and no plane holds both. Main carried the round on past the vertex (RD47) and hung up to 0.338 mm^3
+  below one underside, or left a stub of the sharp corner; the pin builds no solid. Refused `SetbackWhy::NoEndSurface`, not carried on.
+- `free_cap::side_lines` says how the supports' own side edges leave the square plane (square, two leaning lines and their plane, or
+  neither) in place of `side_line_plane`; `EndHold::Nothing` is the plan's decision, made once with the other holds.
+- Not refused so: two end faces sharing an edge, which cut the round between them (row FC10-2, held to the truth within 1e-10), an end
+  where a face between them crosses the round's own side, and a line beside a curved face (a cylinder can hold both side edges).
+- It says no surface was found, not that there is none: `unheld` reads an edge between the end faces by its direction at the vertex
+  alone. A column under the wings whose edge leaves straight down and then curves out under the round is a control, refused so too.
+- Beyond the pin, not built: a curved cap where nothing holds both side edges.
+- Census, 272 bodies, against slice 3 alone: 84 wrong become refused; no right body is lost. Cost: -0.3 to 0.0 %.
+- sampled: none. retries: none added; RD47 no longer runs after this refusal.

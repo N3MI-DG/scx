@@ -5,7 +5,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, GeomError, InsertError, Overflow, Size, blend};
+use scx_blend::{
+    BlendAsk, CornerEvent, EndKind, GeomError, InsertError, Overflow, SetbackWhy, Size, blend,
+};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, VertexId};
@@ -33,6 +35,8 @@ const R: f64 = 3.0;
 #[derive(Debug, Clone, Copy)]
 enum Under {
     Flat,
+    /// A plane.
+    Slant(f64),
     /// Level for 2, then a plane falling by the angle in degrees: a side edge shorter than the
     /// round's radius.
     Step(f64),
@@ -54,6 +58,7 @@ impl Under {
         };
         match self {
             Self::Flat => 0.0,
+            Self::Slant(d) => -t * fmath::tan(d.to_radians()),
             Self::Step(d) => -(t - 2.0).max(0.0) * fmath::tan(d.to_radians()),
             Self::Bent(d) => {
                 Self::Belly(0.0).height(t.min(2.0))
@@ -75,7 +80,7 @@ impl Under {
         let p = |t: f64, z: f64| Point2::new(5.0 + t, z);
         let (v, w) = (p(0.0, 0.0), p(10.0, self.height(10.0)));
         let below = match self {
-            Self::Flat => vec![Segment::line(v, w)],
+            Self::Flat | Self::Slant(_) => vec![Segment::line(v, w)],
             Self::Step(_) => vec![Segment::line(v, p(2.0, 0.0)), Segment::line(p(2.0, 0.0), w)],
             Self::Bent(_) => {
                 let k = p(2.0, self.height(2.0));
@@ -235,6 +240,29 @@ fn ended(b: &Brep, z: f64) -> Brep {
         &block([6.0, -6.0, -9.0], [16.0, 6.0, z]),
         BooleanOp::Subtract,
     )
+}
+
+/// A column under the box, its two outer walls plumb at the wings' lower vertex and flaring out by
+/// a radius of 20 below it: the edge between them leaves the vertex straight down and then runs
+/// out under the round.
+fn flared(b: &Brep) -> Brep {
+    let p = |u: f64, z: f64| Point2::new(u, z);
+    let foot = p(25.0 - 300.0_f64.sqrt(), -10.0);
+    let ring = || {
+        vec![
+            Segment::line(p(-5.0, -10.0), foot),
+            Segment::arc(p(25.0, 0.0), foot, p(5.0, 0.0), Sense::Reversed),
+            Segment::line(p(5.0, 0.0), p(-5.0, 0.0)),
+            Segment::line(p(-5.0, 0.0), p(-5.0, -10.0)),
+        ]
+    };
+    let along = |o: Point3, n: Vec3, x: Vec3| extruded(ring(), &Frame::new(o, n, x).unwrap(), 20.0);
+    let column = joined(
+        &along(Point3::new(0.0, 15.0, 0.0), -Y, X),
+        &along(Point3::new(-5.0, 0.0, 0.0), X, Y),
+        BooleanOp::Intersect,
+    );
+    joined(b, &column, BooleanOp::Union)
 }
 
 fn vertex_at(b: &Brep, at: Point3) -> VertexId {
@@ -476,6 +504,81 @@ fn a_wall_that_runs_on_is_cut_only_where_the_underside_reaches_it() {
                     ..
                 }) => {}
                 other => panic!("{under:?} {proofs:?}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// Both undersides leave the vertex off the level or curving, and one at least is an arc: no end
+/// face holds the other wing's edge and no plane holds both, so the round is refused by that name.
+/// The pin builds no solid either. A square end left a stub of the sharp corner (undersides
+/// falling), and carrying the round on past the vertex filled along one wing's underside and hung
+/// up to 0.338 mm^3 below the other's (undersides rising).
+#[test]
+fn no_surface_ends_a_round_between_two_leaning_edges_one_an_arc() {
+    for (x, y) in [
+        (Under::Belly(5.0), Under::Belly(5.0)),
+        (Under::Arch(5.0), Under::Arch(5.0)),
+        (Under::Arch(5.0), Under::Slant(5.0)),
+        (Under::Belly(-5.0), Under::Belly(-5.0)),
+        (Under::Belly(0.0), Under::Belly(0.0)),
+        (Under::Slant(-5.0), Under::Arch(-5.0)),
+        (Under::Slant(-5.0), Under::Belly(5.0)),
+    ] {
+        let b = wings(x, y);
+        for b in [split(&b), b] {
+            let foot = vertex_at(&b, Point3::new(5.0, 5.0, 0.0));
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                match rounded(&b, proofs) {
+                    Err(InsertError::ViaSetback {
+                        vertex,
+                        event: CornerEvent::End(EndKind::OnEndFace),
+                        why: SetbackWhy::NoEndSurface,
+                    }) => assert_eq!(vertex, foot),
+                    other => panic!("{x:?} {y:?} {proofs:?}: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Two slanting planes still end the round on the plane their side edges span.
+#[test]
+fn a_round_between_two_slanting_undersides_still_ends_on_their_plane() {
+    for (x, y) in
+        [(5.0, 15.0), (-5.0, -5.0), (-5.0, 15.0)].map(|(x, y)| (Under::Slant(x), Under::Slant(y)))
+    {
+        let b = wings(x, y);
+        let fill = upright() - over_section(|t| x.height(t)) - over_section(|t| y.height(t));
+        let ends = [
+            Point3::new(5.0 + R, 5.0, x.height(R)),
+            Point3::new(5.0, 5.0 + R, y.height(R)),
+        ];
+        fills(&split(&b), fill, ends);
+    }
+}
+
+/// The same with a column under the wings whose outer edge leaves the vertex straight down and then
+/// curves out under the round: its direction at the vertex does not show that, and such faces may
+/// close the round. No surface is looked for there yet, so it is refused by the same name.
+#[test]
+fn a_middle_edge_that_curves_under_the_round_is_still_refused() {
+    for (x, y) in [
+        (Under::Belly(5.0), Under::Belly(5.0)),
+        (Under::Belly(-5.0), Under::Belly(-5.0)),
+        (Under::Arch(-5.0), Under::Belly(-5.0)),
+        (Under::Arch(5.0), Under::Arch(5.0)),
+    ] {
+        let b = flared(&wings(x, y));
+        let foot = vertex_at(&b, Point3::new(5.0, 5.0, 0.0));
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            match rounded(&b, proofs) {
+                Err(InsertError::ViaSetback {
+                    vertex,
+                    event: CornerEvent::End(EndKind::OnEndFace),
+                    why: SetbackWhy::NoEndSurface,
+                }) => assert_eq!(vertex, foot),
+                other => panic!("{x:?} {y:?} {proofs:?}: {other:?}"),
             }
         }
     }
