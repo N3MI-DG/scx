@@ -280,6 +280,7 @@ fn groove_trace(
     alpha_deg: f64,
     phi_deg: f64,
     d: f64,
+    tol: f64,
 ) -> (Groove, f64, Brep, Vec<EdgeId>, scx_blend::Trace) {
     let g = Groove {
         alpha: alpha_deg.to_radians(),
@@ -294,7 +295,7 @@ fn groove_trace(
         &chain,
         &Size::Chamfer(Chamfer::Equal(mm(d))),
         Section::Chord,
-        mm(1e-4),
+        mm(tol),
         &mut budget,
         &Stop::new(),
     )
@@ -320,11 +321,12 @@ fn faces_of(body: &Brep, edges: &[EdgeId]) -> (FaceId, Vec<FaceId>) {
 /// the foot 0.5 on is 0.43 further), so the round's link runs with its
 /// foot on the face across the round's far seam, the groove past the first round and the top
 /// past the second, the whole length of the link, its feet the closed form's. Main refused
-/// such a link as off its face from the start.
+/// such a link as off its face from the start. Traced to 1e-4 and to 1e-6, its feet are within
+/// each of the closed form's (the held foot's rail is no line on the neighbour).
 #[test]
 fn a_link_whose_ball_misses_its_round_runs_on_the_neighbour_to_the_closed_form() {
-    for alpha in [20.0, 12.0] {
-        let (g, phi, body, edges, t) = groove_trace(alpha, 60.0, 0.5);
+    for (alpha, tol) in [(20.0, 1e-4), (20.0, 1e-6), (12.0, 1e-4), (12.0, 1e-6)] {
+        let (g, phi, body, edges, t) = groove_trace(alpha, 60.0, 0.5, tol);
         let [_, r1, _, r2, _] = edges[..] else {
             panic!("{edges:?}");
         };
@@ -338,8 +340,8 @@ fn a_link_whose_ball_misses_its_round_runs_on_the_neighbour_to_the_closed_form()
             assert_eq!(faces, want, "alpha {alpha}: link {link:?}");
             let m = miss(g, phi, 0.5, run, 200);
             assert!(
-                m[0] < 1e-6 && m[1] < 1e-6,
-                "alpha {alpha}: link {link:?} misses {m:?}"
+                m[0] < tol && m[1] < tol,
+                "alpha {alpha} traced to {tol}: link {link:?} misses {m:?}"
             );
         }
     }
@@ -352,7 +354,7 @@ fn a_link_whose_ball_misses_its_round_runs_on_the_neighbour_to_the_closed_form()
 /// piece is traced by the march and its feet are the closed form's.
 #[test]
 fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
-    let (g, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5);
+    let (g, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5, 1e-4);
     let [s1, _, gr, _, _] = edges[..] else {
         panic!("{edges:?}");
     };
@@ -362,48 +364,60 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
         size: Size::Chamfer(Chamfer::Equal(mm(0.5))),
         section: Section::Chord,
     };
-    let mut budget = Budget::new(100_000_000);
-    let p = plan_across_seams(&body, &[ask], mm(1e-4), &mut budget, &Stop::new()).unwrap();
-    assert!(p.overflows().is_empty(), "{:?}", p.overflows());
-    assert!(p.on_neighbours());
-    let got = faces(
-        &body,
-        &p,
-        0,
-        mm(1e-4),
-        NetFit::Exact,
-        &mut budget,
-        &Stop::new(),
-    )
-    .unwrap();
-    for (link, over) in [
-        (gr, [profile[2], profile[3], profile[4]]),
-        (s1, [profile[0], profile[1], profile[2]]),
-    ] {
-        let mine: Vec<_> = got.iter().filter(|f| f.edge() == link).collect();
-        assert_eq!(mine.len(), 3, "link {link:?}");
-        let mut on: Vec<FaceId> = mine
-            .iter()
-            .flat_map(|f| f.rails().iter().map(scx_blend::FaceRail::face))
-            .filter(|f| *f != wall)
-            .collect();
-        on.sort();
-        let mut want = over.to_vec();
-        want.sort();
-        assert_eq!(on, want, "link {link:?}");
-        let seams = mine
-            .iter()
-            .flat_map(|f| f.ends().iter())
-            .filter(|e| matches!(e, FaceEnd::Seam { .. }))
-            .count();
-        assert_eq!(seams, 4, "link {link:?}: two seams, each end of each");
-        for f in &mine {
-            for r in f.rails() {
-                let over = r.over();
-                for i in 0..=100 {
-                    let t = over.min() + (over.max() - over.min()) * f64::from(i) / 100.0;
-                    let m = miss_at(g, phi, 0.5, r.curve().point(t));
-                    assert!(m[0] < 1e-6 && m[1] < 1e-6, "link {link:?} at {t}: {m:?}");
+    for tol in [1e-4, 1e-6] {
+        let mut budget = Budget::new(400_000_000);
+        let p = plan_across_seams(
+            &body,
+            std::slice::from_ref(&ask),
+            mm(tol),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(p.overflows().is_empty(), "{:?}", p.overflows());
+        assert!(p.on_neighbours());
+        let got = faces(
+            &body,
+            &p,
+            0,
+            mm(tol),
+            NetFit::Exact,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        for (link, over) in [
+            (gr, [profile[2], profile[3], profile[4]]),
+            (s1, [profile[0], profile[1], profile[2]]),
+        ] {
+            let mine: Vec<_> = got.iter().filter(|f| f.edge() == link).collect();
+            assert_eq!(mine.len(), 3, "link {link:?}");
+            let mut on: Vec<FaceId> = mine
+                .iter()
+                .flat_map(|f| f.rails().iter().map(scx_blend::FaceRail::face))
+                .filter(|f| *f != wall)
+                .collect();
+            on.sort();
+            let mut want = over.to_vec();
+            want.sort();
+            assert_eq!(on, want, "link {link:?}");
+            let seams = mine
+                .iter()
+                .flat_map(|f| f.ends().iter())
+                .filter(|e| matches!(e, FaceEnd::Seam { .. }))
+                .count();
+            assert_eq!(seams, 4, "link {link:?}: two seams, each end of each");
+            for f in &mine {
+                for r in f.rails() {
+                    let over = r.over();
+                    for i in 0..=100 {
+                        let t = over.min() + (over.max() - over.min()) * f64::from(i) / 100.0;
+                        let m = miss_at(g, phi, 0.5, r.curve().point(t));
+                        assert!(
+                            m[0] < tol && m[1] < tol,
+                            "to {tol}: link {link:?} at {t}: {m:?}"
+                        );
+                    }
                 }
             }
         }
@@ -421,7 +435,7 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
 /// the wall or the profile is the closed form's ([`miss_at`]).
 #[test]
 fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
-    let (g, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5);
+    let (g, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5, 1e-4);
     assert_eq!(edges, wall_edges(&body, phi));
     assert_eq!(counts(&body), [10, 24, 16]);
     let before = vol(&body);
