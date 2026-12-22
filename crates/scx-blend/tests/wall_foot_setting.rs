@@ -1463,3 +1463,140 @@ fn a_leaning_boss_with_round_ends_goes_on_below_its_foot() {
         }
     }
 }
+
+/// Row `PF6778`: a post 2 deep and 40 high whose front or back leans 4e-6 for each 1 up, four zones
+/// over the 10 a chamfer of 12 runs below it and sixteen over its height, on a block away from the
+/// origin. Read over the foot's own depth it passed for upright, and the prism on its foot shaved
+/// up to 0.032 off it. It keeps its whole material above the top, and below it what lies inside its
+/// sides carried on.
+#[test]
+fn a_tall_post_that_leans_a_little_loses_nothing() {
+    let at = [300.0, -200.0, 100.0];
+    let base = block(at, [40.0, 30.0, 14.0]);
+    let above = block([0.0, -500.0, 114.0], [900.0, 900.0, 100.0]);
+    let mut wrong = Vec::new();
+    for lean in [
+        [4e-6, 0.0],
+        [-4e-6, 0.0],
+        [0.0, 4e-6],
+        [0.0, -4e-6],
+        [4e-6, 4e-6],
+        [-4e-6, -4e-6],
+    ] {
+        let f = frame([at[0], at[1], 114.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let side = polygon(&[
+            [1.5, 0.0],
+            [3.5, 0.0],
+            [3.5 + 40.0 * lean[1], 40.0],
+            [1.5 + 40.0 * lean[0], 40.0],
+        ]);
+        let b = union(&base, &extrude_in(&f, side, vec![], 15.0, 25.0));
+        let e = edge_at(&b, [at[0] + 2.0, at[1], 114.0]);
+        let within = |t: f64, y: f64| {
+            let (near, far) = (1.5 - lean[0] * t, 3.5 - lean[1] * t);
+            10.0 * (y.min(far) - near).max(0.0)
+        };
+        for (what, got, whole, rolled) in [
+            ("chamfer", chamfer(&b, &[e], 12.0), 20.0 * 144.0, false),
+            (
+                "round",
+                round(&b, &[e], 12.0),
+                40.0 * 144.0 * (1.0 - PI / 4.0),
+                true,
+            ),
+        ] {
+            let got = match got {
+                Ok(got) => got,
+                Err(why) => {
+                    wrong.push(format!("{what}, leaning {lean:?}: {why:?}"));
+                    continue;
+                }
+            };
+            sound(what, &got);
+            let (stands, stood) = (vol(&common(&got, &above)), vol(&common(&b, &above)));
+            if (stands - stood).abs() >= 1e-6 {
+                wrong.push(format!("{what}, leaning {lean:?}: {stands} of {stood}"));
+            }
+            let (takes, want) = (
+                vol(&b) - vol(&got),
+                whole - kept_below(rolled, 12.0, within),
+            );
+            if (takes - want).abs() >= 1e-5 {
+                wrong.push(format!("{what}, leaning {lean:?}: {takes} against {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF6778`: a slot through the part under a lug, 3 to 4 below its foot, and a chamfer of 9 that
+/// takes the lug's front to 6.5 down. Where the slot is wider than the lug it parts what lies inside
+/// the lug's sides: the piece the lug stands on stays, the one past the slot goes as it does
+/// anywhere else along the edge. Where a web 4 wide is left under the lug's middle, the two are one
+/// piece and both stay. Upright and leaning lugs alike.
+#[test]
+fn a_slot_under_a_boss_parts_what_stays_from_what_goes() {
+    let mut wrong = Vec::new();
+    for lean in [0.0, 0.01, -0.1, 0.1] {
+        for web in [false, true] {
+            let slot = |x: [f64; 2]| block([x[0], 1.0, 10.0], [x[1] - x[0], 19.0, 1.0]);
+            let part = block([0.0; 3], [40.0, 30.0, 14.0]);
+            let part = if web {
+                cut(&cut(&part, &slot([10.0, 18.0])), &slot([22.0, 30.0]))
+            } else {
+                cut(&part, &slot([10.0, 30.0]))
+            };
+            let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let side = polygon(&[
+                [2.5, 14.0],
+                [8.0, 14.0],
+                [8.0 + 4.0 * lean, 18.0],
+                [2.5 + 4.0 * lean, 18.0],
+            ]);
+            let b = union(&part, &extrude_in(&f, side, vec![], 15.0, 25.0));
+            let e = edge_at(&b, [2.0, 0.0, 14.0]);
+            let what = format!("leaning {lean}, a web {web}");
+            let got = match chamfer(&b, &[e], 9.0) {
+                Ok(got) => got,
+                Err(why) => {
+                    wrong.push(format!("{what}: {why:?}"));
+                    continue;
+                }
+            };
+            sound(&what, &got);
+            // what of the lug's inside the chamfer takes, over each stretch of depth
+            let strip = |from: f64, to: f64, wide: f64| {
+                let n = 2000_u32;
+                let h = (to - from) / f64::from(n);
+                (0..n)
+                    .map(|i| {
+                        let t = from + h * (f64::from(i) + 0.5);
+                        let near = 2.5 - lean * t;
+                        wide * h * ((9.0 - t).min(8.0 - lean * t) - near).max(0.0)
+                    })
+                    .sum::<f64>()
+            };
+            let (slotted, stays) = if web {
+                (
+                    16.0,
+                    strip(0.0, 3.0, 10.0) + strip(3.0, 4.0, 4.0) + strip(4.0, 9.0, 10.0),
+                )
+            } else {
+                (20.0, strip(0.0, 3.0, 10.0))
+            };
+            // the slot's own part of the cut, 3 to 4 down and from 1 back
+            let want = 20.0 * 81.0 - slotted * 4.5 - stays;
+            let takes = vol(&b) - vol(&got);
+            if (takes - want).abs() >= 1e-4 {
+                wrong.push(format!("{what}: {takes} against {want}"));
+            }
+            // under the lug above the slot, and past it
+            let holds = |p: [f64; 3]| classify(&got, p) == Where::Inside;
+            let seen = (holds([20.0, 4.0, 12.0]), holds([20.0, 3.5, 9.5]));
+            if seen != (true, web) {
+                wrong.push(format!("{what}: holds {seen:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

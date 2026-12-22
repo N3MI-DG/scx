@@ -116,6 +116,7 @@ use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
+use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
@@ -182,6 +183,14 @@ pub enum KeepError {
         /// The step that failed, where one did.
         why: Option<Box<LocalError>>,
     },
+    /// Carried on below its foot, a boss's sloping sides are not proved to keep clear of each
+    /// other, or the piece of the part the boss stands on is not told from the others.
+    SidesNotTold {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The boss's faces at its foot.
+        sides: Vec<FaceId>,
+    },
 }
 
 impl KeepError {
@@ -193,7 +202,7 @@ impl KeepError {
             Self::SidesDoNotClose { why: Some(e), .. } => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::OtherRound { .. } => ErrorKind::Unsupported,
+            Self::OtherRound { .. } | Self::SidesNotTold { .. } => ErrorKind::Unsupported,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
             Self::Unbounded { why: Some(e), .. } => e.kind(),
             Self::Unbounded { why: None, .. } => ErrorKind::Defect,
@@ -232,6 +241,11 @@ impl core::fmt::Display for KeepError {
                     "a boss's sloping sides are not carried on below its foot: {e}"
                 )
             }
+            Self::SidesNotTold { .. } => write!(
+                f,
+                "a boss's sloping sides, carried on below its foot, are not proved to stay clear of \
+                 each other, or to hold one piece of the part"
+            ),
             Self::SidesDoNotClose { why: None, .. } => write!(
                 f,
                 "a boss's sloping sides, carried on below its foot, meet each other before they \
@@ -276,6 +290,8 @@ struct Column {
     segs: Vec<Segment>,
     /// The footprint's box.
     footbox: Extent3d,
+    /// The boss's faces at its foot.
+    walls: Vec<FaceId>,
     /// For a boss leaving its footprint's column (widening, leaning or overhanging, wholly on
     /// the boss's side of the support's plane): the rectangle `[x0, y0, x1, y1]` in the frame
     /// that holds the boss's faces' boxes, grown by its own size each way. Above the support
@@ -1641,10 +1657,18 @@ fn feature(
         return Ok(None);
     };
     let up = if side > 0.0 { normal } else { -normal };
-    let reach = footbox.max_length();
     let Some(frame) = Frame::new(o, up, frame.x().into()) else {
         return Ok(None);
     };
+    // the most a wall runs, up to the boss's top or down to the body's far side: what leans by
+    // more than the zone over it is no upright wall
+    let Some(whole) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let reach = corners(whole)
+        .into_iter()
+        .map(|c| (c - o).dot(up).abs())
+        .fold(footbox.max_length(), f64::max);
     let over = if faces
         .iter()
         .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone))
@@ -1712,6 +1736,7 @@ fn feature(
             frame,
             segs,
             footbox,
+            walls: walls.into_iter().collect(),
             over,
             slopes,
         }),
@@ -2094,6 +2119,7 @@ pub(crate) fn blend_kept(
             frame,
             segs,
             footbox,
+            walls,
             over,
             slopes,
         }) = &f.column
@@ -2209,10 +2235,15 @@ pub(crate) fn blend_kept(
         // spline boss under a round r 8 (main refused it at 0.325G; pin figure owed)
         let mut tool = boolean(body, &column, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        if let (Some(_), Some(s)) = (cap, slopes) {
-            // past a gap in the part the sides hold nothing of what the boss stands on
-            tool.body = with_boss(&tool.body, &s.walls, &tool.changes, cx)?
-                .ok_or_else(|| refuse(f.support)(s.open(f.support, None)))?;
+        // past a gap in the part the column holds nothing of what the boss stands on
+        if tool.body.regions().filter(|r| r.is_solid()).count() > 1 {
+            let told = with_boss(&tool.body, walls, &tool.changes, cx)?;
+            tool.body = told.ok_or_else(|| {
+                refuse(f.support)(KeepError::SidesNotTold {
+                    support: f.support,
+                    sides: walls.clone(),
+                })
+            })?;
         }
         let step = boolean(&at, &tool.body, BooleanOp::Union, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
@@ -2340,6 +2371,14 @@ impl Slopes {
             why: why.map(Box::new),
         }
     }
+
+    /// The refusal of these sides where they are not told apart.
+    fn unsure(&self, support: FaceId) -> KeepError {
+        KeepError::SidesNotTold {
+            support,
+            sides: self.walls.clone(),
+        }
+    }
 }
 
 /// The faces of a Boolean's result that came from its tool's `faces`.
@@ -2354,24 +2393,78 @@ fn from_tool(c: &Changes, faces: &[FaceId]) -> Vec<FaceId> {
 }
 
 /// The piece of `part` that holds what is left of the body's faces `walls`, the changes from the
-/// body being `c`: `None` where none is left, or where the piece touches another.
+/// body being `c`: `None` where none is left or they lie on several pieces, so which one the boss
+/// stands on is not told, or where the piece touches another.
 fn with_boss(
     part: &Brep,
     walls: &[FaceId],
     c: &Changes,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let held = walls
+    let held: BTreeSet<scx_brep::RegionId> = walls
         .iter()
         .flat_map(|&w| c.faces.kept(w))
         .filter_map(|w| part.face(w))
         .flat_map(|w| [FaceSide::Front, FaceSide::Back].map(|s| w.shell(s).region()))
-        .find(|r| r.is_solid())
-        .map(scx_brep::Region::id);
-    match held {
-        Some(held) => crate::carry_on::piece(part, held, cx),
-        None => Ok(None),
+        .filter(|r| r.is_solid())
+        .map(|r| r.id())
+        .collect();
+    let mut held = held.into_iter();
+    match (held.next(), held.next()) {
+        (Some(one), None) => crate::carry_on::piece(part, one, cx),
+        _ => Ok(None),
     }
+}
+
+/// Whether the sides `walls` of `boss`, carried on, are proved to keep clear of each other but at
+/// the edges they share, and none of them to turn over its own edge.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn sides_clear(boss: &Brep, walls: &[FaceId], cx: &mut Cx<'_>) -> Result<Clear, InsertError> {
+    let lift = |e: scx_check::CheckError| match e {
+        scx_check::CheckError::Cancelled => InsertError::Stopped,
+        scx_check::CheckError::Exhausted { limit } => {
+            InsertError::Exhausted(scx_num::budget::Exhausted { limit })
+        }
+    };
+    let of = |f: FaceId| walls.contains(&f);
+    let loops = scx_check::loops_cross(boss, cx).map_err(lift)?;
+    let crossed = loops.list.iter().any(|f| match *f {
+        Finding::LoopsCross { face, .. } | Finding::EdgesOverlap { face, .. } => of(face),
+        _ => false,
+    });
+    if crossed {
+        return Ok(Clear::Meet);
+    }
+    let mut unsure = loops.undecided.iter().any(|u| match *u {
+        Undecided::LoopsCross { face, .. } => of(face),
+        _ => true,
+    });
+    if walls.len() > 1 {
+        let pairs: BTreeSet<_> = walls
+            .iter()
+            .flat_map(|&a| walls.iter().map(move |&b| (a, b)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        let met = scx_check::faces_cross_of(boss, &pairs, cx).map_err(lift)?;
+        if !met.list.is_empty() {
+            return Ok(Clear::Meet);
+        }
+        unsure |= !met.undecided.is_empty();
+    }
+    Ok(if unsure { Clear::Unsure } else { Clear::Yes })
+}
+
+/// [`sides_clear`]'s answer.
+enum Clear {
+    /// Proved clear.
+    Yes,
+    /// Two sides meet, or one crosses itself.
+    Meet,
+    /// Not decided.
+    Unsure,
 }
 
 /// The boss with the sides `s` out of `alone` (the body's bosses, by the body's own ids), the
@@ -2390,7 +2483,11 @@ fn carried_boss(
         face: support,
         cause: s.open(support, why),
     };
-    let boss = with_boss(alone, &s.walls, &Changes::default(), cx)?.ok_or_else(|| refuse(None))?;
+    let unsure = || InsertError::Kept {
+        face: support,
+        cause: s.unsure(support),
+    };
+    let boss = with_boss(alone, &s.walls, &Changes::default(), cx)?.ok_or_else(unsure)?;
     let cap = s
         .rim
         .iter()
@@ -2412,7 +2509,16 @@ fn carried_boss(
         .first()
         .copied()
         .ok_or_else(|| refuse(None))?;
-    Ok((moved.body, cap))
+    let walls: Vec<FaceId> = s
+        .walls
+        .iter()
+        .flat_map(|&w| moved.changes.faces.kept(w))
+        .collect();
+    match sides_clear(&moved.body, &walls, cx)? {
+        Clear::Yes => Ok((moved.body, cap)),
+        Clear::Meet => Err(refuse(None)),
+        Clear::Unsure => Err(unsure()),
+    }
 }
 
 /// How far the fills of the rounds rolling on a through cut's support reach along its normal
@@ -2678,7 +2784,8 @@ impl scx_brep::Located for KeepError {
             Self::OtherRound { face } => face.loci(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
-            Self::SidesDoNotClose { support, sides, .. } => [support.loci(), sides.loci()].concat(),
+            Self::SidesDoNotClose { support, sides, .. }
+            | Self::SidesNotTold { support, sides } => [support.loci(), sides.loci()].concat(),
         }
     }
 }
