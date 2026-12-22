@@ -144710,13 +144710,20 @@ Slow-downs: none.
   2237.508907 for 2234.629532 with uprights 2.9, clean in both modes. One unequal corner also sent every other corner of the plan
   back to it.
 - Rule now (`corner::saddle::rolled`), corner by corner: a corner of one ball radius takes the two passes, whatever its floor is made
-  of. The one pass stays only where it is known to be the ball's own ring torus (`one_pass_rolls`): three stored planes, the convex
-  edge square to the floor, `R` below the fold. A net is never recognized as a plane; it takes the two passes.
+  of. The one pass stays only where it is sure to be the ball's own ring torus (`one_pass_rolls`): three stored planes, the convex
+  round's axis square to the floor four times nearer than the torus's builder asks (its tolerance over the corner's size, the
+  coordinates included, so a post leaning 5e-7 rad takes the two passes at the origin and at x 1000), `R` below the fold by ten
+  tolerances, no rail leaving its face past the vertex. A net is never recognized as a plane; it takes the two passes.
+- The one pass is held to that. The builder is asked for the torus alone (`concave_nxn::RingAsked::Only`); where its sides do not lie on
+  one the blend is refused at the vertex (`RollRefusedWhy::NoRing`). No Coons face, no pin fill and no second try stands in for it.
+  Corners of two radii and an asked setback are outside this.
+- Equal radii are read one way by every route of a mixed corner (`corner::same_radius`: a part in 10^12, at least of 1 mm, the pin's
+  `eq_r`). `equal_sizes` had no floor at 1 mm, so 0.1 beside 0.1 + 5e-13 was one ball to the plan and two to the builder.
 - What goes first: the convex rounds joined at their vertices, whole. A group that also ends on a corner of another kind (two concave
   radii) can go neither first nor second, and is refused (`RollRefusedWhy::Shared`).
 - Room is read off the body the first pass built (`insert::room_left`): each edge beside the corner keeps a piece longer than ten
   tolerances, by a lower bound (chords, less the piece's recorded accuracy at both ends). This is what the second pass has to roll
-  along, not a check of the result. Either side of the threshold is safe: longer, the second pass builds the ball or refuses; shorter, the
+  along, not a check of the result, nor a proof that no round fits: `NoRoom` says too little room is established. Either side of the threshold is safe: longer, the second pass builds the ball or refuses; shorter, the
   blend is refused (`NoRoom`). The one pass is not tried after it, so the bound's error picks no other solid.
 - `NoArc`: the first pass built and each edge kept its piece, but no run of edges between the convex round and the floor joins them.
   A first pass that refuses, an undecided intersection included, returns its own refusal, never `NoRoom` or `NoArc`.
@@ -144761,6 +144768,10 @@ Slow-downs: none.
   the rail they share, and the intersector stops there with a cell of 9e-6, under the resolution, neither proved apart nor free of a
   crossing (`SsiError::Unresolved`): on the rail, 0.0045 to 0.057 from its lower end. The other two corners, rails split alike, are
   decided. Main's patch is another surface, not rolled along that rail. Same kind as `sphere_box_every_edge`'s pairs (row PF6275).
+  `rolled_corner_on_cylinder.rs` pins them by faces, rail and cause, at most one a corner; a later proof may clear them. Its truths are
+  an independent integral, 13966.137602517 and, leaning, 13964.781877670.
+- PF6099 depends on the place: the 6 mm post on a sphere of 10 folds along a side of the junction about the origin and builds, right,
+  7 mm lower. Both are pinned (`mixed_corner_alone.rs`).
 - Cost, 1e9 instructions, the blend alone, release (the pin's probe is release too, fixes on, pin 54472e42f5). "Pin twice" is
   the pin asked for the uprights and then for the junction: the ball's solid. Its one call builds that solid only on the square plate
   (leaning, 8497.354154 for 8497.354192).
@@ -144784,7 +144795,7 @@ Slow-downs: none.
   cheaper figures are for another solid. The first pass is 0.15 of the cylinder's 1.19; the rest is the junction's ten canal faces.
   What is done twice is the plan: traced whole to choose the route, then by each pass for its own edges (0.005 analytic, 0.4 to 0.8 on
   the nets, a tenth of the blend). One pass is enough only between stored planes, and is taken there up front.
-- tests: `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
+- tests: `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `rolled_corner_on_cylinder.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
 - sampled: none new. retries: none.
 ## PF6774 slice 1 as built (12-22): an intersection's memo of its pieces has a bound
 
