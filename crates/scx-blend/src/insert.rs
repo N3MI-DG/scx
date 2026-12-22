@@ -10091,12 +10091,7 @@ impl Inherited {
             {
                 continue;
             }
-            let taken_in = vertices
-                .merged
-                .iter()
-                .filter(|m| m.taken.contains(&Origin::Vertex(pick.vertex)))
-                .map(|m| m.survivor);
-            for to in vertices.kept(pick.vertex).into_iter().chain(taken_in) {
+            for to in vertices.kept(pick.vertex) {
                 if !reach
                     .iter()
                     .any(|&(t, f, c)| t == to && f == pick.vertex && c == pick.corner)

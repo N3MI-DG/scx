@@ -199,7 +199,7 @@ use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
-use crate::room::{touched, went_to};
+use crate::room::touched;
 use crate::swath::{Rim, Swath, Trace};
 use crate::trace::in_cusp;
 use crate::{
@@ -5998,8 +5998,8 @@ fn changed_on(step: (&Brep, Option<&Changes>), g: FaceId, changes: &Changes) -> 
 /// `body` to `at`; `None`: `at` is `body`): its pieces, the face it merged into and the new
 /// faces naming it as origin, and the survivors whose `taken` names it (a piece of `f` made
 /// within `so_far` and merged on into a survivor, `f`'s own id gone: review 1218zz82), those
-/// live in `at`, each once (row PF5598): [`went_to`], the lineage the room check reads too
-/// (row PF5617).
+/// live in `at`, each once (row PF5598): [`scx_brep::EntityChanges::kept`], the lineage the
+/// room check reads too (row PF5617).
 fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
     let Some(c) = so_far else {
         return if at.face(f).is_some() {
@@ -6008,7 +6008,7 @@ fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
             Vec::new()
         };
     };
-    let mut out = went_to(&c.faces, f);
+    let mut out = c.faces.kept(f);
     out.retain(|g| at.face(*g).is_some());
     out
 }
@@ -9539,6 +9539,70 @@ mod tests {
         );
     }
 
+    /// Row PF7052: a part's round face taken in by the other part at one end and joined to a face
+    /// beside it at the other gives its round to the joined face. A block slotted across its top
+    /// at `12..14`; the other part swallows it up to `x = 6` and fills the slot flush.
+    #[test]
+    fn a_united_parts_face_buried_and_joined_keeps_its_round_on_the_joined_face() {
+        let doc = scx_brep::Document::default();
+        let join = |a: &Brep, b: &Brep| {
+            boolean(
+                a,
+                b,
+                BooleanOp::Union,
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body
+        };
+        // the same shape mirrored in x: whichever piece of the face keeps its id, one of the two
+        // buries it
+        for mirrored in [false, true] {
+            let cube = |[x, y, z]: [f64; 3], size: [f64; 3]| {
+                let x = if mirrored { 20.0 - x - size[0] } else { x };
+                cuboid([x, y, z], size)
+            };
+            let x = |x: f64| if mirrored { 20.0 - x } else { x };
+            // the faces flat across `axis` at `at` that hold `x`
+            let flat = |b: &Brep, axis: usize, at: f64, x: f64| -> FaceId {
+                b.faces()
+                    .find(|f| {
+                        f.bounding_box().is_some_and(|e| {
+                            let near = |p: Point3| (p.to_array()[axis] - at).abs() < 1e-2;
+                            near(e.min())
+                                && near(e.max())
+                                && e.min().x < x + 0.1
+                                && x - 0.1 < e.max().x
+                        })
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let a = minus(
+                &cube([0.0, 0.0, -4.0], [20.0, 4.0, 4.0]),
+                &cube([12.0, -1.0, -2.0], [2.0, 6.0, 3.0]),
+            )
+            .0;
+            let fill = cube([12.0, 0.0, -2.0], [2.0, 4.0, 2.0]);
+            let tool = join(&fill, &cube([5.0, 1.0, -1.5], [8.0, 2.0, 1.0]));
+            let tool = join(&tool, &cube([-1.0, -1.0, -2.0], [7.0, 6.0, 3.0]));
+            let owner = (0, true);
+            let top = flat(&a, 2, 0.0, x(3.0));
+            assert_ne!(top, flat(&a, 2, 0.0, x(17.0)));
+            let (body, faces) = united(
+                (a, BTreeMap::from([(top, owner)])),
+                (tool, BTreeMap::new()),
+                &[],
+                0,
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            )
+            .unwrap();
+            let joined = flat(&body, 2, 0.0, x(17.0));
+            assert_eq!(joined, flat(&body, 2, 0.0, x(9.0)));
+            assert_eq!(faces, BTreeMap::from([(joined, owner)]), "{mirrored}");
+        }
+    }
+
     /// Review 1218zz82: a piece an earlier step cut off the left chamfer face, merged by a
     /// later step into the right one, the left face's own remnant then cut away: the joined
     /// face holds the left face only through its merge's `taken` (no id of it is left, so no
@@ -9555,11 +9619,7 @@ mod tests {
         let (at, c3) = minus(&b2, &cuboid([-1.0, -1.0, -2.0], [4.5, 3.0, 3.0]));
         let so_far = c1.then(c2, &b2, |o| o).then(c3, &at, |o| o);
         // the left face is gone with no id left: only the merge's `taken` names it
-        assert!(
-            so_far.faces.kept(left).is_empty(),
-            "{:?}",
-            so_far.faces.kept(left)
-        );
+        assert!(so_far.faces.removed.contains(&left) && at.face(left).is_none());
         let m = so_far
             .faces
             .merged
@@ -9567,6 +9627,7 @@ mod tests {
             .find(|m| m.taken.contains(&Origin::Face(left)))
             .unwrap();
         assert!(at.face(m.survivor).is_some(), "{m:?}");
+        assert_eq!(so_far.faces.kept(left), vec![m.survivor]);
         assert_eq!(now_in((&at, Some(&so_far)), left), vec![m.survivor]);
         assert!(now_in((&at, Some(&so_far)), right).contains(&m.survivor));
         let step = minus(&at, &cuboid([7.0, 0.4, -0.6], [1.0, 0.2, 0.2])).1;

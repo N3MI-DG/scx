@@ -147662,3 +147662,18 @@ alone, and a round end meets the notch's walls tangent.
     width, where alone the enclosure does not tell. They are told by each root as two doubles first; squared out at once
     they took 469M and 3780M there. The squaring is kept for what two doubles do not tell.
   - The pin refuses the case at every size, so it has no figure.
+## PF7052 as built (2026-12-22): where an entity went, through a merge
+
+- `EntityChanges::kept` also names each survivor whose merge took in a piece of the entity (`Merge::taken`). Before, an
+  entity whose id was gone and of which one piece was left, merged into a neighbour, answered with nothing, though the
+  record of the merge was whole. With the id alive, or two pieces or more, the split names them, the survivor among
+  them, as before. An operand's entity of the same number is another one.
+- One Boolean is enough: a bottom face swallowed by the tool at one end and joined to the bottom beside it at the other.
+- `room::went_to` and the walk beside `kept` in `insert.rs` did this for themselves; both are gone.
+- What it mends in a caller, a test each: a corner's cap and side faces (`scx-make`), the round a united part's face
+  belongs to (`crease::united`), the lineage of a blend made again (`scx-offset` `restore`), a warning's place on the
+  result (`scx-frames`), and the reach a neighbour is held to (`delete::spread::held_to`, which let a neighbour grow past
+  its reach unasked).
+- An answer grows from none to one, but for one shape: the entity absorbed by one neighbour and its only other piece taken
+  in by another. There one place becomes the two it went to, and a caller that wants one face refuses.
+- sampled: none. retries: none.
