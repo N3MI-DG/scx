@@ -2684,7 +2684,7 @@ fn blend_picked_once(
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
     let made = match crate::touching_faces::first(body, asks, opts, cx)? {
         Some(made) => made,
-        None => blend_past_touching(body, asks, opts, cx)?,
+        None => blend_rims(body, asks, opts, cx)?,
     };
     let mut made = fins_noted(body, asks, made, cx)?;
     let noted = cx.scratch.take_warnings(warned);
@@ -9744,6 +9744,26 @@ fn saddle_first(
             }
         }
     };
+    saddle_passes(body, plan, asks, opts, &saddle, cx, budget)
+}
+
+/// The two passes of `saddle` ([`saddle_first`], [`rim_passes`]): its first edges,
+/// then what they left of the others with what they left at each corner
+/// ([`corner::saddle::Along`]). `None` only where a rim's mitre is not found after a first pass
+/// that built (its turn there was not mitred).
+///
+/// # Errors
+///
+/// As [`saddle_first`].
+fn saddle_passes(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    saddle: &corner::saddle::Saddle,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Blended>, InsertError> {
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
     let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
         let mut out = Vec::new();
@@ -9768,7 +9788,9 @@ fn saddle_first(
     };
     let (lead, lead_places) = part(true);
     let (rest, rest_places) = part(false);
-    let first = blend_once(body, &lead, opts, cx)?;
+    // both passes on what `budget` has left, each noting its own work
+    let mut left = Budget::new(budget.remaining());
+    let first = cx.metered(&mut left, |cx| blend_once(body, &lead, opts, cx))?;
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
@@ -9832,7 +9854,24 @@ fn saddle_first(
                     .flat_map(|&e| left_of(&first.done, e))
                     .collect::<Vec<_>>()
             });
-            let arcs = saddle_arc(at, &made_faces, &pieces);
+            let arcs = match c.along {
+                corner::saddle::Along::Arc => saddle_arc(at, &made_faces, &pieces),
+                // the rim's mitre over a wall edge (row PF6517): none where the rim's turn there
+                // was swept or filled, as its options may ask, so the passes do not apply
+                corner::saddle::Along::Mitre { plane, rim } => {
+                    let planes = first.done.changes.faces.kept(plane);
+                    let mitre = body
+                        .vertex(c.vertex)
+                        .and_then(|v| corner::curved_rim::wall_top(at, &pieces[0], v.point()))
+                        .and_then(|top| {
+                            corner::curved_rim::wall_mitre(at, &first.made, rim, top, &planes)
+                        });
+                    match mitre {
+                        Some(mitre) => vec![mitre],
+                        None => return Ok(None),
+                    }
+                }
+            };
             // Neither can happen once the first pass built (the pin's `NoRoom` here is never
             // reached by geometry): the odd edge is a line square to the shared plane, so its
             // round of radius R meets that plane in a circle arc from wall to wall, tangent to
@@ -9921,7 +9960,9 @@ fn saddle_first(
             edge_turns: turns,
             ..inherited.opts.clone()
         };
-        let then = blend_once(&done.body, &second, &opts, cx).map_err(|e| inherited.as_given(e))?;
+        let then = cx
+            .metered(&mut left, |cx| blend_once(&done.body, &second, &opts, cx))
+            .map_err(|e| inherited.as_given(e))?;
         // the first pass's faces as the second left them: the ones it took away dropped, the
         // ones it split carried to their pieces (the pin's `take_first_pass_faces`)
         crate::keep_features::carry_made(
@@ -9956,6 +9997,159 @@ fn saddle_first(
         return Ok(Some(built));
     }
     settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
+}
+
+/// A blend's rim and walls as [`corner::curved_rim`] takes them in two passes.
+struct RimPlan {
+    plan: Plan,
+    saddle: corner::saddle::Saddle,
+    /// A corner whose setbacks do not fit, so that the single pass refuses it
+    /// ([`corner::curved_rim::cut_off`]).
+    cut_off: Option<(VertexId, corner::SetbackError)>,
+}
+
+/// Row `PF6517`, the pin's `curved_rim_in_passes` (solidcore-ops `blend.rs`, #34094): constant
+/// rounds of a plane face's whole rim with smaller rounds on edges between cylinders square to
+/// it, beside every other blend ([`blend_past_touching`]). The rim goes first, then the walls'
+/// rounds, running on along the rim's mitres to where its rails cross ([`rim_passes`]):
+/// - up front where the plan shows that a corner's setbacks do not fit, so that the single
+///   pass, which fills that corner, is sure to refuse it. The pin tries the pass to learn it;
+/// - else after the single pass's fill there is not certified
+///   ([`corner::curved_rim::uncertified`]): the pin's own retry, each face it makes owing
+///   [`Owed::PinRetry`]. A selection the single pass builds keeps its result, and any other
+///   refusal stands.
+///
+/// The planning, the failed pass and the two passes spend one budget, and the result's work
+/// counts them all.
+///
+/// # Errors
+///
+/// The single pass's refusal, or the corner's own where its setbacks do not fit and the passes
+/// do not build either; a defect, a spent budget or a stop of any step.
+// perf: on the refusal of RD109 only, the rim's blend and the walls' blend (PF6517)
+fn blend_rims(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let picks = asks.iter().map(|a| a.edges.len()).sum::<usize>();
+    if picks < 3
+        || !opts.setbacks.is_empty()
+        || opts.any_swept()
+        || !corner::curved_rim::may_have(body, asks)
+    {
+        return blend_past_touching(body, asks, opts, cx);
+    }
+    // what the operation has left: each step below notes its own work in the scratch
+    let mut left = cx.budget();
+    let Some(rim) = cx.metered(&mut left, |cx| rim_plan(body, asks, opts, cx))? else {
+        return cx.metered(&mut left, |cx| blend_past_touching(body, asks, opts, cx));
+    };
+    let mut before = left.used();
+    let noted = cx.scratch.owed_mark();
+    let mut made = if let Some((vertex, why)) = rim.cut_off {
+        // where the passes do not build either, the corner's own refusal, read from the plan on
+        // the body asked: a pass's names the edges of the body between
+        cx.metered(&mut left, |cx| rim_passes(body, &rim, asks, opts, cx))?
+            .ok_or(InsertError::Fill {
+                vertex,
+                cause: FillError::Hole(crate::setback::HoleError::Setback(why)),
+            })?
+    } else {
+        match cx.metered(&mut left, |cx| blend_past_touching(body, asks, opts, cx)) {
+            Err(refused) if corner::curved_rim::uncertified(&refused, &rim.saddle) => {
+                before = left.used();
+                let Some(mut made) =
+                    cx.metered(&mut left, |cx| rim_passes(body, &rim, asks, opts, cx))?
+                else {
+                    return Err(refused);
+                };
+                for m in &made.made {
+                    cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+                }
+                made.done.settle(cx.scratch, noted);
+                made
+            }
+            made => made?,
+        }
+    };
+    made.done.report.work = made.done.report.work.saturating_add(before);
+    Ok(made)
+}
+
+/// The rim passes of a blend that can have them ([`blend_rims`]): `None` where the plan does
+/// not apply or the blend does not plan, whose refusal is the blend's own to give.
+///
+/// # Errors
+///
+/// A defect, a spent budget or a stop.
+// perf: one plan more, only for rounds of two sizes with a smaller one between two cylinders
+// (`corner::curved_rim::may_have`)
+fn rim_plan(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<RimPlan>, InsertError> {
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let planned = checked_plan(body, asks, opts, &[], tolerance, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::Defect | ErrorKind::Exhausted | ErrorKind::Cancelled
+            ) =>
+        {
+            return Err(e);
+        }
+        Err(_) => return Ok(None),
+    };
+    let Some(saddle) = corner::curved_rim::curved_rim(body, &plan, asks, opts) else {
+        return Ok(None);
+    };
+    let cut_off = corner::curved_rim::cut_off(body, &plan, asks, opts, &saddle);
+    Ok(Some(RimPlan {
+        plan,
+        saddle,
+        cut_off,
+    }))
+}
+
+/// The two passes of `rim` ([`saddle_passes`]), what they noted dropped where they do not build.
+/// `None` where a pass refuses or the first left no mitre at a wall.
+///
+/// # Errors
+///
+/// A defect, a spent budget or a stop.
+fn rim_passes(
+    body: &Brep,
+    rim: &RimPlan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let mut budget = cx.budget();
+    let noted = cx.scratch.owed_mark();
+    let made = saddle_passes(body, &rim.plan, asks, opts, &rim.saddle, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    if !matches!(made, Ok(Some(_))) {
+        drop(cx.scratch.take_warnings(noted));
+    }
+    match made {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                ErrorKind::Defect | ErrorKind::Exhausted | ErrorKind::Cancelled
+            ) =>
+        {
+            Ok(None)
+        }
+        made => made,
+    }
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle

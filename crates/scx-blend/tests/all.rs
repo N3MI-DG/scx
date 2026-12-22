@@ -96,6 +96,7 @@ mod crown_rim_turn;
 mod curved_apex;
 mod curved_chamfer_along;
 mod curved_end_face;
+mod curved_rim;
 mod curved_setback;
 mod curved_upright_end;
 mod curved_wall_turn;

@@ -141790,7 +141790,29 @@ or new external dependency; determinism by plain f64 and `fmath`.
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
 
+## PF6517 as built (12-22, area-blend-gaps-1): the walls of a scalloped knob round up its rim's mitres
 
+- Case: a knob of radius 20 with scallops of radius 8 in its side, each scallop's floor rounded 5; its rim rounded 3.5
+  and one scallop's outside edges rounded r in one call. Five scallops leave too little side between two of them for
+  a setback corner where a wall meets the rim: scx refused `Setback(TooLong)`, with four scallops `Planar(NotCertified)`.
+- Port: the pin's `curved_rim_plan` and `wall_mitre` (#34094). With no setbacks asked the rim is
+  rounded first, each outside corner mitred; the walls are rounded second, each wall's edge running on up the mitre
+  edge between the rim's two tori to the point where the rim's rails cross on the top. scx: `corner::curved_rim`,
+  built by the saddle corners' two passes (`insert::saddle_passes`, `Along::Mitre`).
+- The pin's `shared_profile` station rule for that second pass is not ported: scx's own stations close the round at
+  the crossing of the rails.
+- Tests: scx-blend `curved_rim`: five scallops at r 1, 0.5 and 0.25 (35 faces; 12996.306073, 13003.267690,
+  13005.080471, the pin's volumes), four at r 1 (31 faces, 14101.589025), the middles of the wall rounds on closed forms.
+- Chosen up front where the plan shows it (`insert::blend_rims`, `corner::curved_rim::cut_off`): where a default
+  setback at such a corner does not fit on an edge there (`closed_setbacks`, `TooLong`) the single pass is sure to
+  refuse, so the passes go first (five scallops). The pin tries the single pass to learn it. Where the passes do not
+  build either (the lens boss at 4 / 2) that setback refusal, on the body asked, is the answer.
+- retries: where the setbacks fit and the fill itself is not certified (`Planar(NotCertified)` at a corner of the plan;
+  four scallops) the passes run after that refusal, the pin's own order, and owe `Owed::PinRetry` on each face made
+  (RD109). Any other refusal, or one at another vertex, stands; a defect, a spent budget or a stop in the passes is told.
+- One budget holds the planning, the failed pass and both passes, and the reported work counts them all. sampled: none new.
+- The mitre is the one edge from the wall's own top end, between the rounds of the two rim edges at that corner, to the
+  rim's plane; none or more than one ends the passes.
 
 ### PF6281 as built (12-21, area-pole-sphere-3)
 
