@@ -141873,7 +141873,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   ignored), `size`.
 - sampled: none new. retries: none.
 
-## PF6516 as built (12-22, area-blend-gaps-3): a chamfer beside a wedge under an overhang
+## PF6516 as built (12-22, area-blend-gaps-3 and -4): a chamfer beside a wedge under an overhang
 
 - Case: a block's bottom edge with its side chamfered 1, an overhang on the side whose lower plane meets it along a
   line leaving the edge at slope 0.005 or 0.05. The pin builds both since #34792; scx refused `IntoMaterial` and
@@ -141890,9 +141890,18 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - No picked edge stands in a box given back whole: read by enclosures of the whole edge (`edge_reach::lowest_over`), for
   the leaning runs and the other columns alike; so is a pick in a carried cone's solid (`Carried::may_hold`), and a
   wall's foot near a pick on it (`blended`) by halving the foot. Each was read at 17 points, which miss a crossing
-  between two of them. A search past 4096 pieces takes the edge as standing there, so the column is not built.
+  between two of them. A search past 4096 pieces takes the edge as standing there, so the column is not built. The
+  searches end at a stop and charge what they read, spent or stopped.
+- What is not proved is taken as near (review 1222eD): a pick whose distance from a wall's foot cannot be read hides no
+  other pick and counts as within reach, a defect is the blend's answer, and a last piece of the foot not proved farther
+  than two sizes counts as within them. A pick on a cone is skipped as running along a carried cone's side only where
+  that cone's offset, tilt and radii together depart from the wall's by no more than the tolerance (`departs`); each
+  apart may be within it and their sum not.
   A pick over a leaning run more than two sizes off the face shortens the box below to two sizes short of it, as the
   loops' boxes; the pin does not look for picks there.
+- Still read at 17 points of an edge, so a feature narrower than a span can be missed: a run's distance from the picks
+  (`near_run`), its rectangle (`rect_of`) and way round (`turning`), and whether the blend's contact runs past the part
+  (`runs_past_part`) or its cut past a carried column (`reaches_past`).
 - Truth: the chamfer takes, for x in 0..40, the triangle of legs min(x t, 1) and, for x in 40..60, 1/2:
   10.266667 (t 0.005) and 23.333333 (t 0.05), leaving 60105.870833 and 60002.916667, the pin's volumes.
 - Tests: scx-blend `chamfer_under_overhang` (the overhang; two leaning walls round a gap, their union; a pick on the
