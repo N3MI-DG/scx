@@ -33,11 +33,14 @@
 //! The area and ids of a profile are reported as the pin does. Piece ids of a loop are in
 //! piece order, not loop order (the pin lists them in the order its tracing met them).
 
+use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use scx_algo::geom::datum::sketch_plane;
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan2, sin_cos};
+use scx_num::extent1d::Hull1d;
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath::{atan2, hypot, sin_cos};
 use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -694,11 +697,7 @@ impl Arc3 {
     pub fn sweep(&self) -> f64 {
         let (u, v) = (self.start - self.centre, self.end - self.centre);
         let a = atan2(u.cross(v).dot(self.normal), u.dot(v));
-        if a <= 0.0 {
-            a + core::f64::consts::TAU
-        } else {
-            a
-        }
+        if a <= 0.0 { a + TAU } else { a }
     }
 
     /// The point at angle `t` from `start` about the normal.
@@ -708,6 +707,43 @@ impl Arc3 {
         let e = self.normal.cross(u);
         let (s, c) = sin_cos(t);
         self.centre + u * c + e * s
+    }
+
+    /// The box the arc fills: its ends, and on each axis its farthest points each way where they
+    /// lie on it. The points of the arc keep to it within the rounding of the centre and radius.
+    /// `None` when an end, the centre or the normal is not finite, or the start's distance from
+    /// the centre is no radius of a sketch (above 1e-9, below [`MAX_COORD`]).
+    #[must_use]
+    pub fn extent(&self) -> Option<Extent3d> {
+        let u = self.start - self.centre;
+        let v = self.normal.cross(u);
+        let finite = self.centre.is_finite() && self.end.is_finite() && v.is_finite();
+        if !(finite && radius_in_range(u.length())) {
+            return None;
+        }
+        let sweep = self.sweep();
+        // Along an axis the arc is `c + u cos t + v sin t`: farthest at the angle of `(u, v)` and
+        // half a turn on, `hypot(u, v)` either side of `c`.
+        let side = |start: f64, end: f64, c: f64, u: f64, v: f64| {
+            let (reach, high) = (hypot(u, v), atan2(v, u));
+            let on_arc = |t: f64| t.rem_euclid(TAU) < sweep;
+            let mut hull = Hull1d::EMPTY;
+            hull.add(start);
+            hull.add(end);
+            if on_arc(high) {
+                hull.add(c + reach);
+            }
+            if on_arc(high + PI) {
+                hull.add(c - reach);
+            }
+            hull.finish()
+        };
+        let (a, b, c) = (self.start, self.end, self.centre);
+        Some(Extent3d::from_intervals(
+            side(a.x, b.x, c.x, u.x, v.x)?,
+            side(a.y, b.y, c.y, u.y, v.y)?,
+            side(a.z, b.z, c.z, u.z, v.z)?,
+        ))
     }
 }
 
@@ -835,7 +871,7 @@ pub fn round_corner(
     };
     let (u, v) = (Vec3::from(u), Vec3::from(v));
     let angle = atan2(u.cross(v).length(), u.dot(v));
-    if angle > core::f64::consts::PI - NO_CORNER {
+    if angle > PI - NO_CORNER {
         return Err(CornerRefusal::Straight);
     }
     if angle < NO_CORNER {

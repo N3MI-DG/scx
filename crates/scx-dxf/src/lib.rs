@@ -9,6 +9,9 @@
 //! scaled, joined or dropped, and no default is invented: what the format defaults is named
 //! where it is used. [`Drawing::expand`] places the inserts.
 //!
+//! For a drawing read as lines in space, [`object_frame`], [`arc_pieces`] and [`bulge_middle`]
+//! give an entity's points in the world, and [`WirePlacement`] puts them in a sketch.
+//!
 //! Below that, [`Tokens`] and [`Reader`] are the lexical and section structure of the format.
 //!
 //! A DXF file is a sequence of *groups*: an integer group code and a value whose type the
@@ -43,6 +46,7 @@ mod number;
 mod parse;
 mod place;
 mod reader;
+mod space;
 mod text;
 mod tokens;
 mod units;
@@ -58,6 +62,7 @@ pub use number::{MIN_ELLIPSE_RATIO, dxf_encoding, spell_real};
 pub use parse::read;
 pub use place::{Expanded, RefusalCause, Refused, Transform2};
 pub use reader::{Item, Reader};
+pub use space::{WirePlacement, arc_pieces, bulge_middle, object_frame};
 pub use text::{CodePage, DecodeError, Encoding, RawName, decode};
 pub use tokens::{Format, Group, Tokens, Value, ValueKind, value_kind};
 pub use units::Units;

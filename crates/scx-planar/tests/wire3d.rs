@@ -15,6 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -347,6 +348,90 @@ fn three_points_give_their_circle_or_none() {
     near3(arc.at(PI / 2.0), p3(0.0, 1.0, 0.0), 1e-12);
     assert!(arc_from_3_points(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)).is_none());
     assert!(arc_from_3_points(p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)).is_none());
+}
+
+/// The box of an arc against its closed form: three quarters of a circle reach its radius on the
+/// sides they pass, a short arc only its ends, and a tilted circle `r sqrt(1 - n_i^2)` on axis `i`.
+#[test]
+fn an_arc_s_box_is_its_extent_not_its_three_points() {
+    let at = |deg: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        p3(10.0 * c, 10.0 * s, 5.0)
+    };
+    let of = |a, m, b| arc_from_3_points(a, m, b).unwrap().extent().unwrap();
+    // From 0 to 270 degrees: the three points alone reach x = -7.07 only.
+    let e = of(at(0.0), at(135.0), at(270.0));
+    near3(e.min(), p3(-10.0, -10.0, 5.0), 1e-9);
+    near3(e.max(), p3(10.0, 10.0, 5.0), 1e-9);
+    // The same three points the other way round are the same arc.
+    let back = of(at(270.0), at(135.0), at(0.0));
+    near3(back.min(), e.min(), 1e-9);
+    near3(back.max(), e.max(), 1e-9);
+    // From 10 to 80 degrees no side is passed: the box is that of the ends.
+    let e = of(at(10.0), at(45.0), at(80.0));
+    near3(e.min(), p3(at(80.0).x, at(10.0).y, 5.0), 1e-9);
+    near3(e.max(), p3(at(10.0).x, at(80.0).y, 5.0), 1e-9);
+    // Across angle 0, where the start is behind the farthest point and the end past it.
+    let e = of(at(-30.0), at(5.0), at(20.0));
+    near(e.max().x, 10.0, 1e-9);
+    near(e.min().x, at(-30.0).x, 1e-9);
+
+    // Two halves of a circle of radius 7 about the unit normal (2, 3, 6) / 7.
+    let (c, n) = (p3(3.0, -4.0, 11.0), Vec3::new(2.0, 3.0, 6.0) / 7.0);
+    let u = Vec3::new(3.0, -2.0, 0.0) * (7.0 / 13.0_f64.sqrt());
+    let v = n.cross(u);
+    let (a, b) = (of(c + u, c + v, c - u), of(c - u, c - v, c + u));
+    let whole = a.union(b);
+    let half = Vec3::new(45.0_f64.sqrt(), 40.0_f64.sqrt(), 13.0_f64.sqrt());
+    near3(whole.min(), c - half, 1e-9);
+    near3(whole.max(), c + half, 1e-9);
+}
+
+/// Every arc's box holds its points and is reached on all six sides, to the sampling's sagitta.
+#[test]
+fn an_arc_s_box_is_the_hull_of_its_points() {
+    let c = p3(-20.0, 5.0, 40.0);
+    for (k, n) in [
+        (1.0, 2.0, 3.0),
+        (0.0, 1.0, 0.0),
+        (-3.0, 0.5, 0.1),
+        (0.0, 0.0, -1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let plane = Plane3::from_normal(c, Vec3::new(n.0, n.1, n.2)).unwrap();
+        let at = |t: f64| plane.to_world(Point2::new(6.0 * t.cos(), 6.0 * t.sin()));
+        for step in 0..24 {
+            let from = f64::from(step) * 0.37 + k as f64;
+            for sweep in [0.2, 1.5, PI, 4.0, 6.2] {
+                let arc = arc_from_3_points(at(from), at(from + sweep / 2.0), at(from + sweep));
+                let e = arc.unwrap().extent().unwrap();
+                let points = (0..=4000).map(|i| at(from + sweep * f64::from(i) / 4000.0));
+                let hull = Extent3d::hull(points).unwrap();
+                // r (1 - cos(h / 2)) an axis for the step h: under 6 (6.2 / 4000)^2 / 8 = 1.9e-6.
+                near3(e.min(), hull.min(), 4e-6);
+                near3(e.max(), hull.max(), 4e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_arc_that_is_none_has_no_box() {
+    let arc = arc_from_3_points(p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(-1.0, 0.0, 0.0)).unwrap();
+    assert!(arc.extent().is_some());
+    let mut far = arc;
+    far.start.x = 1e200;
+    let mut endless = arc;
+    endless.end.z = f64::NAN;
+    let mut still = arc;
+    still.start = still.centre;
+    let mut blind = arc;
+    blind.normal.y = f64::INFINITY;
+    for bad in [far, endless, still, blind] {
+        assert_eq!(bad.extent(), None, "{bad:?}");
+    }
 }
 
 #[test]

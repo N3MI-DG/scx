@@ -1,0 +1,266 @@
+// Written for solidcorex. Apache-2.0.
+//! PF5077: a DXF's points in space, against closed forms: the reference's arbitrary axis
+//! algorithm, circles read as three-point arcs, a bulge's sagitta (`bulge` half chords), and a
+//! drawing turned, scaled and moved. The tests of SolidCraft's `cad_geom::placement3`, and the
+//! inputs it gets wrong (docs/12 `dxf-arc-angles-not-modulo-a-turn`, `dxf-short-extrusion-ignored`).
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::float_cmp,
+    clippy::disallowed_methods,
+    clippy::indexing_slicing
+)]
+
+use scx_dxf::{WirePlacement, arc_pieces, bulge_middle, object_frame};
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::wire3d::arc_from_3_points;
+
+const UP: Frame = Frame::WORLD;
+
+fn p3(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn near3(a: Point3, b: Point3, tol: f64) {
+    assert!(a.distance(b) <= tol, "{a:?} against {b:?}");
+}
+
+fn is_arc([a, m, b]: [Point3; 3]) -> bool {
+    arc_from_3_points(a, m, b).is_some()
+}
+
+#[test]
+fn the_default_extrusion_leaves_a_point_and_a_flipped_one_mirrors_it() {
+    let p = p3(1.0, 2.0, 5.0);
+    for up in [Vec3::Z, Vec3::Z * 7.0, Vec3::Z * 1e-300, Vec3::Z * 1e300] {
+        assert_eq!(object_frame(up), Some(Frame::WORLD), "{up:?}");
+    }
+    assert_eq!(Frame::WORLD.to_world(p), p);
+    let down = object_frame(-Vec3::Z).unwrap();
+    assert_eq!(down.to_world(p), p3(-1.0, 2.0, -5.0));
+    for none in [
+        Vec3::ZERO,
+        Vec3::new(f64::NAN, 0.0, 1.0),
+        Vec3::new(0.0, f64::INFINITY, 1.0),
+    ] {
+        assert_eq!(object_frame(none), None, "{none:?}");
+    }
+}
+
+#[test]
+fn a_sideways_extrusion_uses_world_z_for_the_x_axis() {
+    // Normal along +X: Ax = Z x N = (0, 1, 0), Ay = N x Ax = (0, 0, 1), whatever its length.
+    for length in [1.0, 1e-13, 1e-200, 1e200] {
+        let f = object_frame(Vec3::X * length).unwrap();
+        near3(f.to_world(p3(1.0, 2.0, 3.0)), p3(3.0, 1.0, 2.0), 1e-15);
+    }
+}
+
+#[test]
+fn the_x_axis_changes_its_reference_at_a_64th() {
+    // Just inside 1/64 x is along Y x N, close to world X. Past it, x is along Z x N, level.
+    let lean = |s: f64| object_frame(Vec3::new(s, 0.0, (1.0 - s * s).sqrt())).unwrap();
+    let inside = lean(1.0 / 64.0 - 1e-9);
+    assert!(inside.x().x > 0.999 && inside.x().y == 0.0, "{inside:?}");
+    let past = lean(1.0 / 64.0 + 1e-9);
+    near3(past.x().to_point(), p3(0.0, 1.0, 0.0), 1e-15);
+}
+
+#[test]
+fn an_arc_is_bounded_by_its_extent_not_by_its_three_points() {
+    let centre = p3(0.0, 0.0, 5.0);
+    let pieces = arc_pieces(centre, 10.0, [0.0, 270.0], &UP).unwrap();
+    let [[a, m, b]] = pieces[..] else {
+        panic!("{pieces:?}")
+    };
+    let e = arc_from_3_points(a, m, b).unwrap().extent().unwrap();
+    near3(e.min(), p3(-10.0, -10.0, 5.0), 1e-9);
+    near3(e.max(), p3(10.0, 10.0, 5.0), 1e-9);
+    // The three points alone give a narrower box.
+    let points = Extent3d::hull([a, m, b]).unwrap();
+    assert!(points.size().x < 19.0);
+}
+
+#[test]
+fn an_arc_and_a_bulge_give_their_middle_points() {
+    // Quarter circle of radius 2 about (1, 1, 5), from 0 to 90 degrees: its ends are exact.
+    let quarter = arc_pieces(p3(1.0, 1.0, 5.0), 2.0, [0.0, 90.0], &UP).unwrap();
+    let r2 = 2.0_f64.sqrt();
+    assert_eq!(quarter.len(), 1);
+    assert_eq!(quarter[0][0], p3(3.0, 1.0, 5.0));
+    near3(quarter[0][1], p3(1.0 + r2, 1.0 + r2, 5.0), 1e-15);
+    assert_eq!(quarter[0][2], p3(1.0, 3.0, 5.0));
+    // An end angle below the start runs through 0.
+    let through_0 = arc_pieces(Point3::ORIGIN, 1.0, [270.0, 90.0], &UP).unwrap();
+    assert_eq!(
+        through_0,
+        [[p3(0.0, -1.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)]]
+    );
+
+    // A half circle (bulge 1) counter-clockwise from (0, 0) to (2, 0) passes below the chord;
+    // clockwise (bulge -1), above it.
+    let (a, b) = (Point3::ORIGIN, p3(2.0, 0.0, 0.0));
+    assert_eq!(bulge_middle(a, b, 1.0, &UP), Some(p3(1.0, -1.0, 0.0)));
+    assert_eq!(bulge_middle(a, b, -1.0, &UP), Some(p3(1.0, 1.0, 0.0)));
+    // A bulge of tan(sweep / 4): the middle lies on the circle, at any length of chord.
+    for length in [1e-200, 1e-13, 3.0, 1e8] {
+        let (a, b) = (p3(0.0, 0.0, 4.0), p3(0.0, length, 4.0));
+        let m = bulge_middle(a, b, 0.5, &UP).unwrap();
+        assert_eq!(m, p3(length * 0.25, length * 0.5, 4.0), "{length}");
+    }
+    // Seen from below: x mirrored, the height reversed.
+    let down = object_frame(-Vec3::Z).unwrap();
+    let (a, b) = (p3(0.0, 0.0, 4.0), p3(2.0, 0.0, 4.0));
+    assert_eq!(bulge_middle(a, b, 1.0, &down), Some(p3(-1.0, -1.0, -4.0)));
+}
+
+#[test]
+fn a_segment_of_no_length_or_a_bad_number_has_no_middle() {
+    let (a, b) = (p3(1.0, 1.0, 0.0), p3(2.0, 1.0, 0.0));
+    assert_eq!(bulge_middle(a, a, 1.0, &UP), None);
+    // One point of the plane, whatever the heights say.
+    assert_eq!(bulge_middle(a, p3(1.0, 1.0, 9.0), 1.0, &UP), None);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(bulge_middle(a, b, bad, &UP), None);
+        for axis in 0..3 {
+            let mut at = b.to_array();
+            at[axis] = bad;
+            assert_eq!(bulge_middle(a, Point3::from_array(at), 1.0, &UP), None);
+            assert_eq!(bulge_middle(Point3::from_array(at), b, 1.0, &UP), None);
+        }
+    }
+    assert_eq!(
+        bulge_middle(a, b, f64::MAX, &UP).map(|p| p.is_finite()),
+        Some(true)
+    );
+    assert_eq!(bulge_middle(a, p3(9.0, 1.0, 0.0), f64::MAX, &UP), None);
+}
+
+#[test]
+fn a_nearly_straight_run_is_not_an_arc_and_a_full_turn_is_two_halves() {
+    // 100 mm with a bulge of 1e-8: a radius of about 2.5e9, outside what a sketch holds.
+    let (a, b) = (Point3::ORIGIN, p3(100.0, 0.0, 0.0));
+    let of = |bulge| [a, bulge_middle(a, b, bulge, &UP).unwrap(), b];
+    assert!(!is_arc(of(1e-8)));
+    assert!(is_arc(of(0.5)));
+    // 0 to 360, equal angles and a CIRCLE (0, 0) are all full turns; 0 to 359 is one arc.
+    let c = p3(1.0, 2.0, 3.0);
+    for turn in [
+        [0.0, 360.0],
+        [30.0, 30.0],
+        [0.0, 0.0],
+        [30.0, 390.0],
+        [-90.0, 270.0],
+        [0.1, 0.1 - 1e-12],
+    ] {
+        let halves = arc_pieces(c, 5.0, turn, &UP).unwrap();
+        assert_eq!(halves.len(), 2, "{turn:?}");
+        assert!(halves.iter().all(|h| is_arc(*h)), "{turn:?}");
+        // They close exactly, and between them fill the circle's box.
+        assert_eq!((halves[0][2], halves[1][2]), (halves[1][0], halves[0][0]));
+        let boxes = [0, 1].map(|i| {
+            let [a, m, b] = halves[i];
+            arc_from_3_points(a, m, b).unwrap().extent().unwrap()
+        });
+        let whole = boxes[0].union(boxes[1]);
+        near3(whole.min(), p3(-4.0, -3.0, 3.0), 1e-12);
+        near3(whole.max(), p3(6.0, 7.0, 3.0), 1e-12);
+    }
+    assert_eq!(arc_pieces(c, 5.0, [0.0, 359.0], &UP).unwrap().len(), 1);
+}
+
+/// An arc short of a whole turn by 1e-8 degrees on a radius of 1: its ends are 1.7e-10 apart, one
+/// point to a sketch. SolidCraft's gives one arc that no sketch takes, and the circle is lost.
+#[test]
+fn ends_a_sketch_takes_as_one_point_are_a_whole_turn() {
+    let nearly = [0.0, 360.0 - 1e-8];
+    let halves = arc_pieces(Point3::ORIGIN, 1.0, nearly, &UP).unwrap();
+    assert_eq!(halves.len(), 2);
+    assert!(halves.iter().all(|h| is_arc(*h)));
+    // On a radius of 100 they are 1.7e-8 apart, two points: one arc.
+    let one = arc_pieces(Point3::ORIGIN, 100.0, nearly, &UP).unwrap();
+    assert!(one.len() == 1 && is_arc(one[0]));
+    // Ends as near each other on a short arc are a short arc.
+    let short = arc_pieces(Point3::ORIGIN, 1.0, [0.0, 1e-8], &UP).unwrap();
+    assert_eq!(short.len(), 1);
+}
+
+/// Angles are directions: any whole number of turns more or less is the same arc. SolidCraft's
+/// turns 0 to 810 into a circle, and runs 0 to -450 the short way round, clockwise.
+#[test]
+fn an_arc_s_angles_are_read_modulo_a_turn() {
+    let c = p3(1.0, 2.0, 3.0);
+    for (turns, want) in [([0.0, 810.0], [0.0, 90.0]), ([0.0, -450.0], [0.0, 270.0])] {
+        let got = arc_pieces(c, 5.0, turns, &UP).unwrap();
+        assert_eq!(got, arc_pieces(c, 5.0, want, &UP).unwrap(), "{turns:?}");
+    }
+    let got = arc_pieces(c, 5.0, [-270.0, 540.0], &UP).unwrap();
+    assert_eq!(got.len(), 1);
+    near3(got[0][0], p3(1.0, 7.0, 3.0), 0.0);
+    near3(got[0][2], p3(-4.0, 2.0, 3.0), 0.0);
+    // Never a sum past an f64: both angles are reduced first.
+    assert!(arc_pieces(c, 5.0, [-f64::MAX, f64::MAX], &UP).is_some());
+}
+
+#[test]
+fn an_arc_of_a_bad_number_is_none() {
+    let c = p3(1.0, 2.0, 3.0);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(arc_pieces(c, bad, [0.0, 90.0], &UP), None);
+        assert_eq!(arc_pieces(c, 1.0, [bad, 90.0], &UP), None);
+        assert_eq!(arc_pieces(c, 1.0, [0.0, bad], &UP), None);
+        assert_eq!(arc_pieces(p3(1.0, 2.0, bad), 1.0, [0.0, 90.0], &UP), None);
+    }
+    for radius in [0.0, -0.0, -1.0] {
+        assert_eq!(arc_pieces(c, radius, [0.0, 90.0], &UP), None);
+    }
+    // A point past an f64: the start, or a point only the middle of the arc reaches.
+    let far = p3(f64::MAX, 0.0, 0.0);
+    assert_eq!(arc_pieces(far, f64::MAX, [0.0, 90.0], &UP), None);
+    assert_eq!(arc_pieces(far, f64::MAX, [270.0, 90.0], &UP), None);
+}
+
+#[test]
+fn three_collinear_or_equal_points_are_not_an_arc() {
+    let (a, b) = (Point3::ORIGIN, p3(2.0, 0.0, 0.0));
+    assert!(!is_arc([a, p3(1.0, 0.0, 0.0), b]));
+    assert!(!is_arc([a, a, b]));
+    assert!(is_arc([a, p3(1.0, 1.0, 0.0), b]));
+}
+
+#[test]
+fn points_are_scaled_and_placed_about_a_pivot() {
+    let points = [p3(100.0, 0.0, 1.0), p3(110.0, 4.0, 3.0)];
+    let place = |pivot, degrees, scale, shift| WirePlacement::new(pivot, degrees, scale, shift);
+    let centred = place(Point2::new(105.0, 2.0), 0.0, 2.0, Vec2::ZERO).unwrap();
+    assert_eq!(
+        points.map(|p| centred.point(p)),
+        [p3(-10.0, -4.0, 2.0), p3(10.0, 4.0, 6.0)]
+    );
+    // A quarter turn is exact, a survey's distance from its origin and all.
+    let far = Point2::new(4.0e8, -7.0e8);
+    let turned = place(far, 90.0, 0.5, Vec2::new(1.0, 2.0)).unwrap();
+    let corner = p3(far.x + 8.25, far.y + 3.0, 6.0);
+    assert_eq!(turned.point(corner), p3(-0.5, 6.125, 3.0));
+    assert_eq!(turned.point(p3(far.x, far.y, 0.0)), p3(1.0, 2.0, 0.0));
+}
+
+#[test]
+fn a_placement_of_a_bad_number_is_none() {
+    let (o, s) = (Point2::new(0.0, 0.0), Vec2::ZERO);
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert_eq!(WirePlacement::new(Point2::new(0.0, bad), 0.0, 1.0, s), None);
+        assert_eq!(WirePlacement::new(o, bad, 1.0, s), None);
+        assert_eq!(WirePlacement::new(o, 0.0, bad, s), None);
+        assert_eq!(WirePlacement::new(o, 0.0, 1.0, Vec2::new(bad, 0.0)), None);
+    }
+    for flat in [0.0, -2.0] {
+        assert_eq!(WirePlacement::new(o, 0.0, flat, s), None);
+    }
+}
