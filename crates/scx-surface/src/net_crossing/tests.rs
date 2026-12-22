@@ -161,7 +161,7 @@ fn a_start_near_a_long_net_the_curve_never_meets_is_no_root() {
         let near = net_crossing(&line, interval, &net, t, start).unwrap();
         assert_eq!(near.t, t);
         assert!(near.bound >= 2e-5, "bound {}", near.bound);
-        assert_eq!(net_root(&line, interval, &net, t, start), None);
+        assert_eq!(net_root(&line, &net, t, start), None);
     }
 }
 
@@ -187,9 +187,29 @@ fn the_bound_holds_the_rounding_of_the_stored_point() {
     .unwrap();
     let line =
         Curve::Line(Line::new(Point3::new(0.0, big, 0.0), Vec3::new(1.0, small, 0.0)).unwrap());
-    let interval = Extent1d::new(0.0, 2.0).unwrap();
-    let got = net_root(&line, interval, &net, 1.1, Point2::new(0.5, 0.5)).unwrap();
+    let got = net_root(&line, &net, 1.1, Point2::new(0.5, 0.5)).unwrap();
     assert_eq!(got.crossing.point.y, big);
     assert!(got.crossing.bound >= small, "bound {}", got.crossing.bound);
     assert!(got.crossing.bound <= 1e-8, "bound {}", got.crossing.bound);
+}
+
+/// A root is proved wherever on the curve it is, its `t` enclosed, and the interval is asked
+/// after: past an end it is none of the interval's, and one whose box holds an end is there.
+#[test]
+fn a_root_past_an_interval_is_proved_and_is_none_of_it() {
+    let net = net();
+    let line =
+        Curve::Line(Line::new(Point3::new(-5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let start = Point2::new(R * core::f64::consts::PI, 0.0);
+    // the crossing at t = 3
+    let root = net_root(&line, &net, 2.9, start).unwrap();
+    assert!(root.t_box.min() <= 3.0 && 3.0 <= root.t_box.max());
+    let over = |a: f64, b: f64| root.over(&line, Extent1d::new(a, b).unwrap());
+    assert_eq!(over(0.0, 2.5), None);
+    assert_eq!(over(3.5, 6.0), None);
+    assert_eq!(over(0.0, 4.0), Some(root.crossing));
+    let end = root.t_box.min();
+    let at = over(0.0, end).unwrap();
+    assert_eq!(at.t, end);
+    assert!(at.point.distance(Point3::new(-2.0, 0.0, 0.0)) <= at.bound);
 }

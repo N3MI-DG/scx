@@ -10237,8 +10237,8 @@ impl LineDip {
 /// as [`proved_crossings`] reads a sphere). A weld tack's ellipsoid tip 1e-9..1e-5 past a
 /// plate's end edge crosses that edge at two points 1.8e-4..5.6e-3 apart.
 ///
-/// Where one root's start lies past `interval` (the solve there proves nothing inside it)
-/// and the other is proved inside, the dip runs past the edge's end: [`LineDip::Past`], the
+/// Where one root is proved past an end of `interval` and the other inside it, the dip runs
+/// past the edge's end (if the net does, else [`LineDip::One`]): [`LineDip::Past`], the
 /// one crossing farther than `reach` from that end (a stem's corner edge ending 1e-9 inside
 /// a weld tack's tip, which it leaves 8.9e-5 up the edge).
 ///
@@ -10259,7 +10259,8 @@ impl LineDip {
 /// its root, the two are one place, or whether a root is on the net is not decided at the
 /// reach ([`crossing_on_net`]): the touch then stands as it was read.
 // perf: one certified foot, one jet and normal curvature, and two Newton + Krawczyk solves
-// per tangent hit of a line on a NURBS face; one more foot per root past the net's sides.
+// per tangent hit of a line on a NURBS face; one more foot per root past the net's sides,
+// and one at the line's end for a dip past both.
 pub(crate) fn net_line_crossings(
     l: &scx_curve::Line,
     interval: Extent1d,
@@ -10307,50 +10308,59 @@ pub(crate) fn net_line_crossings(
     let curve = Curve::Line(*l);
     let solve = |tau: f64| {
         let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
-        scx_surface::net_root(&curve, interval, net, t0 + tau, uv)
+        scx_surface::net_root(&curve, net, t0 + tau, uv)
     };
     let taus = [(dn - root) / (2.0 * a), (dn + root) / (2.0 * a)];
-    let past = |tau: f64| {
-        let t = t0 + tau;
-        if t < interval.min() {
-            Some(interval.min())
-        } else if t > interval.max() {
-            Some(interval.max())
-        } else {
-            None
-        }
+    let [Some(x), Some(y)] = taus.map(solve) else {
+        return Ok(None);
     };
-    let xs = taus.map(|tau| (solve(tau), past(tau)));
+    let [x, y] = if x.crossing.t <= y.crossing.t {
+        [x, y]
+    } else {
+        [y, x]
+    };
     let mut on_net = |x: &scx_surface::NetRoot| crossing_on_net(x, s, reach, budget, stop);
-    match xs {
-        [(Some(x), _), (Some(y), _)] => {
-            let (x, y) = if x.crossing.t <= y.crossing.t {
-                (x, y)
-            } else {
-                (y, x)
-            };
-            let on = [&x, &y];
-            let [x, y] = on.map(|r| r.crossing);
-            let apart = x.point.distance(y.point) - x.bound - y.bound;
-            if !(x.t < y.t && apart > reach) {
+    let (crossing, inside, beyond) = match [x, y].map(|r| r.over(&curve, interval)) {
+        [Some(a), Some(b)] => {
+            let apart = a.point.distance(b.point) - a.bound - b.bound;
+            if !(a.t < b.t && apart > reach) {
                 return Ok(None);
             }
-            let [on_x, on_y] = on;
-            Ok(match [on_net(on_x)?, on_net(on_y)?] {
-                [Some(true), Some(true)] => Some(LineDip::Two([x, y])),
-                [Some(true), Some(false)] => Some(LineDip::One(x)),
-                [Some(false), Some(true)] => Some(LineDip::One(y)),
+            return Ok(match [on_net(&x)?, on_net(&y)?] {
+                [Some(true), Some(true)] => Some(LineDip::Two([a, b])),
+                [Some(true), Some(false)] => Some(LineDip::One(a)),
+                [Some(false), Some(true)] => Some(LineDip::One(b)),
                 [Some(false), Some(false)] | [None, _] | [_, None] => None,
-            })
+            });
         }
-        [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
-            let crossing = x.crossing;
-            let apart = crossing.point.distance(l.point(end)) - crossing.bound;
-            Ok((apart > reach && on_net(&x)? == Some(true))
-                .then_some(LineDip::Past { crossing, end }))
-        }
-        _ => Ok(None),
+        [Some(a), None] => (a, x, y),
+        [None, Some(b)] => (b, y, x),
+        [None, None] => return Ok(None),
+    };
+    // the end its root is proved past
+    let end = if beyond.t_box.max() < interval.min() {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let at = l.point(end);
+    let apart = crossing.point.distance(at) - crossing.bound;
+    if !(apart > reach && on_net(&inside)? == Some(true)) {
+        return Ok(None);
     }
+    // The dip runs to the end where the net does: past it, to its other root, or as far as
+    // the end itself.
+    let there = match on_net(&beyond)? {
+        Some(true) => Some(true),
+        Some(false) | None => net_within(at, 0.0, s, reach, budget, stop)?,
+    };
+    Ok(there.map(|there| {
+        if there {
+            LineDip::Past { crossing, end }
+        } else {
+            LineDip::One(crossing)
+        }
+    }))
 }
 
 /// Whether the net `s`, which ends at its sides, passes within `reach` of the crossing `x`
@@ -10378,20 +10388,36 @@ fn crossing_on_net(
     {
         return Ok(Some(true));
     }
-    let Some((foot, gap)) = s.invert_gapped(x.point, None, None, budget, stop)? else {
+    net_within(x.point, x.bound, s, reach, budget, stop)
+}
+
+/// Whether the net `s`, which ends at its sides, passes within `reach` of a place known to be
+/// within `off` of `p`, by the enclosed distance [`crossing_on_net`] describes; `None` where
+/// that is not decided, or `s` is no NURBS surface.
+fn net_within(
+    p: Point3,
+    off: f64,
+    s: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, scx_surface::SurfaceError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    let Some((foot, gap)) = s.invert_gapped(p, None, None, budget, stop)? else {
         return Ok(None);
     };
     let foot = foot.into_foot();
-    let p = x.point;
     let at = [foot.at.x, foot.at.y].map(Ivl::from);
-    // the net's point less the crossing's, in intervals
+    // the net's point less `p`, in intervals
     let Ok(jet) = net.partials_over::<1>(at, 0, scx_nurbs_surface::About::Point([p.x, p.y, p.z]))
     else {
         return Ok(None);
     };
     let [dx, dy, dz] = jet.point();
-    let upper = (Vec3::new(dx, dy, dz).norm() + Ivl::from(x.bound)).hi;
-    let lower = (Ivl::from(foot.distance) - Ivl::from(gap) - Ivl::from(x.bound)).lo;
+    let upper = (Vec3::new(dx, dy, dz).norm() + Ivl::from(off)).hi;
+    let lower = (Ivl::from(foot.distance) - Ivl::from(gap) - Ivl::from(off)).lo;
     Ok(if upper <= reach {
         Some(true)
     } else if lower > reach {

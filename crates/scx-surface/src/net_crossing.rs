@@ -51,13 +51,41 @@ pub struct NetCrossing {
 }
 
 /// A crossing [`net_root`] proved: Krawczyk's box holds a root of the curve and the net (its
-/// end pieces continued past its sides).
+/// end pieces continued past its sides), the only one in that box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetRoot {
-    /// The crossing.
+    /// The crossing, on the curve whatever part of it the caller asks about.
     pub crossing: NetCrossing,
     /// The proved box's `(u, v)` sides, which hold the root's parameters.
     pub uv_box: Extent2d,
+    /// The proved box's `t` side, which holds the root's parameter on the curve.
+    pub t_box: Extent1d,
+}
+
+impl NetRoot {
+    /// The crossing on `curve` (the one the root was proved on) over `interval`: `None` where
+    /// it is proved past an end. One whose box holds an end is at that end within the box (a
+    /// hit at the edge's vertex, its `t` a rounding past it).
+    #[must_use]
+    pub fn over(&self, curve: &Curve, interval: Extent1d) -> Option<NetCrossing> {
+        if self.t_box.max() < interval.min() || self.t_box.min() > interval.max() {
+            return None;
+        }
+        let x = self.crossing;
+        let t = x.t.clamp(interval.min(), interval.max());
+        if t == x.t {
+            return Some(x);
+        }
+        // both places are in the box, whose reach the bound holds
+        let point = curve.point(t);
+        let bound = (x.bound + evaluation_gap(curve, t, point)).next_up();
+        (bound.is_finite() && point.is_finite()).then_some(NetCrossing {
+            t,
+            point,
+            bound,
+            ..x
+        })
+    }
 }
 
 type V3 = [Ivl; 3];
@@ -117,8 +145,8 @@ fn evaluation_gap(curve: &Curve, t: f64, point: Point3) -> f64 {
     1.75 * off.iter().fold(0.0_f64, |m, x| m.max(x.mag()))
 }
 
-/// The crossing of `curve` (over `interval`) with `net` nearest the start `(t, uv)`: the
-/// start itself where it is on the net, else [`net_root`]'s.
+/// A crossing of `curve` (over `interval`) with `net` near the start `(t, uv)`: the start
+/// itself where it is on the net, else [`net_root`]'s where that is not past the interval.
 ///
 /// A start whose curve point lies on the net at `uv` within the gap a certified foot is
 /// known to (`GAP_REL` of the control net's diagonal, as `Surface::invert` proves it) is the
@@ -155,22 +183,18 @@ pub fn net_crossing(
             bound,
         });
     }
-    net_root(curve, interval, net, t, uv).map(|x| x.crossing)
+    net_root(curve, net, t, uv)?.over(curve, interval)
 }
 
-/// The crossing of `curve` (over `interval`) with `net` nearest the start `(t, uv)`, proved
-/// by Krawczyk's test (module docs). `None` where Newton does not settle, the system is
-/// singular at its root (a tangent contact), the proved box's `t` lies wholly past
-/// `interval`, or the box is not proved. How near the start is to the net proves nothing: a
-/// curve grazing the net passes that near it far from any crossing, or without one.
+/// The crossing of `curve` with `net` that Newton reaches from the start `(t, uv)`, proved by
+/// Krawczyk's test (module docs): the only one in its box, but not said to be the nearest to
+/// the start, nor to be on any part of the curve ([`NetRoot::over`]). `None` where Newton does
+/// not settle, the system is singular at its root (a tangent contact), or the box is not
+/// proved; that says nothing of whether, or where, there is a crossing. How near the start is
+/// to the net proves nothing either: a curve grazing the net passes that near it far from any
+/// crossing, or without one.
 #[must_use]
-pub fn net_root(
-    curve: &Curve,
-    interval: Extent1d,
-    net: &NurbsSurface<3>,
-    t: f64,
-    uv: Point2,
-) -> Option<NetRoot> {
+pub fn net_root(curve: &Curve, net: &NurbsSurface<3>, t: f64, uv: Point2) -> Option<NetRoot> {
     let start = curve.point(t);
     let o = [start.x, start.y, start.z];
     if !o.iter().all(|c| c.is_finite()) {
@@ -188,20 +212,16 @@ pub fn net_root(
         |y: V3| -> Result<_, Infallible> { Ok(system(net, curve, &y, o).map(|(_, c)| c)) };
     let proved = krawczyk_region(root, c, value, jacobian).ok().flatten()?;
     let [u, v, ts] = proved.root;
-    // A crossing proved past the curve's ends is none of it; one whose box holds an end is
-    // at that end within the box (a hit at the edge's vertex, its `t` a rounding past it).
-    if ts.hi < interval.min() || ts.lo > interval.max() {
-        return None;
-    }
     let (_, [_, _, minus]) = system(net, curve, &proved.root, o)?;
     // |C(t) - C(t*)| <= |t - t*| |C'| per component over the proved box; sqrt 3 for the
     // three components, rounded up past the operations' roundings.
     let mag = |a: &V3| a.iter().fold(0.0_f64, |m, x| m.max(x.mag()));
     let motion = 1.75 * (ts.hi - ts.lo).next_up() * mag(&minus);
-    let t = ts.mid().clamp(interval.min(), interval.max());
+    let t = ts.mid();
     let point = curve.point(t);
     let bound = (motion + evaluation_gap(curve, t, point)).next_up();
     let uv_box = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+    let t_box = Extent1d::new(ts.lo, ts.hi)?;
     (bound.is_finite() && point.is_finite()).then(|| NetRoot {
         crossing: NetCrossing {
             t,
@@ -210,6 +230,7 @@ pub fn net_root(
             bound,
         },
         uv_box,
+        t_box,
     })
 }
 
