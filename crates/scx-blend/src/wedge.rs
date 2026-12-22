@@ -1164,6 +1164,13 @@ impl PastEnd {
         })
     }
 
+    /// The starts at the far end of what is proved, by their enclosed parameters.
+    #[cfg(test)]
+    pub(crate) fn proved_out_to(&self) -> Option<(f64, [[Ivl; 2]; 2])> {
+        let last = self.proved.last()?;
+        Some((last.t[1], last.end.map(|Foot(uv)| uv)))
+    }
+
     /// Whether it follows these faces.
     pub(crate) fn starts_on(&self, starts: &[Start; 2]) -> bool {
         self.starts.iter().zip(starts).all(|(a, b)| {

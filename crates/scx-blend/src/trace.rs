@@ -12415,26 +12415,32 @@ impl<'a> Tracer<'a> {
         Ok((knot, span))
     }
 
-    /// The wedge past the edge's end proved over the spans of `run` from there to `start`, where
-    /// this trace goes on outward along `dir` from inside that run ([`Tracer::held_past_ends`]):
-    /// a run marched on from its end, or a piece rolled on from one, has no proof of its own to
-    /// go on from.
+    /// The wedge past the edge's end proved over the spans of `run` from there to `k0`, the knot
+    /// this trace goes on from outward along `dir`, inside that run or at its end
+    /// ([`Tracer::held_past_ends`]): a run marched on from its end, or a piece rolled on from one,
+    /// has no proof of its own to go on from.
+    ///
+    /// The proof reads the feet of those spans on this trace's supports, so they must be this
+    /// trace's own sections: the last one read ends at `k0`, with the same feet there
+    /// ([`Tracer::ends_at`]).
     ///
     /// perf: those spans' proof read again, once per trace that goes on past an edge's end.
     ///
     /// # Errors
     ///
-    /// As [`Tracer::held_past_ends`].
+    /// As [`Tracer::held_past_ends`]; [`TraceError::LeavesWedge`], not `turns`, where the spans do
+    /// not end at `k0`.
     fn held_before(
         &self,
         run: &[RailSpan],
-        start: f64,
+        k0: &RailKnot,
         dir: f64,
         budget: &mut Budget,
     ) -> Result<(), TraceError> {
         if !matches!(self.blend.size(), DefSize::Chords(_)) {
             return Ok(());
         }
+        let start = k0.t();
         let [ta, tb] = self.edge_t;
         let part = |span: &RailSpan| {
             let [a, b] = span.t();
@@ -12449,10 +12455,51 @@ impl<'a> Tracer<'a> {
         if dir < 0.0 {
             parts.reverse();
         }
+        if let Some(&(span, t)) = parts.last()
+            && !self.ends_at(span, t, k0, dir)
+        {
+            return Err(TraceError::LeavesWedge {
+                edge: self.edge,
+                t,
+                turns: false,
+            });
+        }
         for (span, t) in parts {
             self.held_past_ends(span, t, budget)?;
         }
         Ok(())
+    }
+
+    /// Whether the part `t` of `span` ends at the knot `k0`, outward along `dir`, with each foot
+    /// the wedge's proof reads there within the span's bound, or the tolerance, of the knot's. A
+    /// foot rolled off another face is not read ([`crate::wedge::Start::holds`]).
+    fn ends_at(&self, span: &RailSpan, t: [f64; 2], k0: &RailKnot, dir: f64) -> bool {
+        let start = k0.t();
+        let [a, b] = span.t();
+        if (if dir > 0.0 { t[1] } else { t[0] }) != start {
+            return false;
+        }
+        let share = (start - a) / (b - a);
+        let [u0, v0, u1, v1] = k0.x();
+        let feet = [Point2::new(u0, v0), Point2::new(u1, v1)];
+        let near = worst(span).max(self.tol);
+        let sides = self.blend.supports().iter().zip(span.controls()).zip(feet);
+        sides.into_iter().all(|((s, controls), foot)| {
+            if s.lead_at(start).is_some() {
+                return true;
+            }
+            let mut row = controls.to_vec();
+            while row.len() > 1 {
+                let next = row.iter().zip(row.iter().skip(1));
+                row = next
+                    .map(|(&p, &q)| if share == 1.0 { q } else { p + (q - p) * share })
+                    .collect();
+            }
+            let on = |uv: Point2| s.surface().jet::<0>(uv, ABOVE).get(0, 0);
+            let read = row.first().and_then(|&uv| on(uv));
+            read.zip(on(foot))
+                .is_some_and(|(p, q)| (p - q).length() <= near)
+        })
     }
 
     /// Proves the wedge of a chamfer held from the edge ([`DefSize::Chords`]) over the part of
@@ -13434,6 +13481,171 @@ mod tests {
         set.set();
         let stopped = at([Some(off), None], &mut all, &set);
         assert_eq!(stopped, Err(TraceError::Stopped));
+    }
+
+    /// Row `PF6216`: a chamfer held from an edge between a round (r 10 about `x`) and a plane, its
+    /// spine running on past the edge's end off both. Where the spine is off a face the section
+    /// starts beside it, where the foot's distance says. A trace that goes on from such a run's end
+    /// proves the stretch behind it from that run's spans, and has the starts the march proved. The
+    /// spans of a run of twice the size would give other starts: they are refused, as they do not
+    /// end at the feet the trace goes on from, and so are the run's own cut short of them.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn the_wedge_behind_a_trace_is_read_from_its_own_runs_feet() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let along = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let rod = scx_make::cylinder(&along, mm(10.0), mm(10.0), &mut PlainCx::new().cx(&doc));
+        let low = Frame::new(Point3::new(-5.0, -30.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(30.0), mm(30.0), mm(40.0)];
+        let half = scx_make::block(&low, size, &mut PlainCx::new().cx(&doc));
+        let body = boolean(
+            &rod.unwrap().body,
+            &half.unwrap().body,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        // the edge along x at the top of the flat `y = 0`
+        let top = |p: Point3| p.y.abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
+        let edge = body
+            .edges()
+            .find(|e| top(e.start().point()) && top(e.end().point()))
+            .unwrap();
+        let (curve, [ta, tb]) = curve_of(&body, edge.id()).unwrap();
+        // on as far again past its end, rising off the round and leaning off the flat
+        let tc = tb + (tb - ta);
+        let at =
+            |t: f64| curve.point(ta) + (curve.point(tb) - curve.point(ta)) * ((t - ta) / (tb - ta));
+        let knots = KnotVector::new(2, vec![ta, ta, ta, tb, tc, tc, tc]).unwrap();
+        let points = [
+            at(ta),
+            at(0.5 * (ta + tb)),
+            at(0.5 * (tb + tc)),
+            at(tc) + Vec3::new(0.0, -2.0, 2.0),
+        ];
+        let points = points.map(|p| [p.x, p.y, p.z]).to_vec();
+        let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let faces: Vec<_> = edge.uses().map(|u| u.face()).collect();
+        let [f0, f1] = [&faces[0], &faces[1]];
+        let (tm, limit) = (0.5 * (ta + tb), tb + 0.4 * (tb - ta));
+        let stop = Stop::new();
+        let tracer = |d: f64| {
+            let support = |f: &scx_brep::Face<'_>| {
+                let rail = placeholder(Point2::new(0.0, 0.0)).unwrap();
+                Support::new(Arc::new(f.surface().clone()), Side::Front, rail)
+            };
+            Tracer {
+                sides: Sides::default(),
+                body: &body,
+                edge: edge.id(),
+                faces: [f0.id(), f1.id()],
+                blend: Blend::new(
+                    [support(f0), support(f1)],
+                    spine.clone(),
+                    DefSize::Chords([mm(d); 2]),
+                    Section::Chord,
+                )
+                .unwrap(),
+                edge_t: [ta, tb],
+                tol: 1e-6,
+                scale: d,
+                entry: None,
+                vanish: [None, None],
+                zeros: [None, None],
+                runs_out: [false; 2],
+                settles: false,
+                past: [true, true],
+                unrolled: [None, None],
+                swapped: [None, None],
+                ruled: [false; 2],
+                continued: [false; 2],
+                sampled: None,
+                exits: None,
+                exit_past_end: None,
+                proofs: Proofs::Sample,
+            }
+        };
+        // each foot about its distance along its own face, square to the edge
+        let run = |d: f64| {
+            let t = tracer(d);
+            let seeds = [f0, f1].map(|f| {
+                let c = at(tm);
+                let foot = match f.surface() {
+                    Surface::Plane(_) => c - Vec3::Z * d,
+                    _ => Point3::new(
+                        c.x,
+                        10.0 * fmath::sin(d / 10.0),
+                        10.0 * fmath::cos(d / 10.0),
+                    ),
+                };
+                let inv = f
+                    .surface()
+                    .invert(foot, None, None, &mut Budget::unlimited(), &stop);
+                inv.unwrap().foot().at
+            });
+            let first = t.blend.station_from(tm, seeds).unwrap();
+            let k0 = t.rail_knot(&first, Approach::Above).unwrap();
+            let budget = &mut Budget::unlimited();
+            let leg = t
+                .march(&k0, 1.0, limit, None, false, budget, &stop)
+                .unwrap();
+            assert_eq!(leg.reached, limit);
+            (t, leg.spans)
+        };
+        let proved = |t: &Tracer<'_>| {
+            let past = t.sides.past.lock().unwrap();
+            past[1]
+                .as_ref()
+                .and_then(crate::wedge::PastEnd::proved_out_to)
+        };
+        let (marched, own) = run(2.0);
+        let (_, other) = run(4.0);
+        let (to, starts) = proved(&marched).unwrap();
+        assert_eq!(to, limit);
+        // the trace that goes on from the end of the first run
+        let on = || {
+            let t = tracer(2.0);
+            let seeds = own.last().unwrap().controls().map(|[.., z]| z);
+            let k0 = t.rail_knot(
+                &t.blend.station_from(limit, seeds).unwrap(),
+                Approach::Above,
+            );
+            (t, k0.unwrap())
+        };
+        let budget = &mut Budget::unlimited();
+        let meet = |a: [[Ivl; 2]; 2], b: [[Ivl; 2]; 2]| {
+            let mut pairs = a.as_flattened().iter().zip(b.as_flattened());
+            pairs.all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
+        };
+        let (t, k0) = on();
+        t.held_before(&own, &k0, 1.0, budget).unwrap();
+        let (to, again) = proved(&t).unwrap();
+        assert_eq!(to, limit);
+        assert!(meet(again, starts), "{again:?} {starts:?}");
+        // the other run's feet, read as this one's, start the sections elsewhere
+        let (t, k0) = on();
+        for span in &other {
+            t.held_past_ends(span, span.t(), budget).unwrap();
+        }
+        let (to, wrong) = proved(&t).unwrap();
+        assert_eq!(to, limit);
+        assert!(!meet(wrong, starts), "{wrong:?} {starts:?}");
+        // so they are refused, and nothing is proved from them
+        let (t, k0_again) = on();
+        assert_eq!(k0.t(), k0_again.t());
+        let refused = |got| matches!(got, Err(TraceError::LeavesWedge { turns: false, .. }));
+        assert!(refused(t.held_before(&other, &k0, 1.0, budget)));
+        assert!(proved(&t).is_none());
+        let short = &own[..own.len() - 1];
+        assert!(short.last().unwrap().t()[1] > tb);
+        assert!(refused(t.held_before(short, &k0, 1.0, budget)));
     }
 
     /// Row `PF6216` (t2 1222aU): past an end the sections start on one face as far as they are
