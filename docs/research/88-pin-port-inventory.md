@@ -147473,6 +147473,18 @@ as the analytic body does (PF6346), in Sample and Prove.
 
 
 
+
+## PF6957, a part as built (12-23): a split's halves are told without a volume
+
+- `scx-boolean` `cells.rs` `signs`: `shells` measured a volume for each half of a split only for its sign. Where one set of
+  face sides alone is void, it bounds the outside and is negative, and a material set with a face the outside lies behind is
+  positive: a cavity's boundary would hold all behind it, the outside too. A material set with no such face (a wall closed inside
+  the body), and every set of a body with more void sets than one, is told as before, by `pinch::nest`.
+- Runs in every split and sheet Boolean. The capped foot of row PF6388 splits its fill by the top, which is where it was found.
+- PF6388's 10.1 times the pin in Prove counted the pin's conversion of the body to nets, 9.4 G instructions, as the blend's. The
+  row stays open for the union, to be replaced by the pin's sectioning and sewing.
+- Tests: `cells.rs` three (two halves, a wall closed inside, a body with a cavity).
+
 ## PF5723 as built (12-22): a slot's moved floor landing on the face below it
 
 SolidCraft's `issue_32553` and `issue_32555` (`shell_barrel.rs`): a plate with rounded uprights and a rounded bottom
