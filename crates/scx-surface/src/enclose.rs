@@ -1843,7 +1843,8 @@ fn control_hull(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
         }
     };
     // The coordinates known exactly, and those that are a rounded quotient. A quotient is
-    // within half an ulp of the exact one, so the least and greatest of them moved an ulp
+    // within half an ulp of the exact one (among subnormals too, an ulp there the least one),
+    // and an ulp's step keeps their order, so the least and greatest of them moved an ulp
     // outward hold every exact one.
     // perf: rounded once, at the end: an interval quotient per coordinate (`Ivl::div_ulp`)
     // gives the same bounds at 2.4 times a 16-patch torus net's whole box.
