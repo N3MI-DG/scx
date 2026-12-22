@@ -68,17 +68,19 @@ pub(super) struct Mitre {
     axis: Vec<Point3>,
     /// By outer item: whether it lies past the axis whole.
     pub(super) far: Vec<bool>,
-    /// By outer item: whether it is a line square to the axis, one plane with its legs'.
-    pub(super) flat: Vec<bool>,
+    /// By loop and item: whether it is a line square to the axis, one plane with its legs'.
+    pub(super) flat: Vec<Vec<bool>>,
     pub(super) cut: BTreeMap<usize, CutItem>,
 }
 
 impl Mitre {
     /// Whether arc piece's wall of item `i` is not the item's own, whole.
     pub(super) fn shapes(&self, i: usize) -> bool {
-        self.far.get(i) == Some(&true)
-            || self.flat.get(i) == Some(&true)
-            || self.cut.contains_key(&i)
+        self.far.get(i) == Some(&true) || self.is_flat(0, i) || self.cut.contains_key(&i)
+    }
+
+    fn is_flat(&self, l: usize, i: usize) -> bool {
+        self.flat.get(l).and_then(|f| f.get(i)) == Some(&true)
     }
 
     /// The vertices made one with a segment's point on the axis, and how far off it they are.
@@ -173,6 +175,12 @@ impl Bent {
         }
     }
 
+    /// Whether `s` is a line square to the axis.
+    fn square(&self, s: &Option<Segment>) -> bool {
+        matches!(s, Some(s @ Segment::Line { .. })
+            if (self.past(s.start()).1 - self.past(s.end()).1).abs() <= self.pad)
+    }
+
     /// Where segment `s` (its circle `circle`) crosses the axis inside itself, in its order.
     fn crossings(&self, s: &Segment, circle: Option<&Arc2>) -> Vec<Point2> {
         let (a, b) = (s.start(), s.end());
@@ -215,7 +223,7 @@ impl Bent {
     }
 
     /// The outer loop's items cut at the axis: `items` with their circles, `meets` by vertex
-    /// ([`Bent::meets`]), `at` naming an item.
+    /// ([`Bent::meets`]), `at` naming an item; the `holes`' segments, `None` for a joined run's.
     ///
     /// # Errors
     ///
@@ -224,16 +232,25 @@ impl Bent {
     pub(super) fn cut(
         &self,
         items: &[(Segment, Option<Arc2>, bool)],
+        holes: &[Vec<Option<Segment>>],
         meets: &[bool],
         at: impl Fn(usize) -> super::SegmentRef,
     ) -> Result<Mitre, MakeError> {
         let place = self.mitre();
         let n = items.len();
+        // a joined run's first segment stands for a curve: no line
+        let whole: Vec<Option<Segment>> = items
+            .iter()
+            .map(|&(s, _, run)| (!run).then_some(s))
+            .collect();
         let mut out = Mitre {
             place,
             axis: Vec::new(),
             far: vec![false; n],
-            flat: vec![false; n],
+            flat: core::iter::once(&whole[..])
+                .chain(holes.iter().map(Vec::as_slice))
+                .map(|l| l.iter().map(|s| self.square(s)).collect())
+                .collect(),
             cut: BTreeMap::new(),
         };
         let on = |j: usize| meets.get(j) == Some(&true);
@@ -241,10 +258,7 @@ impl Bent {
             let next = (i + 1) % n.max(1);
             let line = matches!(s, Segment::Line { .. }) && !run;
             let (a, b) = (self.past(s.start()), self.past(s.end()));
-            if line && (a.1 - b.1).abs() <= self.pad {
-                if let Some(f) = out.flat.get_mut(i) {
-                    *f = true;
-                }
+            if out.is_flat(0, i) {
                 continue;
             }
             // a free curve lies on one side ([`super::super::mitred::mitres`])
@@ -323,7 +337,8 @@ impl Bent {
                 let k = if last { bits.len() - 1 } else { 0 };
                 if let Some(b) = bits.get_mut(k) {
                     b.tips[side] = tip;
-                    b.off[side] = p.distance(q);
+                    // with the rounding of the points it is between, at their size
+                    b.off[side] = p.distance(q) + self.pad;
                 }
             }
             if bits.iter().all(|b| b.far) {
@@ -487,8 +502,8 @@ pub(super) struct Made {
     axis: BTreeMap<(usize, usize), VertexId>,
     /// By `(section, item, bit)`, a far bit's under its arc piece's first section.
     bits: BTreeMap<(usize, usize, usize), (EdgeId, Sense)>,
-    /// By `(first piece, item)`.
-    flats: BTreeMap<(usize, usize), FaceId>,
+    /// By `(first piece, loop, item)`.
+    flats: BTreeMap<(usize, usize, usize), FaceId>,
 }
 
 type Uses = Vec<(EdgeId, Sense)>;
@@ -597,11 +612,19 @@ impl Build<'_, '_> {
         }
     }
 
-    /// The wall of the outer item `i` along piece `p` where a mitred bend shapes it, else
+    /// The wall of loop `l`'s item `i` along piece `p` where a mitred bend shapes it, else
     /// `None`.
-    pub(super) fn past_axis(&mut self, p: usize, i: usize) -> Result<Option<Wall>, MakeError> {
-        if let Some(w) = self.flat(p, i)? {
+    pub(super) fn past_axis(
+        &mut self,
+        p: usize,
+        l: usize,
+        i: usize,
+    ) -> Result<Option<Wall>, MakeError> {
+        if let Some(w) = self.flat(p, l, i)? {
             return Ok(Some(w));
+        }
+        if l != 0 {
+            return Ok(None);
         }
         if let Some(m) = self.mitre(p) {
             if m.far.get(i) == Some(&true) {
@@ -629,7 +652,7 @@ impl Build<'_, '_> {
         if !cut {
             return Ok(None);
         }
-        let surface = self.surface(p, i)?;
+        let surface = self.surface(p, 0, i)?;
         let mut uses = self.chain(p, 0, i)?;
         uses.push(self.rail(p, 0, i + 1)?);
         uses.extend(backward(self.chain(p + 1, 0, i)?));
@@ -642,11 +665,11 @@ impl Build<'_, '_> {
         )?)))
     }
 
-    fn surface(&self, p: usize, i: usize) -> Result<Surface, MakeError> {
+    fn surface(&self, p: usize, l: usize, i: usize) -> Result<Surface, MakeError> {
         self.plan
             .surfaces
             .get(p)
-            .and_then(|w| w.first())
+            .and_then(|w| w.get(l))
             .and_then(|w| w.get(i))
             .cloned()
             .flatten()
@@ -662,9 +685,9 @@ impl Build<'_, '_> {
 
     /// The one plane item `i` sweeps along the legs of the mitred bends about piece `p` and
     /// round them; `None` where the item is not square to such a bend's axis there.
-    fn flat(&mut self, p: usize, i: usize) -> Result<Option<Wall>, MakeError> {
+    fn flat(&mut self, p: usize, l: usize, i: usize) -> Result<Option<Wall>, MakeError> {
         let n = self.plan.runs.len();
-        let bend = |q: usize| self.mitre(q).is_some_and(|m| m.flat.get(i) == Some(&true));
+        let bend = |q: usize| self.mitre(q).is_some_and(|m| m.is_flat(l, i));
         let back = |q: usize| match q.checked_sub(1) {
             Some(b) => Some(b),
             None => self.plan.closed.then(|| n - 1),
@@ -699,7 +722,7 @@ impl Build<'_, '_> {
         if pieces.len() < 2 {
             return Ok(None);
         }
-        if let Some(&f) = self.past.flats.get(&(first, i)) {
+        if let Some(&f) = self.past.flats.get(&(first, l, i)) {
             return Ok(Some(Wall::Face(f)));
         }
         let leg = pieces
@@ -707,12 +730,12 @@ impl Build<'_, '_> {
             .copied()
             .find(|&q| !bend(q))
             .ok_or(MakeError::Defect(Defect::Interval))?;
-        let surface = self.surface(leg, i)?;
+        let surface = self.surface(leg, l, i)?;
         let side = |build: &mut Self, j: usize| {
             let mut uses = Vec::with_capacity(pieces.len());
             for &q in &pieces {
-                if !build.on_axis(q, 0, j) {
-                    uses.push(build.rail(q, 0, j)?);
+                if !build.on_axis(q, l, j) {
+                    uses.push(build.rail(q, l, j)?);
                 }
             }
             Ok::<_, MakeError>(uses)
@@ -725,15 +748,19 @@ impl Build<'_, '_> {
             rings.sort_by(|a, b| area(b).total_cmp(&area(a)));
             rings
         } else {
-            let mut uses = self.chain(first, 0, i)?;
+            let mut uses = self.chain(first, l, i)?;
             uses.extend(up);
-            uses.extend(backward(self.chain(q + 1, 0, i)?));
+            uses.extend(backward(self.chain(q + 1, l, i)?));
             uses.extend(down);
             vec![uses]
         };
-        let sides = self.outer_sides()?;
+        let sides = self
+            .sides
+            .get(l)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))?;
         let f = self.asm.face_between(surface, &loops, sides)?;
-        self.past.flats.insert((first, i), f);
+        self.past.flats.insert((first, l, i), f);
         Ok(Some(Wall::Face(f)))
     }
 

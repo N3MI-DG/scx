@@ -9226,12 +9226,13 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
     );
 }
 
-/// Row `PF5371`: both legs hardly longer than the mitre past the axis, by `over`. The two walls
-/// past it are then `over` long, and leave each other's plane by `over sin(theta)` at the most.
-/// Within the resolution they are one face to it: refused by name. Over it the bend is built,
-/// sound and to the truth.
+/// Row `PF5371`: both legs hardly longer than the mitre past the axis, by `over`: the two walls
+/// past it are then `over` long. From over the resolution on the bend is built, sound and to the
+/// truth, also where the two leave each other's plane by less than it. A leg that ends where its
+/// mitre does, or within the resolution of it on either side, leaves no wall there to build: the
+/// bend is not mitred, and is refused by name or built to the truth, never wrong.
 #[test]
-fn a_mitred_bends_legs_must_part_by_more_than_the_resolution() {
+fn a_mitred_bends_legs_run_past_their_mitres() {
     let mut faults = Vec::new();
     for (radius, theta, e) in [(8.0, 0.2, 1e-3), (2.0, 1.0, 1e-2), (1000.0, 0.05, 1.6e-2)] {
         let section = region(&[polygon(&[
@@ -9240,20 +9241,46 @@ fn a_mitred_bends_legs_must_part_by_more_than_the_resolution() {
             [radius + e, 3.0],
             [radius - 6.0, 3.0],
         ])]);
-        for over in [3e-5, 5e-5, 1e-4, 1e-3, 1e-2] {
-            let what = format!("radius {radius}, theta {theta}, e {e:e}, over {over:e}");
+        for (over, both) in [
+            -1e-3, -9e-6, 0.0, 9e-6, 1.1e-5, 3e-5, 5e-5, 1e-4, 1e-3, 1e-2,
+        ]
+        .iter()
+        .flat_map(|&o| [(o, true), (o, false)])
+        {
             let leg = e * fmath::tan(0.5 * theta) + over;
-            let apart = over * fmath::sin(theta);
-            match bend_between_legs(&section, radius, theta, [leg, leg]) {
-                Err(MakeError::Unsupported(Unsupported::WallsBesideAxis { piece: 1, .. }))
-                    if apart < 1.001e-5 => {}
-                Ok(m) if apart > 0.999e-5 => {
+            if leg <= 1e-5 {
+                continue;
+            }
+            let what =
+                format!("radius {radius}, theta {theta}, e {e:e}, over {over:e}, both {both}");
+            let legs = [leg, if both { leg } else { 10.0 }];
+            let made = bend_between_legs(&section, radius, theta, legs);
+            if over <= 1e-5 {
+                match made {
+                    Err(MakeError::Unsupported(_) | MakeError::Refused(_)) => {}
+                    Err(other) => faults.push(format!("{what}: {other:?}")),
+                    Ok(m) => faults.push(format!(
+                        "{what}: built, {} faces, volume {:?}, removed {:?}, violations {:?}",
+                        m.body.faces().len(),
+                        measure_to(&m.body, 1e-13).map(|v| v.volume),
+                        m.body.removed(),
+                        violations(&m.body.edit(), Tolerance::default()),
+                    )),
+                }
+                continue;
+            }
+            match made {
+                Ok(m) => {
                     assert_full(&m.body, &what);
                     let bad = violations(&m.body.edit(), Tolerance::default());
-                    let truth =
-                        mitred_volume(6.0 * (6.0 + e), 108.0, 3.0 * e * e, theta, 2.0 * leg);
+                    let truth = mitred_volume(
+                        6.0 * (6.0 + e),
+                        108.0,
+                        3.0 * e * e,
+                        theta,
+                        legs[0] + legs[1],
+                    );
                     let volume = measure_to(&m.body, 1e-13).unwrap().volume;
-                    let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
                     let faces = m.body.faces().len();
                     // the leg's direction is read from its ends, `leg` apart and rounded at
                     // the path's size: the section's moment about the path turned by that
@@ -9261,7 +9288,8 @@ fn a_mitred_bends_legs_must_part_by_more_than_the_resolution() {
                     let turned = 8.0 * f64::EPSILON * size / leg * 6.0 * (6.0 + e) * 6.0;
                     if !bad.is_empty()
                         || faces != 9
-                        || (volume - truth).abs() > bound + turned + 1e-9
+                        || !m.body.removed().is_empty()
+                        || (volume - truth).abs() > turned + 1e-9
                     {
                         faults.push(format!(
                             "{what}: {bad:?}, {faces} faces, {volume} vs {truth}, removed {:?}",
@@ -9269,7 +9297,7 @@ fn a_mitred_bends_legs_must_part_by_more_than_the_resolution() {
                         ));
                     }
                 }
-                other => faults.push(format!("{what}: {:?}", other.map(|m| m.body.faces().len()))),
+                Err(other) => faults.push(format!("{what}: {other:?}")),
             }
         }
     }

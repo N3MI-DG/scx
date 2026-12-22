@@ -1593,6 +1593,16 @@ impl Plan {
         }
 
         let mut mitres: Vec<Option<past_axis::Mitre>> = vec![None; n];
+        let holes: Vec<Vec<Option<Segment>>> = loops
+            .iter()
+            .skip(1)
+            .map(|lp| {
+                let lines = lp.segments.iter().enumerate();
+                lines
+                    .map(|(i, s)| lp.form(i).is_none().then_some(*s))
+                    .collect()
+            })
+            .collect();
         for (p, bent) in bents.iter().enumerate() {
             let (Some(bent), Some(lp)) = (bent, loops.first()) else {
                 continue;
@@ -1602,9 +1612,12 @@ impl Plan {
                 .enumerate()
                 .map(|(i, s)| (*s, arc2(s), lp.form(i).is_some()))
                 .collect();
-            let mitre = bent.cut(&items, on_axis.get(p).map_or(&[], Vec::as_slice), |i| {
-                lp.at(i)
-            })?;
+            let mitre = bent.cut(
+                &items,
+                &holes,
+                on_axis.get(p).map_or(&[], Vec::as_slice),
+                |i| lp.at(i),
+            )?;
             // a vertex another point was made one with stands that far off it
             for (j, off) in mitre.stand_off() {
                 if let Some(t) = turns.get_mut(&(p, j)) {
@@ -4546,9 +4559,7 @@ impl<'p, 'd> Build<'p, 'd> {
     /// segment in the piece's start section, along the piece from its end, back along the
     /// segment in the end section, back along the piece to its start.
     fn wall(&mut self, p: usize, l: usize, i: usize) -> Result<Wall, MakeError> {
-        if l == 0
-            && let Some(w) = self.past_axis(p, i)?
-        {
+        if let Some(w) = self.past_axis(p, l, i)? {
             return Ok(w);
         }
         let surface = self
