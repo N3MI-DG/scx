@@ -4345,14 +4345,19 @@ impl March<'_, '_> {
         let _ = crossing;
         let closed = run.start == Cut::Start && run.end == Cut::Start;
         let mut vs: Vec<Vert> = Vec::with_capacity(run.verts.len());
-        for v in run.verts {
-            // Points within the resolution are one point.
-            if vs
+        let end = run.verts.len().saturating_sub(1);
+        for (i, v) in run.verts.into_iter().enumerate() {
+            // Points within the resolution are one point: an open run's end where it is one of
+            // them, which an inner vertex beside it does not stand for (row PF6573).
+            let near = vs
                 .last()
-                .is_none_or(|l: &Vert| (v.p - l.p).length() > self.res)
-            {
-                vs.push(v);
+                .is_some_and(|l: &Vert| (v.p - l.p).length() <= self.res);
+            if near && i == end && !closed && vs.len() > 1 {
+                vs.pop();
+            } else if near {
+                continue;
             }
+            vs.push(v);
         }
         if closed && let (Some(&f), true) = (vs.first(), vs.len() > 2) {
             if vs.last().is_some_and(|l| (l.p - f.p).length() > self.res) {
@@ -4997,6 +5002,13 @@ mod rim_end_tests {
                     &[0.0, 0.5],
                     &[1.0, 0.5, 0.0],
                 ] {
+                    // Alone and past the coincidence of the one end but not of the other, a seed
+                    // is a start: the arc may begin up to the coincidence inside that edge.
+                    // The survey seeds the farther end then, so no such seed is alone.
+                    let farther = picks.first().map_or(0.0, |f: &f64| f.max(1.0 - f)) * long;
+                    if picks.len() == 1 && picks != [0.5] && farther > TOL {
+                        continue;
+                    }
                     let seeds: Vec<Seed> = picks
                         .iter()
                         .map(|&f: &f64| {
