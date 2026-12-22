@@ -12,11 +12,13 @@ use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, check};
 use scx_make::MakeError;
 use scx_make::loft::{
-    Guides, Loft, LoftEnd, LoftError, LoftRefusal, RailNode, Section, Wire, loft, loft_guided,
+    Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, RailNode, Section, Wire, loft,
+    loft_guided,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -146,6 +148,242 @@ fn a_dish_with_square_ends_is_the_same_from_either_end() {
     let mut other_end = dish(1.0);
     other_end.reverse();
     near(vol(&made(&dish(1.0), &how)), vol(&made(&other_end, &how)));
+}
+
+/// A drafted end leans outward on its way into the loft, whichever way round the loft is made.
+#[test]
+fn a_dish_with_drafted_ends_is_the_same_from_either_end() {
+    let drafted = |degrees: f64| LoftEnd::Drafted {
+        angle: degrees.to_radians(),
+        weight: 1.0,
+        order: 1,
+    };
+    let mut other_end = dish(1.0);
+    other_end.reverse();
+    let here = Loft::new().with_ends(drafted(20.0), drafted(-15.0));
+    let there = Loft::new().with_ends(drafted(-15.0), drafted(20.0));
+    near(
+        vol(&made(&dish(1.0), &here)),
+        vol(&made(&other_end, &there)),
+    );
+}
+
+/// The dish's heights and half sides (or radii).
+const LEFT_THREE: [(f64, f64); 3] = [(0.0, 1.0), (-1.0, 3.0), (1.0, 7.0)];
+/// A dish through four sections, its first step down and the others up.
+const LEFT_FOUR: [(f64, f64); 4] = [(0.0, 1.0), (-1.0, 3.0), (1.5, 5.5), (6.0, 8.0)];
+
+/// The leaves tried on a dish, (degrees, strength) at its first and last section: none, the first
+/// alone, the last alone, both, both with strengths of their own, strengths alone.
+const LEAVES: [[(f64, f64); 2]; 7] = [
+    [(0.0, 1.0), (0.0, 1.0)],
+    [(20.0, 1.0), (0.0, 1.0)],
+    [(0.0, 1.0), (20.0, 1.0)],
+    [(20.0, 1.0), (-15.0, 1.0)],
+    [(-10.0, 1.5), (15.0, 0.8)],
+    [(20.0, 1.5), (20.0, 1.5)],
+    STRENGTHS,
+];
+const STRENGTHS: [(f64, f64); 2] = [(0.0, 1.5), (0.0, 0.7)];
+
+fn leaves([start, end]: [(f64, f64); 2]) -> Loft {
+    let end_of = |(degrees, strength): (f64, f64)| {
+        LoftEnd::Leave(Leave {
+            angle: degrees.to_radians(),
+            strength,
+        })
+    };
+    Loft::new().with_ends(end_of(start), end_of(end))
+}
+
+/// Squares of these half sides at these heights, each side a line, or the same line as a cubic
+/// with its controls at its thirds.
+fn squares(dish: &[(f64, f64)], up: f64, cubic: bool) -> Vec<Section> {
+    let side = |a: Point2, b: Point2| {
+        if !cubic {
+            return Segment::line(a, b);
+        }
+        let at = |t: f64| Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+        Segment::Cubic {
+            start: a,
+            c1: at(1.0 / 3.0),
+            c2: at(2.0 / 3.0),
+            end: b,
+        }
+    };
+    let one = |&(z, a): &(f64, f64)| {
+        let p = [(-a, -a), (a, -a), (a, a), (-a, a)].map(|(x, y)| Point2::new(x, y));
+        let sides = (0..4).map(|j| side(p[j], p[(j + 1) % 4])).collect();
+        Section::new(flat(z, up), sides)
+    };
+    dish.iter().map(one).collect()
+}
+
+/// `x` with `rows x = right`, by elimination with row exchanges.
+fn solved(mut rows: Vec<Vec<f64>>, right: &[f64]) -> Vec<f64> {
+    let n = right.len();
+    for (row, r) in rows.iter_mut().zip(right) {
+        row.push(*r);
+    }
+    for i in 0..n {
+        let best = (i..n)
+            .max_by(|&a, &b| rows[a][i].abs().total_cmp(&rows[b][i].abs()))
+            .unwrap();
+        rows.swap(i, best);
+        let pivot = rows[i].clone();
+        for (_, row) in rows.iter_mut().enumerate().filter(|(j, _)| *j != i) {
+            let f = row[i] / pivot[i];
+            for (x, y) in row.iter_mut().zip(&pivot) {
+                *x -= f * y;
+            }
+        }
+    }
+    (0..n).map(|i| rows[i][n] / rows[i][i]).collect()
+}
+
+/// The derivative at `t` of the polynomial through the values `f` at `v`.
+fn slope(v: &[f64], f: &[f64], t: f64) -> f64 {
+    let n = v.len();
+    let rows = v
+        .iter()
+        .map(|x| (0..n).map(|i| fmath::powi(*x, i as i32)).collect())
+        .collect();
+    let c = solved(rows, f);
+    (1..n)
+        .map(|i| i as f64 * c[i] * fmath::powi(t, i as i32 - 1))
+        .sum()
+}
+
+/// `1, t, t^2, t^3` and `(t - k)^3` past each of `knots`, or their derivatives.
+fn basis(knots: &[f64], t: f64, derivative: bool) -> Vec<f64> {
+    let past = |k: &f64| (t - k).max(0.0);
+    if derivative {
+        let cut = knots.iter().map(|k| 3.0 * past(k) * past(k));
+        [0.0, 1.0, 2.0 * t, 3.0 * t * t]
+            .into_iter()
+            .chain(cut)
+            .collect()
+    } else {
+        let cut = knots.iter().map(|k| past(k) * past(k) * past(k));
+        [1.0, t, t * t, t * t * t].into_iter().chain(cut).collect()
+    }
+}
+
+/// `∫ r^2 z' dv` over the dish left by `ends`, apart from the kernel: a square's volume is 4 times
+/// it, a circle's `π` times.
+///
+/// The free height and size are the polynomials through the sections at their chord lengths. An
+/// end's derivative of them into the loft, `H > 0` along the plane's normal on the side it goes
+/// to and `α` outward, turns to `H cos a - α sin a` and `α cos a + H sin a` and is scaled by the
+/// strength. The left ones are the cubic splines through the sections with those derivatives, their
+/// interior knots the means of three parameters in a row. `across` is a step's length for a unit of
+/// size (`√2` at a square's corner; the three-section dish has the same parameters for any).
+fn left_integral(dish: &[(f64, f64)], across: f64, ends: [(f64, f64); 2]) -> f64 {
+    let (z, r): (Vec<f64>, Vec<f64>) = dish.iter().copied().unzip();
+    let mut v = vec![0.0];
+    for w in dish.windows(2) {
+        let step = fmath::hypot(across * (w[1].1 - w[0].1), w[1].0 - w[0].0);
+        v.push(v.last().unwrap() + step);
+    }
+    let whole = *v.last().unwrap();
+    for t in &mut v {
+        *t /= whole;
+    }
+    let [first, last] = [(0.0, 1.0), (1.0, -1.0)].map(|(t, into)| {
+        let (degrees, strength) = ends[usize::from(t > 0.0)];
+        let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+        let (dz, dr) = (into * slope(&v, &z, t), into * slope(&v, &r, t));
+        let (side, h) = (dz.signum(), dz.abs());
+        let k = into * strength;
+        (k * side * (h * cos - dr * sin), k * (dr * cos + h * sin))
+    });
+    let knots: Vec<f64> = v.windows(3).map(|w| w.iter().sum::<f64>() / 3.0).collect();
+    let spline = |f: &[f64], d0: f64, d1: f64| {
+        let mut rows: Vec<Vec<f64>> = v.iter().map(|&t| basis(&knots, t, false)).collect();
+        rows.extend([basis(&knots, 0.0, true), basis(&knots, 1.0, true)]);
+        solved(rows, &[f, &[d0, d1]].concat())
+    };
+    let (z, r) = (spline(&z, first.0, last.0), spline(&r, first.1, last.1));
+    let dot = |c: &[f64], b: Vec<f64>| -> f64 { c.iter().zip(b).map(|(c, b)| c * b).sum() };
+    // Five Gauss points: exact to degree 9, and a piece has degree 8.
+    let (q, w) = (2.0 * (10.0_f64 / 7.0).sqrt(), 13.0 * 70.0_f64.sqrt());
+    let (near, far) = ((5.0 - q).sqrt() / 3.0, (5.0 + q).sqrt() / 3.0);
+    let (wn, wf) = ((322.0 + w) / 900.0, (322.0 - w) / 900.0);
+    let rule = [
+        (0.0, 128.0 / 225.0),
+        (near, wn),
+        (-near, wn),
+        (far, wf),
+        (-far, wf),
+    ];
+    let bounds: Vec<f64> = [&[0.0], &knots[..], &[1.0]].concat();
+    let piece = |p: &[f64]| -> f64 {
+        let (mid, half) = (0.5 * (p[0] + p[1]), 0.5 * (p[1] - p[0]));
+        rule.iter()
+            .map(|&(x, w)| {
+                let t = mid + half * x;
+                let size = dot(&r, basis(&knots, t, false));
+                w * half * size * size * dot(&z, basis(&knots, t, true))
+            })
+            .sum()
+    };
+    bounds.windows(2).map(piece).sum()
+}
+
+/// The loft of `sections` left by `ends`, held to `volume` and clean, from both its ends: drawn
+/// from the last section the leaves change places and the loft runs its own way.
+fn left_both_ways(sections: &[Section], ends: [(f64, f64); 2], volume: f64) {
+    let other: Vec<Section> = sections.iter().rev().cloned().collect();
+    let retried = Basis::Sampled {
+        owed: Owed::ScxRetry,
+    };
+    for (sections, ends, back) in [
+        (sections, ends, true),
+        (&other[..], [ends[1], ends[0]], false),
+    ] {
+        let b = made(sections, &leaves(ends));
+        near(vol(&b), volume);
+        let f = found(&b);
+        assert!(f.is_empty(), "{ends:?}: {f:?}");
+        assert_eq!(b.noted().contains(&retried), back, "{:?}", b.noted());
+    }
+}
+
+/// PF6474: a dish made the other way round keeps the leave of each end. It was the free loft, with
+/// no warning.
+#[test]
+fn a_dish_of_squares_keeps_its_leaves() {
+    // The free dish by the integral above it, 4 (67), so that the check of the leaves is checked.
+    near(left_integral(&LEFT_THREE, 2.0_f64.sqrt(), LEAVES[0]), 67.0);
+    for dish in [&LEFT_THREE[..], &LEFT_FOUR[..]] {
+        for ends in LEAVES {
+            let volume = 4.0 * left_integral(dish, 2.0_f64.sqrt(), ends);
+            for up in [1.0, -1.0] {
+                left_both_ways(&squares(dish, up, false), ends, volume);
+            }
+        }
+    }
+}
+
+/// The same squares drawn as cubics, their inner control points left by the smooth rule and not by
+/// the corners'. The three-section dish has the same parameters at every control point.
+#[test]
+fn a_dish_of_nurbs_squares_keeps_its_leaves() {
+    for ends in LEAVES {
+        let volume = 4.0 * left_integral(&LEFT_THREE, 2.0_f64.sqrt(), ends);
+        left_both_ways(&squares(&LEFT_THREE, 1.0, true), ends, volume);
+    }
+}
+
+/// Circles, rational sections, left by strengths alone, whole and in quarters. (Their angles crease
+/// the wall at the circle's knots, `bug:loft-leave-creases-circles`.) The dish's shift moves each
+/// circle in its plane and leaves the volume.
+#[test]
+fn a_dish_of_circles_keeps_its_strengths() {
+    let volume = PI * left_integral(&LEFT_THREE, 1.0, STRENGTHS);
+    for sections in [dish(1.0), dish(-1.0), quartered(true), quartered(false)] {
+        left_both_ways(&sections, STRENGTHS, volume);
+    }
 }
 
 /// No rail at all: the guided loft is the plain one.

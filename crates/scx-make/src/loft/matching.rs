@@ -68,6 +68,7 @@ pub fn matched_sections(
         way: Way::Step,
         within: 0.0,
         piecewise: false,
+        uncapped: false,
     };
     let zone = cx.doc.resolution().zone().mm();
     let mut budget = cx.budget();

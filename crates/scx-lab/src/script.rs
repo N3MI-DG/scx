@@ -31,6 +31,11 @@
 //!   parameter midpoint only (an edge whose bend changes along it is taken by its midpoint's
 //!   side); tangent edges are neither, and an edge whose side is not proved refuses the blend
 //!   (`lab_bend_undecided`);
+//! - `on_side(edges, point, normal)`: the edges a selection picks that read on the side of the
+//!   plane through `point` that `normal` points to (PF6361: one rim of a groove, one of two
+//!   junction circles). Each edge is read at its ends and seven parameters between, and all
+//!   nine readings must pass; a crossing between two readings is not seen, so the case must
+//!   keep its edges separated by the plane;
 //! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1] }])`,
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
@@ -76,8 +81,9 @@ pub const MAX_SWEEP_POINTS: usize = 1 << 16;
 #[derive(Debug, Clone, Copy)]
 struct Shape(usize);
 
-/// The edges a blend takes, as a script holds them (`between`, `in_plane`, `meeting`, `convex`, `concave`).
-#[derive(Debug, Clone, Copy)]
+/// The edges a blend takes, as a script holds them (`between`, `in_plane`, `meeting`, `convex`,
+/// `concave`, `loft_seams`, `on_side`).
+#[derive(Debug, Clone)]
 struct Joint(Edges);
 
 /// Why a script did not declare a case.
@@ -320,7 +326,7 @@ fn joints_of(name: &str, d: &Dynamic) -> Fallible<Vec<Edges>> {
     }
     let Some(a) = d.read_lock::<Array>() else {
         return fail(format!(
-            "{name}: the edges are between(..), in_plane(..), meeting(..), convex(..), concave(..) or an array of them, not {}",
+            "{name}: the edges are between(..), in_plane(..), meeting(..), convex(..), concave(..), loft_seams(..), on_side(..) or an array of them, not {}",
             d.type_name()
         ));
     };
@@ -680,6 +686,21 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             }
             Ok(Joint(Edges::InPlane {
                 of: of.0,
+                point,
+                normal,
+            }))
+        },
+    );
+    e.register_fn(
+        "on_side",
+        |of: Joint, point: Array, normal: Array| -> Fallible<Joint> {
+            let point = vec3(&point, "on_side point")?;
+            let normal = vec3(&normal, "on_side normal")?;
+            if normal.iter().all(|c| *c == 0.0) {
+                return fail("on_side: the normal is zero".to_string());
+            }
+            Ok(Joint(Edges::Side {
+                of: Box::new(of.0),
                 point,
                 normal,
             }))

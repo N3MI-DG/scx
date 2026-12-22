@@ -25,7 +25,12 @@
 //! and the round's part past them goes whole with the net's seam and the rib ([`Far`]): the
 //! plane cuts rail 1's support along its conic between the arcs' ends, which closes the cut
 //! face's loop and takes the place of rail 1's part past the plane, crossing the support's
-//! seam ([`far_cut`], [`far_wall`]). Then, in one draft:
+//! seam ([`far_cut`], [`far_wall`]). Where both rails run past the plane but the rib at the
+//! round's seam dips back across it (topology iii), the plane cuts the round in two across
+//! the seam: a crease from rail 0 back to it (the cut face's crescent, as above) and one from
+//! rail 1 back to it ([`Dip`]), the rib kept between their meetings on it; rail 1's support is
+//! cut by the conic between the second crease's ends as for [`Far`], and that crease and the
+//! conic bound a planar face of their own on the plane ([`dip_face`]). Then, in one draft:
 //! - each such edge is split at its crease's ends, and the crease takes the middle piece's
 //!   place in the cut face's loop ([`notch`]);
 //! - rail 0 is cut at the creases' ends and at the rib's vertex; its support loses the strip
@@ -37,7 +42,9 @@
 //! - the round's face is one loop: rail 0's pieces and the creases in turn, the rib, rail 1
 //!   and the rib back; across the seam, the rib from the crease's meeting point on it (its
 //!   part from rail 0 goes with the round past the crease), the crease's first piece, rail
-//!   0's pieces and the other creases, its second piece, the rib, rail 1 and the rib back.
+//!   0's pieces and the other creases, its second piece, the rib, rail 1 and the rib back;
+//!   with a [`Dip`], the rib only to the dip's meeting on it, the dip's second piece, rail 1
+//!   between the dip's ends, its first piece and the rib back.
 //!
 //! **Certified**: the net's bound, the rails on it, the creases by their certificates (each
 //! edge records its distance from the intersection, each pcurve its residual, the round's
@@ -393,8 +400,15 @@ pub(crate) fn ring(
     }
     // a far crease's vertices on rail 1 and on the seam cover the arcs', the rail's and the
     // conic's ends there
-    for f in notched.iter().filter_map(|n| n.far.as_ref()) {
-        for v in [f.rail[0], f.rail[1], f.seam_at] {
+    // and a dip's, and its vertex on the rib the pieces' and the rib's ends there
+    let fars = notched
+        .iter()
+        .filter_map(|n| n.far.as_ref().map(|f| (f, None)));
+    let dips = notched
+        .iter()
+        .filter_map(|n| n.dip.as_ref().map(|d| (&d.far, Some(d.at))));
+    for (f, at) in fars.chain(dips) {
+        for v in [f.rail[0], f.rail[1], f.seam_at].into_iter().chain(at) {
             crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
         }
     }
@@ -481,6 +495,8 @@ fn write(
     let wrapped = wrap.and_then(|k| creases.get(k).zip(notched.get(k)));
     let far = wrapped.filter(|(c, _)| c.far.is_some());
     let seam = wrapped.filter(|(c, _)| c.seam.is_some());
+    // a crease across the seam whose rib dips back across the plane ([`Dip`])
+    let dip = seam.filter(|(c, _)| c.dip.is_some());
     let (first, last, rib_at) = match wrapped {
         Some((c, n)) if c.far.is_some() => (
             (c.rail_t[0], n.ends[0]),
@@ -528,14 +544,46 @@ fn write(
     }
     split_top(draft, top, edge, notched, &pieces, r0, bound0.as_ref())?;
     let bound1 = rail_bound(r1)?;
-    // rail 1 on its support, and the rib with its span (none where the round's part past a
-    // far crease takes it)
-    let (rail1, rib) = if let Some((c, n)) = far {
+    // the rib from rail 0's vertex (or a crease across the seam) towards rail 1: whether it
+    // runs so, and its parameter at a point on it
+    let rs = rib0.curve.point(rib0.over.min());
+    let rib_fw =
+        (rs - r0.curve.point(o0.min())).length() <= (rs - r1.curve.point(r1.over.min())).length();
+    let on_rib = |p: Point3, budget: &mut Budget| -> Result<f64, InsertError> {
+        let scx_curve::Inversion::Inside(on) = rib0
+            .curve
+            .invert_within(p, Some(&rib0.over), budget, stop)
+            .map_err(|e| curve_miss(e, || trim.clone()))?
+        else {
+            return Err(trim.clone());
+        };
+        if (rib0.curve.point(on.at) - p).length() > reach {
+            return Err(trim.clone());
+        }
+        Ok(on.at)
+    };
+    // rail 1 on its support, and the rib's span and its vertex towards rail 1 (none where the
+    // round's part past a far crease takes the rib)
+    let (rail1, rib_span) = if let Some((c, n)) = far {
         let (Some(fr), Some(ids)) = (&c.far, &n.far) else {
-            return Err(trim);
+            return Err(trim.clone());
         };
         let one = far_wall(draft, wall, edge, v0, r1, fr, ids, bound1.as_ref())?;
         (vec![one], None)
+    } else if let Some((c, n)) = dip {
+        // the rib kept between the two creases' meetings on it, rail 1 between the dip's
+        // ends, its support cut by the plane's conic as for a far crease
+        let (Some(s), Some(d), Some(ids)) = (&c.seam, &c.dip, &n.dip) else {
+            return Err(trim.clone());
+        };
+        let one = far_wall(draft, wall, edge, v0, r1, &d.far, &ids.far, bound1.as_ref())?;
+        let (a, b) = (on_rib(s.at, budget)?, on_rib(d.at, budget)?);
+        let over = if rib_fw {
+            Extent1d::new(a, b)
+        } else {
+            Extent1d::new(b, a)
+        };
+        (vec![one], Some((over.ok_or_else(|| trim.clone())?, ids.at)))
     } else {
         let (rail1, at1) = ring_wall(
             draft,
@@ -549,42 +597,35 @@ fn write(
             stop,
         )?;
         // the rib, from rail 0's vertex (or the crease across the seam) to rail 1's
-        let rs = rib0.curve.point(rib0.over.min());
-        let p0 = r0.curve.point(o0.min());
-        let p1 = r1.curve.point(r1.over.min());
-        let rib_fw = (rs - p0).length() <= (rs - p1).length();
         let over = match seam.and_then(|(c, _)| c.seam.as_ref()) {
             None => rib0.over,
             Some(s) => {
-                let scx_curve::Inversion::Inside(on) = rib0
-                    .curve
-                    .invert_within(s.at, Some(&rib0.over), budget, stop)
-                    .map_err(|e| curve_miss(e, || trim.clone()))?
-                else {
-                    return Err(trim);
-                };
-                if (rib0.curve.point(on.at) - s.at).length() > reach {
-                    return Err(trim);
-                }
+                let on = on_rib(s.at, budget)?;
                 let (a, b) = if rib_fw {
-                    (on.at, rib0.over.max())
+                    (on, rib0.over.max())
                 } else {
-                    (rib0.over.min(), on.at)
+                    (rib0.over.min(), on)
                 };
                 Extent1d::new(a, b).ok_or_else(|| trim.clone())?
             }
         };
-        let mut g = EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: rib0.curve.clone(),
-                interval: over,
-            },
-            if rib_fw { [rib_at, at1] } else { [at1, rib_at] },
-        );
-        g.accuracy.clone_from(&rib0.sampled);
-        let rib = draft.add_edge(g)?;
-        draft.derive(rib, Origin::Vertex(v0))?;
-        (rail1, Some((rib, over, rib_fw)))
+        (rail1, Some((over, at1)))
+    };
+    let rib = match rib_span {
+        Some((over, at1)) => {
+            let mut g = EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: rib0.curve.clone(),
+                    interval: over,
+                },
+                if rib_fw { [rib_at, at1] } else { [at1, rib_at] },
+            );
+            g.accuracy.clone_from(&rib0.sampled);
+            let rib = draft.add_edge(g)?;
+            draft.derive(rib, Origin::Vertex(v0))?;
+            Some((rib, over, rib_fw))
+        }
+        None => None,
     };
     // the round's loop: rail 0's pieces and the creases in turn, the rib, rail 1, the rib back
     // (across the seam: from the crease's meeting on the rib, its first piece, rail 0's
@@ -662,7 +703,30 @@ fn write(
                 (Sense::Reversed, Sense::Forward)
             };
             uses.push(EdgeUse::new(rib, to1, pc(&rib1.on_blend, over)));
-            rail1_back(&mut uses);
+            match dip.and_then(|(c, n)| c.dip.as_ref().zip(n.dip.as_ref())) {
+                // the dip's second piece from the rib to rail 1, rail 1 back, its first piece
+                // from rail 1 back to the rib
+                Some((d, ids)) => {
+                    let [p0, p1] = d.pieces.as_slice() else {
+                        return Err(InsertError::Loop { face: top });
+                    };
+                    let from_rib = |rail_end: bool| {
+                        if rail_end {
+                            Sense::Forward
+                        } else {
+                            Sense::Reversed
+                        }
+                    };
+                    uses.push(piece_use(p1, ids.far.pieces[1], from_rib(d.rail_end[1]))?);
+                    rail1_back(&mut uses);
+                    uses.push(piece_use(
+                        p0,
+                        ids.far.pieces[0],
+                        from_rib(d.rail_end[0]).reversed(),
+                    )?);
+                }
+                None => rail1_back(&mut uses),
+            }
             uses.push(EdgeUse::new(rib, to0, pc(&rib0.on_blend, over)));
         }
         // a far crease: from its second end on rail 0, its second piece to rail 1, rail 1
@@ -1250,6 +1314,15 @@ struct Notch {
     at: Option<VertexId>,
     middle: EdgeId,
     far: Option<FarIds>,
+    dip: Option<DipIds>,
+}
+
+/// A [`Dip`]'s parts in the draft: its vertex on the rib, its pieces, rail 1's vertices, the
+/// conic's edges and the seam's split as for a [`Far`] crease ([`FarIds`]), and its own
+/// planar face.
+struct DipIds {
+    at: VertexId,
+    far: FarIds,
 }
 
 /// A [`Far`] crease's parts in the draft: its two pieces' edges, their vertices on rail 1,
@@ -1297,7 +1370,7 @@ fn notch(draft: &mut Draft, creases: &[Crease], v0: VertexId) -> Result<Vec<Notc
         let mut chain: Vec<ChainPiece> = Vec::with_capacity(4);
         let mut far = None;
         if let Some(fr) = &c.far {
-            let (chain4, ids) = far_chain(draft, c, fr, by_end, v0)?;
+            let (chain4, ids) = far_chain(draft, &c.pieces, fr, fr.from_rail, by_end, v0)?;
             chain = chain4;
             far = Some(ids);
         }
@@ -1377,12 +1450,17 @@ fn notch(draft: &mut Draft, creases: &[Crease], v0: VertexId) -> Result<Vec<Notc
         if n != Some(1) {
             return Err(());
         }
+        let dip = match &c.dip {
+            Some(d) => Some(dip_face(draft, c.face, d, v0)?),
+            None => None,
+        };
         out.push(Notch {
             creases: chain.iter().map(|x| (x.0, x.1)).collect(),
             ends: by_end,
             at,
             middle,
             far,
+            dip,
         });
     }
     Ok(out)
@@ -1391,15 +1469,18 @@ fn notch(draft: &mut Draft, creases: &[Crease], v0: VertexId) -> Result<Vec<Notc
 /// A [`Far`] crease's chain on the cut face, from its first end on rail 0 to its second:
 /// piece 0 to rail 1, the conic to the seam of rail 1's support and on to piece 1's end, and
 /// piece 1 back to rail 0; the seam split where the plane crosses it, its piece from the
-/// edge's vertex `v0` the one that goes.
+/// edge's vertex `v0` the one that goes. A [`Dip`]'s is the same chain from its vertex on the
+/// rib and back to it (`by_end` that vertex twice). `from_start`: whether each piece's branch
+/// starts at its end in `by_end`.
 fn far_chain(
     draft: &mut Draft,
-    c: &Crease,
+    pieces: &[Piece],
     fr: &Far,
+    from_start: [bool; 2],
     by_end: [VertexId; 2],
     v0: VertexId,
 ) -> Result<(Vec<ChainPiece>, FarIds), ()> {
-    let [p0, p1] = c.pieces.as_slice() else {
+    let [p0, p1] = pieces else {
         return Err(());
     };
     let [o0, o1] = fr.over;
@@ -1443,8 +1524,8 @@ fn far_chain(
         );
         Ok::<_, ()>(item)
     };
-    let first = piece(true, p0, by_end[0], rail[0], fr.from_rail[0])?;
-    let second = piece(false, p1, by_end[1], rail[1], fr.from_rail[1])?;
+    let first = piece(true, p0, by_end[0], rail[0], from_start[0])?;
+    let second = piece(false, p1, by_end[1], rail[1], from_start[1])?;
     // the conic between, from piece 0's end through the seam to piece 1's
     let mut arc = |span: Extent1d, ab: [VertexId; 2]| {
         draft
@@ -1473,6 +1554,35 @@ fn far_chain(
         second,
     ];
     Ok((chain, ids))
+}
+
+/// A [`Dip`]'s planar face on the cut face's plane (its surface and sides): one loop, the
+/// dip's first piece from its vertex on the rib to rail 1, the conic through rail 1's
+/// support's seam ([`far_chain`]) and its second piece back.
+fn dip_face(draft: &mut Draft, cut: FaceId, d: &Dip, v0: VertexId) -> Result<DipIds, ()> {
+    let at = draft
+        .add_vertex(scx_brep::VertexRecord::new(d.at))
+        .map_err(|_| ())?;
+    let (chain, far) = far_chain(draft, &d.pieces, &d.far, d.rail_end, [at, at], v0)?;
+    let mut uses: Vec<EdgeUse> = chain
+        .into_iter()
+        .map(|(id, sense, curve, interval, bound)| {
+            let mut u = EdgeUse::new(id, sense, UseGeom::Pcurve { curve, interval });
+            u.bound = bound;
+            u
+        })
+        .collect();
+    let rec = draft.face(cut).ok_or(())?.record().clone();
+    crate::insert::turn_outer(&mut uses, &rec.surface, cut).map_err(|_| ())?;
+    let face = draft
+        .add_face(FaceRecord::new(
+            rec.surface,
+            rec.sides,
+            vec![LoopRecord::new(uses)],
+        ))
+        .map_err(|_| ())?;
+    draft.derive(face, Origin::Face(cut)).map_err(|_| ())?;
+    Ok(DipIds { at, far })
 }
 
 /// The cut of rail 1's support by the plane of a face both rails run past ([`Far`]): the
@@ -1625,7 +1735,101 @@ fn far_cut(
         on_wall: [w0p, w1p],
         seam,
         seam_t,
+        crossing: x,
     })
+}
+
+/// A gap search's bracket: a spent budget and a stop kept as the op's own, a bracket floating
+/// point cannot cut finer read as it stands (it decides nothing where it straddles), any other
+/// failure the caller's refusal.
+fn gap_or(
+    r: Result<scx_surface::Bracket, scx_surface::GapError>,
+    miss: impl FnOnce() -> InsertError,
+) -> Result<scx_surface::Bracket, InsertError> {
+    use scx_surface::{GapError, Short};
+    match r {
+        Ok(b)
+        | Err(GapError::Undecided {
+            reached: b,
+            why: Short::Precision,
+        }) => Ok(b),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        }) => Err(InsertError::Exhausted(x)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(InsertError::Stopped),
+        Err(_) => Err(miss()),
+    }
+}
+
+/// Asks that a [`Dip`]'s crescent is a face at the resolution (review 1221zzSK's release
+/// condition): its vertex on the rib (`at`) and the conic's on the support's seam each stand
+/// from the other side's edges past `apart` (the reach scx-check reads at its vertices and
+/// edges and both points' error), decided on the constructed curves (the conic over both
+/// spans, each piece over its branch). Near the upper transition it does not: the crescent
+/// narrows to nothing much faster than its rail interval does (1.5e-5 mm at lean 30.3, 5.4e-7
+/// at 30.31, rb 0.49).
+///
+/// # Errors
+///
+/// `refused` where a separation is not proved; a spent budget or a stop.
+fn stands_apart(
+    pieces: &[Piece],
+    at: Point3,
+    cut: &Far,
+    apart: f64,
+    refused: impl Fn() -> InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    use scx_surface::{Aim, point_curve_gap};
+    let [o0, o1] = cut.over;
+    let whole = Extent1d::new(o0.min(), o1.max()).ok_or_else(&refused)?;
+    let ask = Aim::Against(apart);
+    let mut clear = |p: Point3, c: &Curve, over: &Extent1d| {
+        let off = gap_or(point_curve_gap(p, c, over, ask, budget, stop), &refused)?;
+        if off.exceeds(apart) == Some(true) {
+            Ok(())
+        } else {
+            Err(refused())
+        }
+    };
+    clear(at, &cut.arc, &whole)?;
+    for p in pieces {
+        let d = p.branch.curve.domain();
+        let over = Extent1d::new(d.min(), d.max()).ok_or_else(&refused)?;
+        clear(
+            cut.crossing,
+            &Curve::Nurbs(Arc::clone(&p.branch.curve)),
+            &over,
+        )?;
+    }
+    Ok(())
+}
+
+/// A branch of a crease's trace: its index, its two ends, and whether each lies on the net's
+/// end (the round's seam).
+type End = (usize, [Point3; 2], [bool; 2]);
+
+/// Reads a piece's end `q` of branch `k` on a rail: the rail's parameter there and another
+/// (the shared edge's, on rail 0), or the refusal where it is not on the rail.
+type OnRail<'a> = dyn Fn(Point3, usize, &mut Budget) -> Result<(f64, f64), InsertError> + 'a;
+
+/// Two pieces of a crease across the round's seam, each from a rail to the net's end
+/// ([`creases`]): their branches (the first on the seam's side at the net's `u` min), the
+/// rail's parameter at each end on it (rising) and the other parameter `on` read there (the
+/// shared edge's on rail 0), whether that end is the branch's end, the point there, and where
+/// the pieces meet on the seam.
+struct SeamPair {
+    branches: [usize; 2],
+    rail_t: [f64; 2],
+    edge_t: [f64; 2],
+    rail_end: [bool; 2],
+    on_rail: [Point3; 2],
+    at: Point3,
 }
 
 /// One crease: where the round's sheet meets a face of the body across a sharp edge its rail
@@ -1649,6 +1853,31 @@ struct Crease {
     moved: [bool; 2],
     /// Where the crease's two arcs each run from rail 0 on to rail 1 ([`Far`]).
     far: Option<Far>,
+    /// Where the rib at the round's seam dips back across the cut face's plane ([`Dip`]): the
+    /// crease's part from rail 1 back to it across the seam.
+    dip: Option<Dip>,
+}
+
+/// The second crease of a cut across the round's seam where both rails run past the cut
+/// face's plane but the rib at the seam dips back across it (row PF6104 topology iii, rb
+/// 0.49 leans 29.87 to 30.31236): the plane cuts the round in two, a crease from rail 0 back
+/// to it across the seam (the crease's own [`Seam`] pieces, the cut face growing by the
+/// round's section) and this one, from rail 1 back to it across the seam, traced as two
+/// pieces each from rail 1 to the net's end, meeting on the rib. The rib is kept between the
+/// two meetings. Between the pieces' ends on rail 1 the plane cuts rail 1's support along
+/// its conic ([`far_cut`]), which takes the place of rail 1's part past the plane on the
+/// support and closes, with the two pieces, a planar face of its own on the plane: built only
+/// where that crescent is a face at the resolution ([`stands_apart`]; near the upper
+/// transition, from about lean 30.3023, it is not, and the round is refused).
+struct Dip {
+    /// The two pieces, the first on the seam's side at the net's `u` min.
+    pieces: Vec<Piece>,
+    /// The point on the rib where they meet.
+    at: Point3,
+    /// Whether each piece's end on rail 1 is its branch's end (else its start).
+    rail_end: [bool; 2],
+    /// The conic between the pieces' ends on rail 1, through rail 1's support's seam.
+    far: Far,
 }
 
 /// A crease of two arcs, each from rail 0 to rail 1: both rails run past the cut face's
@@ -1672,6 +1901,8 @@ struct Far {
     /// Rail 1's support's seam and its parameter where the plane crosses it.
     seam: EdgeId,
     seam_t: f64,
+    /// The seam's point there (the vertex the conic's spans meet at).
+    crossing: Point3,
 }
 
 /// A crease across the round's seam: the net, traced whole round the edge from the edge's
@@ -1705,8 +1936,10 @@ struct Piece {
 /// `refused` ([`InsertError::Unrolled`], [`RollWhy::NotExact`]) where a pair is refused or a
 /// crease is neither one arc with both ends on rail 0 and on the shared edge nor two meeting
 /// on the round's seam nor two each from rail 0 on to rail 1 with the rib past the plane
-/// ([`Far`]): a crease from rail 1 back to it, the rib dipping back across the plane (row
-/// PF6104 topology iii, leans 29.87 to 30.31236), is refused.
+/// ([`Far`]) nor four, two from rail 0 and two from rail 1 each to the net's end, meeting on
+/// the rib in two places (the rib dipping back across the plane, row PF6104 topology iii:
+/// [`Dip`]), those two places within their vertices' reach of each other, or the dip's
+/// crescent not proved a face at the resolution ([`stands_apart`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of one trace, each read once"
@@ -1903,9 +2136,63 @@ fn creases(
                 .get(branch)
                 .map(|b| b.certificate.curve.cert(Reads::NONE).bound.mm())
         };
+        // a crease across the round's seam traced as two pieces, each from a rail to the net's
+        // end: the first on the seam's side at `u` min; `on` reads a piece's end on the rail
+        let seam_pair = |a: &End,
+                         b: &End,
+                         on: &OnRail<'_>,
+                         budget: &mut Budget|
+         -> Result<SeamPair, InsertError> {
+            let low = |e: &End| {
+                let s = usize::from(e.2[1]);
+                let br = traced.branches.get(e.0)?;
+                let d = br.curve.domain();
+                let at = if s == 0 { d.min() } else { d.max() };
+                Some(br.pcurves[0].point(at).x <= rbox.x_min())
+            };
+            let (first, second) = match (low(a), low(b)) {
+                (Some(true), Some(false)) => (a, b),
+                (Some(false), Some(true)) => (b, a),
+                _ => return Err(not_exact()),
+            };
+            let mut two = SeamPair {
+                branches: [first.0, second.0],
+                rail_t: [0.0; 2],
+                edge_t: [0.0; 2],
+                rail_end: [false; 2],
+                on_rail: [Point3::new(0.0, 0.0, 0.0); 2],
+                at: Point3::new(0.0, 0.0, 0.0),
+            };
+            let mut seam_at = [Point3::new(0.0, 0.0, 0.0); 2];
+            for (k, e) in [first, second].into_iter().enumerate() {
+                let s = usize::from(e.2[1]);
+                let r = 1 - s;
+                let (Some(q), Some(x)) = (e.1.get(r).copied(), e.1.get(s).copied()) else {
+                    return Err(not_exact());
+                };
+                let (rt, et) = on(q, e.0, budget)?;
+                if let (Some(a), Some(b), Some(c), Some(d), Some(p)) = (
+                    two.rail_t.get_mut(k),
+                    two.edge_t.get_mut(k),
+                    two.rail_end.get_mut(k),
+                    seam_at.get_mut(k),
+                    two.on_rail.get_mut(k),
+                ) {
+                    (*a, *b, *c, *d, *p) = (rt, et, r == 1, x, q);
+                }
+            }
+            // the two pieces meet on the seam, and run outwards from it along the rail
+            let [x0, x1] = seam_at;
+            if (x0 - x1).length() > tol || two.rail_t[0] >= two.rail_t[1] {
+                return Err(not_exact());
+            }
+            two.at = x0;
+            Ok(two)
+        };
         let mut rail_t = [0.0; 2];
         let mut edge_t = [0.0; 2];
         let mut far = None;
+        let mut dip = None;
         let (pieces, seam) = match ends.as_slice() {
             // one arc from rail 0 back to rail 0
             [(k, pts, [false, false])] => {
@@ -1921,47 +2208,132 @@ fn creases(
             // end, the first on the seam's side at `u` min (row PF6104: the boss's round
             // whose rail on the rod runs over the rod's rim where the run starts)
             [a, b] if a.2[0] != a.2[1] && b.2[0] != b.2[1] => {
-                let low = |e: &(usize, [Point3; 2], [bool; 2])| {
-                    let s = usize::from(e.2[1]);
-                    let br = traced.branches.get(e.0)?;
-                    let d = br.curve.domain();
-                    let at = if s == 0 { d.min() } else { d.max() };
-                    Some(br.pcurves[0].point(at).x <= rbox.x_min())
+                let two = seam_pair(a, b, &on_rail_edge, budget)?;
+                (rail_t, edge_t) = (two.rail_t, two.edge_t);
+                let pieces = two
+                    .branches
+                    .map(|k| traced.branches.get(k).and_then(&piece));
+                (
+                    pieces.into_iter().collect(),
+                    Some(Seam {
+                        at: two.at,
+                        rail_end: two.rail_end,
+                    }),
+                )
+            }
+            // the rib at the round's seam dipping back across the plane both rails run past
+            // (row PF6104 topology iii): two arcs across the seam, one from rail 0 back to it
+            // (the crease's [`Seam`] pieces) and one from rail 1 back to it ([`Dip`]), each
+            // traced as two from its rail to the net's end
+            [_, _, _, _] if ends.iter().all(|e| e.2[0] != e.2[1]) => {
+                let Surface::Plane(plane) = f.surface() else {
+                    return Err(not_exact());
                 };
-                let (first, second) = match (low(a), low(b)) {
-                    (Some(true), Some(false)) => (a, b),
-                    (Some(false), Some(true)) => (b, a),
-                    _ => return Err(not_exact()),
-                };
-                let mut rail_end = [false; 2];
-                let mut seam_at = [Point3::new(0.0, 0.0, 0.0); 2];
-                for (k, e) in [first, second].into_iter().enumerate() {
-                    let s = usize::from(e.2[1]);
-                    let r = 1 - s;
-                    let (q, x) = (e.1.get(r).copied(), e.1.get(s).copied());
-                    let (Some(q), Some(x)) = (q, x) else {
-                        return Err(not_exact());
+                // each piece by its end off the seam: on rail 1 within the branch's bound and
+                // the rail's gap to the net, else rail 0's (checked there)
+                let (mut on0, mut on1) = (Vec::with_capacity(2), Vec::with_capacity(2));
+                for e in &ends {
+                    let own = own_of(e.0).ok_or_else(not_exact)?;
+                    let q = e.1.get(1 - usize::from(e.2[1])).copied();
+                    let q = q.ok_or_else(not_exact)?;
+                    let near1 = match r1.curve.invert_within(q, Some(&r1.over), budget, cx.stop) {
+                        // a NaN is no incidence
+                        Ok(scx_curve::Inversion::Inside(r)) => {
+                            (r1.curve.point(r.at) - q).length() <= rail1_acc + own
+                        }
+                        Ok(_) => false,
+                        Err(x) => return Err(curve_miss(x, not_exact)),
                     };
-                    let (rt, et) = on_rail_edge(q, e.0, budget)?;
-                    if let (Some(a), Some(b), Some(c), Some(d)) = (
-                        rail_t.get_mut(k),
-                        edge_t.get_mut(k),
-                        rail_end.get_mut(k),
-                        seam_at.get_mut(k),
-                    ) {
-                        (*a, *b, *c, *d) = (rt, et, r == 1, x);
-                    }
+                    if near1 { on1.push(*e) } else { on0.push(*e) }
                 }
-                // the two pieces meet on the seam, and run outwards from it along rail 0
-                let [x0, x1] = seam_at;
-                if (x0 - x1).length() > tol || rail_t[0] >= rail_t[1] {
+                let ([a, b], [c, d]) = (on0.as_slice(), on1.as_slice()) else {
+                    return Err(not_exact());
+                };
+                let two = seam_pair(a, b, &on_rail_edge, budget)?;
+                let on_rail1_end =
+                    |q: Point3, k: usize, budget: &mut Budget| -> Result<(f64, f64), InsertError> {
+                        let own = own_of(k).ok_or_else(not_exact)?;
+                        let (t, off) = on_rail1(q, budget)?;
+                        // a NaN is no incidence
+                        let on = off <= rail1_acc + own;
+                        if on { Ok((t, t)) } else { Err(not_exact()) }
+                    };
+                let back = seam_pair(c, d, &on_rail1_end, budget)?;
+                // the reach the check reads at the dip's vertices and edges (the zone, or
+                // their records: the rail's gap and the branches' bounds), and the error of
+                // the points they stand at (a branch's bound, the net's gap from the round)
+                let mut own4 = 0.0_f64;
+                for k in two.branches.into_iter().chain(back.branches) {
+                    own4 = own4.max(own_of(k).ok_or_else(not_exact)?);
+                }
+                let allowed = res.zone().mm().max(rail1_acc + own4);
+                let err = own4 + gap;
+                // the two arcs meet the rib apart, past the reach of their vertices there
+                // (their order along it is the write's check); nearer, the rib's piece
+                // between them is no edge at the resolution: the lower transition (lean
+                // 29.869446 at rb 0.49), where the arcs reconnect into [`Far`]'s two, which
+                // these pieces do not make (refused)
+                let apart = (two.at - back.at).length() > allowed + err;
+                if !apart {
                     return Err(not_exact());
                 }
-                let pieces = vec![
-                    piece(traced.branches.get(first.0).ok_or_else(not_exact)?),
-                    piece(traced.branches.get(second.0).ok_or_else(not_exact)?),
-                ];
-                (pieces, Some(Seam { at: x0, rail_end }))
+                let [k0, k1] = back.branches;
+                let own = own_of(k0).zip(own_of(k1)).ok_or_else(not_exact)?;
+                let [q0, q1] = back.on_rail;
+                let [t0, t1] = back.rail_t;
+                let [e0, e1] = back.rail_end;
+                let cut = far_cut(
+                    body,
+                    r1,
+                    f.surface(),
+                    plane,
+                    &fbox,
+                    [(q0, t0, !e0), (q1, t1, !e1)],
+                    rail1_acc + own.0.max(own.1),
+                    res,
+                    not_exact,
+                    budget,
+                    cx.stop,
+                )?;
+                let mut dips = Vec::with_capacity(2);
+                for k in back.branches {
+                    dips.push(
+                        traced
+                            .branches
+                            .get(k)
+                            .and_then(&piece)
+                            .ok_or_else(not_exact)?,
+                    );
+                }
+                // the crescent a face of its own only where its vertex on the rib and the
+                // conic's on the seam stand apart past the reach; one not proved so (near the
+                // upper transition, lean 30.312363 at rb 0.49) is refused
+                stands_apart(
+                    &dips,
+                    back.at,
+                    &cut,
+                    allowed + err,
+                    not_exact,
+                    budget,
+                    cx.stop,
+                )?;
+                dip = Some(Dip {
+                    pieces: dips,
+                    at: back.at,
+                    rail_end: back.rail_end,
+                    far: cut,
+                });
+                (rail_t, edge_t) = (two.rail_t, two.edge_t);
+                let pieces = two
+                    .branches
+                    .map(|k| traced.branches.get(k).and_then(&piece));
+                (
+                    pieces.into_iter().collect(),
+                    Some(Seam {
+                        at: two.at,
+                        rail_end: two.rail_end,
+                    }),
+                )
             }
             // two arcs, each from rail 0 on to rail 1: both rails run past the face (row
             // PF6104 below lean 29.87); the round's part past them goes whole, the net's
@@ -2050,6 +2422,7 @@ fn creases(
             edge_t,
             moved: [false; 2],
             far,
+            dip,
         });
     }
     Ok(out)

@@ -1211,7 +1211,7 @@ fn written(
             corners,
             matches!(how, Some(Condition::Round)),
             // A solid's free ends leave toward their neighbours where its chord-length net
-            // goes behind an end plane (the pin's #29644, its solid lofts only).
+            // goes behind an end plane (the pin's #29644; its sheets through closed plane sections take it too, PF6510).
             how.is_none() && caps.is_some(),
             zone,
             cx.stop,
@@ -1937,7 +1937,7 @@ fn together(a: &[[f64; 3]], b: &[[f64; 3]], zone: f64) -> bool {
 }
 
 /// Whether the last curve is the first: its control points and, up to rounding, its weights.
-fn returns(wires: &CompatibleCurves<3>, zone: f64) -> bool {
+pub(super) fn returns(wires: &CompatibleCurves<3>, zone: f64) -> bool {
     let n = wires.knot_vector().point_count();
     let ends = |all: usize| (0..n).zip(all - n..all);
     let points = wires.points();

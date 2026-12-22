@@ -52,8 +52,8 @@
 //! that step runs against the rest of it (a dish, its first section at the bottom of the hollow in
 //! its end), the walls and caps come out inside out, which the body's orientation check finds.
 //! [`loft`] then makes it once more the other way round ([`Way::Back`]). The sections and the skin
-//! through them are the same, so only a loft that had no body costs more. The pin turns no loft
-//! round: it returns the ones that are inside out.
+//! through them, its ends' leaves ([`Leave`]) included, are the same, so only a loft that had no
+//! body costs more. The pin turns no loft round: it returns the ones that are inside out.
 //!
 //! **To a point.** [`loft_to_point`] runs on from the last section to an apex, taken as one
 //! more section collapsed onto it (the pin's `loft_to_point_through`, task `CO32b`): its row
@@ -87,6 +87,7 @@ use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
+use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
@@ -294,7 +295,8 @@ pub struct LoftFaces {
     /// The walls collapsed onto a side the sections share (PF3059), each as its wall index
     /// (the numbering of [`Self::walls`] before any is left out) with the edge the caps share in
     /// its place, so that a pick of that wall carries to the edge (selection intent). A wall the
-    /// skin cuts at a crease names one edge per piece. Empty when no wall collapsed.
+    /// skin cuts at a crease names one edge per piece. Empty when no wall collapsed, and for
+    /// walls alone ([`loft_uncapped`]), which keep no edge there.
     pub collapsed: Vec<(usize, EdgeId)>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
@@ -407,6 +409,58 @@ pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<Loft
     crate::owing(made, cx, mark)
 }
 
+/// The walls of the loft through `sections` made `how`, with no caps: an open sheet, or one
+/// closed on itself where the last section is the first again (a ring of sections; the skin's
+/// last row is then its first, one row of edges). The pin's skin primitive without `cap`
+/// (`solidcore-ops` `sweep.rs` `loft_sheet_leaving`, `loft_sheet_with_ends`) through the
+/// sections matched as [`loft`] matches them. [`LoftFaces::start`] and [`LoftFaces::end`] are
+/// `None`.
+///
+/// The skin is [`loft`]'s, so a surface lofted and a solid lofted through the same sections have
+/// the same walls. A wall collapsed onto a curve the sections share (PF3059) is left out, of
+/// [`LoftFaces::sources`] too, with no edge in its place, so [`LoftFaces::collapsed`] is empty.
+/// The walls face as the skin runs from the first section
+/// toward the second; a sheet has no inside, so nothing is made again the other way round.
+///
+/// # Errors
+///
+/// As [`loft`], but never [`LoftRefusal::InsideOut`]; [`LoftRefusal::Folded`] for a flat wall
+/// whose sides cross; and [`LoftRefusal::Corner`] for a corner
+/// on sections that close on themselves.
+pub fn loft_uncapped(
+    sections: &[Section],
+    how: &Loft,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
+    let mut budget = cx.budget();
+    let made = uncapped_within(sections, how, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    crate::owing(made, cx, mark)
+}
+
+/// [`loft_uncapped`] under the caller's `budget`.
+fn uncapped_within(
+    sections: &[Section],
+    how: &Loft,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let to = Holds {
+        connectors: &how.connectors,
+        corners: &how.corners,
+        uncapped: true,
+        ..Holds::default()
+    };
+    let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
+    plan.owe(cx);
+    if let Some(leaves) = leave::leaves_of(plan.ends)? {
+        cx.stop.check()?;
+        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, cx.stop)?;
+    }
+    made(&plan, cx)
+}
+
 /// [`loft`] under the caller's `budget`, or [`loft_piecewise`] where `piecewise`.
 #[allow(clippy::too_many_arguments)]
 fn loft_within(
@@ -418,18 +472,26 @@ fn loft_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let to = Holds {
-        connectors: &how.connectors,
-        corners: &how.corners,
-        piecewise,
-        ..Holds::default()
+    // The plan with its first normal pointing `way`, its ends' leaves on its skin. A leave turns
+    // toward the side the free loft leaves its section to, whichever way the normals point, so
+    // both ways round have the one skin.
+    let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
+        let to = Holds {
+            connectors: &how.connectors,
+            corners: &how.corners,
+            way,
+            piecewise,
+            ..Holds::default()
+        };
+        let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
+        plan.owe(cx);
+        if let Some(leaves) = leave::leaves_of(plan.ends)? {
+            stop.check()?;
+            plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
+        }
+        Ok(plan)
     };
-    let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-    plan.owe(cx);
-    if let Some(leaves) = leave::leaves_of(plan.ends)? {
-        stop.check()?;
-        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
-    }
+    let plan = planned(Way::Step, cx, budget)?;
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
@@ -442,15 +504,7 @@ fn loft_within(
     match made(&plan, cx) {
         // The first step runs against the rest of the loft (the module's rule).
         Err(e) if inside_out(&e) => {
-            let to = Holds {
-                connectors: &how.connectors,
-                corners: &how.corners,
-                way: Way::Back,
-                piecewise,
-                ..Holds::default()
-            };
-            let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-            plan.owe(cx);
+            let plan = planned(Way::Back, cx, budget)?;
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -521,7 +575,12 @@ fn loft_to_point_within(
 fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
     // The skin's flat walls are their planes (the pin's `flat_walls_as_planes`, WR-782).
     let zone = cx.doc.resolution().zone().mm();
-    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface, Flat::Solid(zone))?;
+    let flat = if plan.uncapped {
+        Flat::Uncapped(zone)
+    } else {
+        Flat::Solid(zone)
+    };
+    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface, flat)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -586,6 +645,10 @@ pub(super) struct Plan {
     pub(super) owed: Vec<Owed>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     corners: Vec<usize>,
+    /// The walls alone, no caps ([`loft_uncapped`]).
+    uncapped: bool,
+    /// Uncapped, and the last section is the first again: the walls close on themselves.
+    across: bool,
     res: f64,
 }
 
@@ -713,7 +776,20 @@ impl Plan {
                 return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
             }
         }
-        let (written, walls) = nurbs::written(&placed, joins.as_deref(), apex, res)?;
+        let (mut written, walls) = nurbs::written(&placed, joins.as_deref(), apex, res)?;
+        let mut curves = CompatibleCurves::from_curves(&written)?;
+        // Walls alone whose last section is the first again close on it, taken as the first
+        // exactly (`free_sheet`'s rule).
+        let across = to.uncapped && written.len() > 2 && returns(&curves, res);
+        if across {
+            if let Some(&section) = to.corners.first() {
+                return Err(LoftError::Refused(LoftRefusal::Corner { section }));
+            }
+            if let [first, .., last] = written.as_mut_slice() {
+                last.clone_from(first);
+            }
+            curves = CompatibleCurves::from_curves(&written)?;
+        }
         let draft_end = |e: LoftEnd, k: Option<usize>| -> Option<DraftEnd> {
             e.draft()?;
             Some(DraftEnd {
@@ -725,7 +801,6 @@ impl Plan {
             draft_end(ends[0], Some(0)),
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
-        let curves = CompatibleCurves::from_curves(&written)?;
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
         let planes: Vec<SectionPlane> = placed
             .iter()
@@ -733,8 +808,9 @@ impl Plan {
             .chain(apex.map(|a| (a, None)))
             .collect();
         // Free ends (no condition, corner or apex) may leave toward their neighbours where the
-        // free skin goes behind an end plane (#29644).
-        let free = ends.iter().all(LoftEnd::is_free) && to.corners.is_empty() && apex.is_none();
+        // free skin goes behind an end plane (#29644); not where the walls close on themselves.
+        let free =
+            !across && ends.iter().all(LoftEnd::is_free) && to.corners.is_empty() && apex.is_none();
         let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&curves, v, ends, MAX_DEGREE);
         let (v, plain) = skinned(
             &curves,
@@ -769,6 +845,8 @@ impl Plan {
             sources,
             owed,
             corners: to.corners.to_vec(),
+            uncapped: to.uncapped,
+            across,
             res,
         })
     }
@@ -806,7 +884,8 @@ impl Plan {
 
     /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
     /// an apex, the walls close on it, each by a collapsed edge, and there is no last cap.
-    /// `flat` says which walls are planes ([`Flat`]).
+    /// `flat` says which walls are planes ([`Flat`]). An uncapped plan's is the walls alone, a
+    /// sheet.
     pub(super) fn body(
         &self,
         doc: Document,
@@ -820,11 +899,15 @@ impl Plan {
         let mut cuts = self.cuts(skin);
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
-        let mut asm = Assembly::new(&doc)?;
+        let mut asm = if self.uncapped {
+            Assembly::one_sheet(&doc)?
+        } else {
+            Assembly::new(&doc)?
+        };
         let vs = self.bands(dom.y_min(), dom.y_max());
         // The corners and sides the sections share within the zone are shared exactly (PF3059).
         let snapped = match (flat, self.apex) {
-            (Flat::Solid(zone), None) => {
+            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
                 snapped_met(skin, [(first.origin, first.n), (last.origin, last.n)], zone)?
             }
             _ => None,
@@ -832,7 +915,9 @@ impl Plan {
         let skin = snapped.as_ref().unwrap_or(skin);
         // The corners the sections share (PF3059): a solid's walls meet there at one vertex.
         let inner = match (flat, self.apex) {
-            (Flat::Solid(zone), None) => met_columns(skin, &cuts.us, true, zone)?,
+            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
+                met_columns(skin, &cuts.us, true, zone)?
+            }
             _ => Vec::new(),
         };
         // The faces of walls joined from several given segments, whose rows are written over
@@ -850,12 +935,13 @@ impl Plan {
             faces: walls,
             rows,
             gone,
+            omitted,
         } = Grid {
             skin,
             us: &cuts.us,
             vs: &vs,
             round: true,
-            across: false,
+            across: self.across,
             shift: 0,
             points: Points {
                 rows: [None, self.apex],
@@ -867,7 +953,7 @@ impl Plan {
         }
         .write(&mut asm)?;
         // A collapsed wall has no face, and is left out of the sources too; its pick carries to
-        // the edge in its place.
+        // the edge in its place, where the caps leave one.
         let collapsed = gone
             .iter()
             .filter_map(|&(k, e)| Some((*cuts.of.get(k)?, e)))
@@ -875,8 +961,18 @@ impl Plan {
         let mut k = 0;
         cuts.of.retain(|_| {
             k += 1;
-            !gone.iter().any(|&(g, _)| g == k - 1)
+            !omitted.contains(&(k - 1))
         });
+        if self.uncapped {
+            let written = Written {
+                start: None,
+                end: None,
+                walls,
+                cuts,
+                collapsed,
+            };
+            return Ok((asm.finish()?, written));
+        }
         let cap = |p: &Placed, out: Vec3| Cap {
             origin: p.origin,
             out,

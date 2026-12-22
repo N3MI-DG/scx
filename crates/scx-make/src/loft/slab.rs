@@ -7,8 +7,8 @@
 // Changes: where the heights reach farther and the chord-length skin is proved to come back
 // through an end section, the loft is refused (the pin keeps that skin and its check refuses the
 // body after). A section that is a point (a loft's apex) is a row at its own height. A sheet through
-// closed plane sections takes the same rule as the solid (the pin's sheet has no section faces
-// and always takes chord lengths).
+// closed plane sections takes the same rule as the solid (the pin makes a plane face of each
+// closed plane section, capped or not).
 
 //! The parameters a skin takes across its sections ([`skinned`]).
 //!

@@ -90,6 +90,11 @@ pub(super) enum Flat {
     /// there, and the wall is no face of a solid), as is a wall collapsed in some bands of its
     /// column only.
     Solid(f64),
+    /// A skin solid's walls with no caps ([`loft_uncapped`](super::loft_uncapped)): as
+    /// [`Flat::Solid`], but a wall collapsed onto a curve the sections share leaves no edge
+    /// there, with no cap to bound ([`Cells::omitted`], PF3059), and a flat wall whose sides
+    /// cross or that has no area is [`LoftRefusal::Folded`], as a sheet's is.
+    Uncapped(f64),
 }
 
 /// The sides of a skin that are collapsed on a point, and the point: its first and last row
@@ -112,8 +117,11 @@ pub(super) struct Cells {
     pub(super) rows: [Vec<EdgeId>; 2],
     /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
     /// each with the edge of its rows, which the caps share: they have no faces, and are left
-    /// out of `faces`.
+    /// out of `faces`. None under [`Flat::Uncapped`], where nothing is left of them.
     pub(super) gone: Vec<(usize, EdgeId)>,
+    /// The columns with no faces, whether or not an edge is left in their place: those of `gone`,
+    /// and every collapsed one under [`Flat::Uncapped`]. The columns' sources skip them.
+    pub(super) omitted: Vec<usize>,
 }
 
 /// A plane cap on a skin's first or last row: a point of its plane, its normal out of the
@@ -291,14 +299,19 @@ impl Grid<'_> {
         let mut along: Vec<Vec<Option<EdgeId>>> = vec![Vec::with_capacity(n); levels];
         let mut across: Vec<Vec<Option<EdgeId>>> = Vec::with_capacity(lines);
         let mut gone = Vec::new();
+        let mut omitted = Vec::new();
         for (j, &u) in self.us.iter().enumerate().take(lines) {
             if let Some(&next) = self.us.get(j + 1) {
                 let on = span(u, next)?;
                 // A collapsed column's rows are its first row's edge.
                 let collapsed = walls.get(j * bands).is_some_and(|w| w.collapsed);
+                let bare = collapsed && matches!(self.flat, Flat::Uncapped(_));
+                if collapsed {
+                    omitted.push(j);
+                }
                 let mut first: Option<EdgeId> = None;
                 for (i, (row, made)) in rows.iter().zip(&mut along).enumerate() {
-                    let Some(row) = row else {
+                    let Some(row) = row.as_ref().filter(|_| !bare) else {
                         made.push(None);
                         continue;
                     };
@@ -476,6 +489,7 @@ impl Grid<'_> {
             faces,
             rows: [row(0), row(bands)],
             gone,
+            omitted,
         })
     }
 
@@ -509,10 +523,13 @@ impl Grid<'_> {
                     straight: [false; 4],
                     collapsed: false,
                 };
-                let (zone, solid) = match self.flat {
-                    Flat::Skin => (None, false),
-                    Flat::Sheet(zone) => (Some(zone), false),
-                    Flat::Solid(zone) => (Some(zone), true),
+                // Whether a wall collapsed on a shared curve is left out, and whether a folded
+                // one keeps the skin.
+                let (zone, solid, keeps_folds) = match self.flat {
+                    Flat::Skin => (None, false, false),
+                    Flat::Sheet(zone) => (Some(zone), false, false),
+                    Flat::Solid(zone) => (Some(zone), true, true),
+                    Flat::Uncapped(zone) => (Some(zone), true, false),
                 };
                 if let Some(zone) = zone {
                     let refused = |r| MakeError::from(LoftError::Refused(r));
@@ -548,7 +565,7 @@ impl Grid<'_> {
                             || (self.round && inner(0) && j + 2 == self.us.len());
                         let folded = wall.flatten(&sides, zone);
                         let no_area = matches!(folded, Err(Folded::NoArea));
-                        if folded.is_err() && (!solid || (no_area && touches)) {
+                        if folded.is_err() && (!keeps_folds || (no_area && touches)) {
                             return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
                         }
                     }

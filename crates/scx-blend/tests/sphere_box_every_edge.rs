@@ -27,7 +27,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, RollWhy, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -70,10 +70,12 @@ fn with_cx_on<T>(proofs: Proofs, promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> 
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-/// The case lab's box: `w` square, its bottom `sink` below the junction's lowest point, its
-/// top `rise` above the sphere's, turned by `turn` radians about z.
+/// The case lab's box: `w` along its own x and `d` along its own y, its bottom `sink` below
+/// the junction's lowest point, its top `rise` above the sphere's, turned by `turn` radians
+/// about z.
 struct Placed {
     w: f64,
+    d: f64,
     rise: f64,
     sink: f64,
     turn: f64,
@@ -83,18 +85,18 @@ struct Placed {
 fn joined(b: &Placed, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
         let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
-        let hd = fmath::hypot(b.w, b.w) / 2.0;
+        let hd = fmath::hypot(b.w, b.d) / 2.0;
         let bottom = (R * R - hd * hd).sqrt() - b.sink;
         let top = R + b.rise;
         let (s, c) = fmath::sin_cos(b.turn);
-        // the box's own corner (-w/2, -w/2), turned
+        // the box's own corner (-w/2, -d/2), turned
         let at = Point3::new(
-            -0.5 * b.w * c + 0.5 * b.w * s,
-            -0.5 * b.w * s - 0.5 * b.w * c,
+            -0.5 * b.w * c + 0.5 * b.d * s,
+            -0.5 * b.w * s - 0.5 * b.d * c,
             bottom,
         );
         let f = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
-        let block = block(&f, [mm(b.w), mm(b.w), mm(top - bottom)], cx)
+        let block = block(&f, [mm(b.w), mm(b.d), mm(top - bottom)], cx)
             .unwrap()
             .body;
         boolean(&ball, &block, BooleanOp::Union, cx).unwrap().body
@@ -160,7 +162,7 @@ fn rounded_on(b: &Placed, fillet: f64, top: bool, proofs: Proofs, net: bool) -> 
         size: Size::Radius(mm(fillet)),
         section: Section::Circle,
     }];
-    let what = format!("w {} turned {} net {net}", b.w, b.turn);
+    let what = format!("w {} d {} turned {} net {net}", b.w, b.d, b.turn);
     blended(&body, &asks, proofs, &what)
 }
 
@@ -205,6 +207,7 @@ fn every_edge_of_a_box_on_a_sphere_rounds_to_the_rolling_ball() {
     for turn in [0.0, std::f64::consts::FRAC_PI_4] {
         let b = Placed {
             w: 6.0,
+            d: 6.0,
             rise: 3.0,
             sink: 1.0,
             turn,
@@ -237,6 +240,7 @@ fn every_edge_of_a_box_on_a_sphere_rounds_to_the_rolling_ball() {
 fn a_box_on_a_sphere_with_its_junction_and_upright_edges_rounded_3() {
     let b = Placed {
         w: 10.0,
+        d: 10.0,
         rise: 5.0,
         sink: 2.0,
         turn: 0.0,
@@ -261,6 +265,7 @@ fn the_seam_corner_s_junction_rolls_at_its_radius() {
     use scx_surface::Surface;
     let b = Placed {
         w: 6.0,
+        d: 6.0,
         rise: 3.0,
         sink: 1.0,
         turn: std::f64::consts::FRAC_PI_4,
@@ -356,6 +361,7 @@ fn the_seam_corner_s_junction_rolls_at_its_radius() {
 fn a_junction_of_two_radii_answers_alike_in_either_order() {
     let b = Placed {
         w: 6.0,
+        d: 6.0,
         rise: 3.0,
         sink: 1.0,
         turn: 0.0,
@@ -406,50 +412,200 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
     }
 }
 
-/// A hair off the seam corner's turn the seam crosses a side's junction edge inside the
-/// upright round's setback, leaving a short link there the round would swallow whole: the
-/// rolled passes are not taken; the blend answers the same under either proof.
+/// A hair off the seam corner's turn (row `PF6274`, Brett's design a hair off 45 degrees) the
+/// seam crosses a side's junction edge inside the upright round's setback, leaving a short
+/// link there (6e-3 mm) that the round swallows whole. The seam's vertex is no feature of the
+/// solid: the pair edge is read on through it to the next corner, so the rolled passes are
+/// taken and the solid is the seam corner's own (the truth does not depend on the turn),
+/// either side of the turn, under both proofs: the same faces as at the turn (27), and one edge
+/// and one vertex more (58, 32 against 57, 31: at the turn the seam's foot is a vertex the
+/// rounds have anyway; off it, a vertex of its own parting one rail). The pin refuses it
+/// (`TooLarge`, bug:pin-sphere-box-mixed-corner-not-rolled). The NURBS twin is not yet built
+/// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`; promotion disabled,
+/// the one pass, row `PF6099`).
 #[test]
-fn a_short_seam_link_inside_the_setback_answers_alike() {
-    let b = Placed {
+fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
+    let placed = |turn: f64| Placed {
         w: 6.0,
+        d: 6.0,
         rise: 3.0,
         sink: 1.0,
-        turn: std::f64::consts::FRAC_PI_4 - 1e-3,
+        turn,
     };
-    let answer = |proofs: Proofs| {
-        let body = joined(&b, proofs);
-        let asks = [BlendAsk {
-            edges: edges(&body, &b, true),
-            size: Size::Radius(mm(1.0)),
-            section: Section::Circle,
-        }];
-        with_cx(proofs, |cx| {
-            blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| vol(&o.done.body))
-        })
+    let at_turn = rounded(
+        &placed(std::f64::consts::FRAC_PI_4),
+        1.0,
+        true,
+        Proofs::Sample,
+    );
+    let count = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
+    assert_eq!(count(&at_turn), (27, 57, 31));
+    for off in [-1e-3, 1e-3] {
+        let b = placed(std::f64::consts::FRAC_PI_4 + off);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let out = rounded(&b, 1.0, true, proofs);
+            let v = vol(&out);
+            let what = format!("off {off} {proofs:?}");
+            same_solid(v, TRUTH_6, 80.0);
+            near(v, TRUTH_6, ANALYTIC, &what);
+            // the turn's faces, and one edge and one vertex more: the seam's foot parts a rail
+            assert_eq!(count(&out), (27, 58, 32), "{what}");
+        }
+    }
+}
+
+/// [`a_short_seam_link_inside_the_setback_rolls_as_at_the_turn`] with each edge its own ask
+/// (row `PF6274`, t2 1221zzRX), picked in the body's order and reversed, a hair either side of
+/// the turn, under both proofs. Where the run's surviving piece is another edge's ask than the
+/// pair edge the bridge arc is named by, each made face still names an edge of its own ask and
+/// a plan chain holding that edge (the first pass's swallowed short link once named the arc's
+/// faces by the piece's ask). The faces, edges and vertices are the turn's own (27, 57, 31)
+/// with one edge and one vertex more, the seam's foot parting a rail (27, 58, 32); the volume
+/// the truth's; the swallowed link is rounded with its run, so no pick is said not honoured.
+/// The same for `PF6331`'s oblong box at 45 degrees, rounded 3 (its seam inside the setback;
+/// [`an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth`], 27, 58, 32).
+#[test]
+fn per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges() {
+    use scx_brep::op::WarningKind;
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let square = |off: f64| Placed {
+        w: 6.0,
+        d: 6.0,
+        rise: 3.0,
+        sink: 1.0,
+        turn: quarter + off,
     };
-    let (p, s) = (answer(Proofs::Prove), answer(Proofs::Sample));
-    // both refuse, alike, and as a refusal of the geometry asked (the one pass's overflow
-    // of a chain of more than one edge, row BL16), never scx's own defect
-    let (
-        Err(
-            pe @ InsertError::Unrolled {
-                why: RollWhy::Chain,
-                ..
-            },
-        ),
-        Err(
-            se @ InsertError::Unrolled {
-                why: RollWhy::Chain,
-                ..
-            },
-        ),
-    ) = (&p, &s)
-    else {
-        panic!("not both the chain's refusal: {p:?} / {s:?}");
+    let oblong = Placed {
+        w: 13.0,
+        d: 10.0,
+        rise: 5.0,
+        sink: 2.0,
+        turn: quarter,
     };
-    assert_eq!(format!("{pe:?}"), format!("{se:?}"));
-    assert_ne!(pe.kind(), ErrorKind::Defect, "{pe:?}");
+    let cases = [
+        (square(-1e-3), 1.0, TRUTH_6),
+        (square(1e-3), 1.0, TRUTH_6),
+        (oblong, 3.0, 4_875.831_431_947_879),
+    ];
+    for (b, radius, truth) in &cases {
+        let off = format!("w {} d {} turn {}", b.w, b.d, b.turn);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = joined(b, proofs);
+            let picked = edges(&body, b, true);
+            for reversed in [false, true] {
+                let mut picked = picked.clone();
+                if reversed {
+                    picked.reverse();
+                }
+                let asks: Vec<BlendAsk> = picked
+                    .iter()
+                    .map(|&e| BlendAsk {
+                        edges: vec![e],
+                        size: Size::Radius(mm(*radius)),
+                        section: Section::Circle,
+                    })
+                    .collect();
+                let what = format!("{off} {proofs:?} reversed {reversed}");
+                let got = with_cx(proofs, |cx| {
+                    blend_with(&body, &asks, &BlendOptions::default(), cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"))
+                });
+                let out = &got.done.body;
+                let found = with_cx(proofs, |cx| scx_check::check(out, cx, Scope::Full).unwrap());
+                assert!(
+                    found.list.is_empty() && found.undecided.is_empty(),
+                    "{what}: {found:?}"
+                );
+                near(vol(out), *truth, ANALYTIC, &what);
+                assert_eq!(
+                    (
+                        out.faces().count(),
+                        out.edges().count(),
+                        out.vertices().count()
+                    ),
+                    (27, 58, 32),
+                    "{what}"
+                );
+                let plan = scx_blend::plan(
+                    &body,
+                    &asks,
+                    body.resolution().approx(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(!got.made.is_empty(), "{what}");
+                for m in &got.made {
+                    assert_eq!(
+                        asks[m.ask()].edges,
+                        vec![m.edge()],
+                        "{what}: face {:?} names edge {:?} under ask {}",
+                        m.face(),
+                        m.edge(),
+                        m.ask()
+                    );
+                    let chain = plan
+                        .chains()
+                        .get(m.chain())
+                        .unwrap_or_else(|| panic!("{what}: face {:?} no chain", m.face()));
+                    assert!(
+                        chain.chain().links().iter().any(|l| l.edge() == m.edge()),
+                        "{what}: face {:?} chain {} lacks edge {:?}",
+                        m.face(),
+                        m.chain(),
+                        m.edge()
+                    );
+                }
+                let unhonoured: Vec<_> = got
+                    .done
+                    .report
+                    .warnings
+                    .iter()
+                    .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+                    .collect();
+                assert!(unhonoured.is_empty(), "{what}: {unhonoured:?}");
+            }
+        }
+    }
+}
+
+/// Row `PF6331` (Brett's case-lab report a5f7a74a, `sphere_box` point
+/// `edges_all_seam_in_setback_wd`): a 13 x 10 box, rise 5, sink 2, turned 45 degrees, every
+/// edge rounded 3. The box is not square, so at 45 degrees the seam misses the corner: it
+/// crosses the -d side's junction edge 1.5 from the corner, inside the upright round's setback
+/// (3), leaving a short link there. The corner rolls as `PF6274`'s does a hair off the turn.
+/// Truth 4875.831431947879: the closing of the sphere and the opened box (the 10 mm box's
+/// derivation with the sides' half-widths 6.5 and 5, Gauss-Legendre 24, 48 and 64 points
+/// agreeing to 1e-12). Before `PF6274` scx refused (`blend_corner_solve`); the pin refuses
+/// (`BlendFailed`, bug:pin-sphere-box-mixed-corner-not-rolled). 27 faces, 58 edges and 32
+/// vertices: the 26 smooth faces with the sphere's face parted by the seam's own vertex on the
+/// rail, as off the turn at the 6 mm box.
+#[test]
+fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
+    const TRUTH: f64 = 4_875.831_431_947_879;
+    let b = Placed {
+        w: 13.0,
+        d: 10.0,
+        rise: 5.0,
+        sink: 2.0,
+        turn: std::f64::consts::FRAC_PI_4,
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let out = rounded(&b, 3.0, true, proofs);
+        let v = vol(&out);
+        let what = format!("{proofs:?}");
+        same_solid(v, TRUTH, 300.0);
+        near(v, TRUTH, ANALYTIC, &what);
+        assert_eq!(
+            (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count()
+            ),
+            (27, 58, 32),
+            "{what}"
+        );
+    }
 }
 
 /// Brett's point's NURBS twin rounded with geometry promotion disabled (row `PF6194`): no
@@ -462,6 +618,7 @@ fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
     for turn in [0.0, std::f64::consts::FRAC_PI_4] {
         let b = Placed {
             w: 6.0,
+            d: 6.0,
             rise: 3.0,
             sink: 1.0,
             turn,

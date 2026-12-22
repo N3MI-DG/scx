@@ -1248,18 +1248,18 @@ pub(crate) fn fades(
     Ok(found.map(|_| middle))
 }
 
-/// Whether a held chamfer's chain bends in the section (rows `PF4992`, `PF5145`): where a face
-/// of some link bends in the plane square to its edge at the link's middle
+/// Whether a held chamfer's chain bends in the section (rows `PF4992`, `PF5145`): where the
+/// faces of some link are not proved straight in the plane square to its edge all along it
 /// ([`crate::chamfer_section::held_from_edge`]), a chamfer held at every station along the
 /// chain is held from the edge on every link, so the links' sections are one law where a rail
 /// crosses a smooth seam at a joint.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChainBend {
-    /// No link's face bends: setbacks and the edge hold the same feet.
+    /// Every link's faces are proved straight: setbacks and the edge hold the same feet.
     Straight,
-    /// Some link's face bends.
+    /// Some link's face bends, or is not proved straight.
     Bends,
-    /// Some link's face bends and the chain's planar wedges differ (`conflicting` on its
+    /// Some link's face bends (or is not proved straight) and the chain's planar wedges differ (`conflicting` on its
     /// other links): the whole chain is held.
     BendsConflicting,
 }
@@ -1297,8 +1297,8 @@ pub(crate) struct Measured {
     pub(crate) holds: bool,
     /// Both its faces are planes.
     pub(crate) between_planes: bool,
-    /// Whether a face of some link of the chain bends in the plane square to its edge at the
-    /// link's middle, and whether the chain's planar wedges conflict (rows `PF4992`,
+    /// Whether a face of some link of the chain bends in the plane square to its edge, or is
+    /// not proved straight there, and whether the chain's planar wedges conflict (rows `PF4992`,
     /// `PF5145`).
     pub(crate) chain_bend: ChainBend,
     /// Its chamfer measured on its faces' curves, where its chain takes that (row `PF2094`,
@@ -1388,12 +1388,11 @@ pub(crate) fn measure_chain(
             }
         }
     }
-    // read once per chain from the links' readings (row PF5145)
-    let chain_bends = links.iter().zip(&own).any(|(link, (reading, _))| {
-        reading.as_ref().is_ok_and(|r| {
-            crate::chamfer_section::held_from_edge(body, link.edge(), r).unwrap_or(false)
-        })
-    });
+    // chosen from the links' faces and edges, not from their readings: a reading a stop or a
+    // spent budget cut short says nothing of the law (row PF5145, t2 1221zzTB)
+    let chain_bends = links
+        .iter()
+        .any(|link| crate::chamfer_section::held_from_edge(body, link.edge()));
     let chain_bend = match (chain_bends, conflict) {
         (false, _) => ChainBend::Straight,
         (true, false) => ChainBend::Bends,

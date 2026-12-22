@@ -21,8 +21,9 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    DraftMiss, End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
-    SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends, loft_strip_without_area,
+    DraftMiss, End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftSheet,
+    MAX_SECTION_CURVES, Section, SectionCurve, SectionPoint, loft, loft_open, loft_sheet,
+    loft_sheet_with_ends, loft_strip_without_area, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, Span};
 use scx_mass::{RelAccuracy, area};
@@ -675,6 +676,213 @@ fn a_sheet_whose_last_section_is_its_first_closes() {
     let round = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)].map(bead);
     held(&round, 1, ([16, 32, 16], 0), 16, 927.0580079512688);
     held(&round, 3, ([4, 8, 4], 0), 0, 1227.5920736758562);
+}
+
+/// The walls alone of the loft through `sections`: counts, plane walls and area, Full clean, and
+/// no caps.
+#[track_caller]
+fn walls_alone(sections: &[Section], want: ([usize; 3], usize), flat: usize, a: f64) {
+    let cx = &mut PlainCx::new();
+    let m = loft_uncapped(sections, &Loft::new(), &mut cx.cx(&Document::default())).unwrap();
+    clean(&m.body, Scope::Full);
+    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    assert_eq!(m.faces.walls.len(), want.0[0]);
+    assert_eq!(counts(&m.body), want);
+    assert_eq!(planes(&m.body), flat);
+    near(area_of(&m.body), a, 1e-9);
+}
+
+/// `points` joined round, on the plane through `origin` with normal `z` and x axis `x`.
+fn outline(origin: P, z: P, x: P, points: [[f64; 2]; 4]) -> Section {
+    let v = |a: P| Vec3::new(a[0], a[1], a[2]);
+    let at = points.map(|[x, y]| Point2::new(x, y));
+    let sides = (0..4).map(|i| Segment::line(at[i], at[(i + 1) % 4]));
+    Section::new(
+        Frame::new(p(origin), v(z), v(x)).unwrap(),
+        sides.collect::<Vec<_>>(),
+    )
+}
+
+/// The area swept by a profile in the plane of an axis, given by its distance `r` from the axis
+/// and height as `[r, dr, dh]` at `m` even steps round it, carried round by the cubic through
+/// (1, 0), (0, 1), (-1, 0), (0, -1) and (1, 0) at even parameters (its one inner knot at the
+/// middle). About the middle that cubic is `(-1 + 24t^2 - 32|t|^3, -16t/3 + 64t^3/3)`. Read by
+/// Simpson's rule along it and the periodic rule round the profile, apart from the kernel.
+fn carried_round(m: u32, profile: impl Fn(f64) -> [f64; 3]) -> f64 {
+    let half = 400_u32;
+    let step = 0.5 / f64::from(half);
+    let mut sum = 0.0;
+    for i in 0..m {
+        let [r, dr, dh] = profile(TAU * f64::from(i) / f64::from(m));
+        for j in 0..=half {
+            let t = step * f64::from(j);
+            let (x, y) = (
+                -1.0 + 24.0 * t * t - 32.0 * t * t * t,
+                -16.0 / 3.0 * t + 64.0 / 3.0 * t * t * t,
+            );
+            let (dx, dy) = (48.0 * t - 96.0 * t * t, -16.0 / 3.0 + 64.0 * t * t);
+            let weight = match j {
+                0 => 1.0,
+                j if j == half => 1.0,
+                j if j % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            let along = dx * dx + dy * dy;
+            let across = x * dy - y * dx;
+            sum += weight * r * (dh * dh * along + dr * dr * across * across).sqrt();
+        }
+    }
+    // both halves of the cubic, and the profile's step
+    2.0 * sum * step / 3.0 * TAU / f64::from(m)
+}
+
+/// PF5099: a surface loft round a ring of closed sections and back to the first (SolidCraft's
+/// `copies_of_a_closed_surface_loft_stay_surface_bodies`) has no free edge. A circle of radius 3
+/// carried round Z at radius 20 is one wall with its two seams, its area read apart from the
+/// kernel ([`carried_round`]); the square of [`a_sheet_whose_last_section_is_its_first_closes`]
+/// has the area found there curve by curve.
+#[test]
+fn walls_alone_round_a_ring_of_sections_close_on_the_first() {
+    let turns = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+    let circles = turns.map(|(c, s)| {
+        let frame = Frame::new(
+            Point3::new(20.0 * c, 20.0 * s, 0.0),
+            Vec3::new(s, -c, 0.0),
+            Vec3::new(c, s, 0.0),
+        );
+        let ring = Segment::circle(Point2::new(0.0, 0.0), 3.0, Sense::Forward);
+        Section::new(frame.unwrap(), vec![ring])
+    });
+    let cx = &mut PlainCx::new();
+    let m = loft_uncapped(&circles, &Loft::new(), &mut cx.cx(&Document::default())).unwrap();
+    clean(&m.body, Scope::Full);
+    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    assert_eq!(counts(&m.body), ([1, 2, 1], 0));
+    let bead = |u: f64| {
+        let (s, c) = (fmath::sin(u), fmath::cos(u));
+        [20.0 + 3.0 * c, -3.0 * s, 3.0 * c]
+    };
+    near(area_of(&m.body), carried_round(64, bead), 1e-9);
+
+    let squares = turns.map(|(c, s)| {
+        let corners = [[10.0, 0.0], [14.0, 0.0], [14.0, 4.0], [10.0, 4.0]];
+        outline([0.0; 3], [-s, 0.0, c], [c, 0.0, s], corners)
+    });
+    walls_alone(&squares, ([4, 8, 4], 0), 0, 1227.5920736758562);
+}
+
+/// PF5099: walls alone between two sections stay open at both: a frustum's four plane walls,
+/// and between two 20 x 10 rectangles that share a long side, the second turned 45 degrees
+/// about it, the three walls left (the shared side's has no area and leaves no edge there).
+#[test]
+fn walls_alone_of_two_sections_are_open_at_both() {
+    let square = |s: f64| [[-s, -s], [s, -s], [s, s], [-s, s]];
+    let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let frustum = [
+        outline([0.0; 3], up, x, square(5.0)),
+        outline([0.0, 0.0, 4.0], up, x, square(3.0)),
+    ];
+    walls_alone(&frustum, ([4, 12, 8], 8), 4, 4.0 * 8.0 * 20f64.sqrt());
+
+    let page = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]];
+    let (s, c) = (fmath::sin(PI / 4.0), fmath::cos(PI / 4.0));
+    let turned = [0.0, -s, c];
+    let walls = 100.0 * s + 400.0 * fmath::sin(PI / 8.0);
+    // Drawn from each corner in turn, so the wall left out is the first, the last or between.
+    for from in 0..4 {
+        let page: [[f64; 2]; 4] = core::array::from_fn(|i| page[(i + from) % 4]);
+        let book = [
+            outline([0.0; 3], up, x, page),
+            outline([0.0; 3], turned, x, page),
+        ];
+        walls_alone(&book, ([3, 8, 6], 6), 3, walls);
+        let shared = (4 - from) % 4;
+        let at = [[0.0, 1.0, 0.0], [0.0, c, s]]
+            .map(|y| page.map(|[a, b]| Point3::new(a + b * y[0], b * y[1], b * y[2])));
+        let doc = Document::default();
+        let cx = &mut PlainCx::new();
+        let sheet = loft_uncapped(&book, &Loft::new(), &mut cx.cx(&doc)).unwrap();
+        assert!(sheet.faces.collapsed.is_empty());
+        sources_are_under_their_faces(&sheet, &at, shared);
+        // The solid leaves the same wall out, and keeps the edge its caps share.
+        let solid = loft(&book, &Loft::new(), &mut cx.cx(&doc)).unwrap();
+        assert_eq!(solid.faces.collapsed.len(), 1);
+        sources_are_under_their_faces(&solid, &at, shared);
+    }
+}
+
+/// Each wall of `m` names one segment of each section, the one it has both ends of (`at`: each
+/// section's corners, segment `i` from corner `i` to the next), and no wall names `shared`.
+#[track_caller]
+fn sources_are_under_their_faces(m: &Made<LoftFaces>, at: &[[Point3; 4]; 2], shared: usize) {
+    assert_eq!(m.faces.sources.len(), 2);
+    for (sources, at) in m.faces.sources.iter().zip(at) {
+        assert_eq!(sources.len(), m.faces.walls.len());
+        let mut named = vec![shared];
+        for (&f, source) in m.faces.walls.iter().zip(sources) {
+            let &[i] = &source[..] else {
+                panic!("{source:?}");
+            };
+            let corners: Vec<Point3> = m
+                .body
+                .face(f)
+                .unwrap()
+                .uses()
+                .map(|u| u.start().point())
+                .collect();
+            for q in [at[i], at[(i + 1) % 4]] {
+                assert!(
+                    corners.iter().any(|c| c.distance(q) < 1e-9),
+                    "face {f:?}, segment {i}: {corners:?}"
+                );
+            }
+            named.push(i);
+        }
+        named.sort_unstable();
+        assert_eq!(named, [0, 1, 2, 3]);
+    }
+}
+
+/// PF5099: walls alone that cross themselves are refused, not written. Two squares, the second
+/// tilted 0.2 about x (parallel planes are refused before, `WallsFold`), the first's first corner
+/// held to the second's third: the wall between the sides along x is flat, and its two sides
+/// across run through each other. With the squares alike the bow tie's two halves cancel, so it
+/// has no area either.
+#[test]
+fn walls_alone_that_cross_are_refused() {
+    let square = |s: f64| [[-s, -s], [s, -s], [s, s], [-s, s]];
+    let tilt = [0.0, -fmath::sin(0.2), fmath::cos(0.2)];
+    let x = [1.0, 0.0, 0.0];
+    let corner = |segment: usize| SectionPoint {
+        segment,
+        fraction: 0.0,
+    };
+    let how = Loft::new().with_connectors(vec![vec![corner(0), corner(2)]]);
+    for second in [3.0, 5.0] {
+        let sections = [
+            outline([0.0; 3], [0.0, 0.0, 1.0], x, square(5.0)),
+            outline([0.0, 0.0, 10.0], tilt, x, square(second)),
+        ];
+        let cx = &mut PlainCx::new();
+        let doc = Document::default();
+        // Paired by their nearest corners the same squares build.
+        clean(
+            &loft_uncapped(&sections, &Loft::new(), &mut cx.cx(&doc))
+                .unwrap()
+                .body,
+            Scope::Full,
+        );
+        let e = loft_uncapped(&sections, &how, &mut cx.cx(&doc)).map(|m| counts(&m.body));
+        assert!(
+            matches!(
+                e,
+                Err(MakeError::Loft(LoftError::Refused(
+                    LoftRefusal::Folded { .. }
+                )))
+            ),
+            "{second}: {e:?}"
+        );
+    }
 }
 
 /// The control points of #23056's two ellipses (the spline the pin's thickening tests loft).
