@@ -2300,7 +2300,7 @@ fn a_ball_whose_parameter_runs_out_stops_at_its_own_reach() {
         );
     }
     let limit = limit_at(PI / 3.0);
-    for d in [1.0, 1.7, 0.999 * limit] {
+    for d in [1.0, 1.7, 0.999 * limit, 0.9997 * limit, 0.9999 * limit] {
         let out = grow(d).unwrap_or_else(|err| panic!("{d}: {err:?}"));
         let want = was + 16.0 * PI / 3.0 * fmath::sin(d / 4.0);
         assert!((total_area(&out.body) - want).abs() < 1e-5, "{d}");

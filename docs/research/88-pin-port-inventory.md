@@ -147376,7 +147376,9 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):
   `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
-  stations, measured, and no promise that every shorter distance builds: 0.999 of it is tested to build; from 0.9997 on it is refused as `TooFar`, with no distance named (PF6935: the box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, and the settled geodesics of the offset leave it by 1e-7 to 2e-5 mm). It is named only by a look at the sides
+  stations, measured, and no promise that every shorter distance builds: 0.9999 of it is tested to build (PF6935). The box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, while the offset's
+  own geodesics are settled: before the search answers, a geodesic that ends nearer a side than that is settled too
+  (`settled_way`) and the search goes on by it. Before, the offset left the box by 1e-7 to 2e-5 mm from 0.9997 of the limit on and was refused as `TooFar`. The reach is named only by a look at the sides
   after which a further move took no geodesic on. Where the moves run out first (`MOVES`), or the next box is past the
   numbers there are while a geodesic still leaves, the search has no answer (`HoldError::Unsettled`) and no distance is
   named. Where the moved edge has

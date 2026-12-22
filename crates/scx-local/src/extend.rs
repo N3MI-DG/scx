@@ -236,8 +236,7 @@ pub enum ExtendRefusal {
     TooFar(EdgeId),
     /// The edge's surface, continued as itself, ends before the edge is moved that far all along
     /// it. `reach`: how far the surface goes past the edge, the least over the edge's stations (not
-    /// its middle's), measured. It is no promise that every shorter distance builds: one just
-    /// short of it may still be refused (row `PF6935`). The limit is the net's parametrisation's: a conic's parameter reaches its
+    /// its middle's), measured. It is no promise that every shorter distance builds. The limit is the net's parametrisation's: a conic's parameter reaches its
     /// infinity where its weights put it, so two nets of one ball may stop at different
     /// distances.
     SurfaceEnds {
