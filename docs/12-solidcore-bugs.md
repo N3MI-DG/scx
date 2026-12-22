@@ -160,6 +160,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Files in and out**
 
+- [`wide-lune-with-a-reversed-bound-read-narrow`](#wide-lune-with-a-reversed-bound-read-narrow): a half vase wider than half a turn whose curved face has its bound the wrong way round is read as the rest of the turn.
+- [`contradictory-lune-read-the-near-way`](#contradictory-lune-read-the-near-way): a half vase one of whose flats has its bound the wrong way round is read the nearest way round.
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
 - [`step-pmi-applies-to-star`](#step-pmi-applies-to-star): a STEP export writes `*` for a datum size's `applies_to`, an explicit attribute, so the size says it applies to nothing.
 - [`step-pmi-datum-name`](#step-pmi-datum-name): a STEP export writes a datum's letters as its name, which AP242 requires empty.
@@ -5647,6 +5649,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none for the pin (scx right where it builds). Evidence: scx-offset `tests/thicken_past_bend.rs` `a_cylinder_sector_thickened_to_nearly_its_axis_keeps_its_angle`.
 - Seen: pin 64e7045992.
 
+### `wide-lune-with-a-reversed-bound-read-narrow`
+
+**A wrong solid from a file with one slip (pin #34147): a half vase between two poles, wider than half a turn, whose curved face alone has its bound written the wrong way round.** solidcore reads the rest of the turn, a valid body, and says nothing.
+- Input (plain values, scx-step `tp_step.rs` `vase`, fault `Loop`): the vase of `contradictory-lune-read-the-near-way` below, 4.7 rad wide, both flats right, the curved face's FACE_OUTER_BOUND orientation `.F.`.
+- Truth: both flats, right by their own loops, have the solid on the wide side: 2700 / 7 x 4.7 = 1812.86 mm3.
+- solidcore (pin 4ea5c83307, run 12-22): 2700 / 7 x (2 pi - 4.7) = 610.66 mm3, valid by its own check, no note. `settle_lunes` confirms a lune only where all agrees, and reads any other the nearest way round.
+- scx (PF6038): 1812.86 mm3, the curved face turned over and noted; the same on the rational net and on a ball (`a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide`).
+- Row: none (scx right). Seen: pin 4ea5c83307.
+
 ### `contradictory-lune-read-the-near-way`
 
 **A differing answer on a file that contradicts itself (pin #34147, repin-c20): a half vase between two poles, 4.7 rad wide, whose near flat alone has its bound written the wrong way round.** solidcore settles nothing and reads the curved face the nearest way round, the rest of the turn; scx reads the width the curved face's own loop and the far flat give.
@@ -5654,7 +5665,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the file is inconsistent, so no single reading is forced. Two of the three faces (the curved face's loop and the far flat) agree on 4.7 rad, 2700 / 7 x 4.7 = 1812.86 mm3.
 - solidcore (pin da0f968e06, `a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`): 2700 / 7 x (2 pi - 4.7) = 610.66 mm3.
 - scx: 1812.86 mm3 (`a_face_between_two_poles_whose_neighbours_disagree_is_read_the_nearest_way_round`, the narrow 1.2 rad file reads the same way on both).
-- Row: none (a differing answer on purpose; the reversed-bound cases scx does get wrong are PF6038).
+- Row: none (a differing answer on purpose; a reversed bound on the curved face itself is read right since PF6038).
 - Seen: pin da0f968e06.
 
 ### `pin-chamfer-volume-changes-over-nurbs`

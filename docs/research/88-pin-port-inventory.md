@@ -146585,3 +146585,43 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   Prove and Sample, against the volume by hand and a clean Full check.
 - sampled: none. retries: none. slow-downs: one scan of a curve's cuts per oblique cut left on it
   past the reach, and of its two faces' uses where a true cut lies either side.
+
+
+## PF6038 as built (12-22): a face between two poles written the wrong way round
+
+- A face whose loop passes both poles of its surface is one of the two lunes between its meridians, and only the loop's way round says
+  which. A narrow one with its bound, or its `same_sense`, the wrong way round read as the rest of the turn, with no finding.
+- `scx_step::assemble::seam::lunes`, `Assembler::settle_lunes`, asks the faces beside it (the pin's `settle_lunes` and `lune_confirmed`,
+  #34147). It runs between the split at the poles and the seams. A face put right is noted (`Note::TurnedFace`): where its bound is
+  wrong the bound is turned, so nothing after it turns the shell.
+- A flat through the axis, right by its own loop and lying between the meridian and the axis, has the solid on one side. The lune on that
+  side is kept. One on the other side that runs the shared edge the same way as the flat has its bound wrong: it is the other lune. One
+  that runs the edge against the flat has two one-slip readings (its `same_sense` wrong, or the other lune written inside out): the
+  narrower is taken, as the pin takes it, and noted whether or not that turns the face (`Note::NarrowerLune`).
+- In a cavity or a sheet, and beside a flat past the axis or a face of the same surface, only the way the edge is run speaks: one run
+  the same way by both leaves both readings open, and the narrower is taken and noted.
+- A flat wrong by its own loop has no say beside one that is right. Where none is right: a sheet's lune stands, and so does one in a
+  closed shell that runs the edge as the flat does (the flat's own bound, turned, puts that right); a closed shell whose faces run their
+  edges against each other all the same has every loop wrong or every flat's `same_sense`, and the narrower is taken and noted, unless
+  the flats' normals agree with the lune.
+- Run on the pin (4ea5c83307): 4.7 rad with `same_sense` wrong gives a body that fails its own check, no volume; scx reads 2 pi - 4.7 there.
+- Different on purpose: the pin reads every lune it cannot confirm the narrow way. scx keeps one that nothing speaks about, and reads a
+  wide one with its bound wrong as wide (`bug:wide-lune-with-a-reversed-bound-read-narrow`).
+- Route: the pin's, a decision before the seams, and nothing tried twice. The parity and volume passes that follow are unchanged.
+- tests: `a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over` and
+  `flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles` (ports, no longer ignored),
+  `a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide`,
+  `a_right_face_between_two_poles_keeps_its_width_on_every_wall`,
+  `a_wide_half_vase_that_is_a_narrow_one_inside_out_is_read_narrow`,
+  `a_half_vase_whose_flats_are_both_wrong_by_their_bounds_keeps_its_width`,
+  `a_half_vase_shaped_void_keeps_its_width_whatever_its_flats_bounds`,
+  `a_contradictory_half_vase_shaped_void_is_the_narrower_and_says_so`; each on a turned spline, its net run either way about (read as the revolution it is), that net stretched, either way (which stays a net), and a ball.
+  Sheets, on the ball: `a_flat_wrong_by_itself_turns_no_lune_of_a_sheet`,
+  `a_lune_of_a_sheet_against_a_right_flat_is_the_narrower_and_says_so`.
+- Proved, not sampled: each side of the lune lies in one half-plane through the axis, within the build's allowance, by the control
+  points of its edges over their intervals; both poles and that side lie on the flat's own plane, within the allowance less the rounding;
+  angles grow with `u` by construction on a ball and a revolution, and on a net by the turn of its middle parallel, each eighth of it in
+  a hull clear of the axis. A net's end row taken as a pole from samples (`Owed::SplinePoleSampled`) settles nothing
+  (`a_lune_to_a_pole_known_from_samples_is_not_settled`, asked of the assembler: a file with such a row waits for its pcurves). Where one is not proved the lune is not settled, and stands as written.
+- sampled: none.
+  retries: none. slow-downs: +0.15 % on right files (400 half vases in one file: 128.31 G to 128.50 G instructions). Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.
