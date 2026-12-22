@@ -22,7 +22,7 @@
 //!
 //! Not decided here: a skin that meets a cap between two sections (`super::slab` looks for it
 //! between parallel planes), and a skin that leaves a point two sections share between the
-//! places it is read at ([`collapsed`]). A sweep that marks its folds names the sections whose
+//! places it is read at ([`leaves`]). A sweep that marks its folds names the sections whose
 //! walls fold there ([`Loft::with_folds`](super::Loft::with_folds)); every other pair is read.
 
 use core::ops::Range;
