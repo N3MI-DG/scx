@@ -29,6 +29,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -224,6 +225,77 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
         (lo.y - 12.0).abs() < 1e-4 && (hi.y - 38.0).abs() < 1e-4 && (hi.x - 23.0).abs() < 1e-4,
         "{kept:?}"
     );
+}
+
+/// `body` moved by each of `by` in turn.
+fn moved(body: &Brep, by: &[Affine]) -> Brep {
+    let doc = Document::default();
+    by.iter().fold(body.clone(), |b, a| {
+        let mut draft = b.edit();
+        draft.transform(a, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    })
+}
+
+/// A turn moves the chamfer with its body (row `PF6215`, t2 1221zzWB). The law of a link is
+/// read from its faces' stored directions, square only where they are exactly so
+/// (`chamfer_section::straight_along`), and an oblique turn rounds those: a link may then be
+/// held from the edge instead of by its setbacks, whose feet are the same on faces straight in
+/// the section. So the body turned 37 degrees about (1, 2, 3), and turned and brought back,
+/// takes the 8 chamfer with the feet of [`the_toilet_rim_chamfer_is_8_from_the_rim`], and loses
+/// the same volume: 1455.323656, the block less the round and the hole 23154.281738 less the
+/// chamfered 21698.958082 (research 88, the section integral).
+#[test]
+fn the_toilet_rim_chamfer_turns_with_its_body() {
+    let (b, rim) = toilet();
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37_f64.to_radians(),
+    )
+    .unwrap();
+    let back = turn.inverse().unwrap();
+    let a = 2.0 * std::f64::consts::FRAC_PI_3 + 0.8;
+    let round = Point3::new(
+        10.0 + 10.0 * scx_num::fmath::cos(a),
+        25.0,
+        10.0 * scx_num::fmath::sin(a),
+    );
+    let feet = [
+        // on the hole's wall and on the round, from the rim's point at y = 25
+        Point3::new(5.0, 25.0, 75.0_f64.sqrt() - 8.0),
+        round,
+        // on the top, from the rim's far point
+        Point3::new(23.0, 25.0, 10.0),
+    ];
+    for (name, by) in [("turned", vec![turn]), ("returned", vec![turn, back])] {
+        let at = moved(&b, &by);
+        let (made, _) = blended(
+            &at,
+            &[BlendAsk {
+                edges: rim.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(8.0))),
+                section: Section::Chord,
+            }],
+        );
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+        assert!(report.list.is_empty(), "{name}: {:?}", report.list);
+        let removed = vol(&at) - vol(&made);
+        // as tight as the unturned chamfer's volume is held
+        assert!(
+            (removed - 1_455.323_656).abs() < 1e-3,
+            "{name}: removed {removed}"
+        );
+        for foot in feet {
+            let foot = by.iter().fold(foot, |p, a| a.apply(p));
+            let off = off_edges(&made, foot);
+            assert!(off < 1e-6, "{name}: {foot:?} {off}");
+        }
+    }
 }
 
 /// The faces of `body` on a 45 degree cone about the hole's axis, the vertical line through
