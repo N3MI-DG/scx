@@ -34,7 +34,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
 use scx_num::frame::Frame;
 use scx_num::units::Accuracy;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{RecognizeKinds, Surface};
 
 use super::{Feature, Hint, Near, SETTLED, project};
@@ -106,7 +106,7 @@ impl Ring {
         let w = p - self.centre;
         (w - self.axis * w.dot(self.axis))
             .normalized()
-            .map_or(self.across, |u| u.as_vec())
+            .map_or(self.across, UnitVec3::as_vec)
     }
 }
 
@@ -291,7 +291,7 @@ fn lowest(
         if tilt.length() * r.radius <= SETTLED * size {
             r.out(start)
         } else {
-            tilt.normalized().map_or(r.across, |u| u.as_vec())
+            tilt.normalized().map_or(r.across, UnitVec3::as_vec)
         }
     };
     match x {
