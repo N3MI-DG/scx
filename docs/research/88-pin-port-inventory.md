@@ -146674,8 +146674,17 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   10.5 7.5 G to 14.0 G Sample, 6.9 G to 14.8 G Prove. Nearly all of it is `wedge::keeps_side`, 1.3 G under Prove at 8, in the
   control hull of a charted curve (`OnChart::hull_local`, row PF6293). On a main before that row the same proof's whole cost was
   2 to 5.4 % of Prove; the change was not bisected.
+- PF6115's cost, as above: nothing on the analytic faces, nor on NURBS faces at 0.5, 8 and R 8 at 9 (under 0.3 %). Refused
+  before, now built from NURBS faces: 9.8 4.6 G to 12.1 G Sample, 10.4 6.1 G to 15.6 G, 10.5 6.1 G to 16.3 G, 12 6.1 G to
+  16.5 G; the analytic faces take 6.9, 14.0, 14.0 and 13.4 G.
 - Truths: a second section integrator, given with the pin's refusals in docs/12
   `rim-chamfer-past-the-wall-foot-refused`.
-- Not built: d 10 exactly (PF5548), the NURBS twin past the break-out, and R 8 where the foot crosses the round's
+- On NURBS faces (row PF6115) the same rim takes the same trim under Sample. The crease has no closed form for an
+  arc there and names the first face it reads (`RollWhy::NotPlane`), the wall or a link's other face as the edge's
+  uses are ordered; the route opened for neither, and now opens for a NURBS face of any link. The lab's twins at
+  9.8, 9.9, 10.2, 10.4, 10 pi / 3 and 10.5 build. Not built: a block met from the same three boxes in a
+  scx-blend test, holed then rounded, is refused at 9.8 under Sample too, by the trim (`RunsOff`, no sheet).
+  Why it differs from the lab's body is not known.
+- Not built: d 10 exactly (PF5548), and R 8 where the foot crosses the round's
   smooth seam onto the left face.
 - sampled: none new. retries: none.
