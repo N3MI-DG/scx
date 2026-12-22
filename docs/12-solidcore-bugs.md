@@ -5731,6 +5731,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5072): `scx_weld::JointRun::part` answers `RunPart::Nothing`, apart from `RunPart::Whole`.
 - Evidence: scx-weld `tests/joint_run.rs` `a_piece_is_all_some_or_none_of_the_run`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
 ### `dxf-arc-angles-not-modulo-a-turn`
 
 **SolidCraft's 3-D DXF reader draws an `ARC` from 0 to 810 degrees as a circle, and one from 0 to -450 as a quarter turn on the wrong side.**

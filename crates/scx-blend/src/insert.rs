@@ -11283,6 +11283,16 @@ fn once(
     if let Some(owed) = into_material(body, plan, asks, opts.wall_foot, budget, cx)? {
         cx.scratch.owe(owed, None);
     }
+    // a chamfer that fills the whole of a floor its body's outer wall closes round (row PF5114,
+    // the pin's `concave_blend_rims_of_face`), decided from its section before anything is
+    // built
+    // perf: PF5114: a concave straight chamfer reads its two faces' neighbours up to the first
+    // that differs; only beside a floor one cylinder closes, its section and the floor's rims
+    if let Some(overflow) = crate::crease::floor_gone(body, plan, asks, budget, cx)? {
+        let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
     // refused falls through to the routed path owing ScxRetry (RD72, `on_edge` module docs)
