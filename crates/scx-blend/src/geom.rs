@@ -943,8 +943,8 @@ pub enum FaceEnd {
 
 impl FaceEnd {
     /// Each face one of this end's cuts ran on past, with the box its surface was continued to
-    /// for it ([`Rib::grown`]).
-    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d)> {
+    /// for it ([`Rib::grown`]) and the cut.
+    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
         let cuts: Vec<(FaceId, &Rib)> = match self {
             Self::Cut { face, rib, .. } => vec![(*face, rib)],
             Self::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
@@ -976,7 +976,7 @@ impl FaceEnd {
             | Self::Valley { .. } => Vec::new(),
         };
         (cuts.into_iter())
-            .filter_map(|(f, rib)| rib.grown.map(|b| (f, b)))
+            .filter_map(|(f, rib)| rib.grown.map(|b| (f, b, rib)))
             .collect()
     }
 }

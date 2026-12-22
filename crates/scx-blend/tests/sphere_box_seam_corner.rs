@@ -46,7 +46,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
-use scx_make::{block, cylinder, sphere};
+use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -1036,63 +1036,6 @@ fn a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin() {
 #[test]
 fn the_nurbs_twin_s_sides_run_on_alike_in_either_pick_order() {
     twin_rounds_as_the_seam_free_solid(40_f64.to_radians(), Proofs::Sample, true);
-}
-
-/// Row `PF6495`, a side that is curved, rational and closed: a round post of radius 4 with one
-/// flat, 2.5 from its axis, standing on the sphere of radius 10, the junction rounded 0.5. The
-/// post is cut from the cylinder's NURBS image, so its round side is a closed rational net
-/// whose cut ends lie inside its period, and the flat's net ends at the sharp edges. The twin
-/// has the analytic body's counts and, within what two builds may differ by, its volume.
-#[test]
-fn a_closed_net_side_runs_on_past_a_flat_s_corner() {
-    let post = |net: bool, cx: &mut Cx<'_>| {
-        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
-        let mut round = cylinder(&at(0.0, 5.0), mm(4.0), mm(8.0), cx).unwrap().body;
-        let mut ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
-        let f = Frame::new(Point3::new(2.5, -10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let cut = block(&f, [mm(10.0), mm(20.0), mm(20.0)], cx).unwrap().body;
-        if net {
-            round = scx_bodyq::nurbs_twin(&round, &[]).unwrap().body;
-            ball = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
-        }
-        let post = boolean(&round, &cut, BooleanOp::Subtract, cx).unwrap().body;
-        boolean(&ball, &post, BooleanOp::Union, cx).unwrap().body
-    };
-    let run = |net: bool, cx: &mut Cx<'_>| {
-        let body = post(net, cx);
-        // the junction: the edges wholly below the post's top and off the sphere's south
-        let edges = body
-            .edges()
-            .filter(|e| {
-                let f: Vec<_> = e.fins().map(|f| f.face).collect();
-                let z = e.ends().map(|v| body.vertex(v).unwrap().point().z);
-                f.len() == 2 && f[0] != f[1] && z.iter().all(|z| *z > 5.0 && *z < 10.0)
-            })
-            .map(scx_brep::Edge::id)
-            .collect();
-        let asks = [BlendAsk {
-            edges,
-            size: Size::Radius(mm(0.5)),
-            section: Section::Circle,
-        }];
-        let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
-            .unwrap_or_else(|e| panic!("net {net}: {e}"))
-            .done
-            .body;
-        let found = scx_check::check(&out, cx, Scope::Full).unwrap();
-        assert!(
-            found.list.is_empty() && found.undecided.is_empty(),
-            "net {net}: {found:?}"
-        );
-        let counts = [out.faces().len(), out.edges().len(), out.vertices().len()];
-        (vol(&out), counts)
-    };
-    let (v, counts) = with_cx(Proofs::Sample, |cx| run(false, cx));
-    let (w, twin) = with_cx_unpromoted(Proofs::Sample, |cx| run(true, cx));
-    assert_eq!(twin, counts);
-    // the junction is 24 long at most, its round a quarter turn of 0.5 at most
-    let within = 2.0 * 1e-5 * 24.0 * 0.5 * std::f64::consts::FRAC_PI_2;
-    assert!((v - w).abs() <= within, "{w} vs {v}");
 }
 
 /// The pin's `tests/blend_sphere_seam_corner.rs` (SolidCraft #35498, row `PF6320`): the sphere

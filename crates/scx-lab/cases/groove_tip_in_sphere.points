@@ -364,8 +364,6 @@ point torus_tilt_chamfer_nurbs
   param zA 8.0
   pin {"area":13828.439763188397,"edges":12,"faces":5,"outcome":"valid","rank":4,"vertices":8,"volume":69058.67958660316}
   expect match
-  twin scx PF6548 faces:5/7 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point cyl_tip_1_2
   note Rod, slit 5 degrees at zA 6.15, chamfer 1.2 below s* = (10 + zA) tan 5 = 1.412942: the rails meet on x = 0 short of the far side; option F truth (zzME, tests/data/chamfer_wrap) 25082.417393. The pin builds 25102.076770 (about half the cut).

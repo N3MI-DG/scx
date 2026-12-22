@@ -20224,18 +20224,22 @@ impl Insert<'_> {
         all: &[Vec<BlendFace>],
         budget: &mut Budget,
     ) -> Result<Vec<FaceId>, InsertError> {
-        // each face, the box of its plain cuts, and with the gaps' cuts
-        let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, bool)> = Vec::new();
+        // each face, the box of its plain cuts, that with the gaps' cuts, and where the gaps lie
+        let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, Vec<Extent2d>)> = Vec::new();
         for end in all.iter().flatten().flat_map(BlendFace::ends) {
-            let gap = matches!(
-                end,
+            let gap = match end {
                 FaceEnd::SideCut {
-                    gap: Some(SideGap::Patch { .. }),
+                    gap: Some(SideGap::Patch { at }),
                     ..
-                }
-            );
-            for (face, b) in end.run_ons() {
-                let plain = (!gap).then_some(b);
+                } => Some(*at),
+                _ => None,
+            };
+            for (face, b, cut) in end.run_ons() {
+                let strip = match gap {
+                    Some(at) => Some(self.gap_box(face, at, cut, b, budget)?),
+                    None => None,
+                };
+                let plain = gap.is_none().then_some(b);
                 match asked.iter_mut().find(|x| x.0 == face) {
                     Some((_, own, whole, gaps)) => {
                         *own = match (*own, plain) {
@@ -20243,9 +20247,9 @@ impl Insert<'_> {
                             (x, y) => x.or(y),
                         };
                         *whole = whole.union(b);
-                        *gaps |= gap;
+                        gaps.extend(strip);
                     }
-                    None => asked.push((face, plain, b, gap)),
+                    None => asked.push((face, plain, b, strip.into_iter().collect())),
                 }
             }
         }
@@ -20254,7 +20258,7 @@ impl Insert<'_> {
             if !self.past.contains(&face) {
                 self.past.push(face);
             }
-            let to = if gaps && !self.runs_on(face, whole, budget)? {
+            let to = if !gaps.is_empty() && !self.runs_on(face, whole, &gaps, budget)? {
                 keep.push(face);
                 plain
             } else {
@@ -20267,15 +20271,50 @@ impl Insert<'_> {
         Ok(keep)
     }
 
+    /// Where a bevel gap lies on `face`'s surface continued over `to`: the box of the gap's three
+    /// corners and its `cut` there, the cut's two ends and `at`, the rail's end on the sharp edge,
+    /// and as much again on every side for the bow of the rail between `at` and the cut. The
+    /// whole of `to` where the cut has no curve there or `at` has no foot.
+    fn gap_box(
+        &self,
+        face: FaceId,
+        at: Point3,
+        cut: &Rib,
+        to: Extent2d,
+        budget: &mut Budget,
+    ) -> Result<Extent2d, InsertError> {
+        let bad = InsertError::Loop { face };
+        let own = &self.draft.face(face).ok_or(bad)?.record().surface;
+        let foot = match own.invert(at, None, None, budget, self.stop) {
+            Ok(i) => i.into_foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(to),
+        };
+        let Some(on) = cut.on_face() else {
+            return Ok(to);
+        };
+        let b = on.enclose_over(cut.over().min(), cut.over().max());
+        let (x0, x1) = (b.x.lo.min(foot.x), b.x.hi.max(foot.x));
+        let (y0, y1) = (b.y.lo.min(foot.y), b.y.hi.max(foot.y));
+        let by = (x1 - x0).max(y1 - y0);
+        Ok(Extent2d::from_bounds(x0 - by, y0 - by, x1 + by, y1 + by)
+            .and_then(|x| x.intersect(to))
+            .unwrap_or(to))
+    }
+
     /// Whether side face `face`'s surface continued over `to` is one regular piece with it: the
     /// continuation exists over the box whole (a rational net's weights stay positive, a closed
     /// direction is not passed twice) and its normal is proved nonzero at every point past the
-    /// old domain, so it neither folds nor comes to a point there.
+    /// old domain within the boxes `gaps` holds ([`Self::gap_box`]), so the strips the side takes in
+    /// neither fold nor come to a point. `to` is padded wide of them (ten times the gap, the
+    /// pin's), and may reach a cone's apex the strips are far from.
     // perf: one continuation and one normal search over its new spans, only at a bevel gap
     fn runs_on(
         &self,
         face: FaceId,
         to: Extent2d,
+        gaps: &[Extent2d],
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
         let bad = InsertError::Loop { face };
@@ -20296,12 +20335,15 @@ impl Insert<'_> {
             _ => true,
         };
         let mut old = |r: Extent2d| within(d.u, r.x_interval()) && within(d.v, r.y_interval());
-        match (wide.surface).normal_proved_over(to, &mut old, budget, self.stop) {
-            Ok(proved) => Ok(proved),
-            Err(SurfaceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
-            Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
-            Err(_) => Ok(false),
+        for &strip in gaps {
+            match (wide.surface).normal_proved_over(strip, &mut old, budget, self.stop) {
+                Ok(true) => {}
+                Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                Ok(false) | Err(_) => return Ok(false),
+            }
         }
+        Ok(true)
     }
 
     /// Continues `face`'s own surface over `to` and every box it was grown to before.
