@@ -123,7 +123,7 @@ use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Sampled, Taken, Work, absent, closure,
     is_analytic, run_holding, uses_within,
 };
-use crate::turns::{from_on, holds_step, param_tol, past};
+use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 
 pub(crate) mod extended;
@@ -4466,7 +4466,7 @@ fn open_arc(
     }
     let (stops, starts) = if a_stops { (ia, ib) } else { (ib, ia) };
     Ok(
-        arc_between(ca, &stops, &starts, tol).map(|(ivl, turns)| OpenArc {
+        arc_between(ca, &stops, &starts, tol)?.map(|(ivl, turns)| OpenArc {
             curve: ca,
             ivl,
             flip: !a_stops,
@@ -4477,25 +4477,26 @@ fn open_arc(
 
 /// The range of periodic `c` from where `stops` ends on to where `starts` begins, and how far
 /// past that beginning it is written: whole periods. `None` for a curve with no period, an arc
-/// that is empty or a whole turn to `tol`, and ranges so many turns from zero that their parameters
+/// no longer than `tol` or short of a whole turn by no more, and ranges so many turns from zero that their parameters
 /// cannot hold a step of `tol`.
 fn arc_between(
     c: &Curve,
     stops: &Extent1d,
     starts: &Extent1d,
     tol: f64,
-) -> Option<(Extent1d, f64)> {
-    let per = c.domain().period()?;
+) -> Result<Option<(Extent1d, f64)>, CurveError> {
+    let Some(per) = c.domain().period() else {
+        return Ok(None);
+    };
     if ![stops, starts].iter().all(|i| holds_step(c, i, tol)) {
-        return None;
+        return Ok(None);
     }
     let (stop, start) = (stops.max(), starts.min());
     let end = from_on(start, stop, per);
-    Extent1d::new(stop, end)
-        .filter(|i| {
-            i.length() > param_tol(c, stop, tol) && i.length() < per - param_tol(c, start, tol)
-        })
-        .map(|ivl| (ivl, end - start))
+    if negligible(c, stop, end, tol)? || whole_turn(c, stop, end, per, tol)? {
+        return Ok(None);
+    }
+    Ok(Extent1d::new(stop, end).map(|ivl| (ivl, end - start)))
 }
 
 /// The closed piece nearest `at`.

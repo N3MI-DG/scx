@@ -143807,10 +143807,16 @@ Retries: none.
   `extend.rs`, two in `delete.rs`, two in `replace.rs`.
 - Where a loop starts from an edge's own range (`Grow::grown_round`, `delete::arc_between`) and that range cannot hold a
   step of the tolerance at both its ends, each by the curve's own speed there (an ellipse's differ), the edge is not taken: `ExtendUnsupported::Curve`, and no open arc for the mouth. A mate that
-  trims the edge back asks the same first. An open arc no longer than the tolerance, or short of the turn by no more, is none. The other loops
+  trims the edge back asks the same first. An open arc no longer than the tolerance, or short of the turn by no more, is none.
+  Both are told by the arc's own length (`turns::negligible`: ends farther apart than the tolerance settle it, else
+  `Curve::length_at_most`; what that does not settle is given), and so is the turn `grown_round` refuses
+  (`turns::whole_turn`). The tolerance over the speed at one end took an arc of 3.36e-5 at the tip of the ellipse
+  `(100 cos t, 0.01 sin t)` for less than 1e-5. This is the modelling tolerance between two existing edges: it declines to
+  supply a missing piece and never makes a full circle. It says nothing about an import's written angles (D101). The other loops
   in `delete.rs` and `replace.rs` start from a foot on the same curve, within a turn already; they changed for one rule only.
 - tests: `turns.rs` (five periods: the written ends and the parameters next to them, shifts to 1e300 both ways with their
   phase, an ellipse from its slow tip to its fast quarter); `an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at` (a million turns
-  both ways, the pieces past the seam taken back, the ranges the other way round, empty and whole arcs, and none at 1e17); `tests/extend.rs`: parallels across their seam in both senses, and two picks that
+  both ways, the pieces past the seam taken back, the ranges the other way round, empty and whole arcs, and none at 1e17); `an_open_arc_at_an_ellipse_tip_is_told_by_its_length` and `a_turn_is_whole_by_the_length_it_leaves` (the arc and what it leaves of the turn, both ways round, each side of the tolerance, up to a thousand turns off; a written full turn a million off); `tests/extend.rs`: parallels across their seam in both senses, and two picks that
   meet at a pole or an apex, which scx refuses and the pin builds one after the other (PF6644).
-- sampled: none. retries: none. slow-downs: none by count (a division for a loop of one or two steps), not measured.
+- sampled: none. retries: none. slow-downs: a division for a loop of one or two steps, and the arc's length (at most 64 pieces) where its ends lie within the
+  tolerance; not measured.

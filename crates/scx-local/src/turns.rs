@@ -5,7 +5,7 @@
 //! other is where the sum rounds to. A parameter in the turn keeps its bits; one on a written
 //! end the turn leaves out goes to the other; any other lands inside, however far off it is.
 
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
 
@@ -60,6 +60,43 @@ pub(crate) fn holds_step(curve: &Curve, over: &Extent1d, tol: f64) -> bool {
         let eps = param_tol(curve, t, tol);
         t + eps > t && t - eps < t
     })
+}
+
+/// The pieces an arc's length is cut into at most, to tell it from the tolerance: one so near
+/// it that these do not settle it is taken as longer.
+const ARC_PIECES: usize = 64;
+
+/// Whether `curve` from `from` on to `to`, at most a turn, is no longer than `tol`: proved so by
+/// its own length, not by its speed at an end, which near an ellipse's tip is far below the
+/// speed a little on. Ends farther apart than `tol` settle it at once.
+///
+/// # Errors
+///
+/// As [`Curve::length_at_most`].
+pub(crate) fn negligible(curve: &Curve, from: f64, to: f64, tol: f64) -> Result<bool, CurveError> {
+    let Some(arc) = Extent1d::new(from, to).filter(|i| i.length() > 0.0) else {
+        return Ok(true);
+    };
+    if curve.point(from).distance(curve.point(to)) > tol {
+        return Ok(false);
+    }
+    Ok(curve.length_at_most(arc, tol, ARC_PIECES)? == Some(true))
+}
+
+/// Whether closed `curve` of period `per` from `from` on to `to`, past it, is its whole turn or
+/// leaves no more than `tol` of it ([`negligible`]).
+///
+/// # Errors
+///
+/// As [`negligible`].
+pub(crate) fn whole_turn(
+    curve: &Curve,
+    from: f64,
+    to: f64,
+    per: f64,
+    tol: f64,
+) -> Result<bool, CurveError> {
+    negligible(curve, to, from + per, tol)
 }
 
 /// `tol` as a step of `curve`'s parameter at `t`.
@@ -203,5 +240,25 @@ mod tests {
         assert!(!holds_step(&e, &over(-FRAC_PI_2, 0.0), 1e-5));
         let home = Extent1d::new(0.0, FRAC_PI_2).unwrap();
         assert!(holds_step(&e, &home, 1e-5));
+    }
+
+    /// The ellipse `(100 cos t, 0.01 sin t)` grown round to just short of its tip: 8e-4 of its
+    /// parameter there is an arc of 3.36e-5, 4e-4 one of 9.29e-6, though the speed at the tip
+    /// takes both for less than 1e-5.
+    #[test]
+    fn a_turn_is_whole_by_the_length_it_leaves() {
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let e = Curve::Ellipse(Ellipse::new(at, mm(100.0), mm(0.01), Sense::Forward).unwrap());
+        for off in [0.0, TAU, -TAU, 1.0e3 * TAU] {
+            let whole = |a: f64, b: f64| whole_turn(&e, a + off, b + off, TAU, 1e-5).unwrap();
+            assert!(!whole(8.0e-4, TAU));
+            assert!(!whole(0.0, TAU - 8.0e-4));
+            assert!(whole(4.0e-4, TAU));
+            assert!(whole(0.0, TAU - 4.0e-4));
+            assert!(whole(0.2, 0.2 + TAU));
+            assert!(whole(0.2, 0.3 + TAU));
+            assert!(!whole(0.2, 3.0));
+        }
     }
 }

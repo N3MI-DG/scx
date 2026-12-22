@@ -11,8 +11,7 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, Face, Finished};
-use scx_curve::Circle;
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1238,7 +1237,9 @@ fn an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at() {
             (over(0.2, 2.9, 0.0), over(3.3, 6.1, off), -off),
             (over(0.2, 2.9, off), over(3.3, 6.1, 0.0), off),
         ] {
-            let (ivl, on) = arc_between(&circle, &stops, &starts, 1e-5).unwrap();
+            let (ivl, on) = arc_between(&circle, &stops, &starts, 1e-5)
+                .unwrap()
+                .unwrap();
             assert_eq!(ivl.min().to_bits(), stops.max().to_bits(), "{turns}");
             near(ivl.length(), 0.4);
             near(on, went);
@@ -1246,7 +1247,7 @@ fn an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at() {
     }
     // Taken in the other order the arc is the 3.9 or so left on the other side, `TAU - 5.9`.
     let (a, b) = (over(0.2, 2.9, 0.0), over(3.3, 6.1, 0.0));
-    let (ivl, on) = arc_between(&circle, &b, &a, 1e-5).unwrap();
+    let (ivl, on) = arc_between(&circle, &b, &a, 1e-5).unwrap().unwrap();
     assert_eq!((ivl.min(), on), (6.1, ivl.max() - 0.2));
     assert!((ivl.max() - (0.2 + TAU)).abs() < 1e-14);
     // The pieces of the arc past the seam go back by the same turns, to run on into the edge.
@@ -1263,7 +1264,7 @@ fn an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at() {
                 let starts = over(start, start + 1.0, 0.0);
                 assert_eq!(
                     arc_between(&circle, &stops, &starts, 1e-5),
-                    None,
+                    Ok(None),
                     "{stop} {turns}"
                 );
             }
@@ -1273,8 +1274,69 @@ fn an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at() {
     let home = over(0.2, 2.9, 0.0);
     for far in [1.0e17, -1.0e17] {
         let out = over(0.0, 64.0, far);
-        assert_eq!(arc_between(&circle, &home, &out, 1e-5), None, "{far}");
-        assert_eq!(arc_between(&circle, &out, &home, 1e-5), None, "{far}");
+        assert_eq!(arc_between(&circle, &home, &out, 1e-5), Ok(None), "{far}");
+        assert_eq!(arc_between(&circle, &out, &home, 1e-5), Ok(None), "{far}");
         assert!((0.0..TAU).contains(&within(&circle, 0.0, far)), "{far}");
+    }
+}
+
+/// Row `PF6607`: an open arc is none by its length, not by the speed at an end. The ellipse
+/// `(100 cos t, 0.01 sin t)` leaves its tip at speed 0.01, so 1e-5 there is 1e-3 of parameter,
+/// but its arc from the tip to `t` is `1e-6 g(1e4 t)`, `g(u) = (u sqrt(1 + u^2) + asinh u) / 2`
+/// (`sin t` for `t`, within 1e-6 of itself): 9.29e-6 at 4e-4, 1.014e-5 at 4.2e-4 (its chord
+/// 9.77e-6) and 3.36e-5 at 8e-4.
+#[test]
+fn an_open_arc_at_an_ellipse_tip_is_told_by_its_length() {
+    use core::f64::consts::{FRAC_PI_2, PI, TAU};
+    const TOL: f64 = 1e-5;
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ellipse = Curve::Ellipse(Ellipse::new(at, mm(100.0), mm(0.01), Sense::Forward).unwrap());
+    let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    // the ends of the short arc, and whether it is longer than the tolerance
+    let cases = [
+        (0.0, 8.0e-4, true),
+        (0.0, 4.2e-4, true),
+        (0.0, 4.0e-4, false),
+        (-8.0e-4, 0.0, true),
+        (-4.0e-4, 0.0, false),
+        // about the tip the chord is 8e-6, the arc twice 9.29e-6
+        (-4.0e-4, 4.0e-4, true),
+        (-2.0e-4, 2.0e-4, false),
+        (PI, PI + 8.0e-4, true),
+        (PI, PI + 4.0e-4, false),
+        // the fast quarter, at speed 100
+        (FRAC_PI_2, FRAC_PI_2 + 1.1e-7, true),
+        (FRAC_PI_2, FRAC_PI_2 + 0.9e-7, false),
+    ];
+    for turns in [0.0, 1.0, -1.0, 1.0e3, -1.0e3] {
+        let off = turns * TAU;
+        let eps = 1e-14 + 8.0 * f64::EPSILON * (off.abs() + TAU);
+        for (a, b, longer) in cases {
+            for (off_a, off_b) in [(0.0, off), (off, 0.0), (off, off)] {
+                let (a, b) = (a + off_a, b + off_b);
+                let why = format!("{a} to {b}");
+                // the short arc, then what is left of the turn beside it
+                for (stop, start, long) in [(a, b, false), (b, a, true)] {
+                    let (stops, starts) = (over(stop - 1.0, stop), over(start, start + 1.0));
+                    let got = arc_between(&ellipse, &stops, &starts, TOL).unwrap();
+                    assert_eq!(got.is_some(), longer, "{why}, long {long}");
+                    let Some((ivl, on)) = got else { continue };
+                    assert_eq!(ivl.min().to_bits(), stop.to_bits(), "{why}");
+                    let short = (b - off_b) - (a - off_a);
+                    let want = if long { TAU - short } else { short };
+                    assert!((ivl.length() - want).abs() <= eps, "{why}, long {long}");
+                    assert!((ivl.max() - on - start).abs() <= eps, "{why}");
+                }
+            }
+        }
+    }
+    // A written full turn stays none, a million turns off too, at the tip and beside it.
+    for turns in [0.0, 1.0, -1.0, 1.0e6, -1.0e6] {
+        for stop in [0.0, 8.0e-4, 0.2, FRAC_PI_2] {
+            let start = stop + turns * TAU;
+            let (stops, starts) = (over(stop - 1.0, stop), over(start, start + 1.0));
+            let got = arc_between(&ellipse, &stops, &starts, TOL);
+            assert_eq!(got, Ok(None), "{stop} {turns}");
+        }
     }
 }

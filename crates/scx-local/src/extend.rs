@@ -157,7 +157,7 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
-use crate::turns::{before, from_on, holds_step, param_tol, past, up_to};
+use crate::turns::{before, from_on, holds_step, param_tol, past, up_to, whole_turn};
 
 mod curved;
 mod each_other;
@@ -2065,7 +2065,8 @@ impl Grow<'_, '_> {
     }
 
     /// The range of edge `e`'s old periodic curve (period `per`) from beside `p0` to beside `p1`,
-    /// both outward of its old range `was` or at its ends; a full turn or more is refused, and
+    /// both outward of its old range `was` or at its ends; a full turn, one short of it by no more
+    /// than the tolerance along the curve, or more is refused, and
     /// an edge whose range lies so many turns from zero that its parameter cannot hold a step of
     /// the tolerance there is not taken ([`ExtendUnsupported::Curve`]).
     fn grown_round(
@@ -2083,13 +2084,13 @@ impl Grow<'_, '_> {
         let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
         let t0 = up_to(t0, was.min() + param_tol(old, was.min(), tol), per);
         let t1 = from_on(t1, was.max() - param_tol(old, was.max(), tol), per);
-        if t1 - t0 >= per - param_tol(old, t1, tol) {
+        let Some(ivl) = Extent1d::new(t0, t1).filter(|_| t1 > t0) else {
+            return Err(ExtendRefusal::Flips(e).into());
+        };
+        if whole_turn(old, t0, t1, per, tol)? {
             return Err(ExtendRefusal::Wraps(e).into());
         }
-        match Extent1d::new(t0, t1) {
-            Some(ivl) if t1 > t0 => Ok(ivl),
-            _ => Err(ExtendRefusal::Flips(e).into()),
-        }
+        Ok(ivl)
     }
 }
 
