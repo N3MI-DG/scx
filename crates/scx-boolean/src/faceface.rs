@@ -8742,7 +8742,9 @@ fn sections(
                     .map(|o| o.face.id())
                     .filter(|_| !tangent && !pole);
                 // PF5102: read along the edge though proved off it, the piece gives the edge
-                // its stretch only where that is not proved to leave the face.
+                // its stretch only where that is not proved to leave the face. So too where
+                // the crease test decides (PF6650): a piece it lets stand is read along the
+                // edge the same way.
                 let stretched = stretch(
                     ops,
                     ix,
@@ -8751,7 +8753,7 @@ fn sections(
                     (side, e),
                     [i, j],
                     (mid, welded),
-                    crease.is_none().then_some(points),
+                    Some(points),
                     acc,
                     budget,
                     stop,
@@ -9140,6 +9142,17 @@ fn local_definitions(
 /// is near it there and off it on either side: a pipe's corner after an arc (PF5102), the rim
 /// of the arc's end 1.4e-5 to 2.5e-5 off the next run's cylinder, was put on that cylinder
 /// whole and its pcurve there refused.
+///
+/// What puts the edge on the face for the other pieces (PF6650):
+/// - a piece [`runs_along`] proves (or reads at the pin's samples, marked): the paired path
+///   from the piece to the edge between the feet of the piece's ends bounds each from the
+///   other, and the piece lies on the face;
+/// - a straight piece on a straight edge ([`line_on_line`], and [`settle_turns`]'s): the
+///   distance between them is greatest at an end, where the merge holds both;
+/// - a piece its samples alone put there: [`stretch_leaves`] has asked it, and what it leaves
+///   undecided is owed ([`Index::owe_run`]);
+/// - a weld's half ([`weld_foot_along`]): the edge between its crossings is inside the weld's
+///   lens, no deeper than the resolution ([`crate::weld::weld`]).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn stretch(
     ops: Operands<'_>,
@@ -9253,7 +9266,7 @@ fn stretch_window(
 /// only to the part next to it ([`window_within`]). `false` where the search leaves the gap
 /// undecided: the stretch then stands, owed as before.
 // perf: a curve-surface gap search (up to four, `window_within`), only for the stretch of a
-// piece proved off its edge with a tangent end or a pole beside it.
+// piece proved off its edge.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn window_leaves(
     ops: Operands<'_>,
