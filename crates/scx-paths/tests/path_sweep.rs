@@ -2689,12 +2689,13 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
 }
 
 /// PF6371: an oblique skin is cut at a joint only where its walls may turn there by the half
-/// degree under which two faces run on smoothly. A line of 3 run on into a quarter of radius
-/// 5: the curvature jumps by `1/5`, and a disc of radius `r` leaning `theta` turns its wall by
-/// a sine of at most `r sin(theta) / 5 (1 + b / (1 - b)) / (1 - b)`, `b = r / 5` (0.5 degrees
-/// at theta 0.7776). Just under it one wall, just over it two; either way the volume is `pi
-/// r^2 L cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a
-/// free-form oval too (four cubics), a wall for each of its four pieces.
+/// degree under which two faces run on smoothly. A line of 3 run on into a cubic quarter of
+/// radius 5 (handles `h`): the curvature jumps by the quarter's own at its start, `k = 2 (5 -
+/// h) / (3 h^2)` = 0.19571, and a disc of radius `r` leaning `theta` turns its wall by a sine
+/// of at most `b sin(theta) (1 + b / (1 - b)) / (1 - b)`, `b = k r` (0.5 degrees at theta
+/// 0.8097). Just under it one wall, just over it two; either way the volume is `pi r^2 L
+/// cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a free-form
+/// oval too (four cubics), a wall for each of its four pieces.
 #[test]
 fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
     let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
@@ -2714,7 +2715,7 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
             p3(3.0 + rho, rho, 0.0),
         ]),
     ]);
-    let b = r / rho;
+    let b = 2.0 * (rho - h) / (3.0 * h * h) * r;
     let turn = |theta: f64| {
         let step = b * fmath::sin(theta) * (1.0 + b / (1.0 - b));
         fmath::asin(step / (1.0 - b)).to_degrees()
@@ -2738,8 +2739,8 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
     let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e), 4);
     for ((region, area, pieces), theta, walls) in [
         (&disc, 0.3_f64, 1),
-        (&disc, 0.77, 1),
-        (&disc, 0.785, 2),
+        (&disc, 0.80, 1),
+        (&disc, 0.82, 2),
         (&disc, 2.0, 2),
         (&oval, 0.3, 1),
         (&oval, 2.0, 2),
