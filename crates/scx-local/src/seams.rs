@@ -163,6 +163,9 @@ fn unless_spent<T, E: Into<LocalError>>(read: Result<T, E>) -> Result<Option<T>,
     }
 }
 
+/// A body with its seams turned, and the replaced faces' new surfaces turned with them.
+pub(crate) type Aligned = (Cleared, Vec<(FaceId, Surface)>);
+
 /// [`clear`] for the replacement's second try (the pin's `local_operation_for_thread`,
 /// `Attempt::SeamsTurnedClear`, row PF4886): the wrapping neighbours as [`clear`] turns them,
 /// and each replaced face on a cylinder or cone that wraps and whose new surface is a
@@ -181,7 +184,7 @@ pub(crate) fn clear_moving(
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
-) -> Result<Option<(Cleared, Vec<(FaceId, Surface)>)>, LocalError> {
+) -> Result<Option<Aligned>, LocalError> {
     let mut draft = body.edit();
     let mut turned = Vec::new();
     let mut aligned = with.to_vec();

@@ -254,15 +254,15 @@ impl Wall<'_> {
         if tilt.length() > PARALLEL_ANGLE_RAD {
             return Ok(None);
         }
-        let mut ends = [None, None];
+        let (mut lo, mut hi) = (None, None);
         for e in rim.arcs {
             let Some((forward, end)) = self.end(rim, e, &circle, budget, cx)? else {
                 return Ok(None);
             };
             // The arc that runs forward from the seam ends the run, the other starts it.
-            ends[usize::from(forward)] = Some(end);
+            *(if forward { &mut hi } else { &mut lo }) = Some(end);
         }
-        let [Some(lo), Some(hi)] = &ends else {
+        let (Some(lo), Some(hi)) = (&lo, &hi) else {
             return Ok(None);
         };
         let eps = self.body.resolution().zone().mm() / circle.radius().mm();
