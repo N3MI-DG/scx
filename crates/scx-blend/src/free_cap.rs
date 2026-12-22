@@ -211,9 +211,11 @@ enum SideLines {
 /// in a line. The rail ends on the curve and no plane holds it and the other side, so a cap
 /// square to the edge would leave a stub of the sharp corner beyond it, or hang below the
 /// support's end. The pin builds no solid there; a curved end face that holds the other side
-/// edge is asked before ([`held_by`]).
+/// edge is asked before ([`holding_end_face`]).
 ///
-/// A support with several other edges at `v` is not judged: the square plane, as before.
+/// A support with several other edges at `v` is not judged, nor a line across which the face is
+/// curved (a cylinder can hold both side edges, and the pin ends the round on it:
+/// `face_holds_edge`): the square plane, as before.
 fn side_lines(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> SideLines {
     let tol = body.resolution().approx().mm();
     let Some(out) = leaving(body, e, v).map(|d| -d) else {
@@ -230,9 +232,17 @@ fn side_lines(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> Sid
         let (Some(g), None) = (on.next(), on.next()) else {
             return Err(());
         };
+        let line = is_line(g, tol);
+        let flat = g.fins().all(|f| {
+            body.face(f.face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+        });
+        if line && !flat {
+            return Err(());
+        }
         let d = leaving(body, g.id(), v).ok_or(())?;
         let into = into_support(body, s, e, v).ok_or(())?;
-        Ok((d.dot(into) > ALONG).then(|| (d, is_line(g, tol))))
+        Ok((d.dot(into) > ALONG).then_some((d, line)))
     };
     let (Ok(a), Ok(b)) = (side(supports[0]), side(supports[1])) else {
         return SideLines::Square;
@@ -337,15 +347,11 @@ pub(crate) fn end_hold(
         return Ok(None);
     };
     if others.len() == 3 {
-        if !cliffs {
-            return Ok(None);
-        }
-        return Ok(
-            match holding_end_face(body, others, supports, budget, stop)? {
-                Some(_) => Some(EndHold::Two),
-                None => unheld(body, (v, e), others, supports),
-            },
-        );
+        return Ok(if cliffs {
+            holding_end_face(body, others, supports, budget, stop)?.map(|_| EndHold::Two)
+        } else {
+            None
+        });
     }
     let Some(Crowd {
         ends,
@@ -382,26 +388,24 @@ pub(crate) fn end_hold(
     })))
 }
 
-/// Whether one of the two end faces is curved.
-fn curved_end(body: &Brep, others: &[EdgeId], supports: [FaceId; 2]) -> bool {
-    corner::end_faces(body, others, supports).is_some_and(|(_, ends)| {
-        ends.into_iter().any(|f| {
-            body.face(f)
-                .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
-        })
-    })
-}
-
-/// [`EndHold::Nothing`] between two cliffs neither of whose end faces holds the other's side
-/// edge, one of them curved, where no plane holds both side edges either.
+/// [`EndHold::Nothing`] at an end with faces between two cliffs, one of them curved, neither of
+/// whose surfaces holds the other's side edge, where no plane holds both side edges either.
+///
+/// Not where an edge between the end faces runs out on the round's side of both supports: there
+/// the faces themselves cross the round's section and may close it.
 fn unheld(
     body: &Brep,
     (v, e): (VertexId, EdgeId),
     others: &[EdgeId],
     supports: [FaceId; 2],
 ) -> Option<EndHold> {
-    (corner::plane_round(body, e)
-        && curved_end(body, others, supports)
+    let (middle, _) = corner::end_faces(body, others, supports)?;
+    let [a, b] = supports.map(|s| into_support(body, s, e, v));
+    let (a, b) = (a?, b?);
+    let across = middle
+        .iter()
+        .any(|&x| leaving(body, x, v).is_none_or(|d| d.dot(a) > ALONG && d.dot(b) > ALONG));
+    (!across
         && matches!(
             side_lines(body, v, e, supports),
             SideLines::Off { both: true }
