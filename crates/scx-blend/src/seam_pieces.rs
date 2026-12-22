@@ -887,8 +887,6 @@ pub(crate) fn seams_clear(
         let Surface::Cylinder(cyl) = face.surface() else {
             continue;
         };
-        // on the frame its seam lies on, wherever the surface starts its angle
-        let axis = cut_frame(body, f).unwrap_or_else(|_| *cyl.frame());
         let used: Vec<EdgeId> = face
             .record()
             .loops
@@ -919,7 +917,7 @@ pub(crate) fn seams_clear(
                 }
                 stop.check().map_err(|_| InsertError::Stopped)?;
                 budget.charge(1).map_err(InsertError::Exhausted)?;
-                match seam_meets(body, &axis, seam, edge, zone) {
+                match seam_meets(body, cyl.frame(), seam, edge, zone) {
                     Meets::Clear => {}
                     Meets::At(at) => {
                         return Err(InsertError::SeamCrossed {

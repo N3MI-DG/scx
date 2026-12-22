@@ -1515,6 +1515,7 @@ fn laid(
     Ok(Turned {
         face,
         by,
+        from: read.surface.clone(),
         was: read.surface,
         now,
         edges,

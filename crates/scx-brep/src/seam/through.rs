@@ -129,7 +129,7 @@ fn through(
     if !read.edges.iter().any(|e| e.ends.contains(&to)) {
         return Err(off());
     }
-    let frame = seam_frame(&read.surface, face)?;
+    let frame = seam_frame(read.cut_surface(face)?, face)?;
     let whole = layout(&read, &frame);
     let seam = match whole.seams.as_slice() {
         [] => return Err(SeamError::NotClosed { face }),
@@ -162,6 +162,7 @@ fn through(
             face,
             by: 0.0,
             was: read.surface.clone(),
+            from: read.cut_surface(face)?.clone(),
             now: read.surface,
             edges: Vec::new(),
             vertices: Vec::new(),
@@ -264,7 +265,7 @@ fn through(
     }
     lay.rest.retain(|i| !at_to.contains(i));
     let (moved_edges, vertices, neighbours) = moves(draft, &grown, &frame, &lay, &rot, by, face)?;
-    let now = turned_surface(&read.surface, &frame, by, face)?;
+    let now = turned_surface(read.cut_surface(face)?, &frame, by, face)?;
     let backup = draft.clone();
     let ends = Ends {
         seam: e.id,
@@ -301,6 +302,7 @@ fn through(
     Ok(Turned {
         face,
         by,
+        from: read.cut_surface(face)?.clone(),
         was: read.surface,
         now,
         edges: moved_edges,
