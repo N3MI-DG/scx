@@ -565,6 +565,9 @@ pub struct Expect {
     pub vertices: Option<usize>,
     /// A variable round's rails gate ([`crate::law`], PF6354): the shape is a round with a law.
     pub rails: Option<crate::law::Rails>,
+    /// Why the shape is held to less than its case's full gate (PF6354): shown with the
+    /// report, never a failure.
+    pub reduced: Option<String>,
 }
 
 /// A grid sweep: every combination of each axis' values.
@@ -643,6 +646,16 @@ pub struct Case {
 }
 
 impl Case {
+    /// The checks the case holds a shape to in part only, each as `node: why`
+    /// ([`Expect::reduced`]).
+    #[must_use]
+    pub fn reduced(&self) -> Vec<String> {
+        self.expects
+            .iter()
+            .filter_map(|e| e.reduced.as_ref().map(|why| format!("{}: {why}", e.node)))
+            .collect()
+    }
+
     /// The primitives (cylinders, spheres, tori and boxes) in `node`'s tree.
     #[must_use]
     pub fn primitives(&self, node: usize) -> BTreeSet<usize> {

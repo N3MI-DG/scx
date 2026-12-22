@@ -48,9 +48,11 @@
 //!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
 //!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z] }`, `radius` then its radius at the
 //!   start ([`crate::law`], PF6354);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails})`, `show(shape)`, `rails`
-//!   a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis, from,
-//!   sweep] }, ..], angle, tol }` ([`crate::law`]);
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, reduced})`, `show(shape)`,
+//!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
+//!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `reduced` why the shape is held to
+//!   less than the case's full gate (words the report shows);
+//! - `law_most(radius, law, smooth)`, the largest radius of a round's law, inside its spans too;
 //! - `sweep(name, #{param: [values]})`, `steps(lo, hi, n)`, `gate(#{param: value})`;
 //! - `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sqrt`, `hypot`, `sin_deg`,
 //!   `cos_deg`, `pi()`.
@@ -309,6 +311,15 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                     return fail("expect rails: not a map of path, angle and tol".to_string());
                 };
                 e.rails = Some(rails_of(&r)?);
+            }
+            "reduced" => {
+                e.reduced = Some(
+                    v.clone()
+                        .into_string()
+                        .ok()
+                        .filter(|why| !why.is_empty())
+                        .ok_or("expect reduced: no reason given")?,
+                );
             }
             other => return fail(format!("expect: no key {other}")),
         }
@@ -890,6 +901,14 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
     }
 
     let s = Rc::clone(state);
+    e.register_fn(
+        "law_most",
+        |r0: Dynamic, law: Dynamic, smooth: bool| -> Fallible<f64> {
+            let r0 = finite(num(&r0, "law_most radius")?, "law_most radius")?;
+            let rest = stations_of("law_most", &law)?;
+            Ok(Law::new(r0, &rest, smooth, [0.0; 3])?.most())
+        },
+    );
     e.register_fn("expect", move |shape: Shape, m: Map| -> Fallible<()> {
         let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
         let node = st.known(shape)?;

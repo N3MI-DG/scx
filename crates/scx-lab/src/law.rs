@@ -26,6 +26,12 @@
 //! path and the share `s` of the path's length at its nearest point, wanting
 //! `|d - r(s) / tan(phi / 2)|` within `tol` and the rail's own recorded accuracy. Samples whose
 //! nearest point is an end of the path (the round's end caps) are not rail samples.
+//!
+//! What it proves: the rail edges found hold the law at 32 samples inside each edge, the ends
+//! left out, to `tol` plus that edge's own accuracy (never `tol` alone). It does not certify
+//! that the rails cover the whole path on both faces. A case asks for it only where every ball
+//! of the law fits on both faces ([`Law::most`]), and says so where it does not
+//! (`expect` reduced).
 
 use core::f64::consts::PI;
 
@@ -156,6 +162,37 @@ impl Law {
             at((i + 1).min(s.len().saturating_sub(1))),
         );
         (b[1] - a[1]) / (b[0] - a[0])
+    }
+
+    /// The largest radius of the law over the whole run: at a station, or inside a span of a
+    /// smooth law, whose cubic can rise past both its stations.
+    #[must_use]
+    pub fn most(&self) -> f64 {
+        let s = &self.stations;
+        let mut most = s.iter().fold(0.0_f64, |m, p| m.max(p[1]));
+        if !self.cubic() {
+            return most;
+        }
+        for (i, w) in s.windows(2).enumerate() {
+            let &[[t0, r0], [t1, r1]] = w else { continue };
+            let h = t1 - t0;
+            let (m0, m1) = (self.slope(i) * h, self.slope(i + 1) * h);
+            // dr/du = 3 a u^2 + 2 b u + m0 on the span, u in [0, 1]
+            let a = 2.0 * (r0 - r1) + m0 + m1;
+            let b = 3.0 * (r1 - r0) - 2.0 * m0 - m1;
+            let disc = b * b - 3.0 * a * m0;
+            if disc < 0.0 {
+                continue;
+            }
+            let q = -(b + disc.sqrt().copysign(b));
+            // a root that is not a number (a flat or a straight span) is in no range
+            for u in [q / (3.0 * a), m0 / q] {
+                if u > 0.0 && u < 1.0 {
+                    most = most.max(self.radius(t0 + u * h));
+                }
+            }
+        }
+        most
     }
 
     /// The radius at share `t` of the run (clamped to `[0, 1]`), in closed form: straight
@@ -465,6 +502,34 @@ mod tests {
             }
         }
         assert!((law(&[[1.0, 4.0]], false).radius(0.25) - 2.5).abs() < 1e-15);
+    }
+
+    /// The largest radius: a station's when straight; inside a span when smooth, against a
+    /// fine sampling of the closed form.
+    #[test]
+    fn the_most_is_over_every_span() {
+        let four = [[0.5, 9.9], [0.75, 9.9], [1.0, 2.0]];
+        assert!((law(&four, false).most() - 9.9).abs() < 1e-15);
+        // a peak at the last inner station of four
+        assert!((law(&[[0.5, 3.0], [0.75, 20.0], [1.0, 2.0]], false).most() - 20.0).abs() < 1e-15);
+        for rest in [
+            &four[..],
+            &[[0.5, 3.0], [0.75, 20.0], [1.0, 2.0]],
+            &[[0.25, 3.0], [1.0, 3.0]],
+            &[[0.5, 3.0], [1.0, 2.0]],
+            &[[0.5, 2.0], [1.0, 2.0]],
+            &[[0.5, 4.0], [1.0, 6.0]],
+        ] {
+            let l = law(rest, true);
+            let n = 100_000;
+            let seen = (0..=n).fold(0.0_f64, |m, k| m.max(l.radius(f64::from(k) / f64::from(n))));
+            assert!(
+                l.most() >= seen - 1e-12 && l.most() - seen < 1e-6,
+                "{rest:?}: {} {seen}",
+                l.most()
+            );
+        }
+        assert!(law(&four, true).most() > 10.0, "past both its stations");
     }
 
     #[test]

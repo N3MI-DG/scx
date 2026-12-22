@@ -44,9 +44,22 @@
 // The gate (edge, arc, chain) is the rails, not a volume: the ball of radius r(s) touches each
 // face at the foot of its centre, so each rail lies r(s) / tan(angle / 2) from the edge at the
 // same s for any law (`expect` rails). On the arc, r in from the rim on the top and r down
-// the wall at the same polar angle. The allowance is the models' resolution, 1e-5. Every point's body is also checked clean.
+// the wall at the same polar angle. Every rail edge found is sampled at 32 points inside it, its
+// ends left out, and each sample may miss the law by 1e-5 mm plus that edge's own recorded
+// accuracy. That checks the samples: it does not certify that the rails cover the whole edge
+// on both faces.
+//
+// The full gate is asked only where every ball of the law touches both faces: the largest
+// setback over every span, a smooth law's peaks between its stations included (`law_most`),
+// stays within the shorter of the two faces beside the edge. Else the point is held to the
+// clean check alone and its report says why (`reduced`).
+//
+// loop_out, loop_in and corner3 are clean checks and pin comparisons only. Neither proves
+// the law at a corner, nor that the rounds were taken in the order wanted.
+//
+// Every point's body is also checked clean.
 
-describe("variable_fillets", "Variable-radius rounds (user cases 40 and 41): a straight edge at several angles, a half-cylinder's arc, a tangent chain, a box's top loop and a pocket's floor loop, three edges at a corner; linear and smooth laws, the rails gated against the law");
+describe("variable_fillets", "Variable-radius rounds (user cases 40 and 41): a straight edge at several angles, a half-cylinder's arc, a tangent chain, a box's top loop and a pocket's floor loop, three edges at a corner; linear and smooth laws. The rails are sampled against the law on edges, arcs and chains; loops and corners are clean checks and pin comparisons only");
 
 let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3"]);
 let side    = choice("side", "convex", ["convex", "concave"]);
@@ -81,6 +94,26 @@ let smooth = law == "smooth";
 const Z = [0.0, 0.0, 1.0];
 const X = [1.0, 0.0, 0.0];
 
+// The law's largest radius, over every span.
+let most = law_most(r0, rest, smooth);
+
+// Holds the round `out` to the clean check, and to its rails where every setback of the law,
+// at most `reach`, stays within `room`, the length of the shorter face beside the edge. A law
+// that just reaches the face's far edge is not held to them.
+fn held(out, reach, room, path, angle) {
+    if reach < room {
+        expect(out, #{ check: "clean", rails: #{ path: path, angle: angle, tol: 1e-5 } });
+    } else {
+        expect(out, #{
+            check: "clean",
+            reduced: `clean check only, no rails: the law's largest setback ${reach} mm does not stay within the ${room} mm of face beside the edge`,
+        });
+    }
+}
+
+// Why the loops and the corners have no gate of their own.
+const COMPARED = "clean check and pin comparison only: no independent proof of the law at the corners, or of the order of the rounds";
+
 if shape == "edge" {
     let c = cos_deg(angle);
     let s = sin_deg(angle);
@@ -110,19 +143,9 @@ if shape == "edge" {
     expect(body, #{ check: "clean" });
     show(body);
     let out = round(body, picks, r0, #{ law: rest, smooth: smooth, start: [0.0, 0.0, 10.0] });
-    // a ball too big for the 10 high wall runs off it: no rail there to measure
-    let most = max(r0, r1);
-    if stations != "two" {
-        most = max(most, r_mid);
-    }
-    if most * (1.0 + c) / s <= 10.0 {
-        expect(out, #{
-            check: "clean",
-            rails: #{ path: [#{ line: [[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]] }], angle: angle, tol: 1e-5 },
-        });
-    } else {
-        expect(out, #{ check: "clean" });
-    }
+    // the setback r / tan(angle / 2), against the leaning face, 10 high and so 10 / sin(angle)
+    // long down its slope (the top, or the floor, is 20 wide: never the shorter from 45 to 135)
+    held(out, most * (1.0 + c) / s, min(20.0, 10.0 / s), [#{ line: [[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]] }], angle);
     show(out);
 } else if shape == "arc" {
     let fx = if split == "on" { 1.0 } else { -1.0 };
@@ -131,10 +154,8 @@ if shape == "edge" {
     expect(body, #{ check: "clean" });
     show(body);
     let out = round(body, between(face(cyl, "+z"), face(cyl, "side")), r0, #{ law: rest, smooth: smooth, start: [0.0, -10.0, 10.0] });
-    expect(out, #{
-        check: "clean",
-        rails: #{ path: [#{ arc: [[0.0, 0.0, 10.0], Z, [0.0, -10.0, 10.0], 180.0] }], angle: 90.0, tol: 1e-5 },
-    });
+    // 10 of wall, and 10 of top to the axis
+    held(out, most, 10.0, [#{ arc: [[0.0, 0.0, 10.0], Z, [0.0, -10.0, 10.0], 180.0] }], 90.0);
     show(out);
 } else if shape == "chain" {
     let plate = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 10.0);
@@ -163,7 +184,10 @@ if shape == "edge" {
     let start = if start_end == "a" { [0.0, 5.0, 10.0] } else { [40.0, 5.0, 10.0] };
     // the front top line and both arcs: the round faces carry the front face's origin
     let out = round(body, between(face(plate, "+z"), face(plate, "-y")), r0, #{ law: rest, smooth: smooth, start: start });
-    expect(out, #{ check: "clean", rails: #{ path: path, angle: 90.0, tol: 1e-5 } });
+    // the arcs' radius 5 is the room on the top there, and with `cut` the top is 5 deep behind
+    // the front line too; a larger ball that only the front line meets is left to the reduced
+    // check
+    held(out, most, 5.0, path, 90.0);
     show(out);
 } else if shape == "loop_out" || shape == "loop_in" {
     let body = box(frame([-40.0, -40.0, -8.0], Z, X), 80.0, 80.0, 16.0);
@@ -196,7 +220,7 @@ if shape == "edge" {
             out = round(out, meeting(out, [0.0, 0.0, z], Z, [a[0] * h, a[1] * h, 0.0], a), r0, #{ law: rest, smooth: smooth, start: start });
         }
     }
-    expect(out, #{ check: "clean" });
+    expect(out, #{ check: "clean", reduced: COMPARED });
     show(out);
 } else {
     let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
@@ -221,7 +245,7 @@ if shape == "edge" {
         start[i] = far;
         out = round(out, meeting(out, [a[0] * k, a[1] * k, a[2] * k], a, [b[0] * k, b[1] * k, b[2] * k], b), r0, #{ law: [[1.0, at[i]]], smooth: false, start: start });
     }
-    expect(out, #{ check: "clean" });
+    expect(out, #{ check: "clean", reduced: COMPARED });
     show(out);
 }
 

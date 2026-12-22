@@ -226,7 +226,7 @@ impl PointReport {
     #[must_use]
     pub fn json(&self) -> Json {
         let modes = self.modes.iter().map(mode_json).collect::<Vec<_>>();
-        Json::obj()
+        let mut j = Json::obj()
             .with("case", self.case.name.as_str())
             .with("params", point_json(&self.case.point))
             .with("modes", modes)
@@ -234,7 +234,12 @@ impl PointReport {
             .with("outcomes_agree", self.agreement.outcomes)
             .with("bodies_agree", self.agreement.bodies.map(Verdict::name))
             .with("volume_gap", self.agreement.volume_gap)
-            .with("rank", u64::from(self.rank()))
+            .with("rank", u64::from(self.rank()));
+        let reduced = self.case.reduced();
+        if !reduced.is_empty() {
+            j = j.with("reduced", reduced);
+        }
+        j
     }
 }
 
@@ -936,7 +941,9 @@ const RAIL_SAMPLES: usize = 32;
 
 /// A variable round's rails gate ([`crate::law`]) on `body`, `rounds` the faces the round
 /// made: each edge between one of them and a face it did not make, sampled, its samples away
-/// from the path's ends measured against the law. Why it fails, or none.
+/// from the path's ends measured against the law. Why it fails, or none. It measures the rail
+/// edges there are and fails when no sample was taken at all; it does not prove that they
+/// cover the whole path on both faces.
 fn rails_unmet(
     body: &Brep,
     rounds: &BTreeSet<FaceId>,

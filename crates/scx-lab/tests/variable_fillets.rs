@@ -71,7 +71,9 @@ fn case_41s_law_on_a_box_edge_meets_its_rails() {
 
 /// Case 41's law on the half-cylinder's arc is one body whether the arc is one edge or two
 /// (cut at the law's middle), its rails at the law. The volume is the half-cylinder less what
-/// no ball of the law reaches, integrated apart from both kernels (1530.6212).
+/// no ball of the law reaches, integrated apart from both kernels by the midpoint rule with
+/// 160, 320 and 640 divisions each way: 1530.620541, 1530.621072, 1530.621174, so 1530.62121
+/// (1530.62127 with the law carried on past its ends, as the kernels build it).
 #[test]
 fn case_41s_arc_does_not_depend_on_its_cut() {
     let volume = |split: &str| {
@@ -82,6 +84,150 @@ fn case_41s_arc_does_not_depend_on_its_cut() {
     let (two, one) = (volume("on"), volume("off"));
     assert!((two - one).abs() < 1e-8 * one, "{two} {one}");
     assert!((one - 1530.6212).abs() < 1e-3, "{one}");
+}
+
+/// What the case holds its last round to at `values`: its rails gate, and why it is reduced.
+fn gate(values: &[(&str, Value)]) -> (bool, Option<String>) {
+    let case = load(CASE, &at(values)).unwrap_or_else(|e| unreachable!("{e}"));
+    let last = case.expects.last();
+    (
+        last.is_some_and(|e| e.rails.is_some()),
+        last.and_then(|e| e.reduced.clone()),
+    )
+}
+
+/// The full rails are asked only where every ball of the law fits on both faces: every
+/// station counts, a smooth law's peak between its stations too, and an angled face's own
+/// length. Elsewhere the reduced check says so.
+#[test]
+fn full_rails_only_where_every_ball_fits() {
+    let n = Value::Num;
+    let full = |values: &[(&str, Value)]| {
+        let g = gate(values);
+        assert_eq!(g.0, g.1.is_none(), "{values:?}: a gate or a reason: {g:?}");
+        g.0
+    };
+    for law in ["linear", "smooth"] {
+        let four = |mid: f64, mid2: f64| {
+            full(&[
+                ("stations", text("four")),
+                ("law", text(law)),
+                ("r_mid", n(mid)),
+                ("r_mid2", n(mid2)),
+            ])
+        };
+        assert!(four(3.0, 2.5), "{law}");
+        // the second mid station's ball is past the 10 high wall
+        assert!(!four(3.0, 20.0), "{law}");
+        // stations inside the wall: the smooth law rises past it between them
+        assert_eq!(four(9.9, 9.9), law == "linear", "{law}");
+    }
+    // the setback r / tan(angle / 2) against the slope's length 10 / sin(angle): it fits up to
+    // r = 10 / (1 + cos(angle)), 6.67 at 60 degrees and 20 at 120
+    for (angle, r) in [(60.0, 20.0 / 3.0), (90.0, 10.0), (120.0, 20.0)] {
+        for side in ["convex", "concave"] {
+            for (r, fits) in [(r - 0.01, true), (r + 0.01, false)] {
+                let got = full(&[("side", text(side)), ("angle", n(angle)), ("r_mid", n(r))]);
+                assert_eq!(got, fits, "{side} {angle} {r}");
+            }
+        }
+    }
+    // the arc's wall and the chain's own arcs
+    for (shape, room) in [("arc", 10.0), ("chain", 5.0)] {
+        for (r, fits) in [(room - 0.01, true), (room + 0.01, false)] {
+            assert_eq!(full(&[("shape", text(shape)), ("r_mid", n(r))]), fits);
+        }
+    }
+    // no gate of their own
+    for shape in ["loop_out", "loop_in", "corner3"] {
+        let (rails, why) = gate(&[("shape", text(shape))]);
+        assert!(
+            !rails && why.is_some_and(|w| w.contains("pin comparison only")),
+            "{shape}"
+        );
+    }
+}
+
+/// The case's own gate on a law of four stations that fits: met as asked, and not when the
+/// second mid station it is held to is another radius.
+#[test]
+fn a_wrong_rail_on_a_law_that_fits_fails() {
+    let mut case = load(
+        CASE,
+        &at(&[("stations", text("four")), ("law", text("smooth"))]),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    let met = run(&case, &[Mode::Sample]).modes.into_iter().next();
+    assert!(clean(met.as_ref()), "{met:?}");
+    // 90 degrees and 90.1: the setback off by 0.17 %, 5e-3 mm at radius 3
+    let rails = case.expects.last_mut().and_then(|e| e.rails.as_mut());
+    assert!(rails.is_some());
+    if let Some(r) = rails {
+        r.angle = 90.1;
+    }
+    let off = run(&case, &[Mode::Sample]).modes.into_iter().next();
+    assert!(
+        off.as_ref()
+            .is_some_and(|m| m.unmet.iter().any(|u| u.contains("rails off the law"))),
+        "{off:?}"
+    );
+}
+
+/// The box edge's 1 -> 20 law, whose ball outgrows the 10 high wall, so it has no rails gate:
+/// its volume against a quadrature apart from both kernels.
+///
+/// The end convention: the law `r = 1 + k x`, `k = 19 / 40`, is carried on in a straight line
+/// past both ends and the box's end faces cut the round. The balls then sweep a cone, and a
+/// point `z` below the top at `x` is taken off while its depth from the front face is under
+/// `r + k^2 z - sqrt(2 (1 + k^2) r z - (1 - k^4) z^2)`, for `z` to `min(10, r)`. (With the
+/// law's own balls alone the end at x 40 would keep about 1e-3 mm^3 less.)
+#[test]
+fn a_ball_past_the_wall_leaves_the_cones_volume() {
+    let k = 19.0 / 40.0;
+    // the area taken off the section at x; z = m v^2 takes the root out at z 0
+    let taken = |x: f64| {
+        let r = 1.0 + k * x;
+        let m = r.min(10.0);
+        simpson(0.0, 1.0, |v| {
+            let z = m * v * v;
+            let root = (2.0 * (1.0 + k * k) * r * z - (1.0 - k * k * k * k) * z * z).max(0.0);
+            (r + k * k * z - root.sqrt()) * 2.0 * m * v
+        })
+    };
+    // the ball reaches the wall's foot at r 10
+    let foot = 9.0 / k;
+    let want = 8000.0 - simpson(0.0, foot, taken) - simpson(foot, 40.0, taken);
+    assert!((want - 6_919.590_447).abs() < 1e-6, "{want}");
+    let m = sample(&[
+        ("stations", text("two")),
+        ("r0", Value::Num(1.0)),
+        ("r1", Value::Num(20.0)),
+    ]);
+    assert!(clean(m.as_ref()), "{m:?}");
+    assert!(
+        m.as_ref()
+            .and_then(|m| m.volume)
+            .is_some_and(|(v, _)| (v - want).abs() < 1e-4),
+        "want {want}: {m:?}"
+    );
+}
+
+/// Simpson's rule on `[a, b]` in 400 steps.
+fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 400_u32;
+    let h = (b - a) / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = match i {
+                0 => 1.0,
+                i if i == n => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            w * f(a + h * f64::from(i))
+        })
+        .sum();
+    sum * h / 3.0
 }
 
 /// The gate fails a round whose rails are not where it says: the box edge's rails held to a
