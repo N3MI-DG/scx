@@ -3183,7 +3183,7 @@ pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
 
 /// The faces of `run`'s rails at its end `end`. Row PF2402: where a rail crossed a split of its
 /// own surface, the end faces are read round from the face across it, which the rail ends on.
-pub(crate) fn split_faces(plan: &Plan, run: &crate::trace::Run, end: usize) -> [FaceId; 2] {
+pub(crate) fn split_faces(plan: &Plan, run: &Run, end: usize) -> [FaceId; 2] {
     let e = run.edge();
     let mut faces = run.faces();
     let planned = planned_of(plan, e);
