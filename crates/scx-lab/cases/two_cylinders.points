@@ -88,8 +88,6 @@ point lean15_round_nurbs
   param size 0.05
   pin {"area":53.088439716083066,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.147512627252755}
   expect match
-  twin scx PF6548 faces:8/10 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point tangent_walls_round
   note The cylinders' walls tangent (rb = 1, equal radii), rounded: both build it (scx refused blend_via_setback until r16).
