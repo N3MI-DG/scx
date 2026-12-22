@@ -148370,3 +148370,18 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   points agree to 1e-9): plate leaning 8497.354192302, sphere 12 upright 7635.681111748 and leaning 7634.364101743, sphere 10 4587.667633062, half disc on a
   wall 1668.069744392. It gives the closed form of the upright plate and the two cylinder truths.
 - A second pass's refusal names the request's own ask (`asks_as_given`), then the asked edge its piece came from (`TraceError::on`).
+
+## PF6992 as built (2026-12-22): rails guide a loft through sections on to a point
+
+- #34991. `loft_rails_to_point` takes `sections`, one or more, where it took one. Without rails, a loft through sections on to a point was built
+  already, and refused where the point is not past the last one (`ApexNotAhead`); the pin's cases for it pass unchanged.
+- Not ported: `loft_row_params`, the pin's spacing of the sections by the mean of their walls' starts. scx keeps the chord lengths its plain
+  lofts have. They give the pin's cones and pyramids, and a cut in a drawn curve moves nothing either. Off a common cone the two may space the
+  sections differently, so the walls between them may differ from the pin's; that was not measured.
+- #36339, the pin's own loft (three slanted sections in space along three straight rails; 2126.425 before the pin's change, 3/4 of two triangles
+  = 2123.2416 after): scx has always built the second. It skins the sections first and adds a station only where a rail is not held, and that
+  skin holds these rails, so no station is warped. `three_rails_to_one_point_through_slanted_sections_give_flat_walls` pins it in three orders.
+  The option that keeps an older design's leaning walls (`leaning_warp`) is not carried.
+- Open: rails that do need stations beside a slanted section in space (three curved ones) reach the fit that change mends, and lean there.
+- Tests: the pin's, restated on scx's calls, in `loft_to_point.rs`, `loft_rails.rs` and `loft_rails_space.rs`. sampled: none. retries: none.
+  slow-downs: none.

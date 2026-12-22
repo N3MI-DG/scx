@@ -931,3 +931,29 @@ fn a_kept_station_in_space_is_the_returned_sheets_debt() {
         assert!(plain.body.noted().is_empty(), "{proofs:?}");
     }
 }
+
+/// The new loft of the pin's
+/// `a_loft_along_three_rails_saved_by_0_69_0_keeps_its_shape_until_it_is_edited` (#36339): two
+/// lines through (-20, 0, 0), (10, 20, 40) and (40, 0, -10), scaled about (10, 0, 100) by 1, 3/4
+/// and 1/2, along the three straight lines toward that point, in three orders. The loft is two flat
+/// walls, 3/4 of the triangles from the point to the first section's lines. The skin through the
+/// sections holds such rails, so no station is added.
+#[test]
+fn three_rails_to_one_point_through_slanted_sections_give_flat_walls() {
+    let p = [[-20.0, 0.0, 0.0], [10.0, 20.0, 40.0], [40.0, 0.0, -10.0]];
+    let o = [10.0, 0.0, 100.0];
+    let to = |q: [f64; 3], k: f64| [0, 1, 2].map(|i| o[i] + (q[i] - o[i]) * k);
+    let sections = [1.0, 0.75, 0.5].map(|k| space(polyline(p.map(|q| to(q, k)).to_vec())));
+    let rails = p.map(|q| bezier(vec![q, to(q, 0.5)]));
+    let flat = 0.375 * (7_600_000f64.sqrt() + 8_440_000f64.sqrt());
+    for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0]] {
+        let rails = order.map(|i: usize| rails[i].clone());
+        let m = lofted(&sections, &rails, RailFit::Scale, 1e-2).unwrap();
+        assert_eq!(m.faces.certificate.wires, 3, "{order:?}");
+        let area = area_of(&m);
+        assert!(
+            (area - flat).abs() < 1e-9 * flat,
+            "{order:?}: {area}, wanted {flat}"
+        );
+    }
+}
