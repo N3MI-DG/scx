@@ -119,7 +119,7 @@ fn lean(face: Face<'_>, n: Vec3, slack: f64) -> Lean {
                     q * a.dot(n),
                     (1.0 - q * q).max(0.0).sqrt() * a.cross(n).length(),
                 );
-                Some((out.mul_add(mid, -turn), out.mul_add(mid, turn)))
+                Some((out * mid - turn, out * mid + turn))
             }
             other => {
                 let (axis, half) = other.normal_cone_over(uv)?;
@@ -268,7 +268,7 @@ pub(super) fn falling(
                 Some(f) => heights(f, n)?.lo >= top - tol,
                 None => false,
             };
-        for u in body.face(at).into_iter().flat_map(|f| f.uses()) {
+        for u in body.face(at).into_iter().flat_map(Face::uses) {
             let edge = u.edge();
             let Some(face) = edge
                 .fins()
@@ -356,7 +356,7 @@ pub(super) fn on_top(
     let beside: BTreeSet<FaceId> = top
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(|f| f.uses())
+        .flat_map(Face::uses)
         .flat_map(|u| u.edge().fins())
         .map(|f| f.face)
         .collect();
@@ -424,20 +424,19 @@ impl Moved {
         cx: &mut Cx<'_>,
     ) -> Result<Brep, EmbossError> {
         let refused = |e| fail(Stage::Boolean, EmbossCause::Boolean(e));
-        let lost = match self.0.take() {
-            Some(lost) => lost,
-            None => {
-                // perf: an offset of the whole body and a Boolean with it, where a face beside the wall
-                // is not square to it.
-                let asks: Vec<(FaceId, Length)> =
-                    wall.iter().map(|&f| (f, Length::from_mm(-depth))).collect();
-                let inner = offset_faces(body, &asks, Join::Extend, cx)
-                    .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))?
-                    .body;
-                boolean(body, &inner, BooleanOp::Subtract, cx)
-                    .map_err(refused)?
-                    .body
-            }
+        let lost = if let Some(lost) = self.0.take() {
+            lost
+        } else {
+            // perf: an offset of the whole body and a Boolean with it, where a face beside the wall
+            // is not square to it.
+            let asks: Vec<(FaceId, Length)> =
+                wall.iter().map(|&f| (f, Length::from_mm(-depth))).collect();
+            let inner = offset_faces(body, &asks, Join::Extend, cx)
+                .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))?
+                .body;
+            boolean(body, &inner, BooleanOp::Subtract, cx)
+                .map_err(refused)?
+                .body
         };
         let part = boolean(prism, &lost, BooleanOp::Intersect, cx)
             .map_err(refused)?

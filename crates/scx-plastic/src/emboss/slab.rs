@@ -152,7 +152,7 @@ fn outline(
     for u in faces
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(|f| f.uses())
+        .flat_map(scx_brep::Face::uses)
     {
         let e = u.edge();
         if e.fins().filter(|f| faces.contains(&f.face)).count() != 1
@@ -201,8 +201,10 @@ fn outline(
         let twice: f64 = p.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
         twice.abs()
     };
-    let outer = (0..loops.len())
-        .max_by(|&a, &b| size(&loops[a]).total_cmp(&size(&loops[b])))
+    let (outer, _) = loops
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| size(a).total_cmp(&size(b)))
         .ok_or_else(|| fail(Stage::Params, EmbossCause::NoFace))?;
     let outer = loops.swap_remove(outer);
     Region::new(outer, loops, cx.doc.resolution())
