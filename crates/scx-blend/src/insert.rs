@@ -13029,6 +13029,8 @@ struct Crowded {
     end_face: FaceId,
     ran_out: FaceId,
     across: FaceId,
+    /// Where faces stand between the two end faces (row `PF6777`).
+    held: Option<crate::free_cap::Held>,
 }
 
 /// Each end at a crowded vertex of four edges ([`Crowded`]) that one face cuts alone; `faces`
@@ -13051,6 +13053,7 @@ fn crowded_ends<'a>(
                 end_face: f,
                 ran_out,
                 across,
+                held: None,
             });
         }
     }
@@ -13059,7 +13062,20 @@ fn crowded_ends<'a>(
             if let FaceEnd::Cut { vertex, face, .. } = end
                 && !out.iter().any(|c| c.vertex == *vertex)
             {
-                out.extend(short_end(body, plan, f, *vertex, *face));
+                let held = match plan.corner(*vertex).and_then(crate::Corner::hold) {
+                    Some(crate::free_cap::EndHold::Crowded(h)) if h.face == *face => Some(h),
+                    _ => None,
+                };
+                out.extend(match held {
+                    Some(h) => Some(Crowded {
+                        vertex: *vertex,
+                        end_face: h.face,
+                        ran_out: h.on,
+                        across: h.meets,
+                        held,
+                    }),
+                    None => short_end(body, plan, f, *vertex, *face),
+                });
             }
         }
     }
@@ -13104,6 +13120,7 @@ fn short_end(
         end_face,
         ran_out,
         across,
+        held: None,
     })
 }
 
@@ -14775,13 +14792,19 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                if let Some(c) = crowd
-                    && self
-                        .draft
-                        .edge(x)
-                        .is_some_and(|g| g.fins().any(|f| f.face == c.across))
-                {
-                    continue;
+                if let Some(c) = crowd {
+                    // where faces stand between the end faces, every edge but the side edges
+                    // the rails end on keeps the vertex (row PF6777)
+                    let kept = match c.held {
+                        Some(h) => !h.sides.contains(&x),
+                        None => self
+                            .draft
+                            .edge(x)
+                            .is_some_and(|g| g.fins().any(|f| f.face == c.across)),
+                    };
+                    if kept {
+                        continue;
+                    }
                 }
                 let mut ran = false;
                 for &(_, s) in past.iter().filter(|p| p.0 == v) {
@@ -14837,8 +14860,9 @@ impl Insert<'_> {
                 }
             }
             if let Some(c) = crowd {
+                let meets = c.held.map_or(c.ran_out, |h| h.meets);
                 extended.push(
-                    self.extend_crowded(v, c.ran_out, c.end_face, budget)?
+                    self.extend_crowded(v, c.ran_out, [meets, c.end_face], budget)?
                         .ok_or(InsertError::Rib { vertex: v })?,
                 );
             }
@@ -22534,15 +22558,16 @@ impl Insert<'_> {
     }
 
     /// Row `PT15g`: at a crowded run-out end `v` ([`crate::runout::end_shape`]), the new edge
-    /// from `v` to the run-out rail's vertex on `support`, where `support` and the end face
-    /// `across`'s surface continued past its face meet (the pin's cliff overflow continues
-    /// the end face's surface there). `None` where no one new vertex at `v` lies on
+    /// from `v` to the run-out rail's vertex on `support`, where the first of `between` (that
+    /// support, or the other end face whose side edge the rail ends on, row `PF6777`) and the
+    /// second, the end face's surface continued past its face, meet (the pin's cliff overflow
+    /// continues the end face's surface there). `None` where no one new vertex at `v` lies on
     /// `support` off `v`, or the march finds no edge.
     fn extend_crowded(
         &mut self,
         v: VertexId,
         support: FaceId,
-        across: FaceId,
+        between: [FaceId; 2],
         budget: &mut Budget,
     ) -> Result<Option<Extension>, InsertError> {
         let Some(at) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
@@ -22560,7 +22585,7 @@ impl Insert<'_> {
         let Some(to) = found else {
             return Ok(None);
         };
-        self.continuation((v, at), to, [support, across], Origin::Vertex(v), budget)
+        self.continuation((v, at), to, between, Origin::Vertex(v), budget)
     }
 
     /// Row `PF1871` (the pin's `split_rolled_cap`, `fillet_corner/topology/nx1_end.rs`,

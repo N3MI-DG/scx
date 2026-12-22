@@ -1,0 +1,309 @@
+// Written for solidcorex. Apache-2.0.
+//! A round in the corner between two wings, one's underside level and the other's an arc, both
+//! leaving the corner's lower vertex (row `PF6777`): the round ends on the arc's surface, however
+//! the undersides' outline is split, and leaves no stub of the sharp corner.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, VertexId};
+use scx_check::{Class, Contacts, Scope};
+use scx_num::budget::Stop;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+use crate::sc::{mm, vol};
+
+const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+/// The undersides' radius.
+const BIG: f64 = 20.0;
+/// The round's radius.
+const R: f64 = 3.0;
+
+/// A wing's underside from the corner's lower vertex out, leaving it by the angle in degrees
+/// below the horizontal.
+#[derive(Debug, Clone, Copy)]
+enum Under {
+    Flat,
+    /// Level for 2, then a plane falling by the angle in degrees: a side edge shorter than the
+    /// round's radius.
+    Step(f64),
+    /// An arc that curves up: the wing's material inside its circle.
+    Belly(f64),
+    /// An arc that curves down: the material outside.
+    Arch(f64),
+}
+
+impl Under {
+    /// The underside's height, `t` out from the vertex.
+    fn height(self, t: f64) -> f64 {
+        let part = |d: f64| {
+            let a = d.to_radians();
+            (BIG * fmath::sin(a), BIG * fmath::cos(a))
+        };
+        match self {
+            Self::Flat => 0.0,
+            Self::Step(d) => -(t - 2.0).max(0.0) * fmath::tan(d.to_radians()),
+            Self::Belly(d) => {
+                let (s, c) = part(d);
+                c - (BIG * BIG - (t - s) * (t - s)).sqrt()
+            }
+            Self::Arch(d) => {
+                let (s, c) = part(d);
+                (BIG * BIG - (t + s) * (t + s)).sqrt() - c
+            }
+        }
+    }
+
+    /// The wing's side view from 5 to 15 out and up to 10, extruded 10 deep from `frame`.
+    fn wing(self, frame: &Frame) -> Brep {
+        let p = |t: f64, z: f64| Point2::new(5.0 + t, z);
+        let (v, w) = (p(0.0, 0.0), p(10.0, self.height(10.0)));
+        let below = match self {
+            Self::Flat => vec![Segment::line(v, w)],
+            Self::Step(_) => vec![Segment::line(v, p(2.0, 0.0)), Segment::line(p(2.0, 0.0), w)],
+            Self::Belly(d) => {
+                let a = d.to_radians();
+                let o = p(BIG * fmath::sin(a), BIG * fmath::cos(a));
+                vec![Segment::arc(o, v, w, Sense::Forward)]
+            }
+            Self::Arch(d) => {
+                let a = d.to_radians();
+                let o = p(-BIG * fmath::sin(a), -BIG * fmath::cos(a));
+                vec![Segment::arc(o, v, w, Sense::Reversed)]
+            }
+        };
+        let (hi, top) = (p(10.0, 10.0), p(0.0, 10.0));
+        let ring = below
+            .into_iter()
+            .chain([
+                Segment::line(w, hi),
+                Segment::line(hi, top),
+                Segment::line(top, v),
+            ])
+            .collect();
+        extruded(ring, frame, 10.0)
+    }
+}
+
+fn extruded(ring: Vec<Segment>, frame: &Frame, len: f64) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(ring, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, frame, Span::new(mm(0.0), mm(len)), &doc)
+        .unwrap()
+        .body
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let c = [
+        p(lo[0], lo[1]),
+        p(hi[0], lo[1]),
+        p(hi[0], hi[1]),
+        p(lo[0], hi[1]),
+    ];
+    let ring = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let frame = Frame::new(Point3::new(0.0, 0.0, lo[2]), Z, X).unwrap();
+    extruded(ring, &frame, hi[2] - lo[2])
+}
+
+fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, op, cx).unwrap().body)
+}
+
+/// Every face cut along the upright plane `x + y = 10`, through the rounded edge: each wing's
+/// underside in two at the lower vertex.
+fn split(b: &Brep) -> Brep {
+    let p = [[-45.0, 55.0], [55.0, -45.0], [55.0, 55.0]].map(|[x, y]| Point2::new(x, y));
+    let ring = (0..3)
+        .map(|i| Segment::line(p[i], p[(i + 1) % 3]))
+        .collect();
+    let frame = Frame::new(Point3::new(0.0, 0.0, -30.0), Z, X).unwrap();
+    let tool = extruded(ring, &frame, 60.0);
+    with_cx(|cx| imprint(b, &tool, Imprint::Edges, cx).unwrap().body)
+}
+
+/// The wing along `y`.
+fn wing_y(under: Under) -> Brep {
+    under.wing(&Frame::new(Point3::new(-5.0, 0.0, 0.0), X, Y).unwrap())
+}
+
+/// The box `(-5..5)^2 x 0..10` with a wing on its faces at `x = 5` and at `y = 5`.
+fn wings(x: Under, y: Under) -> Brep {
+    let core = block([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
+    let wing_x = x.wing(&Frame::new(Point3::new(0.0, 5.0, 0.0), -Y, X).unwrap());
+    joined(
+        &joined(&core, &wing_x, BooleanOp::Union),
+        &wing_y(y),
+        BooleanOp::Union,
+    )
+}
+
+/// A wing on a block whose wall `y = 5` runs on 8 below the wing's underside.
+fn on_a_deep_wall(wing: &Brep) -> Brep {
+    joined(
+        &block([-5.0, -5.0, -8.0], [15.0, 5.0, 10.0]),
+        wing,
+        BooleanOp::Union,
+    )
+}
+
+fn vertex_at(b: &Brep, at: Point3) -> VertexId {
+    b.vertices()
+        .find(|v| v.point().distance(at) < 1e-8)
+        .unwrap_or_else(|| panic!("no vertex at {at:?}"))
+        .id()
+}
+
+/// The edge from `(5, 5, 0)` to `(5, 5, 10)` rounded.
+fn rounded(b: &Brep, proofs: Proofs) -> Result<Brep, InsertError> {
+    let ends = [0.0, 10.0].map(|h| vertex_at(b, Point3::new(5.0, 5.0, h)));
+    let edge = b
+        .edges()
+        .find(|e| ends.iter().all(|v| e.ends().contains(v)))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(R)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(b, &[ask], &mut cx).map(|x| x.done.body)
+}
+
+/// The integral over the round's section beside the corner (the square on the two feet less the
+/// ball's quarter disc) of `f`, a function of the distance along one wall: the section is
+/// `R (1 - cos p)` wide at `R (1 - sin p)` along it. Simpson's rule in `p`, on a smooth
+/// integrand.
+fn over_section(f: impl Fn(f64) -> f64) -> f64 {
+    let n = 200_u32;
+    let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
+    let at = |i: u32| {
+        let p = h * f64::from(i);
+        let (s, c) = (fmath::sin(p), fmath::cos(p));
+        f(R * (1.0 - s)) * R * (1.0 - c) * R * c
+    };
+    let sum = (1..n).fold(at(0) + at(n), |a, i| {
+        a + if i % 2 == 1 { 4.0 } else { 2.0 } * at(i)
+    });
+    sum * h / 3.0
+}
+
+/// `b` rounded is a sound solid with `fill` more material (less where negative), its rails ending at `ends`, in both
+/// proof modes.
+fn fills(b: &Brep, fill: f64, ends: [Point3; 2]) {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let x = rounded(b, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e:?} for {fill}"));
+        with_cx(|cx| {
+            let report = scx_check::check(&x, cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{report:?}");
+            assert!(report.list.is_empty(), "{:?}", report.list);
+            assert!(report.undecided.is_empty(), "{:?}", report.undecided);
+            scx_check::contract(&x, cx, Contacts::Refused).unwrap();
+        });
+        let got = vol(&x) - vol(b);
+        assert!(
+            (got - fill).abs() < 1e-6,
+            "{proofs:?}: {got} for {fill}, ends {ends:?}"
+        );
+        for at in ends {
+            vertex_at(&x, at);
+        }
+    }
+}
+
+/// The whole square section, 10 high.
+fn upright() -> f64 {
+    10.0 * over_section(|_| 1.0)
+}
+
+/// One wing's underside an arc, the other's level: the arc's cylinder holds the level wing's
+/// lower edge and closes the round, in one piece or split. A square end left 0.076 and
+/// 0.151 mm^3 of the sharp corner when the outline was split.
+#[test]
+fn a_round_ends_on_the_curved_underside_however_it_is_split() {
+    for under in [
+        Under::Belly(5.0),
+        Under::Arch(5.0),
+        Under::Arch(0.0),
+        Under::Belly(-5.0),
+        Under::Belly(0.0),
+        Under::Belly(15.0),
+        Under::Arch(-5.0),
+        Under::Arch(15.0),
+    ] {
+        let b = wings(under, Under::Flat);
+        let fill = upright() - over_section(|t| under.height(t));
+        let ends = [
+            Point3::new(5.0 + R, 5.0, under.height(R)),
+            Point3::new(5.0, 5.0 + R, 0.0),
+        ];
+        fills(&b, fill, ends);
+        fills(&split(&b), fill, ends);
+    }
+}
+
+/// The same surfaces with the material on their other side: a pocket whose corner post stands on
+/// the arc, its convex edge rounded.
+#[test]
+fn a_round_down_a_post_ends_on_the_curved_floor_however_it_is_split() {
+    for under in [Under::Belly(5.0), Under::Arch(5.0), Under::Belly(-5.0)] {
+        let b = wings(under, Under::Flat);
+        let pocket = joined(&block([-30.0; 3], [30.0; 3]), &b, BooleanOp::Subtract);
+        let fill = upright() - over_section(|t| under.height(t));
+        let ends = [
+            Point3::new(5.0 + R, 5.0, under.height(R)),
+            Point3::new(5.0, 5.0 + R, 0.0),
+        ];
+        fills(&pocket, -fill, ends);
+        fills(&split(&pocket), -fill, ends);
+    }
+}
+
+/// Controls: ends the curved underside must not close. The level edge its surface holds is
+/// shorter than the round, whose rail runs past it onto the falling plane beyond; and a wall
+/// that runs on below the vertex, split there in its own plane, whose side edge is no cliff.
+#[test]
+fn a_curved_underside_closes_only_the_end_its_held_edge_reaches() {
+    for (name, b) in [
+        ("short", split(&wings(Under::Step(30.0), Under::Belly(5.0)))),
+        (
+            "short, arch",
+            split(&wings(Under::Step(30.0), Under::Arch(5.0))),
+        ),
+        ("deep", split(&on_a_deep_wall(&wing_y(Under::Belly(0.0))))),
+        (
+            "deep, down",
+            split(&on_a_deep_wall(&wing_y(Under::Belly(-5.0)))),
+        ),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let made = rounded(&b, proofs);
+            assert!(
+                made.is_err(),
+                "{name} {proofs:?}: {:.9}",
+                vol(&made.unwrap()) - vol(&b)
+            );
+        }
+    }
+}

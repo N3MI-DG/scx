@@ -1333,7 +1333,9 @@ fn auto_route(
                 }
                 _ => false,
             };
-            if corner.others().len() == 2 || two || plane() || free() {
+            // faces between two end faces, the end on one curved one's surface (row PF6777)
+            let held = || matches!(corner.hold(), Some(crate::free_cap::EndHold::Crowded(_)));
+            if corner.others().len() == 2 || two || plane() || held() || free() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
