@@ -71,7 +71,8 @@
 //! has every wall carried on below its foot on that wall's own surface, clipped to the part:
 //! `R ∪ (B ∩ D)`, with `D` the boss alone (the body less `B0`) and the face it was cut off by
 //! moved down past the round ([`scx_local::move_faces`]), of `B ∩ D` the piece the boss stands
-//! on. So no crease is left at the foot, and free walls follow the rule of those that run off
+//! on. A bore down to the face the boss stands on ends there: what lies below its floor stays. So
+//! no crease is left at the foot, and free walls follow the rule of those that run off
 //! the part (row `PF6516`). Where the walls meet each other before the round closes them
 //! (a cone's apex in the cut), the boss is refused, [`KeepError::SidesDoNotClose`], and where they are
 //! not proved to keep clear of each other, [`KeepError::SidesNotTold`]. The pin
@@ -2462,6 +2463,45 @@ enum Clear {
     Unsure,
 }
 
+/// `boss`, cut off at its foot by the face `cap`, with the pockets that open there filled: a bore
+/// down to the support has its floor there, so its wall is no side to carry on, and what lies below
+/// that floor stays with the rest under the boss. The filled boss is proved to hold all of the boss.
+fn foot_filled(
+    boss: Brep,
+    cap: FaceId,
+    s: &Slopes,
+    support: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, FaceId), InsertError> {
+    let refuse = |cause| InsertError::Kept {
+        face: support,
+        cause,
+    };
+    let pockets: BTreeSet<FaceId> = boss
+        .face(cap)
+        .into_iter()
+        .flat_map(|f| f.loops().collect::<Vec<_>>())
+        .filter(|l| !l.uses().any(|u| s.rim.contains(&u.edge().id())))
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .filter_map(|e| boss.edge(e))
+        .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+        .filter(|&f| f != cap)
+        .collect();
+    if pockets.is_empty() {
+        return Ok((boss, cap));
+    }
+    let pockets: Vec<FaceId> = pockets.into_iter().collect();
+    let filled = scx_local::delete_faces(&boss, &pockets, cx)
+        .map_err(|e| refuse(s.open(support, Some(e))))?;
+    let lost = boolean(&boss, &filled.body, BooleanOp::Subtract, cx)
+        .map_err(|e| refuse(KeepError::Boolean(e)))?;
+    let cap = filled.changes.faces.kept(cap).first().copied();
+    match cap {
+        Some(cap) if !lost.body.regions().any(|r| r.is_solid()) => Ok((filled.body, cap)),
+        _ => Err(refuse(s.unsure(support))),
+    }
+}
+
 /// The boss with the sides `s` out of `alone` (the body's bosses, by the body's own ids), the
 /// face it was cut off by moved down so far that its sides, each on its own surface, run past
 /// `reach` below the foot, or to just short of where they come together: that body and the moved
@@ -2490,6 +2530,7 @@ fn carried_boss(
         .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
         .find(|f| !s.walls.contains(f))
         .ok_or_else(|| refuse(None))?;
+    let (boss, cap) = foot_filled(boss, cap, s, support, cx)?;
     let past = reach * (1.0 + 1.0 / 8.0);
     let depth = s
         .meet
