@@ -5928,3 +5928,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (`polyline.rs` as at 54472e42f5): `Some(NaN)`, and a point of three NaN.
 - scx (PF5078): `None`: `crates/scx-algo/src/geom/polyline.rs` `a_polyline_of_no_length_or_a_bad_number_has_no_place`.
 - Row: none (scx right). Seen: pins 784a872481 (the same code), 54472e42f5.
+### `emboss-fit-read-off-the-turned-sketch`
+
+**On a cylinder a sketch turned on its plane is embossed square to the axis, but its fit is read off the turned sketch: a profile that fits is refused, and one wider than the rod builds.**
+
+- Input: a rod of radius 10, 40 long; a rectangle centred at height 20 on the plane touching the wall, its sketch turned 30 degrees on that plane, raised 1.
+- Truth: laid square to the axis, 13 x 18 fits and adds `18 (S(11) - S(10)) = 252.396464`, `S(r) = 6.5 sqrt(r^2 - 6.5^2) + r^2 asin(6.5 / r)`, the answer unturned; 20.4 x 1 is wider than the rod and does not fit, turned or not.
+- solidcore (`emboss_project_pieces`, `lands`): refuses 13 x 18 as not fitting; builds 20.4 x 1, adding 28.560944. Unturned it is right at both.
+- scx: right at both, at eight turns (scx-plastic `emboss.rs::a_turned_sketch_is_read_as_it_is_laid`).
+- Row: none (scx right, PF6541). Seen: pin 784a872481.
