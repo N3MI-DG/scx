@@ -6529,6 +6529,7 @@ fn beyond_end_section(
         smooth: false,
         slight: false,
         owed: Some(scx_num::cert::Owed::RailEnd),
+        contact: None,
     }))
 }
 

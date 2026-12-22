@@ -147545,3 +147545,120 @@ alone, and a round end meets the notch's walls tangent.
   `a_flank_is_continued_only_as_far_as_its_offset_is_regular`, `a_flanks_continuation_cut_short_is_refused`; scx-offset
   `a_slanted_flank_moved_stands_the_distance_off_past_its_end`.
 - sampled: none in the code. retries: none. slow-downs: the fit runs over the continuation too.
+
+## PF6353 as built (12-22, area-lab-runon-inclusive-8): a round as wide as its face rolls down it, 10 inclusive
+
+- The case (Brett's user case 39): a 20 mm cube, its top front edge rounded 9, a 10 x 10 column at the front corner
+  from z 10 to 30, the column's upright edge rounded `r`. The column's side face runs on past the edge's foot down to
+  the cube's round. The round rolled down it only under 10 - 1e-5; from there it stopped on the cube's top, a shelf.
+- The cause was not the fit margin but the rest rule (`trace/rest.rs`, row PF835): a rail within the zone of another
+  edge of its face is read as off the face unless the round uses the face up, and this face, running on past the foot,
+  was never read as used up.
+- Three changes, each decided from the geometry, none a retry:
+  - `used_up`: the face's part past the foot is the round's where the rail is on the face (its depth reaches the
+    setback, to rounding) and that part is bounded by the end's side: the side edge at the foot and those running on
+    smoothly from it while the faces across meet smoothly (`end_sides`). A square step ends at a crease and stays a
+    shelf.
+  - `take_strip` (`insert.rs`): a strip left beside the round's rail with no width (all its edges within the vertex reach of
+    one of them) goes to the round, and its far edge and the bit of arc between bound the round in the rail's place. The
+    arc's bit is `sqrt(2 R w)` long for a strip `w` wide, so its ends are not one vertex and the collapse of row BL33
+    did not take it. The round stands off the far edge by `w^2 / 2r`, 5e-12 at a strip of 1e-5.
+  - `at_far_end` (`leave.rs`): a round's rail beside its face's far edge leaves the face at that edge's end, or just
+    beside it. At 10 the rail only touches the cube's round there, a double root no sign test proves; `y` inside 10 it
+    crosses it `sqrt(18 y)` above, 1.34e-6 at `y` 1e-13. The rail is proved a line (a constant ball between two planes
+    along a line; the foot's place is affine in the spine's parameter), and its crossing with a plane or a cylinder
+    is closed form (`Wedge::crossing`), its half chord from how far inside the cylinder the rail passes. The leave's
+    `t`, point and bound enclose that crossing; the vertex is read from them as for any leave. Chamfers, and every
+    other rail and surface across, take the ordinary crossing.
+  - Reading the rail on the face and proving that it crosses are two things. The first is a choice, through the stored
+    coordinates' rounding; the second is read from the stored numbers alone, in exact products and differences where the
+    wedge and the axis are square (`Wedge::inside`), so its sign is proved and a double root is one only at exactly zero.
+    Where the rail is read on the face and is not proved to meet the surface, the leave is a contact, not a crossing
+    (`Leave::contact`): its place is the rail's nearest pass, and the contact encloses how far outside the surface that is.
+    Moved 4096 across, the next double past 10 passes 2^-49 outside the cube's round, `(z - 11)^2 = -3.2e-14`: a contact
+    of 1.8e-15. In a turned part the enclosure may hold zero, which leaves it unsettled, and the place then
+    holds the crossing too if there is one. The body is built the same way for both.
+  - A contact is admitted by the miss itself, not by the enclosure of it: the rail may pass outside by the rounding of the
+    stored coordinates of the face, the axis and the radius (`S`, its sum's lower end) and by no more. Where the enclosure
+    of the miss lies across `S`, the two are compared exactly (`Wedge::within`, a sum of a rational and three square roots,
+    as the side is), equality included; none is left undecided. Before, the enclosure's upper end was asked, so its own
+    width was allowed on top. With the normals (0, 0, 1) and (0.6, 0.8, 0), a round of 10 and a cylinder of 9 less `k`
+    doubles, `S` is 2.13e-14: the 11th double down is a contact, the 12th is not. The zone is asked apart, as before.
+- The side (`far_edge.rs`, `Wedge::left`): the face's depth less the setback, both from the line the two planes meet on,
+  in exact products and differences, before a foot is placed in the model's coordinates. The trace and the leave ask
+  the same function. The rail is on the face through a deficit of the stored coordinates' own rounding across the
+  face (half a last place each; `gamma(4)` of them in a turned part), so 10 is inclusive wherever the part stands.
+  Moving along the edge adds nothing: at z + 8192 the next double past 10 is a shelf, as at the origin. Moved 4096 across,
+  coordinates are 9e-13 apart, and the shelf starts that far past 10. In a square wedge the difference is taken before
+  either length is rounded (`left_exactly`): rounded first, the depth's own last place let the next double past 10 roll down
+  in a part moved 0.1, 2.1e-15 past an edge good to 0.9e-15.
+- The allowance is the coordinates' rounding and nothing else. In a turned or leaning wedge the depth and the setback are
+  enclosures, and the side was read from the depth's upper end, so the enclosure's own width was allowed on top: with
+  the normals (0, 0, 1) and (0.6, 0.8, 0) a round twelve doubles past 10 rolled down, 2.13e-14 past an edge whose
+  allowance is 1.33e-14. Where the enclosure does not tell, the depth is now compared with the allowance exactly
+  (`Wedge::reaches`). The comparison is a sum of a rational and three square roots of the stored numbers' products, its
+  sign read with each root as a double and an enclosure of the rest, and by squaring in exact arithmetic where that
+  does not tell, for every wedge. No case is left undecided. Between perpendicular normals it
+  is the signed depth against `(r - slack) |n_1|`. In that example the seventh double past 10 rolls down and the eighth
+  is a shelf.
+- `Leave::owed` is `None` for a contact too (nothing sampled is used), so a crossing is certified only where `owed` and
+  `contact` are both `None`; the accessors say so. A contact wider than the zone, which every vertex and edge records at
+  least, is refused at the edge the rail leaves by (`TraceError::Undecided`).
+- A foot on the far edge is a rounding either side of it in the model's coordinates, so with the side read on the face the
+  trace still told the first foot off it in a part moved by 0.1 or turned, and the round was a shelf. The march now asks
+  the face's region of the foot moved in by more than that rounding (`Tracer::inward`), at every station. In a part turned
+  out of all three axes the arc's box, square to the axes, reached past the strip, a shelf at every size within the zone:
+  it is read in the face's own frame now (`rest.rs`, `reaches`).
+- Which strip, and which curve (`strip.rs`). The rail and the round's end sections are known by the edges the insert made for them
+  (`TangentRail`), kept from where they are made: the rail of a ball of one radius proved to roll between two planes
+  (`Wedge::at`), its support, its round's face, and the section that starts at each of its ends with its end face. A strip goes to a
+  round only where that rail, and no second one, is in its loop, wherever in it. A chamfer's rail, a rib, a cap's or a
+  corner's edge, a rail split in pieces, or a round of another kind gives none, and the strip is left to what follows, as on main.
+- The end curve's direction (`insert.rs`, `leave_along`). With the strip gone, the cube's arc and the round's end curve (its
+  section with the cube's round, a fitted cubic) meet at the rail's end with no rail between them. The round is tangent to the
+  strip's plane along the rail, so the two have one direction there. The fit holds its place, to 1.1e-8 and 1.6e-8, and no
+  direction: it left the arc by a sine of 1.5e-8 at 9.999999 and 6.6e-9 at 9.999995, and the check, which reads the boundary on
+  past a run's end only within 1e-9 (PF6521), left the far edge and the arc undecided. The curve's first piece is now laid again in the
+  arc's direction (`strip_end.rs`), to a knot no nearer than half the next piece's length (cut a hair before a knot, a piece
+  is too short for doubles to hold a direction), once the sections' bounds are recorded. Only the round's own section with the
+  face the arc lies on is laid again, at the end it was made to start at, and only where that face crosses the strip's plane and
+  the arc runs along both (`carried_on`); a turn between any other two edges stays. A turn past `18 b` over the
+  piece's length is refused too (`b` the fit's recorded bound). That is Markov's bound for an error that is a cubic; a section is
+  none, so it is a scale that can refuse a move, not a proof of whose the turn is. How far the curve moves is bounded from the joined
+  curve against the old one over the edge's own interval, the place its double knot gives and the far end included, and added to
+  each use's bound (`scx_curve::apart_at_most`: each piece's points of both curves enclosed from the poles as stored. Read from
+  cut curves with a pad of the cut poles' size it was short where a cut lands near the origin: poles of 100 there, 1.7e-15 stated
+  for a true 6.0e-15); a move past the approximation tolerance is not made. Where the interval ends before
+  the knot the new piece ends there, so the far end keeps its place and direction. Over the zone the fit's direction
+  was out by up to 8.7e-7 (at 9.999998). The check is unchanged.
+- Volumes, scx and the law (quadrature): r 9 8648.498542, 9.9999 8605.178892, 9.99999 8605.174751, 10 8605.174290,
+  10 + 1e-6 8611.570633, 10.1 8607.257509. The shelf's plain `10 k r^2` is not exact past 10: the ball's square stands
+  out of the column by `r - 10` on two sides, 3.3e-4 mm3 at 10.1.
+- Tests: `runon_inclusive.rs`, 19 sizes from 9 to 10.1 (down to 1e-13 under 10 and 1e-12 over it), Sample and Prove, Full
+  clean; the square step and the flat top as controls, the shelf at every size; ten placements (along the edge, across the
+  face, turned) at 10 and beside it; the public leave against the exact arc from 10 - 1e-6 to 10; the leave
+  moved across at 10 and the doubles beside it, a crossing or a contact by the exact sign, and at 4096 the last size on the
+  face and the double after it; the finished body of a contact, every edge's certified gap from its faces and every vertex's
+  distance, the contact added, within what each records; a leaning wall, whose arc is an ellipse's. `far_edge/tests.rs`: the
+  exact comparison at equality and the doubles either side, perpendicular and leaning; the contact's threshold in a turned
+  wedge, the same moved out and a leaning one, a double at a time against values worked out apart to 90 digits, the rail on the
+  face throughout, and a miss of exactly the allowance. `strip.rs`: the loop in any order, a section, a cap's edges, another
+  support's rail and two rails refused; an edge off either face not carried on. `strip_end.rs`: a reversed short trim;
+  a turn past the scale of the fit's error, refused; cuts that cancel, against the polynomials in rationals. A chamfer of the corner, the shelf it is on main at every size;
+  the 10 x 10 column's other face, which a contact does not excuse.
+- Pin: docs/12 `round-never-rolls-down-past-its-foot`.
+- sampled: none new. retries: none.
+- slow-downs: the round alone, instructions, main then this branch, Sample and Prove (one core, mean of 20, debug checks off),
+  main 05654ba00b against this branch on it:
+  - r 9.9, the body is main's: 57.35M, 57.38M; 141.36M, 141.35M.
+  - r 9.999999, the strip taken and the end curve laid again, in place of main's shelf: 41.09M, 85.05M; 38.58M, 179.70M.
+  - r 10, rolled down in place of main's shelf, a longer cut across two faces: 48.74M, 82.29M; 46.11M, 183.08M.
+  - r 10.1, a shelf, the face's side and its arc read first: 37.57M, 37.76M; 34.63M, 34.79M (+0.5%).
+  - The part turned about (1, 2, 3), apart: r 9.9 59.98M, 60.33M; 143.07M, 143.43M. r 9.999999 45.55M, 88.52M; 43.10M, 180.75M.
+    r 10 57.18M, 103.16M; 54.53M, 233.22M. r 10.1 41.35M, 41.53M; 39.00M, 39.17M. In Prove a round of 10 costs 50M more turned than drawn.
+  - The exact reads of the side alone, before and after them on 48761fcd25, before the contact's was added: r 10 as drawn 130.35M, 130.44M; 225.79M, 226.84M; turned 159.08M,
+    160.83M; 263.80M, 283.73M.
+  - So the exact reads cost up to 0.5% where the part is drawn, and 1.1% (Sample) and 7.6% (Prove) in a turned part at the face's own
+    width, where alone the enclosure does not tell. They are told by each root as two doubles first; squared out at once
+    they took 469M and 3780M there. The squaring is kept for what two doubles do not tell.
+  - The pin refuses the case at every size, so it has no figure.
