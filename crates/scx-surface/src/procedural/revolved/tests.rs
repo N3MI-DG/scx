@@ -992,3 +992,126 @@ fn a_net_with_one_row_turned_differently_is_no_revolution() {
     });
     assert!(net_revolution(&turned).is_none());
 }
+
+/// The walk outwards ends at adjacent floats, whose middle rounds back to one of them: a
+/// stretch refused whose ends alone are clear stops it where it stands, either way, with a
+/// budget that never ends it (t2 on row PF5863).
+#[test]
+fn the_walk_outwards_ends_between_adjacent_floats() {
+    let up = 1.0_f64.next_up();
+    let ends = |clear: fn(f64, f64) -> bool, from: f64, to: f64| {
+        reach(clear, from, to, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    for (from, to) in [(1.0, up), (up, 1.0), (0.0, 5e-324), (5e-324, 0.0)] {
+        assert_eq!(ends(|a, b| a == b, from, to).to_bits(), from.to_bits());
+        assert_eq!(ends(|_, _| true, from, to).to_bits(), to.to_bits());
+    }
+    // refused past 0.3: up to it by the last step tried, and never past it
+    let got = ends(|_, b| b <= 0.3, 0.0, 1.0);
+    assert!(got <= 0.3 && got > 0.3 - 1.0 / 1024.0, "{got}");
+    assert_eq!(ends(|_, _| false, 2.0, -1.0), 2.0);
+}
+
+/// The walk outwards passes its budget's end and its stop on.
+#[test]
+fn the_walk_outwards_passes_its_budget_and_its_stop_on() {
+    let r = reach(|_, _| true, 0.0, 1.0, &mut Budget::new(0), &Stop::new());
+    assert!(matches!(r, Err(RevolvedError::Exhausted)), "{r:?}");
+    let stop = Stop::new();
+    stop.set();
+    let r = reach(|_, _| true, 0.0, 1.0, &mut Budget::unlimited(), &stop);
+    assert!(matches!(r, Err(RevolvedError::Stopped)), "{r:?}");
+}
+
+/// The parabola `r = 12 + 4t - 4t^2, z = 4t` over `t` in `[0, 0.1]`, turned about z.
+fn parabola_net() -> NurbsSurface<3> {
+    let t = 0.1;
+    let row = [
+        (12.0, 0.0),
+        (12.0 + 2.0 * t, 2.0 * t),
+        (12.0 + 4.0 * t - 4.0 * t * t, 4.0 * t),
+    ];
+    let around = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let points = around
+        .iter()
+        .flat_map(|&(x, y)| row.map(|(r, z)| [r * x, r * y, z]))
+        .collect();
+    let weights = (0..9)
+        .flat_map(|k| [if k % 2 == 1 { H } else { 1.0 }; 3])
+        .collect();
+    let quarters = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    NurbsSurface::new(
+        KnotVector::new(2, quarters).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, t, t, t]).unwrap(),
+        Net::new(9, 3, points).unwrap(),
+        Some(Net::new(9, 3, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+/// Row PF5863: moved in by 2.5 the parabola's offset folds where `(1 + u^2)^(3/2) = 1.25`,
+/// `u = 1 - 2t`: at `t = 0.29964`. Its meridian is continued up to that, and moved out all the
+/// way; and the same net with its parameters exchanged, whose normal points the other way, is
+/// continued the same. No margin along the meridian is left for the fitted offset.
+#[test]
+fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
+    let n = parabola_net();
+    let m = 2.0;
+    let run = |n: NurbsSurface<3>, d: f64| {
+        let n = Arc::new(n);
+        let (base, rest) = continued_along_meridian(
+            &n,
+            n.domain(),
+            SideMargins::all(m),
+            d,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let Surface::Nurbs(b) = base else {
+            unreachable!()
+        };
+        (b.domain(), rest)
+    };
+    let fold = 0.5 * (1.0 - (scx_num::fmath::powf(1.25, 2.0 / 3.0) - 1.0).sqrt());
+    let (inward, rest) = run(n.clone(), -2.5);
+    assert!(
+        inward.y_max() < fold && inward.y_max() > fold - 0.02,
+        "{} for {fold}",
+        inward.y_max()
+    );
+    assert!(inward.y_min() < 0.0, "{inward:?}");
+    assert_eq!(
+        rest,
+        SideMargins {
+            u_min: m,
+            u_max: m,
+            ..SideMargins::default()
+        }
+    );
+    let (outward, _) = run(n.clone(), 2.5);
+    assert!(outward.y_max() > fold, "{outward:?}");
+    let (swapped, rest) = run(n.swapped(), 2.5);
+    assert_eq!(swapped.x_interval(), inward.y_interval());
+    assert_eq!(
+        rest,
+        SideMargins {
+            v_min: m,
+            v_max: m,
+            ..SideMargins::default()
+        }
+    );
+}

@@ -125,6 +125,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::trig::{Ranged, Trig};
@@ -136,7 +137,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::dual::D1;
 use super::{Definition, FRAC_1_SQRT_2, Procedural, ProceduralError, Profile, Revolution};
-use crate::{Surface, Torus};
+use crate::{SideMargins, Surface, Torus, extend_by_side_margins};
 
 /// The pieces the regularity checks bisect the generator's range into before the offset is
 /// [`RevolvedError::Undecided`].
@@ -397,6 +398,158 @@ pub fn offset_revolved(
     }
 }
 
+/// `n`, a net [`offset_revolved`] reads as a revolution, continued along its meridian past the
+/// face's box `fb` by `margins` ([`extend_by_side_margins`]), for the offset by `d` to be made
+/// of (row PF5863); with it the margins left, those past the sides its turn ends at, for the
+/// offset itself: its rows are circular arcs, whose own continuation is the circle. `None`
+/// where `n` is read as no revolution.
+///
+/// The offset meridian is a fit, and a fit says nothing past the range it was made over:
+/// continued there by its own polynomial it left the exact offset by up to eight times the
+/// zone with nothing recorded. The generator is the exact curve, so it is continued first and
+/// its offset fitted, and bounded, over all of it.
+///
+/// Past an end the continuation runs only as far as the offset is proved regular (`λ > 0`, both
+/// the generator and its offset clear of the axis; module docs), walked outwards in steps
+/// halved where the enclosure does not prove them, down to `2^-10` of the way: past a fold the
+/// offset is no surface to continue onto. An edge that needs more finds the net ends short.
+///
+/// The work charged is one unit a step.
+///
+/// # Errors
+///
+/// [`RevolvedError::Exhausted`] and [`RevolvedError::Stopped`] from `budget` and `stop`;
+/// [`RevolvedError::Built`] and [`RevolvedError::Net`] for a net that is refused.
+pub fn continued_along_meridian(
+    n: &Arc<NurbsSurface<3>>,
+    fb: Extent2d,
+    margins: SideMargins,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, SideMargins)>, RevolvedError> {
+    let none = SideMargins::default();
+    let along_v = SideMargins {
+        v_min: margins.v_min,
+        v_max: margins.v_max,
+        ..none
+    };
+    let along_u = SideMargins {
+        u_min: margins.u_min,
+        u_max: margins.u_max,
+        ..none
+    };
+    // The source read, and whether its turn runs along `v` (read swapped, its normal the other
+    // way, as [`offset_revolved`] reads it).
+    let (read, turns_v) = match NurbsRevolution::of(n) {
+        Some(r) => (r, false),
+        None => match NurbsRevolution::of(&n.swapped()) {
+            Some(r) => (r, true),
+            None => return Ok(None),
+        },
+    };
+    let (meridian, turn) = if turns_v {
+        (along_u, along_v)
+    } else {
+        (along_v, along_u)
+    };
+    let source = Surface::Nurbs(Arc::clone(n));
+    let (grown, _) = extend_by_side_margins(&source, fb, meridian);
+    let Surface::Nurbs(g) = &grown else {
+        return Ok(Some((source, turn)));
+    };
+    let of = |e: Extent2d| {
+        if turns_v {
+            e.x_interval()
+        } else {
+            e.y_interval()
+        }
+    };
+    let (have, to) = (of(n.domain()), of(g.domain()));
+    let as_read = |m: &NurbsSurface<3>| {
+        if turns_v {
+            NurbsRevolution::of(&m.swapped())
+        } else {
+            NurbsRevolution::of(m)
+        }
+    };
+    let Some(profile) = as_read(g).filter(|_| to != have) else {
+        return Ok(Some((source, turn)));
+    };
+    let r = profile.revolution()?;
+    let along = [if turns_v { -d } else { d }, 0.0].map(|d| Meridian::bare(&r, &read, d));
+    let clear = |a: f64, b: f64| along.iter().all(|m| m.clear(a, b));
+    let kept = Extent1d::new(
+        reach(clear, have.min(), to.min(), budget, stop)?,
+        reach(clear, have.max(), to.max(), budget, stop)?,
+    );
+    let Some(kept) = kept.filter(|k| *k != have) else {
+        return Ok(Some((source, turn)));
+    };
+    let made = if kept == to {
+        Arc::clone(g)
+    } else {
+        let whole = g.domain();
+        let cut = if turns_v {
+            Extent2d::from_bounds(kept.min(), whole.y_min(), kept.max(), whole.y_max())
+        } else {
+            Extent2d::from_bounds(whole.x_min(), kept.min(), whole.x_max(), kept.max())
+        };
+        let Some(cut) = cut else {
+            return Ok(Some((source, turn)));
+        };
+        Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
+    };
+    // The offset reads the generator's half-plane off its controls ([`Meridian::new`]), which
+    // may pass the axis where the curve itself does not: no continuation there.
+    let clear = as_read(&made).is_some_and(|r| {
+        r.profile
+            .points()
+            .iter()
+            .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
+    });
+    let base = if clear { Surface::Nurbs(made) } else { source };
+    Ok(Some((base, turn)))
+}
+
+/// How often a step outwards is halved ([`reach`]): down to `2^-10` of the way.
+const HALVINGS: u32 = 10;
+
+/// How far from `from` towards `to` every stretch walked is `clear` (its least and greatest
+/// parameter): the end of the last one that is, `from` where none is. Every step taken moves
+/// strictly on, and no more than [`HALVINGS`] are halved, so it ends whatever the floats: a step
+/// too small to leave the parameter it starts from ends it there.
+fn reach(
+    clear: impl Fn(f64, f64) -> bool,
+    from: f64,
+    to: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, RevolvedError> {
+    let (mut at, mut step, mut halved) = (from, to - from, 0);
+    while at != to {
+        stop.check().map_err(|_| RevolvedError::Stopped)?;
+        budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
+        let next = if (to - at).abs() <= step.abs() {
+            to
+        } else {
+            at + step
+        };
+        if next == at {
+            break;
+        }
+        if clear(at.min(next), at.max(next)) {
+            at = next;
+        } else if halved == HALVINGS {
+            break;
+        } else {
+            halved += 1;
+            step *= 0.5;
+        }
+    }
+    Ok(at)
+}
+
 /// The axis of `surface` if it is a revolution turning along `u` that [`offset_revolved`]
 /// reads: a point of it and its direction, `u` turning right-handed about it. A NURBS net is
 /// read as one within [`RECOGNISED`] (module docs), at a cost of one pass over the net; a net
@@ -609,6 +762,22 @@ struct Meridian<'a> {
 }
 
 impl<'a> Meridian<'a> {
+    /// `r`'s generator moved by `d` in the half-plane of the net `read`, for its regularity on
+    /// a stretch ([`Meridian::clear`]) alone: no end is read as a pole and nothing is cut.
+    fn bare(r: &'a Revolution, read: &NurbsRevolution, d: f64) -> Self {
+        Self {
+            profile: &r.profile,
+            origin: read.centre,
+            x: read.x,
+            t: read.z.cross(read.x),
+            d,
+            poles: [None, None],
+            range: r.profile.range,
+            cut_gap: 0.0,
+            breaks: Vec::new(),
+        }
+    }
+
     /// The source for `r`'s offset by `d`, its half-plane and poles checked.
     fn new(r: &'a Revolution, d: f64) -> Result<Self, RevolvedError> {
         let profile = &r.profile;

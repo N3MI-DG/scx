@@ -51,12 +51,15 @@
 //!   is one whole period of the base and the net's end rows are proved one curve, the net
 //!   takes the period back, so a seam on it has its two uses a period apart.
 //! - **A revolution.** A net read as a revolution (`scx_surface::offset_revolved`, the pin's
-//!   `SurfOfRevolution`) is offset as the pin offsets it: the revolution of its offset
-//!   meridian over the face's own domain (`SurfOfRevolution::create_offset_surface`), and the
-//!   offset continued by the face's margins (the pin's `extended_by_margin` on the new
-//!   surface). Continuing the base first would carry its meridian past the axis, where it is
-//!   no revolution, and leave the fitted definition a fold it cannot decide (row `PF1737`:
-//!   a bore through a spheroid, whose ellipse continued past its rims crosses the axis).
+//!   `SurfOfRevolution`) is offset as the revolution of its offset meridian. The generator is
+//!   continued by the face's margins first and its offset fitted over all of it
+//!   (`scx_surface::continued_along_meridian`, row `PF5863`): the offset meridian is a fit, and
+//!   continued past its range by its own polynomial it leaves the exact offset with nothing
+//!   recorded. The continuation stops where the offset would fold or the meridian reach the
+//!   axis, past which it is no revolution (row `PF1737`: a bore through a spheroid, whose
+//!   ellipse continued past its rims crosses the axis). The pin offsets the meridian over the
+//!   face's own domain and continues the offset Ruled (`extended_by_margin`): different on
+//!   purpose, the exact offset of the same curve continued is the truth here.
 //!   A circle's arcs turned about the axis (a round's corner) offset to their torus, which
 //!   the face takes whole (row `PF4546`): the pin keeps the `SurfOfRevolution`, scx the exact
 //!   torus the closed-form sections read.
@@ -91,7 +94,9 @@ use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
 use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
-use crate::surface::{Apex, Regular, Route, clamped, fold_on, offset_with, revolved, screwed};
+use crate::surface::{
+    Apex, Regular, Route, clamped, continued, fold_on, offset_with, revolved, screwed,
+};
 
 /// An asked face's surface for the replacement, or why it has none.
 pub(crate) enum Meet {
@@ -103,8 +108,9 @@ pub(crate) enum Meet {
     Revolved {
         /// The offset, continued by the face's margins.
         net: Surface,
-        /// The bound of its gap from the exact offset at the same `uv` over the source's
-        /// domain (`scx_surface::RevolvedOffset::bound`); under `Proofs::Defer` the
+        /// The bound of its gap from the exact offset at the same `uv`, a revolution's over its
+        /// continuation too, a screw's over the source's domain
+        /// (`scx_surface::RevolvedOffset::bound`); under `Proofs::Defer` the
         /// meridian fit's part of it is the fit's sampled estimate.
         bound: f64,
         /// Whether the meridian's fit was deferred under `Proofs::Defer` (`Owed::FitWithin`,
@@ -441,8 +447,8 @@ pub(crate) fn continued_ruled(
     Ok(keeps.iter().any(|(_, _, _, keeps)| !keeps))
 }
 
-/// A NURBS face read as a revolution, offset by `along` as one on its own domain, then
-/// continued by its margins (module docs, "A revolution"), decided by the net before
+/// A NURBS face read as a revolution, continued along its meridian by its margins and offset
+/// by `along` as one over all of it (module docs, "A revolution"), decided by the net before
 /// anything is fitted; else a screw sweep (a NURBS net read as one, or a procedural one),
 /// offset as the screw of its offset generator on its own domain and continued the same way
 /// (module docs, "A screw"); `None` for any other face, a face not moved, and a revolution
@@ -474,15 +480,37 @@ pub(crate) fn meet_revolved(
         screwed(s, along, (aim, proofs), budget, stop)
             .map(|m| m.map(|(made, bound)| (made, bound, None)))
     };
-    let made = match s {
-        Surface::Nurbs(_) => match revolved(s, along, (aim, proofs), budget, stop)? {
-            Some(made) => Some(made),
+    let grown_by = || {
+        let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+        let margins =
+            extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
+        Ok::<_, OffsetSurfaceError>((fb, margins))
+    };
+    // A net read as a revolution is continued along its meridian before it is offset, so that
+    // the fit of the offset meridian, and its bound, hold over the continuation too (row
+    // PF5863); `rest` is what is left for the offset itself to be continued by.
+    // perf: the net is read as a revolution up to three times more, and the fit runs over the
+    // continuation as well.
+    let grown = match s {
+        Surface::Nurbs(n) if scx_surface::net_revolution(n).is_some() => {
+            let (fb, margins) = grown_by()?;
+            continued(n, along, (fb, margins), budget, stop)?.map(|(base, rest)| (base, (fb, rest)))
+        }
+        _ => None,
+    };
+    let (base, rest) = match &grown {
+        Some((base, rest)) => (base, Some(*rest)),
+        None => (s, None),
+    };
+    let (made, rest) = match s {
+        Surface::Nurbs(_) => match revolved(base, along, (aim, proofs), budget, stop)? {
+            Some(made) => (Some(made), rest),
             // A thread's flank read as its screw (row PF3907, ruled 12-14).
-            None => screw(budget)?,
+            None => (screw(budget)?, None),
         },
         // A screw sweep of scx's own takes the route as it is.
-        Surface::Procedural(_) => screw(budget)?,
-        _ => None,
+        Surface::Procedural(_) => (screw(budget)?, None),
+        _ => (None, None),
     };
     let Some((made, bound, torus)) = made else {
         return Ok(None);
@@ -499,9 +527,10 @@ pub(crate) fn meet_revolved(
             definition: None,
         }));
     }
-    let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-    let margins =
-        extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
+    let (fb, margins) = match rest {
+        Some(rest) => rest,
+        None => grown_by()?,
+    };
     let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
     // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
     // screw's quadratic lift on the source's stations), as the pin's face is that net, its

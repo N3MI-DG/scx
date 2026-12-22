@@ -144973,3 +144973,24 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
 - sampled: `Ctx::closed_gap`, prove+sample, under the net's own basis. retries: none.
 - slow-downs: a closed-form rail on a sampled net costs one point pair a station and half knot span (Sample) or one gap search (Prove); an
   analytic rail near its form one gap search. Not measured.
+## PF5863 as built (12-22): a moved revolved face is fitted over all it is used on
+
+- A face read as a revolution is offset by offsetting its meridian. That offset is a fit over the face's own range. Moved in, the face runs
+  on past its old ends to a neighbour that stays, and there the fit's own polynomial was continued: 1.38e-5 off the exact offset at 0.30
+  and 7.69e-5 at 0.50 on a parabola arc's wall, against a zone of 1e-5, with a bound that covered the old range only.
+- `scx_surface::continued_along_meridian` continues the generator first, which is exact, by the margins past the meridian's ends.
+  `scx-offset` `meet_revolved` then fits its offset over all of it, so the certified bound covers the part used. The sides the turn ends at
+  are continued after, as before: those rows are circular arcs.
+- The continuation goes only as far as the offset is proved regular and both meridians clear of the axis, in steps halved down to 2^-10 of
+  the way. So a margin wider than the edge needs refuses nothing that built (row PF1737's spheroid bore), and an edge that needs more
+  finds the net ends short and is refused as a gap. Every step moves strictly on and ten are halved at most, so the walk ends whatever
+  the floats.
+- A continuation that is refused, or a budget or a stop that ends it, refuses the offset: the fitted offset is never continued in its place.
+- Different from the pin on purpose: it continues the offset Ruled (`bug:offset-face-continued-ruled-past-unmoved-neighbour`, D84).
+- tests: `a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends`, at 0.25, 0.30, 0.40 and 0.50: distances read past
+  both ends of the arc, and the volume by closed form; `a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs`,
+  `the_walk_outwards_ends_between_adjacent_floats`, `the_walk_outwards_passes_its_budget_and_its_stop_on`,
+  `a_meridian_not_continued_is_refused`.
+- sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over
+  the continuation too: that test's operation takes 1.87 times the instructions, moved out as well (row PF6906).
+- Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's (row PF6863).
