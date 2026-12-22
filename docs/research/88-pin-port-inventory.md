@@ -145803,3 +145803,21 @@ offset was taken to be as near. It moves along the base's normal, not the quadri
   `whole_section` reads the image's normals and where the contact stands on the boundary, which it did not ask of a net before;
   it asks no face's loops at the vertex, searches no face for the contact and fires no ray
   (`scx_bodyq::outward_normal_near`, `edge_or_vertex_at`).
+## PF6896 as built (2026-12-22): two copies of one round wall about a knot
+
+Three unions whose operands each have a copy of one round wall refused `thin_wall` as NURBS twins, in both
+proof modes, from the merge of PF4990 and PF6628 on (`pt-08838a7e14f71445`, `pt-384cedd8ccd0cded`,
+`pt-cfb58fcc71e16979`). The proof that two patches are one place (`same_place.rs`) starts at the middle of the
+rim they share, on a full or half circle a knot. A foot a rounding past it had the next span's polynomial read
+over the whole cell, at every depth, so the walls were not proved one place and the band they share was left
+unplaced.
+
+- **The pairing.** A control point of the map within `window` of one distinct knot of the second patch's extent
+  is set on it, by one rule for both cells of a side. `window` is the parameter's rounding and the points'
+  rounding through the local inverse, read at corners: a scale for proposing a map, no tolerance. Every claim
+  (distance, one-to-one, one sense) is proved of the map so made, over the whole piece. Two knots within the
+  window set nothing; at a pole the window is zero.
+- **The cuts.** An even cut within the window of a knot is left out for it. Both ends and every distinct knot stay.
+- **Checked.** With the window at zero the four tests that show the fault fail, the unions with `ThinWall`. The four
+  twins that merge gained (`pt-405955f24fc9845b` and its like) and the 41 notch positions build as before.
+- **Open.** A piece that itself ends a rounding from a knot has a cell of that width and can stay undecided.

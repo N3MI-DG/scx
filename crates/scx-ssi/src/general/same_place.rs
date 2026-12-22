@@ -48,6 +48,7 @@ use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -93,10 +94,12 @@ pub(super) fn one_place(
     let Some(eb) = &eb.intersect(dom_b) else {
         return Ok(false);
     };
+    let slack = window(a, piece);
+    let [ku, kv] = knots_a;
     'depth: for depth in 0..=DEPTH {
         let cuts = [
-            cuts(piece.x_min(), piece.x_max(), depth, knots_a[0]),
-            cuts(piece.y_min(), piece.y_max(), depth, knots_a[1]),
+            cuts(piece.x_min(), piece.x_max(), depth, ku, slack[0]),
+            cuts(piece.y_min(), piece.y_max(), depth, kv, slack[1]),
         ];
         let Some(grid) = Grid::of([a, b], &cuts, near, tol, feet, budget, stop)? else {
             return Ok(false);
@@ -104,11 +107,18 @@ pub(super) fn one_place(
         let Some(steady) = Steady::of(piece, &grid) else {
             return Ok(false);
         };
+        let Some(slack) = grid.slack(b) else {
+            return Ok(false);
+        };
+        let active = [
+            active(knots_b[0], eb.x_min(), eb.x_max()),
+            active(knots_b[1], eb.y_min(), eb.y_max()),
+        ];
         let mut sense: Option<bool> = None;
         for i in 0..cuts[0].len() - 1 {
             for j in 0..cuts[1].len() - 1 {
                 pay(budget, stop)?;
-                let Some(cell) = grid.cell(&cuts, eb, i, j) else {
+                let Some(cell) = grid.cell(&cuts, eb, &active, slack, i, j) else {
                     return Ok(false);
                 };
                 // A bound over the limit, a map not proved to move forward, or normals too
@@ -135,19 +145,22 @@ pub(super) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Cut> {
     stop.check().map_err(|_| Cut::End(SsiError::Stopped))
 }
 
-/// The cuts of `lo..hi`: `2^depth` even parts, and the knots inside.
+/// The cuts of `lo..hi`: `2^depth` even parts, and the knots inside. An even cut within `slack`
+/// of a knot ([`window`]) is left out for it: the cell between them would be a rounding wide,
+/// and its map's derivative of no sign. Both ends and every distinct knot stay, however close.
 #[allow(clippy::cast_precision_loss)] // at most 2^DEPTH parts
-fn cuts(lo: f64, hi: f64, depth: usize, knots: &[f64]) -> Vec<f64> {
+fn cuts(lo: f64, hi: f64, depth: usize, knots: &[f64], slack: f64) -> Vec<f64> {
     let n = 1_usize << depth;
-    let mut out: Vec<f64> = (0..=n)
-        .map(|k| {
-            if k == n {
-                hi
-            } else {
-                lo + (hi - lo) * (k as f64 / n as f64)
-            }
-        })
-        .chain(knots.iter().copied().filter(|&k| k > lo && k < hi))
+    let inside: Vec<f64> = knots
+        .iter()
+        .copied()
+        .filter(|&k| k > lo && k < hi)
+        .collect();
+    let mut out: Vec<f64> = (1..n)
+        .map(|k| lo + (hi - lo) * (k as f64 / n as f64))
+        .filter(|x| !inside.iter().any(|k| (k - x).abs() <= slack))
+        .chain([lo, hi])
+        .chain(inside.iter().copied())
         .collect();
     out.sort_by(f64::total_cmp);
     out.dedup();
@@ -199,8 +212,33 @@ impl Grid {
         Some([*lo.first()?, *lo.last()?, *hi.first()?, *hi.last()?])
     }
 
-    /// The cell `(i, j)` of the cuts, its map held inside `eb`.
-    fn cell(&self, [cu, cv]: &[Vec<f64>; 2], eb: &Extent2d, i: usize, j: usize) -> Option<Cell> {
+    /// The [`window`] of a control point of the map on `b`: that of a foot, through the two
+    /// passes of [`control`], whose weights' magnitudes add up to `34 / 6 < 6` each.
+    fn slack(&self, b: &Surface) -> Option<[f64; 2]> {
+        let c = self.corners()?;
+        let lo = |f: fn(&Point2) -> f64| c.iter().map(f).fold(f64::INFINITY, f64::min);
+        let hi = |f: fn(&Point2) -> f64| c.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+        let over = Extent2d::from_bounds(lo(|p| p.x), lo(|p| p.y), hi(|p| p.x), hi(|p| p.y))?;
+        Some(window(b, &over).map(|r| 36.0 * r))
+    }
+
+    /// The cell `(i, j)` of the cuts, its map held inside `eb`, a control point at one of the
+    /// second patch's `knots` but for rounding set on it ([`on_knot`]): a cell that ends at a
+    /// knot of both patches meets the spans on its own side of it alone, where an image a
+    /// rounding past it had the next span's polynomial read over the whole cell, at every
+    /// depth (PF6896: two copies of one cylinder's wall, read about the knot half way round).
+    /// Each control point is moved by the same rule from its own place alone, so the cells on
+    /// either side still share theirs, and everything asked of the cell is asked of the net so
+    /// made. `knots` are the distinct ones in `eb` ([`active`]).
+    fn cell(
+        &self,
+        [cu, cv]: &[Vec<f64>; 2],
+        eb: &Extent2d,
+        [ku, kv]: &[Vec<f64>; 2],
+        slack: [f64; 2],
+        i: usize,
+        j: usize,
+    ) -> Option<Cell> {
         let uv = Extent2d::from_bounds(*cu.get(i)?, *cv.get(j)?, *cu.get(i + 1)?, *cv.get(j + 1)?)?;
         // Along v at each of the four rows of points, then across them: a side's control points
         // come from its own feet alone, in the same steps from either cell.
@@ -215,10 +253,70 @@ impl Grid {
         for (l, (((a, b), c), d)) in r0.into_iter().zip(r1).zip(r2).zip(r3).enumerate() {
             let column = control([a, b, c, d]);
             for (to, p) in net.iter_mut().skip(l).step_by(NODES).zip(column) {
-                *to = eb.clamp_point(p);
+                let p = eb.clamp_point(p);
+                *to = eb.clamp_point(Point2::new(
+                    on_knot(p.x, ku, slack[0]),
+                    on_knot(p.y, kv, slack[1]),
+                ));
             }
         }
         Some(Cell { uv, net })
+    }
+}
+
+/// How near a knot of the net `s`, along u and along v, a parameter read near `over` may stand
+/// by rounding alone: a parameter's own rounding, and a foot's, whose last Newton step is taken
+/// from a residual rounded with the points' coordinates. A coordinate is taken as rounded by
+/// `gamma(32 + 8 (p + q))` of its size, as [`Net::of`] counts an evaluation; the local inverse
+/// takes that into the parameter, `|S_v| / |S_u x S_v|` along u and the like along v. So it is
+/// neither zero at a knot at 0 nor of the parameter's size alone.
+///
+/// It is read at `over`'s corners, not proved over it: a scale for proposing a map and its
+/// cells, no tolerance of the proof, which is of the map and the cells so made. Zero, no
+/// knot proposed but one met exactly, where the partials are parallel at a corner (a pole).
+fn window(s: &Surface, over: &Extent2d) -> [f64; 2] {
+    let Surface::Nurbs(n) = s else {
+        return [0.0; 2];
+    };
+    let unit = gamma(32 + 8 * (n.degree(ParamAxis::U) + n.degree(ParamAxis::V)));
+    let (lo, hi) = (over.min(), over.max());
+    let mut most = [0.0_f64; 2];
+    for at in [lo, Point2::new(lo.x, hi.y), Point2::new(hi.x, lo.y), hi] {
+        let jet = s.jet::<1>(at, [Approach::Above; 2]);
+        let (Some(du), Some(dv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+            return [0.0; 2];
+        };
+        let p = s.point(at);
+        let reach = p.x.abs() + p.y.abs() + p.z.abs();
+        let square = du.cross(dv).length();
+        let here = [(at.x, dv.length()), (at.y, du.length())]
+            .map(|(x, other)| unit * (x.abs() + reach * other / square));
+        if !here.iter().all(|x| x.is_finite()) {
+            return [0.0; 2];
+        }
+        most = [most[0].max(here[0]), most[1].max(here[1])];
+    }
+    most
+}
+
+/// The distinct `knots` from `lo` to `hi`.
+fn active(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+    let mut out: Vec<f64> = knots
+        .iter()
+        .copied()
+        .filter(|&k| k >= lo && k <= hi)
+        .collect();
+    out.dedup();
+    out
+}
+
+/// `x`, or the one of the distinct `knots` within `slack` of it ([`window`]); `x` where two
+/// are, which tells of neither.
+fn on_knot(x: f64, knots: &[f64], slack: f64) -> f64 {
+    let mut near = knots.iter().copied().filter(|k| (k - x).abs() <= slack);
+    match (near.next(), near.next()) {
+        (Some(k), None) => k,
+        _ => x,
     }
 }
 
@@ -512,7 +610,7 @@ fn binomial(n: usize, k: usize) -> Option<f64> {
 
 /// The meter inside a cell's product with the second patch's spans ([`gap`]).
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 mod gap_tests {
     use std::sync::Arc;
 
@@ -555,11 +653,20 @@ mod gap_tests {
         .ok()
         .flatten()
         .unwrap();
-        let cell = grid.cell(&cuts, &unit, 0, 0).unwrap();
         let Surface::Nurbs(nb) = &b else {
             panic!("a net");
         };
         let knots = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
+        let cell = grid
+            .cell(
+                &cuts,
+                &unit,
+                &knots.map(|k| active(k, 0.0, 1.0)),
+                [0.0; 2],
+                0,
+                0,
+            )
+            .unwrap();
         let run = |budget: &mut Budget| gap(&a, &b, &cell, &knots, &unit, budget, &stop);
         let mut whole = Budget::unlimited();
         assert!(run(&mut whole).ok().flatten().is_some_and(|g| g <= 1e-6));
@@ -568,5 +675,148 @@ mod gap_tests {
         let mut cut = Budget::unlimited();
         assert!(matches!(run(&mut cut), Err(Cut::End(SsiError::Stopped))));
         assert_eq!(cut.used(), 1);
+    }
+
+    /// Half a round wall of radius 1 about `(x0, 0)`, over `z` in `[0, 1]`, in two quarter spans
+    /// `size` of `u` long that meet at the knot `u = k`: one circle, but not one polynomial.
+    /// `back` runs it the other way round.
+    fn half_round(x0: f64, k: f64, size: f64, back: bool) -> Surface {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut section = [
+            ([1.0, 0.0], 1.0),
+            ([1.0, 1.0], w),
+            ([0.0, 1.0], 1.0),
+            ([-1.0, 1.0], w),
+            ([-1.0, 0.0], 1.0),
+        ];
+        if back {
+            section.reverse();
+        }
+        let points = section
+            .iter()
+            .flat_map(|&([x, y], _)| [[x0 + x, y, 0.0], [x0 + x, y, 1.0]])
+            .collect();
+        let weights = section.iter().flat_map(|&(_, w)| [w, w]).collect();
+        let (a, b) = (k - size, k + size);
+        let n = NurbsSurface::new(
+            KnotVector::new(2, vec![a, a, a, k, k, b, b, b]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Points::new(5, 2, points).unwrap(),
+            Some(Points::new(5, 2, weights).unwrap()),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// PF6896: two copies of one wall are one place about a knot, though the feet are read a
+    /// rounding past it on either side: the parameter's (a knot far from 0) or the coordinates'
+    /// (a knot at 0, the wall at 2000). The copies' knots stand at places and sizes of their
+    /// own, and one may run back; the knot falls at the piece's middle, where an even cut may
+    /// stand a rounding beside it, or off it. Moved `1e-3` round, the copies are not one place
+    /// within `1e-6`.
+    #[test]
+    fn copies_of_a_wall_are_one_place_about_a_knot() {
+        for x0 in [0.0, 2000.0] {
+            for ([ka, sa], [kb, sb], back) in [
+                ([1.0, 1.0], [1.0, 1.0], false),
+                ([0.0, 1.0], [0.0, 1.0], false),
+                ([0.0, 1.0], [0.0, 1.0], true),
+                ([0.0, 1.0], [2000.0, 3.0], false),
+                ([2000.0, 3.0], [0.0, 1.0], true),
+                ([0.0, 1.0], [1e6, 30.0], false),
+                ([1e6, 30.0], [1e6, 30.0], true),
+            ] {
+                let a = half_round(x0, ka, sa, false);
+                let b = half_round(x0, kb, sb, back);
+                let eb = Extent2d::from_bounds(kb - sb, 0.0, kb + sb, 1.0).unwrap();
+                let turn = if back { -sb / sa } else { sb / sa };
+                // `off` along `b`, in parts of its span.
+                let ask = |lo: f64, hi: f64, off: f64| {
+                    let piece = Extent2d::from_bounds(ka + lo * sa, 0.25, ka + hi * sa, 0.75);
+                    let feet = |p: Point2, _: Point2| {
+                        Some(Point2::new(kb + (p.x - ka) * turn + off * sb, p.y))
+                    };
+                    one_place(
+                        [&a, &b],
+                        &piece.unwrap(),
+                        &eb,
+                        Point2::new(kb, 0.25),
+                        1e-6,
+                        &feet,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .ok()
+                };
+                // A rounding of the parameter, or of the coordinates, in parts of a span.
+                let ulp = f64::EPSILON * (1.0 + x0).max(kb.abs() / sb);
+                for (lo, hi) in [
+                    (-0.25, 0.25),
+                    (-0.3, 0.3),
+                    (-0.1, 0.4),
+                    (-0.25, 0.25 + 2.0 * ulp),
+                ] {
+                    let case = format!("x {x0}, knots {ka} and {kb}, back {back}, {lo}..{hi}");
+                    for off in [0.0, ulp, -ulp, 4.0 * ulp, -4.0 * ulp] {
+                        assert_eq!(ask(lo, hi, off), Some(true), "{case}, off {off:e}");
+                    }
+                    for off in [1e-3, -1e-3] {
+                        assert_eq!(ask(lo, hi, off), Some(false), "{case}, moved {off:e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The cells either side of a knot have the same control points on their common side, set on
+    /// the knot, and each one's image stays on its own side of it, for feet a rounding past it
+    /// either way.
+    #[test]
+    fn cells_beside_a_knot_share_their_side_on_it() {
+        let a = half_round(0.0, 1.0, 1.0, false);
+        let all = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+        let cuts = [vec![0.75, 1.0, 1.25], vec![0.25, 0.75]];
+        let knots = [vec![0.0, 1.0, 2.0], vec![0.0, 1.0]];
+        for off in [2e-16, -2e-16, 1e-15, -1e-15] {
+            let grid = Grid::of(
+                [&a, &a],
+                &cuts,
+                Point2::new(0.75, 0.25),
+                1e-6,
+                &|p, _| Some(Point2::new(p.x + off, p.y)),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .ok()
+            .flatten()
+            .unwrap();
+            let slack = grid.slack(&a).unwrap();
+            let [low, high] = [0, 1].map(|i| grid.cell(&cuts, &all, &knots, slack, i, 0).unwrap());
+            for j in 0..NODES {
+                let (p, q) = (low.net[NODES * (NODES - 1) + j], high.net[j]);
+                assert!(p == q && p.x == 1.0, "{off:e}: {p:?} {q:?}");
+            }
+            assert_eq!(low.image().unwrap().x_max(), 1.0, "{off:e}");
+            assert_eq!(high.image().unwrap().x_min(), 1.0, "{off:e}");
+        }
+    }
+
+    /// Two distinct knots within the window of a point tell of neither, one alone does, and
+    /// none outside the extent. The cuts keep both ends and every distinct knot, however close,
+    /// and leave out only the even cut beside them.
+    #[test]
+    fn close_knots_are_kept_and_set_nothing() {
+        let (k, l) = (0.5, 0.5 + 1e-15);
+        let knots = [0.0, 0.0, k, k, l, 1.0, 1.0];
+        let there = active(&knots, 0.0, 1.0);
+        assert_eq!(there, [0.0, k, l, 1.0]);
+        let x = 0.5 + 4e-16;
+        assert_eq!(on_knot(x, &there, 1e-13), x);
+        assert_eq!(on_knot(x, &active(&knots, 0.0, k), 1e-13), k);
+        assert_eq!(on_knot(x, &active(&knots, 0.75, 1.0), 1e-13), x);
+        let (lo, hi) = (k - 1e-15, 1.0);
+        assert_eq!(cuts(lo, hi, 0, &knots, 1e-13), [lo, k, l, hi]);
+        assert_eq!(cuts(0.0, 1.0, 1, &knots, 1e-13), [0.0, k, l, 1.0]);
+        assert_eq!(cuts(0.0, 1.0, 1, &[0.0, x, 1.0], 1e-13), [0.0, x, 1.0]);
     }
 }
