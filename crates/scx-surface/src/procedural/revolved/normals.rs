@@ -64,7 +64,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::super::FRAC_1_SQRT_2;
 use super::super::dual::D1;
-use super::{Approach, Meridian, NurbsRevolution, PositiveCheck};
+use super::{Meridian, NurbsRevolution, PositiveCheck};
 
 /// A few roundings of a point's coordinates, or of a weight.
 const ROUNDING: f64 = 4.0 * f64::EPSILON;
@@ -337,20 +337,19 @@ impl NurbsRevolution {
 }
 
 impl Meridian<'_> {
-    /// A lower bound of the generator's speed in its half-plane over `[a, b]`, within a factor
-    /// of the speed met there; `None` where none is found in `halvings`.
+    /// A lower bound of the generator's speed in its half-plane over `[a, b]`, a stretch of one
+    /// knot span read on that span alone, within a factor of the speed met there; `None` where
+    /// none is found in `halvings`.
     fn slowest(&self, a: f64, b: f64, halvings: u32) -> Option<f64> {
         let mid = 0.5 * (a + b);
         let z = self.x.cross(self.t);
-        let g = self
-            .profile
-            .point_on(D1::u(Ivl::new(a, b)), mid, Approach::Above)
-            .map(|c| c.du)
-            .to_vec();
+        let g = self.profile.point_within(D1::u(Ivl::new(a, b)), (a, b));
+        let g = g.map(|c| c.du).to_vec();
         let lift = |v: Vec3| v.map(Ivl::from);
         let (across, up) = (lift(self.x).dot(g), lift(z).dot(g));
         let low = hypot(across.mig(), up.mig());
-        let (_, dg) = self.slope(mid, Approach::Above);
+        let dg = self.profile.point_within(D1::u(mid), (a, b));
+        let dg = dg.map(|c| c.du).to_vec();
         if low > 0.25 * dg.length() {
             return Some(low * (1.0 - ROUNDING));
         }

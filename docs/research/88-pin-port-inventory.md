@@ -146503,3 +146503,19 @@ Sampled: none. Retries: none. Slow-downs, each test alone on one core, least of 
 On CI, before the arcs' last fix, all tests together took 1 % more. The ring and the four short ones are past twice their count. Over half of the ring's is `contains_uv` of the witnesses'
 feet, on cylinder faces trimmed by section curves in the wall's chart. Trying the edges in the order of their boxes did not
 help. Open: fewer rounds a witness, or a cheaper side of a trim.
+
+## PF6875 as built (12-22, area-revolved-knot-1): a meridian whose speed jumps at a knot offsets
+
+- A revolution whose NURBS meridian changes parametric speed at a knot (a quarter circle and an arc of 1e-3 or 1e-5 rad on
+  equal parameter spans) was refused `Undecided` at the knot: the regularity check and the fit read each piece between two
+  knots, but a piece's enclosure at its end joined the next span's derivatives, hundreds of times shorter.
+- Now a piece reads its own knot span alone (`NurbsCurve::point_within`, `Profile::point_within`, `Meridian::factors`): the span
+  above its lower end, which must be the one below its upper end, never the one its rounded middle falls on; a stretch across a
+  knot is not judged. Points at a break (an end, the cut at the axis) are read on the side the piece lies, and a net's
+  meridian's least speed (`Meridian::slowest`) on its own span. The pin's
+  `SurfOfRevolution::create_offset_surface` builds all of these inputs; its result's accuracy was not measured.
+- Test `a_meridian_whose_speed_jumps_at_a_knot_offsets_to_its_torus`: turns 1e-1, 1e-3, 1e-5, offsets 0.5 and -0.5, asked 5e-6,
+  the revolution and its net, against the torus of tube radius `1 + d` at the same `uv`, both sides of the knot, within the
+  offset's own bound; and `a_span_one_float_wide_is_not_judged_by_its_neighbour`: a span folding by itself, one float wide, both ways round.
+- sampled: none. retries: none. slow-downs: before PF5101 these inputs were fitted, at 2.5 to 3.8 G instructions against the
+  pin's 1 M; what they cost since its reading of short arcs is row PF6950's to measure.
