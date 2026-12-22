@@ -73,17 +73,26 @@ fn no_face(id: FaceId) -> BodyqError {
     })
 }
 
+/// What a face has for a normal at a point ([`normal_on`]).
+enum NormalOn {
+    /// The point is not on the face's surface.
+    Off,
+    /// It is, where the surface has no normal.
+    Singular,
+    /// The unit normal and the face's band.
+    Unit(Vec3, f64),
+}
+
 /// The normal of face `face` at `p`'s foot when `p` is on it, with the face's band: out of
 /// its material when one side is solid, its surface's own when neither is (a sheet's upward
-/// side). `Ok(None)` off the face or where the surface has no normal; refused for a face
-/// solid on both sides.
+/// side). Refused for a face solid on both sides.
 fn normal_on(
     body: &Brep,
     face: FaceId,
     p: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Vec3, f64)>, BodyqError> {
+) -> Result<NormalOn, BodyqError> {
     let f = body.face(face).ok_or_else(|| no_face(face))?;
     let foot = face_foot(f, p, budget, stop)?;
     // The face's own accuracy, else the record of the edge or vertex of its rim `p` lies on
@@ -95,7 +104,7 @@ fn normal_on(
     } else {
         match rim_reach(body, f, p, budget, stop)? {
             Some(c) if foot.distance <= c => c,
-            _ => return Ok(None),
+            _ => return Ok(NormalOn::Off),
         }
     };
     let (front, back) = (
@@ -110,7 +119,9 @@ fn normal_on(
     Ok(surface
         .normal(foot.uv, ABOVE)
         .filter(|n| proved_within_one(surface, foot.uv, n.as_vec()))
-        .map(|n| (n.as_vec() * sign, band)))
+        .map_or(NormalOn::Singular, |n| {
+            NormalOn::Unit(n.as_vec() * sign, band)
+        }))
 }
 
 /// Whether the exact unit normal of `surface` at `uv` is proved within 1 of `n`: the pin's
@@ -171,7 +182,10 @@ pub fn face_normal_at(
     stop: &Stop,
 ) -> Result<Option<Vec3>, BodyqError> {
     let p = finite_point(p)?;
-    Ok(normal_on(body, face, p, budget, stop)?.map(|(n, _)| n))
+    Ok(match normal_on(body, face, p, budget, stop)? {
+        NormalOn::Unit(n, _) => Some(n),
+        NormalOn::Off | NormalOn::Singular => None,
+    })
 }
 
 /// A stretch of an axis: a point of it, its direction (any length), and the span along it
@@ -335,7 +349,7 @@ pub fn material_sides_at(
         if !solid_boundary(body, f) {
             continue;
         }
-        let Some((normal, within)) = normal_on(body, f, p, budget, stop)? else {
+        let NormalOn::Unit(normal, within) = normal_on(body, f, p, budget, stop)? else {
             continue;
         };
         found = true;
@@ -433,8 +447,11 @@ fn point_normal(
             continue;
         }
         match normal_on(body, f, p, budget, stop) {
-            Ok(Some((n, _))) => return Ok(Some((f, Some(n)))),
-            Ok(None) | Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => {
+            Ok(NormalOn::Unit(n, _)) => return Ok(Some((f, Some(n)))),
+            // A face at the point's vertex or edge that the point itself is not on.
+            Ok(NormalOn::Off) => {}
+            Ok(NormalOn::Singular)
+            | Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => {
                 first.get_or_insert(f);
             }
             Err(e) => return Err(e),
