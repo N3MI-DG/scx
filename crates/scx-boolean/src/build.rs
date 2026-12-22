@@ -871,11 +871,25 @@ fn selected(
     // faces. Its pieces are read here, before the selection removes any; it is recorded
     // below, after the others, and only where no other record already holds its place
     // (`shortened_at`).
-    let touches = ff
-        .vertex_touches
+    // PF6816: crossings of one edge read as the same end's touch (one place read against a
+    // rim and against each of its faces, or two places along the edge) cut slivers that lie
+    // one in the other, along the edge from that end: one removal, at the farthest crossing.
+    let mut cut: BTreeMap<(Side, EdgeId, VertexId), (f64, Point3)> = BTreeMap::new();
+    for t in ff.vertex_touches.iter().filter(|t| t.removes) {
+        let from = ops
+            .of(t.side)
+            .vertex(t.vertex)
+            .map_or(0.0, |v| v.point().distance(t.at));
+        let far = cut
+            .entry((t.side, t.edge, t.vertex))
+            .or_insert((from, t.at));
+        if from > far.0 {
+            *far = (from, t.at);
+        }
+    }
+    let touches = cut
         .iter()
-        .filter(|t| t.removes)
-        .map(|t| (t.side, t.edge, t.at, None));
+        .map(|(&(side, edge, _), &(_, at))| (side, edge, at, None));
     let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at, Some(t)));
     // The edges a touch above records the sliver along, each with the sliver's place (the
     // edge from the crossing to the vertex), and the face pairs whose removal is recorded

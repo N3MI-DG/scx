@@ -145976,6 +145976,9 @@ goes on refusing there.
   one crossing left out and one sliver recorded, whichever face a section is of. Named by one face only, as first
   built, which of the rim's faces could end its section at the vertex (`corner_of`, a seam's crossing) hung on their
   numbers (`seam_on_rim`).
+- Counted once: the same crossing is also found against each of the rim's faces, a touch each, and each recorded the
+  same sliver. The removal is now one per edge and end vertex, at the farthest crossing: such slivers lie one in the
+  other along the edge from that end.
 - perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
 - Open, not this row's: at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under Sample, truth
   69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`, `Unresolved`, two
