@@ -148049,11 +148049,15 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
     nowhere passes twice its least;
   - through a torus's chart, never: the distance is of the fourth degree, and `sin 4t` is 0 at all nine samples of a whole turn.
 - A spline on another surface is still Exact at the samples. Readers: the writer searches between them (`between_samples`), as before; the blend's
-  rail on its support (scx-blend `on_support_exact`) stated 0 there and now takes its gap by a search. scx-local `kept_record` and scx-step
+  rail on its support (scx-blend `on_support_exact`) states 0 there, no record, and insert reads the use of every new spline edge without one
+  between the samples (`owe_between`, by the site `PcurveEdgeGap`: searched under Prove and Defer, the pin's samples under Sample). A search in
+  `on_support_exact` too was tried and taken out: it is that same check, and cost fillets_pin_tests pt-98ed21e074eb3200#0 53% under Sample. scx-local `kept_record` and scx-step
   `writer_reading` read only whether there is a form, and claim no distance by it.
 - A line or conic given with a spline pcurve, or on a net, and no bound (scx-brep `given_bound`) is searched as a spline edge is.
 - Tests: scx-surface `a_conic_through_a_chart_is_exact_only_where_its_samples_hold`; `a_line_beside_a_bump_no_sample_meets_is_near_its_iso_row`, the bump and the same row without it.
-- sampled: none added. retries: none. slow-downs: one gap search a use newly `Near`, or given without a bound. Not measured.
+- sampled: none added. retries: none. slow-downs: one gap search a use newly `Near`, or given without a bound; that search alone is not measured.
+  Operations, main before and after: 15858#4 0.238 -> 0.240 G Sample, 0.455 -> 0.457 G Prove; 22694#5 0.548 -> 0.549, 0.575 -> 0.576; 24642#9 the same
+  within 0.1%; pt-98ed21e074eb3200#0 3.437 and 4.888 G, unchanged.
 
 ## PF6835, second slice as built (2026-12-22): a caller's pcurve is held by samples only where its image is of the edge's kind
 
@@ -148062,10 +148066,15 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
   along a line edge, or a line wound eight turns between two samples of a cylinder's ruling. `given_bound` recorded nothing.
 - `scx_surface::lifts_in_kind` says it from what the pcurve and the surface are (rulings, parallels, tube circles, rims, conic generators carried
   whole, a plane's own conics). `given_bound` searches the gap of every other line's or conic's pcurve; before, only a spline's or one on a net.
-- The forms `pcurve_standing` makes on a procedural surface ask it too: a line or conic matched to a revolved spline's own row (a parabola, a
-  hyperbola or an arc on its own NURBS form) was Exact by samples; it is `Near`, and its gap is measured.
+- The forms `pcurve_standing` makes on a procedural surface ask it too. A conic matched to a revolved spline's row (a parabola, a hyperbola or an
+  arc on its own NURBS form) was Exact by samples. It is so by a bound now (`own_row`): the row is the generator turned rigidly, the conic is its
+  own spline on the row's parameter, and the two splines' distance is proved over the interval (`scx_nurbs::deviation`). Past rounding, or with no
+  bound, it is `Near`. Without that bound every such seam was searched under Prove: an arc's cost 1.2 G instructions, and a hyperbola's search
+  does not close, so its write was refused.
 - The cap of 1 on a hyperbola's gap is on the mean of the eight; one may be past it by the unevenness the proof allows. The cone's sagitta takes
   the widest gap. The chart's bound is eight roundings (7.04), not seven.
 - Tests: scx-brep `a_given_row_of_an_extruded_spline_is_searched_between_the_samples` (refused, recorded, none; the straight ruling exact),
-  scx-surface `a_pcurve_is_in_kind_by_what_its_image_is`.
-- sampled: none added. retries: none. slow-downs: one gap search for each such use. Not measured.
+  `a_seam_on_the_revolution_of_its_own_spline_is_exact`; scx-surface `a_pcurve_is_in_kind_by_what_its_image_is`,
+  `a_conic_is_on_the_revolution_of_its_own_spline_by_a_bound` (turned, in part, backwards; beside it, and with a bump between two samples, not).
+- sampled: none added. retries: none. slow-downs: one gap search for each such use, not measured by itself. A conic's seam on its revolved spline, two uses written:
+  an arc 69 -> 152 k instructions under Prove and 168 -> 252 k under Sample, a parabola 31 -> 60 and 86 -> 114, a hyperbola 56 -> 111 and 169 -> 224.

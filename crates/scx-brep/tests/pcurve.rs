@@ -1309,6 +1309,53 @@ fn a_given_row_of_an_extruded_spline_is_searched_between_the_samples() {
     assert_eq!(written(1e-3, true), Ok(None));
 }
 
+/// Row PF6835: a hyperbola's or a circle's edge on the revolution of its own spline (a revolved
+/// face's seam) records nothing under Prove and Defer: it is on its row by a bound, and the gap is
+/// not searched. A search does not close on the hyperbola's pcurve, and the write was refused.
+/// Sample states every such use from its samples, one seen on its curve as a thousandth of the zone.
+#[test]
+fn a_seam_on_the_revolution_of_its_own_spline_is_exact() {
+    use scx_brep::op::Proofs;
+    use scx_curve::{Boosts, Hyperbola};
+    let f = Frame::new(Point3::new(5.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let over = span(-0.9, 1.1);
+    let h = Hyperbola::new(f, mm(1.0), mm(1.5), FWD).unwrap();
+    let circle = Curve::Circle(Circle::new(f, mm(2.0), FWD).unwrap());
+    let form = circle.nurbs_form(over).unwrap().curve;
+    let spline = Arc::new(Boosts::new(-0.9, 1.1, 2).unwrap().spline(&h).unwrap());
+    for (curve, own) in [(circle, form), (Curve::Hyperbola(h), spline)] {
+        let domain = own.domain();
+        let r = scx_surface::Revolution::new(&Curve::Nurbs(own), domain, Point3::ORIGIN, Vec3::Z);
+        let s = Surface::Procedural(Procedural::new(r.unwrap()).unwrap().into());
+        let (mut d, _) = solid();
+        let ends = [-0.9, 1.1].map(|t| vertex(&mut d, curve.point(t)));
+        let e = edge(&mut d, curve, over, ends);
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            let (recs, _) = d
+                .fitted_loops(
+                    &s,
+                    &[vec![(e, FWD), (e, REV)]],
+                    &[],
+                    &doc(),
+                    proofs,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
+            for u in &recs[0].uses {
+                if proofs != Proofs::Sample {
+                    assert_eq!(u.bound, None, "{proofs:?}");
+                    continue;
+                }
+                let r = u.bound.as_deref().expect("stated from its samples");
+                let owed = Owed::PcurveEdgeGap;
+                assert_eq!(r.basis, Basis::Deferred { owed });
+                assert_eq!(r.acc.length(), doc().resolution().zone() / 1024.0);
+            }
+        }
+    }
+}
+
 /// PF2481 (fast mode, given trims): under [`Proofs::Defer`](scx_brep::op::Proofs) a given
 /// pcurve seen at most `s` off its edge, with `2 s` within the tube a given trim is held to
 /// (the edge's reach plus the face's tolerance, the pin's Edge test 13, as PF2240 holds it),

@@ -64,7 +64,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
-    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2, ParamShift,
+    Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line2, OnChart, Parabola2, ParamShift,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -74,6 +74,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1025,7 +1026,8 @@ fn meridian_plane(c: &Circle, axes: &Axes, near: f64) -> Option<Vec3> {
 /// The lifting check of `pc`, a form [`pcurve_standing`] made, against `curve`'s `points` at `ts`:
 /// [`by_samples`], and on a procedural surface [`Standing::Near`] where the definition does not say
 /// that a line's or conic's form is of its kind ([`lifts_in_kind`]): a revolved or extruded spline's
-/// row is any curve, and the samples show nothing of it between them.
+/// row is any curve, and the samples show nothing of it between them. A revolved conic's own spline
+/// is held by a bound instead ([`own_row`]).
 fn lifted(
     pc: &Curve2,
     curve: &Curve,
@@ -1038,7 +1040,92 @@ fn lifted(
     let free = matches!(surface, Surface::Procedural(_))
         && !matches!(curve, Curve::Nurbs(_))
         && !lifts_in_kind(pc, curve, surface);
-    Ok(if free { Standing::Near } else { found })
+    let held = || {
+        own_row(pc, curve, surface, [ts[0], ts[SAMPLES - 1]]).is_some_and(|row| {
+            row.apart <= 2.0 * row.rounding + lift_rounding(curve, surface, points)
+        })
+    };
+    Ok(if free && !held() {
+        Standing::Near
+    } else {
+        found
+    })
+}
+
+/// How far a conic is from the row `pc` ([`meridians`]) of a revolved spline that is a conic's own
+/// ([`Curve::nurbs_form`], a hyperbola's [`Boosts::spline`]), over all of `[t0, t1]` (row PF6835).
+///
+/// Such a `pc` runs along the generator at one `u`, its `v` the parameter at `t` of the conic's own
+/// spline. So the row is the generator turned rigidly by `u`'s angle, the conic is that spline, and
+/// the two are read at one parameter: their distance is that of two splines, proved over every span
+/// ([`scx_nurbs::deviation`]). `None` for any other pcurve or surface, or where no bound is found.
+// perf: two span comparisons a conic's seam on a revolved spline; a search of the gap costs up to a
+// million times that, and does not close on a hyperbola's
+fn own_row(pc: &Curve2, curve: &Curve, surface: &Surface, [t0, t1]: [f64; 2]) -> Option<Iso> {
+    let Surface::Procedural(s) = surface else {
+        return None;
+    };
+    let Definition::Revolution(r) = s.definition() else {
+        return None;
+    };
+    let Generator::Nurbs(g) = r.generator() else {
+        return None;
+    };
+    let own = match (curve, pc) {
+        (Curve::Parabola(_), Curve2::Line(l)) if l.direction().x == 0.0 => {
+            let form = curve.nurbs_form(Extent1d::new(t0, t1)?).ok()?.curve;
+            let mut points = form.points().to_vec();
+            let (mut lo, mut hi) = (l.point(t0).y, l.point(t1).y);
+            if lo > hi {
+                points.reverse();
+                (lo, hi) = (hi, lo);
+            }
+            let knots = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).ok()?;
+            Arc::new(NurbsCurve::new(knots, points, None).ok()?)
+        }
+        (Curve::Circle(_) | Curve::Ellipse(_), Curve2::AngleLine(l))
+            if l.axis() == AngleAxis::V && l.rate() == 0.0 && l.sense() == Sense::Forward =>
+        {
+            // the form in the arcs `pc` runs on, at the turn it starts from
+            let over = Extent1d::new(l.start() + t0, l.start() + t1)?;
+            let form = curve.nurbs_form(over).ok()?;
+            match form.map {
+                scx_curve::nurbs_form::FormMap::Arcs(arcs) if arcs == l.arcs() => form.curve,
+                _ => return None,
+            }
+        }
+        (Curve::Hyperbola(h), Curve2::BoostLine(l))
+            if l.axis() == AngleAxis::V && l.rate() == 0.0 && l.start() == 0.0 =>
+        {
+            // run backwards it is the branch with its `y` the other way
+            let sense = match l.sense() {
+                Sense::Forward => h.sense(),
+                Sense::Reversed => h.sense().reversed(),
+            };
+            let run = Hyperbola::new(*h.frame(), h.semi_x(), h.semi_y(), sense).ok()?;
+            Arc::new(l.boosts().spline(&run).ok()?)
+        }
+        _ => return None,
+    };
+    let (a, b) = (pc.point(t0), pc.point(t1));
+    let turn = Affine::rotation(r.origin(), r.axis().as_vec(), TURN.angle(a.x)).ok()?;
+    let points = (g.points().iter())
+        .map(|&p| {
+            let q = turn.apply(Point3::from(p));
+            [q.x, q.y, q.z]
+        })
+        .collect();
+    let row = NurbsCurve::new(
+        g.knot_vector().clone(),
+        points,
+        g.weights().map(<[f64]>::to_vec),
+    )
+    .ok()?;
+    // an end past either spline's domain is past it by rounding ([`meridians`])
+    let [(g0, g1), (c0, c1)] = [row.domain(), own.domain()].map(|d| (d.min(), d.max()));
+    let within = [a.y.min(b.y).max(g0).max(c0), a.y.max(b.y).min(g1).min(c1)];
+    let apart = scx_nurbs::deviation::distance_within(&row, &own, within).ok()?;
+    Iso::new(pc.clone(), apart, &row, within)
 }
 
 /// How `pc` stands to `curve` at the samples `ts`, `points` the curve's there:
@@ -5942,6 +6029,100 @@ mod tests {
         .unwrap();
         let s = Surface::Procedural(Procedural::new(r).unwrap().into());
         assert!(pcurve_of(&c, &s, span(-0.5, 1.0), res(1e-9)).is_err());
+    }
+
+    /// Row PF6835: a conic on the revolution of its own spline, as the spline stands or turned a third
+    /// of the way round, over all of it or a part, either way along it: exact, by a bound over the
+    /// whole interval. The same spline with a bump of 1e-6 between two of the samples, or beside the
+    /// conic by that much, is not.
+    #[test]
+    fn a_conic_is_on_the_revolution_of_its_own_spline_by_a_bound() {
+        type Made<'a> = &'a dyn Fn(Frame, Sense) -> Curve;
+        let f = Frame::new(Point3::new(5.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let (sn, cs) = fmath::sin_cos(TAU / 3.0);
+        let g = Frame::new(
+            Point3::new(5.0 * cs, 5.0 * sn, 0.0),
+            Vec3::new(sn, -cs, 0.0),
+            Vec3::new(cs, sn, 0.0),
+        )
+        .unwrap();
+        let circle = |f, s| Curve::Circle(Circle::new(f, mm(2.0), s).unwrap());
+        let ellipse = |f, s| Curve::Ellipse(Ellipse::new(f, mm(2.0), mm(1.0), s).unwrap());
+        let parabola = |f, s| Curve::Parabola(Parabola::new(f, mm(1.0), s).unwrap());
+        let hyperbola = |f, s| Curve::Hyperbola(Hyperbola::new(f, mm(1.0), mm(1.5), s).unwrap());
+        let kinds: [(&str, Made<'_>); 4] = [
+            ("circle", &circle),
+            ("ellipse", &ellipse),
+            ("parabola", &parabola),
+            ("hyperbola", &hyperbola),
+        ];
+        let over = span(-0.9, 1.1);
+        let standing = |c: &Curve, n: NurbsCurve<3>, over| {
+            let domain = n.domain();
+            let g = Curve::Nurbs(Arc::new(n));
+            let r = Revolution::new(&g, domain, Point3::ORIGIN, Vec3::Z).unwrap();
+            let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+            pcurve_standing(c, &s, over, Resolution::default())
+                .unwrap()
+                .1
+        };
+        for (name, kind) in kinds {
+            let c = kind(f, Sense::Forward);
+            let own = match &c {
+                Curve::Hyperbola(h) => Boosts::new(-0.9, 1.1, 3).unwrap().spline(h).unwrap(),
+                _ => NurbsCurve::clone(&c.nurbs_form(over).unwrap().curve),
+            };
+            assert_eq!(standing(&c, own.clone(), over), Standing::Exact, "{name}");
+            let turned = kind(g, Sense::Forward);
+            assert_eq!(
+                standing(&turned, own.clone(), over),
+                Standing::Exact,
+                "{name}"
+            );
+            let part = span(-0.4, 0.7);
+            if name != "parabola" {
+                assert_eq!(
+                    standing(&turned, own.clone(), part),
+                    Standing::Exact,
+                    "{name}"
+                );
+            }
+            if name == "hyperbola" || name == "parabola" {
+                let back = kind(g, Sense::Reversed);
+                let over = span(-1.1, 0.9);
+                assert_eq!(
+                    standing(&back, own.clone(), over),
+                    Standing::Exact,
+                    "{name}"
+                );
+            }
+            // moved whole, seen at the samples
+            let mut beside = own.points().to_vec();
+            for p in &mut beside {
+                p[2] += 1e-6;
+            }
+            let w = own.weights().map(<[f64]>::to_vec);
+            let beside = NurbsCurve::new(own.knot_vector().clone(), beside, w).unwrap();
+            assert_eq!(standing(&c, beside, over), Standing::Near, "{name}");
+            // a bump on three knots inside one of the eight cells: the conic at every sample. (A
+            // hyperbola's spline is told by its knots, so one with more is no form at all.)
+            if name == "hyperbola" {
+                continue;
+            }
+            let d = own.domain();
+            let mut bumped = own.clone();
+            for k in [17.0, 18.0, 19.0, 20.0] {
+                let at = d.min() + (d.max() - d.min()) * k / 64.0;
+                bumped = bumped.insert_knot(at, 1).unwrap();
+            }
+            let first = d.min() + (d.max() - d.min()) * 17.0 / 64.0;
+            let k = bumped.knots().iter().position(|&x| x == first).unwrap();
+            let mut pts = bumped.points().to_vec();
+            pts[k][2] += 1e-6;
+            let w = bumped.weights().map(<[f64]>::to_vec);
+            let bumped = NurbsCurve::new(bumped.knot_vector().clone(), pts, w).unwrap();
+            assert_eq!(standing(&c, bumped, over), Standing::Near, "{name}");
+        }
     }
 
     /// A screw net's row of many turns on its coaxial cylinder (PF1732: a lead screw's

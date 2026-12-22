@@ -6199,18 +6199,14 @@ impl Ctx<'_> {
         budget.charge(1)?;
         if let Ok((pc, standing)) = pcurve_standing(curve, s.surface(), over, self.res) {
             let gap = match standing {
-                // a spline off a net is on its form at samples alone, which say nothing between
-                // them (row PF6835)
-                Standing::Exact
-                    if !matches!(curve, Curve::Nurbs(_))
-                        || matches!(s.surface(), Surface::Nurbs(_)) =>
-                {
-                    0.0
-                }
+                // a spline off a net is so at samples alone: insert reads its use between them,
+                // under the caller's proofs, as it does every new spline edge with no gap recorded
+                // (`owe_between`, `BoundSite::PcurveEdgeGap`; row PF6835)
+                Standing::Exact => 0.0,
                 // the form of a curve near this one, within the approximation tolerance
-                // perf: one certified gap search, where the samples show a gap past rounding (row
-                // PF6788) or do not hold the form between them
-                Standing::Near | Standing::Exact => {
+                // perf: one certified gap search, only where the samples show a gap past
+                // rounding (row PF6788)
+                Standing::Near => {
                     let reach = self.run.bound() + self.tol;
                     enclosed(s.surface(), &pc, curve, over, reach, budget, self.stop)
                         .map_err(|e| self.off(face, reach, e))?
