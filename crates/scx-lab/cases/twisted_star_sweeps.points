@@ -640,7 +640,7 @@ point arc9_untwisted_nurbs
   expect truth 1706.468221369 tol 0.000001 bug controlled-sweep-past-arc-axis
 
 point arc9_along
-  note Brett's report (PF7090), the 16 edges along the path: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1704.040126. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   mode sample
   param L 10.0
   param ang 90.0
@@ -664,7 +664,7 @@ point arc9_along
   expect truth 1704.040125770 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_along_nurbs
-  note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1704.040126. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   row PF7160
   mode sample
   param L 10.0
@@ -692,7 +692,7 @@ point arc9_along_nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc9_tips
-  note The 4 tips: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1703.404348. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note The 4 tips: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1703.404348. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   mode sample
   param L 10.0
   param ang 90.0
@@ -716,7 +716,7 @@ point arc9_tips
   expect truth 1703.404347894 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_tips_nurbs
-  note NURBS twin of arc9_tips: The 4 tips: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1703.404348. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note NURBS twin of arc9_tips: The 4 tips: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1703.404348. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   row PF7160
   mode sample
   param L 10.0
@@ -744,7 +744,7 @@ point arc9_tips_nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc9_roots
-  note The 8 roots: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1706.756275. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   mode sample
   param L 10.0
   param ang 90.0
@@ -768,7 +768,7 @@ point arc9_roots
   expect truth 1706.756274629 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_roots_nurbs
-  note NURBS twin of arc9_roots: The 8 roots: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1706.756275. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note NURBS twin of arc9_roots: The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   row PF7160
   mode sample
   param L 10.0
@@ -796,7 +796,7 @@ point arc9_roots_nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc9_holes
-  note The 4 hole corners: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1706.815946. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note The 4 hole corners: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.815946. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   mode sample
   param L 10.0
   param ang 90.0
@@ -820,7 +820,7 @@ point arc9_holes
   expect truth 1706.815945984 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_holes_nurbs
-  note NURBS twin of arc9_holes: The 4 hole corners: the rounds run on circles about the bend's axis, so V = th times the integral of |x - rp| over the section with a plain fillet of r 0.2 in each corner, the tip past the axis on its far side (tests/swept.rs rounds_along_an_arc): 1706.815946. The pin rounds the body that counts the tip's part past the axis negative. Allowance: scx's fitted bands stand off the exact tori by up to 4.7e-6 mm (measured at rp 12), inside the body's 1e-5 resolution.
+  note NURBS twin of arc9_holes: The 4 hole corners: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.815946. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   row PF7160
   mode sample
   param L 10.0
