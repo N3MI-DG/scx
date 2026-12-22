@@ -9,7 +9,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{EllipseArc2, Segment};
 
 use crate::error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
-use crate::model::{Geometry, Insert, Normal, Path, SkipReason, Spline, SplineSource};
+use crate::model::{Geometry, Insert, Normal, OpenTurn, Path, SkipReason, Spline, SplineSource};
 use crate::space::start_and_sweep;
 use crate::tokens::{Group, Value};
 
@@ -22,6 +22,7 @@ pub(crate) enum Outcome {
         elevation: f64,
         thickness: f64,
         normal: Normal,
+        open_turn: Option<OpenTurn>,
     },
     /// Returned raw.
     Skip(SkipReason),
@@ -153,6 +154,7 @@ fn entity(geometry: Geometry, z: f64, thickness: f64, normal: Normal, ocs: bool)
         elevation: plain(if ocs { normal.sign() * z } else { z }),
         thickness: plain(normal.sign() * thickness),
         normal,
+        open_turn: None,
     }
 }
 
@@ -374,13 +376,20 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
     } else {
         seg
     };
-    Ok(entity(
+    let mut out = entity(
         Geometry::Segment(seg),
         f.real_or(30, 0.0)?,
         f.thickness()?,
         normal,
         true,
-    ))
+    );
+    if let Outcome::Entity { open_turn, .. } = &mut out {
+        *open_turn = (!whole && sweep > 180.0).then_some(OpenTurn {
+            radius: r,
+            left_out: 360.0 - sweep,
+        });
+    }
+    Ok(out)
 }
 
 /// The vertices of a `LWPOLYLINE`: `10` starts one, `20` is its y, `42` its outgoing bulge.

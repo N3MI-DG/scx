@@ -143463,6 +143463,12 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - Angles written less than 1e-9 degrees apart are a `Degenerate` skip, as in the 3-D placement (Brett, 12-22). Before,
   only an arc whose ends rounded to one point was. SolidCraft's two readers differ there: the 3-D one draws the
   circle, the 2-D one an arc of no length (docs/12 `dxf-arc-of-equal-angles-two-ways`).
+- A nearly whole arc is closed to its circle by the rule of the 3-D placement (one helper, `space::unclosed`), in
+  `Entity::close_circle`: an import calls it on each entity after `expand`, with its millimetres per unit, and gets the
+  gap, the limit, the ends and the entity's line for its report. `read` itself joins nothing: it does not know the
+  scale. The radius and the angles are the file's (`Entity::open_turn`), a block's scaled by its insert. The pin leaves
+  such an arc open. The coordinator's choice (12-22): an open ring cannot be extruded, whichever reader read it.
+- Expected answer changed: the pin's test has 179.9999999999 to 180.0000000001 as an arc; here it is skipped.
 - Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole
   turn as written, and now a positive case in every encoding (`whole_turn_cases`). An arc whose ends fall on one point
   (1.7e-9 long at 1e9) takes its place among the skips.

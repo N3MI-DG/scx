@@ -12,6 +12,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::NurbsCurve;
 use scx_planar::{EllipseArc2, Segment};
 
+use crate::space::unclosed;
 use crate::text::{CodePage, DecodeError, Encoding, RawName, decode};
 use crate::units::Units;
 
@@ -118,6 +119,28 @@ pub enum Geometry {
     Insert(Insert),
 }
 
+/// What an `ARC` over a half turn leaves out of its circle, by the file's own numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenTurn {
+    /// The radius as written (times the scale of the inserts, once expanded).
+    pub radius: f64,
+    /// The degrees from the arc's end on to its start.
+    pub left_out: f64,
+}
+
+/// An `ARC` made the circle its writer did not close ([`Entity::close_circle`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosedArc {
+    /// The line of the entity, as [`Entity::line`].
+    pub line: u64,
+    /// The distance between the arc's ends (mm), by its radius and angles.
+    pub gap: f64,
+    /// The limit it is under (mm).
+    pub limit: f64,
+    /// The arc's ends as they were: another entity may have met one.
+    pub ends: [Point2; 2],
+}
+
 /// One entity read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entity {
@@ -139,6 +162,47 @@ pub struct Entity {
     pub paper_space: bool,
     /// The line (or group place, in binary) of the entity's `0` group.
     pub line: u64,
+    /// For an `ARC` over a half turn, what it leaves open.
+    pub open_turn: Option<OpenTurn>,
+}
+
+impl Entity {
+    /// Makes an `ARC` that its writer all but closed the circle of its own centre and radius, as a
+    /// `CIRCLE` is read, and tells the gap for the import report. `scale` is the millimetres of
+    /// the sketch in one unit of the drawing, its placement's scale included. Reading joins
+    /// nothing, as it cannot know that scale: an import calls this on each entity, after
+    /// [`Drawing::expand`].
+    ///
+    /// The rule is [`crate::arc_pieces`]'s: over 359 degrees with the ends under 0.001 mm apart, or
+    /// over a half turn with ends that a sketch takes as one point. `None`, and nothing changed,
+    /// for any other entity, and for a scale that is not finite and above 0.
+    pub fn close_circle(&mut self, scale: f64) -> Option<ClosedArc> {
+        let (
+            Some(turn),
+            Geometry::Segment(Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            }),
+        ) = (self.open_turn, &self.geometry)
+        else {
+            return None;
+        };
+        if !(scale.is_finite() && scale > 0.0) {
+            return None;
+        }
+        let (gap, limit) = unclosed(turn.radius, turn.left_out, scale)?;
+        let closed = ClosedArc {
+            line: self.line,
+            gap,
+            limit,
+            ends: [*start, *end],
+        };
+        self.geometry = Geometry::Segment(Segment::circle(*centre, turn.radius, *sense));
+        self.open_turn = None;
+        Some(closed)
+    }
 }
 
 /// One group of a record, owned.

@@ -15,7 +15,9 @@ use scx_nurbs::NurbsCurve;
 use scx_planar::{EllipseArc2, EllipseArcError, Segment};
 
 use crate::error::{DxfCause, DxfError};
-use crate::model::{Block, Drawing, Entity, Geometry, Insert, LayerId, Normal, Path, Spline};
+use crate::model::{
+    Block, Drawing, Entity, Geometry, Insert, LayerId, Normal, OpenTurn, Path, Spline,
+};
 use crate::text::RawName;
 
 const TAU: f64 = core::f64::consts::TAU;
@@ -682,6 +684,13 @@ fn place_entity(
         }
         Ok(()) => {
             for geometry in placed {
+                let open_turn = match (e.open_turn, place.xf.uniform_scale()) {
+                    (Some(turn), Some(k)) => Some(OpenTurn {
+                        radius: turn.radius * k,
+                        ..turn
+                    }),
+                    _ => None,
+                };
                 out.entities.push(Entity {
                     geometry,
                     layer,
@@ -690,6 +699,7 @@ fn place_entity(
                     normal: Normal::Up,
                     paper_space: e.paper_space,
                     line: e.line,
+                    open_turn,
                 });
             }
         }

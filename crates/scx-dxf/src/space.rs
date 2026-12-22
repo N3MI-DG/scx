@@ -123,6 +123,20 @@ pub(crate) fn start_and_sweep([from, to]: [f64; 2]) -> Option<(f64, f64)> {
     Some((start, if open { sweep } else { 360.0 }))
 }
 
+/// The gap between the ends of an arc on `radius` that leaves `left_out` degrees (under 180) out of
+/// its turn, in millimetres at `scale` to one unit, and the limit it is under, where the arc is a
+/// circle its writer did not close: under [`CLOSED_GAP`] on a nearly whole arc, under [`MEET`] on
+/// any. Both readers ask this.
+pub(crate) fn unclosed(radius: f64, left_out: f64, scale: f64) -> Option<(f64, f64)> {
+    let gap = 2.0 * radius * fmath::sincosd(left_out * 0.5).0 * scale;
+    let limit = if left_out < 360.0 - NEARLY_WHOLE {
+        CLOSED_GAP
+    } else {
+        MEET
+    };
+    (gap < limit).then_some((gap, limit))
+}
+
 /// A circle of an entity: its centre in the object coordinate system `frame`.
 struct Round<'a> {
     centre: Point3,
@@ -225,16 +239,10 @@ pub fn arc_pieces(
     let at = |deg: f64| round.at(deg).ok_or(NoArc::BadValue);
     let ends @ [start, end] = [at(from)?, at(degrees[1] % 360.0)?];
     if sweep > 180.0 {
-        let chord = 2.0 * radius * fmath::sincosd((360.0 - sweep) * 0.5).0;
-        let gap = chord * scale;
-        let limit = if sweep > NEARLY_WHOLE {
-            CLOSED_GAP
-        } else {
-            MEET
-        };
-        if gap < limit {
+        if let Some((gap, limit)) = unclosed(radius, 360.0 - sweep, scale) {
             return whole(Some(ClosedGap { gap, limit, ends }));
         }
+        let chord = 2.0 * radius * fmath::sincosd((360.0 - sweep) * 0.5).0;
         // Asked of the points as rounded: three with their ends in one place hold no circle.
         let ends_lost = start.distance(end) * scale < MEET;
         if ends_lost || !round.held_by_three(chord, HELD / scale) {

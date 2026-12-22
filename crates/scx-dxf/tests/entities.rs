@@ -412,6 +412,74 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
     }
 }
 
+/// An arc over 359 degrees whose ends are under 0.001 mm apart is a circle its writer did not
+/// close: read as it is, and made the `CIRCLE` of its own numbers when the import asks, at the
+/// import's scale and inside a block's.
+#[test]
+fn a_nearly_whole_arc_is_closed_when_the_import_asks() {
+    // On a radius of 100, ends `gap` apart.
+    let turn = |gap: f64| 360.0 - 2.0 * (gap / 200.0).asin().to_degrees();
+    let arc = |radius: f64, a0: f64, a1: f64, normal: f64| {
+        vec![
+            t(0, "ARC"),
+            t(8, "0"),
+            r(10, 4.0),
+            r(20, 2.0),
+            r(40, radius),
+            r(50, a0),
+            r(51, a1),
+            r(210, 0.0),
+            r(220, 0.0),
+            r(230, normal),
+        ]
+    };
+    let circle = |normal: f64| {
+        let c = vec![
+            t(0, "CIRCLE"),
+            t(8, "0"),
+            r(10, 4.0),
+            r(20, 2.0),
+            r(40, 100.0),
+        ];
+        let up = vec![r(210, 0.0), r(220, 0.0), r(230, normal)];
+        segs(&ok(&ents(cat(vec![c, up]))), 0)
+    };
+    for normal in [1.0, -1.0] {
+        for gap in [2e-9, 1e-6, 0.000_99] {
+            let mut d = ok(&ents(arc(100.0, 0.0, turn(gap), normal)));
+            let read = segs(&d, 0);
+            assert!(matches!(read[0], Segment::Arc { .. }), "{gap}: {read:?}");
+            let closed = d.entities[0].close_circle(1.0).unwrap();
+            assert!((closed.gap - gap).abs() < 1e-12, "{gap}: {closed:?}");
+            assert_eq!(closed.limit, 1e-3);
+            assert_eq!(closed.line, d.entities[0].line);
+            assert_eq!(closed.ends, [read[0].start(), read[0].end()]);
+            assert_eq!(segs(&d, 0), circle(normal), "{gap}, z {normal}");
+            assert_eq!(d.entities[0].close_circle(1.0), None, "closed once");
+        }
+    }
+    // Open: at the limit and past it, on a tiny three quarters of a circle, and a short arc with
+    // ends as near; and any at a scale that is none.
+    for (radius, a0, a1, scale) in [
+        (100.0, 0.0, turn(0.001_01), 1.0),
+        (100.0, 0.0, turn(0.000_99), 25.4),
+        (0.000_5, 0.0, 270.0, 1.0),
+        (100.0, 0.0, 360.0 - turn(0.000_707), 1.0),
+        (100.0, 0.0, turn(1e-6), 0.0),
+        (100.0, 0.0, turn(1e-6), f64::NAN),
+    ] {
+        let mut d = ok(&ents(arc(radius, a0, a1, 1.0)));
+        let read = segs(&d, 0);
+        assert_eq!(d.entities[0].close_circle(scale), None, "{radius} to {a1}");
+        assert_eq!(segs(&d, 0), read);
+    }
+    // A gap of 0.0002 in inches is one of 0.00508 mm; one of 0.00003 is 0.000762.
+    for (gap, closes) in [(2e-4, false), (3e-5, true)] {
+        let mut d = ok(&ents(arc(100.0, 0.0, turn(gap), 1.0)));
+        assert_eq!(d.entities[0].close_circle(25.4).is_some(), closes, "{gap}");
+    }
+}
+
 /// Two angles written as one, to a writer's rounding, are no arc. The record comes back as skipped,
 /// never as a circle nobody drew.
 #[test]
@@ -1380,6 +1448,42 @@ fn arrays_place_each_cell_along_the_rotated_axes() {
     ];
     for (e, w) in x.entities.iter().zip(want) {
         assert_eq!(one_seg(e), Segment::line(p(w.0, w.1), p(w.0, w.1 + 1.0)));
+    }
+}
+
+/// A block's arc is as large as its insert makes it: a gap of 0.0004 in the block is 0.0008 in an
+/// insert at twice its size, and 0.004 at ten times.
+#[test]
+fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
+    let turn = 360.0 - 2.0 * (0.000_4_f64 / 20.0).asin().to_degrees();
+    let body = vec![
+        t(0, "ARC"),
+        t(8, "0"),
+        r(10, 1.0),
+        r(20, 0.0),
+        r(40, 10.0),
+        r(50, 0.0),
+        r(51, turn),
+    ];
+    for (sx, sy, closes) in [
+        (2.0, 2.0, true),
+        (-2.0, 2.0, true),
+        (10.0, 10.0, false),
+        // An ellipse by then, which this does not close.
+        (1.0, 2.0, false),
+    ] {
+        let ins = insert("B", (100.0, 0.0), sx, sy, 0.0, vec![]);
+        let d = ok(&file(vec![], block("B", (0.0, 0.0), body.clone()), ins));
+        let mut e = expand(&d).entities.remove(0);
+        let closed = e.close_circle(1.0);
+        assert_eq!(closed.is_some(), closes, "{sx} by {sy}: {closed:?}");
+        if let Some(closed) = closed {
+            assert!((closed.gap - 0.000_8).abs() < 1e-12, "{closed:?}");
+            let Segment::Circle { centre, radius, .. } = one_seg(&e) else {
+                panic!("{e:?}")
+            };
+            assert_eq!((centre, radius), (p(100.0 + sx, 0.0), 20.0));
+        }
     }
 }
 
