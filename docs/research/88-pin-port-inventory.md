@@ -144976,9 +144976,8 @@ one (found by PF6336's audit).
   hold a standing support (36 faces) and all write and read back; of 1376 built on NURBS twins 455 do (874 faces),
   all but the two whose rail ends a rounding past the support. The proof is 0.8 % of the time to read the 28 (median 1.3 ms, most 12.8 ms; unoptimised
   checks on) and 0.6 % for the twins (median 0.2 ms, most 405 ms of a 666 ms read, `pt-63e1ba784c0bce65`).
-- Not bounded, in the plan or the read: an offset support's own distance from the claimed
-  surface, which adds the offset distance times the angle between the base's normals and the
-  quadric's. The claim is of the base.
+- An offset support's own distance from the claimed surface also depends on the angle between the
+  base's normals and the quadric's: bounded since `PF6442` (below).
 - Tests: scx-record `a_support_standing_for_a_quadric_keeps_it_and_its_exact_class` (a plane's
   rim on the NURBS image of a bore, a sphere and a cone, each standing for its quadric: the torus
   class before and after, both encodings, to the bit; the same rims on plain NURBS no class),
@@ -145023,3 +145022,39 @@ and one inside out (which `finish_unoriented` allows) was refused on read with
   `a_reversed_record_is_refused_by_the_mass_and_measured_once_turned` holds it through both encodings and the
   loader's replay of the record's files: the reversed cube is read, its faces, box and area looked at, its mass and
   its checked finish refused; turned and finished with the check, it measures 8.
+
+## PF6442 (record-leads-4) as built (12-22): an offset's stand-in is proved with the angle its base leans by
+
+An offset face stands for the offset of the quadric its NURBS base is recognised as (the pin's
+`BlendQuadric::from_surface_at_depth`). The base was proved within the approximation tolerance; the
+offset was taken to be as near. It moves along the base's normal, not the quadric's, and a base within
+`a` of a plane can lean from it by any angle over a short enough stretch.
+
+- **The case** (`stand_in::tests::an_offset_leaning_from_its_quadric_stands_for_nothing`): a plane sheet
+  whose last 0.002 rises 4e-6 on a parabola. The sheet is within 4e-6 of the plane, its offset by 100
+  the way the end opens lies `100 (1 - cos 0.004)` = 8e-4 from the plane's offset at the end, 160 times
+  the tolerance; it was given the plane.
+- **Where it cannot happen**: away from the box's sides by `2 sqrt(a |d|)`, an offset that does not
+  fold bends less than `1 / |d|`, so the base's slope is at most `2 sqrt(a / |d|)` and the excess at
+  most `2 a`. Near a side, or on the side the bend opens, nothing bounds it.
+- **The proof** (`certificate::offset_excess`): the angle `theta` between the normals is bounded piece by
+  piece from the certificate's own implicit form and its derivatives, and the excess by `|d| theta^2 / 2 +
+  (d theta)^2 / rho`, `rho` the offset quadric's least focal distance. Base deviation plus excess must
+  be within the accuracy, in the plan (`StandIn::of`) and on read (`StandIn::proved`). The excess is of
+  second order, so a quadric written as NURBS keeps its stand-in to rounding.
+- **At a pole** (a side drawn to one point) the tangent along the side and the area both vanish. Each is
+  zero on the side, so it is divided by the distance from the side exactly (one degree less), and the
+  distance cancels. The tangents' lengths by the area are bounded coefficient by coefficient, not as a largest
+  over a least, so what both share over a piece cancels too: the pole test's disc is settled in some tens
+  of pieces, where the separate bounds ran out at 4096. A NURBS dome that reaches its pole is proved to keep its offset's sphere
+  (`an_offset_of_a_quadric_written_as_nurbs_stands_for_its_offset`), and a disc leaning at its centre does
+  not (`an_offset_leaning_at_a_pole_is_not_proved`). A cone's apex has no normal and stays unproved.
+- **Only at an exact pole** (`NurbsSurface::one_point_exactly`): the forms are zero on the side only where the
+  side is one point as numbers. Over the patch `(u (v + e), v, 1 + e u)`, `e = 2^-52`, taking its short row for a pole
+  hid a lean that puts the offset by 100 out by 5.95e-5 (`an_offset_leaning_at_a_row_within_its_rounding_is_not_proved`).
+  A box that reaches such a row is not proved; the plan's stops short of it. At most 4096 pieces are read.
+- **The angle is the base's own**, not that of the net it is read off: each homogeneous coordinate of the net cut
+  to the box carries its bound from the exact cut's into the tangents, their product and the form's slopes, and
+  the sides drawn to a point are read off the base's own rows.
+- The pin does not bound the lean (run at 784a872481, every fix on): it takes the case's offset by 100 for the
+  plane's, 7.96e-4 off at a tolerance of 5e-6 (`bug:offset-quadric-ignores-its-bases-lean`).
