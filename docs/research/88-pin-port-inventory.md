@@ -141789,3 +141789,22 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF6511: circle pieces joined whatever proofs they owe (12-22, area-circle-join-5)
+
+- Case: the 2 x 8 box of PF6346 (its round capped by the box's top; not built before that row) rounded 1 had 33 edges
+  and 22 vertices under Prove, 38 and 27 under Sample: five vertices of two edges each on the rounds' rails on the
+  sphere, where a region's end plane had cut them.
+- Cause: the Boolean's `join_plan` joined two pieces of one circle written in two frames only where their records were
+  equal. Under Sample the pieces' lengths were equal (0) but their bases were not (`TraceMargin`,
+  `EdgeCoincidenceSampled`, `MarchCert`: decided at different sites).
+- Now (`circles_run_on`): pieces of unequal records join where one record covers both. The circles must be the same but
+  for rounding (a displacement adds to the second piece's error and is in neither record), and the joined record must
+  owe a proof, so it claims no bound: the larger length and one of the proofs owed, the same in either order. A
+  certificate beside a measured length, or beside another certificate, stays two edges, as before. Pieces of equal
+  records join as before.
+- Tests: `circle_join_tests` (build.rs). The body above is PF6346's to test: no body built without that row is known to
+  show it.
+- Left (PF6571): lines, and two pieces of one curve, take `joined_accuracy` whatever the records; pieces of equal
+  records on displaced circles, and lines within the coincidence, join with no allowance for their gap.
+- sampled: none new. retries: none. slow-downs: none.
