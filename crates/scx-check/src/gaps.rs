@@ -308,6 +308,11 @@ const LIFT_WIDTH: f64 = 0.25;
 /// measured against its point. `None` for a curve edge's use with no pcurve, or a search
 /// that does not end in its work.
 pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
+    lift_to(u, LIFT_WIDTH * zone)
+}
+
+/// [`lift`] searched until its bracket is `width` wide.
+pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
     let mut budget = Budget::new(LIFT_WORK);
     let stop = Stop::new();
     let surface = u.face().surface();
@@ -321,7 +326,7 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
                 pc,
                 curve,
                 interval,
-                Aim::Width(LIFT_WIDTH * zone),
+                Aim::Width(width),
                 &mut budget,
                 &stop,
             )
@@ -331,7 +336,7 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
             surface,
             lift_of(u),
             Target::Point(u.edge().start().point()),
-            LIFT_WIDTH * zone,
+            width,
             &mut budget,
             &stop,
         ),

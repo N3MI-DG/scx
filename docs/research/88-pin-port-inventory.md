@@ -148030,3 +148030,49 @@ volumes of the three builds agree to every digit printed:
 | 6 x 4 turned 40, r 1 | 2887 / 29327 | 4249 / 38777 | 2934 / 29501 |
 
 What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Prove.
+
+## PF6758 as built (12-22): a shell leaving another slowly from a shared corner
+
+A void that shares a vertex with its solid's skin and leaves the skin slowly along an edge was reported as touching beside that
+vertex. The hold about a shared vertex samples the way out with steps that grow as `1 / theta`, at most 64, so a
+shallow departure ran out of them and nothing was held.
+
+- At a plane face's corner of two straight rims the hold now takes one step (`cross/wedge.rs`, "A straight corner"). It asks that the item is
+  outside already where the vertex's own reach stops, and only gets farther from there on. The item's foot off the vertex, the edges' ends
+  behind the rim's line, the item's claim, the pcurves' measured distance off the edges, a net's off its plane and the rounding all
+  count against that. A line that runs over the face first and leaves later is not the vertex's.
+- Asked past the whole face (every edge end behind one rim's line), it holds the whole item. Asked past the two rims alone, it reads the
+  face's side at one point and holds only as far as the rims stay nearer than any other edge: a hole or a notch beside the
+  corner is also outside the face, and the item may come back from it. An edge that ends before it has left by the allowance is a touch.
+- A corner that is not straight, or on a face that is no plane, keeps the sampled steps.
+- The same void with its faces as nets: PF6386.
+
+Tests: `shells_touch.rs`, `a_void_leaving_the_skin_from_a_shared_corner_touches_nothing` (planes, drops of 1 to 3e-5 over 2.8), and the unit
+tests of the hold (a hole beside the corner, a face that comes back past its corner, a corner of three quarters of a turn; each also with the
+line starting 0.9 of the allowance inside). On whole shells: `a_void_edge_through_the_skin_beside_a_shared_corner_touches_it`. Sampled: none new.
+Retries: none.
+
+## PF6386 as built (12-22): a touch along a rim from a shared corner, on nets
+
+The strips cut round a vertex two shells share, before the intersector is asked, took a rim's contact from that vertex with them wherever a face
+was a net: a void's edge lying in the skin from the shared corner was found on planes and missed on nets.
+
+- Two flat faces (planes, or nets proved flat) are asked whole, as their planes, cut to their boxes grown by twice the allowance
+  (`crossing_planes`), where the planes' line is near enough to the faces' own: a common point of the faces is off the two planes by
+  signed residuals of at most `d` each, and across the line taking both away is a step of at most `2 d / sin(theta)` (the triangle
+  inequality on the two parts, each `|r| / sin(theta)` long). It must fit 1/16 of the allowance, the share a traced branch may be
+  off by. A net measured flat to rounding passes at any angle, as a plane does; one that is off by more needs a steeper partner, and
+  otherwise keeps the traced route. The pieces' claim is that step added to the computed line's own distance from the planes' true line.
+- Past a net's rim a point's foot stops there and tells no side. PF6758's hold and the bound of a piece wholly outside a face
+  (`outside_plane`) are read on the net's plane instead, that far off it.
+- The planes' line runs on past the net: a piece of it farther from the net than its own reach is none of the face's (a certified distance
+  floor). A branch traced on the net itself keeps PF6943's rule: far off its surface it proves nothing. A touch's distance from the
+  shared vertex is read without the slack of its foot.
+- PF6757 (a void's edge a hair inside the skin, missed on nets) needs nothing here: PF6524 decides a pair with no shared vertex by the faces'
+  distance. A test keeps it, on planes and nets either side of the allowance.
+
+Not covered (PF6988): a rim's contact from a shared vertex on curved nets.
+
+Tests: `shells_touch.rs` (an edge on the skin and one leaving it from a shared corner, planes and nets; bowed faces). Sampled: none. Retries: none.
+Cost of one Full check (instructions, release): the void from a shared corner on planes 17.5 M before both rows, 11.8 M after; with every face a net
+990 M before, 1077 M after.
