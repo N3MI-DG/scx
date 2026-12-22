@@ -147117,7 +147117,7 @@ upright round at a constant height, so its round never had the radius asked (1.2
 - **The ball folds.** The ball's centre needs `2 r <= 25 - 16 sqrt 2 + k (sqrt 2 - 1)`; its round folds before that, where `r`
   times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls without folding: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
   at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`: scx does not build it there.
-- **A gap, open** (row PF7081). Between the folding and the size at which no ball stands at the corner, `r <= (25 - sqrt 2 half) / (3 - sqrt 2)`
+- **A gap, open** (row PF7108). Between the folding and the size at which no ball stands at the corner, `r <= (25 - sqrt 2 half) / (3 - sqrt 2)`
   with every edge at one size, a sound body exists: the rounds trimmed against each other in a crease. The pin builds it where `r`
   times the curvature is little over 1 (volume within 2e-4 of the opening by the ball at six settings, 16.5 / 0.75: 6993.9837). At 1.7 to
   3.2 times its volume is 0.0015 to 0.9 over. scx built a body of another volume at all nine (0.03 to 8.0 over); it refuses them now.

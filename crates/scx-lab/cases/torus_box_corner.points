@@ -34,6 +34,114 @@ point corner_half
   pin {"area":3836.2197397942914,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7579.967353435822}
   expect match
 
+point fold_15_75_r_1_5
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7747.7762 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin builds it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 7752.1967. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 15.75
+  param nurbs off
+  param r 1.5
+  pin {"area":3771.9887698253315,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7747.77611622969}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_16_r_1_25
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7509.2779 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin builds it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 7513.2560. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 16.0
+  param nurbs off
+  param r 1.25
+  pin {"area":3754.151429017628,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7509.277792533542}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_16_25_r_1
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7257.9383 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin builds it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 7260.0024. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 16.25
+  param nurbs off
+  param r 1.0
+  pin {"area":3735.410180105328,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7257.938267748559}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_16_25_r_1_25
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7208.8791 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin is +0.8984 off it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 7216.8908. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 16.25
+  param nurbs off
+  param r 1.25
+  pin {"area":3729.2138332616355,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":7209.777491735621}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_16_5_r_0_75
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6993.9837 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin builds it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 6995.2082 and its check failed. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 16.5
+  param nurbs off
+  param r 0.75
+  pin {"area":3715.752256922592,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":6993.983749540124}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_16_75_r_0_5
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6717.4751 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin builds it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 6717.7442. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 16.75
+  param nurbs off
+  param r 0.5
+  pin {"area":3695.117942242636,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":6717.475106397243}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_17_r_0_25
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6428.3732 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin builds it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 6428.4081. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 17.0
+  param nurbs off
+  param r 0.25
+  pin {"area":3673.4918337554172,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":6428.373247547107}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_17_r_0_5
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6412.2247 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin is +0.0153 off it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 6412.7786. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 17.0
+  param nurbs off
+  param r 0.5
+  pin {"area":3633.863693492402,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":6412.239954171947}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
+point fold_17_25_r_0_25
+  note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6121.0632 mm3, the opening by the ball (all that balls of r inside the part cover), integrated on three grids, spread under 0.0003: the pin is +0.0016 off it. scx does not build it (row PF7108) and refuses; before row PF7081 it built 6121.1378. When it is built this becomes an expect truth point.
+  row PF7108
+  mode sample
+  param edges corner
+  param half 17.25
+  param nurbs off
+  param r 0.25
+  pin {"area":3606.973472797261,"edges":65,"faces":28,"outcome":"valid","rank":4,"vertices":37,"volume":6121.0647950766515}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":5,"outcome":"trace_ball_folds","rank":0,"volume":null}
+
 point half_16_5_r_1_5
   note Brett's report of 12-22: the wall is 1.665 thick on the corner's diagonal, so no ball of 1.5 stands there: refused, with the largest size that fits every edge. Before row PF7081 the top's rounds ran through the bottom's (8 LoopsCross). The pin refuses it.
   row PF7081
