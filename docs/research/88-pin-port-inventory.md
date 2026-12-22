@@ -142250,7 +142250,7 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   ones. On a round there the rails cross the neighbours' at two stations (1.828 or 2.549, and 2.414, at r 1, ridges
   at 60 degrees), so no section holds both ends of its rib and the convex N x N hole refused `RibOffSection`.
 - **Built.** `mixed::convex_nxn::ends` chooses once, before building: a corner of eight rounds, convex and concave in
-  turn, each convex edge running straight on through the vertex (`crossing_class`), sets every round back past both
+  turn (`crossing_class`; until PF6121 each convex edge also had to run straight on through it), sets every round back past both
   crossings (`setback::setback_hole`'s default) and fills eight arcs and eight parabola springs, sixteen sides, by
   `law_hole::hole_fill`. Any other corner keeps row `PF5933`'s hole at the crossings, or refuses as before.
   Refused with a place: end claims that overlap on an edge, a spring off its face's side or not clear of the face's
@@ -144294,8 +144294,10 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   meet them on drafted faces. Its patch leaves the rounds by up to 6.5 degrees, drafted or not
   (docs/12 `convex-nxn-patch-creased-at-its-rounds`). Brett ruled for the smooth corner (12-22, D104).
 - Which corner: `crossing_class` first, from the edges alone, never one tried and then the other. Eight rounds convex and
-  concave in turn, each convex edge running straight on through the vertex to within `PARALLEL_ANGLE_RAD` (0.5 degrees): PF5994's
-  setback past the crossings. Every other corner of more than four rounds: the ribs.
+  concave in turn: PF5994's setback past the crossings. PF5994 also asked each convex edge to run straight on through the vertex to
+  within 0.5 degrees; that is dropped, for a ridge bent past it changed the body by 0.43 mm^3 and eight faces at r 1 with no
+  geometric reason (`tests/ridge_bend.rs`: ridges bent down and sideways and valleys, no jump). The setback takes off more than the
+  ribs would, and more so at size: 36.4 against 24.8 mm^3 at r 3, 202.0 against 114.2 at r 6 (straight ridges, valleys 0.7). Every other corner of more than four rounds: the ribs.
 - One law: at no lift the curve is the round's section. A lift no larger than the rounding of its own coordinates
   (`lift_rounding`) is taken as none and the rib kept as the arc, degree 2 (`// perf:`). The rounding count is first order and
   made by hand, and its 8 motions (`MOTIONS`) are a stated allowance, not derived; a body moved more often takes the lifted arm, the
