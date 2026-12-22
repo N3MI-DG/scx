@@ -142548,3 +142548,24 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+#### PF6407 as built (2026-12-22): a varying round on a wall with a knot line
+
+- Case: lab `variable_fillets`, the half-cylinder's top arc under a radius law, its body as its exact NURBS twin. Nine
+  twins were refused `trace_blend` ("the balls fold"), where the analytic body builds.
+- Why: `Blend::balls_fold` proves the balls do not fold span by span, each span's feet in one piece of each support. The
+  wall's knot line (between two quarters of the turn, or where the wall is ruled on past the arc's end) lies in every
+  halving of its span, so the span stayed unproved at the floor, and an unproved span is refused. The pin
+  (`ball_is_regular`) reads the progress at stations, one side of a knot, and proves nothing.
+- Now: such a span is proved on every piece its feet may stand on, each piece's polynomial read on past the line over
+  the whole span, the feet held on the line in the box the next piece's root is alone in (`net::progress_across`).
+  Nothing is assumed of an unread piece; a crease across the line (`creased_at`), or two lines of one coordinate in a
+  span, is left unproved, refused as before.
+- A linear law's corner on such a line (2 -> 3 -> 2) was then refused `geom_rolling_ball_law`: the touch circle there
+  reads the centres' tangent from a box the line cuts. `Blend::section_circle` takes the side its round lies on.
+- Truth: the half-cylinder less what no ball of the law reaches (midpoint rule, apart from both kernels), held to 1e-4
+  on both forms, cut in one edge or two, for all six laws. Pin 784a872481 builds two of the nine
+  (`arc_whole_linear` 0.020 too much, docs/12; `arc_whole_smooth` 1527.910275) and refuses seven.
+- Tests: scx-surface `a_walls_knot_line_is_not_a_fold`, `a_touch_circle_on_a_walls_knot_line_is_the_cylinders`; scx-lab
+  `an_arcs_round_holds_the_laws_volume_on_both_forms`; the nine points.
+- sampled: none new. retries: none.

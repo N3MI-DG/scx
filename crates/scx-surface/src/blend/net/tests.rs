@@ -1662,11 +1662,13 @@ fn a_walls_knot_line_is_not_a_fold() {
             }
         }
     }
-    let steep = [2.0, 2.0, 45.0, 3.0];
+    // 2 -> 9 -> 2, a hump whose balls fold as it nears its top (the closed form: between 8.72 and 8.93)
+    let steep = [2.0, 34.0 / 3.0, 34.0 / 3.0, 2.0];
     let [on_cylinder, on_twin] = [&cylinder, &twin].map(|wall| {
         let b = rim_law_round(wall.clone(), &steep);
         b.balls_fold(run(0.0, PI), &stop).unwrap().unwrap()
     });
+    assert!(8.72 < on_cylinder && on_cylinder < 8.93, "{on_cylinder}");
     assert!(
         (on_cylinder - on_twin).abs() <= 1e-9 * on_cylinder,
         "{on_cylinder} vs {on_twin}"

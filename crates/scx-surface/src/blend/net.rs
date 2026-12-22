@@ -1318,6 +1318,10 @@ fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
 /// ([`creased_at`]: the ball rolls on the crease there, on neither piece), or a piece's feet
 /// are not proved.
 fn progress_across(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
+    // perf: only a NURBS support has knot lines
+    if !(blend.supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_))) {
+        return None;
+    }
     let mid = 0.5 * (a + b);
     let x = station_x(&seeds.station(blend, mid).ok()?);
     let ends = [a, b].map(|t| seeds.station(blend, t).ok().map(|s| station_x(&s)));
