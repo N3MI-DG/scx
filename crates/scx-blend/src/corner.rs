@@ -57,6 +57,7 @@
 
 pub(crate) mod curved;
 pub(crate) mod quadric_ball;
+mod rolled_contact;
 pub(crate) mod saddle;
 mod support_ball;
 mod swept;

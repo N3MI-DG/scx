@@ -309,6 +309,7 @@ mod roll_end_off_face;
 mod roll_on;
 mod roll_over_certified;
 mod roll_over_narrow;
+mod rolled_corner_curved_side;
 mod rolling_ball_saddle;
 mod roof_cap;
 mod round_end_near_tangent;

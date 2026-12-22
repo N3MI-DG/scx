@@ -593,6 +593,19 @@ pub enum InsertError {
         /// The edge of the face not proved clear of the seam.
         edge: EdgeId,
     },
+    /// Where a convex round's ball, rolled along the sides of a corner it shares with two
+    /// concave rounds, touches a side is not established (rows `PF6609`, `PF6656`,
+    /// [`crate::corner`]'s rolled corner): the corner is built in two passes where the round
+    /// leaves the concave edges room and otherwise in one, and the two are different solids.
+    /// Refused before anything is built. A lack of room is not this: it is proved.
+    RollUnresolved {
+        /// The side whose concave edge the ball is followed along.
+        face: FaceId,
+        /// About where.
+        at: Point3,
+        /// What is not established.
+        why: RollUnresolvedWhy,
+    },
     /// The round between two plane faces that only touch at a vertex of the chain was not cut
     /// ahead of the chain's rounds (row `PF2082`, the pin's `touching_faces_first` and its
     /// `CornerUnsupported` there): the cut would take other material, or did not finish.
@@ -1161,7 +1174,8 @@ impl InsertError {
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
             | Self::SeamCrossed { .. }
-            | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
+            | Self::SeamUnresolved { .. }
+            | Self::RollUnresolved { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1221,6 +1235,7 @@ impl InsertError {
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamCrossed { .. } => "blend_seam_crossed",
             Self::SeamUnresolved { .. } => "blend_seam_unresolved",
+            Self::RollUnresolved { .. } => "blend_roll_unresolved",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
             Self::GrooveTip { .. } => "blend_groove_tip",
@@ -1537,6 +1552,21 @@ impl fmt::Display for InsertError {
             Self::SeamUnresolved { .. } => write!(
                 f,
                 "whether the round's trim clears a cylinder's seam is not established (row PF6107)"
+            ),
+            Self::RollUnresolved { at, why, .. } => write!(
+                f,
+                "{} is not established, about ({}, {}, {}) (row PF6656)",
+                match why {
+                    RollUnresolvedWhy::Contact => {
+                        "where the outer round's ball leaves the edge rounded beside it"
+                    }
+                    RollUnresolvedWhy::Returns => {
+                        "whether the outer round's ball comes back to the edge rounded beside it"
+                    }
+                },
+                at.x,
+                at.y,
+                at.z
             ),
             Self::ClosedTurn { cause, .. } => write!(
                 f,
@@ -2471,6 +2501,17 @@ fn mixed_setback_checked(
         }),
         None => Ok(()),
     }
+}
+
+/// What of a convex round's ball is not established ([`InsertError::RollUnresolved`], row
+/// `PF6656`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RollUnresolvedWhy {
+    /// Where along the concave edge the ball first touches the side across the convex edge.
+    Contact,
+    /// Whether it stays clear of that edge from there on.
+    Returns,
 }
 
 /// Why a corner style asked at a vertex is refused ([`InsertError::CornerPick`], row
@@ -25673,6 +25714,7 @@ impl scx_brep::Located for InsertError {
             Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::RollUnresolved { face, at, .. } => [face.loci(), at.loci()].concat(),
             Self::Touching { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
@@ -25804,6 +25846,7 @@ impl InsertError {
             | Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::RollUnresolved { face, at, .. } => [face.loci(), at.loci()].concat(),
             Self::Kept { face, .. }
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }

@@ -43,14 +43,16 @@
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
 //! corners, three directions and two lengths each.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
+use super::rolled_contact::{self, Contact, Kept, Place, Rolled};
 use super::{away, ball_round, plane_round, size_of};
+use crate::insert::RollUnresolvedWhy;
 use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
 use scx_num::budget::Stopped;
@@ -122,10 +124,12 @@ pub(crate) struct Saddle {
 ///
 /// Room: the convex round's ball touches each side along its contact trace, and the trace
 /// crosses the side's pair edge where the ball of radius `R` touching the side there touches
-/// the other side too ([`contact_along`]): on two flat sides at `R cot(phi / 2)` off a
-/// straight convex edge (`phi` the sides' wedge). Each pair edge must reach past the
-/// contacts of the corners at both its ends by ten tolerances, so the first pass leaves it a
-/// piece ending on the arc.
+/// the other side too ([`super::rolled_contact`]): on two flat sides at `R cot(phi / 2)` off a
+/// straight convex edge (`phi` the sides' wedge). Each pair edge must keep ten tolerances
+/// between the contacts of the corners at both its ends, the ball staying clear of it there,
+/// so the first pass leaves it one piece ending on the arc. The contacts and what lies between
+/// them are proved; where that fails the blend is refused at the place
+/// ([`InsertError::RollUnresolved`]), never taken for a lack of room.
 ///
 /// The contact is read from the sides' points and normals alone, so a face and its NURBS image
 /// answer alike and nothing is recognized as a line or a plane: geometry promotion disabled
@@ -143,7 +147,7 @@ pub(crate) struct Saddle {
 /// convexity; the first pass is every convex asked edge. A corner whose style is the
 /// setback's ([`crate::CornerChoice::Setback`]) is none. `None` where no corner is one or
 /// another Mixed corner is not. Work: topology, one foot of each corner's vertex on its floor,
-/// and the contacts' feet on the sides ([`contact_along`]).
+/// and the contacts' feet on the sides ([`super::rolled_contact`]).
 ///
 /// # Errors
 ///
@@ -170,9 +174,8 @@ pub(crate) fn rolled(
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
     };
     let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
-    // each corner, how far along each pair edge's run its convex round reaches, and the runs'
-    // lengths
-    let mut found: Vec<(SaddleCorner, [Reach; 2])> = Vec::new();
+    // each corner, its convex radius, and each pair edge's side with the other pair edge's
+    let mut found: Vec<(SaddleCorner, f64, [[FaceId; 2]; 2])> = Vec::new();
     for c in plan.corners() {
         if !matches!(
             c.kind(),
@@ -250,12 +253,9 @@ pub(crate) fn rolled(
         if sa == sb {
             return Ok(None);
         }
-        let mut reach = |run: &[EdgeId], own: FaceId, other: FaceId| {
-            contact_along(body, run, v, [own, other], big_r, budget, stop)
-        };
-        let (Some(ra), Some(rb)) = (reach(&run_a, sa, sb)?, reach(&run_b, sb, sa)?) else {
+        if !wedge_reads(body, at, [sa, sb], budget, stop)? {
             return Ok(None);
-        };
+        }
         found.push((
             SaddleCorner {
                 vertex: v,
@@ -264,25 +264,12 @@ pub(crate) fn rolled(
                 runs: [run_a, run_b],
                 radius: r,
             },
-            [ra, rb],
+            big_r,
+            [[sa, sb], [sb, sa]],
         ));
     }
-    if found.is_empty() {
+    if found.is_empty() || !rounds_leave_room(body, &found, tol, budget, stop)? {
         return Ok(None);
-    }
-    // room along each pair edge's run for every corner's contact on it, summed
-    for (c, reaches) in &found {
-        for (run, reach) in c.runs.iter().zip(reaches) {
-            let taken: f64 = found
-                .iter()
-                .flat_map(|(x, rs)| x.runs.iter().zip(rs))
-                .filter(|(y, _)| y.iter().any(|e| run.contains(e)))
-                .map(|(_, r)| r.contact)
-                .sum();
-            if !(taken + ROOM * tol < reach.length) {
-                return Ok(None);
-            }
-        }
     }
     let first: Vec<EdgeId> = plan
         .chains()
@@ -292,8 +279,114 @@ pub(crate) fn rolled(
         .collect();
     Ok(Some(Saddle {
         first,
-        corners: found.into_iter().map(|(c, _)| c).collect(),
+        corners: found.into_iter().map(|(c, ..)| c).collect(),
     }))
+}
+
+/// Whether the wedge between the sides `[a, b]` at the corner `at` is neither too thin nor too
+/// flat for a round ([`HALF_WEDGE`]), from their normals there.
+///
+/// # Errors
+///
+/// As [`bends`]; [`InsertError::RollUnresolved`] where a side has no normal at the corner.
+fn wedge_reads(
+    body: &Brep,
+    at: Point3,
+    [a, b]: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let mut normal = |f: FaceId| -> Result<Vec3, InsertError> {
+        let lost = InsertError::RollUnresolved {
+            face: f,
+            at,
+            why: RollUnresolvedWhy::Contact,
+        };
+        let Some(s) = body.face(f).map(scx_brep::Face::surface) else {
+            return Err(lost);
+        };
+        let uv = foot_on(s, at, budget, stop)?;
+        s.normal(uv, [Approach::Above; 2])
+            .and_then(|n| crate::chain::outward(body, f, n.as_vec()))
+            .ok_or(lost)
+    };
+    let (n_a, n_b) = (normal(a)?, normal(b)?);
+    // the sides' normals make what the wedge lacks of a half turn
+    let cos_phi = (-n_a.dot(n_b)).clamp(-1.0, 1.0);
+    let (sin_h, cos_h) = (
+        ((1.0 - cos_phi) / 2.0).sqrt(),
+        ((1.0 + cos_phi) / 2.0).sqrt(),
+    );
+    Ok(sin_h > HALF_WEDGE && cos_h > HALF_WEDGE)
+}
+
+/// Whether every convex round of `found` (each corner with its radius `R` and, for each pair
+/// edge, the pair edge's side and the other) leaves each pair edge's run a piece longer than
+/// ten tolerances: past the corner's own contact on the run ([`rolled_contact::first`]), and
+/// short of the contact of the corner at the run's other end, the two compared in one order
+/// along the run and by the length between them. `false` where one is proved to leave none.
+///
+/// # Errors
+///
+/// A spent budget or a stop; [`InsertError::RollUnresolved`] where no round is proved to
+/// lack room and a contact is not settled, or the ball is not proved to stay clear of the
+/// piece it leaves: neither route is known to give the round asked, so none is built.
+fn rounds_leave_room(
+    body: &Brep,
+    found: &[(SaddleCorner, f64, [[FaceId; 2]; 2])],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    // the first thing not settled: a lack of room proved elsewhere is still a lack of room
+    let mut unsettled = None;
+    let mut lost = |face: FaceId, at: Point3, why| {
+        unsettled.get_or_insert(InsertError::RollUnresolved { face, at, why });
+    };
+    let mut met = Vec::new();
+    for (c, big_r, sides) in found {
+        for (run, &[own, other]) in c.runs.iter().zip(sides) {
+            let Some(at) = body.vertex(c.vertex).map(scx_brep::Vertex::point) else {
+                return Err(InsertError::Full);
+            };
+            let Some(mut track) = Rolled::new(body, run, c.vertex, [own, other], *big_r) else {
+                lost(own, at, RollUnresolvedWhy::Contact);
+                continue;
+            };
+            match rolled_contact::first(&mut track, at, *big_r, tol, budget, stop)? {
+                Contact::At { past, .. } => met.push((track, past, *big_r, [own, other])),
+                Contact::Never => return Ok(false),
+                Contact::Unresolved(at) => lost(own, at, RollUnresolvedWhy::Contact),
+            }
+        }
+    }
+    for i in 0..met.len() {
+        // where the corner at the run's other end has taken it from
+        let mut until: Option<Place> = None;
+        if let Some((track, past, _, [own, _])) = met.get(i) {
+            for (_, (theirs, end, ..)) in met.iter().enumerate().filter(|(j, _)| *j != i) {
+                let Some(end) = track.place_of(theirs, end.place) else {
+                    if track.shares(theirs) {
+                        lost(*own, end.point, RollUnresolvedWhy::Contact);
+                    }
+                    continue;
+                };
+                if end <= past.place {
+                    return Ok(false);
+                }
+                until = Some(until.map_or(end, |u| if end < u { end } else { u }));
+            }
+        }
+        let Some((track, past, big_r, [own, _])) = met.get_mut(i) else {
+            continue;
+        };
+        match rolled_contact::kept(track, *past, until, *big_r, tol, budget, stop)? {
+            Kept::Clear(long) if long > ROOM * tol => {}
+            Kept::Clear(_) => return Ok(false),
+            Kept::Returns(at) => lost(*own, at, RollUnresolvedWhy::Returns),
+        }
+    }
+    unsettled.map_or(Ok(true), Err)
 }
 
 /// Pair edge `first` of the corner at `v` run on from its far end through every vertex where
@@ -348,135 +441,6 @@ fn pair_run(
             None => return Ok(Some(run)),
         }
     }
-}
-
-/// The stations each edge of a pair run is read at for the first contact ([`contact_along`]).
-const STATIONS: u32 = 8;
-
-/// The halvings that place the contact between two stations: an eighth of an edge over 2^20,
-/// under the resolution on any edge shorter than 80 mm and within ten tolerances (the room
-/// asked, [`ROOM`]) on one shorter than 800 m.
-const HALVINGS: u32 = 20;
-
-/// How far along a pair edge's run a corner's convex round reaches ([`contact_along`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Reach {
-    /// From the corner's vertex to the round's contact, along the run's chords.
-    contact: f64,
-    /// The run's length, along the same chords.
-    length: f64,
-}
-
-/// Where the contact trace of a ball of radius `r`, rolling inside the material between a
-/// convex edge's two sides `[own, other]`, crosses the pair edge run `run` from the corner at
-/// `v`, on the side `own`: the first point `p` of the run whose ball, centred `r` under `own`
-/// at `p`, touches `other` (its centre at depth `r` under `other` at the centre's foot). At
-/// `v` the depth is `r` times the cosine between the sides' normals, short of `r`; it grows
-/// along the run. `None` where the ball does not touch `other` within the run, the wedge is too
-/// thin or too flat to read ([`HALF_WEDGE`]), or a side has no normal at a foot.
-///
-/// The faces are read by their points and normals only, whatever they are stored as. The
-/// first crossing is read at [`STATIONS`] an edge: a choice of route, not a bound on the
-/// result. Work: two feet a station (searches on a NURBS side) up to the contact.
-///
-/// # Errors
-///
-/// A spent budget or a stop; [`InsertError::Full`] where a foot's search fails inside (scx's
-/// own defect).
-fn contact_along(
-    body: &Brep,
-    run: &[EdgeId],
-    v: VertexId,
-    [own, other]: [FaceId; 2],
-    r: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Reach>, InsertError> {
-    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
-        return Ok(None);
-    };
-    let (Some((_, n_own)), Some((_, n_other))) = (
-        outward_foot(body, own, at, budget, stop)?,
-        outward_foot(body, other, at, budget, stop)?,
-    ) else {
-        return Ok(None);
-    };
-    // the half wedge from the sides' normals: their angle is what the wedge lacks of a half turn
-    let cos_phi = (-n_own.dot(n_other)).clamp(-1.0, 1.0);
-    let (sin_h, cos_h) = (
-        ((1.0 - cos_phi) / 2.0).sqrt(),
-        ((1.0 + cos_phi) / 2.0).sqrt(),
-    );
-    if !(sin_h > HALF_WEDGE && cos_h > HALF_WEDGE) {
-        return Ok(None);
-    }
-    // whether the ball at `p` has reached the other side
-    let mut touched = |p: Point3| -> Result<Option<bool>, InsertError> {
-        let Some((_, n)) = outward_foot(body, own, p, budget, stop)? else {
-            return Ok(None);
-        };
-        let c = p - n * r;
-        Ok(outward_foot(body, other, c, budget, stop)?.map(|(foot, n)| (foot - c).dot(n) >= r))
-    };
-    let (mut length, mut contact) = (0.0, None);
-    let (mut from, mut last) = (v, at);
-    for &e in run {
-        let Some(edge) = body.edge(e) else {
-            return Ok(None);
-        };
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return Ok(None);
-        };
-        let [start, end] = edge.ends();
-        let along = start == from;
-        let point = |t: f64| curve.point(interval.evaluate(if along { t } else { 1.0 - t }));
-        let mut before = 0.0;
-        for i in 1..=STATIONS {
-            let t = f64::from(i) / f64::from(STATIONS);
-            let p = point(t);
-            if contact.is_none() {
-                let Some(there) = touched(p)? else {
-                    return Ok(None);
-                };
-                if there {
-                    let (mut lo, mut hi) = (before, t);
-                    for _ in 0..HALVINGS {
-                        let mid = 0.5 * (lo + hi);
-                        match touched(point(mid))? {
-                            Some(true) => hi = mid,
-                            Some(false) => lo = mid,
-                            None => return Ok(None),
-                        }
-                    }
-                    contact = Some(length + (point(hi) - last).length());
-                }
-            }
-            length += (p - last).length();
-            (before, last) = (t, p);
-        }
-        from = if along { end } else { start };
-    }
-    Ok(contact.map(|contact| Reach { contact, length }))
-}
-
-/// `p`'s foot on the face `f`'s surface and the unit normal there, out of the material; `None`
-/// where the surface has no normal at the foot or the face is no boundary of the material.
-fn outward_foot(
-    body: &Brep,
-    f: FaceId,
-    p: Point3,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<(Point3, Vec3)>, InsertError> {
-    let Some(face) = body.face(f) else {
-        return Ok(None);
-    };
-    let s = face.surface();
-    let uv = foot_on(s, p, budget, stop)?;
-    let n = s
-        .normal(uv, [Approach::Above; 2])
-        .and_then(|n| crate::chain::outward(body, f, n.as_vec()));
-    Ok(n.map(|n| (s.point(uv), n)))
 }
 
 /// The parameters of `p`'s foot on `surface`.
@@ -1409,56 +1373,6 @@ mod tests {
                     assert_eq!(bends_both_ways(k, 1.0, 1e-6), both, "{s:?} at {p:?}: {k:?}");
                 }
             }
-        }
-    }
-
-    /// Row `PF6609`: on a block's square wedge the ball of radius `r` reaches `r` along each
-    /// pair edge (`R cot(phi / 2)`), read alike off the block and its NURBS image, and not at
-    /// all where the edge is shorter than the radius.
-    #[test]
-    fn a_ball_s_contact_is_read_alike_off_a_face_and_its_nurbs_image() {
-        let block = block(4.0, 3.0, 2.0);
-        let net = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
-        for body in [&block, &net] {
-            let mut read = 0;
-            for e in body.edges() {
-                let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-                let [a, b] = e.ends();
-                let long =
-                    (body.vertex(a).unwrap().point() - body.vertex(b).unwrap().point()).length();
-                for v in [a, b] {
-                    // the third face at the vertex, and either face of the edge
-                    let third = body
-                        .edges()
-                        .filter(|x| x.id() != e.id() && x.ends().contains(&v))
-                        .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
-                        .find(|f| !fs.contains(f))
-                        .unwrap();
-                    for (&own, r) in fs.iter().zip([0.5, 2.5]) {
-                        let got = contact_along(
-                            body,
-                            &[e.id()],
-                            v,
-                            [own, third],
-                            r,
-                            &mut Budget::unlimited(),
-                            &Stop::new(),
-                        )
-                        .unwrap();
-                        match got {
-                            Some(x) => assert!(
-                                r <= long
-                                    && (x.contact - r).abs() < 1e-5
-                                    && (x.length - long).abs() < 1e-9,
-                                "{x:?} for {r} on {long}"
-                            ),
-                            None => assert!(r > long, "no contact for {r} on {long}"),
-                        }
-                        read += 1;
-                    }
-                }
-            }
-            assert_eq!(read, 48);
         }
     }
 }

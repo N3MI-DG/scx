@@ -27,6 +27,8 @@
     clippy::panic
 )]
 
+use std::collections::BTreeMap;
+
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -607,6 +609,67 @@ fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
     }
 }
 
+/// What the check left undecided on a box of `b` rounded `r`, counted by kind and by which
+/// faces: the floor (the sphere), a side, an upright's round, the junction's round along a side
+/// or about a corner, the top or its rounds.
+fn open_pairs(
+    out: &Brep,
+    undecided: &[scx_check::Undecided],
+    b: &Placed,
+    r: f64,
+) -> BTreeMap<String, usize> {
+    use scx_brep::{EdgeShape, FaceId};
+    use scx_check::Undecided;
+    let (sn, cs) = fmath::sin_cos(b.turn);
+    let part = |f: FaceId| -> &'static str {
+        // the boundary in the box's own axes
+        let pts: Vec<Point3> = out
+            .face(f)
+            .unwrap()
+            .uses()
+            .filter_map(|u| match u.edge().shape() {
+                EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+                EdgeShape::Collapsed => None,
+            })
+            .flat_map(|(c, i)| (0..=4).map(move |k| c.point(i.evaluate(f64::from(k) / 4.0))))
+            .map(|p| Point3::new(p.x * cs + p.y * sn, p.y * cs - p.x * sn, p.z))
+            .collect();
+        let all = |g: &dyn Fn(&Point3) -> bool| pts.iter().all(g);
+        let (w, d, top) = (b.w / 2.0, b.d / 2.0, R + b.rise);
+        if all(&|p| (p.to_vec().length() - R).abs() < 1e-4) {
+            "floor"
+        } else if all(&|p| p.z > top - r - 1e-4) {
+            "top"
+        } else if all(&|p| (p.x.abs() - w).abs() < 1e-4) || all(&|p| (p.y.abs() - d).abs() < 1e-4) {
+            "side"
+        } else if all(&|p| p.x.abs() < w + 1e-4 && p.y.abs() < d + 1e-4) {
+            "upright"
+        } else if all(&|p| p.x.abs() > w - r - 1e-4 && p.y.abs() > d - r - 1e-4) {
+            "corner"
+        } else {
+            "along"
+        }
+    };
+    let mut count = BTreeMap::new();
+    for u in undecided {
+        let (kind, a, b) = match u {
+            Undecided::SsiRefused { a, b, .. } => ("ssi", *a, *b),
+            Undecided::FacesCross { a, b, .. } => ("cross", *a, *b),
+            Undecided::FacesTangent { a, b, .. } => ("tangent", *a, *b),
+            other => {
+                *count.entry(format!("other {other:?}")).or_insert(0) += 1;
+                continue;
+            }
+        };
+        let mut pair = [part(a), part(b)];
+        pair.sort_unstable();
+        *count
+            .entry(format!("{kind} {} {}", pair[0], pair[1]))
+            .or_insert(0) += 1;
+    }
+    count
+}
+
 /// The NURBS twins rounded with geometry promotion disabled (row `PF6609`), under both proofs
 /// against the analytic bodies' truths: Brett's 6 mm box at turn 0 and with the sphere's seam
 /// through an upright edge, and the 10 mm box rounded 3, its top edges with the rest and left
@@ -632,11 +695,18 @@ fn the_twins_with_promotion_disabled_round_to_the_truth() {
         sink: 2.0,
         turn: 0.0,
     };
-    for (b, r, top, truth, area) in [
-        (small(0.0), 1.0, true, TRUTH_6, 80.0),
-        (small(std::f64::consts::FRAC_PI_4), 1.0, true, TRUTH_6, 80.0),
-        (big(), 3.0, true, 4_675.087_043_517_72, 300.0),
-        (big(), 3.0, false, 4_734.264_041_870_8, 300.0),
+    for (b, r, top, truth, area, known) in [
+        (small(0.0), 1.0, true, TRUTH_6, 80.0, &[][..]),
+        (
+            small(std::f64::consts::FRAC_PI_4),
+            1.0,
+            true,
+            TRUTH_6,
+            80.0,
+            &[],
+        ),
+        (big(), 3.0, true, 4_675.087_043_517_72, 300.0, &[]),
+        (big(), 3.0, false, 4_734.264_041_870_8, 300.0, &[]),
     ] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let what = format!("w {} turned {} top {top} {proofs:?}", b.w, b.turn);
@@ -658,9 +728,14 @@ fn the_twins_with_promotion_disabled_round_to_the_truth() {
                 scx_check::check(&out, cx, Scope::Full).unwrap()
             });
             assert!(found.list.is_empty(), "{what}: {found:?}");
-            if matches!(proofs, Proofs::Sample) {
-                assert!(found.undecided.is_empty(), "{what}: {found:?}");
-            }
+            let open = open_pairs(&out, &found.undecided, &b, r);
+            let known: &[(&str, usize)] = match proofs {
+                Proofs::Prove => known,
+                _ => &[],
+            };
+            let known: BTreeMap<String, usize> =
+                known.iter().map(|&(k, n)| (k.to_string(), n)).collect();
+            assert_eq!(open, known, "{what}: {:?}", found.undecided);
             let v = vol(&out);
             same_solid(v, truth, area);
             near(v, truth, NET, &what);
