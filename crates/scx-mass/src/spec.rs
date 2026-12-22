@@ -198,12 +198,12 @@ impl Mass {
             zx: s.zx - f.z * (f.x / v),
             xy: s.xy - f.x * (f.y / v),
         };
-        let tr = c.xx + c.yy + c.zz;
         let d = self.density;
+        // Summed, not taken from the trace: about its length, a needle's is lost beside that.
         Some(Sym3 {
-            xx: d * (tr - c.xx),
-            yy: d * (tr - c.yy),
-            zz: d * (tr - c.zz),
+            xx: d * (c.yy + c.zz),
+            yy: d * (c.zz + c.xx),
+            zz: d * (c.xx + c.yy),
             yz: -d * c.yz,
             zx: -d * c.zx,
             xy: -d * c.xy,

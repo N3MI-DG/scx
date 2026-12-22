@@ -301,6 +301,52 @@ fn a_needle_s_area_is_not_lost_with_its_square() {
     assert_eq!((m.centre(), m.inertia()), (None, None));
 }
 
+/// Blocks whose volume is a number and whose moments are not all: each was measured, with its
+/// centre at a corner or with no inertia about its length. A block as thin whose moments are
+/// numbers has them all.
+#[test]
+fn a_block_too_thin_for_its_moments_is_refused() {
+    let two = |e: i32| 2.0_f64.powi(e);
+    for (x, y, z) in [
+        // The first moments pass 2^-1161.
+        (-160, -420, -420),
+        // The one along the length is a number, 2^-941; the one across, 2^-1201, is not.
+        (-160, -200, -420),
+        // Every figure is a number, but the thickness squared is lost beside the length.
+        (200, -200, -200),
+        // Only the second moment across is lost.
+        (0, 0, -400),
+    ] {
+        for axes in [[x, y, z], [z, x, y], [y, z, x]] {
+            let [a, b, c] = axes.map(two);
+            let size = Vec3::new(a, b, c);
+            assert!(a * b * c >= two(-1000));
+            for triangles in [BLOCK.to_vec(), turned_over(&BLOCK)] {
+                assert_eq!(
+                    mesh_mass(&corners(Point3::ORIGIN, size), &triangles),
+                    Err(MeshError::Refused(MeshRefusal::MassUnderflow)),
+                    "{axes:?}"
+                );
+            }
+        }
+    }
+    for (x, y, z) in [
+        (-160, -180, -190),
+        (0, -200, -200),
+        (100, -100, -100),
+        (0, 0, -300),
+    ] {
+        let size = Vec3::new(two(x), two(y), two(z));
+        let m = mesh_mass(&corners(Point3::ORIGIN, size), &BLOCK).unwrap();
+        is_block(&m, Point3::ORIGIN, size, 1e-13);
+        // Along each side by itself, not only to the length.
+        let centre = m.centre().unwrap().to_array();
+        for (got, side) in centre.into_iter().zip(size.to_array()) {
+            assert!((got - side * 0.5).abs() <= 1e-13 * side, "{got} of {side}");
+        }
+    }
+}
+
 /// A quarter turn about Z, then a move by `by`.
 fn turned_and_moved(by: [f64; 3]) -> Affine {
     Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::from_array(by))

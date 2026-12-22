@@ -142566,8 +142566,12 @@ SolidCraft's `cad_geom::{mass, placed_copy, polyline}` at the pin 784a872481 ont
   overflows and what is too small to hold is bounded; the errors count it. A mesh so small (under about 1e-58 mm) or so
   large (over about 1e61 mm) that its second moments are no numbers is refused, `MassUnderflow` or `MassOverflow`. A
   sliver's area is kept where its square is lost.
+- A block with a volume that is a number and a first or second moment that is not (2^-160 by 2^-420 by 2^-420, or 1 by 1
+  by 2^-400) is `MassUnderflow` too: its centre would read as a corner. The test is that what no number holds is under
+  the moment's own rounding. One whose volume is itself lost (1 by 1e-170 by 1e-170) keeps its area and has no centre.
 - `scx_mass::Mass::inertia` divides a first moment by the volume before it multiplies by the other: their product goes
-  with the eighth power of the size and was lost under about 1e-40 mm, and past an `f64` over about 1e38 mm.
+  with the eighth power of the size and was lost under about 1e-40 mm, and past an `f64` over about 1e38 mm. It adds the two
+  squares of an axis instead of taking the third from the trace, which lost a needle's inertia about its length.
 - `scx_mesh::is_placed_copy`: as the pin's, but the tolerance follows the copy, where the two are compared (docs/12
   `placed-copy-tolerance-of-the-unscaled-mesh`). The same for a rigid placement.
 - `scx_algo::geom::polyline::{point_at, nearest_part, stop_between}`: as the pin's, with the ends exact and `None` for

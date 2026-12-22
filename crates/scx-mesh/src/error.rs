@@ -213,7 +213,8 @@ pub enum MeshRefusal {
     },
     /// A mesh so large that its volume, area or moments pass an `f64`'s range.
     MassOverflow,
-    /// A mesh so small that its moments are less than the least number held in full.
+    /// A mesh so small, or so thin for its length, that its moments are less than the least number
+    /// held in full.
     MassUnderflow,
 }
 
@@ -358,9 +359,9 @@ impl fmt::Display for MeshError {
             Self::Refused(MeshRefusal::IndexOutOfRange { at }) => {
                 write!(f, "{at}: the vertex index is past the positions")
             }
-            Self::Refused(MeshRefusal::MassUnderflow) => {
-                f.write_str("the mesh is too small for its mass properties to be numbers")
-            }
+            Self::Refused(MeshRefusal::MassUnderflow) => f.write_str(
+                "the mesh is too small or too thin for its mass properties to be numbers",
+            ),
             Self::Refused(MeshRefusal::MassOverflow) => {
                 f.write_str("the mesh's mass properties pass the range of a number")
             }

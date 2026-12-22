@@ -257,7 +257,8 @@ impl FlatCap {
 /// Whether two triangles are surely more than `clearance` apart: some axis (a coordinate, a
 /// normal, a side of one across a side or the normal of the other) parts them by more, the
 /// rounding counted. No is not contact. A clearance that is negative or not a finite number is no
-/// question, and gets a no, as does any place or product that is not a finite number.
+/// question, and gets a no. An axis with a place or a product that is not a finite number is
+/// skipped: another one can still part the triangles.
 #[must_use]
 pub fn triangles_apart(a: [Point3; 3], b: [Point3; 3], clearance: f64) -> bool {
     if !(clearance >= 0.0 && clearance.is_finite()) {

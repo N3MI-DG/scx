@@ -68,7 +68,8 @@ impl MeshMass {
 /// [`MeshRefusal::Empty`] for no triangles, [`MeshRefusal::IndexOutOfRange`],
 /// [`MeshRefusal::NotFinite`] for a corner used, [`MeshRefusal::OpenEdge`] naming the first open
 /// edge, [`MeshRefusal::MassOverflow`] and [`MeshRefusal::MassUnderflow`] for a mesh whose
-/// moments no number holds (past about 1e61 or under 1e-58 across), [`MeshRefusal::TooLarge`].
+/// moments no number holds (past about 1e61 or under 1e-58 across, or with a volume that is a
+/// number and so thin that a moment is not), [`MeshRefusal::TooLarge`].
 pub fn mesh_mass(points: &[Point3], triangles: &[[u32; 3]]) -> Result<MeshMass, MeshError> {
     let refused = |why| Err(MeshError::Refused(why));
     if triangles.len() > u32::MAX as usize / 3 {
@@ -113,6 +114,9 @@ pub fn mesh_mass(points: &[Point3], triangles: &[[u32; 3]]) -> Result<MeshMass, 
     }
     let sums = Sums::over(&corners, origin, unit);
     match sums.mass(origin, corners.len(), unit) {
+        Some(mass) if mass.has_volume() && !sums.hold_moments(corners.len(), unit) => {
+            refused(MeshRefusal::MassUnderflow)
+        }
         Some(mass) => Ok(mass),
         None => refused(MeshRefusal::MassOverflow),
     }
@@ -275,6 +279,24 @@ impl Sums {
             sizes.area_first += sum * twice;
         }
         s
+    }
+
+    /// Whether the first and second moments of `count` triangles, scaled back, are known to their
+    /// rounding: what is too small to hold ([`LOST`], and [`LEAST`] on scaling back) is under it.
+    /// If not, a centre or an inertia made of them can miss the whole length of a thin part. A
+    /// product of inertia lies between its two squares, so it is held where they are.
+    fn hold_moments(&self, count: usize, unit: f64) -> bool {
+        let rounding = (count as f64 + 24.0) * f64::EPSILON;
+        let lost = count as f64 * LOST;
+        let (_, cube, fifth) = powers(unit);
+        let held = |size: f64, share: f64, scale: f64| {
+            size * rounding >= lost && size * rounding * share * scale >= 2.0 * LEAST
+        };
+        let z = &self.sizes;
+        let first = z.first.to_array();
+        let second = [z.second.xx, z.second.yy, z.second.zz];
+        first.iter().all(|&s| held(s, 1.0 / 24.0, cube * unit))
+            && second.iter().all(|&s| held(s, 1.0 / 120.0, fifth))
     }
 
     /// The mass of `count` triangles' sums, counted in `unit`. `None` where one is not finite.
