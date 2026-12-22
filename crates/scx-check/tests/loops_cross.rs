@@ -561,6 +561,56 @@ fn a_boundary_that_runs_back_is_an_overlap_however_wide_the_face() {
     }
 }
 
+/// A plate 100 x 40 whose boundary runs back down the side x = 100 for 0.1, steps in by `step`
+/// (0: no step) and leaves for (99.8, 19.9); every edge recorded `acc`, the sheet moved by `by`.
+fn stepped(step: f64, acc: f64, by: [f64; 2]) -> Brep {
+    let mut p = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 40.0], [99.9999, 39.9]];
+    if step > 0.0 {
+        p.push([99.9999 - step, 39.9]);
+    }
+    p.extend([[99.7999 - step, 19.9], [0.0, 19.9]]);
+    let ring: Vec<usize> = (0..p.len()).collect();
+    let mut s = flat(
+        &p.iter()
+            .map(|[x, y]| [x + by[0], y + by[1]])
+            .collect::<Vec<_>>(),
+    );
+    s.acc = Some(acc);
+    s.polygons(&[&ring])
+}
+
+/// The run of 0.1 stays within 1e-4 of the side and ends in a turn. Where the edges' accuracy
+/// leaves the turn open it is undecided, never clean (t2's review of row PF6521).
+#[test]
+fn a_turn_the_accuracy_could_excuse_is_undecided_and_never_clean() {
+    for by in [[0.0, 0.0], [1e4, -3e4]] {
+        for (step, acc, told) in [
+            (0.0015, 0.001, false),
+            (0.0015, 0.0002, true),
+            (0.003, 0.001, true),
+            (0.0, 0.001, false),
+            (0.0, 0.0002, true),
+        ] {
+            let f = found(&stepped(step, acc, by));
+            let what = format!("{step} {acc} {by:?}: {:?} {:?}", f.list, f.undecided);
+            if told {
+                assert!(f.undecided.is_empty(), "{what}");
+                let [Finding::EdgesOverlap { length, .. }] = &f.list[..] else {
+                    panic!("{what}")
+                };
+                assert!((length.lower() - 0.1).abs() < 1e-6, "{what}");
+            } else {
+                assert!(f.list.is_empty(), "{what}");
+                let [Undecided::LoopsCross { near, .. }] = f.undecided[..] else {
+                    panic!("{what}")
+                };
+                let end = Point3::new(99.9999 + by[0], 39.9 + by[1], 0.0);
+                assert!(near.distance(end) < 1e-3, "{what}");
+            }
+        }
+    }
+}
+
 /// The controls: an edge that leaves the side by more than a reach, however slowly it starts.
 #[test]
 fn an_edge_that_leaves_the_side_it_starts_along_is_no_overlap() {
