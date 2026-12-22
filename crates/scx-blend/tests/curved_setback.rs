@@ -406,7 +406,8 @@ fn d_prism_fill_is_the_certified_curved_graph_fill() {
 /// are measured from its ends' middle, 6.625 up, not from the cylinder's origin (row `PF6565`):
 /// 0.012873 more. The pin's formula moves this body 0.0019 for each mm its origin is moved
 /// (2256.110450 from 1 below, 2256.099477 from 6.625 below), and the fill is of degree 5 under
-/// both. A second run is bit-equal.
+/// both. The pin itself, its cylinder's origin put 6.625 up, gives 2256.125239638 (54472e42f5).
+/// A second run is bit-equal.
 #[test]
 fn d_prism_blend_pass_builds_the_whole_prism() {
     let prism = Prism::new(0.0);
@@ -576,7 +577,8 @@ fn drawn_corner(how: Drawn) -> (Brep, impl Fn(Point3) -> Point3) {
 /// points of its law, evaluated apart from the kernel; the fill's patches are of one degree and
 /// the volumes one. The pin's follow the origin (docs/12 `cylinder-spring-follows-its-origin`):
 /// 2335.398225, 2335.530575, 2335.479820 and 2335.308554 from 0, 10, 100 and 1000 below. The
-/// volume is this build's (no closed form for the fill), within 0.001 mm^3 of the pin's from 0.
+/// volume is this build's (no closed form for the fill); the pin's, with the cylinder's origin
+/// put at the middle of that edge's heights (z 8), is 2335.399114857.
 ///
 /// A leaning drawing is measured against the upright body turned to stand as it does: the
 /// volume is a flux through faces that meet within the resolution, not exactly, and what
@@ -1223,8 +1225,12 @@ fn a_slanted_flat_s_round_ends_at_its_ball_s_feet() {
 /// asked there, over the flat's lean, where every lean but none was refused. At each the hole's
 /// section on the ellipse is the ball's circle of contact ([`ellipse_feet`]'s feet, in the plane
 /// square to the ball's path), the fill is tangent all round, and the solid checks clean. The
-/// filled corner has no outside truth: its volume is held to the pin's (784a872481) where the
-/// pin was run, and to the upright's as the lean goes to nothing.
+/// filled corner has no closed form. Its volume is held to the pin's (54472e42f5) with the
+/// cylinder's frame origin put at the middle height of the corner's edge on the cylinder, where
+/// the pin's formula for that edge is the law here (row `PF6565`): that height is the mean of 9,
+/// the rim round's foot, and [`ellipse_feet`]'s. The pin's own answer follows the origin, and
+/// from the disc's bottom it is the second figure, which scx does not match on purpose (docs/12
+/// `cylinder-spring-follows-its-origin`).
 #[test]
 fn a_slanted_corner_set_back_is_filled_at_every_lean() {
     let run = |deg: f64| {
@@ -1289,15 +1295,24 @@ fn a_slanted_corner_set_back_is_filled_at_every_lean() {
             .value
         })
     };
-    for (deg, pin) in [
-        (30.0, 1_780.439_654_906),
-        (20.0, 1_990.325_413_424),
-        (5.0, 2_254.996_823_216),
-        (0.01, 2_335.239_956_317),
-        (0.0, 2_335.398_225_097),
+    // the lean, the middle height, the pin's volume from there, and from the bottom
+    for (deg, middle, want, bottom) in [
+        (30.0, 7.946_622_528, 1_780.434_578_930, 1_780.439_654_906),
+        (20.0, 7.940_708_989, 1_990.323_202_733, 1_990.325_413_424),
+        (5.0, 7.974_237_189, 2_254.997_379_745, 2_254.996_823_216),
+        (0.01, 7.999_938_649, 2_335.240_845_719, 2_335.239_956_317),
+        (0.0, 8.0, 2_335.399_114_857, 2_335.398_225_097),
     ] {
+        let foot = ellipse_feet(deg, 3.0)[1].z;
+        assert!(
+            (0.5 * (9.0 + foot) - middle).abs() <= 1e-8,
+            "lean {deg}: {foot}"
+        );
         let v = run(deg);
-        assert!((v - pin).abs() <= 1e-6, "lean {deg}: {v}, the pin {pin}");
+        assert!(
+            (v - want).abs() <= 1e-7,
+            "lean {deg}: {v}, the pin {want} from the middle, {bottom} from the bottom"
+        );
     }
 }
 
