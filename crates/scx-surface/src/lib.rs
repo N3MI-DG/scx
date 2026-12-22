@@ -187,7 +187,7 @@ pub use axial::{
 };
 pub use closed::Closed;
 pub use cone::Cone;
-pub use cover::{COVER_SAMPLES, Cover, GrownCover, Growth};
+pub use cover::{COVER_SAMPLES, ContinuedAlong, Cover, GrownCover, Growth};
 pub use cylinder::Cylinder;
 pub use drop_fit::{DropFitError, fit_drop};
 pub use drop_trace::trace_drop;

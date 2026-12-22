@@ -313,16 +313,11 @@ pub fn recognize_kinds(
     let found = match &restricted {
         Surface::Cone(c) => Some(cone(c, over, acc)),
         Surface::Nurbs(n) => match level(n) {
-            Some(l) => nurbs(
-                &Surface::Nurbs(l.clone()),
-                &l,
-                over,
-                acc,
-                kinds,
-                budget,
-                stop,
-            )?,
-            None => nurbs(&restricted, n, over, acc, kinds, budget, stop)?,
+            Some(l) => {
+                let whole = Surface::Nurbs(l.clone());
+                nurbs([&whole, &whole], &l, over, acc, kinds, budget, stop)?
+            }
+            None => nurbs([&restricted, surface], n, over, acc, kinds, budget, stop)?,
         },
         _ => Some(Recognized {
             surface: restricted,
@@ -702,8 +697,14 @@ impl Norm {
     }
 }
 
+/// The simplest kind the net `n` is proved to be over `over`: `whole` is `n` as a surface,
+/// `given` the surface `n` was cut from (`n` itself where its weights were levelled, which moves
+/// its points along their lines of parameters). The normals' side is read on `given`: where `over` ends
+/// a few roundings past one of its knots, the cut leaves a sliver span whose own tangents are
+/// rounding over rounding, and on `given` that sliver is a corner of a whole span (row
+/// `PF6007`).
 fn nurbs(
-    whole: &Surface,
+    [whole, given]: [&Surface; 2],
     n: &NurbsSurface<3>,
     over: &Extent2d,
     acc: f64,
@@ -756,7 +757,7 @@ fn nurbs(
                 let Some((surface, owed)) = oriented(
                     built.surface,
                     &built.placed.local,
-                    whole,
+                    given,
                     over,
                     budget,
                     stop,

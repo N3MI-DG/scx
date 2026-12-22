@@ -16,7 +16,7 @@ use scx_blend::{BlendAsk, BlendOptions, Blended, CornerError, InsertError, Size,
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -136,15 +136,21 @@ fn blended_in(
 }
 
 fn clean_volume(b: &Brep) -> f64 {
+    let (undecided, volume) = undecided_and_volume(b, &Settings::new());
+    assert!(undecided.is_empty(), "{undecided:?}");
+    volume
+}
+
+/// `b` a solid with no finding by the Full check: the pairs it leaves undecided, and the volume.
+fn undecided_and_volume(b: &Brep, settings: &Settings) -> (Vec<Undecided>, f64) {
     let doc = Document::with_resolution(b.resolution());
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{:?}", report.list);
-    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
-    mass(
+    let volume = mass(
         b,
         &spec,
         &mut Scratch::new(),
@@ -152,7 +158,8 @@ fn clean_volume(b: &Brep) -> f64 {
         &Stop::new(),
     )
     .unwrap()
-    .volume
+    .volume;
+    (report.undecided, volume)
 }
 
 /// The rounds of every break curve of the R 9.2 dimple, `r`: built, Full clean, with `faces`
@@ -470,5 +477,63 @@ fn a_ridge_through_the_corners_added_piece_is_taken_once() {
         } else {
             assert!((both - one - two).abs() <= slack, "{tag}");
         }
+    }
+}
+
+/// The case lab's wedge itself (R 10) rounded 0.5 on its NURBS twin with geometry promotion
+/// disabled (row `PF6007`): each side round's end cap runs on past the notch wall's old edge, on
+/// that wall's plane, and is the wall continued, as on the analytic body and as the pin merges
+/// it on its own twin. The pin's 14 faces and volume (2812.454585731) in both modes, with no
+/// finding by the Full check in the body's own mode, and nothing undecided in Sample. In Prove the
+/// check leaves two pairs with the ball's net undecided, as before the merge (row `PF6007`'s
+/// rest): the slope, which cuts the ball in the dimple's circle (its place the middle of the 10 mm
+/// cell the intersector stopped at, on neither face's edges), and a side round, tangent to the ball
+/// along its rail. Before: 18 faces, each of the four caps (0.23 mm wide) a face of its own.
+#[test]
+fn the_rounds_on_the_nurbs_twin_run_their_walls_on() {
+    let b = body(10.0);
+    let edges = break_edges(&b);
+    assert_eq!(edges.len(), 4);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let asks = vec![BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        }];
+        let doc = Document::with_resolution(twin.resolution());
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend_with(&twin, &asks, &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(out.faces().count(), 14, "{proofs:?}");
+        let (undecided, v) = undecided_and_volume(&out, &settings);
+        // the two pairs row PF6007 leaves open under Prove, each by its place and cause
+        let open = |u: &Undecided| {
+            let Undecided::SsiRefused {
+                cause: scx_ssi::SsiError::Unresolved { at, .. },
+                ..
+            } = u
+            else {
+                return false;
+            };
+            [
+                Point3::new(15.0, 10.0, 10.0),
+                Point3::new(14.041_979, 13.080_532, 10.714_278),
+            ]
+            .iter()
+            .any(|p| (*at - *p).length() < 1e-3)
+        };
+        let known = matches!(proofs, Proofs::Prove);
+        assert!(
+            undecided.iter().all(|u| known && open(u)) && undecided.len() <= 2,
+            "{proofs:?}: {undecided:?}"
+        );
+        assert!((v - 2_812.454_585_731).abs() <= 1e-3, "{proofs:?}: {v}");
     }
 }

@@ -19,8 +19,13 @@
 //! out at is that face continued (4174, a boss's foot running out at a block's front face:
 //! the pin keeps one front face).
 //!
-//! **Planes only.** Both faces planes. The pin's test also refuses an edge along the seam of a
-//! closed surface, so two rounds on one cylinder stay apart where its records put a seam on
+//! **Planes and nets.** Both faces planes, or one or both of them NURBS surfaces of which one,
+//! run on, is proved to hold the other's whole face to the records' rounding (row `PF6007`): the
+//! pin's test lets one surface cover the other where each is analytic or `is_planar`, and samples
+//! the cover. A round's end cap on the NURBS twin of a block lies on its end face's net run on
+//! past the old edge, and is that face continued as on the plane; the face kept stays NURBS, its
+//! net run on over the cap ([`net_cover`]). The pin's test also refuses an edge along the seam
+//! of a closed surface, so two rounds on one cylinder stay apart where its records put a seam on
 //! the edge between them (#23551, a plate's full round: 18 faces); scx's records put seams
 //! elsewhere, so curved faces are left as they are until that reading is ported (partial).
 //!
@@ -45,12 +50,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, FaceId, KeptUses};
+use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, KeptUses};
+use scx_num::budget::Budget;
+use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::insert::{InsertError, MadeFace};
-use crate::own_splits::{one_point_set, put, side_alike};
+use crate::own_splits::{BUDGET, one_point_set, put, round_off, side_alike};
 
 /// `out` (the pass's result from `input`, with `changes`) with its blend faces on one surface
 /// merged across the edges between them (module docs), the changes carried on and `made`
@@ -72,11 +79,7 @@ pub(crate) fn merged(
     let kept = |f: FaceId| {
         input.face(f).is_some() || changes.faces.split.iter().any(|s| s.pieces.contains(&f))
     };
-    let blend: BTreeSet<FaceId> = out
-        .faces()
-        .map(scx_brep::Face::id)
-        .filter(|&f| !kept(f))
-        .collect();
+    let blend: BTreeSet<FaceId> = out.faces().map(Face::id).filter(|&f| !kept(f)).collect();
     let mut cands: BTreeSet<EdgeId> = BTreeSet::new();
     for &f in &blend {
         let Some(face) = out.face(f) else {
@@ -101,6 +104,8 @@ pub(crate) fn merged(
     // the faces of this pass's blend, as merges leave them
     let mut ours = blend;
     let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    // each merged face's surface, a flat NURBS one run on over the faces it took
+    let mut grown: BTreeMap<FaceId, Surface> = BTreeMap::new();
     for e in cands {
         let Some((ends, a, b)) = draft.edge(e).and_then(|edge| {
             let mut fins = edge.fins();
@@ -123,25 +128,41 @@ pub(crate) fn merged(
         // planes only: the pin keeps two rounds on one cylinder apart where its seam test
         // (`is_topological`: no edge along a closed surface's seam) holds them, which turns on
         // where its records put their seams (#23551: a plate's full round, 18 faces); that
-        // reading is not ported, so curved faces stay as they are (partial)
-        if !matches!((sl, sh), (Surface::Plane(_), Surface::Plane(_))) {
-            continue;
-        }
-        let bound = if sl == sh {
-            None
-        } else {
-            match one_point_set(fl, fh, sl, sh) {
-                Some(round_off) if side_alike(fh, sh, sl, cx) => Some(round_off.zone()),
+        // reading is not ported, so curved faces stay as they are (partial). A net that closes on
+        // itself is left for the same reason; another may take a face proved to stand on it run
+        // on (row `PF6007`)
+        let (cover, bound) = match (sl, sh) {
+            (Surface::Plane(_), Surface::Plane(_)) if sl == sh => (sl.clone(), None),
+            (Surface::Plane(_), Surface::Plane(_)) => match one_point_set(fl, fh, sl, sh) {
+                Some(round_off) if side_alike(fh, sh, sl, cx) => {
+                    (sl.clone(), Some(round_off.zone()))
+                }
                 _ => continue,
+            },
+            (Surface::Plane(_) | Surface::Nurbs(_), Surface::Plane(_) | Surface::Nurbs(_)) => {
+                // the two as they stand in the draft, over what earlier merges gave them
+                let now = [(lo, sl), (hi, sh)].map(|(f, s)| grown.get(&f).unwrap_or(s));
+                let region = draft.face(hi).and_then(Face::uv_box);
+                match net_cover([fl, fh], now, region, cx)? {
+                    Some((cover, bound)) => (cover, Some(bound)),
+                    None => continue,
+                }
             }
+            _ => continue,
         };
         let before = draft.clone();
-        let put_on =
-            bound.is_none_or(|by: Length| put(&mut draft, hi, &(sl.clone(), by), cx).is_some());
+        // the lower face goes on its own surface run on over the other: the same points at the
+        // same parameters, so its pcurves stand
+        let put_on = draft
+            .edit_face(lo, |rec| rec.surface = cover.clone())
+            .is_some()
+            && bound
+                .is_none_or(|by: Length| put(&mut draft, hi, &(cover.clone(), by), cx).is_some());
         let joined = put_on
             .then(|| draft.merge_faces_across(e, &BTreeSet::new(), cx.doc).ok())
             .flatten();
         let Some(m) = joined else {
+            cx.stop.check().map_err(|_| InsertError::Stopped)?;
             draft = before;
             continue;
         };
@@ -153,6 +174,7 @@ pub(crate) fn merged(
             ours.remove(&m.absorbed);
         }
         into.insert(m.absorbed, m.survivor);
+        grown.insert(m.survivor, cover);
         for v in ends {
             if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
                 let _kept = draft.join_curves_at(v, cx.doc);
@@ -172,6 +194,42 @@ pub(crate) fn merged(
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
     let changes = changes.then(next, &body, |o| o);
     Ok((body, changes))
+}
+
+/// The surface faces `lo` and `hi` of `out` go on where one of them is a NURBS surface (row
+/// `PF6007`), and the proved bound of `hi`'s distance from it: `now`, the one `lo` is on, run on
+/// over `region`, `hi`'s uv box on its own surface `over`
+/// ([`Surface::continued_along`]). `None` where `over` is not proved to stand on it over that
+/// whole region to three times the records' own rounding ([`round_off`]) with the same side out.
+///
+/// Both surfaces, and the region, are the ones the faces have in the draft, what earlier merges
+/// gave them included, and the two are compared as they are: no plane is read off either (row
+/// `PF6194`). Only a merge onto a face that is a plane already takes a net's face to an analytic
+/// one, so it is asked under [`Cx::promotes`] alone.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] where the call is stopped.
+fn net_cover(
+    [lo, hi]: [Face<'_>; 2],
+    [now, over]: [&Surface; 2],
+    region: Option<Extent2d>,
+    cx: &Cx<'_>,
+) -> Result<Option<(Surface, Length)>, InsertError> {
+    if matches!(now, Surface::Plane(_)) && !cx.promotes() {
+        return Ok(None);
+    }
+    let (Some((_, round_off)), Some(region)) = (round_off(lo, hi), region) else {
+        return Ok(None);
+    };
+    let within = 3.0 * round_off.zone().mm();
+    let mut budget = Budget::new(BUDGET);
+    match now.continued_along(over, &region, within, &mut budget, cx.stop) {
+        Ok(Some(c)) => Ok(Some((c.surface, Length::from_mm(c.apart)))),
+        Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
+        // not proved, or [`BUDGET`]'s work spent: the two stay two faces
+        Ok(None) | Err(_) => Ok(None),
+    }
 }
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
@@ -268,3 +326,6 @@ pub(crate) fn across_shared_nets(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

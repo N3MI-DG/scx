@@ -56,13 +56,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Proofs};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
@@ -75,7 +76,7 @@ use crate::plan::BlendAsk;
 use crate::{Chamfer, Size};
 
 /// The pieces and points one spline face's proof and its pcurves may take.
-const BUDGET: u64 = 1 << 20;
+pub(crate) const BUDGET: u64 = 1 << 20;
 
 /// The body without the splits where its asks meet, its changes, and the asks on it.
 pub(crate) struct Clean {
@@ -350,12 +351,18 @@ pub(crate) fn one_point_set(
     sa: &Surface,
     sb: &Surface,
 ) -> Option<Resolution> {
+    let (over, round_off) = round_off(a, b)?;
+    scx_surface::same_surface(sa, sb, &over, round_off).then_some(round_off)
+}
+
+/// The box of two faces, and the rounding their records' numbers agree within
+/// ([`ROUND_OFF`] of its farthest coordinate).
+pub(crate) fn round_off(a: Face<'_>, b: Face<'_>) -> Option<(Extent3d, Resolution)> {
     let over = a.bounding_box()?.union(b.bounding_box()?);
     let far = over
         .max_distance_to_point(Point3::new(0.0, 0.0, 0.0))
         .max(1.0);
-    let round_off = Resolution::new(Length::from_mm(ROUND_OFF * far))?;
-    scx_surface::same_surface(sa, sb, &over, round_off).then_some(round_off)
+    Some((over, Resolution::new(Length::from_mm(ROUND_OFF * far))?))
 }
 
 /// Whether face `f`, on `own`, has the same side out as `to` where `to` meets it: their
@@ -443,20 +450,36 @@ pub(crate) fn put(
     }
     draft.edit_face(face, |rec| rec.surface = surface.clone())?;
     let res = cx.doc.resolution();
-    let off = draft
-        .write_pcurves_projecting(
-            face,
-            cx.doc,
-            res.approx(),
-            &mut Budget::new(BUDGET),
-            cx.stop,
-        )
-        .ok()?;
-    off.iter()
-        .all(|p| {
-            let rec = draft.edge(p.edge).and_then(scx_brep::Edge::accuracy);
+    let budget = &mut Budget::new(BUDGET);
+    // on a net a blend's rail has no exact form, so its pcurve is fitted there, as the blend
+    // writes it; an analytic surface takes its closed forms and projections. The move is
+    // optional and wants a proved gap, so the fit is the certified one in both modes: a sampled
+    // fit would leave the face split under Sample alone.
+    let gaps: Vec<(EdgeId, f64)> = if matches!(surface, Surface::Nurbs(_)) {
+        let fitted = draft
+            .write_pcurves_fitting(face, cx.doc, Proofs::Prove, budget, cx.stop)
+            .ok()?;
+        // no pcurve whose gap is an estimate, and no edge's accuracy lowered
+        if fitted
+            .iter()
+            .any(|f| f.deferred || !f.proved || f.raise.is_some())
+        {
+            return None;
+        }
+        fitted.iter().map(|f| (f.edge, f.bound)).collect()
+    } else {
+        draft
+            .write_pcurves_projecting(face, cx.doc, res.approx(), budget, cx.stop)
+            .ok()?
+            .iter()
+            .map(|p| (p.edge, p.gap.upper()))
+            .collect()
+    };
+    gaps.iter()
+        .all(|&(e, gap)| {
+            let rec = draft.edge(e).and_then(scx_brep::Edge::accuracy);
             let reach = rec.map_or(0.0, |r| r.acc.length().mm());
-            p.gap.upper() <= reach.max(res.zone().mm())
+            gap <= reach.max(res.zone().mm())
         })
         .then_some(())
 }
