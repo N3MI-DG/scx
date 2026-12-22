@@ -143455,3 +143455,13 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
   `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
   near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
+
+## PF6537 as built (12-22): an `ARC` of a whole turn in the 2-D DXF reader
+
+- `scx_dxf::read` skipped an `ARC` from 0 to 360 degrees as `Degenerate` (its ends meet). It is a circle now, by the
+  rule of the 3-D placement (`start_and_sweep`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
+- Equal angles are a circle too. SolidCraft's two readers differ there: the 3-D one draws the circle, the 2-D one
+  gives an arc of no length (docs/12 `dxf-arc-of-equal-angles-lost`).
+- tests: `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
+  for the block, which `expand` places as any circle).
+- sampled: none. retries: none. slow-downs: none (one remainder an arc).

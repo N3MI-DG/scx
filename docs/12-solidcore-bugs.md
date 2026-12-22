@@ -6100,3 +6100,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5075): `None` within the roundoff of the coordinates.
 - Evidence: scx-drawing `tests/dimension.rs` `outward_takes_no_direction_from_roundoff`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+### `dxf-arc-of-equal-angles-lost`
+
+**SolidCraft's 2-D DXF reader gives an arc of no length for an `ARC` whose two angles are equal; its 3-D reader draws the circle.**
+- Input: an `ARC` at (4, 2), radius 1.5, from 30 to 30 degrees, through `read_dxf` and `read_dxf_3d`.
+- Truth: one of the two is wrong. An arc runs counter-clockwise from its start to its end, and an entity with a radius is drawn: the circle.
+- solidcore (pin 784a872481): `Geom2::Arc` from 30 to 30 in 2-D (`whole_turns`: "equal angles are not a turn"), two half circles in 3-D.
+- scx (PF6537, PF5077): a circle in both: `crates/scx-dxf/tests/entities.rs` `an_arc_of_a_whole_turn_is_its_circle`.
+- Row: none (scx right). Seen: pin 784a872481.

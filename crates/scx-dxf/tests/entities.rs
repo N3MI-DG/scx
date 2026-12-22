@@ -341,6 +341,68 @@ fn arcs_of_quadrant_angles_end_exactly_on_the_axes_from_the_centre() {
     assert_eq!(segs(&d, 2)[0].end(), segs(&d, 3)[0].start());
 }
 
+/// Some writers store a circle as an `ARC` from 0 to 360 degrees. Its ends meet, and it was skipped
+/// as an entity of no length (PF6537). The pin's cases, and equal angles, which its 3-D reader
+/// takes for a circle and its 2-D reader for nothing.
+#[test]
+fn an_arc_of_a_whole_turn_is_its_circle() {
+    let arc = |a0: f64, a1: f64, x: f64, normal: f64| {
+        ents(vec![
+            t(0, "ARC"),
+            t(8, "0"),
+            r(10, x),
+            r(20, 2.0),
+            r(30, 0.0),
+            r(40, 1.5),
+            r(50, a0),
+            r(51, a1),
+            r(210, 0.0),
+            r(220, 0.0),
+            r(230, normal),
+        ])
+    };
+    let circle = |x: f64, normal: f64| {
+        ents(vec![
+            t(0, "CIRCLE"),
+            t(8, "0"),
+            r(10, x),
+            r(20, 2.0),
+            r(30, 0.0),
+            r(40, 1.5),
+            r(210, 0.0),
+            r(220, 0.0),
+            r(230, normal),
+        ])
+    };
+    for (a0, a1) in [
+        (0.0, 360.0),
+        (90.0, 450.0),
+        (360.0, 0.0),
+        (0.0, 720.0),
+        (0.0, 359.999_999_999_999_94),
+        (0.0, 360.000_000_000_000_06),
+        (0.0, 0.0),
+        (30.0, 30.0),
+    ] {
+        for (x, normal) in [(4.0, 1.0), (-4.0, -1.0)] {
+            let (got, want) = (ok(&arc(a0, a1, x, normal)), ok(&circle(x, normal)));
+            assert!(got.skipped.is_empty(), "{a0} to {a1}: {:?}", got.skipped);
+            assert_eq!(segs(&got, 0), segs(&want, 0), "{a0} to {a1}, z {normal}");
+        }
+    }
+    // One short of a whole turn stays an arc, and so does a very short one across a whole angle.
+    for (a0, a1) in [
+        (0.0, 359.0),
+        (359.999_999_999_9, 0.000_000_000_1),
+        (179.999_999_999_9, 180.000_000_000_1),
+    ] {
+        let d = ok(&arc(a0, a1, 4.0, 1.0));
+        let s = &segs(&d, 0)[0];
+        assert!(matches!(s, Segment::Arc { .. }), "{a0} to {a1}: {s:?}");
+        assert_ne!(s.start(), s.end());
+    }
+}
+
 #[test]
 fn an_arc_at_other_angles_is_on_its_circle_to_rounding() {
     for a in [10.0, 33.3, 123.456, 271.0] {

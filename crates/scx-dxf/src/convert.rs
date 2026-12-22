@@ -10,6 +10,7 @@ use scx_planar::{EllipseArc2, Segment};
 
 use crate::error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
 use crate::model::{Geometry, Insert, Normal, Path, SkipReason, Spline, SplineSource};
+use crate::space::start_and_sweep;
 use crate::tokens::{Group, Value};
 
 /// The result of reading one entity record.
@@ -355,10 +356,17 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
     let (s1, c1) = fmath::sincosd(a1);
     let start = Point2::new(c.x + r * c0, c.y + r * s0);
     let end = Point2::new(c.x + r * c1, c.y + r * s1);
-    if start == end {
+    // Some writers store a circle as an ARC from 0 to 360 degrees.
+    let (_, sweep) = start_and_sweep([a0, a1]);
+    let whole = sweep >= 360.0 || (sweep > 180.0 && start == end);
+    if start == end && !whole {
         return Ok(Outcome::Skip(SkipReason::Degenerate));
     }
-    let seg = Segment::arc(c, start, end, Sense::Forward);
+    let seg = if whole {
+        Segment::circle(c, r, Sense::Forward)
+    } else {
+        Segment::arc(c, start, end, Sense::Forward)
+    };
     let seg = if normal == Normal::Down {
         mirror_segment(seg)
     } else {
