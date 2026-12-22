@@ -1549,11 +1549,11 @@ fn edges_on(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
         EdgeShape::Curve { curve, interval } => (0..=10)
             .map(|i| interval.min() + interval.length() * f64::from(i) / 10.0)
             .all(|t| on(curve.point(t))),
-        _ => false,
+        EdgeShape::Collapsed => false,
     };
     body.edges()
         .filter(|e| all(e.shape()))
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -1592,8 +1592,8 @@ fn blended_whole(body: &Brep, rounds: &[(Vec<EdgeId>, f64)], faces: usize) -> f6
 }
 
 /// The pin's `cone_frustum_corner_is_a_setback_beside_the_cone`: a cone's frustum (radius 10,
-/// narrowing at 30 degrees to z 6) less `x < 0`; the top's diameter, the generator and every
-/// piece of the top's arc rounded 1.25, 1.5 and 2: the pin's 15 faces.
+/// narrowing at 30 degrees to z 6) less `x < 0`; the top's diameter, the generators and every
+/// piece of the top's arc rounded 1.25, 1.5 and 2. The pin rounds one generator only.
 #[test]
 fn a_cone_frustum_s_corner_is_set_back_beside_the_cone() {
     let tan = fmath::tan(30f64.to_radians());
@@ -1619,7 +1619,10 @@ fn a_cone_frustum_s_corner_is_set_back_beside_the_cone() {
     assert!(!arc.is_empty());
     let rounds = [
         (vec![edge_at(&b, p(0.0, 0.0, 6.0))], 1.25),
-        (vec![edge_at(&b, p(0.0, rm, 3.0))], 1.5),
+        (
+            vec![edge_at(&b, p(0.0, rm, 3.0)), edge_at(&b, p(0.0, -rm, 3.0))],
+            1.5,
+        ),
         (arc, 2.0),
     ];
     blended_whole(&b, &rounds, 15);
@@ -1650,7 +1653,7 @@ fn a_ball_s_corner_is_set_back_beside_the_ball() {
     let on_y = edges_on(&b, |q| (q.y - 4.0).abs() <= 1e-7 && on_ball(q));
     assert!(!on_x.is_empty() && !on_y.is_empty());
     let rounds = [
-        (vec![edge_at(&b, p(4.0, 4.0, 4.0))], 1.5),
+        (vec![edge_at(&b, p(4.0, 4.0, 0.5 * 68f64.sqrt()))], 1.5),
         (on_x, 2.0),
         (on_y, 2.5),
     ];
