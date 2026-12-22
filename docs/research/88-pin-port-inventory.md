@@ -145933,3 +145933,19 @@ goes on refusing there.
   | half lens, 3 | refused, 127 / 259 | 465 / 859 | 2,978 |
 
   The half lens about 0 built right before and now costs 16% more in Sample and 3% more in Prove.
+
+## area-lab-map-overlap-1 as built (12-22): a map that pairs no area is answered before the nets are decomposed (PF6371)
+
+- Case: Brett's star with a hole along a helix drawn as a spline (R19f). With its walls cut in 3 pieces (PF6371) the sweep
+  took 350.4 G instructions in Sample, one core, against 39.5 G for the 770 faces before.
+- Where: the subtraction of the hole's tube (`path_sweep::lofted`). A join at the creases was suspected; there is none,
+  the pieces of one loft share their edges as built. The Boolean asks `coincide::certify` whether two nets are one
+  surface. Two pieces of a cut wall keep the wall's knots, so the identity map takes one's end to the other's start.
+  That pairs no area, but it was only read after both nets were decomposed in exact rationals: 119 pairs of nets, all for
+  such maps.
+- Now `exact_overlap` reads the two domains first, in the same exact rationals the full test reads them in, so nothing is
+  rounded: only an overlap of no area is answered early, with the answer the full test gives. An overlap of one
+  rounding goes to the full test. 350.4 G becomes 21.0 G on the same 50 faces.
+- The pin decomposes first too. Test: `two_pieces_of_a_wall_ask_for_exact_work_only_where_they_overlap`.
+
+sampled: none. retries: none. slow-downs: two or more rational comparisons on a map that goes on to the decomposition.
