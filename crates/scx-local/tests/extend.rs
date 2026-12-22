@@ -1872,6 +1872,7 @@ fn an_uneven_offset_face_grows_the_distance_all_along() {
     for how in HOWS {
         let what = format!("{how:?}");
         let out = run(&b, &[e], 3.0, how).unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        met_all_along(&out, &what);
         let far = far_edge(&out.body, |p| p.y > 9.5, 40);
         is_the_distance(&far, &old, 3.0, &what);
         assert_eq!(class(&out.body), Class::Sheet, "{what}");
@@ -2530,6 +2531,15 @@ fn is_the_distance(far: &[Point3], old: &[Point3], d: f64, what: &str) {
     assert!(2 * facing >= far.len(), "{what}: {facing} of {}", far.len());
 }
 
+/// The edge moved the distance all along it, not at its middle only.
+fn met_all_along(out: &Done<Extended>, what: &str) {
+    let middle = |w: &&scx_brep::op::Warning| {
+        matches!(w.kind, scx_brep::op::WarningKind::DistanceAtMiddle { .. })
+    };
+    let at_middle = out.report.warnings.iter().find(middle);
+    assert!(at_middle.is_none(), "{what}: {at_middle:?}");
+}
+
 const HOWS: [Continuation; 3] = [
     Continuation::Natural,
     Continuation::Tangent,
@@ -2599,9 +2609,9 @@ fn a_lofted_sheet_grows_the_distance_all_along_its_edge() {
     for d in [10.0, 20.0] {
         for how in HOWS {
             let what = format!("{how:?} {d}");
-            let out = run(&b, &[e], d, how)
-                .unwrap_or_else(|err| panic!("{what}: {err}"))
-                .body;
+            let out = run(&b, &[e], d, how).unwrap_or_else(|err| panic!("{what}: {err}"));
+            met_all_along(&out, &what);
+            let out = out.body;
             assert_eq!(out.faces().count(), 1, "{what}");
             assert_eq!(class(&out), Class::Sheet, "{what}");
             is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, &what);
@@ -2635,9 +2645,9 @@ fn a_loft_with_knot_lines_grows_the_distance_all_along_its_edge() {
     for d in [10.0, 20.0] {
         for how in HOWS {
             let what = format!("{how:?} {d}");
-            let out = run(&b, &[e], d, how)
-                .unwrap_or_else(|err| panic!("{what}: {err}"))
-                .body;
+            let out = run(&b, &[e], d, how).unwrap_or_else(|err| panic!("{what}: {err}"));
+            met_all_along(&out, &what);
+            let out = out.body;
             assert_eq!(out.faces().count(), 1, "{what}");
             is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, &what);
         }
