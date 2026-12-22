@@ -6598,3 +6598,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, Sample): 1601254.641119 at d = 50, 12 faces, 88.13 mm3 under the one wanted; `ContinuesInto` at 49.5 and `BlendFailed` at 50.5.
 - With the faces given as exact NURBS (the case's twins, pin 6fc7c8262c) solidcore refuses the touch too, `CornerUnsupported` at rounds 1, 5 and 20; scx refuses there by its old route (PF7026).
 - scx (PF6586): builds the wanted body at the touch at round 0.5 and every whole round 1 to 20, in both modes, to 1.7e-3 mm3 or better; round 0.25 there it refuses (`blend_crease`: the two rounds' section ends off the crossing of their rails; the pin and scx before it built the rolled body, 1602065.932; PF7109). Beside it, d 45 to 60 at rounds 0.5 to 20 (108 sizes), it builds all in Sample but d 49.9 at 7 and 15 and d 52 at 7, and in Prove also not d 49 at 5 (PF6453); solidcore builds 43 of the 108. Row: PF6586 (scx rolled the ball too, fixed). Evidence: crates/scx-blend/tests/touching_flat.rs, case lab `cone_flat_rim`. Seen: pin 784a872481, the sizes on pin 4ea5c83307, the lab's points on 6fc7c8262c.
+
+### `emboss-overlap-leaves-the-body`
+
+**solidcore starts an emboss's slab a little behind the face, so that its pieces overlap the body. Where a side leans under the face, a raised letter near the edge comes out through that side; where one hangs over the face, a sunk letter cuts into it.**
+- Input: a block's top at z = 10 ending at x = 38, 30 deep, a letter 6 x 4 with its side at x = 37.9. (a) The side leans in at 45 degrees to (36, 8); raised 2. (b) A slope rises from the edge, leaning back at 45 degrees to (36, 12); sunk 2.
+- Truth: (a) +48, (b) -48: the letter is wholly on the top and there is nothing to add or remove elsewhere.
+- solidcore (784a872481, `emboss_project_face`, run in a probe): +48.18 and -48.18, called valid. The overlap is 0.4 deep: 4 (0.4 - 0.1)^2 / 2 = 0.18 of it is outside. At 1 mm from the edge it is right.
+- scx (PF6779): 48 and -48; the slab starts at the face.
+- Evidence: scx-plastic `tests/emboss.rs` `a_letter_near_a_leaning_side_is_whole`.
+- Row: none (scx right). Seen: SolidCraft 784a872481, `crates/feature-plastic`.

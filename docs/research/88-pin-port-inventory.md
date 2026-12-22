@@ -148370,3 +148370,34 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   points agree to 1e-9): plate leaning 8497.354192302, sphere 12 upright 7635.681111748 and leaning 7634.364101743, sphere 10 4587.667633062, half disc on a
   wall 1668.069744392. It gives the closed form of the upright plate and the two cylinder truths.
 - A second pass's refusal names the request's own ask (`asks_as_given`), then the asked edge its piece came from (`TraceError::on`).
+
+## PF6779 as built (12-22, area-emboss-wide-9): a face beside the wall no longer cuts an embossed letter
+
+The slab was the body with the wall moved out, less the body with it moved in. Moving a wall extends the faces beside it, so beside a 45 degree chamfer a
+6 x 4 letter raised 2, 0.1 from the edge and wholly on the top, added 40.78 and not 48, with no warning.
+
+As built (`scx-plastic` `emboss/slab.rs`):
+- The wall's faces are taken out as a sheet (`Brep::without_faces`) and thickened (`scx_offset::thicken`), as the pin does; the slab's sides are square to the wall.
+- The slab starts at the wall. The pin starts it 0.1 to 2 mm behind: docs/12 `emboss-overlap-leaves-the-body`.
+- A cylindrical wall that goes round whole between two circles about its axis takes the ring between two cylinders, the pin's own route.
+- A hole drilled through a flat or cylindrical wall (its neighbour a cylinder, the rim one closed curve round it) is closed in the slab and taken out again as that cylinder, so it stays
+  open and straight. The pin fills it under raised text (D105 is open). Volumes over such holes are main's to 1e-9.
+- pin-shape: other openings of a curved wall (a slot, a hole across two faces of a partial wall) get sides square to the wall. A slot 1 x 2 at y = 7 through a rod of radius 30, under a letter 20 x 3 sunk 1:
+  main -59.154, now -58.932: a wedge up to 0.22 thick is left beside the slot. Raised 1: 59.076 and 59.040.
+
+A letter that runs past the wall's edge is now cut off square there. Beside the 45 degree chamfer, 2 past: raised 24 before and 32 now, sunk -40 before and -32 now (the chamfer keeps its material). The pin refuses both.
+Bent by 1e-6 radians across the letter: raised refused before and 16 now, sunk -23.999992 before and -16 now.
+
+Cost, the emboss alone, 1e9 instructions (raised; sunk is within 18%):
+
+| case | main | here | pin |
+|---|---|---|---|
+| letter beside the chamfer | 0.037 | 0.012 | 0.123 |
+| disc of radius 10 on a rod of 30, wall in 2 faces | 1.92 | 2.55 | 0.65 |
+| the same, wall in 256 faces | 8.93 | 5.82 | 0.65 |
+| the same over a hole of radius 2 | 18.1 | 5.30 | 0.86 |
+| 4 letters 5 x 3, each over a hole | 81.5 | 8.39 | not run |
+| 4 letters, no holes | 0.145 | 0.110 | not run |
+
+slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Discs stay 4 to 9 times the pin (PF6780): the time is in the general surface intersection.
+sampled: none new. retries: none.
