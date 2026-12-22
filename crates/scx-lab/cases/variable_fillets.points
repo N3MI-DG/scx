@@ -3178,7 +3178,7 @@ point loop_in_whole_four_to_six_nurbs
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
   expect match
-  twin scx PF6017 verdict right=analytic
+  twin scx PF6661 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point loop_in_whole_linear
@@ -3228,7 +3228,7 @@ point loop_in_whole_linear_nurbs
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
   expect match
-  twin scx PF6017 verdict right=analytic
+  twin scx PF6661 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point loop_out_whole_four_to_six
@@ -3278,7 +3278,7 @@ point loop_out_whole_four_to_six_nurbs
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
   expect match
-  twin scx PF6017 verdict right=analytic
+  twin scx PF6661 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point loop_out_whole_linear
@@ -3328,5 +3328,5 @@ point loop_out_whole_linear_nurbs
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
   expect match
-  twin scx PF6017 verdict right=analytic
+  twin scx PF6661 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
