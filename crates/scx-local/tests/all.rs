@@ -24,6 +24,7 @@ mod fans;
 mod junction;
 mod local_events;
 mod mate;
+mod move_drilled_twin;
 mod move_faces;
 mod net_check;
 mod net_edit;

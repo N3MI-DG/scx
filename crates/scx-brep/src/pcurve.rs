@@ -1653,7 +1653,7 @@ impl Seams {
     fn kept(&self, mut m: [f64; 2], ends: &[Point2]) -> [f64; 2] {
         for (d, (m, s)) in m.iter_mut().zip(self.ends).enumerate() {
             let Some((a, b)) = s else { continue };
-            let slack = 1e-12 * (b - a);
+            let slack = seam_slack(a, b);
             let on = |e: &Point2| {
                 let x = if d == 0 { e.x } else { e.y };
                 a - slack <= x && x <= b + slack
@@ -1673,7 +1673,7 @@ impl Seams {
                 ends.iter().any(|e| {
                     [e.x, e.y].into_iter().zip(self.ends).any(|(x, s)| {
                         s.is_some_and(|(a, b)| {
-                            let slack = 1e-12 * (b - a);
+                            let slack = seam_slack(a, b);
                             x < a - slack || b + slack < x
                         })
                     })
@@ -3098,12 +3098,13 @@ fn iso_at(pc: &Curve2, d: usize) -> Option<f64> {
 }
 
 /// Where `pc` is constant across `d` as [`Seams`] reads a seam use on a domain running from `a`
-/// to `b` across `d`: an iso line ([`iso_at`]), or a NURBS pcurve (a fitted one) whose first
-/// control point stands at `c` across `d` and whose every control point is within one
-/// rounding of it at the domain's scale (a unit in the last place of the larger of `|a|` and
-/// `|b|`: a point the fit put on that line, its coordinate rounded once among the domain's
-/// values). The control polygon bounds the curve, so the whole use is on the line to that
-/// rounding.
+/// to `b` across `d`: an iso line ([`iso_at`]), or a NURBS pcurve (a fitted one) whose every
+/// control point stands on one end of the domain, that end. "On" is what [`Seams::off`] and
+/// [`Seams::kept`] hold a placed use's ends to: a fit's points carry the roundings of the
+/// inversions and solves that made them, not one (row PF6531: a moved bore's seam, three
+/// roundings off `-pi`). The control polygon bounds the curve, so the whole use is on the line
+/// to that. It says only which line the use runs along: a use then moved across the seam is
+/// proved against its edge over its whole interval ([`seam_moved_bound`]).
 fn seam_iso_at(pc: &Curve2, d: usize, a: f64, b: f64) -> Option<f64> {
     if let Some(c) = iso_at(pc, d) {
         return Some(c);
@@ -3111,12 +3112,18 @@ fn seam_iso_at(pc: &Curve2, d: usize, a: f64, b: f64) -> Option<f64> {
     let Curve2::Nurbs(n) = pc else {
         return None;
     };
-    let scale = a.abs().max(b.abs());
-    let slack = scale.next_up() - scale;
-    let points = n.points();
-    let c = *points.first()?.get(d)?;
-    let on = |p: &[f64; 2]| p.get(d).is_some_and(|x| (x - c).abs() <= slack);
-    (c.is_finite() && slack.is_finite() && points.iter().all(on)).then_some(c)
+    let slack = seam_slack(a, b);
+    let at = |end: f64| {
+        let on = |p: &[f64; 2]| p.get(d).is_some_and(|x| (x - end).abs() <= slack);
+        n.points().iter().all(on)
+    };
+    [a, b].into_iter().find(|&end| at(end))
+}
+
+/// How far across a seam a use may stand off the end of the domain `[a, b]` and be on it: the
+/// roundings of the moves and fits that placed it.
+fn seam_slack(a: f64, b: f64) -> f64 {
+    1e-12 * (b - a)
 }
 
 /// The iso line `pc` ([`iso_at`] in `d`) put at `to` across `d`, the rest of it as it was.

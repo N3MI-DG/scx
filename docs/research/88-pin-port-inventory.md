@@ -142910,3 +142910,25 @@ SolidCraft's `cad_geom::{mass, placed_copy, polyline}` at the pin 784a872481 ont
   inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
 - Ledger: the nine keys of the three modules. `polyline_stop_between` has no key until the next repin.
+
+## PF6531 as built (2026-12-22): a fitted seam use is read on its seam
+
+- **Case.** A 4 x 4 x 2 block with a round through hole of radius 0.5, its faces put on their exact
+  NURBS images (`scx_bodyq::nurbs_twin`), its top moved by +1 and by -1. The pin builds both
+  (45.643805509807656 and 15.214601836602553; the truth is `(16 - pi/4)(2 + by)`). scx refused:
+  `Defect(Pcurves(LoopOpen))`, the bore's loop open by one whole turn.
+- **Cause.** The wall's image closes on itself with no period recorded, so `write_pcurves` infers its
+  seam (`Seams::of`). The moved wall's seam came back as a fitted pcurve whose control points stand
+  up to 1.3e-15 off the domain's end at -pi, three roundings; `seam_iso_at` allowed one, so no seam
+  was read and the loop could not be placed.
+- **Fix.** A fitted use is on the seam within the allowance `Seams::off` and `Seams::kept` already
+  hold the placed ends to (one name now, `seam_slack`). It only names the line the use runs along;
+  a use moved across the seam is still proved against its edge (`seam_moved_bound`).
+- **Measured and not taken.** Recording the period on the twin's closed images, as the importers do
+  and as the pin holds its surfaces, builds this case too, but cases that build today then refuse:
+  the lab's `sphere_box` `corner_nurbs`, the box corner on the sphere twin's seam (mitre untraced)
+  and the tangent walls' twin (`KnotLine`). Those are faults of the blend on periodic nets.
+- **Tests.** `scx-local` `move_drilled_twin` (analytic, every face a net, only the wall a net; +1 and
+  -1).
+- sampled: none. retries: none. slow-downs: none expected (the same scan of the control points, at
+  most twice); not measured.
