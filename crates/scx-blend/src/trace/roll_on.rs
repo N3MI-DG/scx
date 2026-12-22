@@ -1824,9 +1824,9 @@ pub(super) fn at_seam_vertex(
     lead.vertex = Some(scx_surface::blend::SeamVertex { t: t_v, at_end });
     let [s0, s1] = pair;
     if swap == 0 {
-        [s0.led_by(lead), s1]
+        [s0.led_first_by(lead), s1]
     } else {
-        [s0, s1.led_by(lead)]
+        [s0, s1.led_first_by(lead)]
     }
 }
 

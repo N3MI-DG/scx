@@ -255,6 +255,19 @@ impl Support {
         self
     }
 
+    /// The same support with `lead` in place of its first ([`Support::lead`]), the others kept;
+    /// led by `lead` alone where it had none. Added behind it ([`Support::led_by`]) it would
+    /// never be read: a station takes the first lead that holds there.
+    #[must_use]
+    pub fn led_first_by(mut self, lead: RolledOff) -> Self {
+        let own = Arc::make_mut(self.leads.get_or_insert_default());
+        match own.first_mut() {
+            Some(first) => *first = lead,
+            None => own.push(lead),
+        }
+        self
+    }
+
     /// The face rolled off before this support, where a chamfer held from the edge rolled on
     /// ([`Support::led_by`]): the first, where it is led past both its ends.
     #[must_use]
