@@ -615,6 +615,14 @@ rules unit-tested in `lint` (`test_ci_lane.py`, and the step itself in `test_lan
 
 Any doubt (no base, an API error, 300 files or more) is the full lane.
 
+**Lint first.** `tests`, `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
+not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
+run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
+
+**Experiments.** A branch that only prints a value or tries one idea does not take a full run: `ci-probe.sh NAME -- test -p CRATE ...`
+runs one test or one scx-lab command on it ("Probes" below). `ci-run.sh` refuses names that say look, print, probe, debug,
+dump, trace, control and the like, unless `WHOLE=1` says that the whole suite is the question.
+
 In the full lane the same step decides the case lab's three jobs (`lab`, `lab-view`, `lab-pin`):
 
 | Run | Lab jobs |
