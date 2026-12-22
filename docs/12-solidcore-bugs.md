@@ -5995,6 +5995,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth (closed form): `R cot(alpha / 2) / s` = 82,508.25 along the first pair edge.
 - solidcore (pin 784a872481, `mixed_saddle_plan`, `mixed_saddle.rs` 571-586): 79,539.90, 3.6 per cent short (its formula evaluated in doubles, no body built): `sqrt(1 - lean^2)` and the arc cosine keep half the digits. An 81,000 edge passes both room tests, each corner's and the sum along the edge.
 - scx (PF4949): the sines are lengths of cross products and of their half sum and difference; 82,508.25, taken at the most its rounding leaves it.
+
+### `pin-rim-round-pin-hole-over-seam-shell-refused`
+
+**solidcore refuses to hollow a block whose hole has its rim rounded over all of its side, where a small through hole in the round lies just clear of the round's seam and grows over it in the cavity.**
+- Input (scx-offset `offset_picked_round::a_hole_that_grows_over_the_rim_rounds_seam_crosses_the_images_cut`, seam at 0): the block 40 x 40 x 20, a hole of radius 5, 3 deep, in its top, its rim rounded 3; a hole of radius 0.3 through the block, its axis 6.75 from the first's and 0.5 off the seam's half plane; shelled closed, 0.5 inward.
+- Truth: the closed solid of the block, the two holes and the round moved in by the wall (the small hole's radius 0.8, clear of every other wall); its volume by quadrature of the round's height over the two discs.
+- solidcore (pin 784a872481, fixes on): refused, `stage_failed: an offset edge could not be split where a loop gap or a step corner needs it: the split takes the point for an end of the edge`, a defect by its own wording; so at walls 1 and 1.4, where the grown hole also meets the first one's side. Without the small hole it builds all three.
+- scx (PF5101): builds the 0.5 wall at that volume to 1e-9, Full clean, with the first hole's seam at 0, 0.0989 and 0.77 of a turn.
 - Row: none (scx right). Seen: pin 784a872481.
 
 ### `pin-chain-misses-a-branch`
