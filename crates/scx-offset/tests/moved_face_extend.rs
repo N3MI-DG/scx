@@ -15,6 +15,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Turn, Wall};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -151,5 +152,67 @@ fn a_revolved_arcs_wall_moved_either_way_meets_the_planes_at_its_ends() {
             "d {d}: volume {got:.9} vs exact {want:.9} ({:.3e})",
             (got - want).abs()
         );
+    }
+}
+
+/// Row PF5863: moved in farther, the wall runs on farther past the arc's ends (the exact
+/// offset meets the planes at `t` = -0.1 and 1.1 about, at 0.50), and every point of the new
+/// face there stands `|d|` off the exact parabola, itself continued, within the zone. The
+/// offset meridian was fitted over the arc alone and its continuation missed by 1.38e-5 at
+/// 0.30 and 7.69e-5 at 0.50, eight times the zone, with nothing recorded. The distance is read
+/// in the half-plane through the axis, to the parabola's nearest point, by Newton from the
+/// height; stations with that foot outside the arc are asked for, not only met. The volume is
+/// the exact offset's.
+#[test]
+fn a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends() {
+    let zone = doc().resolution().zone().mm();
+    for d in [-0.25_f64, -0.30, -0.40, -0.50] {
+        let (b, wall) = body();
+        let done = with_cx(|cx| offset_faces(&b, &[(wall, Length::from_mm(d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        let r = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+        assert!(
+            r.is_clean() && r.class == Class::Solid && r.undecided.is_empty(),
+            "d {d}: {r:?}"
+        );
+        let moved = done
+            .body
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+            .unwrap();
+        let fb = moved.uv_box().unwrap();
+        let (us, vs) = (fb.x_interval(), fb.y_interval());
+        let at = |e: scx_num::extent1d::Extent1d, k: i32, n: i32| {
+            e.min() + e.length() * f64::from(k) / f64::from(n)
+        };
+        let (mut worst, mut past) = (0.0_f64, [0_u32; 2]);
+        for i in 0..=8 {
+            for j in 0..=200 {
+                // the turn may run along either parameter: each is read finely once
+                for uv in [
+                    Point2::new(at(us, i, 8), at(vs, j, 200)),
+                    Point2::new(at(us, j, 200), at(vs, i, 8)),
+                ] {
+                    let q = moved.surface().point(uv);
+                    let (x, y) = (fmath::hypot(q.x, q.z), q.y);
+                    // the foot: (P(t) - q) . P'(t) = 0, P = (2 + 4t - 4t^2, 4t)
+                    let mut t = y / 4.0;
+                    for _ in 0..60 {
+                        let (px, py) = (2.0 + 4.0 * t - 4.0 * t * t - x, 4.0 * t - y);
+                        let dx = 4.0 - 8.0 * t;
+                        t -= (px * dx + py * 4.0) / (dx * dx + 16.0 - 8.0 * px);
+                    }
+                    let gap = fmath::hypot(2.0 + 4.0 * t - 4.0 * t * t - x, 4.0 * t - y);
+                    worst = worst.max((gap - d.abs()).abs());
+                    past[0] += u32::from(t < -0.03);
+                    past[1] += u32::from(t > 1.03);
+                }
+            }
+        }
+        assert!(past.iter().all(|&n| n > 0), "d {d}: past the ends {past:?}");
+        assert!(worst < zone, "d {d}: {worst:e} off the exact offset");
+        let (got, want) = (vol(&done.body), exact_volume(d));
+        // the zone over the wall, whose area is under 12 pi
+        assert!((got - want).abs() < 1.2e-4, "d {d}: volume {got} vs {want}");
     }
 }
