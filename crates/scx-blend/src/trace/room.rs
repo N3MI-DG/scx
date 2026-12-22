@@ -575,6 +575,64 @@ pub(crate) fn along_reach(
     if most > 0.0 { 2.0 * most + radius } else { 0.0 }
 }
 
+/// How far past its end vertex `v` a held chamfer's rail can run along the edge `e` before it
+/// meets a side edge of one of its `faces` that leaves `v` on past the end at a shallow angle:
+/// twice the largest `d cos / sin` of those sides' angles with the edge, plus `radius`, and no
+/// farther than the side is long. `0` where every side leaves `v` square to the edge or back
+/// along it.
+///
+/// [`along_reach`] is the pin's, for straight sides only, and grows the supports' domains. The
+/// pin's chamfer keeps the offsets of its middle section, and where the faces open towards the
+/// end its feet come nearer the edge there. Feet held at `d` do not, and meet such a side later:
+/// on the root of a boss leaning 20 degrees, whose disc's rim leaves the root at about 9 degrees,
+/// about 7 `d` past the end, where the trace's own reach is about 3 `d` (row PF1992).
+pub(crate) fn side_reach(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    v: scx_brep::VertexId,
+    [d, radius]: [f64; 2],
+) -> f64 {
+    /// The chords a side's length is summed over.
+    const CHORDS: i32 = 16;
+    let leaving = |x: EdgeId| -> Option<(Vec3, f64)> {
+        let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
+        let [a, b] = body.edge(x)?.ends();
+        let (t, sign, side) = if a == b {
+            return None;
+        } else if a == v {
+            (t0, 1.0, Approach::Above)
+        } else if b == v {
+            (t1, -1.0, Approach::Below)
+        } else {
+            return None;
+        };
+        let dir = curve.jet::<1>(t, side).d[0] * sign;
+        let at = |i: i32| curve.point(t0 + (t1 - t0) * f64::from(i) / f64::from(CHORDS));
+        let long = (0..CHORDS).map(|i| (at(i + 1) - at(i)).length()).sum();
+        let len = dir.length();
+        (len > 0.0).then(|| (dir * (1.0 / len), long))
+    };
+    let (Some((into, _)), Some(vertex)) = (leaving(e), body.vertex(v)) else {
+        return 0.0;
+    };
+    let mut most = 0.0_f64;
+    for side in vertex.edges() {
+        if side.id() == e || !side.fins().any(|f| faces.contains(&f.face)) {
+            continue;
+        }
+        let Some((out, long)) = leaving(side.id()) else {
+            continue;
+        };
+        let (cos, sin) = (-out.dot(into), out.cross(into).length());
+        if cos > 0.0 {
+            let far = 2.0 * d * cos / sin + radius;
+            most = most.max(if far.is_finite() { far.min(long) } else { long });
+        }
+    }
+    most
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

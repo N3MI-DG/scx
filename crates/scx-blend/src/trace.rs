@@ -5719,18 +5719,37 @@ fn run<R: Reach>(
             )?;
         }
     }
-    let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64, crossing: f64| match join {
-        Some(_) if !across => t,
-        _ if still(t) => t,
-        _ => {
-            let by = search_reach(reach, crossing) / speed(t);
-            t + dir * closing.map_or(by, |c| c.min(by))
+    // row PF1992: feet held at their distances meet a side edge that leaves the end at a
+    // shallow angle later than the reach ([`room::side_reach`])
+    let held_feet = matches!(size, DefSize::Chords(_));
+    let to_side = vertices.map(|v| {
+        if held_feet {
+            room::side_reach(body, e, reading.faces, v, [d_hi, r_hi])
+        } else {
+            0.0
         }
-    };
+    });
+    let limit =
+        |join: Option<VertexId>, across: bool, t: f64, dir: f64, [crossing, side]: [f64; 2]| {
+            match join {
+                Some(_) if !across => t,
+                _ if still(t) => t,
+                _ => {
+                    let by = search_reach(reach, crossing).max(side) / speed(t);
+                    t + dir * closing.map_or(by, |c| c.min(by))
+                }
+            }
+        };
     let [start_join, end_join] = joins;
     let mut lims = [
-        limit(start_join, across[0], ta, -1.0, to_crossing[0]),
-        limit(end_join, across[1], tb, 1.0, to_crossing[1]),
+        limit(
+            start_join,
+            across[0],
+            ta,
+            -1.0,
+            [to_crossing[0], to_side[0]],
+        ),
+        limit(end_join, across[1], tb, 1.0, [to_crossing[1], to_side[1]]),
     ];
     // row PF1992 (t2 1221zzQZ item 1): the same limits with no reach, for the run on past a
     // net's open end, where the supports' grown domains take the reach's place ([`room`])
