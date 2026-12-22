@@ -724,39 +724,98 @@ impl Segment {
         }
     }
 
-    /// The same segment ending at `end` instead: a circle has no end to move.
+    /// The same segment ending at `end` instead: [`Segment::with_ends`] with its start kept.
     pub(crate) fn with_end(self, end: Point2) -> Self {
+        self.with_ends([self.start(), end])
+    }
+
+    /// The same segment between `ends` instead, the first its start: a line's, an arc's (on its
+    /// circle, within its own check) and a curve's end control points; a circle has no end to move.
+    ///
+    /// An ellipse arc stays one while it ends where it is put ([`ellipse_of`]): it reads its angles
+    /// back from its ends, and on a thin one an end moved a little across the curve reads far along
+    /// it. Else it is the rational form of the arc it was, with its end control points moved, so it
+    /// ends there and no point of it moves further than its ends do; the pin moves its `Seg2::Conic`
+    /// so. An arc of a half turn or more has no such form and is an ellipse arc still (PF6690).
+    #[must_use]
+    pub fn with_ends(self, [start, end]: [Point2; 2]) -> Self {
         match self {
-            Self::Line { start, .. } => Self::line(start, end),
-            Self::Arc {
-                centre,
-                start,
-                sense,
-                ..
-            } => Self::arc(centre, start, end, sense),
+            Self::Line { .. } => Self::line(start, end),
+            Self::Arc { centre, sense, .. } => Self::arc(centre, start, end, sense),
             Self::Ellipse {
                 centre,
                 major,
                 ratio,
-                start,
+                start: from,
+                end: to,
                 sense,
-                ..
-            } => Self::ellipse(centre, major, ratio, [start, end], sense),
-            Self::Cubic { start, c1, c2, .. } => Self::cubic(start, c1, c2, end),
-            Self::Conic {
-                start,
-                apex,
-                weight,
-                ..
-            } => Self::Conic {
+            } => {
+                if [from, to] == [start, end] {
+                    return self;
+                }
+                self.ellipse_between([start, end]).unwrap_or(Self::ellipse(
+                    centre,
+                    major,
+                    ratio,
+                    [start, end],
+                    sense,
+                ))
+            }
+            Self::Cubic { c1, c2, .. } => Self::cubic(start, c1, c2, end),
+            Self::Conic { apex, weight, .. } => Self::Conic {
                 start,
                 apex,
                 end,
                 weight,
             },
-            Self::Bezier(b) => Self::Bezier(b.with_end(end)),
+            Self::Bezier(b) => Self::Bezier(b.reversed().with_end(start).reversed().with_end(end)),
             Self::Circle { .. } => self,
         }
+    }
+
+    /// An ellipse arc between other ends, as [`Segment::with_ends`] says. `None` for any other kind,
+    /// for an arc of a half turn or more that would not end there, and out of an `f64`'s range.
+    fn ellipse_between(&self, ends: [Point2; 2]) -> Option<Self> {
+        let Self::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let (phi0, sweep) = self.ellipse_angles()?;
+        let minor = major.perp() * ratio;
+        let from_centre = |phi: f64| {
+            let (sin, cos) = scx_num::fmath::sin_cos(phi);
+            major * cos + minor * sin
+        };
+        let arc = crate::DirectedEllipseArc {
+            centre,
+            major,
+            ratio,
+            start: phi0,
+            end: phi0 + sweep,
+        };
+        // How far an end moves is told from the arc's own points, so an end that lay off its
+        // ellipse and is not moved stays.
+        let on = [arc.start, arc.end].map(|phi| centre + from_centre(phi));
+        // perf: two enclosed points an ellipse arc whose end moves.
+        if let Some(kept) = ellipse_of(&arc, on, ends) {
+            return Some(kept);
+        }
+        if sweep.abs() >= core::f64::consts::PI {
+            return None;
+        }
+        let weight = scx_num::fmath::cos(0.5 * sweep);
+        let apex = centre + from_centre(phi0 + 0.5 * sweep) * (1.0 / weight);
+        let [start, end] = ends;
+        if weight == 1.0 {
+            // An arc this short is its parabola's, to rounding.
+            return Some(Self::parabola(start, apex, end));
+        }
+        Self::rational(start, apex, end, weight)
     }
 
     /// The line or arc a general segment is within `zone`, proved; otherwise itself.

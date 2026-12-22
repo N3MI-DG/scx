@@ -632,33 +632,7 @@ pub(crate) fn cut_by_rips(
 /// ellipse arc's and a hyperbola's ends, a curve's end control points (an arc's on its circle
 /// within its own check). A whole circle, which has no ends, is kept.
 pub(crate) fn with_ends(s: &Segment, a: Option<Point2>, b: Option<Point2>) -> Segment {
-    let mut out = *s;
-    match &mut out {
-        Segment::Line { start, end }
-        | Segment::Arc { start, end, .. }
-        | Segment::Ellipse { start, end, .. }
-        | Segment::Conic { start, end, .. }
-        | Segment::Cubic { start, end, .. } => {
-            *start = a.unwrap_or(*start);
-            *end = b.unwrap_or(*end);
-        }
-        Segment::Bezier(bz) => {
-            let mut points = bz.controls().to_vec();
-            if let (Some(p), Some(a)) = (points.first_mut(), a) {
-                *p = a;
-            }
-            if let (Some(p), Some(b)) = (points.last_mut(), b) {
-                *p = b;
-            }
-            // as many controls as before, so `Bezier::new` (which refuses only a count) takes
-            // them
-            if let Ok(moved) = scx_planar::Bezier::new(&points) {
-                *bz = moved;
-            }
-        }
-        _ => {}
-    }
-    out
+    s.with_ends([a.unwrap_or(s.start()), b.unwrap_or(s.end())])
 }
 
 /// What two stretches do where one ends and the next starts (see [`join`]).

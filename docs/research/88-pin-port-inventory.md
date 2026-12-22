@@ -143455,3 +143455,20 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
   `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
   near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
+
+## PF6690 as built (12-22): an ellipse arc's end moved to a joint
+
+- A joint moves a segment's end onto its neighbour's. An ellipse arc then read its angle back from the moved end, and a thin one ended along
+  the curve from the joint: an end 2.5e-7 across the curve at 45 degrees read back 1.26e-6 off at axes of 10 to 1, 6.25e-6 at 50 to 1 and
+  2.5e-5 at 200 to 1.
+- `Segment::with_ends` asks PF6560's endpoint test (`ellipse_of`) again at the new ends, with the move told from the arc's own points. Where it
+  passes the arc stays an ellipse; else it is the rational form of the arc it was with its end control points moved, as the pin moves its
+  `Seg2::Conic`, and no point of it moves further than its ends. At 2 to 1 it stays an ellipse; at 10 to 1 and thinner a move of 2.5e-7
+  makes it a conic, and one of a last bit does not.
+- It is the one function for it: `join`, `meet_at_shared_ends`, `Segment::with_end` (region joints, pinches, drawn loops) and the sheet metal
+  rip each had their own copy.
+- Open: an arc of a half turn or more has no single rational form with a positive weight and is moved as before. Cutting (`Segment::part`)
+  puts its ends on the curve as computed, so what it reads back is off by rounding times half the axes' ratio; it is not changed.
+- tests: `an_ellipse_arc_ends_at_the_joint_it_is_moved_to`.
+- sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
+  moves, not measured. solidcore bugs: none.
