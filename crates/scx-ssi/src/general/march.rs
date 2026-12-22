@@ -5003,12 +5003,12 @@ mod rim_end_tests {
                     &[1.0, 0.5, 0.0],
                 ] {
                     // Alone and past the coincidence of the one end but not of the other, a seed
-                    // is a start: the arc may begin up to the coincidence inside that edge.
-                    // The survey seeds the farther end then, so no such seed is alone.
-                    let farther = picks.first().map_or(0.0, |f: &f64| f.max(1.0 - f)) * long;
-                    if picks.len() == 1 && picks != [0.5] && farther > TOL {
-                        continue;
-                    }
+                    // is a start: the arc may begin up to the coincidence inside the nearer edge,
+                    // or be refused at the seed, where the other end is so near that its exit
+                    // reads as the start. The crossing is never lost to a touch. The survey seeds
+                    // the farther end then, so no such seed is alone.
+                    let near = |x: f64| x * long <= TOL;
+                    let start = matches!(picks, [f] if near(*f) != near(1.0 - *f));
                     let seeds: Vec<Seed> = picks
                         .iter()
                         .map(|&f: &f64| {
@@ -5021,13 +5021,22 @@ mod rim_end_tests {
                         })
                         .collect();
                     for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
-                        let got = arcs_of([p, q], [&e, &e], &seeds, rule).unwrap();
-                        assert!(
-                            got.len() == 1
-                                && got[0][0].abs() < 1e-3 * TOL
-                                && (got[0][1] - long).abs() < 1e-3 * TOL,
-                            "{long} flip {flip} {picks:?} {rule:?}: {got:?}"
-                        );
+                        let got = arcs_of([p, q], [&e, &e], &seeds, rule);
+                        let case = format!("{long} flip {flip} {picks:?} {rule:?}: {got:?}");
+                        let short = if start { TOL } else { 1e-3 * TOL };
+                        match got {
+                            Ok(got) => assert!(
+                                got.len() == 1
+                                    && got[0][0].abs() <= short
+                                    && (got[0][1] - long).abs() <= short,
+                                "{case}"
+                            ),
+                            Err(SsiError::Stalled { at, .. }) => {
+                                let there = (at.x - picks[0] * long).abs() < 1e-3 * TOL;
+                                assert!(start && there, "{case}");
+                            }
+                            Err(e) => panic!("{case}: {e}"),
+                        }
                     }
                 }
             }

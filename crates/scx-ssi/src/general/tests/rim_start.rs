@@ -244,9 +244,14 @@ fn a_short_segment_is_whole_whatever_its_knots() {
                     let t = match got {
                         Ok(t) => t,
                         // Prove's span test does not close on the halves 0.95 of a coincidence
-                        // long: refused with its place on the segment, never lost.
+                        // long, which a knot at the middle makes it cut: refused with its place
+                        // on the segment, never lost. With no knot there is nothing to cut.
                         Err(SsiError::Uncertified { at })
-                            if !sampled && long == 1.9e-5 && at.x > 0.0 && at.x < long =>
+                            if !sampled
+                                && long == 1.9e-5
+                                && (ku || kw)
+                                && at.x > 0.0
+                                && at.x < long =>
                         {
                             continue;
                         }
