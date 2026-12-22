@@ -298,3 +298,36 @@ fn rim_loop(body: &Brep, at: Point3, axis: Vec3, point: Point3, zone: f64) -> Op
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::fmath;
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, Torus};
+
+    use super::*;
+
+    /// Option F trims the two chamfers on the walls' bisector, which holds only where that
+    /// plane mirrors the host: off it the two bevels cross the plane in different curves and
+    /// the trim leaves a step. So a slit turned about z on the case lab's torus (tube 10 about z
+    /// through (0, -35, 0)) or on its rod along x is the blend's, at 15 and 20 degrees as at a
+    /// hundredth; only the untilted slit is option F's.
+    #[test]
+    fn a_tilted_slit_is_not_option_f() {
+        let mm = Length::from_mm;
+        let ring = Frame::new(Point3::new(0.0, -35.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let rod = Frame::new(Point3::new(-40.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let torus = Surface::Torus(Torus::new(ring, mm(35.0), mm(10.0), Sense::Forward).unwrap());
+        let cylinder = Surface::Cylinder(Cylinder::new(rod, mm(10.0), Sense::Forward).unwrap());
+        for (tilt, option_f) in [(0.0_f64, true), (0.01, false), (15.0, false), (20.0, false)] {
+            let (sn, c) = fmath::sin_cos(tilt.to_radians());
+            // the bisector's normal, x turned about z; the root's tip on y turned the same
+            let (n, tip) = (Vec3::new(c, sn, 0.0), Point3::new(-6.0 * sn, 6.0 * c, 8.0));
+            for host in [&torus, &cylinder] {
+                assert_eq!(mirrors(host, n, tip, 1e-5), option_f, "{tilt} {host:?}");
+            }
+        }
+    }
+}

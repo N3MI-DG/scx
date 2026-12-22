@@ -23,6 +23,7 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -31,12 +32,13 @@ use scx_num::fmath;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::sc::{common, cut, frame, mm, sound, vol, with_cx};
+use crate::sc::{frame, mm, sound, vol, with_cx};
 
 /// The rod (radius 10 along x, 80 long, its seam at +y) or the torus (tube 10 about z
 /// through (0, -35, 0), so its tube runs along x at the origin like the rod), less the V-groove
-/// whose root runs along y at height `z_a`, each wall leaning `half` degrees from vertical.
-fn grooved(torus: bool, z_a: f64, half: f64) -> Brep {
+/// whose root runs along y at height `z_a`, each wall leaning `half` degrees from vertical, cut
+/// under `proofs`.
+fn grooved(torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
     let host = with_cx(|cx| {
         if torus {
             let f = frame([0.0, -35.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
@@ -60,7 +62,17 @@ fn grooved(torus: bool, z_a: f64, half: f64) -> Brep {
         [c, 0.0, -sn],
     );
     let wb = wall([0.0, -15.0, z_a], [-sn, 0.0, c], [c, 0.0, sn]);
-    cut(&host, &common(&wa, &wb))
+    let wedge = boolean_under(&wa, &wb, BooleanOp::Intersect, proofs);
+    boolean_under(&host, &wedge, BooleanOp::Subtract, proofs)
+}
+
+/// `op` of `a` and `b` under `proofs`.
+fn boolean_under(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs) -> Brep {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx).unwrap().body
 }
 
 /// The groove's rim edges: those between the host's face and a wall.
@@ -105,10 +117,19 @@ fn chamfer_under(
 }
 
 /// Both rims of the torus slit chamfered at `s` under `proofs`: a sound body of option F's
-/// volume `want`.
+/// volume `want`, the slit cut under either mode. (Cut under Prove and chamfered under Sample,
+/// 1.2 and 1.5 were refused where the slit cut under Sample built: its rims end in a span of
+/// 0.003 mm, and the chamfer's spine was bent within it, `blend::spine`'s `tangent_end`.)
 fn torus_at_option_f(z_a: f64, half: f64, s: f64, proofs: Proofs, want: f64) {
-    let what = format!("torus zA {z_a} half {half} s {s} {proofs:?}");
-    let body = grooved(true, z_a, half);
+    for cut in [Proofs::Prove, Proofs::Sample] {
+        torus_cut_under(cut, (z_a, half), s, proofs, want);
+    }
+}
+
+/// [`torus_at_option_f`] with the slit cut under `cut`.
+fn torus_cut_under(cut: Proofs, (z_a, half): (f64, f64), s: f64, proofs: Proofs, want: f64) {
+    let what = format!("torus zA {z_a} half {half} s {s} {proofs:?}, cut under {cut:?}");
+    let body = grooved(true, z_a, half, cut);
     let rim = rims(&body);
     assert!(rim.len() >= 2, "{what}: rims {rim:?}");
     let out = chamfer_under(&body, &rim, s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
