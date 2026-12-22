@@ -2,7 +2,7 @@
 //! A ring's reach in pieces ([`super::surface_pieces`], test-gaps BRM19a): the grouping past
 //! [`super::RING_PIECES`] patches and the one-box fallback. A plane face held in its own plane
 //! ([`super::flat::Flat`], PF808). A coaxial ring's band ([`super::Band`]) and a box outside
-//! a cylinder ([`super::outside_cylinder`]), PF1841. A ring's box past a cylinder's seam on its face's
+//! a cylinder ([`super::misses_boxes`]), PF1841. A ring's box past a cylinder's seam on its face's
 //! period (PF2370).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -28,7 +28,7 @@ use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
-use super::{Band, RING_PIECES, outside_cylinder, surface_pieces};
+use super::{Band, RING_PIECES, keeps_out, misses_boxes, surface_pieces};
 use crate::replace::Work;
 
 fn mm(x: f64) -> Length {
@@ -76,6 +76,7 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
         definitions: Vec::new(),
         reaches: BTreeMap::new(),
         proposed: None,
+        grown: None,
         riding: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
@@ -443,56 +444,68 @@ fn a_box_is_outside_a_cylinder_only_when_its_shadow_keeps_past_the_radius() {
         Sense::Forward,
     )
     .unwrap();
-    let corners = |lo: [f64; 3], hi: [f64; 3]| -> Vec<Point3> {
-        let mut out = Vec::new();
-        for &x in &[lo[0], hi[0]] {
-            for &y in &[lo[1], hi[1]] {
-                for &z in &[lo[2], hi[2]] {
-                    out.push(Point3::new(x, y, z));
-                }
-            }
-        }
-        out
+    let c = Surface::Cylinder(c);
+    let outside = |lo: [f64; 3], hi: [f64; 3]| {
+        let b = Extent3d::from_bounds(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]).unwrap();
+        misses_boxes(&c, Held::WORLD, &[b], 1e-7)
     };
-    let tol = 1e-7;
     // Beside it: x from 1.5.
-    assert!(outside_cylinder(
-        &c,
-        &corners([1.5, -2.0, -5.0], [3.0, 2.0, 5.0]),
-        tol
-    ));
+    assert!(outside([1.5, -2.0, -5.0], [3.0, 2.0, 5.0]));
     // Its corner shadow (0.8, 0.8) is past the radius (1.13), but its near edge (x = 0.8,
     // y from -2 to 2) passes within 0.8 of the axis: not outside.
-    assert!(!outside_cylinder(
-        &c,
-        &corners([0.8, -2.0, 0.0], [3.0, 2.0, 1.0]),
-        tol
-    ));
+    assert!(!outside([0.8, -2.0, 0.0], [3.0, 2.0, 1.0]));
     // A corner box past the radius on the diagonal: its nearest point (0.75, 0.75) is 1.06
     // from the axis.
-    assert!(outside_cylinder(
-        &c,
-        &corners([0.75, 0.75, 0.0], [2.0, 2.0, 1.0]),
-        tol
-    ));
+    assert!(outside([0.75, 0.75, 0.0], [2.0, 2.0, 1.0]));
     // Holding the axis: not outside.
-    assert!(!outside_cylinder(
-        &c,
-        &corners([-2.0, -2.0, 0.0], [2.0, 2.0, 1.0]),
-        tol
-    ));
-    // Touching within `tol`: not outside.
-    assert!(!outside_cylinder(
-        &c,
-        &corners([1.0, -1.0, 0.0], [2.0, 1.0, 1.0]),
-        tol
-    ));
+    assert!(!outside([-2.0, -2.0, 0.0], [2.0, 2.0, 1.0]));
+    // Touching within the tolerance: not outside.
+    assert!(!outside([1.0, -1.0, 0.0], [2.0, 1.0, 1.0]));
     // A box flat along the axis (all corners on one shadow segment) beside it.
-    assert!(outside_cylinder(
-        &c,
-        &corners([1.5, 0.0, 0.0], [3.0, 0.0, 1.0]),
-        tol
-    ));
+    assert!(outside([1.5, 0.0, 0.0], [3.0, 0.0, 1.0]));
+}
+
+/// A plane through a point both boxes hold is not cleared, wherever its origin lies: with the
+/// origin 1e12 off, the boxes' coordinates round away against it (t2 1221zzUZ).
+#[test]
+fn a_plane_through_both_boxes_is_met_however_far_its_origin() {
+    let own = Extent3d::from_bounds(-1.0, -1.0, -0.000_11, 0.000_05, 0.000_05, 2.0).unwrap();
+    let heal = Extent3d::from_bounds(-1.0, -1.0, -2.0, 1.0, 1.0, -0.000_05).unwrap();
+    let shared = Point3::new(0.000_04, 0.000_04, -0.000_08);
+    assert!(own.contains_point(shared, 0.0) && heal.contains_point(shared, 0.0));
+    for d in [0.0, 1e3, 1e6, 1e9, 1e12] {
+        let at = Frame::new(Point3::new(d, -d, 0.0), Vec3::new(1.0, 1.0, 1.0), Vec3::X).unwrap();
+        let s = Surface::Plane(Plane::new(at));
+        assert!(!keeps_out(&own, &s, Held::WORLD, &[heal], 2e-5), "{d}");
+    }
+    // A plane well clear of what the boxes share is cleared from an origin near it.
+    let at = Frame::new(
+        Point3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let s = Surface::Plane(Plane::new(at));
+    assert!(keeps_out(&own, &s, Held::WORLD, &[heal], 2e-5));
+}
+
+/// A bore that touches a heal's box along the box's own side, where the bore's face is trimmed: the
+/// two share the line, so the bore is met; a tenth clear of it, it keeps out. The same from an
+/// origin moved along the axis.
+#[test]
+fn a_bore_touching_a_box_at_its_trimmed_end_is_met() {
+    let heal = Extent3d::from_bounds(5.0, -1.0, 0.0, 7.0, 1.0, 3.0).unwrap();
+    // The bore's face from z = 3 up: it shares the box's top side alone.
+    let own = Extent3d::from_bounds(-5.0, -5.0, 3.0, 5.0, 5.0, 9.0).unwrap();
+    let wide = Extent3d::from_bounds(-5.0, -5.0, 3.0, 5.1, 5.0, 9.0).unwrap();
+    for z in [0.0, 1e3, -1e6] {
+        let bore = |r| {
+            let at = about([0.0, 0.0, z], Vec3::new(0.0, 0.0, 1.0));
+            Surface::Cylinder(Cylinder::new(at, mm(r), Sense::Forward).unwrap())
+        };
+        assert!(!keeps_out(&own, &bore(5.0), Held::WORLD, &[heal], 2e-5));
+        assert!(keeps_out(&wide, &bore(4.9), Held::WORLD, &[heal], 2e-5));
+    }
 }
 
 /// The angle about the z axis between two points, from their parts square to it.
@@ -718,7 +731,7 @@ fn near_parallel_bores_hold_a_square_frame() {
         .fold(f64::INFINITY, f64::min);
     assert!(lowest <= low + 1e-12, "{lowest} over {low}");
     let base = Surface::Plane(Plane::new(Frame::WORLD));
-    assert!(!super::misses_boxes(&base, held, &[hull], 1e-5));
+    assert!(!misses_boxes(&base, held, &[hull], 1e-5));
 }
 
 fn block(at: &Frame, size: [f64; 3], doc: Document) -> Brep {

@@ -106,7 +106,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -133,6 +133,7 @@ mod prism;
 mod rebuild;
 mod rejoin;
 mod sections;
+pub(crate) mod spread;
 impl scx_brep::Located for DeleteRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -497,10 +498,14 @@ pub(crate) fn delete_once(
 /// ([`crate::reach`]'s module docs). A face not in `reach` grows without bound, and one the
 /// closure does not grow meets any reach.
 ///
+/// The reach holds for every point the face gains, not only its new edges: farther than that from
+/// the face's old edges, nothing is added. Where neighbours become one face, the old edges are
+/// those of them all.
+///
 /// # Errors
 ///
 /// Those of [`delete_faces`]; [`DeleteRefusal::InsufficientReach`] with a reach that is
-/// enough, [`DeleteRefusal::BadReach`] for a negative or not finite reach and
+/// enough for the faces and pieces it names, [`DeleteRefusal::BadReach`] for a negative or not finite reach and
 /// [`LocalRefusal::NoFace`] for a reach on a face not in `body`.
 pub fn delete_faces_within(
     body: &Brep,
@@ -664,6 +669,7 @@ fn closed_facing(
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget: Budget = cx.budget();
     let mut work = planning(body, (res, tol), &mut budget, cx.stop, distances);
+    work.grown = (strict && !reach.is_empty()).then(BTreeMap::new);
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
     let made = plan(&mut work, &gone, reach, strict, (rebuild, loops), cx)
@@ -676,7 +682,12 @@ fn closed_facing(
                         .iter()
                         .find(|&(&n, _)| !bounds_region(&made.0, n));
                     match crossed {
-                        None => Ok(Ok(made)),
+                        None => {
+                            let grown = work.grown.take().unwrap_or_default();
+                            let built = (&made.0, &made.1);
+                            spread::held_to(&mut work, &grown, &plan.filled, &gone, built)?;
+                            Ok(Ok(made))
+                        }
                         Some((_, &Some(face))) => {
                             Err(DeleteRefusal::PatchIntersectsFace { face }.into())
                         }
@@ -762,6 +773,7 @@ fn planning<'a, 'b>(
         definitions: Vec::new(),
         reaches: BTreeMap::new(),
         proposed: None,
+        grown: None,
         riding: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
@@ -937,13 +949,30 @@ fn delete_groups(
     let mut changes: Option<scx_brep::Changes> = None;
     let (mut raised, mut work, mut turned) = (Vec::new(), 0, false);
     let mut budget = cx.budget();
+    // A face several groups grow is held to its reach over all of it, on the last body: each group
+    // sees only what the ones before left, and two growths within a reach can pass it together.
+    let mut shared: BTreeMap<FaceId, Length> = BTreeMap::new();
+    if strict {
+        for (&f, &l) in reach {
+            let beside = adjacent(body, f);
+            let by = |g: &&Vec<FaceId>| g.iter().any(|x| beside.contains(x));
+            if groups.iter().filter(by).count() > 1 {
+                shared.insert(f, l);
+            }
+        }
+    }
+    let each: BTreeMap<FaceId, Length> = reach
+        .iter()
+        .filter(|(f, _)| !shared.contains_key(f))
+        .map(|(&f, &l)| (f, l))
+        .collect();
     for g in groups {
         // a face of a later group is untouched by the earlier ones, its id kept
         if g.iter().any(|&f| at.face(f).is_none()) {
             return Err(LocalDefect::Boundary.into());
         }
         let (done, t) = cx.metered(&mut budget, |cx| {
-            delete_facing(&at, g, reach, strict, rebuild, facing, cx)
+            delete_facing(&at, g, &each, strict, rebuild, facing, cx)
         })?;
         turned |= t;
         work += done.report.work;
@@ -955,6 +984,23 @@ fn delete_groups(
         at = done.body;
     }
     let changes = changes.ok_or(LocalDefect::Boundary)?;
+    if !shared.is_empty() {
+        let gone: BTreeSet<FaceId> = groups.iter().flatten().copied().collect();
+        let measured = shared
+            .iter()
+            .map(|(&f, &available)| {
+                let need = None;
+                (f, spread::Measured { available, need })
+            })
+            .collect();
+        let grown = BTreeMap::from([(gone.iter().copied().collect(), measured)]);
+        let res = (body.resolution(), body.resolution().xsect().mm());
+        let mut spent = cx.budget();
+        let mut whole = planning(body, res, &mut spent, cx.stop, facing.1);
+        let filled = BTreeSet::new();
+        spread::held_to(&mut whole, &grown, &filled, &gone, (&at, &changes))?;
+        work += whole.calls;
+    }
     Ok((
         Done::new(
             at,
@@ -1147,6 +1193,9 @@ struct NewLoop {
 struct Plan {
     /// Loops taken off, by face.
     drops: BTreeMap<FaceId, BTreeSet<usize>>,
+    /// The loops among them filled in whole, nothing put in their place (a hole's rim): their
+    /// faces extend nowhere, so no reach is asked of them ([`spread`]).
+    filled: BTreeSet<(FaceId, usize)>,
     /// Loops edited, by face and loop.
     edits: BTreeMap<(FaceId, usize), LoopEdit>,
     /// Vertices merged, absorbed to survivor.
@@ -2248,51 +2297,95 @@ fn keeps_out(own: &Extent3d, surface: &Surface, held: Held, boxes: &[Extent3d], 
     })
 }
 
-/// Whether `surface` keeps strictly out of every box in `boxes`: a plane with each box's
-/// corners strictly on one side of it, a sphere or cylinder with them strictly inside (the
-/// inside is convex, so the box lies in it and the surface misses the box), or a cylinder
+/// Whether `surface` keeps strictly out of every box in `boxes`, by more than `tol`: a plane with
+/// each box's corners strictly on one side of it, a sphere or cylinder with them strictly inside
+/// (the inside is convex, so the box lies in it and the surface misses the box), or a cylinder
 /// with the box strictly outside it ([`outside_cylinder`]: a bore beside a ring round's
 /// pieces, PF1841). Certificates only; any other surface, or a corner within `tol`, is not
 /// cleared.
+///
+/// The distances are intervals, so their rounding is part of the clearance, and so is the frame's
+/// own ([`skew`]): with an origin far off, both are more than `tol`, and the box is not cleared.
 fn misses_boxes(surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> bool {
-    if !matches!(
-        surface,
-        Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
-    ) {
-        return false;
-    }
-    let own = Carrier {
-        surface: surface.clone(),
-        inside: 1.0,
-        kept: BTreeSet::new(),
+    let f = match surface {
+        Surface::Plane(s) => s.frame(),
+        Surface::Sphere(s) => s.frame(),
+        Surface::Cylinder(s) => s.frame(),
+        _ => return false,
     };
-    let plane = matches!(surface, Surface::Plane(_));
+    let radius = match surface {
+        Surface::Sphere(s) => s.radius().mm(),
+        Surface::Cylinder(s) => s.radius().mm(),
+        _ => 0.0,
+    };
+    let (o, z) = (exact(f.origin() - Point3::ORIGIN), exact(f.z().as_vec()));
+    let skew = skew(f);
     !boxes.is_empty()
         && boxes.iter().all(|g| {
-            let d: Vec<f64> = held
-                .corners(g)
+            let from: Vec<Vec3<Ivl>> = held.corners_over(g).iter().map(|p| *p - o).collect();
+            // How far the surface's own points in the box stand from the ideal surface the
+            // distances are read from: none is farther from the origin than the box's farthest
+            // corner, and the sphere's no farther than about its radius.
+            let far = from
                 .iter()
-                .filter_map(|p| own.dist(*p))
-                .collect();
-            d.len() == 8
-                && (d.iter().all(|&x| x < -tol)
-                    || (plane && d.iter().all(|&x| x > tol))
-                    || matches!(surface, Surface::Cylinder(c) if outside_cylinder(c, &held.corners(g), tol)))
+                .map(|q| norm3_upper([q.x.mag(), q.y.mag(), q.z.mag()]))
+                .fold(radius, f64::max);
+            let clear = (Ivl::from(tol) + Ivl::from(2.0 * skew) * Ivl::from(far)).hi;
+            let inside = |d: Ivl| (d - Ivl::from(radius)).hi < -clear;
+            match surface {
+                Surface::Plane(_) => {
+                    let d: Vec<Ivl> = from.iter().map(|q| q.dot(z)).collect();
+                    d.iter().all(|x| x.hi < -clear) || d.iter().all(|x| x.lo > clear)
+                }
+                Surface::Sphere(_) => from.iter().all(|q| inside(q.dot(*q).sqrt())),
+                _ => {
+                    from.iter().all(|q| {
+                        let h = q.dot(z);
+                        let across = *q - Vec3::new(z.x * h, z.y * h, z.z * h);
+                        inside(across.dot(across).sqrt())
+                    }) || outside_cylinder(f, radius, &from, clear)
+                }
+            }
         })
 }
 
-/// Whether the box of `corners` lies strictly outside cylinder `c`, farther than `tol` from
-/// it: the box's shadow along the axis is the convex hull of its corners' shadows (a box is
-/// the hull of its corners, and the shadow of a hull is the hull of the shadows), so the box
-/// keeps out of the cylinder exactly when that polygon keeps more than the radius plus `tol`
-/// from the axis. `false` for a polygon holding the axis or a point not finite.
-fn outside_cylinder(c: &Cylinder, corners: &[Point3], tol: f64) -> bool {
-    let f = c.frame();
+/// `v` as intervals.
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// How far the frame's axes are from square to each other and of length 1, by which a surface's
+/// points (`o + x u + y v`, or about `z`) stand off the plane, sphere or cylinder read from `o` and
+/// `z` alone: an upper bound of the off-diagonal products' and the squared lengths' errors, summed.
+fn skew(f: &Frame) -> f64 {
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|a| exact(a.as_vec()));
+    let one = Ivl::from(1.0);
+    [
+        x.dot(y),
+        y.dot(z),
+        z.dot(x),
+        x.dot(x) - one,
+        y.dot(y) - one,
+        z.dot(z) - one,
+    ]
+    .iter()
+    .fold(Ivl::from(0.0), |s, d| s + Ivl::from(d.mag()))
+    .hi
+}
+
+/// Whether the box of corners `from` (less the origin of `f`) lies strictly outside the cylinder of
+/// `radius` about `f`'s axis, farther than `clear` from it: the box's shadow along the axis is the
+/// convex hull of its corners' shadows (a box is the hull of its corners, and the shadow of a hull
+/// is the hull of the shadows), so the box keeps out of the cylinder exactly when a line parts that
+/// polygon from the circle. The line square to the polygon's point nearest the axis is taken in
+/// plain numbers, then shown to part them: every corner farther along its normal than `radius` plus
+/// `clear`, in intervals. `false` for a polygon holding the axis or a point not finite.
+fn outside_cylinder(f: &Frame, radius: f64, from: &[Vec3<Ivl>], clear: f64) -> bool {
     let (x, y) = (f.x().as_vec(), f.y().as_vec());
-    let mut pts: Vec<(f64, f64)> = corners
+    let mut pts: Vec<(f64, f64)> = from
         .iter()
-        .map(|&p| {
-            let q = p - f.origin();
+        .map(|q| {
+            let q = Vec3::new(q.x.mid(), q.y.mid(), q.z.mid());
             (q.dot(x), q.dot(y))
         })
         .collect();
@@ -2300,7 +2393,6 @@ fn outside_cylinder(c: &Cylinder, corners: &[Point3], tol: f64) -> bool {
         return false;
     }
     let hull = convex_hull(&mut pts);
-    let reach = c.radius().mm() + tol;
     let Some(&last) = hull.last() else {
         return false;
     };
@@ -2313,7 +2405,21 @@ fn outside_cylinder(c: &Cylinder, corners: &[Point3], tol: f64) -> bool {
     // the axis inside the polygon (or on it): no edge has it strictly on its right
     let holds = hull.len() >= 3
         && edges().all(|(a, b)| (b.0 - a.0) * (0.0 - a.1) - (b.1 - a.1) * (0.0 - a.0) >= 0.0);
-    !holds && edges().all(|(a, b)| segment_from_origin(a, b) > reach)
+    if holds {
+        return false;
+    }
+    let mut nearest = last;
+    for (a, b) in edges() {
+        let p = toward_origin(a, b);
+        if scx_num::fmath::hypot(p.0, p.1) < scx_num::fmath::hypot(nearest.0, nearest.1) {
+            nearest = p;
+        }
+    }
+    // No direction left (the axis on the hull) separates nothing: every product below is 0.
+    let n = exact(x * nearest.0 + y * nearest.1);
+    let need = Ivl::from(norm3_upper([n.x.mag(), n.y.mag(), n.z.mag()]))
+        * (Ivl::from(radius) + Ivl::from(clear));
+    from.iter().all(|q| q.dot(n).lo > need.hi)
 }
 
 /// The convex hull of `pts`, counter-clockwise (Andrew's monotone chain), with no repeated
@@ -2344,8 +2450,8 @@ fn convex_hull(pts: &mut [(f64, f64)]) -> Vec<(f64, f64)> {
     hull
 }
 
-/// The distance from the origin to the segment from `a` to `b`.
-fn segment_from_origin(a: (f64, f64), b: (f64, f64)) -> f64 {
+/// The point of the segment from `a` to `b` nearest the origin.
+fn toward_origin(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 0.0 {
@@ -2353,7 +2459,7 @@ fn segment_from_origin(a: (f64, f64), b: (f64, f64)) -> f64 {
     } else {
         0.0
     };
-    scx_num::fmath::hypot(a.0 + t * dx, a.1 + t * dy)
+    (a.0 + t * dx, a.1 + t * dy)
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
@@ -3274,6 +3380,7 @@ fn close(
                 }
                 .into());
             }
+            plan.filled.insert((b.face, b.lp));
             let cover = loop_cover(body, work.held, &rec.surface, lp)?;
             patch = Some(patch.map_or(cover, |p| p.union(cover)));
         }
@@ -3285,7 +3392,7 @@ fn close(
         && let ([b0], [b1]) = (&c0[..], &c1[..])
         && b0.face != b1.face
     {
-        let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
+        let measure = ring_reach(work, faces, [c0, c1], reach)?;
         return ring(
             work,
             faces,
@@ -3298,12 +3405,7 @@ fn close(
     let mut rails = [None, None];
     if let [c0, c1] = cycles {
         if let Some(chain) = chain_of(body, &gone, [c0, c1])? {
-            let measure = ring_reach(
-                work,
-                faces,
-                [*nth(&chain.rails[0], 0)?, *nth(&chain.rails[1], 0)?],
-                reach,
-            )?;
+            let measure = ring_reach(work, faces, [&chain.rails[0], &chain.rails[1]], reach)?;
             return ring_chain(work, faces, &chain, measure, plan);
         }
         // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
@@ -3312,7 +3414,7 @@ fn close(
         if let [Some((b0, r0)), Some((b1, r1))] = &rails
             && b0.face != b1.face
         {
-            let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
+            let measure = ring_reach(work, faces, [c0, c1], reach)?;
             return ring(
                 work,
                 faces,
@@ -3580,18 +3682,44 @@ fn edit_out_has(plan: &Plan, face: FaceId, lp: usize, pos: usize) -> bool {
         .is_some_and(|e| e.out.contains(&pos))
 }
 
-/// A ring's supports, each with its rim's vertex, against the reach given (`PT39`), as the
+/// A ring's supports, each with its rim, against the reach given (`PT39`), as the
 /// pin's annular closure checks coaxial cylinders and cones: `None` where that decides it,
 /// else the reach for the ring's closure to measure its supports' growth against
 /// ([`ring_grown`]).
+///
+/// The check reads each rim's height at one point, so it decides only between rims that are circles
+/// about the supports' axis. Under a strict reach, any other rim (a groove cut on a slant) has the
+/// supports held to the reach over all they gain once built ([`spread`]), whether they meet
+/// at a new edge or become one face, which has none.
 fn ring_reach<'r>(
-    work: &Work<'_, '_>,
+    work: &mut Work<'_, '_>,
     faces: &[FaceId],
-    b: [Bound; 2],
+    rims: [&[Bound]; 2],
     reach: &'r BTreeMap<FaceId, Length>,
 ) -> Result<Option<&'r BTreeMap<FaceId, Length>>, LocalError> {
+    let b = [*nth(rims[0], 0)?, *nth(rims[1], 0)?];
     if !b.iter().any(|x| reach.contains_key(&x.face)) {
         return Ok(None);
+    }
+    if work.grown.is_some() && !(round_rim(work, rims[0])? && round_rim(work, rims[1])?) {
+        // On one surface the wall may grow from either rim: one side with no reach covers it.
+        if !b.iter().all(|x| reach.contains_key(&x.face))
+            && one_surface(work, b[0].face, b[1].face)?
+        {
+            return Ok(None);
+        }
+        let by = b
+            .iter()
+            .filter_map(|x| {
+                let available = *reach.get(&x.face)?;
+                let need = None;
+                Some((x.face, spread::Measured { available, need }))
+            })
+            .collect();
+        if let Some(grown) = &mut work.grown {
+            grown.insert(faces.to_vec(), by);
+        }
+        return Ok(Some(reach));
     }
     let shared = one_surface(work, b[0].face, b[1].face)?;
     let point = |v: VertexId| -> Result<Point3, LocalError> {
@@ -3608,6 +3736,29 @@ fn ring_reach<'r>(
         work.tol,
     )?;
     Ok((!annular).then_some(reach))
+}
+
+/// Whether every edge of `rim` is an arc of a circle about the axis of the rim's cylinder or cone, to the tolerance;
+/// `true` on any other surface, which the annular check leaves to the measure.
+fn round_rim(work: &Work<'_, '_>, rim: &[Bound]) -> Result<bool, LocalError> {
+    let axis = match work.surface_of(nth(rim, 0)?.face)? {
+        Surface::Cylinder(c) => c.frame(),
+        Surface::Cone(c) => c.frame(),
+        _ => return Ok(true),
+    };
+    for (curve, _) in bound_curves(work.body, rim)? {
+        let Curve::Circle(c) = curve else {
+            return Ok(false);
+        };
+        let (at, z) = (c.frame(), axis.z().as_vec());
+        let off = at.origin() - axis.origin();
+        let aside = (off - z * off.dot(z)).length();
+        let tilt = at.z().as_vec().cross(z).length() * c.radius().mm();
+        if !(aside <= work.tol && tilt <= work.tol) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A ring's supports' growth against `reach` (`PT39`; the pin extends each by it,
@@ -5617,7 +5768,9 @@ fn bound_curves(body: &Brep, bounds: &[Bound]) -> Result<Vec<(Curve, Extent1d)>,
 /// The old edges are the face's whole old boundary ([`face_curves`]), each over its own
 /// interval (PF1527: the gap edges alone leave out a hole's mouth the face also grows from,
 /// and an edge read past its ends is nearer than the face is).
-/// The refusal names every face given a reach, sorted, with what it would need.
+/// The refusal names every face given a reach, sorted, with what it would need. Under a strict
+/// reach the measure is only recorded (`Work::grown`): the built body is held to the reach over
+/// the whole of what each face gains ([`spread::held_to`]), which refuses.
 fn grown_reach(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -5626,17 +5779,24 @@ fn grown_reach(
 ) -> Result<(), LocalError> {
     let mut supports = Vec::new();
     let mut short = false;
+    let mut kept = BTreeMap::new();
     for (face, old, pieces) in each {
         let Some(&available) = reach.get(face) else {
             continue;
         };
         let need = farthest(work, pieces, old, available.mm())?;
+        kept.insert(*face, spread::Measured { available, need });
         short |= need.is_some();
         supports.push(SupportReach {
             face: *face,
             available: Some(available),
             sufficient: need.map_or(available, Length::from_mm),
         });
+    }
+    if let Some(grown) = &mut work.grown {
+        // A closure tried after another of the same piece measures it afresh.
+        grown.insert(faces.to_vec(), kept);
+        return Ok(());
     }
     if !short {
         return Ok(());
@@ -5720,7 +5880,8 @@ fn planned_reach(
 /// exactly (the certified foot on each old run, [`Curve::invert_within`]), and every point of
 /// the span lies within its box's diagonal of that point, so the distance plus the diagonal
 /// bounds the span. The span with the greatest bound is halved until the bounds decide; a
-/// span whose box is within the tolerance is not halved (its bound is its middle's distance).
+/// span whose box is within the tolerance is not halved (its bound is its middle's distance), and
+/// one with no number between its ends keeps the bound it has.
 /// A straight piece against a straight run is bounded by its ends instead (distance to a
 /// convex set is convex along a line), so a piece that keeps its distance, as a collapse's new
 /// edge beside the old one does, is decided at once rather than halved to the tolerance. Any
@@ -5803,7 +5964,8 @@ fn farthest(
                 .fold(f64::INFINITY, f64::min);
             bound = bound.min(ends);
         }
-        let tiny = size <= tol || !(lo < mid && mid < hi);
+        // Within the tolerance of its middle; a span no number splits keeps its bound.
+        let tiny = size <= tol;
         if tiny {
             bound = far;
         }
@@ -5813,7 +5975,7 @@ fn farthest(
             hi,
             far,
             bound,
-            whole: tiny || bound - far <= tol,
+            whole: tiny || bound - far <= tol || !(lo < mid && mid < hi),
         })
     };
     let mut open = Vec::with_capacity(pieces.len());
@@ -5836,8 +5998,10 @@ fn farthest(
             if top - least <= tol || worst.whole {
                 return Ok(Some(top));
             }
-        } else if top <= cap + tol || worst.whole {
+        } else if top <= cap + tol || (worst.whole && top - worst.far <= tol) {
             return Ok(None);
+        } else if worst.whole {
+            return Ok(Some(top));
         }
         let s = open.swap_remove(at);
         let mid = 0.5 * (s.lo + s.hi);

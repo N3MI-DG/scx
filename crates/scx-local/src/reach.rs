@@ -44,8 +44,18 @@
 //! cap rim, whose face grows over a footprint inside its own outer loop (the pin extends no
 //! surface there).
 //!
+//! **The whole of what a face gains.** The edges are not always the farthest of it (a pocket's
+//! middle, past a narrow mouth). So once the body is built, each neighbour a closure measured is
+//! bounded over all it gained ([`crate::delete`]'s `spread`, PF6441), and the refusal comes then: the
+//! reach it names is enough for the pieces it names. The coaxial ring needs no more than its
+//! meridians: every point between the rims is as far along one as its height says.
+//!
 //! **Cost.** Nothing when no reach is given; else, per ring with a reach, a few exact signs
-//! and interval operations.
+//! and interval operations, and for any other closure the body is built before a reach is refused
+//! (`// perf:` a refusal costs what the delete does), then the search over each face with a reach.
+//! Measured in instructions: one cut edge of a cube 0.75 M without a reach, 5.6 M held to just what
+//! it needs or refused, 1.0 M held to three times that; the worst seen, a ball run on to its pole,
+//! 1.8 M, 140 M (208 M refused) and 5.3 M.
 
 use std::collections::BTreeMap;
 

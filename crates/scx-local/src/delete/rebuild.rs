@@ -115,6 +115,9 @@ pub(super) fn close(
         return Ok(None);
     };
     let cover = build(work, faces, cycles, &shape, limits, plan)?;
+    // perf: every face is read against each piece, where it was against one box: the cube with its
+    // twelve edges cut back deletes for 2.53 M instructions, 2.04 M over the one box; with one edge
+    // cut back, 0.75 M and 0.74 M. The one box names faces the heal never meets.
     if let Some(parts) = cover.pieces(work, faces, cycles)? {
         return Ok(Some(Reach::fine(parts)));
     }
