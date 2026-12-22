@@ -29,8 +29,8 @@
 //! - The offset is the cubic B-spline interpolating the geodesics' end points at the stations'
 //!   own parameters. It is measured at the middle and the quarter points of every span (the
 //!   geodesic shot from the curve there against the spline's point there; the pin reads only
-//!   the middles); while the worst is past the tolerance the stations double (from 17, at
-//!   most [`MAX_STATIONS`]).
+//!   the middles); each span past the tolerance is halved (from 17 stations, at most
+//!   [`MAX_STATIONS`]; the pin doubles them all).
 //!
 //! What holds: at every station the offset passes through the geodesic's end (to the
 //! integration's settling); between stations its distance from the shot ends is measured at
@@ -71,6 +71,9 @@ use crate::{Definition, Inversion, Surface, SurfaceError};
 pub const MAX_STEPS: usize = 4096;
 /// The most stations along the curve.
 pub const MAX_STATIONS: usize = 1025;
+/// The most times a span between two first stations is halved: past it a span is a millionth of
+/// the curve and its ends are the integration's rounding.
+const MAX_HALVINGS: u32 = 16;
 /// The stations the construction starts from.
 const FIRST_STATIONS: usize = 17;
 /// The steps the integration starts from.
@@ -103,6 +106,8 @@ pub struct GeodesicOffset {
     pub worst: Length,
     /// The stations the offset was built through.
     pub stations: usize,
+    /// The stations' parameters, ascending, the interval's ends among them.
+    pub params: Vec<f64>,
     /// Always [`Basis::Sampled`] owing [`Owed::GeodesicOffset`]: `worst` is measured.
     pub basis: Basis,
 }
@@ -185,41 +190,29 @@ pub fn geodesic_offset(
         budget,
         stop,
     );
+    // Past the curve's radius of curvature on the surface the geodesics cross and the ends run
+    // back against the curve's direction carried to them: the offset folds over itself. Each
+    // chord is tested against the carried tangents at its own ends, in the tangent planes
+    // there: on a curved surface the source's tangent can point anywhere at the far end (the
+    // pin's test, `geodesic_offset`).
+    let folds = |stations: &[Shot]| {
+        stations.windows(2).any(|w| match w {
+            [p, q] => {
+                let chord = q.end - p.end;
+                // a chord within the tolerance points as the ends' own settling does
+                chord.length() > tolerance && (chord.dot(p.along) < 0.0 || chord.dot(q.along) < 0.0)
+            }
+            _ => false,
+        })
+    };
     fitted(
         &mut shoot,
-        |shoot, count| {
-            let steps = count - 1;
-            #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-            let at = |i: usize| ivl.evaluate(i as f64 / steps as f64);
-            let params: Vec<f64> = (0..count).map(at).collect();
-            let mut ends = Vec::with_capacity(count);
-            let mut carried = Vec::with_capacity(count);
-            for &t in &params {
-                let (end, tangent) = shoot.end_at(t)?;
-                ends.push(end);
-                carried.push(tangent);
-            }
-            // Past the curve's radius of curvature on the surface the geodesics cross and the
-            // ends run back against the curve's direction carried to them: the offset folds
-            // over itself. Each chord is tested against the carried tangents at its own ends,
-            // in the tangent planes there: on a curved surface the source's tangent can point
-            // anywhere at the far end (the pin's test, `geodesic_offset`).
-            let folds = ends
-                .windows(2)
-                .zip(carried.windows(2))
-                .any(|(e, t)| match (e, t) {
-                    ([p, q], [a, b]) => {
-                        let chord = *q - *p;
-                        chord.dot(*a) < 0.0 || chord.dot(*b) < 0.0
-                    }
-                    _ => false,
-                });
-            if folds {
-                return Err(GeodesicOffsetError::Folds);
-            }
-            Ok((params, ends))
+        ivl,
+        |shoot, t| {
+            let (end, along) = shoot.end_at(t)?;
+            Ok(Shot { t, end, along })
         },
-        |shoot, t| Ok(shoot.end_at(t)?.0),
+        folds,
         tolerance,
     )
 }
@@ -303,13 +296,8 @@ pub fn geodesic_offset_between(
         budget,
         stop,
     );
-    // the stations' own parameters, as the fit was built through them (`station_params`)
-    let steps = offset.stations.max(2) - 1;
-    #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-    let params: Vec<f64> = (0..=steps)
-        .map(|i| ivl.evaluate(i as f64 / steps as f64))
-        .collect();
     let mut worst = 0.0_f64;
+    let params = &offset.params;
     for (a, b) in params.iter().zip(params.iter().skip(1)) {
         for f in [0.25, 0.75] {
             let t = a + f * (b - a);
@@ -325,7 +313,7 @@ pub fn geodesic_offset_between(
 /// periodic seam, if it does before `length` (the part on the surface: the curve's interval
 /// says how long it is). Stations at even steps of that length, each the end of the geodesic
 /// of that length (as [`geodesic_offset`] shoots them, settled to a tenth of `tolerance`),
-/// interpolated, the stations doubled until the interpolant is within `tolerance` of the
+/// interpolated, the spans halved until the interpolant is within `tolerance` of the
 /// geodesic shot at every span's middle (at most [`MAX_STATIONS`];
 /// [`GeodesicOffset::worst`] says how near). On a plane a straight line; on a cylinder a
 /// helix, its rulings and circles included (the pin's
@@ -419,18 +407,12 @@ pub fn geodesic_from(
     };
     fitted(
         &mut shoot,
-        |shoot, count| {
-            #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-            let steps = (count - 1) as f64;
-            #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-            let params: Vec<f64> = (0..count).map(|i| run * (i as f64 / steps)).collect();
-            let mut points = Vec::with_capacity(count);
-            for &s in &params {
-                points.push(on(shoot, s)?);
-            }
-            Ok((params, points))
+        Extent1d::new(0.0, run).ok_or(GeodesicOffsetError::Interval)?,
+        |shoot, t| {
+            let end = on(shoot, t)?;
+            Ok(Shot { t, end, along })
         },
-        on,
+        |_| false,
         tolerance,
     )
 }
@@ -479,23 +461,46 @@ fn checked(distance: Length, tolerance: Length) -> Result<(f64, f64), GeodesicOf
     Ok((distance, tolerance))
 }
 
-/// The cubic B-spline through the points `stations(count)` gives at its parameters, measured
-/// at the middle and quarter points of every span against `truth` there, the stations doubled from
-/// [`FIRST_STATIONS`] while the worst is past `tolerance` (at most [`MAX_STATIONS`]): the one
-/// fit [`geodesic_offset`] and [`geodesic_from`] make (the pin's `fitted`).
+/// A geodesic shot from the curve at `t`: its end, and the curve's direction carried to it (for
+/// a geodesic from a point the direction it left in, which nothing reads).
+#[derive(Clone, Copy)]
+struct Shot {
+    t: f64,
+    end: Point3,
+    along: Vec3,
+}
+
+/// The cubic through the ends `shoot` finds over `ivl`, from [`FIRST_STATIONS`] even stations,
+/// each span past the tolerance at its middle or a quarter point halved until none is (at most
+/// [`MAX_STATIONS`] stations and [`MAX_HALVINGS`] halvings of one span). Every shot is kept: a
+/// span's middle is its halves' station and its quarter points their middles.
+///
+/// The pin doubles all its stations. The ends' second derivative along the curve jumps where a
+/// geodesic starts or ends on one of the surface's knot lines, and the cubic is as far off
+/// beside the jump as the square of the span there, so only those spans need to be short: a
+/// loft with four knot lines within a thousandth of its width is not met at all with 1025 even
+/// stations.
 fn fitted<'a>(
     shoot: &mut Shoot<'a>,
-    mut stations: impl FnMut(
-        &mut Shoot<'a>,
-        usize,
-    ) -> Result<(Vec<f64>, Vec<Point3>), GeodesicOffsetError>,
-    mut truth: impl FnMut(&mut Shoot<'a>, f64) -> Result<Point3, GeodesicOffsetError>,
+    ivl: Extent1d,
+    mut shot: impl FnMut(&mut Shoot<'a>, f64) -> Result<Shot, GeodesicOffsetError>,
+    folds: impl Fn(&[Shot]) -> bool,
     tolerance: f64,
 ) -> Result<GeodesicOffset, GeodesicOffsetError> {
-    let mut count = FIRST_STATIONS;
+    #[allow(clippy::cast_precision_loss)] // a few stations
+    let even = |i: usize| ivl.evaluate(i as f64 / (FIRST_STATIONS - 1) as f64);
+    let mut stations: Vec<Shot> = Vec::with_capacity(FIRST_STATIONS);
+    for i in 0..FIRST_STATIONS {
+        stations.push(shot(shoot, even(i))?);
+    }
+    // each span's quarter points and middle, empty until it is read, and its halvings
+    let mut spans: Vec<(Vec<Shot>, u32)> = vec![(Vec::new(), 0); FIRST_STATIONS - 1];
     loop {
-        let (params, points) = stations(shoot, count)?;
-        let ends: Vec<[f64; 3]> = points.iter().map(|p| p.to_array()).collect();
+        if folds(&stations) {
+            return Err(GeodesicOffsetError::Folds);
+        }
+        let params: Vec<f64> = stations.iter().map(|s| s.t).collect();
+        let ends: Vec<[f64; 3]> = stations.iter().map(|s| s.end.to_array()).collect();
         let fit = interpolate(&ends, &params, 3, &End::Point, &End::Point)
             .map_err(GeodesicOffsetError::Fit)?
             .into_curve()
@@ -506,23 +511,53 @@ fn fitted<'a>(
         // pin reads only the middles, a pin bug: docs/12 `geodesic-offset-quarters-unread`)
         // perf: three shots a span where the pin shoots one
         let mut worst = 0.0_f64;
-        for (a, b) in params.iter().zip(params.iter().skip(1)) {
-            for f in [0.25, 0.5, 0.75] {
-                let t = a + f * (b - a);
-                worst = worst.max(fit.point(t).distance(truth(shoot, t)?));
+        let mut room = MAX_STATIONS.saturating_sub(stations.len());
+        let mut halved = false;
+        let mut next = Vec::with_capacity(2 * stations.len());
+        let mut next_spans = Vec::with_capacity(2 * spans.len());
+        for (w, (read, halvings)) in stations.windows(2).zip(spans) {
+            let [a, b] = w else { continue };
+            let at = |f: f64| a.t + f * (b.t - a.t);
+            let read = match read.as_slice() {
+                [_, _, _] => read,
+                // a half: its middle is known
+                [m] => vec![shot(shoot, at(0.25))?, *m, shot(shoot, at(0.75))?],
+                _ => vec![
+                    shot(shoot, at(0.25))?,
+                    shot(shoot, at(0.5))?,
+                    shot(shoot, at(0.75))?,
+                ],
+            };
+            let gap = read
+                .iter()
+                .map(|s| fit.point(s.t).distance(s.end))
+                .fold(0.0_f64, f64::max);
+            worst = worst.max(gap);
+            next.push(*a);
+            match read.as_slice() {
+                &[q, m, r] if gap > tolerance && room > 0 && halvings < MAX_HALVINGS => {
+                    room -= 1;
+                    halved = true;
+                    next.push(m);
+                    next_spans.push((vec![q], halvings + 1));
+                    next_spans.push((vec![r], halvings + 1));
+                }
+                _ => next_spans.push((read, halvings)),
             }
         }
-        if worst <= tolerance || count >= MAX_STATIONS {
+        if worst <= tolerance || !halved {
             return Ok(GeodesicOffset {
                 curve: fit,
                 worst: Length::from_mm(worst),
-                stations: count,
+                stations: stations.len(),
+                params,
                 basis: Basis::Sampled {
                     owed: Owed::GeodesicOffset,
                 },
             });
         }
-        count = (2 * count - 1).min(MAX_STATIONS);
+        next.extend(stations.last().copied());
+        (stations, spans) = (next, next_spans);
     }
 }
 

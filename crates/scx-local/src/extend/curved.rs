@@ -16,7 +16,7 @@
 //!
 //! - The picked edge moves `by` outward across the surface to its geodesic offset
 //!   ([`scx_surface::geodesic_offset`]), measured at the stations' span middles and quarter
-//!   points ([`scx_surface::geodesic_offset_between`]) within a tenth of the tolerance.
+//!   points ([`scx_surface::GeodesicOffset::worst`]) within a tenth of the tolerance.
 //! - Each neighbour is carried on along the geodesic leaving its end along its end tangent
 //!   ([`scx_surface::geodesic_from`], [`REACH`] times the distance long, within the work box's
 //!   part of the surface) to where it meets the moved edge: the moved edge's end where the
@@ -70,7 +70,7 @@ use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
 use scx_surface::{
     Aim, GapError, GeodesicOffsetError, Short, Side, curve_surface_gap, geodesic_end,
-    geodesic_from, geodesic_offset, geodesic_offset_between, spans_period,
+    geodesic_from, geodesic_offset, spans_period,
 };
 
 /// How long, as a multiple of the distance, the geodesics are that a neighbour and the moved
@@ -730,7 +730,7 @@ impl Grow<'_, '_> {
 
     /// `run`'s curve over its interval offset `d` along `s` to `side` (the pin's
     /// `offset_by_pieces`): within a tenth of the tolerance, measured at the stations' span
-    /// middles and quarter points ([`geodesic_offset_between`]); piece by piece between the
+    /// middles and quarter points ([`scx_surface::GeodesicOffset::worst`]); piece by piece between the
     /// curve's knots (an interpolating cubic does not converge across a jump in the curve's
     /// second derivative, a rational circle's quarters or a cubic fit's joints, and across one in
     /// its third, a cubic's simple knots, too slowly to reach a tenth of the tolerance:
@@ -804,22 +804,9 @@ impl Grow<'_, '_> {
                 self.work.stop,
             )
             .map_err(|err| offset_error(err, e))?;
-            // read at the spans' quarter points too, not only their middles
-            let between = geodesic_offset_between(
-                s,
-                dom,
-                part,
-                *over,
-                &off,
-                dd,
-                side,
-                t10,
-                self.work.budget,
-                self.work.stop,
-            )
-            .map_err(|err| offset_error(err, e))?;
+            // read at the spans' middles and quarter points
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // refuses NaN too
-            if !(off.worst.mm().max(between.mm()) <= 0.1 * tol) {
+            if !(off.worst.mm() <= 0.1 * tol) {
                 return Err(ExtendUnsupported::Offset(e).into());
             }
             // the face is built again from this curve: proved within the tolerance of the
