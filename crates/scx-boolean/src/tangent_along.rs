@@ -206,17 +206,24 @@ pub(crate) fn meets_along(
 struct Past {
     /// The most `s h` over the other face, at least zero, rounded up.
     by: f64,
-    /// Every point of the other face is known to be on the plane, `h = 0` exactly.
-    on: bool,
+    /// The most `|h|` over the other face, on either side, rounded up: 0 on the plane itself,
+    /// infinite where only `by` is known.
+    within: f64,
 }
 
 impl Past {
     /// A face on the plane itself.
-    const ON: Self = Self { by: 0.0, on: true };
+    const ON: Self = Self {
+        by: 0.0,
+        within: 0.0,
+    };
 
     /// A face that reaches `by` past the plane and may leave it on either side.
     const fn off(by: f64) -> Self {
-        Self { by, on: false }
+        Self {
+            by,
+            within: f64::INFINITY,
+        }
     }
 
     /// The points `o + u X + v Y` of `plane` over `uv`, past the plane through its origin `o` with its
@@ -245,7 +252,11 @@ impl Past {
             (Some(a), Some(b)) => a + b,
         } / length(z);
         let by = if s > 0.0 { h.hi } else { -h.lo };
-        by.is_finite().then(|| Self::off(by.max(0.0)))
+        let within = h.mag();
+        within.is_finite().then_some(Self {
+            by: by.max(0.0),
+            within,
+        })
     }
 }
 
@@ -453,12 +464,12 @@ fn side(
     if !delta.is_finite() {
         return Tangent::NoProof;
     }
-    // the band: only against the plane itself (no point off it, on either side), whose
-    // coincidence it shows
+    // the band: only against a plane face, whose coincidence it shows: the net's points over the
+    // strip and the face's own are each that near the plane of the proof
     let band = contact != Contact::Beside
-        && past.on
-        && band_height(e, far, p, rows, rho, ratio)
-            .is_some_and(|b| (Ivl::from(b) + Ivl::from(gap)).hi <= 0.25 * reach);
+        && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| {
+            (Ivl::from(b) + Ivl::from(gap) + Ivl::from(past.within)).hi <= 0.25 * reach
+        });
     if delta <= 0.25 * reach || band {
         Tangent::Proved { delta }
     } else {
@@ -1243,7 +1254,7 @@ mod tests {
             let up = stored([-1e10, 0.0, 0.0], [1.0, 0.0, side * 1e-15], [0.0, 0.0, 1.0]);
             let past = Past::of_plane(&up, &uv, side).unwrap();
             assert!(
-                !past.on && past.by >= 1e-5 && past.by < 1.001e-5,
+                past.within >= past.by && past.by >= 1e-5 && past.by < 1.001e-5,
                 "{past:?}"
             );
             assert_eq!(contacts(&up, &uv, &net), [Tangent::NoProof; 3]);
@@ -1254,7 +1265,7 @@ mod tests {
                 [0.0, 0.0, 1.0],
             );
             let past = Past::of_plane(&down, &uv, side).unwrap();
-            assert_eq!(past, Past::off(0.0));
+            assert!(past.by == 0.0 && past.within >= 1e-5, "{past:?}");
             let [crossing, tangent, beside] = contacts(&down, &uv, &net);
             assert_eq!(crossing, Tangent::NoProof);
             assert!(nil(tangent) && nil(beside), "{tangent:?} {beside:?}");
@@ -1314,9 +1325,10 @@ mod tests {
         assert!(endless.is_none_or(|uv| Past::of_plane(&near, &uv, 1.0).is_none()));
     }
 
-    /// The height alone shows no meeting along the rim where the plane's points may leave the plane on
-    /// either side: a net to the second order there, its strip too wide for the bar, is proved against
-    /// a frame square to the bit and not against one that leans away from it.
+    /// The height over the strip counts how far the plane face's own points stray from the plane, on
+    /// either side: a net to the third order there, its strip too wide for the bar, is proved against a
+    /// frame square to the bit and against one that leans by a rounding (`1e-12` over the face), and not
+    /// against one that leans the face past a quarter of the reach.
     #[test]
     fn the_height_over_the_strip_counts_only_on_the_plane_itself() {
         let order = Contact::Tangent { order: 3 };
@@ -1337,8 +1349,24 @@ mod tests {
                 order,
             )
         };
+        let far = Extent2d::from_bounds(1e10, 0.0, 1e10 + 10.0, 4.0).unwrap();
+        let at_far = |lean: f64| {
+            let on = stored([-1e10, 0.0, 0.0], [1.0, 0.0, lean], [0.0, 0.0, 1.0]);
+            on_face(
+                &on,
+                &far,
+                (&net, 0.0),
+                &whole(),
+                ParamAxis::V,
+                false,
+                REACH,
+                order,
+            )
+        };
         assert!(matches!(at(0.0), Tangent::Proved { delta } if delta > REACH));
-        assert_eq!(at(-1e-15), Tangent::NoProof);
+        assert!(matches!(at(-1e-15), Tangent::Proved { delta } if delta > REACH));
+        assert!(matches!(at(1e-15), Tangent::Proved { delta } if delta > REACH));
+        assert_eq!(at_far(-1e-15), Tangent::NoProof);
     }
 
     #[test]
