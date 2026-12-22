@@ -1352,4 +1352,39 @@ mod tests {
         assert!(!holds(&whole));
         assert!(holds(&clear_of_poles(&base, &whole, false)));
     }
+
+    /// Row `PF6442`: the bound reads at most 4096 pieces, and a net that needs one more is not
+    /// proved, though every piece of it settles at once. A flat sheet of `64 x 64` patches, each
+    /// its own piece, stands for its plane when offset; one of `65 x 64` does not.
+    #[test]
+    fn an_offsets_bound_reads_no_more_than_4096_pieces() {
+        let knots = |n: u32| {
+            let inner = (0..=n).map(f64::from);
+            let all = std::iter::once(0.0)
+                .chain(inner)
+                .chain(std::iter::once(f64::from(n)));
+            KnotVector::new(1, all.collect()).unwrap()
+        };
+        let plane = Surface::Plane(crate::Plane::new(Frame::WORLD));
+        let holds = |across: u32| {
+            let pts = (0..=across)
+                .flat_map(|i| (0..=64).map(move |j| [f64::from(i), f64::from(j), 0.0]))
+                .collect();
+            let net = Net::new(across as usize + 1, 65, pts).unwrap();
+            let n = NurbsSurface::new(knots(across), knots(64), net, None).unwrap();
+            let whole = n.domain();
+            offset_on_quadric(
+                &Surface::Nurbs(Arc::new(n)),
+                &plane,
+                &whole,
+                Length::from_mm(1.0),
+                Length::from_mm(1e-9),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        assert_eq!(holds(64), Ok(true));
+        assert_eq!(holds(65), Ok(false));
+    }
 }
