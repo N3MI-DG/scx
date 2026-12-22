@@ -291,7 +291,7 @@ fn rounds_of_2_under_prove_are_refused_at_the_united_nurbs_edge() {
                     chain: 0,
                     cause: scx_blend::CreaseError::Boolean(BooleanError::Unsupported(
                         BooleanUnsupported::Nurbs {
-                            site: NurbsSite::AfterFoot,
+                            site: NurbsSite::AfterFoot(_),
                             ..
                         }
                     )),
