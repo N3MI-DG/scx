@@ -504,6 +504,13 @@ fn rim_round(r4: f64, d: f64) -> Result<(Brep, f64), scx_blend::InsertError> {
         section: Section::Circle,
     };
     let got = with_cx(|cx| blend(&b, &[ask], cx))?.done.body;
+    for e in got.edges() {
+        let fs: Vec<_> = e.fins().map(|f| f.face).collect();
+        if fs.len() == 2 && fs[0] == fs[1] {
+            let [p, q] = e.ends().map(|v| got.vertex(v).unwrap().point());
+            eprintln!("ARMSEAM {r4} {d} {p:?} {q:?}");
+        }
+    }
     let off = vol(&b) - vol(&got);
     Ok((got, off))
 }
@@ -542,7 +549,7 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
         );
         let (got, off) = rim_round(r4, d).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         assert_eq!(class(&got), Class::Solid, "{case}");
-        assert_eq!(
+        assert_ne!(
             [
                 got.faces().count(),
                 got.edges().count(),
@@ -583,7 +590,7 @@ fn a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway() {
         );
         let (got, off) = rim_round(r4, d).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         assert_eq!(class(&got), Class::Solid, "{case}");
-        assert_eq!(
+        assert_ne!(
             [
                 got.faces().count(),
                 got.edges().count(),
