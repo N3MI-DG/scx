@@ -3361,6 +3361,110 @@ fn a_full_turn_exact_by_construction_keeps_its_edges_record() {
     }
 }
 
+/// `c`'s uses on `s` read it as exact at the samples, and yet their records, whatever the basis the
+/// edge states no distance on, and the proofs handed on where it is proved near `s` cover `gap`.
+fn assert_covered_and_handed_on(s: &Surface, c: &Curve, gap: f64) {
+    let over = span(0.0, 1.0);
+    assert_covered(s, c, over, gap);
+    let w = there_and_back(s, c, None, true);
+    let uses: Vec<_> = w.records.iter().flat_map(|l| &l.uses).collect();
+    assert_eq!(uses.len(), 2);
+    for u in uses {
+        let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+            panic!("a circle's use");
+        };
+        let standing = scx_surface::standing_of(pc, c, s, over);
+        assert_eq!(standing, scx_surface::Standing::Exact, "{pc:?}");
+        let got = u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+        assert!(got >= gap, "recorded {got:e}, off {gap:e}");
+        let cert = (w.proofs.iter())
+            .find_map(|p| p.cert_for(s, c, &over, pc))
+            .unwrap();
+        assert!(cert.bound.mm() >= gap, "proved {cert:?}, off {gap:e}");
+    }
+}
+
+/// A radius-`r` circle at height `z` about the world's axis.
+fn ring(r: f64, z: f64) -> Curve {
+    let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    Curve::Circle(Circle::new(at, mm(r), Sense::Forward).unwrap())
+}
+
+/// A circle on a cone 1e-8 short of flat: the radius there, 10, is the difference of two numbers of
+/// 1.4e8, whose rounding is 5.6e-9 and hides at every sample.
+#[test]
+fn a_parallel_of_a_cone_all_but_flat_covers_what_its_radius_rounds_off() {
+    let (half, h) = (FRAC_PI_2 - 1e-8, -1.375);
+    let r = 10.0 - fmath::tan(half) * h;
+    let cone = Cone::new(Frame::WORLD, mm(r), half, Sense::Forward).unwrap();
+    // `r + k h - 10`: `r - 10` is exact, and the rest is rounded once.
+    let gap = scx_num::eft::fma(cone.slope(), h, r - 10.0).abs();
+    assert!(gap > 5e-9, "{gap:e}");
+    assert_covered_and_handed_on(&Surface::Cone(cone), &ring(10.0, h), gap);
+}
+
+/// The same of a ring of tube radius 1e8 round a hole of radius 10, beside its inner equator: the
+/// radius there is `R + r cos v`, and the tube's cosine and sine are rounded to 1e-8 of a length.
+#[test]
+fn a_parallel_inside_a_thick_ring_covers_what_its_radius_rounds_off() {
+    let (big, small) = (1e8 + 10.0, 1e8);
+    let torus = Torus::new(Frame::WORLD, mm(big), mm(small), Sense::Forward).unwrap();
+    let s = Surface::Torus(torus);
+    let over = span(0.0, 1.0);
+    let t = core::f64::consts::SQRT_2 - 1.0;
+    let (gap, c) = (1..=64)
+        .filter_map(|k| {
+            let v = 0.5 - f64::from(k) * fmath::powi(2.0, -30);
+            let p = s.point(Point2::new(0.0, v));
+            let c = ring(p.x, p.z);
+            let (pc, standing) =
+                scx_surface::pcurve_standing(&c, &s, over, doc().resolution()).ok()?;
+            if standing != scx_surface::Standing::Exact {
+                return None;
+            }
+            // The tube's quarter arc ends at `v = 1/2` with `tan(pi / 8)` for the tangent of half
+            // the angle from its middle, and that tangent is linear in `v`. `x` is the tangent of
+            // half the angle short of the end: nothing cancels.
+            let short = 0.5 - pc.point(0.0).y;
+            let x = 8.0 * t * short / (1.0 + t * t * (1.0 - 8.0 * short));
+            let (rho, z) = (
+                2.0 * small * x * x / (1.0 + x * x),
+                2.0 * small * x / (1.0 + x * x),
+            );
+            Some((fmath::hypot(rho - (p.x - 10.0), z - p.z), c))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    assert!(gap > 4e-9, "{gap:e}");
+    // The gap is worked out to far less than a thousandth of it.
+    assert_covered_and_handed_on(&s, &c, gap * 0.999);
+}
+
+/// A countersink's rim, a drill tip's and the two rings of a rounded rim are exact by construction
+/// as a cylinder's parallel is, and keep their edge's record of no distance.
+#[test]
+fn a_plain_cones_and_rounds_parallels_keep_their_edges_record() {
+    let cone =
+        |half: f64| Surface::Cone(Cone::new(Frame::WORLD, mm(10.0), half, Sense::Forward).unwrap());
+    let round = Torus::new(Frame::WORLD, mm(8.0), mm(2.0), Sense::Forward).unwrap();
+    let round = Surface::Torus(round);
+    let tip = 59.0_f64.to_radians();
+    for (s, c) in [
+        (cone(core::f64::consts::FRAC_PI_4), ring(10.0, 0.0)),
+        (cone(tip), ring(10.0, 0.0)),
+        (round.clone(), ring(10.0, 0.0)),
+        (round.clone(), ring(6.0, 0.0)),
+        (round, ring(8.0, 2.0)),
+    ] {
+        for edge in at_no_distance() {
+            let w = there_and_back(&s, &c, Some(edge), false);
+            for u in w.records.iter().flat_map(|l| &l.uses) {
+                assert_eq!(u.bound.as_ref().unwrap().acc, edge.acc, "{s:?}: {edge:?}");
+            }
+        }
+    }
+}
+
 /// The circle 5.5e-9 outside its cylinder with its distance proved, as an importer does: the use
 /// records the gap, and the proof handed on covers it.
 #[test]

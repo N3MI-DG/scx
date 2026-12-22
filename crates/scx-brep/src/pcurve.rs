@@ -74,8 +74,9 @@ use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
-    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex,
-    samples_bound_a_turn, spline_off_plane, spline_pcurve, standing_of, standing_rounding,
+    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
+    rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
+    spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -3015,7 +3016,8 @@ fn exact_gap(image: Image<'_>, standing: Standing, off: Length, zone: f64) -> Op
 /// ([`Standing::Exact`]) stands from it anywhere on the use, where the form's construction says
 /// so: rounding, and no search is needed. `None` for a form that does not, and where the
 /// samples' rounding is itself past a gap ([`EXACT_SHARE`]; coordinates of a kilometre and
-/// more), under which a true gap could hide.
+/// more), under which a true gap could hide, or is not all the rounding there is
+/// ([`rounding_covers_radius`]: a cone all but flat, a thick ring's inside).
 ///
 /// `pc` is the form [`pcurve_standing`] gives `curve` on `surface`. A line's ruling is affine in
 /// `t` as the line is, so the miss between them is `P + A t`, longest at an end, and the ends are
@@ -3059,7 +3061,8 @@ fn exact_throughout(image: Image<'_>, standing: Standing, zone: f64) -> Option<f
         return None;
     }
     let rounding = standing_rounding(curve, surface, over);
-    (rounding <= zone * EXACT_SHARE).then(|| round_up((4.0 + angle / 4.0) * rounding))
+    (rounding <= zone * EXACT_SHARE && rounding_covers_radius(surface, rounding))
+        .then(|| round_up((4.0 + angle / 4.0) * rounding))
 }
 
 /// The certified largest distance of a pcurve's image from its edge's curve over the whole

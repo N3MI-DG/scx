@@ -1053,6 +1053,29 @@ pub fn samples_bound_a_turn(over: Extent1d) -> bool {
     })
 }
 
+/// Whether `rounding`, a [`standing_rounding`] on `surface`, covers the sum that makes the
+/// surface's radius at a point: that rounding is of the points and their distances from the frames'
+/// origins, and a cone's `r + k v` or a torus's `R + r cos v` may be a small difference of numbers
+/// far larger than those.
+///
+/// With `S` the largest number it is of and `u` a unit of rounding, a cone's sum is rounded by
+/// `u |k v| + u S`, and the height of a ruling, `v0 + t dv`, by `2 u S`, which the slope carries
+/// into the radius. `|v|` is at most `S`, so for `|k| <= 2` that is 7 `u S` in all. A torus's sum
+/// and height are rounded as the cosine and sine of its tube are, under 10 `u r`, so 20 `u S` for
+/// `r <= 2 S` (a tube circle's own radius is `r`; a parallel round the inside of a thick ring may
+/// be far shorter). Either fits with an evaluation and a difference in the 64 of `gamma_64`: what
+/// the frames' construction and the pcurve's put the image off by is no rounding of the reading,
+/// which sees it. The other surfaces' radii are stored, and are distances of their points.
+#[must_use]
+pub fn rounding_covers_radius(surface: &Surface, rounding: f64) -> bool {
+    match surface {
+        Surface::Cone(c) => c.slope().abs() <= 2.0,
+        Surface::Torus(t) => gamma(64) * t.minor().mm() <= 2.0 * rounding,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) => true,
+        Surface::Nurbs(_) | Surface::Procedural(_) => false,
+    }
+}
+
 /// The rounding of a lifted point less the curve's: `gamma_64` of the largest number either
 /// is summed from, the points themselves, the two frames' origins and the steps from them.
 /// An evaluation, an inversion and a difference take under 32 steps on those; as many again
@@ -3403,6 +3426,37 @@ mod tests {
                     assert!(miss(t) <= 2.0 * seen + 1e-15, "[{lo}, {hi}] at {t}");
                 }
             }
+        }
+    }
+
+    /// The cones and tori whose radius is summed from numbers their points' rounding is of: a
+    /// drill's tip and a round's rings, not a cone all but flat or a thick ring's inside.
+    #[test]
+    fn a_radius_that_cancels_is_not_covered_by_its_points_rounding() {
+        let circle = |r: f64, z: f64| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let covers = |s: &Surface, c: &Curve| {
+            rounding_covers_radius(s, standing_rounding(c, s, span(0.0, 1.0)))
+        };
+        for (degrees, want) in [
+            (45.0_f64, true),
+            (-59.0, true),
+            (64.0, false),
+            (-89.9, false),
+        ] {
+            let half = degrees.to_radians();
+            let cone = Cone::new(Frame::WORLD, Length::from_mm(10.0), half, Sense::Forward);
+            let cone = Surface::Cone(cone.unwrap());
+            assert_eq!(covers(&cone, &circle(10.0, 0.0)), want, "{degrees}");
+        }
+        for (big, small, want) in [(8.0, 2.0, true), (8.0, 7.0, false)] {
+            let (major, minor) = (Length::from_mm(big), Length::from_mm(small));
+            let torus = Torus::new(Frame::WORLD, major, minor, Sense::Forward).unwrap();
+            let torus = Surface::Torus(torus);
+            assert_eq!(covers(&torus, &circle(big - small, 0.0)), want, "{small}");
+            assert!(covers(&torus, &circle(big, small)), "{small}");
         }
     }
 
