@@ -144993,11 +144993,6 @@ one (found by PF6336's audit).
   `a_cones_claim_stops_short_of_its_apex` and `a_box_from_the_cut_holds_the_side_before_it`;
   scx-nurbs-surface `one_point_exactly_allows_no_rounding`.
 
-  `a_claim_is_proved_a_rounding_past_the_end`, `a_claim_stops_where_the_end_piece_turns_back` and
-  `a_closed_nets_claim_is_proved_across_its_cut`.
-
-  `a_quarter_cylinders_claim_is_proved_past_its_end` and `a_claim_is_widened_only_where_it_is_proved`.
-
 ## PF6359 (oriented-decode-1) as built (12-21): whether a body's sides hold, in its record
 
 `Brep::sides_hold` (the body's `oriented` field) says whether its closed shells' sides were
