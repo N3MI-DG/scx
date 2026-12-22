@@ -3485,6 +3485,10 @@ pub(crate) enum CapOn {
     Held,
     /// An end face's plane (row `PF922`).
     End(EndPlane),
+    /// The plane through the vertex with this unit normal, on the side the edge runs out: a
+    /// curved end face's tangent plane, no face of the body
+    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`). A straight edge's only.
+    Tangent(Vec3),
 }
 
 /// The largest sine between a cap's normal and a flush face's ([`runout_cap`]), or the axis
@@ -4460,6 +4464,7 @@ pub(crate) fn cap_by(
             h.value.map(|m| (m, rate))
         }
         CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
+        CapOn::Tangent(m) => Some((*m, straight_rate(curve, *interval, tol)?)),
     };
     // a collapsed edge at the vertex (a sphere's pole, row PF974) has no direction the cap
     // could cut: no spoke runs along it, and it is passed over as the pin's cap edges, the
@@ -4643,7 +4648,7 @@ pub(crate) fn cap_by(
         plane: Surface::Plane(Plane::new(frame)),
         on: match on {
             CapOn::End(p) => Some(p.face),
-            CapOn::Square | CapOn::Held => None,
+            CapOn::Square | CapOn::Held | CapOn::Tangent(_) => None,
         },
         wall: None,
         sides,

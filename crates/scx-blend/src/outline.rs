@@ -102,7 +102,7 @@ use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
-use crate::on_edge::{EndCut, Reach, RolledPast, Sect, Touch, face_edges, faces_of};
+use crate::on_edge::{EndCut, RolledPast, Sect, Touch, face_edges, faces_of};
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan,
@@ -1139,21 +1139,15 @@ fn touch(
                 };
                 cuts.push((cut, (at - ends3[0]).dot(du)));
             }
-            // both ends planes square to the edge: the region ends on them as swept
-            if cuts
-                .iter()
-                .all(|(c, _)| matches!(c.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9))
-            {
+            let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
+            // both ends planes square to the edge over the whole section: the region ends on
+            // them as swept
+            if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
                 cuts.clear();
             }
-            let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
-            let mut past = 0.0_f64;
-            for (cut, _) in &cuts {
-                let Some(x) = cut.reach(du, v) else {
-                    return Ok(None);
-                };
-                past = past.max(x);
-            }
+            let Some(past) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
+                return Ok(None);
+            };
             (length, cuts, past)
         }
         Spine::Turned { .. } => (0.0, Vec::new(), 0.0),

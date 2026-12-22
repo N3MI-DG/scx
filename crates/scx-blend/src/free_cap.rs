@@ -305,7 +305,11 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 /// before, the cylinder "out of nowhere") cuts away stock below the selected edge that no face
 /// of the body bounds, changes by a jump as the last strip of a flat face beside `F` goes
 /// (a lip rounded by `h/2 - ε` keeps a strip of its top on `P`, and its end there is this
-/// ledge, the cut by that strip's plane), and limits the round to `F`'s radius. A cylinder
+/// ledge, the cut by that strip's plane), and limits the round to `F`'s radius. `P` is read
+/// square to the edge to [`corner::FLUSH`] only, and `F`'s own tangent plane leaves it by up to
+/// that times the round's width: where a rail's foot on the square cap is farther than the
+/// approximation tolerance off the tangent plane, the cap is on the tangent plane itself
+/// ([`corner::CapOn::Tangent`], row `PF6378`), a straight edge's only. A cylinder
 /// that touches `P` at one point only, or along a line that is not this side edge, is no such
 /// end: the cut by `F` holds there. The same reading for a nose of one face or of two.
 ///
@@ -334,8 +338,21 @@ pub(crate) fn on_tangent_plane(
         return Ok(None);
     };
     match tangent_class(body, v, e, c.others()) {
-        Some(junction) => {
-            let cap = corner::cap(body, plan, v, e).ok_or(end)?;
+        Some((junction, n)) => {
+            let square = corner::cap(body, plan, v, e).ok_or(end)?;
+            let tol = body.resolution().approx().mm();
+            // the feet and the vertex hold the cap's whole footprint (the section's arc bends
+            // toward the vertex), so they bound how far the two planes part over it
+            let cap = if within(
+                n,
+                square.spokes.each_ref().map(|s| s.foot - square.point),
+                tol,
+            ) {
+                square
+            } else {
+                let on = corner::CapOn::Tangent(n);
+                corner::cap_by(body, plan, v, e, corner::Next::One, on).ok_or(end)?
+            };
             let along = cap.spokes.iter().any(|s| {
                 s.next == junction && matches!(s.kind, SpokeKind::Split | SpokeKind::Whole)
             });
@@ -349,8 +366,16 @@ pub(crate) fn on_tangent_plane(
     }
 }
 
-/// The ledge's plane where the round of `e` ends at `v` on it ([`on_tangent_plane`]): through
-/// the vertex, square to the edge, given as its point and normal.
+/// Whether the plane of unit normal `n` through a round's end vertex stays within `tol` of
+/// the end's section, which its points `feet` off the vertex bound.
+pub(crate) fn within(n: Vec3, feet: [Vec3; 2], tol: f64) -> bool {
+    feet.iter().all(|f| n.dot(*f).abs() <= tol)
+}
+
+/// The ledge's plane where the round of `e` ends at `v` on it ([`on_tangent_plane`]): the end
+/// face's tangent plane along the junction, given as the vertex and the plane's unit normal
+/// into the round. It is square to the edge to [`corner::FLUSH`], not exactly: a caller that
+/// cuts square instead bounds the difference over its section ([`within`]).
 pub(crate) fn ledge_plane(
     body: &Brep,
     plan: &Plan,
@@ -361,14 +386,15 @@ pub(crate) fn ledge_plane(
     if c.blended() != [e] {
         return None;
     }
-    tangent_class(body, v, e, c.others())?;
-    Some((body.vertex(v)?.point(), leaving(body, e, v)?))
+    let (_, n) = tangent_class(body, v, e, c.others())?;
+    Some((body.vertex(v)?.point(), -n))
 }
 
 /// The side edge along which a plain end's end face is a cylinder tangent to the plane through
-/// `v` square to `e`, lying past that plane from the round ([`on_tangent_plane`]'s class);
-/// `None` where the end is not of that class.
-fn tangent_class(body: &Brep, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Option<EdgeId> {
+/// `v` square to `e` ([`corner::FLUSH`]), lying past that plane from the round
+/// ([`on_tangent_plane`]'s class), with the end face's tangent plane itself: its unit normal out
+/// past the vertex, the plane holding that side edge. `None` where the end is not of that class.
+fn tangent_class(body: &Brep, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Option<(EdgeId, Vec3)> {
     let tol = body.resolution().approx().mm();
     let (end, supports) = plain_end(body, e, others)?;
     let Surface::Cylinder(cyl) = body.face(end)?.surface() else {
@@ -384,8 +410,8 @@ fn tangent_class(body: &Brep, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Opti
     // tangent to P at the vertex, and lying past P away from the round (its axis there).
     // This is the tangent-plane cap's zero-tilt case only: t2 zzLY B rules the end law is the
     // cap on F's tangent plane along the junction at any tilt, with no FLUSH or angle
-    // selection between laws; row PF6136 replaces this comparison and the square cap of
-    // [`on_tangent_plane`] with that cap on an explicit frame (never `Cap.on` = F)
+    // selection between laws; row PF6136 replaces this comparison (the cap itself is on that
+    // plane wherever the square one is not within tolerance of it, never `Cap.on` = F)
     if unit.as_vec().cross(out).length() > corner::FLUSH || radial.dot(out) >= 0.0 {
         return None;
     }
@@ -415,7 +441,15 @@ fn tangent_class(body: &Brep, v: VertexId, e: EdgeId, others: &[EdgeId]) -> Opti
                 .is_some_and(|g| g.fins().any(|f| f.face == other))
     })?;
     let open = crate::cliff::outward_at(body, wall, point)?;
-    (leaving(body, trace, v)?.dot(open) > 0.0).then_some(junction)
+    if leaving(body, trace, v)?.dot(open).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // the tangent plane holding the junction's own line: the radial direction less its part
+    // along it, turned out past the vertex (`radial` points in, above)
+    let along = leaving(body, junction, v)?;
+    let n = -unit.as_vec();
+    let n = (n - along * n.dot(along)).normalized()?.as_vec();
+    Some((junction, if n.dot(out) < 0.0 { -n } else { n }))
 }
 
 /// Whether face `f`'s normal at `q` (on it) is proved off the line of `n`: `f` a plane, or a

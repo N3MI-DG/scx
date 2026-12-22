@@ -141644,4 +141644,12 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - Tests: scx-blend `nose_ledge.rs` (`the_round_at_and_past_the_cap_s_width_ends_on_the_ledge`, Prove and Sample;
   `a_round_rolled_past_the_cap_ends_on_the_ledge_too`), Full clean, closed forms within 1e-11; lab points `f2_30`,
   `f2_35`, `lip12_f2_28`, `lip12_f2_29`.
+- **The ledge is the nose's own tangent plane** (t2's review, 12-22). The class takes a nose tangent to the square plane
+  to 1e-9 only, and every route cut on the square one: on a block 40 m wide whose nose leans 8e-10 the round's far
+  vertex stood 2.4e-5 mm (2.4 default zones) off the tangent plane, Full clean. `ledge_plane` now gives the tangent
+  plane along the junction, and the crease trim and the kept far edge cut on it. The free cap (`r2 < w`) is on it too
+  wherever a foot on the square cap is past the approximation tolerance off it (`corner::CapOn::Tangent`); a
+  curved edge's is refused there by its end face (row PF6136). The strip is left as swept only where both end planes
+  stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
+  Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.

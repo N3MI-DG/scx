@@ -97,6 +97,11 @@ fn a_one_face_nose_ends_on_the_same_ledge() {
 
 /// The `(y, z)` outline `segs` swept along `x` from 0 to 100.
 fn swept(segs: Vec<Segment>) -> Brep {
+    swept_by(segs, 100.0)
+}
+
+/// The `(y, z)` outline `segs` swept along `x` from 0 to `len`.
+fn swept_by(segs: Vec<Segment>, len: f64) -> Brep {
     let frame = Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(1.0, 0.0, 0.0),
@@ -105,7 +110,7 @@ fn swept(segs: Vec<Segment>) -> Brep {
     .unwrap();
     with_cx(|cx| {
         let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
-        scx_make::extrude(&region, &frame, Span::new(mm(0.0), mm(100.0)), cx)
+        scx_make::extrude(&region, &frame, Span::new(mm(0.0), mm(len)), cx)
             .unwrap()
             .body
     })
@@ -368,4 +373,107 @@ fn a_round_rolled_past_the_cap_ends_on_the_ledge_too() {
     let section = r2 * w - (under(r2) - under(r2 - w));
     let want = ledge(t, h, r1, 0.0) - (40.0 - h) * section;
     assert_solid(&out, want, REL, "rolled past, r2 35");
+}
+
+/// [`arc_nosed`] a thousand times the size, the nose's centre moved `dy` along `y` and its two
+/// ends kept: the nose's tangent plane at its top line then climbs `dy / 10000` per unit of `y`.
+/// One face, or two meeting along the nose's front line as [`lip`]'s two rounds do (`split`).
+fn wide_nosed(dy: f64, split: bool) -> Brep {
+    let p = |y: f64, z: f64| Point2::new(1000.0 * y, 1000.0 * z);
+    let centre = Point2::new(10_000.0 + dy, 10_000.0);
+    let front = Point2::new(centre.x - 10_000.0, 10_000.0);
+    let mut segs = vec![
+        Segment::line(p(10.0, 0.0), p(40.0, 0.0)),
+        Segment::line(p(40.0, 0.0), p(40.0, 40.0)),
+        Segment::line(p(40.0, 40.0), p(10.0, 40.0)),
+        Segment::line(p(10.0, 40.0), p(10.0, 20.0)),
+    ];
+    if split {
+        segs.push(Segment::arc(centre, p(10.0, 20.0), front, Sense::Forward));
+        segs.push(Segment::arc(centre, front, p(10.0, 0.0), Sense::Forward));
+    } else {
+        segs.push(Segment::arc(
+            centre,
+            p(10.0, 20.0),
+            p(10.0, 0.0),
+            Sense::Forward,
+        ));
+    }
+    swept_by(segs, 100_000.0)
+}
+
+/// PF6378 (t2 1221zzUT): the ledge is the nose's own tangent plane, not the plane square to the
+/// edge. The nose's tangent plane at its top line is square to the edge to 8e-10 only, which
+/// the end's class allows, and on a block 40 m wide it stands 2.4e-5 mm off the square one at
+/// the round's far vertex, two and a half default zones: a round cut square there checks Full
+/// clean and is wrong. The far vertex is on the tangent plane, `z = 20000 + slope (y - 10000)`,
+/// on every route (short of the end cap's width, at it, past it with the far edge kept, and
+/// rolled past), for both signs, and at `z = 20000` with no slope. The nose of one face is
+/// t2's body; its round short of the cap's width is row PF6137's seam refusal, at any slope.
+#[test]
+fn a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane() {
+    let mut off = Vec::new();
+    // the centre moved by a whole number of its spacing at 10000, so the slope is exact
+    for (dy, split) in [8e-6, -8e-6, 0.0]
+        .into_iter()
+        .flat_map(|dy| [(dy, false), (dy, true)])
+    {
+        let moved = (10_000.0 + dy) - 10_000.0;
+        let slope = moved / 10_000.0;
+        let base = wide_nosed(dy, split);
+        for (r2, law) in [
+            (20_000.0, EdgeOverflow::KeepEdges),
+            (30_000.0, EdgeOverflow::KeepEdges),
+            (35_000.0, EdgeOverflow::KeepEdges),
+            (35_000.0, EdgeOverflow::RollPast),
+        ] {
+            if !split && r2 < 30_000.0 {
+                continue;
+            }
+            let what = format!("dy {dy} two faces {split} r2 {r2} {law:?}");
+            let ask = BlendAsk {
+                edges: vec![edge_at(&base, [100_000.0, 10_000.0, 30_000.0])],
+                size: Size::Radius(mm(r2)),
+                section: Section::Circle,
+            };
+            let opts = BlendOptions {
+                edge_overflow: law,
+                ..BlendOptions::default()
+            };
+            let out = match with_cx(|cx| blend_with(&base, &[ask], &opts, cx)) {
+                Ok(m) => m.done.body,
+                Err(e) => {
+                    off.push(format!("{what}: refused, {e}"));
+                    continue;
+                }
+            };
+            let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+            if !found.is_clean() {
+                off.push(format!("{what}: {found:?}"));
+            }
+            // the ledge's vertices: those about its height off the nose's top line
+            let far = (10_000.0 + r2).min(40_000.0);
+            let mut seen = 0;
+            for p in out.vertices().map(scx_brep::Vertex::point) {
+                if (p.z - 20_000.0).abs() > 1.0 || p.y < 10_001.0 {
+                    continue;
+                }
+                let want = 20_000.0 + slope * (p.y - 10_000.0);
+                if (p.y - far).abs() >= 1e-6 || (p.z - want).abs() >= 1e-6 {
+                    off.push(format!(
+                        "{what}: y {:.9} z {:.9}, want {far} {want:.9}",
+                        p.y, p.z
+                    ));
+                }
+                seen += 1;
+            }
+            // rolled past, the back face cuts the round before the cap's far edge: the ledge
+            // keeps that corner and gains the cut's
+            let most = if law == EdgeOverflow::RollPast { 2 } else { 1 };
+            if seen != most {
+                off.push(format!("{what}: {seen} far vertices"));
+            }
+        }
+    }
+    assert!(off.is_empty(), "off the ledge: {off:#?}");
 }
