@@ -143236,7 +143236,8 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
   middle of an arc 0.018 mm long and 2.1e-5 high.
 - Every joint belongs to a piece now. A piece reports an end whose value is 0, and a place inside where its ends differ in sign. If neither
   piece reports the joint, their values there are not 0; where the two differ in sign, the joint itself is the place, and it is added.
-  Where they agree nothing was missed. The joint is not added always: within 1e-12 of the nearest distance the lower parameter wins, and a
+  This recovers only the sign change lost between the two rounded pieces: equal signs there do not rule out a close pair of roots, and
+  `bernstein_roots` can answer an interval's ends when isolation runs out. The joint is not added always: within 1e-12 of the nearest distance the lower parameter wins, and a
   joint just before the true place would take its answer.
 - The pin samples 64 places and refines: on the same arc, held as its conic, it answers 0.5 and a distance of 1e-17 (pin 54472e42f5).
 - Tests: scx-planar `general_segments.rs` `a_point_nearest_at_the_joint_of_two_pieces_is_found`: that arc both ways round, and every joint

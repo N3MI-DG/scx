@@ -151,6 +151,7 @@ fn polynomial_stationary(controls: &[Point2], p: Point2) -> Option<Vec<f64>> {
 /// strictly inside a piece whose ends differ in sign. The two pieces that meet at a joint round the
 /// one value there each its own way, so a zero within that rounding of the joint may lie outside
 /// both. The two values then differ in sign, and the joint itself is the place.
+/// Only that lost sign change is recovered: equal signs do not rule out a close pair of roots.
 fn ellipse_stationary(d: Vec2, major: Vec2, ratio: f64, from: f64, sweep: f64) -> Option<Vec<f64>> {
     if sweep == 0.0 || !sweep.is_finite() {
         return None;
