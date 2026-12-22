@@ -170,7 +170,7 @@ point round_1_off_1e_4
   expect ahead
 
 point round_1_off_1e_4_nurbs
-  note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 6e-7. The twin refuses blend_via_setback (PF6017).
+  note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 6e-7.
   mode sample
   param blend round
   param edges concave
@@ -178,9 +178,7 @@ point round_1_off_1e_4_nurbs
   param off 0.0001
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the twin's NURBS images are exact over the domains used (the cube faces' planes, the edges' straight lines), so its join, picks and setbacks are the analytic input's, and scx builds the analytic input (round_1_off_1e_4, PF5999): the shape exists, and a refusal of the images is no answer
+  expect ahead
 
 point round_1_off_1e_3
   note Rounded 1, turned 1e-3 deg (the crossings apart, 32 faces): scx refuses blend_unrolled (PF6000); the pin refuses too; expected to build.

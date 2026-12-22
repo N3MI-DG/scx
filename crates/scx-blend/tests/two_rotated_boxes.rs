@@ -429,8 +429,49 @@ fn the_half_size_inside_rounds_on_the_nurbs_twin_are_the_planes() {
 
 #[test]
 fn the_inside_rounds_on_the_turned_nurbs_twins_are_the_planes() {
-    for off in [1e-6, -2.96e-5, 1e-4] {
+    for off in [1e-6, -2.96e-5, 1e-4, -1e-4] {
         twin_as_analytic(off, 1.0, false, Proofs::Sample, true);
+    }
+}
+
+/// Turned 1e-4 degrees off, an inside round's rail crosses the sharp edge beside it a true
+/// 2.87e-7 mm ahead of the vertex, where its ball's other contact lies past that face's end;
+/// turned the other way it crosses behind. The round's least is set by its other face: on the
+/// twin it is the planes' at each corner, at both signs.
+#[test]
+fn a_rail_crossing_just_ahead_of_the_vertex_keeps_the_planes_least_setbacks() {
+    use scx_blend::least_setback;
+    use scx_num::budget::{Budget, Stop};
+    let tol = Document::default().resolution().approx();
+    for off in [1e-4, -1e-4] {
+        let body = joined(exact_deg() + off);
+        let asks = [BlendAsk {
+            edges: INSIDE.iter().map(|p| edge_at(&body, *p)).collect(),
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }];
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let leasts = |b: &Brep| -> Vec<f64> {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let plan = scx_blend::plan(b, &asks, tol, &mut budget, &stop).unwrap();
+            plan.corners()
+                .iter()
+                .map(|c| {
+                    least_setback(b, &plan, &asks, c, &mut budget, &stop)
+                        .unwrap_or_else(|e| panic!("off {off:e}: {e:?}"))
+                        .length
+                        .mm()
+                })
+                .collect()
+        };
+        let (planes, nets) = (leasts(&body), leasts(&twin));
+        assert!(!planes.is_empty() && planes.len() == nets.len());
+        for (a, b) in planes.iter().zip(&nets) {
+            assert!(
+                *a > 0.0 && (a - b).abs() <= 2e-3 * tol.mm(),
+                "off {off:e}: {a}, {b}"
+            );
+        }
     }
 }
 

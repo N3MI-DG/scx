@@ -522,3 +522,74 @@ fn a_tie_reads_the_same_in_either_order_of_its_faces() {
         }
     }
 }
+
+/// A crossing is ahead, behind, or not told from either within what the pair's edges leave
+/// open: then it claims as far as it may lie, and is never dropped.
+#[test]
+fn a_crossing_near_its_edge_s_start_claims_as_far_as_it_may_lie() {
+    // the turned boxes' own, 1e-4 degrees off: 2.87e-7 ahead, known to a thousandth of `tol`
+    assert_eq!(ahead(2.87e-7, 1e-3 * tol()), Ahead::Yes);
+    assert_eq!(ahead(-2.87e-7, 1e-3 * tol()), Ahead::Behind);
+    assert_eq!(ahead(1.0, 3.0), Ahead::Within(4.0));
+    assert_eq!(ahead(-1.0, 3.0), Ahead::Within(2.0));
+    assert_eq!(ahead(0.0, 0.0), Ahead::Within(0.0));
+    // edges in one line leave their crossing anywhere
+    let same = sine_between([Vec3::new(1.0, 0.0, 0.0); 2]);
+    assert_eq!(ahead(1.0, 1e-9 / same), Ahead::Unresolved);
+    // two lines started a hair either side of x and turned 15 degrees towards it cross at
+    // `hair / sin 15` along each, within twice the hair over the sine of the 30 between them
+    let hair = 1e-6;
+    let turn = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.0)
+    };
+    let sine = sine_between([turn(15.0), turn(-15.0)]);
+    let along = hair / scx_num::fmath::sin(15.0_f64.to_radians());
+    assert!(along > 2.0 * hair && along < 2.0 * hair / sine);
+}
+
+/// Three rounds of 1e-3 at a block's corner, on its NURBS twin: each crossing lies 1e-3 along
+/// both of its rounds. An edge that starts 6e-4 off the vertex leaves the crossing of the two
+/// others, short as it is, where it was, and only its own are less well known.
+#[test]
+fn an_edge_that_misses_the_vertex_changes_no_other_pair_s_claim() {
+    let doc = Document::default();
+    let body = scx_bodyq::nurbs_twin(&block(), &[]).unwrap().body;
+    let v = body.vertices().next().unwrap().id();
+    let edges: Vec<EdgeId> = (body.edges())
+        .filter(|e| e.ends().contains(&v))
+        .map(Edge::id)
+        .collect();
+    let r = 1e-3;
+    let asks = [BlendAsk {
+        edges,
+        size: crate::Size::Radius(Length::from_mm(r)),
+        section: scx_surface::blend::Section::Circle,
+    }];
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let plan = crate::plan(&body, &asks, doc.resolution().approx(), &mut budget, &stop).unwrap();
+    let corner = plan.corners().iter().find(|c| c.vertex() == v).unwrap();
+    let mut net = net(&body, &plan, &asks, corner, &mut budget, &stop).unwrap();
+    let before = net.least(&mut budget, &stop).unwrap();
+    assert_eq!(before.len(), 3);
+    for l in &before {
+        assert!((l - r).abs() <= 1e-3 * tol(), "{before:?}");
+    }
+    // the third edge moved across itself, along the first
+    let along = net.parts.rounds[0].first().1.normalized().unwrap().as_vec();
+    let third = &mut net.parts.rounds[2];
+    let shift = scx_num::math::Affine::translation(along * 6e-4);
+    third.curve = third.curve.transformed(&shift).unwrap().0;
+    let shared = net
+        .sides
+        .iter()
+        .enumerate()
+        .find(|(i, _)| !net.parts.rounds[2].faces.contains(i));
+    assert!(shared.is_some(), "the first two rounds' own face");
+    let after = net.least(&mut budget, &stop).unwrap();
+    for k in 0..3 {
+        // its own crossings are ahead by more than the 6e-4 they are known to
+        assert!((after[k] - r).abs() <= 1e-3 * tol(), "{after:?}");
+    }
+    assert_eq!(after[..2], before[..2]);
+}

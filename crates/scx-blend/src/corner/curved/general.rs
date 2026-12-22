@@ -30,14 +30,16 @@
 //! ahead on: the two centres agree; every foot lies in its surface's domain, the crossing on
 //! its face, trimmed ([`scx_bodyq::point_on_face`]), and the ball's other contact on its face
 //! where the round's least is taken (at the nearer of its two crossings that contact may lie
-//! past the other face's edge, the rail not being on the face yet); each of the ball's faces is at the radius
+//! past the other face's edge, or past the end of its net, the rail not being on the face yet:
+//! such a crossing is taken only where the other is resolved farther on); each of the ball's faces is at the radius
 //! from its centre and no nearer (the certified nearest point, [`Surface::invert`], so a fold
 //! or a far sheet of a face that comes nearer is refused, not read as a contact), held to
 //! that round's own radius, never the corner's largest. Where a rail meets an edge left
 //! sharp, the point lies on that edge between its ends. Each ball's centre has a station on
 //! its round's edge ([`super::Round::station`], the pin's `along_edge`, an arc length, the
 //! centre in the plane square to the edge there), and a round's least is the farther of its
-//! two faces'.
+//! two faces'. Whether a crossing lies ahead is read from the pair's own two edges ([`ahead`]):
+//! one within what they and the solve leave open claims as far as it may lie.
 //!
 //! **The section** (slice 2, [`ends`]). At the setback `d` chosen along a round's edge
 //! (the least, the far end's claim, the default and the room as beside quadrics) the ball's
@@ -424,6 +426,43 @@ impl Side {
     }
 }
 
+/// Where a crossing lies along a round's edge from the edge's own start ([`ahead`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ahead {
+    /// Ahead: it claims its station of the round.
+    Yes,
+    /// Behind: it claims nothing.
+    Behind,
+    /// Not told from behind, and no farther ahead than this.
+    Within(f64),
+    /// How well it is known is not known.
+    Unresolved,
+}
+
+/// Which side of a round's own start a crossing `along` its edge lies, known to `slack`.
+///
+/// `slack` is what two lines' crossing moves by along either where each line moves by a part
+/// of `apart` across itself: `apart` over the sine of their angle, `apart` how far the pair's
+/// two edges miss the vertex a join merged them at, and the solve's own accuracy with it.
+/// It is only an accuracy: a crossing that cannot be told from behind is not dropped, it
+/// claims as far as it may lie.
+fn ahead(along: f64, slack: f64) -> Ahead {
+    if !(along.is_finite() && slack.is_finite() && slack >= 0.0) {
+        Ahead::Unresolved
+    } else if along > slack {
+        Ahead::Yes
+    } else if along < -slack {
+        Ahead::Behind
+    } else {
+        Ahead::Within(along + slack)
+    }
+}
+
+/// The sine of the angle between two directions; not a number where one has no length.
+fn sine_between([a, b]: [Vec3; 2]) -> f64 {
+    a.cross(b).length() / (a.length() * b.length())
+}
+
 /// Checks that a ball of radius `r` with the unit contact normals `n` has a path, square to
 /// both, whose direction is known to `tol` over `r` and runs one way along the unit `along`;
 /// `stray` is about how far the two normals may be out together.
@@ -652,18 +691,11 @@ impl Net<'_> {
             vertex: self.vertex,
         };
         let mut least = vec![0.0_f64; parts.rounds.len()];
-        // how far the edges miss the vertex, twice (coordinates are the vertex's): two edges a
-        // join merged at one vertex, though they pass each other, cross ahead by up to that
-        let stray = parts.rounds.iter().fold(0.0_f64, |m, r| {
-            let side = if r.forward {
-                Approach::Above
-            } else {
-                Approach::Below
-            };
-            m.max(2.0 * r.curve.jet::<1>(r.start(), side).point.to_vec().length())
-        });
         // the ball's contact with the round's other face where its least is taken
         let mut contact: Vec<Option<(FaceId, &Side, Vec3)>> = vec![None; parts.rounds.len()];
+        // a round's crossings whose ball's other contact lies past its face's net: the round,
+        // how far along its edge, and the refusal should its least not come from farther on
+        let mut nearer: Vec<(usize, f64, SetbackError)> = Vec::new();
         for (i, side) in sides.iter().enumerate() {
             stop.check().map_err(|_| SetbackError::Stopped)?;
             let miss = |why| SetbackError::NoCrossing { face: side.id, why };
@@ -747,21 +779,36 @@ impl Net<'_> {
             // a crossing behind the vertex along a round's edge claims nothing of it (as
             // `clearing`'s least is at least zero): a face whose rounds' crossings both lie
             // behind adds nothing, and its feet (on the faces continued past the vertex) are
-            // not read; one within the station's own accuracy of the vertex, or what the edges miss it
-            // by, claims nothing either
-            let ahead = |r: &super::Round, c: Vec3| {
-                let side = if r.forward {
-                    Approach::Above
-                } else {
-                    Approach::Below
-                };
-                let j = r.curve.jet::<1>(r.start(), side);
-                let [d] = j.d;
-                let d = if r.forward { d } else { -d };
-                let along = (c - j.point.to_vec()).dot(d);
-                r.radius > 0.0 && along > (1e-3 * tol + stray) * d.length()
+            // not read. Decided from this pair's own edges alone ([`ahead`])
+            let apart = [ra, rb].map(|r| r.first().0.length()).iter().sum::<f64>();
+            let sine = {
+                let [(_, da), (_, db)] = [ra, rb].map(|r| r.first());
+                // at the vertex the edges' angle; at the crossing the balls' paths', the rails'
+                // own where the faces bend
+                let paths = [pi.n.cross(pa.n), pi.n.cross(pb.n)];
+                sine_between([da, db]).min(sine_between(paths))
             };
-            let counts = [ahead(ra, ca), ahead(rb, cb)];
+            let slack = 1e-3 * tol + (apart + target) / sine;
+            let claims = [(ka, ra, ca), (kb, rb, cb)].map(|(k, r, c)| {
+                let (at, d) = r.first();
+                (k, r.radius > 0.0, (c - at).dot(d) / d.length())
+            });
+            let mut counts = [false; 2];
+            for (counts, (k, rounded, along)) in counts.iter_mut().zip(claims) {
+                if !rounded {
+                    continue;
+                }
+                match ahead(along, slack) {
+                    Ahead::Yes => *counts = true,
+                    Ahead::Behind => {}
+                    // the round is held clear of as far as the crossing may lie
+                    Ahead::Within(reach) => {
+                        let slot = least.get_mut(k).ok_or(not_ring)?;
+                        *slot = slot.max(reach);
+                    }
+                    Ahead::Unresolved => return Err(miss(CrossingMiss::Unresolved)),
+                }
+            }
             if counts == [false; 2] {
                 continue;
             }
@@ -783,15 +830,15 @@ impl Net<'_> {
                 if !counts {
                     continue;
                 }
-                if !f.holds(foot, tol) {
-                    return Err(miss(CrossingMiss::OffDomain));
-                }
                 if !(off.length() <= tol) {
                     return Err(miss(CrossingMiss::NotFound));
                 }
                 // the feet found are the ball's contacts, not a fold's or a far sheet's
                 side.touches(here, &pi, c, r.radius, tol, &miss, budget, stop)?;
-                f.touches(foot, &p, c, r.radius, tol, &miss, budget, stop)?;
+                let held = f.holds(foot, tol);
+                if held {
+                    f.touches(foot, &p, c, r.radius, tol, &miss, budget, stop)?;
+                }
                 let d = match r.station(Point3::ORIGIN + c, tol) {
                     Along::At(d) => d,
                     Along::PastEnd => return Err(SetbackError::NoSetback { edge: r.edge }),
@@ -799,6 +846,12 @@ impl Net<'_> {
                         return Err(miss(CrossingMiss::NoStation));
                     }
                 };
+                // past the net's end: the ball is not on that face yet, and nothing is read of
+                // the net there. It may only be the nearer of the round's two crossings (below)
+                if !held {
+                    nearer.push((k, d, miss(CrossingMiss::OffDomain)));
+                    continue;
+                }
                 let slot = least.get_mut(k).ok_or(not_ring)?;
                 if d > *slot {
                     *slot = d;
@@ -806,6 +859,13 @@ impl Net<'_> {
                         *at = Some((side.id, f, p.p));
                     }
                 }
+            }
+        }
+        // the crossings past a net's end claim nothing where the round's least is farther on, by
+        // more than the points are told apart by; else that least is not known
+        for (k, d, off) in nearer {
+            if !(least.get(k).is_some_and(|l| *l > d + tol)) {
+                return Err(off);
             }
         }
         // a round clears the corner at the farther of its two faces' crossings: there its

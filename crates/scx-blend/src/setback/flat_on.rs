@@ -46,10 +46,25 @@ use scx_surface::{PcurveAim, PcurveFitError, Surface, spline_pcurve};
 /// patch's joins' own depth).
 const MAX_DEPTH: u32 = 10;
 
-/// A relative rounding above every one counted by hand here: a clamped span's points after its
-/// knots' insertions (three roundings each, at most the degree of them at either end), the map
-/// into a cell, a unit normal.
+/// A relative rounding above every one counted by hand here: the map into a cell, a unit
+/// normal, and one level of knot insertion ([`cut_error`]).
 const ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// The bound of a span's coefficients' distance from the exact ones, cut out of controls no
+/// larger than `largest` by knot insertion in directions of the degrees `degrees`.
+///
+/// Each new control is `(1 - a) P + a Q` of two earlier ones with `a` in `[0, 1]`: it passes on
+/// no more than their own error, and adds its own roundings (the factor's three, its
+/// complement's, two products' and a sum's, on terms no larger than `largest`), under
+/// [`ROUNDING`] of `largest`. A span takes at most the degree of such levels at each of its two
+/// ends. The error is of the size of the controls cut, not of the coefficients left, which
+/// may be small by cancelling; one level more is for a rational net's products with its weights.
+pub(crate) fn cut_error(largest: f64, degrees: impl IntoIterator<Item = usize>) -> f64 {
+    let levels = degrees.into_iter().fold(1, |n, d| n + 2 * d);
+    #[allow(clippy::cast_precision_loss)] // a few degrees
+    let levels = levels as f64;
+    ROUNDING * levels * largest
+}
 
 /// A flat edge proved on a face ([`flat_on`]).
 #[derive(Debug, Clone)]
@@ -143,6 +158,13 @@ pub(crate) fn flat_on(
         _ => FlatMiss::OffFace,
     })?;
     let spans = bezier_spans(&fit.pcurve).ok_or(FlatMiss::Unproved)?;
+    let degree = fit.pcurve.degree();
+    let largest = |k: usize| {
+        let all = fit.pcurve.points().iter();
+        all.filter_map(|c| c.get(k))
+            .fold(0.0_f64, |m, x| m.max(x.abs()))
+    };
+    let cut = [0, 1].map(|k| cut_error(largest(k), [degree]));
     let cells = Cells::new(net);
     let mut pieces = Vec::with_capacity(spans.len());
     for span in spans.iter().rev() {
@@ -152,12 +174,9 @@ pub(crate) fn flat_on(
                 .iter()
                 .map(|(h, _)| h.get(k).copied())
                 .collect::<Option<Vec<f64>>>()?;
-            let big = c.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
             let f = Bernstein2::new(0, c.len().checked_sub(1)?, c).ok()?;
-            Some(Bounded {
-                f,
-                err: ROUNDING * big,
-            })
+            let err = *cut.get(k)?;
+            Some(Bounded { f, err })
         };
         let (Some(u), Some(v)) = (axis(0), axis(1)) else {
             return Err(FlatMiss::Unproved);
@@ -174,15 +193,22 @@ pub(crate) fn flat_on(
     }
     let mut turn = 0.0_f64;
     while let Some((uv, depth)) = pieces.pop() {
-        budget.charge(1).map_err(FlatMiss::Exhausted)?;
-        if stop.is_set() {
-            return Err(FlatMiss::Stopped);
-        }
         let mut held = Some(0.0_f64);
+        // every cell the piece meets, each one paid for before it is made
         for cell in cells.meeting(&uv) {
-            let along = Along::new(net, &cell, &uv).ok_or(FlatMiss::Unproved)?;
-            let bound = along.turn(normal, ahead).filter(|a| *a <= most);
+            budget.charge(1).map_err(FlatMiss::Exhausted)?;
+            if stop.is_set() {
+                return Err(FlatMiss::Stopped);
+            }
+            let bound = Along::new(net, &cells, &cell, &uv)
+                .ok_or(FlatMiss::Unproved)?
+                .turn(normal, ahead)
+                .filter(|a| *a <= most);
             held = held.zip(bound).map(|(a, b)| a.max(b));
+            // one cell not held halves the piece whatever the others say
+            if held.is_none() {
+                break;
+            }
         }
         if let Some(a) = held {
             turn = turn.max(a);
@@ -240,6 +266,9 @@ pub(crate) fn normal_inside(surface: &Surface, uv: Point2) -> Option<Vec3> {
 struct Cells {
     u: Vec<f64>,
     v: Vec<f64>,
+    /// The bound of a cell's homogeneous coordinates' and weights' distance from the exact
+    /// ones ([`cut_error`]).
+    errs: [f64; 4],
 }
 
 impl Cells {
@@ -253,33 +282,45 @@ impl Cells {
             c.dedup();
             c
         };
+        let degrees = [ParamAxis::U, ParamAxis::V].map(|a| net.degree(a));
+        let largest = |k: usize| {
+            let weights = net.weights().map(scx_nurbs_surface::Net::points);
+            let points = net.points().points().iter().enumerate();
+            points.fold(0.0_f64, |m, (i, c)| {
+                let w = weights.map_or(1.0, |w| w.get(i).copied().unwrap_or(f64::NAN));
+                // the fourth is the weight itself; a NaN would be a net of unequal counts
+                let x = (c.get(k).copied().unwrap_or(1.0) * w).abs();
+                if x.is_nan() { f64::INFINITY } else { m.max(x) }
+            })
+        };
         Self {
             u: cuts(ParamAxis::U, d.x_min(), d.x_max()),
             v: cuts(ParamAxis::V, d.y_min(), d.y_max()),
+            errs: [0, 1, 2, 3].map(|k| cut_error(largest(k), degrees)),
         }
     }
 
     /// The cells the hull of `uv` meets, one a knot line apart on either side taken in too;
-    /// an end cell continued past the domain.
-    fn meeting(&self, uv: &[Bounded; 2]) -> Vec<Extent2d> {
-        let of = |cuts: &[f64], x: &Bounded| -> Vec<[f64; 2]> {
+    /// an end cell continued past the domain. Made one at a time, as they are asked for: the
+    /// knots meet in a run on each axis, found without the cells between them.
+    fn meeting(&self, uv: &[Bounded; 2]) -> impl Iterator<Item = Extent2d> + '_ {
+        // the run of spans `x` meets
+        let of = |cuts: &[f64], x: &Bounded| -> core::ops::Range<usize> {
             let (lo, hi) = (x.f.min_coefficient() - x.err, x.f.max_coefficient() + x.err);
-            let last = cuts.len().saturating_sub(2);
-            cuts.windows(2)
-                .enumerate()
-                .filter_map(|(k, w)| {
-                    let &[a, b] = w else { return None };
-                    ((k == 0 || a <= hi) && (k == last || lo <= b)).then_some([a, b])
-                })
-                .collect()
+            let spans = cuts.len().saturating_sub(1);
+            // the span `[c_k, c_(k+1)]` is met where `c_k <= hi` and `lo <= c_(k+1)`
+            let first = cuts.partition_point(|c| *c < lo).saturating_sub(1);
+            let last = cuts.partition_point(|c| *c <= hi);
+            first.min(spans.saturating_sub(1))..last.max(1).min(spans)
         };
         let [u, v] = uv;
-        let vs = of(&self.v, v);
-        of(&self.u, u)
-            .into_iter()
-            .flat_map(|[a, b]| vs.iter().map(move |&[c, d]| (a, c, b, d)))
-            .filter_map(|(a, c, b, d)| Extent2d::from_bounds(a, c, b, d))
-            .collect()
+        let (us, vs) = (of(&self.u, u), of(&self.v, v));
+        let span = |cuts: &[f64], k: usize| Some((*cuts.get(k)?, *cuts.get(k + 1)?));
+        us.flat_map(move |i| vs.clone().map(move |j| (i, j)))
+            .filter_map(move |(i, j)| {
+                let ((a, b), (c, d)) = (span(&self.u, i)?, span(&self.v, j)?);
+                Extent2d::from_bounds(a, c, b, d)
+            })
     }
 }
 
@@ -292,7 +333,12 @@ struct Along {
 }
 
 impl Along {
-    fn new(net: &NurbsSurface<3>, cell: &Extent2d, uv: &[Bounded; 2]) -> Option<Self> {
+    fn new(
+        net: &NurbsSurface<3>,
+        cells: &Cells,
+        cell: &Extent2d,
+        uv: &[Bounded; 2],
+    ) -> Option<Self> {
         let form = net.bernstein_over(cell).ok()?;
         // the pcurve in the cell's own [0, 1]
         let local = |x: &Bounded, lo: f64, hi: f64| -> Option<Bounded> {
@@ -308,12 +354,15 @@ impl Along {
         let [cx, cy, cz] = form.coordinates() else {
             return None;
         };
-        let point = maps.each([cx, cy, cz], |c| c)?;
-        let mut du = maps.each([cx, cy, cz], |c| c.deriv_u())?;
-        let mut dv = maps.each([cx, cy, cz], |c| c.deriv_v())?;
+        let [ex, ey, ez, ew] = cells.errs;
+        let cut = |f: &Bernstein2, err: f64| Bounded { f: f.clone(), err };
+        let c = [cut(cx, ex), cut(cy, ey), cut(cz, ez)];
+        let point = maps.each(&c, Bounded::clone)?;
+        let mut du = maps.each(&c, Bounded::deriv_u)?;
+        let mut dv = maps.each(&c, Bounded::deriv_v)?;
         if let Some(w) = form.weight() {
             // `A_u w - A w_u`, `w²` times the partial
-            let w = Bounded::exact(w.clone());
+            let w = cut(w, ew);
             let (wt, wu, wv) = (
                 maps.compose(&w)?,
                 maps.compose(&w.deriv_u())?,
@@ -434,8 +483,8 @@ impl Maps {
     }
 
     /// Three forms, each first put through `of`, along the piece.
-    fn each(&self, c: [&Bernstein2; 3], of: impl Fn(Bounded) -> Bounded) -> Option<Bounded3> {
-        let [x, y, z] = c.map(|c| self.compose(&of(Bounded::exact(c.clone()))));
+    fn each(&self, c: &[Bounded; 3], of: impl Fn(&Bounded) -> Bounded) -> Option<Bounded3> {
+        let [x, y, z] = c.each_ref().map(|c| self.compose(&of(c)));
         Some(Poly3::new(x?, y?, z?))
     }
 }

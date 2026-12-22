@@ -1596,15 +1596,21 @@ pub(crate) fn spring(
     let s = r.dot(a) + t * c;
     let x = p - a * s;
     let room = 1e-12 * scale.max(1.0);
-    let met = (x - (q - b * t)).length() <= 1e-9 * scale.max(1.0);
+    let apart = (x - (q - b * t)).length();
     // the rails' tangents pass each other: no flat edge joins the ends, whatever the setback
-    if !met {
+    if !(apart <= 1e-9 * scale.max(1.0)) {
         return Err(HoleError::Spring {
             face,
             why: SpringWhy::FlatOffFace,
         });
     }
     if !(s > room && t > room) {
+        return Err(pinched);
+    }
+    // `x` is on the first rail's tangent: at `q` the edge leaves the second's by at most
+    // `apart` over its own handle, and `x` read off the second by as much over the first's. A
+    // handle too short to hold its rail's direction is a collapsed one
+    if !(apart <= scx_make::G1_ANGLE * s.min(t)) {
         return Err(pinched);
     }
     // B(u) = p + 2u D + u² A, D = X - p, A = p - 2X + q; its vertex at u0 = -D.A / |A|², and

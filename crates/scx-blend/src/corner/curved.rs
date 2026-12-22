@@ -396,6 +396,19 @@ impl Round {
         (2.0 * UNIT * about.to_vec().length(), about, 8.0 * UNIT)
     }
 
+    /// Its edge's start at the vertex and the direction it leaves in, as the curve's parameter
+    /// runs.
+    fn first(&self) -> (Vec3, Vec3) {
+        let side = if self.forward {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let j = self.curve.jet::<1>(self.start(), side);
+        let [d] = j.d;
+        (j.point.to_vec(), if self.forward { d } else { -d })
+    }
+
     /// Where along the edge from the vertex the plane square to it holds `target`: Newton from
     /// the vertex (the pin's `along_edge`), at most [`STEPS`] steps, each held between the last
     /// point found short of `target` and the first found past it (their middle where Newton

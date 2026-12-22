@@ -146862,10 +146862,17 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   equations; a face's corner is read with the net's normal at the vertex; the clearance to a rounded far edge on a net is
   measured to the hull of the edge and of the net over the rail's certified uv boxes, seen along the proved normal.
 - The insert fits a fill's edge on the NURBS face beside it within the body's tolerance and records the bound on the use.
-- Two edges a join merged at one vertex miss each other: a rails' crossing no further ahead than twice that miss claims
-  nothing. Open: at 1e-4 degrees the inside rounds of the turned boxes' twin are still refused (`blend_via_setback`).
-- Results: the two rotated boxes' twins, rounds inside (r 1, also under Prove; r 0.5; the turn off by 1e-6 and -2.96e-5
-  degrees), outside, and all 64 edges (r 1; r 0.87 off by -1e-4), have the planes' face counts and volumes within the
+- A crossing of two rails is ahead of the vertex, behind it, or not told from either, from the pair's own two edges: known to
+  what the two miss the vertex by over the sine of their angle (the smaller of the edges' and of the balls' paths there), and
+  the solve's accuracy. One not told claims as far as it may lie; none is dropped.
+- A round crosses the rails on its two faces at two places, and its least setback is the farther. At the nearer one the ball's
+  other contact may lie past the end of that face's net, where a plane goes on: that crossing claims nothing, and is taken only
+  where the other is farther by more than the tolerance. The turned boxes' twin 1e-4 degrees off: a rail crosses the sharp
+  edge beside it 2.87e-7 mm ahead (0.414 times the cosine of the angle, 6.9e-7), its other contact 0.29 mm past the net.
+- The rounding of a net's cells is counted from the controls they are cut out of, not from their own size. A rail's box that leaves
+  a net whose ends may meet is not placed on it, and the clearance is refused.
+- Results: the two rotated boxes' twins, rounds inside (r 1, also under Prove; r 0.5; the turn off by 1e-6, -2.96e-5 and
+  1e-4 either way), outside, and all 64 edges (r 1; r 0.87 off by -1e-4), have the planes' face counts and volumes within the
   resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
 - Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
   first; a setback asked at an Auto turn on nets is not honoured.
