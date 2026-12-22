@@ -142608,3 +142608,38 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   the volume is at most 6.2e-8 off, with 9.0e-8 or more stated.
 - sampled: none. retries: none. slow-downs: a ball cut through its poles 2.845M to 2.877M instructions (+1.1%), a ball
   less a corner +0.16%; blocks and drilled blocks within 0.3%. The strip at one zone about z 333M to 185M.
+
+## PF6570 as built (12-22): a thickened sheet whose sweep is not decided is owed, not refused
+
+- `sweep::one_to_one` answers one to one, met or undecided. Prove read a search ended at its bounds
+  as a sheet that meets itself (`TopologyChanges`). Now it builds and owes `ThickenSweep`, as Sample
+  does. The loft of `offset_runaway_fit.rs` (least radius 250.616) is proved at 200, owed at 250 (the
+  pin builds it: 189122157.828, Steiner 189122157.753) and refused as a fold at 251 in every mode.
+- Two finer bounds carry the search further: a cell's reach read at each end of the heights, and
+  weighed diagonal dominance beside the contraction.
+- A meeting is proved. Newton's method only proposes the second point; Krawczyk's test holds it in a
+  box strictly between the heights, against an enclosure of the first point's image; the box is apart
+  from the first point across seams too, and both lie inside a face of the group
+  (`Face::side_of_cell`). It is not asked across a knot line where the net is only continuous, nor on
+  a surface read from its definition: such a meeting is left undecided, so owed.
+- The search over the pairs left takes at most 4096 pairs and Newton steps. Each of those, and each box of a
+  proof, is one of the budget, and the stop is polled; running out is `Exhausted`, not undecided.
+- Tests: `sweep::tests` (a steep span whose Newton step is 5e-7 of the parameter and misses by over 1;
+  the loop's crossing with either end trimmed away; a tight budget and a stop) and
+  `thicken_spline.rs` (the trimmed loop built under Prove and checked clean, its volume the closed
+  form; the loop at 1.55 built under Sample, owed, its crossing found by `check_feature`).
+- Cost, `thicken` alone, instructions, release, before and after:
+
+  | case | Prove before | Prove after | Sample before | Sample after |
+  |---|---|---|---|---|
+  | trough 1 | 0.069 G | 0.084 G | 0.015 G | 0.015 G |
+  | trough 3.9 | 3.203 G | 0.132 G | 0.015 G | 0.015 G |
+  | loop 1.5 | 0.667 G | 0.664 G | 0.049 G | 0.042 G |
+  | loop 1.55 (meets) | 0.004 G, refused | 0.004 G, refused | 0.046 G | 0.040 G |
+  | loop 1.55 trimmed (undecided) | 0.006 G, refused | 0.910 G, built | 0.192 G | 0.180 G |
+  | loft 200 | 100.0 G, refused | 552.3 G, built | 24.39 G | 24.39 G |
+  | loft 250 (undecided) | 69.1 G, refused | 926.3 G, built | 39.98 G | 40.78 G |
+  | loft 251 (folds) | 9.10 G, refused | 8.52 G, refused | 6.69 G | 6.52 G |
+
+  One run each. A lofted sheet Prove now builds also pays for its certified layers and its gate,
+  which the refusal never reached; the split was not measured, nor the pin's cost.
