@@ -356,6 +356,16 @@ pub enum Overflow {
         /// Where they cross.
         at: Point3,
     },
+    /// The chain's round along an arc of a circle leaves nothing of `edge`, the straight edge
+    /// between that arc and the next one of the same circle, which is not asked (row
+    /// `PF6404`): no end is left to cut the round at. Not in a [`Plan`]: read from the
+    /// circle's rail and the wall `edge` lies on when the plan is inserted.
+    UsesUp {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The straight edge.
+        edge: EdgeId,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -375,6 +385,9 @@ impl fmt::Display for Overflow {
             }
             Self::Crosses { .. } => f.write_str(
                 "the rails of two rounds cross on a face they share, short of free ends of both edges",
+            ),
+            Self::UsesUp { .. } => f.write_str(
+                "the blend uses up the straight edge between its arc and the next one of the circle",
             ),
         }
     }
@@ -7084,6 +7097,7 @@ impl scx_brep::Located for Overflow {
                 vertex, face, met, ..
             } => [vertex.loci(), face.loci(), met.loci()].concat(),
             Self::Crosses { face, at, .. } => [face.loci(), at.loci()].concat(),
+            Self::UsesUp { edge, .. } => edge.loci(),
         }
     }
 }

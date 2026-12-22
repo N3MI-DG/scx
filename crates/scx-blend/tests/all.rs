@@ -10,6 +10,7 @@ mod apex_round_under_two_faces;
 mod apex_trim;
 mod arc_side_turn;
 mod arc_upright_turn;
+mod arcs_used_up;
 mod arm_foot_corner;
 mod ball_regular;
 mod ball_wider;

@@ -206,6 +206,9 @@ use crate::{
     PlanError, RollWhy, Size, WallCause, law_at_wedge,
 };
 
+mod rings;
+pub(crate) use rings::rings;
+
 /// Why a crease trim the checks took did not finish.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -274,7 +277,10 @@ pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
     all.iter().copied().find(|o| match o {
         Overflow::Leaves { chain, run, leave } => !past_cap(body, plan, *chain, *run, leave),
         Overflow::Off { .. } => true,
-        Overflow::Unsettled { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => false,
+        Overflow::Unsettled { .. }
+        | Overflow::End { .. }
+        | Overflow::Crosses { .. }
+        | Overflow::UsesUp { .. } => false,
     })
 }
 
@@ -316,6 +322,12 @@ struct Round {
     /// ([`crate::chamfer_section::Exact::note`], row `PF4830`): noted on the operation only
     /// where the crease trim builds ([`take`]).
     note: Option<scx_brep::op::Warning>,
+    /// The arcs of one circle this one round runs along, each with its chain and ask (row
+    /// `PF6404`, [`rings`]); empty for the round of `edge` alone.
+    arcs: Vec<(usize, EdgeId, usize)>,
+    /// The faces beyond `edge`'s own such a round may change (row `PF6404`): the balls of its
+    /// arcs and the walls between them.
+    across: Vec<FaceId>,
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -1155,7 +1167,8 @@ const fn overflow_chain(o: &Overflow) -> usize {
         | Overflow::Off { chain, .. }
         | Overflow::Unsettled { chain, .. }
         | Overflow::End { chain, .. }
-        | Overflow::Crosses { chain, .. } => chain,
+        | Overflow::Crosses { chain, .. }
+        | Overflow::UsesUp { chain, .. } => chain,
     }
 }
 
@@ -2215,7 +2228,16 @@ fn take(
         table.push(tool.owned(&rounds));
         at = done.body;
     }
-    let (changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
+    let (mut changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
+    // a round along several arcs of one circle is made along each (row PF6404)
+    for r in rounds.iter().filter(|r| r.arcs.len() > 1) {
+        for (_, os) in &mut changes.faces.created {
+            if os.contains(Origin::Edge(r.edge)) {
+                let arcs = r.arcs.iter().map(|(_, e, _)| Origin::Edge(*e));
+                *os = Origins::new(os.iter().copied().chain(arcs).collect());
+            }
+        }
+    }
     let made = made_faces(plan, &rounds, &changes, &round_faces);
     if matches!(overflow, Overflow::End { .. })
         && let Some(face) = opened(body, &at, &rounds, &changes, &made)
@@ -2255,21 +2277,26 @@ fn made_faces(
         }) else {
             continue;
         };
-        let blend = plan
-            .chains()
-            .get(r.chain)
-            .and_then(crate::Planned::trace)
-            .and_then(|t| t.runs().iter().find(|run| run.edge() == r.edge))
-            .map(|run| run.blend().clone())
-            .or_else(|| r.blend.clone());
-        if let Some(blend) = blend {
-            made.push(MadeFace {
-                face: *face,
-                edge: r.edge,
-                chain: r.chain,
-                ask: r.ask,
-                blend: crate::MadeBlend::Rolled(blend),
-            });
+        // the round's own edge, or each arc it runs along (row PF6404)
+        let own = [(r.chain, r.edge, r.ask)];
+        let arcs = if r.arcs.is_empty() { &own[..] } else { &r.arcs };
+        for &(chain, edge, ask) in arcs {
+            let blend = plan
+                .chains()
+                .get(chain)
+                .and_then(crate::Planned::trace)
+                .and_then(|t| t.runs().iter().find(|run| run.edge() == edge))
+                .map(|run| run.blend().clone())
+                .or_else(|| r.blend.clone());
+            if let Some(blend) = blend {
+                made.push(MadeFace {
+                    face: *face,
+                    edge,
+                    chain,
+                    ask,
+                    blend: crate::MadeBlend::Rolled(blend),
+                });
+            }
         }
     }
     made
@@ -3192,6 +3219,8 @@ fn section(
         taper,
         off: [false; 2],
         note,
+        arcs: Vec::new(),
+        across: Vec::new(),
     }))
 }
 
@@ -5578,6 +5607,8 @@ fn stray_ok(body: &Brep, plan: &Plan, r: &Round, walls: &[FillWall]) -> Vec<Face
     ok.extend(openings(body, plan, r));
     // the walls a concave round is kept behind, its region added up against them
     ok.extend(walls.iter().map(|w| w.face));
+    // the balls and walls a round along several arcs of one circle runs over (row PF6404)
+    ok.extend(&r.across);
     ok
 }
 
@@ -8287,6 +8318,8 @@ mod tests {
             taper: None,
             off: [false; 2],
             note: None,
+            arcs: Vec::new(),
+            across: Vec::new(),
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
@@ -8582,6 +8615,8 @@ mod tests {
             taper: None,
             off: [false; 2],
             note: None,
+            arcs: Vec::new(),
+            across: Vec::new(),
         };
         let asks = [BlendAsk {
             edges: vec![edge.id()],
