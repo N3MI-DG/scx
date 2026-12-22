@@ -147216,3 +147216,117 @@ is without the sampled knots' change, the fourth with it:
 - Open (PF7040): a taper is refused (`Seam`) at a closing corner next to an ellipse arc held as one, since only a circle's arc has rows to be
   cut there (`arc_rows`). The pin builds these, leaning in and out, with tangent and with round corners. An arc given as conics is cut.
   solidcore bugs: none.
+## PF6645 as built (2026-12-22): a chamfer past a rod's end, in a thin lens
+
+Extends the one decision of "PF6253 as built, slice 1" (`scx_boolean::own_crossing::OwnCrossings`).
+
+A 45 degree chamfer stands `depth / sqrt 2` from the other rod's rim, nearer than
+the wall it starts from. Rods sunk 1.2e-5 have walls that cross in two lines, and a rim that was read as touching the cone
+once.
+- Where the other wall ends flat at the chamfer's level and the chamfer (a cone or a round about the same axis) starts at that level
+  and leaves it for good, the rim and the chamfer meet only where the two rims cross, on the lines (`Walls::beyond`). The rim's
+  corners are apart from the chamfer, and the chamfer's own edges and corners from the wall. Edges and corners name the pair of walls
+  by index; a rim and the chamfer's faces are held face by face (`rims`, `tips`).
+- `leaves_level` proves the leaving on the surface's own points: the face's lowest end stands at the level and on the wall's rim (its
+  radius), its other end is more than the reach past it, and no turning point of the round lies inside. A torus's `v` runs over
+  rational quarter arcs, one period to the turn, not radians: its height turns at a quarter and three quarters, any whole number of
+  periods on. The level set is then the credited rim alone. A round that turns inside its face, or comes back to the level, is left to
+  ordinary contact: half a torus on a tube is met at both its rims.
+- Stage 4 asks the one test it asks for walls (`bounds_a_crossing`): no stretch of the rim lies on the chamfer. An earlier build
+  without it lost 28 unions that main has right, 24 of them with a chamfer, flare or round on top. All are right now.
+- A pair of walls is asked where the lens, or a seam's distance, measured to the steepest chamfer past either rim is within the
+  reach. Sunk 2e-5, a plain rod's corner can be 1.28e-5 inside the wall and 9.1e-6 from the cone.
+- Read as before: a chamfer that starts between the other wall's ends, chamfers of both walls at one level, any other face there.
+
+**Probed** beside main b29ea9d33c, each operation against its closed form and the contract check; none that main has right is lost.
+| group | operations | main right | now right |
+|---|---|---|---|
+| seams in and by the lens (`all`) | 1,020 | 774 | 774 |
+| boxes | 540 | 540 | 540 |
+| tubes | 360 | 288 | 288 |
+| staggered and equal spans, plain and topped rods (`ends`) | 3,780 | 2,964 | 3,780 |
+| chamfered rods, seams also on or by a line (`chams`) | 270 | 184 | 236 |
+| other shapes, some of them the chamfered rods again (`more`) | 216 | 122 | 192 |
+| a rod across a tube with a half torus on it | 144 | 132 | 132 |
+| plain rods, walls parted | 3,024 | 2,854 | 2,854 |
+| topped rods, walls parted | 6,912 | 4,892 | 6,648 |
+
+The 34 chamfered operations left have a seam within the reach of a crossing line; the 264 topped ones are common parts refused as a
+crevice (slice 2).
+- **Open: 12 of the 144 with the half torus**, wrong on main too, all with the rod sunk 1.2e-5 and its seam within 2.6e-5 of a crossing
+  line. The tube has radii 5 and 3 and is 30 long, turned 2 rad, joined with a torus 4 / 1 about the origin; the rod has radius 5, is
+  20 long, stands at x = 9.999988 and ends at the torus's middle plane. With `at` the angle of the crossing line on the rod, its seam is at:
+  - `at + 2.6e-6` rad: the common part, both orders, loses 5.2e-12 of its 2.479e-6 mm3 (a seam's sliver removed, named);
+  - `at + 5.2e-6` rad: the same, 2.1e-11;
+  - `at - 2.6e-6` rad: the union, both orders, is refused, `NonManifold`.
+
+  That is six operations for each of two bodies. The six with a returning lip, which an earlier build answered by a rule that did
+  not hold: the tube from z = -30 to 0 under the lip, the rod from z = -20 to 0. The six of its mirror image: the tube from z = 0 to 30,
+  the rod from z = 0 to 20, the lip below.
+- **The Full check** on every body newly right: none has a definite finding. Those less than clean are undecided and count as
+  undecided; all are of lenses exactly 1e-5 deep, which are kept (D103). Two things are open, both at the lens's own ends:
+  - the lens's two arcs stand the resolution apart (`AtAllowance`); the gap found holds the resolution. Where one arc is in two pieces
+    the other is asked against the chain of both, which covers it end to end.
+  - whether two of those arcs cross (`LoopsCross`, `Precision`): 572 records on 325 bodies, all in a flat end, all of arcs of the two
+    rods' circles, and the place named is by a free end of one arc, a corner that a seam or a parting makes inside the lens. The circles
+    cross at the lens's two corners only. In each record those two points are ends of the arcs or off them, never inside one, so no two
+    of the arcs cross. By how the points stand to the two arcs (end or off), they are three constructions: one arc whole
+    against a piece that starts at a corner (372), one whole against a piece between two partings (112), two pieces from opposite corners
+    (88).
+  A twentieth deeper nothing is open.
+
+- **Pin** 4ea5c83307, every upstream fix on, chamfered rods, two seam placings, three spans: 0 of 36 right at 1e-5, 21 at 1.2e-5, 33 at
+  2e-5, all at 1e-4. No pin function was ported.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `a_chamfered_rod_shares_the_same_lens`,
+  `a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims`, `a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided`,
+  `what_is_open_in_a_notch_exactly_the_resolution_deep_is_its_own_two_arcs`; `own_crossing::tests::a_round_leaves_its_rim_s_level_only_where_it_does_not_come_back`.
+- sampled: none. retries: none. slow-downs: none past the spread of two runs of main (up to 3.3%) on a plate of 64 holes against 64 pins.
+  A chamfered pin's own cost was not measured.
+
+## PF6253 slice 2 as built (2026-12-22): walls parted in a thin lens
+
+A piece of a parted wall can be nearer than the resolution to the other wall all over. The build read it as a crevice (PF2762,
+PF2894) and refused the common part (`ThinnerThanResolution`), often in one order alone.
+- **No crevice.** Two walls decided to cross in two lines (`OwnCrossings`) bound none (`build::lens::crevice`). An undecided pair
+  reads as before. The common part keeps a parting: 5 faces and 9 edges for one parted wall, 4 and 6 for none.
+- **Two partings at one place.** Where one wall's parting runs within the reach of the other wall's parting, or of its seam, their
+  ends would be two corners at one place, and Full rejects the body (`VerticesWithinCoincidence`; main returns 12 such). `merge` drops
+  the parting there (`build::facing_partings`), at the heights both walls share. Its two faces are one cylinder, so no surface
+  moves. Making the two partings one edge would put four faces on it and pinch the lens.
+- **What may go** is a narrow exception to keeping an operand's edges (PF1686): a straight edge between two faces of the
+  result that come from two faces of one wall (one cylinder, one sense, the same cells either side), at the heights both walls
+  share, within the reach of such an edge or the seam of the other wall. A wall's own seam, real boundaries and partings elsewhere stay.
+  The whole of the edge must be at those heights, both its ends no more than the resolution past them (the rounding of copies
+  added; a record's accuracy, which may be of a vertex elsewhere on the wall, does not widen it). In the lens the shorter rod's flat ends cut the
+  longer one's parting there; just outside it nothing does (two partings 1.9e-3 rad round, sunk 1.2e-5, stand 6e-6 apart), and the
+  longer one's parting, which runs on past the shorter rod, stays whole.
+  The merged face stands for both operand faces: the first operand's face in its merge record's lineage (`absorbed` or `taken`; the
+  lookup `EntityChanges::kept` does not read `taken`), the second's as an origin.
+- **`interference`** answered `Touch` for 69 of 882 queries on such rods. All 69 are `Overlap` now.
+- **At the resolution.** A lens proved thinner is a touch, walls parted or not; one at it, or whose bound straddles it, is kept (D103).
+
+**Probed** beside main b29ea9d33c, each operation against its closed form and the contract check; none that main has right is lost.
+The counts are those of area-seam-lens-7f, before the last two changes to what may go (both narrow it); the groups were not run again.
+| group | operations | main right | PF6645 | with slice 2 |
+|---|---|---|---|---|
+| plain rods, walls parted | 3,024 | 2,854 | 2,854 | 3,024 |
+| topped rods, walls parted | 6,912 | 4,892 | 6,648 | 6,912 |
+| staggered and equal spans, plain and topped rods | 3,780 | 2,964 | 3,780 | 3,780 |
+| chamfered rods | 270 | 184 | 236 | 236 |
+| tubes | 360 | 288 | 288 | 288 |
+
+- **The Full check** has no definite finding on any body of these groups. It is undecided on lenses exactly 1e-5 deep: `AtAllowance` on the
+  lens's two arcs, and `LoopsCross` (`Precision`) on 543 of them, some with walls that are not parted. The tests take each
+  only where the two arcs' circles cross at an end of the arcs or off them ("PF6645 as built"); they count as undecided. A lens
+  1.000001e-5 deep has no `LoopsCross`. On 42 bodies 1.5e-5 deep (18 of them the same on main) `EdgeAlongChain` is at its allowance too: by the lens's
+  form its arcs stand 1e-5 apart where that parting ends.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `walls_parted_into_many_faces_share_the_same_lens`,
+  `a_parting_that_runs_on_past_the_other_wall_stays`, `only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so`,
+  `a_lens_under_the_resolution_is_a_touch_however_the_walls_are_parted`; the Full check on every common part and subtraction.
+- sampled: none. retries: none. No pin function was ported.
+- **Cost on many walls.** The lines that part a wall are looked up by the wall's face, not by a scan of every crossing pair, and a corner's
+  pairs once, not once for each face. Rods sunk 1.2e-5 in pairs, each wall parted (both seams in the lens), instructions of the whole run
+  (operands made too), before and after this change of lookup: 16 pairs of 16 parting planes, union 5,697.7 M and 5,697.8 M, common part
+  4,729.5 M and 4,731.8 M; one pair of 32, 455.7 M and 455.8 M. No difference past the spread. PF6645's own cost, measured apart: within
+  0.5%, but for tubes of 24 wall faces (+2.0% under Prove, +1.0 to +1.7% with level rims chamfered or rounded) and flat rods sunk 5e-6 (+1.2%);
+  3.2 M of the 5.0 M on the first was the corner's repeated lookup. The tubes were not measured again after it.

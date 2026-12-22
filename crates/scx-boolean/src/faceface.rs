@@ -443,6 +443,9 @@ pub(crate) struct FaceFace {
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
     /// gap the film closes.
     pub(crate) dropped_across: BTreeSet<[FaceId; 2]>,
+    /// The walls decided to cross in two lines, as stage 2 decided them (PF6253): the build
+    /// reads no crevice between the two ([`crate::build`]'s lenses).
+    pub(crate) crossings: OwnCrossings,
 }
 
 impl FaceFace {
@@ -2678,7 +2681,9 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
 /// Whether a piece on `faces` (a section, or a stretch of the edge `from` names) lies on a wall
 /// of the other side than `side`'s that crosses a wall `side`'s edge `e` bounds in two lines
 /// (PF6253, [`OwnCrossings`]): the piece and `e` are then slices of the two walls, which meet on those
-/// lines and run along each other nowhere, however near they stand.
+/// lines and run along each other nowhere, however near they stand. The same for a piece on a
+/// chamfer past such a wall's rim at `e`'s level (PF6645, [`OwnCrossings::past_rim`]): the section of
+/// `e`'s own cap with the chamfer is the chamfer's rim, not `e`.
 fn walls_cross(
     ops: Operands<'_>,
     ix: &Index,
@@ -2707,10 +2712,15 @@ fn walls_cross(
 
 /// Whether the edge `ed` of `side` bounds a wall that crosses the wall `f` of the other side in
 /// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
-/// lies on `f`, though between them it may stand within the coincidence of `f` all along.
+/// lies on `f`, though between them it may stand within the coincidence of `f` all along. The same
+/// for such a wall's rim and a chamfer past the other wall's rim at its level
+/// ([`OwnCrossings::past_rim`]), and for an edge of that chamfer and the wall (PF6645).
 fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
-    ed.fins()
-        .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
+    ix.crossings.past_rim(side, ed.id(), f)
+        || ix.crossings.edge(side, ed.id(), [f])
+        || ed
+            .fins()
+            .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
 }
 
 /// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
@@ -6723,6 +6733,7 @@ fn pairs<'o>(
     );
     let res = ops.a.resolution();
     let mut out = FaceFace {
+        crossings: found.touched.apart().clone(),
         vertex_touches: found.touches.clone(),
         shortened: found.shortened.clone(),
         ..FaceFace::default()

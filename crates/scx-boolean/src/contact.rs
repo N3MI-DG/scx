@@ -3031,7 +3031,9 @@ fn ef(
         return Ok((contacts, spans, None));
     };
     // PF6253: a seam apart from the wall meets it nowhere: the walls' section answers there.
-    if touched.apart().edge(side, e, [f]) {
+    // PF6645: a wall's rim meets a chamfer past the other wall's rim at the two rims' crossings,
+    // which the edge against that wall gives.
+    if touched.apart().edge(side, e, [f]) || touched.apart().past_rim(side, e, f) {
         return Ok((contacts, spans, None));
     }
     let acc = recorded(ed.accuracy());
