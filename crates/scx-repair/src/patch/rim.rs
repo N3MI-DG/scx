@@ -130,7 +130,7 @@ fn closed_form(
     let at = |f: f64| t0 + (t1 - t0) * f;
     let holds = |pc: &Curve2, f: f64| {
         let q = pc.point(at(f));
-        (side.surface.point(q.x, q.y) - curve.point(at(f))).length() <= tol
+        (side.surface.point(q) - curve.point(at(f))).length() <= tol
     };
     let everywhere = |pc: &Curve2| [0.25, 0.5, 0.75].iter().all(|&f| holds(pc, f));
     let round = matches!(curve, Curve::Circle(_) | Curve::Ellipse(_));

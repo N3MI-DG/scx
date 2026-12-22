@@ -162,7 +162,7 @@ use scx_brep::op::{
 };
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
-    LoopRecord, Origin, RegionId, ShellRecord, UseGeom, VertexId,
+    LoopRecord, RegionId, ShellRecord, UseGeom, VertexId,
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
