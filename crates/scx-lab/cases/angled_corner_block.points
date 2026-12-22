@@ -324,3 +324,163 @@ point side_round_nurbs
   param side_size 2.0
   pin {"area":10401.679597482926,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522692}
   expect match
+
+point rim_chamfer_0_25
+  note The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 0.25
+  param nurbs off
+  param side none
+  param side_size 2.0
+  pin {"area":10406.623961662981,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337483}
+  expect match
+
+point rim_chamfer_0_25_nurbs
+  note NURBS twin of rim_chamfer_0_25: The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 0.25
+  param nurbs on
+  param side none
+  param side_size 2.0
+  pin {"area":10406.62388670984,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337473}
+  expect match
+
+point rim_chamfer_0_5
+  note The bore's rim chamfered 0.5: scx removes 6.253822 where the truth is 1.521704 (the pin 1.526278). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 0.5
+  param nurbs off
+  param side none
+  param side_size 2.0
+  pin {"area":10405.863485417738,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71391.75268307893}
+  expect known
+  scx {"area":10403.779363426394,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513958646}
+
+point rim_chamfer_0_5_nurbs
+  note NURBS twin of rim_chamfer_0_5: The bore's rim chamfered 0.5: scx removes 6.253822 where the truth is 1.521704 (the pin 1.526278). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 0.5
+  param nurbs on
+  param side none
+  param side_size 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":10403.779362156603,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513696752}
+  twin pin chamfer-open-chain-one-offset verdict right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid; the pin refuses it with nurbs on
+
+point rim_chamfer_1
+  note The bore's rim chamfered 1: scx removes 27.070406 where the truth is 6.388563, volume 71386.890398; the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":10398.85341651446,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71366.20855566587}
+
+point rim_chamfer_1_nurbs
+  note NURBS twin of rim_chamfer_1: The bore's rim chamfered 1: scx removes 27.070406 where the truth is 6.388563, volume 71386.890398; the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
+  twin scx PF6697 verdict right=undecided
+  equivalence required the images are the same faces, so the chamfer is one solid; scx builds a wrong one with nurbs off and refuses with nurbs on
+
+point rim_chamfer_1_corner_10
+  note The corner rounded 10, the bore's rim chamfered 1. Both kernels are WRONG here, alike: the pin removes 4.558334 and scx 4.558606 where the truth is 8.785122, volume 71450.002010. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 10.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  pin {"area":10433.874829938632,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706162}
+  expect match
+
+point rim_chamfer_1_corner_10_nurbs
+  note NURBS twin of rim_chamfer_1_corner_10: The corner rounded 10, the bore's rim chamfered 1. Both kernels are WRONG here, alike: the pin removes 4.558334 and scx 4.558606 where the truth is 8.785122, volume 71450.002010. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  row PF6697
+  mode sample
+  param corner round
+  param corner_size 10.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  pin {"area":10433.874809306575,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706134}
+  expect match
