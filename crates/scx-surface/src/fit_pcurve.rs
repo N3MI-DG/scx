@@ -88,7 +88,7 @@ use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{
     CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, SpanBound,
     SpanCertificate, fit_within_by, fit_within_most_by,
@@ -1036,7 +1036,7 @@ impl ConeFoot {
         let l = T::lift;
         let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
         let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
-        let along = |a: Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let along = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
         let (px, py) = (along(x), along(y));
         let rho = (px * px + py * py).sqrt();
         let k = self.slope;
@@ -1081,7 +1081,7 @@ impl Meridian {
         let l = T::lift;
         let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
         let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
-        let on = |a: Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let on = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
         let (px, py) = (on(x), on(y));
         let a = px * l(self.along.0) + py * l(self.along.1);
         // On the axis the point is the pole: `cos` taken as 0 there.
@@ -2385,12 +2385,14 @@ impl CurveFn<2> for InverseSource<'_> {
         })
     }
 
-    /// How much the parameter lines bend along the edge at `t`: the length of
-    /// `S_u u'' + S_v v''` over the edge's speed, as a geodesic's steps read it
-    /// ([`crate::geodesic_offset()`]). Near where a net's parameter runs out the uv runs away; a
-    /// fit from one span there swings, all along, past the values where the net's weights
-    /// vanish, and the search ran to the rounding about one of those (row `PF6493`). `None`
-    /// where the surface is singular.
+    /// How fast the parameter lines' own speed changes along the edge at `t`: the change of
+    /// `|S_u|` along its u line at the edge's `u'`, over `|S_u|`, or of `|S_v|` along its v line,
+    /// the larger. Near where a net's parameter runs out it is `2 / g`, `g` the length left, and
+    /// the uv runs away; a fit from one span there swings, all along, past the values where the
+    /// net's weights vanish, and the search ran to the rounding about one of those (row
+    /// `PF6493`). Beside a pole the uv turns fast too, but there `|S_u|` changes across its line,
+    /// not along it: not told here, so a fit there starts from one span. `None` where the surface
+    /// is singular.
     fn bend(&self, t: f64) -> Option<f64> {
         let [u, v] = self.eval(t);
         if !(u.is_finite() && v.is_finite()) {
@@ -2401,22 +2403,17 @@ impl CurveFn<2> for InverseSource<'_> {
         } else {
             Approach::Below
         };
-        let c = self.curve.jet::<2>(t, side).d;
+        let c = self.curve.jet::<1>(t, side).d[0];
         let jet = self.surface.jet::<2>(Point2::new(u, v), [side; 2]);
-        let at = |i, j| jet.get(i, j);
-        let (su, sv) = (at(1, 0)?, at(0, 1)?);
+        let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
         let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let det = e * g - f * f;
-        // the rates `(a, b)` with `S_u a + S_v b` nearest `w`, by their normal equations
-        let along = |w: Vec3| {
-            let (wu, wv) = (w.dot(su), w.dot(sv));
-            ((g * wu - f * wv) / det, (e * wv - f * wu) / det)
-        };
-        let (a, b) = along(c[0]);
-        let own = at(2, 0)? * (a * a) + at(1, 1)? * (2.0 * a * b) + at(0, 2)? * (b * b);
-        let (x, y) = along(c[1] - own);
-        let bend = (su * x + sv * y).length() / c[0].length();
-        bend.is_finite().then_some(bend)
+        // the edge's rates in u and v, by their normal equations
+        let (wu, wv) = (c.dot(su), c.dot(sv));
+        let (a, b) = ((g * wu - f * wv) / det, (e * wv - f * wu) / det);
+        let along_u = (jet.get(2, 0)?.dot(su) / e * a).abs();
+        let along_v = (jet.get(0, 2)?.dot(sv) / g * b).abs();
+        (along_u.is_finite() && along_v.is_finite()).then(|| along_u.max(along_v))
     }
 
     /// At a parameter, the nearest point's uv. The inverse is a search taken at points: over

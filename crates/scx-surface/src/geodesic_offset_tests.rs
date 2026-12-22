@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! The step cap of one geodesic, which no public call tells from an end that did not settle.
 
 use super::*;
