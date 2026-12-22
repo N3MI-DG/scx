@@ -144337,8 +144337,9 @@ answer in 60 s. One cause: `general/mod.rs` ran the survey of a NURBS pair befor
 Over a region the two walls share, the survey either halves the pair's critical points without end or gives up only after seconds, and it may
 answer the pair as crossing or apart. The pin asks its `CoincidenceCheck` before any search.
 
-`rim_curves::rim_stretch`, which already decides from the sides before the survey, now asks for the region first where
+For two patches that are NURBS as given, `rim_curves::rim_stretch`, which already decides from the sides before the survey, now asks for the region first where
 `region::may_share` finds a point of a side of one patch inside the other, within the tolerance, with normals and bends that agree (seven points a
 side; the pin's limits). A pair with a region is answered there. A pair without one goes on as before, its sides not read twice.
 Sampled as before, `Owed::CoincidentPatches`. A region on which none of those points falls still goes to the survey first.
 Still refused by name: notch width 2 with the seam at 1.6, width 20 at 12 and 16 (`ThinnerThanResolution`, the walls' own pair).
+A pair with a closed form keeps the survey first: asked first, two spheres of a chamfered dimple (r 2) that the survey answers came back `Unresolved`; not traced.

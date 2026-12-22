@@ -219,12 +219,14 @@ pub(super) fn rim_stretch(
     // of the pair fill curves and areas, which the survey halves without end (a notch's top 1e-8
     // off a sheet's wall, cut by the wall's seam: over 60 s, or a refusal once it reached one it
     // could not decide). Chosen up front, by a side's point inside the other patch
-    // ([`may_share`]).
+    // ([`may_share`]), for patches that are NURBS as given, whose region is proved
+    // ([`Region::of`]); a closed form's image keeps the search first, which answers pairs of
+    // spheres that the sides' answer leaves unresolved.
     // perf: such a pair's sides are read here rather than after the survey, and are not read
     // again; one with no region (a side touching along the other to second order) pays them
     // before a survey that might have answered without.
     let mut read = None;
-    if may_share(pair.s, pair.e, tol) {
+    if pair.own && may_share(pair.s, pair.e, tol) {
         let found = pair.rims(budget, stop)?;
         read = Some(match found {
             None => None,
