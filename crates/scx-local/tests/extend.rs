@@ -912,7 +912,8 @@ fn a_torus_s_meridian_moves_the_distance_all_along() {
     for p in far_edge(&out, |p| p.y < -0.5, 20) {
         assert!(-p.y <= 1.0 && -p.y > 0.98, "{p:?}");
     }
-    let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
+    assert!(run(&b, &[meridian], 100.0, Continuation::Natural).is_err());
+    let err = at_middle(&b, meridian, 100.0).unwrap_err();
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
