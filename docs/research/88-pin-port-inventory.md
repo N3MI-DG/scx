@@ -147089,3 +147089,35 @@ sampled: none. retries: none. pin-shape: none.
   bodies, `an_order_wrong_by_an_estimated_lens_is_undecided` (the finish's two causes, the contract with and without the note, Full) and
   `a_note_from_another_edge_decides_no_order`; scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
 - sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.
+## PF6645 as built (2026-12-22): a chamfer past a rod's end, in a thin lens
+
+Extends the one decision of "PF6253 as built, slice 1" (`scx_boolean::own_crossing::OwnCrossings`).
+
+A 45 degree chamfer stands `depth / sqrt 2` from the other rod's rim, nearer than
+the wall it starts from. Rods sunk 1.2e-5 have walls that cross in two lines, and a rim that was read as touching the cone
+once.
+- Where the other wall ends flat at the chamfer's level and the chamfer (a cone or a round about the same axis) lies all past
+  that level, the rim and the chamfer meet only where the two rims cross, on the lines (`Walls::beyond`). The rim's corners are
+  apart from the chamfer, and the chamfer's own edges and corners from the wall. Edges and corners name the pair of walls by
+  index; a rim and the chamfer's faces are held face by face (`rims`, `tips`).
+- Stage 4 asks the one test it asks for walls (`bounds_a_crossing`): no stretch of the rim lies on the chamfer. An earlier build
+  without it lost 28 unions that main has right, 24 of them with a chamfer, flare or round on top. All are right now.
+- A pair of walls is asked where the lens, or a seam's distance, measured to the steepest chamfer past either rim is within the
+  reach. Sunk 2e-5, a plain rod's corner can be 1.28e-5 inside the wall and 9.1e-6 from the cone.
+- Read as before: a chamfer that starts between the other wall's ends, chamfers of both walls at one level, any other face there.
+
+**Probed** beside main 91ed5bf980, each operation against its closed form and the contract check; none that main has right is lost.
+| group | operations | main right | now right |
+|---|---|---|---|
+| staggered and equal spans, plain and topped rods | 3,780 | 2,964 | 3,780 |
+| chamfered rods, seams also on or by a line | 270 | 184 | 236 |
+
+The 34 left have a seam within the reach of a crossing line. Before its last fix (`ends` 3,768 then), 6,912 operations on topped rods with
+parted walls were run too: 6,648 right (main 4,892), none lost; the 264 left are common parts refused as a crevice (slice 2).
+
+- **Pin** 4ea5c83307, every upstream fix on, chamfered rods, two seam placings, three spans: 0 of 36 right at 1e-5, 21 at 1.2e-5, 33 at
+  2e-5, all at 1e-4. No pin function was ported.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs::a_chamfered_rod_shares_the_same_lens`: two cones, four overlaps, five seam placings,
+  three spans, both orders.
+- sampled: none. retries: none. slow-downs: none past the spread of two runs of main (up to 3.3%) on a plate of 64 holes against 64 pins.
+  A chamfered pin's own cost was not measured.
