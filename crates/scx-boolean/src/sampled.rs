@@ -23,8 +23,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_surface::{
-    CurveSurfaceHit, Surface, SurfaceError, intersect_curve_ranged_sampled,
-    intersect_curve_ranged_seeded,
+    CurveSurfaceHit, Surface, SurfaceError, curve_stretches_sampled,
+    intersect_curve_ranged_sampled, intersect_curve_ranged_seeded,
 };
 
 use crate::classify::Reading;
@@ -88,6 +88,21 @@ pub(crate) fn coincidence(
     on_surface: impl FnOnce(SurfaceError) -> BooleanError,
 ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, Refusal> {
     intersect_curve_ranged_sampled(licence, c, ce, s, se, res, budget, stop)
+        .map_err(|e| Refusal::of(on_surface(e)))
+}
+
+/// The coincidence check alone, no search after it, in the sampled arm of `CoincidenceCheck`:
+/// the stretches of `c` on the NURBS surface `s` where the check, its middle foot by the pin's
+/// seeds and Newton, reads it as lying there ([`curve_stretches_sampled`], PF4990).
+pub(crate) fn stretches(
+    licence: &Licence<'_>,
+    (c, ce, s, se): (&Curve, &Extent1d, &Surface, &Extent2d),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+    on_surface: impl FnOnce(SurfaceError) -> BooleanError,
+) -> Result<Unproved<(Vec<Extent1d>, bool)>, Refusal> {
+    curve_stretches_sampled(licence, c, ce, s, se, res, budget, stop)
         .map_err(|e| Refusal::of(on_surface(e)))
 }
 

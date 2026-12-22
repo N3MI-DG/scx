@@ -393,6 +393,9 @@ pub(crate) enum Hunt<'a, 'f> {
     Certified,
     /// [`Search::seeded`], under the sampled arm's licence.
     Seeded(&'a Licence<'f>),
+    /// Not at all: only the stretches of a curve that lies on the surface are asked, and one
+    /// that does not has no hits (PF4990).
+    Unasked,
 }
 
 /// [`intersect_in`] over `se`, or, where `se` runs past the domain's end in a direction
@@ -672,6 +675,9 @@ fn searched(
         // meeting at all (`Surface::global_curve_intersect`), the touches lost.
         // perf: the stretches' walk, then the search, on such a curve (SD320: 5.6x the pin on a
         // fusion cap's join, the search's feet near the tangent corners).
+    }
+    if let Some((_, Hunt::Unasked, _)) = ranged {
+        return Ok((Vec::new(), false));
     }
     if let Some((_, Hunt::Seeded(licence), proofs)) = ranged
         && !line

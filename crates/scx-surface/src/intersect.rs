@@ -611,6 +611,89 @@ pub fn intersect_curve_ranged_sampled(
     Ok(licence.unproved(found))
 }
 
+/// The stretches of `c` over `ce` on the NURBS surface `s` in `se`, where the pin's coincidence
+/// check (`Surface::simple_coincidence_checker`) or a closed form reads it as lying there, as
+/// [`intersect_curve_ranged`] gives them, with no search for a curve it does not read so: no
+/// stretch then. The flag is [`intersect_curve_ranged`]'s: true where the stretches are the
+/// sampled walk's.
+///
+/// # Errors
+///
+/// [`SurfaceError::NurbsIntersection`] where `s` is not a NURBS surface; otherwise as
+/// [`intersect_curve_ranged`].
+pub fn curve_stretches(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Extent1d>, bool), SurfaceError> {
+    stretches_of(MidFoot::Certified, c, ce, s, se, res, budget, stop)
+}
+
+/// [`curve_stretches`] in the sampled arm of the decision site
+/// [`Owed::CoincidenceCheck`](scx_num::cert::Owed::CoincidenceCheck), whose licence it takes:
+/// the check drops the curve's middle by the pin's seeds and Newton, as
+/// [`intersect_curve_ranged_sampled`] does.
+///
+/// # Errors
+///
+/// As [`curve_stretches`].
+#[allow(clippy::too_many_arguments)]
+pub fn curve_stretches_sampled(
+    licence: &Licence<'_>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<(Vec<Extent1d>, bool)>, SurfaceError> {
+    stretches_of(MidFoot::Sampled(licence), c, ce, s, se, res, budget, stop)
+        .map(|found| licence.unproved(found))
+}
+
+/// [`curve_stretches`] with the check's middle foot found as `mid` says.
+#[allow(clippy::too_many_arguments)]
+fn stretches_of(
+    mid: MidFoot<'_, '_>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Extent1d>, bool), SurfaceError> {
+    let Surface::Nurbs(n) = s else {
+        return Err(SurfaceError::NurbsIntersection);
+    };
+    let (hits, walked) = crate::nurbs_hits::intersect_ranged(
+        c,
+        ce,
+        s,
+        n,
+        se,
+        res,
+        mid,
+        Hunt::Unasked,
+        Proofs::Prove,
+        budget,
+        stop,
+    )?;
+    let runs = hits
+        .into_iter()
+        .filter_map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => Some(t),
+            CurveSurfaceHit::Point { .. } => None,
+        })
+        .collect();
+    Ok((runs, walked))
+}
+
 /// [`intersect_curve_ranged_sampled`] whose search, too, is in the sampled arm of the decision
 /// site [`Owed::CurveSurfaceSeeds`](scx_num::cert::Owed::CurveSurfaceSeeds) (row PF3756;
 /// `seeds` is that arm's licence, `coincidence` the coincidence check's): on a NURBS surface a
