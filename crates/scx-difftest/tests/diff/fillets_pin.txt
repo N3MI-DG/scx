@@ -1,4 +1,4 @@
-# pin 784a872481eee3be5b3753a780bad1aa2a809038 driver d7323f3f575e5a1f
+# pin 54472e42f53ad42d4e50aee3c30b22712c6f2d61 driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -128,7 +128,7 @@
 24691-chamfer-two-distances-slot-rim-running-into-post-foot%235 190f6658f10f7b77 built ok 40cfb353b3cbcc2d ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b6 ok
 25210-chamfer-ceiling-rim-of-sealed-spline-cavity%232 40ce8e76e677a3c3 built ok 40890851fcfd0d42 ok
-25836-round-tangent-chain-after-a-round-across-a-split-face%231 739f06879de522aa built ok 4158870ff4192fce ok
+25836-round-tangent-chain-after-a-round-across-a-split-face%231 739f06879de522aa built ok 4158870ff4192fcd ok
 2672-chamfer-one-pick-large-plate%233 3ddb2182839de76f built ok 410a3e25e630c156 ok
 2708-fillet-curvature-continuous-angled-ends%233 88df03c68452f5e4 built ok 40c707aa42a8c860 ok
 2719-chamfer-as-wide-as-corner-round%233 e41c5fdbd642a44b built ok 40df282f3282e92e ok
@@ -182,6 +182,8 @@
 324-fillet-over-hole-cut-by-overlong-cylinder%233 91db094bf9758a93 built ok 40bd9c498d80503d ok
 324-fillet-over-hole-overlap%233 0f1d1a64e49922c4 built ok 40bd9c498d80503d ok
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l%233 18fc4995bef077b4 built ok 40c7d2c000000000 ok
+3314-round-running-on-into-an-earlier-round%235 180d1a5258141bd5 built ok 411d0fa4aaf29f34 ok
+3314-round-running-on-into-an-earlier-round%238 3a899e68909ad8cc built ok 411d06ae1a0628fc ok
 334-fillet-top-outline-after-concave-rounds%233 7479128bf9025117 built ok 40deb2604ef680f9 ok
 3369-fillet-edge-ends-on-tangent-seam%233 b91b84c8fa992bf4 built ok 40c311d534700faf ok
 3655-chamfer-edge-order-box%233 5b6b1f1e0e4b75c2 built ok 40cb773fffffffff ok
