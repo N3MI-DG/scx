@@ -1866,18 +1866,21 @@ pub(crate) fn net_side_turn(
     // ([`Rib::grown`]). Where x lies within the run, the side surface is read as it is.
     let bounded = matches!(side_f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
     // so too where the small side rail, traced on the side surface continued, meets the large
-    // round off the surface's own domain (row PF6388: both rails pass over the sharp edge's end)
+    // round off the surface's own domain (row PF6388: both rails pass over the sharp edge's
+    // end): the cut starts there, so the surface is continued at least that far
     let met = small_side.on_support.point(tx);
     let off = match side_f.surface() {
         Surface::Nurbs(n) => !n.domain().contains_point(met, 0.0),
         _ => false,
     };
     let (side, past, grown) = if bounded && (runs_on || off) {
-        let held = Extent2d::from_corners(met, met)
-            .map(|b| b.union(side_box))
-            .filter(|_| off)
-            .unwrap_or(side_box);
-        let to = scx_surface::grown_by(side_f.surface(), held, 10.0 * gap);
+        let near = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
+        let to = match Extent2d::from_corners(met, met) {
+            Some(at) if off && !near.contains_point(met, 0.0) => {
+                scx_surface::grown_by(side_f.surface(), side_box.union(at), 10.0 * gap)
+            }
+            _ => near,
+        };
         let wide = scx_surface::extend(side_f.surface(), to)
             .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
         let grown = crate::geom::Grown {
