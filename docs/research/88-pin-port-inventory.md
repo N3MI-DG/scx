@@ -144718,7 +144718,11 @@ Slow-downs: none.
   one the blend is refused at the vertex (`RollRefusedWhy::NoRing`). No Coons face, no pin fill and no second try stands in for it.
   Corners of two radii and an asked setback are outside this.
 - Equal radii are read one way by every route of a mixed corner (`corner::same_radius`: a part in 10^12, at least of 1 mm, the pin's
-  `eq_r`). `equal_sizes` had no floor at 1 mm, so 0.1 beside 0.1 + 5e-13 was one ball to the plan and two to the builder.
+  `eq_r`). `equal_sizes` had no floor at 1 mm, so 0.1 beside 0.1 + 5e-13 was one ball to the plan and two to the builder. The plan's
+  chains read them so too (`plan::one_radius`): bit for bit, those two were a join of unequal rounds and refused in the second pass.
+- A rail that runs on past the vertex made the builder take the pin's fill at a corner whose planes stand square
+  (`concave_nxn`'s `pin_first`): `rim_over_corner.rs`'s foot, equal radii 1.9 to 4. That corner now rolls its ball in two passes, and the
+  test asserts the ring torus where it asserted a net.
 - What goes first: the convex rounds joined at their vertices, whole. A group that also ends on a corner of another kind (two concave
   radii) can go neither first nor second, and is refused (`RollRefusedWhy::Shared`).
 - Room is read off the body the first pass built (`insert::room_left`): each edge beside the corner keeps a piece longer than ten
@@ -144770,8 +144774,11 @@ Slow-downs: none.
   decided. Main's patch is another surface, not rolled along that rail. Same kind as `sphere_box_every_edge`'s pairs (row PF6275).
   `rolled_corner_on_cylinder.rs` pins them by faces, rail and cause, at most one a corner; a later proof may clear them. Its truths are
   an independent integral, 13966.137602517 and, leaning, 13964.781877670.
-- PF6099 depends on the place: the 6 mm post on a sphere of 10 folds along a side of the junction about the origin and builds, right,
-  7 mm lower. Both are pinned (`mixed_corner_alone.rs`).
+- PF6099 depends on the post's height, not on where the body stands. The net of the 6 mm post on a sphere of 10, its top at 13, folds
+  at the start of a side of the junction, there and moved by 7, 10, 20 or 50 mm; with its top at 14, 16 or 21 the same corner builds,
+  right to 3e-6 mm3. (An earlier note here had the body moved 7 mm down build: that post was also taller.) Both are pinned
+  (`mixed_corner_alone.rs`), the refusal by the edge the caller picked: the second pass's trace refusals named an edge and an ask of its
+  own, which the caller does not have (`TraceError::on`).
 - Cost, 1e9 instructions, the blend alone, release (the pin's probe is release too, fixes on, pin 54472e42f5). "Pin twice" is
   the pin asked for the uprights and then for the junction: the ball's solid. Its one call builds that solid only on the square plate
   (leaning, 8497.354154 for 8497.354192).

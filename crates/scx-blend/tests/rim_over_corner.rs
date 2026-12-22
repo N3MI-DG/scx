@@ -477,6 +477,15 @@ fn round_the_upright_and_both_landing_rails_in_one_pass() {
             // round's axis, r over the floor. (The rail that runs on past
             // the foot once made it the pin's patch, a net with the same
             // four vertices whose sections are not the ball's; PF6656.)
+            // and the closed form: the two blocks, the upright's round over
+            // the base, the round along each rail and turned about its axis
+            let quarter = std::f64::consts::FRAC_PI_4;
+            let cut = r * r * (1. - quarter);
+            let blocks = 16_000. - 15. * 14. * z;
+            let turned = 2. * quarter * (cut * r + r * r * r * (5. / 6. - quarter));
+            let truth = blocks - cut * (20. - z) + cut * (15. + 14. - 2. * r) + turned;
+            let got = vol(&lower);
+            assert!((got - truth).abs() < 1e-6, "z {z} r {r}: {got} vs {truth}");
             let axis = p(20. - r, 20. - r, z + r);
             for part in [body, &lower] {
                 let at_foot = part
