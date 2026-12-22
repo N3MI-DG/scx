@@ -3,6 +3,8 @@
 //! 107 slice S6): SolidCraft's `cad_geom::run` tests, on scx's types, and closed forms for the
 //! cut, the piece and the places beside a run, which that module does not test.
 
+#![allow(clippy::unwrap_used)]
+
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_weld::{JointRun, RunPart};

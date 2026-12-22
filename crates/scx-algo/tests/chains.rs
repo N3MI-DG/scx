@@ -3,6 +3,8 @@
 //! `cad_geom::chain` tests and `run::joined`'s, on scx's types, and closed forms for the path
 //! joints make, which that module does not test.
 
+#![allow(clippy::unwrap_used)]
+
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_algo::geom::chain::{

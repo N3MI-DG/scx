@@ -142177,7 +142177,7 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
   compared as rounded squares, like the pin's. An end that is not finite is refused.
 - `JointRun::part` asks first whether the piece has a length along the run: on a run shorter than twice the tolerance every
   place is within it of both ends.
-- Same bits otherwise: a probe ran the pin's two files beside these (before the three rules above, which none of its cases meet) on random runs, joints and curves (200,000,
+- Same bits otherwise: a probe ran the pin's two files beside these on random runs, joints and curves (200,000,
   200,000 and 2,000,000), every answer equal to the bit but the branches above.
 - Not ported: `even_steps` (one expression).
 - Ledger: the 24 `cad_geom::{chain, run}::*` keys.
