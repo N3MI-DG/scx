@@ -17,7 +17,7 @@
 //! centres ([`facing`]; the pin's #33138, row PF6542). Which of those searches runs is read
 //! from the two features' kinds, never from how the rounds ended: both kinds of pair stand
 //! beside each other and the nearest on both faces wins. A face's nearest point is its surface's: a closed form on an
-//! analytic surface ([`face_foot`]), Newton from the last round's uv on a NURBS or procedural
+//! analytic surface ([`surface_foot`]), Newton from the last round's uv on a NURBS or procedural
 //! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
 //! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
 //! interval, else the nearer end). A face point that settles off its face (its uv outside the
@@ -39,7 +39,7 @@ use scx_surface::{Bracket, Short, Surface};
 
 use super::{BoundaryGap, ContactError, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::face_foot;
+use crate::geom::surface_foot;
 
 mod facing;
 
@@ -77,13 +77,13 @@ struct Hint {
     t: Option<f64>,
 }
 
-/// A feature's nearest point to a point: the point, its entity, and for a face point whether
-/// its uv lies on the face (inside or near its loops).
+/// A feature's nearest point to a point: the point, its entity, and for a face point its uv,
+/// which may lie outside the face's loops ([`on`]).
 #[derive(Clone, Copy)]
 struct Near {
     point: Point3,
     entity: Entity,
-    on: bool,
+    uv: Option<Point2>,
 }
 
 /// The sampled arm (see the module note): the nearest pair the seeds settle to, between the
@@ -194,11 +194,10 @@ fn search(
                     stop,
                 )?;
                 for (p, q) in core::iter::once((p, q)).chain(more) {
-                    if !(p.on && q.on) {
-                        continue;
-                    }
                     let d = up(licence, p.point, q.point);
-                    if best.is_none_or(|(e, _)| d < e) {
+                    // Whether a point is on its face is the dear part: asked only of a nearer
+                    // pair, as the pin does.
+                    if best.is_none_or(|(e, _)| d < e) && on(licence, ka, p) && on(licence, kb, q) {
                         let foot = |n: Near| Foot {
                             entity: n.entity,
                             point: n.point,
@@ -271,6 +270,17 @@ fn features<'a>(
     Ok(out)
 }
 
+/// Whether `n`, a point of `f`'s surface or edge, is on `f`: a face point inside or near the
+/// face's loops, any edge point.
+fn on(_: &Licence<'_>, f: Feature<'_>, n: Near) -> bool {
+    match (f, n.uv) {
+        (Feature::Face(face), Some(uv)) => {
+            matches!(face.contains_uv(uv), Some(UvSide::Inside | UvSide::Near))
+        }
+        _ => true,
+    }
+}
+
 /// The nearest point of feature `f` to `p`, from the hint, which it moves on.
 fn project(
     licence: &Licence<'_>,
@@ -296,12 +306,15 @@ fn project(
                     };
                     uv
                 }
-                _ => face_foot(face, p, budget, stop)?.uv,
+                _ => surface_foot(face, p, budget, stop)?.0,
             };
             hint.uv = Some(uv);
             let point = face.surface().point(uv);
-            let on = matches!(face.contains_uv(uv), Some(UvSide::Inside | UvSide::Near));
-            Ok(point.is_finite().then_some(Near { point, entity, on }))
+            Ok(point.is_finite().then_some(Near {
+                point,
+                entity,
+                uv: Some(uv),
+            }))
         }
         Feature::Edge(edge) => {
             let (spot, t) = onto_edge_at(edge, p, hint.t, budget, stop)?;
@@ -312,7 +325,7 @@ fn project(
             Ok(spot.point.is_finite().then_some(Near {
                 point: spot.point,
                 entity,
-                on: true,
+                uv: None,
             }))
         }
     }
