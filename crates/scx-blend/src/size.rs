@@ -1104,6 +1104,10 @@ pub enum SizeError {
         edge: EdgeId,
         /// The face in the way.
         face: FaceId,
+        /// The largest size that fits there, millimetres: the first distance (a second one in
+        /// the asked proportion, an angle as asked) whose feet stand on both faces. `None`
+        /// where it is not read (a knife edge, whose faces meet tangent).
+        fits: Option<Length>,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that
     /// keeps the section the same along the edge: the true chamfer is not one pair of
@@ -1271,11 +1275,17 @@ impl fmt::Display for SizeError {
                 "a size law's chain of edges does not run on through the edge as one \
                  open tangent chain from its start"
             ),
-            Self::ChamferThroughFace { .. } => write!(
-                f,
-                "the chamfer's line would run through a face beside its edge: the chamfer is \
-                 larger than that face"
-            ),
+            Self::ChamferThroughFace { fits, .. } => {
+                write!(
+                    f,
+                    "the chamfer's line would run through a face beside its edge: the chamfer \
+                     is larger than that face"
+                )?;
+                match fits {
+                    Some(d) => write!(f, "; it fits up to {} mm", d.mm()),
+                    None => Ok(()),
+                }
+            }
             Self::AngleNotHeld { .. } => write!(
                 f,
                 "the distance-and-angle chamfer at the edge beside a curved face varies \
@@ -1319,7 +1329,7 @@ impl scx_brep::Located for SizeError {
             | Self::AngleNotHeld { edge }
             | Self::ConicNotStraight { edge } => edge.loci(),
             Self::NotAlong { edge, face }
-            | Self::ChamferThroughFace { edge, face }
+            | Self::ChamferThroughFace { edge, face, .. }
             | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),
             Self::LawNotOnEdge { edge, from } => [edge.loci(), from.loci()].concat(),
             Self::NotPositive { .. }

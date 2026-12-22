@@ -61,6 +61,47 @@ pub(crate) enum Asked {
     DistanceAngle { distance: f64, angle: f64 },
 }
 
+impl Asked {
+    /// The size's first distance.
+    fn first(self) -> f64 {
+        match self {
+            Self::Distances([d, _]) | Self::DistanceAngle { distance: d, .. } => d,
+        }
+    }
+
+    /// The size with its distances times `s`, its angle kept.
+    fn scaled(self, s: f64) -> Self {
+        match self {
+            Self::Distances(d) => Self::Distances(d.map(|x| x * s)),
+            Self::DistanceAngle { distance, angle } => Self::DistanceAngle {
+                distance: distance * s,
+                angle,
+            },
+        }
+    }
+}
+
+/// The largest share in `(0, 1)` of a refused size that `fits` holds for, halving the interval
+/// between one that fits and one that does not; the share returned is one that was found to
+/// fit, `None` where none down to a millionth does. A refused size's feet leave its faces once
+/// as it grows from the edge.
+///
+/// perf: on the refusal alone, one point-on-face query a foot and step (up to about 100).
+///
+/// # Errors
+///
+/// `fits`'s own.
+fn largest_share(
+    mut fits: impl FnMut(f64) -> Result<bool, TraceError>,
+) -> Result<Option<f64>, TraceError> {
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if fits(mid)? { lo = mid } else { hi = mid }
+    }
+    Ok((lo > 1e-6).then_some(lo))
+}
+
 /// What the exact section gives for a chamfer's sizes ([`offsets`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Section {
@@ -431,7 +472,11 @@ pub(crate) fn knife_at(
             m: Vec2::new(0.0, 1.0),
             kappa: k,
         };
-        let through = refuse(SizeError::ChamferThroughFace { edge: e, face });
+        let through = refuse(SizeError::ChamferThroughFace {
+            edge: e,
+            face,
+            fits: None,
+        });
         let Some(s) = own.arc_at(d) else {
             return Err(through);
         };
@@ -945,18 +990,42 @@ pub(crate) fn measured<'s>(
                 return Ok(straight_read);
             };
             let point = p + into * f.x + towards * f.y;
-            if scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| {
-                match cause {
-                    scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
-                    scx_bodyq::BodyqError::Exhausted { limit } => {
-                        TraceError::Exhausted(scx_num::budget::Exhausted { limit })
+            let mut on_face = |face: FaceId, point: Point3| {
+                scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| {
+                    match cause {
+                        scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
+                        scx_bodyq::BodyqError::Exhausted { limit } => {
+                            TraceError::Exhausted(scx_num::budget::Exhausted { limit })
+                        }
+                        _ => TraceError::NoFoot { edge: e, face },
                     }
-                    _ => TraceError::NoFoot { edge: e, face },
-                }
-            })? {
-                return Err(refuse(SizeError::ChamferThroughFace { edge: e, face }));
+                })
+            };
+            if !on_face(face, point)? {
+                return Ok(straight_read);
             }
-            Ok(straight_read)
+            // the feet of the asked size times `s` on both faces, the size's first first
+            let along = [faces.get(first), faces.get(other)].map(|f| f.copied().unwrap_or(face));
+            let feet_at = |s: f64| match offsets(wedge, kappa, asked.scaled(s)) {
+                Section::Fits { feet, .. } => Some(feet.map(|f| p + x * f.x + y * f.y)),
+                Section::NoChamfer(_) => None,
+            };
+            let share = largest_share(|s| {
+                let Some(feet) = feet_at(s) else {
+                    return Ok(false);
+                };
+                for (f, q) in along.into_iter().zip(feet) {
+                    if !on_face(f, q)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })?;
+            Err(refuse(SizeError::ChamferThroughFace {
+                edge: e,
+                face,
+                fits: share.map(|s| scx_num::units::Length::from_mm(s * asked.first())),
+            }))
         }
     }
 }
