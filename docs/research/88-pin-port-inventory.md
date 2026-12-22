@@ -147791,3 +147791,29 @@ alone, and a round end meets the notch's walls tangent.
   33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
 - Limit, the pin's too: on an analytic face the working box ends at `3 d` or a full turn, so a long extension stays at the
   middle (sphere from 4, cone from 15) though the surface goes on.
+
+## PF7047 as built (12-23, area-net-gap-1): the gap proof takes a NURBS pcurve with weights
+
+PF6562's `on_net` carries an edge's curve onto a nearly linear net on the curve's own knots
+and weights, and the closed form (`gap/compose.rs`) refused any NURBS pcurve with weights. So
+those edges went to the interval search: 7 of them on the 6 x 4 foot under Sample, 1.3G of
+instructions.
+
+`pcurve_piece` now gives such a pcurve's homogeneous Bernstein coefficients and its weight,
+the form a plane's chart of a rational curve already had. The composition is exact: the
+weight's power cancels in the surface's ratio, and every rounding is enclosed. The weights
+enter only in how fast the bound closes and how wide the enclosures are, so weights more than
+`2^24` apart (`SPREAD`, from the halvings a part has) stay with the search. Up to there the
+closed form took fewer units than the search on four kinds of edge, and less time at
+spreads `2^8` to `2^24`; with weights alike, on a bicubic net, the time was about the same.
+
+Millions of instructions of the operation alone, Sample / Prove, release, one thread; the
+volumes of the three builds agree to every digit printed:
+
+| foot on nets | before PF6007 and PF6562 (14 faces) | main (10 faces) | now (10 faces) |
+|---|---|---|---|
+| 2 x 8, r 0.3 | 2394 / 13505 | 3203 / 19003 | 2439 / 13610 |
+| 6 x 4, r 1 | 2502 / 21940 | 3866 / 31232 | 2549 / 22111 |
+| 6 x 4 turned 40, r 1 | 2887 / 29327 | 4249 / 38777 | 2934 / 29501 |
+
+What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Prove.
