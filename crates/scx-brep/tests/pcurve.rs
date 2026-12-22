@@ -2247,10 +2247,31 @@ enum Side {
     /// A cubic Bezier curve over `[-1, 1]` used over `[0, 1]`: the corner lies inside its
     /// domain, so its end there is no control point until the curve is cut there.
     Inner,
+    /// [`Side::Inner`] with a double knot `7e-10` past the corner.
+    Stub,
+    /// A polyline, along `y` for `4e-6` past the corner and straight to its far end from there:
+    /// a short span with a bend of its own.
+    Bend,
 }
 
 /// [`off_corner`], its second side `side`.
 fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Option<f64>; 2]) {
+    let uses = off_corner_uses(acc, end, side);
+    let end = |u: &scx_brep::EdgeUse, last: bool| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            curve.point(if last { interval.max() } else { interval.min() })
+        }
+        UseGeom::Point(p) => *p,
+    };
+    let bound = |u: &scx_brep::EdgeUse| u.bound.as_ref().map(|r| r.acc.length().mm());
+    (
+        [end(&uses[0], true), end(&uses[1], false)],
+        [bound(&uses[0]), bound(&uses[1])],
+    )
+}
+
+/// The uses of [`off_corner_with`]'s loop.
+fn off_corner_uses(acc: Option<f64>, end: bool, side: Side) -> Vec<scx_brep::EdgeUse> {
     let (mut d, sides) = solid();
     let o = Point3::new(0.0, 0.0, 0.0);
     let off = Point3::new(1.0, 1e-7, 0.0);
@@ -2283,16 +2304,29 @@ fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Op
                 [0.0, 1.0, 0.0],
             ],
         ),
+        Side::Bend => {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 4e-6, 1.0, 1.0]).unwrap();
+            let pts = vec![[1.0, 0.0, 0.0], [1.0, 4e-6, 0.0], [0.0, 1.0, 0.0]];
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+        }
         // At 0 the curve is (P0 + 3 P1 + 3 P2 + P3) / 8 = (1, 0, 0), exactly.
-        Side::Inner => bezier(
-            -1.0,
-            vec![
-                [2.0, -1.75, 0.0],
-                [1.5, -0.5, 0.0],
-                [0.5, 0.75, 0.0],
-                [0.0, 1.0, 0.0],
-            ],
-        ),
+        Side::Inner | Side::Stub => {
+            let inner = bezier(
+                -1.0,
+                vec![
+                    [2.0, -1.75, 0.0],
+                    [1.5, -0.5, 0.0],
+                    [0.5, 0.75, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+            );
+            match (side, inner) {
+                (Side::Stub, Curve::Nurbs(n)) => {
+                    Curve::Nurbs(Arc::new(n.insert_knot(7e-10, 2).unwrap()))
+                }
+                (_, inner) => inner,
+            }
+        }
     };
     let e1 = edge(&mut d, side, span(0.0, 1.0), [b, c]);
     let e2 = edge(&mut d, line(top, o), span(0.0, 1.0), [c, a]);
@@ -2308,18 +2342,7 @@ fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Op
     if end {
         d.end_at_one_uv(f, &doc()).unwrap();
     }
-    let uses = &d.face(f).unwrap().record().loops[0].uses;
-    let end = |u: &scx_brep::EdgeUse, last: bool| match &u.geom {
-        UseGeom::Pcurve { curve, interval } => {
-            curve.point(if last { interval.max() } else { interval.min() })
-        }
-        UseGeom::Point(p) => *p,
-    };
-    let bound = |u: &scx_brep::EdgeUse| u.bound.as_ref().map(|r| r.acc.length().mm());
-    (
-        [end(&uses[0], true), end(&uses[1], false)],
-        [bound(&uses[0]), bound(&uses[1])],
-    )
+    d.face(f).unwrap().record().loops[0].uses.clone()
 }
 
 /// PF801 (Option B): ended as a boolean's result is ([`Draft::end_at_one_uv`]), at a vertex
@@ -2367,6 +2390,69 @@ fn a_line_meeting_a_nurbs_pcurve_keeps_its_place() {
         let got = bb.expect("the NURBS use records its move");
         assert!((1e-7..=1e-7 * (1.0 + 1e-6)).contains(&got), "{got}");
     }
+}
+
+/// The NURBS pcurve of [`off_corner_uses`]'s second side, its interval and its bound.
+fn second_pcurve(end: bool, side: Side) -> (Arc<NurbsCurve<2>>, Extent1d, Option<f64>) {
+    let uses = off_corner_uses(Some(1e-6), end, side);
+    let bound = uses[1].bound.as_ref().map(|r| r.acc.length().mm());
+    match &uses[1].geom {
+        UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            interval,
+        } => (n.clone(), *interval, bound),
+        other => panic!("a NURBS pcurve: {other:?}"),
+    }
+}
+
+/// A short span whose own shape is more than the move stays, though its knot is within the zone
+/// of the end: run on over it, the span before would be `4e-6` off the bend, forty times the
+/// move (row PF6563).
+#[test]
+fn a_nurbs_end_moved_beside_a_bend_keeps_the_bend() {
+    let (written, ..) = second_pcurve(false, Side::Bend);
+    let (moved, over, bound) = second_pcurve(true, Side::Bend);
+    assert_eq!(over, span(0.0, 1.0));
+    assert_eq!(written.knot_vector().multiplicity(4e-6), 1, "the bend");
+    assert_eq!(moved.knot_vector().multiplicity(4e-6), 1, "the bend");
+    let bound = bound.expect("the NURBS use records its move");
+    assert!((1e-7..=1e-7 * (1.0 + 1e-5)).contains(&bound), "{bound}");
+}
+
+/// A NURBS end moved to its corner where a knot lies a hair from it, inside the use: the knot
+/// goes, so the trim has no span `7e-10` long, whose control points' rounding would be a turn of
+/// it (row PF6563). The end still meets the line's end at the same parameter, the bound is the
+/// move, and past the first span the curve is where it was.
+#[test]
+fn a_nurbs_end_moved_beside_a_knot_keeps_no_stub_of_a_span() {
+    let pcurve = |end| second_pcurve(end, Side::Stub);
+    let (written, over, none) = pcurve(false);
+    assert_eq!((over, none), (span(0.0, 1.0), None));
+    assert_eq!(
+        written.knot_vector().multiplicity(7e-10),
+        2,
+        "the stub's knot"
+    );
+    let (moved, over, bound) = pcurve(true);
+    assert_eq!(over, span(0.0, 1.0));
+    assert_eq!(
+        moved.knots(),
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        "one span, from the corner"
+    );
+    let bound = bound.expect("the NURBS use records its move");
+    assert!((1e-7..=1e-7 * (1.0 + 1e-5)).contains(&bound), "{bound}");
+    let at = |n: &NurbsCurve<2>, t: f64| n.point(t, scx_nurbs::Approach::Above).unwrap();
+    let [x, y] = at(&moved, 0.0);
+    assert!((x - 1.0).abs() < 1e-15 && (y - 1e-7).abs() < 1e-15);
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.0;
+        let ([x, y], [a, b]) = (at(&moved, t), at(&written, t));
+        let far = fmath::hypot(x - a, y - b);
+        assert!(far <= bound, "{far} at {t}");
+    }
+    let [x, y] = at(&moved, 1.0);
+    assert!(x.abs() < 1e-15 && (y - 1.0).abs() < 1e-15);
 }
 
 /// A use whose exact form stands off an offset held by its definition, given with that same

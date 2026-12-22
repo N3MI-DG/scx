@@ -1843,8 +1843,8 @@ fn common_ends(
             (false, true) => *end,
             (false, false) => continue,
         };
-        let a2 = end_move(surface, a, *ia, sense, true, *end, to);
-        let b2 = end_move(surface, b, *ib, nsense, false, *start, to);
+        let a2 = end_move(surface, a, *ia, sense, true, *end, to, zone);
+        let b2 = end_move(surface, b, *ib, nsense, false, *start, to, zone);
         // A move `end_moved` cannot write or `lifted` cannot bound (it found no enclosure)
         // leaves both as they are: the joint holds within its budget as before.
         let (Some(a2), Some(b2)) = (a2, b2) else {
@@ -1873,7 +1873,9 @@ fn common_ends(
 
 /// The use of `pc` over `over` in `sense` with its last (or first) end moved from `from` to
 /// `to`: its geometry, its ends and how far its image moved ([`lifted`]). `Some(None)` where
-/// there is nothing to move; `None` where the move cannot be written or bounded.
+/// there is nothing to move; `None` where the move cannot be written or bounded. A stub of a
+/// span at that end goes first ([`without_end_stub`], within the `zone`), where that changes the
+/// curve by no more than the move does.
 #[allow(clippy::option_option)]
 fn end_move(
     surface: &Surface,
@@ -1883,12 +1885,20 @@ fn end_move(
     last: bool,
     from: Point2,
     to: Point2,
+    zone: f64,
 ) -> Option<Option<(UseGeom, [Point2; 2], f64)>> {
     if from == to {
         return Some(None);
     }
-    let pc2 = end_moved(pc, over, sense, last, to)?;
-    let by = lifted(surface, pc, &pc2, over, to - from)?;
+    let t = end_param(over, sense, last);
+    let (whole, off) = without_end_stub(surface, pc, over, t, zone, (to - from).length())?;
+    let pc2 = end_moved(whole.as_ref().unwrap_or(pc), over, sense, last, to)?;
+    // The curve without its stub stands within `off` of `pc`, and its end moves by at most `off`
+    // more than `pc`'s would.
+    let off = Ivl::from(off).add_ulp(Ivl::from(off));
+    let grown = |d: f64| off.add_ulp(Ivl::from(d.abs())).hi;
+    let d = to - from;
+    let by = lifted(surface, pc, &pc2, over, Vec2::new(grown(d.x), grown(d.y)))?;
     let ends = use_ends(&pc2, over, sense);
     Some(Some((
         UseGeom::Pcurve {
@@ -1940,6 +1950,66 @@ fn cut_at(n: &NurbsCurve<2>, t: f64, below: bool) -> Option<NurbsCurve<2>> {
         Extent1d::new(t, d.max())
     }?;
     n.trimmed(range).ok()
+}
+
+/// A NURBS `pc` cut at `t`, an end of its use's interval `over`, with no stub of a span there,
+/// and a certified bound (in uv) on how far it is from `pc` at any one parameter, at most `by`;
+/// `None` for the curve where there is no stub, and for both where it cannot be written or
+/// bounded.
+///
+/// `by` is how far the end is about to move (uv). A stub is what is left between `t` and a knot
+/// beside it: a boolean puts a vertex a hair past a knot of its section, and the piece cut there
+/// keeps the knot. Moving the end of a span `h` long by `by` gives it a second derivative of the
+/// order `by / h^2`, a turn that is not the curve's (row PF6563: a trim ending 7.4e-10 past a
+/// knot turned at a mapped radius of 3e-5, the check's `TrimShape` `Sharp`). The span before the
+/// stub is run on to `t` instead ([`NurbsCurve::lengthened`]), as nodes within the zone are one
+/// node on a rail (row PF2940); `t` stays the end, since the edge's interval does.
+///
+/// Only where the curve run on is within `by` of `pc`: at a knot where the second derivative
+/// steps by `J` it is `J h^2 / 2` off, so that is where the move would turn the span by as much
+/// as its own shape does. A span whose shape is more than the move (a longer one, or one past a
+/// corner) stays. The `zone` only ends the search: knots whose image is farther from the end's
+/// are not asked.
+fn without_end_stub(
+    surface: &Surface,
+    pc: &Curve2,
+    over: Extent1d,
+    t: f64,
+    zone: f64,
+    by: f64,
+) -> Option<(Option<Curve2>, f64)> {
+    let Curve2::Nurbs(n) = pc else {
+        return Some((None, 0.0));
+    };
+    let below = t == over.max();
+    // perf: two surface points a moved NURBS end, and for each knot within the zone one more cut
+    // and a bound over the whole curve.
+    let end = surface.point(pc.point(t));
+    let hair = |k: &f64| {
+        over.min() < *k && *k < over.max() && surface.point(pc.point(*k)).distance(end) <= zone
+    };
+    let kv = n.knot_vector();
+    let beside: Vec<f64> = if below {
+        let inward = kv.breakpoints_down_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k < t).take_while(hair).collect()
+    } else {
+        let inward = kv.breakpoints_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k > t).take_while(hair).collect()
+    };
+    if beside.is_empty() {
+        return Some((None, 0.0));
+    }
+    let whole = cut_at(n, t, below)?;
+    let mut kept = (None, 0.0);
+    for k in beside {
+        let run_on = cut_at(n, k, below)?.lengthened(whole.domain()).ok()?;
+        let off = scx_nurbs::deviation::distance(&whole, &run_on).ok()?;
+        if off > by {
+            break;
+        }
+        kept = (Some(Curve2::Nurbs(Arc::new(run_on))), off);
+    }
+    Some(kept)
 }
 
 /// The index of the control point a NURBS curve ends at, where `t` is an end of its domain
