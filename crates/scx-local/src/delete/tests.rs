@@ -29,8 +29,8 @@ use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, RING_PIECES, keeps_out, misses_boxes, net_apart, outside_trim, planning,
-    surface_pieces,
+    Band, Distances, RING_PIECES, arc_between, keeps_out, misses_boxes, net_apart, outside_trim,
+    planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -1218,4 +1218,38 @@ fn a_ring_scan_cut_short_is_exhausted_not_one_box() {
     }
     let exact = pieces_within(&s, over, &mut Budget::new(total));
     assert_eq!(exact.unwrap().unwrap().len(), whole.len());
+}
+
+/// Row `PF6607`: the arc between two ranges on one circle is the same however many turns off
+/// zero either is written, and what it went on by is those turns. Two arcs of a circle of
+/// radius 10 from 0.2 to 2.9 and from 3.3 to 6.1: 0.4 is open between them.
+#[test]
+fn an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at() {
+    use core::f64::consts::TAU;
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let circle = Curve::Circle(Circle::new(at, mm(10.0), Sense::Forward).unwrap());
+    let over = |a: f64, b: f64, off: f64| Extent1d::new(a + off, b + off).unwrap();
+    for turns in [0.0, 1.0, -1.0, 1.0e3, -1.0e3, 1.0e6, -1.0e6] {
+        let off = turns * TAU;
+        // what the far parameter itself rounds by, and the turns
+        let eps = 1e-13 + 8.0 * f64::EPSILON * (off.abs() + TAU);
+        let near = |a: f64, b: f64| assert!((a - b).abs() <= eps, "{turns}: {a} against {b}");
+        for (stops, starts, went) in [
+            (over(0.2, 2.9, 0.0), over(3.3, 6.1, off), -off),
+            (over(0.2, 2.9, off), over(3.3, 6.1, 0.0), off),
+        ] {
+            let (ivl, on) = arc_between(&circle, &stops, &starts, 1e-5).unwrap();
+            assert_eq!(ivl.min().to_bits(), stops.max().to_bits(), "{turns}");
+            near(ivl.length(), 0.4);
+            near(on, went);
+        }
+    }
+    // Out where the parameter cannot hold the tolerance there is no arc to give.
+    let home = over(0.2, 2.9, 0.0);
+    for far in [1.0e17, -1.0e17] {
+        let out = over(0.0, 64.0, far);
+        assert_eq!(arc_between(&circle, &home, &out, 1e-5), None, "{far}");
+        assert_eq!(arc_between(&circle, &out, &home, 1e-5), None, "{far}");
+        assert!((0.0..TAU).contains(&within(&circle, 0.0, far)), "{far}");
+    }
 }

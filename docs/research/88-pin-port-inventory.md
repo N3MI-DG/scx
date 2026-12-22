@@ -143794,3 +143794,18 @@ Retries: none.
 - sampled: none new (the whole-rim chamfers' owed records carry through). retries: none (the arm is chosen
   from the host's kind; a whole-rim chamfer's refusal is returned as is). slow-downs: above (row PF6341).
   splits: none new (one law, two constructions by host kind). forgone: none.
+## PF6607 as built (12-22): a periodic curve's parameter is brought round in one step
+
+- Case: an edge on a circle whose range lies many turns from zero. `scx_local` moved a foot into that range a period at a
+  time, so the work grew with the turns, each step rounded, and where the parameter no longer holds a period the loop
+  never ended.
+- Now: `turns.rs` has the two moves (`from_on` to the half-open range from a value on, `past` to the one just after it),
+  each one floored division. A parameter already there keeps its bits. Every such loop of the crate uses them: five in
+  `extend.rs`, two in `delete.rs`, two in `replace.rs`.
+- Where a loop starts from an edge's own range (`Grow::grown_round`, `delete::arc_between`) and that range cannot hold a
+  step of the tolerance, the edge is not taken: `ExtendUnsupported::Curve`, and no open arc for the mouth. The other loops
+  in `delete.rs` and `replace.rs` start from a foot on the same curve, within a turn already; they changed for one rule only.
+- tests: `turns.rs` (values to 1e300); `an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at` (a million turns
+  both ways, and none given at 1e17); `tests/extend.rs`: parallels across their seam in both senses, and two picks that
+  meet at a pole or an apex, which scx refuses and the pin builds one after the other (PF6644).
+- sampled: none. retries: none. slow-downs: none by count (a division for a loop of one or two steps), not measured.
