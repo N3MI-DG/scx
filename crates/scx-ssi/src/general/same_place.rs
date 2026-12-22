@@ -87,6 +87,12 @@ pub(super) fn one_place(
     let knots_a = [na.knots(ParamAxis::U), na.knots(ParamAxis::V)];
     let knots_b = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
     let dom_b = nb.domain();
+    // `M` keeps to the knots there are: an extent past them, or one that runs over the seam of
+    // a patch closed on itself, has no span there to be read, and a piece whose feet lie there
+    // is squeezed onto the domain's side and not proved.
+    let Some(eb) = &eb.intersect(dom_b) else {
+        return Ok(false);
+    };
     'depth: for depth in 0..=DEPTH {
         let cuts = [
             cuts(piece.x_min(), piece.x_max(), depth, knots_a[0]),
@@ -108,7 +114,8 @@ pub(super) fn one_place(
                 // A bound over the limit, a map not proved to move forward, or normals too
                 // spread for one cone, asks for smaller cells.
                 let held = steady.holds(&cell)
-                    && gap(a, b, &cell, &knots_b, &dom_b).is_some_and(|gap| gap <= tol);
+                    && gap(a, b, &cell, &knots_b, &dom_b, budget, stop)?
+                        .is_some_and(|gap| gap <= tol);
                 let Some(here) = held.then(|| cell.sense(a, b)).flatten() else {
                     continue 'depth;
                 };
@@ -341,16 +348,23 @@ impl Steady {
 }
 
 /// A bound over the cell of `|A - B o M|` (module docs); `None` where a net cannot be read or a
-/// weight is not proved positive.
+/// weight is not proved positive. Each pair of `b`'s spans the image meets is charged.
+///
+/// # Errors
+///
+/// [`Cut::End`] when `budget` runs out or `stop` is set.
 fn gap(
     a: &Surface,
     b: &Surface,
     cell: &Cell,
     knots_b: &[&[f64]; 2],
     dom: &Extent2d,
-) -> Option<f64> {
-    let na = Net::of(a, &cell.uv)?;
-    let image = cell.image()?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Cut> {
+    let (Some(na), Some(image)) = (Net::of(a, &cell.uv), cell.image()) else {
+        return Ok(None);
+    };
     let spans = |lo: f64, hi: f64, knots: &[f64], dlo: f64, dhi: f64| -> Vec<(f64, f64)> {
         let mut k: Vec<f64> = knots
             .iter()
@@ -380,22 +394,28 @@ fn gap(
         dom.y_max(),
     );
     if su.is_empty() || sv.is_empty() {
-        return None;
+        return Ok(None);
     }
+    let over_span = |(u0, u1): (f64, f64), (v0, v1): (f64, f64)| -> Option<f64> {
+        let nb = Net::of(b, &Extent2d::from_bounds(u0, v0, u1, v1)?)?;
+        let local = |f: fn(&Point2) -> f64, lo: f64, len: f64| {
+            bicubic(cell.net.map(|p| (f(&p) - lo) / len))
+        };
+        let lu = local(|p| p.x, u0, u1 - u0)?;
+        let lv = local(|p| p.y, v0, v1 - v0)?;
+        apart(&na, &nb, &lu, &lv)
+    };
     let mut most = 0.0_f64;
-    for &(u0, u1) in &su {
-        for &(v0, v1) in &sv {
-            let span = Extent2d::from_bounds(u0, v0, u1, v1)?;
-            let nb = Net::of(b, &span)?;
-            let local = |f: fn(&Point2) -> f64, lo: f64, len: f64| {
-                bicubic(cell.net.map(|p| (f(&p) - lo) / len))
+    for &u in &su {
+        for &v in &sv {
+            pay(budget, stop)?;
+            let Some(here) = over_span(u, v) else {
+                return Ok(None);
             };
-            let lu = local(|p| p.x, u0, u1 - u0)?;
-            let lv = local(|p| p.y, v0, v1 - v0)?;
-            most = most.max(apart(&na, &nb, &lu, &lv)?);
+            most = most.max(here);
         }
     }
-    Some(most)
+    Ok(Some(most))
 }
 
 /// The bicubic with coefficients `c`, each within its own rounding of the exact one.

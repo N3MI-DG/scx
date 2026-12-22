@@ -3988,8 +3988,10 @@ fn lying_through(
 
 /// Where the curve followed from `t` towards `end` runs off `over` on `surface`: the last
 /// parameter whose foot is on it, or `end` where it never does. `None` where the curve stands
-/// farther than `reach` from the surface first, or at `t`. By doubled steps, then halving to
-/// the last bit: the parameter is a place to ask the closed form up to, no proof itself.
+/// farther than `reach` from the surface first, or at `t`, or where the place it runs off is
+/// not found to rounding. By doubled steps, then halving: the parameter is a place to ask the
+/// closed form up to, no proof itself. Every parameter it goes on from was read: a step lost
+/// to rounding is the next parameter there is, and `end` is reached only by reading it.
 fn run_end(
     curve: &Curve,
     t: f64,
@@ -4005,7 +4007,7 @@ fn run_end(
         let foot = surface
             .invert(curve.point(x), None, None, budget, stop)?
             .into_foot();
-        let over_face = over.contains_point(foot.at, 0.0);
+        let over_face = lies_over(surface, over, foot.at);
         Ok((over_face && foot.distance <= reach, !over_face))
     };
     if !read(t)?.0 {
@@ -4019,21 +4021,24 @@ fn run_end(
         }
         let next = if (end - on).abs() <= step.abs() {
             end
-        } else {
+        } else if on + step != on {
             on + step
+        } else if end > on {
+            on.next_up()
+        } else {
+            on.next_down()
         };
-        if next == on {
-            return Ok(Some(on));
-        }
         if !read(next)?.0 {
             break next;
         }
         on = next;
         step *= 2.0;
     };
+    let mut adjacent = false;
     for _ in 0..f64::MANTISSA_DIGITS {
         let m = 0.5 * (on + off);
-        if m == on || m == off {
+        adjacent = m == on || m == off;
+        if adjacent {
             break;
         }
         if read(m)?.0 {
@@ -4042,7 +4047,23 @@ fn run_end(
             off = m;
         }
     }
-    Ok(read(off)?.1.then_some(on))
+    // Beside a parameter of 0 the floats never run out: there the two points are to be one to
+    // the rounding of a length of `reach`, or the place is not found.
+    let found =
+        adjacent || curve.point(on).distance(curve.point(off)) <= reach * f64::EPSILON.sqrt();
+    Ok((found && read(off)?.1).then_some(on))
+}
+
+/// Whether the foot `at` on `surface` lies in `over`, by any of its lifts: a foot is found on
+/// the surface's own chart, whose cut may run through the middle of `over`.
+fn lies_over(surface: &Surface, over: &Extent2d, at: Point2) -> bool {
+    let d = surface.domain();
+    let holds = |x: f64, period: Option<f64>, lo: f64, hi: f64| match period {
+        Some(p) if p > 0.0 => lo + (x - lo).rem_euclid(p) <= hi,
+        _ => (lo..=hi).contains(&x),
+    };
+    holds(at.x, d.u.period(), over.x_min(), over.x_max())
+        && holds(at.y, d.v.period(), over.y_min(), over.y_max())
 }
 
 /// The part of the NURBS edge `curve` over `interval` along which it is a boundary edge of a
@@ -4544,5 +4565,158 @@ mod pole_tests {
     #[test]
     fn a_pole_a_ball_rests_on_is_not_apart() {
         assert!(!north_pole_apart(Point3::new(1e-6, 0.0, 15.0 - 1e-11)));
+    }
+}
+
+/// [`lying_through`] on edges whose runs are known by hand (PF4990).
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod lying_tests {
+    use std::f64::consts::FRAC_PI_2;
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Plane, Surface};
+
+    use super::lying_through;
+
+    const REACH: f64 = 1e-5;
+    const RADIUS: f64 = 10.0;
+
+    fn frame() -> Frame {
+        Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// Two quadratic pieces over `[t[0], t[1]]` and `[t[1], t[2]]`, with their weights.
+    fn two_pieces(t: [f64; 3], points: [(Point3, f64); 5]) -> Curve {
+        let [a, b, c] = t;
+        let knots = KnotVector::new(2, vec![a, a, a, b, b, c, c, c]).unwrap();
+        let (p, w) = points
+            .into_iter()
+            .map(|(p, w)| ([p.x, p.y, p.z], w))
+            .unzip();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, p, Some(w)).unwrap()))
+    }
+
+    /// The runs `lying_through` answers for one hit at `t`; `None` where the hit is kept.
+    fn runs(
+        c: &Curve,
+        ends: [f64; 2],
+        t: f64,
+        s: &Surface,
+        over: Extent2d,
+    ) -> Option<Vec<Extent1d>> {
+        let hit = CurveSurfaceHit::Point {
+            t,
+            uv: Point2::ORIGIN,
+            point: c.point(t),
+            contact: Contact::Crossing,
+        };
+        let out = lying_through(
+            vec![hit],
+            (c, &Extent1d::new(ends[0], ends[1]).unwrap()),
+            (s, &over),
+            (0.9 * REACH, REACH),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let kept = out
+            .iter()
+            .any(|h| matches!(h, CurveSurfaceHit::Point { .. }));
+        let runs = out.iter().filter_map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => Some(*t),
+            CurveSurfaceHit::Point { .. } => None,
+        });
+        (!kept).then(|| runs.collect())
+    }
+
+    /// An edge along the plane `z = 0` up to `t0`, then rising as `rise s^2` over the next
+    /// unit of its parameter, all of it over the face. With `t0 = 2^30` the first step to the
+    /// right is lost to rounding: that is no end of the run (the review's control), and the
+    /// answer is the same as with `t0 = 0`.
+    #[test]
+    fn a_step_lost_to_rounding_ends_no_run() {
+        let plane = Surface::Plane(Plane::new(frame()));
+        let over = Extent2d::from_bounds(-100.0, -100.0, 100.0, 100.0).unwrap();
+        for t0 in [0.0, f64::from(1_u32 << 30)] {
+            let ends = [t0 - 32.0, t0 + 1.0];
+            let edge = |rise: f64| {
+                let p = |x: f64, z: f64| (Point3::new(x, 0.0, z), 1.0);
+                two_pieces(
+                    [ends[0], t0, ends[1]],
+                    [
+                        p(-32.0, 0.0),
+                        p(-16.0, 0.0),
+                        p(0.0, 0.0),
+                        p(0.5, 0.0),
+                        p(1.0, rise),
+                    ],
+                )
+            };
+            assert_eq!(runs(&edge(1.0), ends, t0, &plane, over), None, "from {t0}");
+            let whole = runs(&edge(0.0), ends, t0, &plane, over).unwrap();
+            assert_eq!(
+                whole,
+                [Extent1d::new(ends[0], ends[1]).unwrap()],
+                "from {t0}"
+            );
+        }
+    }
+
+    /// An edge along a cylinder's circle through the start of the cylinder's own chart, over a
+    /// face whose box runs across it: the chart's cut ends no run. The edge that lies there
+    /// throughout is one overlap from end to end; the one that leaves along the circle's
+    /// tangent past the cut, still over the face, keeps its hit. The same with the box one
+    /// turn on.
+    #[test]
+    fn a_charts_cut_ends_no_run() {
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(frame(), Length::from_mm(RADIUS), Sense::Forward).unwrap(),
+        );
+        let turn = cylinder.domain().u.period().unwrap();
+        let at = |r: f64, a: f64| {
+            Point3::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a), 1.0)
+        };
+        // An arc of the circle over `[a, b]`: its middle control point on the tangents' corner.
+        let (a, b, c) = (-0.4, 0.2, 0.6);
+        let arc = |a: f64, b: f64| {
+            let w = scx_num::fmath::cos(0.5 * (b - a));
+            (at(RADIUS / w, 0.5 * (a + b)), w)
+        };
+        let (on, first) = (|x: f64| (at(RADIUS, x), 1.0), arc(a, b));
+        let lies = two_pieces([0.0, 0.5, 1.0], [on(a), first, on(b), arc(b, c), on(c)]);
+        let along = |s: f64| {
+            let (p, q) = (at(RADIUS, b), at(1.0, b + FRAC_PI_2));
+            (p + (q - Point3::new(0.0, 0.0, 1.0)) * s, 1.0)
+        };
+        let leaves = two_pieces(
+            [0.0, 0.5, 1.0],
+            [on(a), first, on(b), along(1.0), along(2.0)],
+        );
+        for from in [-0.25 * turn, 0.75 * turn] {
+            let over = Extent2d::from_bounds(from, 0.0, from + 0.5 * turn, 2.0).unwrap();
+            let ends = [0.0, 1.0];
+            let whole = runs(&lies, ends, 0.1, &cylinder, over).unwrap();
+            assert_eq!(whole, [Extent1d::new(0.0, 1.0).unwrap()], "from {from}");
+            assert_eq!(
+                runs(&leaves, ends, 0.1, &cylinder, over),
+                None,
+                "from {from}"
+            );
+        }
     }
 }

@@ -601,3 +601,65 @@ fn the_proof_of_one_place_is_charged_from_its_first_foot() {
         Err(Cut::End(SsiError::Stopped))
     ));
 }
+
+/// The unit square of `z = 0` from `x = x0`, over `[0, 1]` each way, with `n` even spans a side.
+fn flat(x0: f64, n: u32) -> Surface {
+    let at: Vec<f64> = (0..=n).map(|k| f64::from(k) / f64::from(n)).collect();
+    let knots = || {
+        let ends = [vec![0.0], at.clone(), vec![1.0]].concat();
+        KnotVector::new(1, ends).unwrap()
+    };
+    let net = at
+        .iter()
+        .flat_map(|&x| at.iter().map(move |&y| [x0 + x, y, 0.0]))
+        .collect();
+    let m = at.len();
+    let s = NurbsSurface::new(knots(), knots(), Net::new(m, m, net).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(s))
+}
+
+/// One cell of the first patch over 400 spans of the second is charged for each of them: the
+/// cell's 16 feet and itself are 17 units, and a budget of 100 ends inside the cell.
+#[test]
+fn a_cell_over_many_spans_is_charged_for_each() {
+    let (a, b) = (flat(0.0, 1), flat(0.0, 20));
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let run = |budget: &mut Budget| {
+        same_place::one_place(
+            [&a, &b],
+            &unit,
+            &unit,
+            Point2::new(0.0, 0.0),
+            TOL,
+            &|p, _| Some(p),
+            budget,
+            &Stop::new(),
+        )
+    };
+    assert_eq!(run(&mut Budget::new(1000)).ok(), Some(true));
+    assert!(matches!(
+        run(&mut Budget::new(100)),
+        Err(Cut::End(SsiError::Budget(_)))
+    ));
+}
+
+/// Feet past the second patch's own knots are on no span of it, and are not proved by the
+/// polynomial of the last one carried on: the first patch moved half its width off the second
+/// is not one place with it, whatever extent it is given.
+#[test]
+fn feet_past_the_other_patchs_knots_prove_nothing() {
+    let (a, b) = (flat(0.5, 1), flat(0.0, 2));
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let wide = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    let got = same_place::one_place(
+        [&a, &b],
+        &unit,
+        &wide,
+        Point2::new(0.5, 0.0),
+        TOL,
+        &|p, _| Some(Point2::new(p.x + 0.5, p.y)),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert_eq!(got.ok(), Some(false));
+}
