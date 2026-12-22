@@ -73,10 +73,8 @@ use super::{
 };
 use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
 
-/// The rounding of a point read off a line or a conic, over its coordinates: 4 ulps, an
-/// estimate from the two products and two sums it is made of, not a bound (a spline's is
-/// [`general::ROUNDING`]).
-const ROUNDING: f64 = 4.0 * f64::EPSILON;
+/// The rounding of one operation, over its result.
+const UNIT: f64 = 0.5 * f64::EPSILON;
 
 /// The pin's `EFF_ZERO`: the least determinant a Newton step is taken through.
 const EFF_ZERO: f64 = 1e-12;
@@ -369,13 +367,44 @@ impl Round {
         }
     }
 
+    /// How far a point read off the edge may lie from the edge's own, to first order: what is
+    /// charged for every point, and per unit of the point's distance from the point it is read
+    /// about. A line's `o + t d` and a conic's `c + X + Y` (`X` and `Y` along its axes, each
+    /// three roundings, `|X| + |Y|` at most `sqrt(2)` of the point's distance from `c`) lie
+    /// within `2 u |c| + 8 u |p - c|`, `u` [`UNIT`]: the centre's size counts however near the
+    /// coordinates' origin the point itself is. A spline's is [`general::ROUNDING`] of its
+    /// largest control coordinate, an estimate.
+    fn strays(&self) -> (f64, Point3, f64) {
+        let about = match &self.curve {
+            Curve::Line(k) => k.origin(),
+            Curve::Circle(k) => k.frame().origin(),
+            Curve::Ellipse(k) => k.frame().origin(),
+            Curve::Parabola(k) => k.frame().origin(),
+            Curve::Hyperbola(k) => k.frame().origin(),
+            Curve::Nurbs(n) => {
+                let coordinates = n.points().iter().flatten();
+                let reach = coordinates.fold(0.0_f64, |m, x| m.max(x.abs()));
+                return (general::ROUNDING * reach, Point3::ORIGIN, 0.0);
+            }
+            _ => return (f64::INFINITY, Point3::ORIGIN, 0.0),
+        };
+        (2.0 * UNIT * about.to_vec().length(), about, 8.0 * UNIT)
+    }
+
     /// Where along the edge from the vertex the plane square to it holds `target`: Newton from
-    /// the vertex (the pin's `along_edge`), at most [`STEPS`] steps, to `1e-3` of `tol` and the
-    /// rounding of the points read, each step held between the last point found short of
-    /// `target` and the first found past it (their middle where Newton leaves that stretch, as
-    /// it does past about 67 degrees along an arc). The pin clamps the step to the edge and
-    /// drops whether it settled, so its answer past the edge's end is the whole edge, and past
-    /// 90 degrees along an arc zero.
+    /// the vertex (the pin's `along_edge`), at most [`STEPS`] steps, each held between the last
+    /// point found short of `target` and the first found past it (their middle where Newton
+    /// leaves that stretch, as it does past about 67 degrees along an arc). The pin clamps the
+    /// step to the edge and drops whether it settled, so its answer past the edge's end is the
+    /// whole edge, and past 90 degrees along an arc zero.
+    ///
+    /// What is held to `tol` is the distance along the edge, not how far off the plane `target`
+    /// lies. The offset falls by `rate = 1 - w . k` for each unit walked (`w` from the edge's
+    /// point to `target`, `k` the curvature vector there), which is near zero close to an arc's
+    /// axis. So the steps go on until the offset is `1e-3 tol rate` or rounding, and the
+    /// station stands where the offset and its rounding together are at most `tol rate`. On an
+    /// arc that bounds the distance (the offset over the rate is `R tan a` for a station `R a`
+    /// away); on another curve it is the distance to first order.
     fn station(&self, target: Point3, tol: f64) -> Along {
         let far = if self.forward {
             self.interval.max()
@@ -383,32 +412,35 @@ impl Round {
             self.interval.min()
         };
         let sign = if self.forward { 1.0 } else { -1.0 };
-        let rounding = if matches!(self.curve, Curve::Nurbs(_)) {
-            general::ROUNDING
-        } else {
-            ROUNDING
-        };
-        // at `t`: how far ahead of the edge's plane there `target` lies, whether that is
-        // resolved to be nothing, and the Newton step
+        let (fixed, about, share) = self.strays();
+        let fixed = fixed
+            + match self.curve {
+                Curve::Nurbs(_) => general::ROUNDING,
+                _ => UNIT,
+            } * target.to_vec().length();
+        // at `t`: how far ahead of the edge's plane there `target` lies, whether the station is
+        // there, the Newton step, and whether the offset falls along the edge, resolved
         let read = |t: f64| -> Option<(f64, bool, f64, bool)> {
             let j = self.curve.jet::<2>(t, self.walked(t));
             let [d1, d2] = j.d;
-            let speed = d1.length();
+            let square = d1.dot(d1);
             let w = target - j.point;
-            let slack = rounding * (target.to_vec().length() + j.point.to_vec().length());
+            // the points' own rounding, and the difference's, the tangent's and the product's
+            let slack = fixed + share * (j.point - about).length() + 8.0 * UNIT * w.length();
+            if !(square > 0.0 && slack <= tol) {
+                return None;
+            }
             let f = w.dot(d1);
-            let df = -d1.dot(d1) + w.dot(d2);
-            let ahead = sign * f / speed;
-            let here = ahead.abs() <= 1e-3 * tol + slack;
-            if !(speed > 0.0 && slack <= tol) {
+            let df = w.dot(d2) - square;
+            let ahead = sign * f / square.sqrt();
+            let rate = df.abs() / square;
+            let here = ahead.abs() <= 1e-3 * tol * rate + slack;
+            // on an arc's axis every plane square to the arc holds `target`, and beside it the
+            // offset says little of the station: where it cannot place one to `tol`, none is
+            if here && !(ahead.abs() + slack <= tol * rate) {
                 return None;
             }
-            // on an arc's axis every plane square to the arc holds `target`: where the
-            // points' rounding alone moves the station past `tol`, there is none to read
-            if here && !(slack * d1.dot(d1) <= tol * df.abs()) {
-                return None;
-            }
-            Some((ahead, here, f / df, df < 0.0))
+            Some((ahead, here, f / df, df < 0.0 && slack <= tol * rate))
         };
         let mut t = self.start();
         let Some((ahead, here, _, falling)) = read(t) else {
