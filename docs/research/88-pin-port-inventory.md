@@ -147002,3 +147002,17 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
 - Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
   first; a setback asked at an Auto turn on nets is not honoured.
+
+## PF6901 as built (12-22, torus-slit-1 and -2): the check's band did not see an edge across the period
+
+**The case.** Both rims of the slit round a torus's tube (half 5 degrees, zA 6.15) chamfered just past `s* = 1.412942`, from 1.413 to 1.44: the full check left the torus against each bevel undecided. (At 1.413 the body also had a pcurve off its edge, a separate cause: PF6984.)
+
+- The two bevels' rails pass each other at the tube's lowest line, `2 (s - s*)` apart. On the torus one lies near `u = 0.5` and the other near `1.5`.
+- The band beside a rail is a tube, by its formula about 0.058 mm wide here (not read out). Where that proves at no count, a narrow tube is tried, each piece cut to half its gap to the face's other edges (PF2563). The claims are proved on the periodic cover; the sizing read the other edges only where they are stored. So under a gap of 0.058 mm (s below about 1.442) no piece at the lowest line proved, the pair was asked whole along the rail, and the intersector refused.
+- `narrowed` now reads each other edge at its moves by whole periods too, as the claims do. Sizing only; the proof is unchanged.
+
+**Cost** of the full check of the result (instructions:u, release, best of 3, main / with this and PF6984): Sample 1.42 63.94 / 58.82 G, 1.2 and 1.5 unchanged; Prove 1.413 61.38 / 56.97 G, 1.42 62.31 / 57.43 G. Sample at 1.413 58.27 / 60.03 G (+3 %, two pairs now decided).
+
+Tests: `tube::a_narrow_tube_clears_the_boundary_beside_it_and_shrinks_with_its_piece` (a piece across the period), `groove_on_host::a_slit_torus_past_the_closing_size_is_decided_under_sample`.
+
+sampled: none. retries: none. pin-shape: none.
