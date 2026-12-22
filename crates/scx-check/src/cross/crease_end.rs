@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
     UseGeom, VertexRecord,
@@ -206,7 +205,7 @@ fn body(drawn: Drawn) -> (Brep, Vec<EdgeId>) {
 }
 
 fn faces(b: &Brep) -> [FaceId; 2] {
-    let ids: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let ids: Vec<FaceId> = b.faces().map(Face::id).collect();
     [ids[0], ids[1]]
 }
 
@@ -234,8 +233,8 @@ fn a_crease_at_either_end_either_way_round_is_read() {
             let [x, y] = faces(&b);
             for pair in [[x, y], [y, x]] {
                 let said = format!("mirrored {mirrored} backward {backward}");
-                let smooth = Some(crate::Fold::Apart { smooth: true });
-                assert_eq!(crate::fold(edge, pair, zone), smooth, "{said}");
+                let smooth = Some(Fold::Apart { smooth: true });
+                assert_eq!(fold(edge, pair, zone), smooth, "{said}");
                 assert!(crate::creased_at_an_end(edge, pair, zone), "{said}");
                 assert!(!shares_unbanded_joint(&b, &e, |_| false, pair, zone));
             }
@@ -286,28 +285,78 @@ fn an_unreadable_end_shows_no_crease() {
     }
 }
 
+/// Tangent along three quarters of its length and creased at one end, the pair is still read
+/// whole: a sheet clear of the wall is clean, one that comes back through it is found. On any
+/// budget short of that the pair is undecided, never clean.
 #[test]
-fn probe_print() {
-    for (name, tip) in [("clear", CLEAR), ("across", ACROSS)] {
-        for (cut, stalled) in [
-            (None, None),
-            (Some(0.5), None),
-            (None, Some(0)),
-            (None, Some(1)),
-        ] {
-            let (b, _) = body(Drawn {
-                tip,
-                cut,
-                stalled,
-                ..ONE
-            });
-            for limit in [0, 100, 10_000, 1_000_000, 20_000_000] {
-                let (said, used) = ask(&b, limit, &Stop::new());
-                println!(
-                    "{name} cut {cut:?} stalled {stalled:?} limit {limit} used {used}: {}",
-                    format!("{said:?}").chars().take(330).collect::<String>()
+fn a_long_tangent_run_hides_no_crossing_and_no_spent_budget() {
+    for (tip, crosses) in [(CLEAR, false), (ACROSS, true)] {
+        for cut in [None, Some(0.5)] {
+            for stalled in [None, Some(0), Some(1)] {
+                let (b, _) = body(Drawn {
+                    tip,
+                    cut,
+                    stalled,
+                    ..ONE
+                });
+                let said = format!("tip {tip:?} cut {cut:?} stalled {stalled:?}");
+                let (got, used) = ask(&b, u64::MAX, &Stop::new());
+                let (list, undecided) = got.unwrap();
+                assert!(undecided.is_empty(), "{said}: {undecided:?}");
+                let found = matches!(list.as_slice(), [Finding::FacesCross { .. }]);
+                assert!(
+                    if crosses { found } else { list.is_empty() },
+                    "{said}: {list:?}"
                 );
+                for k in 0..16 {
+                    let limit = used * k / 16;
+                    let (got, spent) = ask(&b, limit, &Stop::new());
+                    let (list, undecided) = got.unwrap();
+                    assert!(spent <= limit, "{said}: {spent} of {limit}");
+                    assert!(
+                        !undecided.is_empty() || crosses && !list.is_empty(),
+                        "{said}: clean on {limit} of {used}"
+                    );
+                }
             }
         }
     }
+}
+
+/// On a budget its band cannot be proved in, the edge is unbanded: creased at an end the nets
+/// are asked and the budget is what stops them; with that end unread the pair is refused.
+#[test]
+fn an_unbanded_edge_is_asked_only_with_a_crease_at_an_end() {
+    let why = |stalled| {
+        let (b, _) = body(Drawn {
+            stalled: Some(stalled),
+            ..ONE
+        });
+        ask(&b, 100, &Stop::new()).0.unwrap().1
+    };
+    assert!(matches!(
+        why(1).as_slice(),
+        [Undecided::FacesCross {
+            why: Why::Exhausted,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        why(0).as_slice(),
+        [Undecided::SsiRefused {
+            cause: SsiError::Procedural { .. },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_stop_is_a_stop() {
+    let (b, _) = body(ONE);
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        ask(&b, u64::MAX, &stop).0,
+        Err(CheckError::Cancelled)
+    ));
 }
