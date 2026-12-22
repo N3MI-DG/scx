@@ -19,6 +19,7 @@ mod spot;
 mod spot_curved;
 mod spot_spline;
 mod stake;
+mod tack;
 
 use core::f64::consts::PI;
 
@@ -27,11 +28,28 @@ use scx_brep::{Brep, Document};
 use scx_make::{Turn, revolve};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::Thicken;
 use scx_planar::{Region, Segment, Sense};
 
 use crate::sc_b12::{common, cut, cylinder, inside, p2, p3, sphere, thick, with_cx};
+
+/// SolidCraft's move of its turned and read back tests: 37 degrees about (1, 2, 3), then by
+/// (10, -20, 5).
+pub fn moving() -> Affine {
+    let turn = Affine::rotation(p3([0.0; 3]), Vec3::new(1.0, 2.0, 3.0), 37f64.to_radians());
+    Affine::translation(Vec3::new(10.0, -20.0, 5.0)) * turn.unwrap()
+}
+
+/// `body` moved by `map` and read back from its record.
+pub fn moved(body: &Brep, map: &Affine) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
+    draft.transform(map, &doc).unwrap();
+    let bytes = scx_record::encode(&draft.finish(&doc).unwrap().0).unwrap();
+    scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+}
 
 /// The place `s` along `u` from `p`.
 pub fn along(p: [f64; 3], u: [f64; 3], s: f64) -> [f64; 3] {
