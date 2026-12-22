@@ -5501,6 +5501,7 @@ pub(crate) fn ends_past_side_before_trace(
 mod rim;
 #[cfg(test)]
 mod seam_stays;
+mod seam_stretch;
 mod valley;
 
 mod sampled {
@@ -14716,6 +14717,17 @@ impl Insert<'_> {
         new_edges.extend(gap_edges);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
+        // a held chamfer's rail along its wall's own seam (row PF1992)
+        let made_rails: Vec<EdgeId> = rails
+            .iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .map(|p| p.0)
+            .collect();
+        self.rails_along_seams(&made_rails, &mut touched, &mut new_edges, budget)?;
+        touched.sort_unstable();
+        touched.dedup();
         touched.retain(|f| !self.gone.contains(f));
         let mut pinched: Vec<(FaceId, VertexId)> =
             knots.iter().map(|k| (k.support, k.vertex)).collect();
