@@ -181,6 +181,8 @@ point junction_round_1_03_nurbs
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_1_keep_edges
   note The junction round 1.1, past 35/34, the groove's rim kept: the ball rolls on it where the wall has run out. Truth 6557.407969 (two quadratures of the exact region, PF6362, D98). The pin refuses.
@@ -221,6 +223,8 @@ point junction_round_1_1_keep_edges_nurbs
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_5_keep_edges
   note The junction round 1.5, the groove's rim kept: truth 6568.647237 (two quadratures of the exact region, PF6362, D98). The pin refuses.
@@ -261,6 +265,8 @@ point junction_round_1_5_keep_edges_nurbs
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_1_roll_past
   note The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). The pin refuses.
@@ -301,6 +307,8 @@ point junction_round_1_1_roll_past_nurbs
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_5_roll_past
   note The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). The pin refuses.
@@ -341,6 +349,8 @@ point junction_round_1_5_roll_past_nurbs
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point after_rim_round_0_5
   note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. The band is four faces there, as tests/groove_sphere.rs holds; the pin keeps one pinched face (docs/12 band-pinched-to-points-kept-as-one-face).
