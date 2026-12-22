@@ -9,6 +9,8 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, EdgeLaw, FillError, InsertError, Size,
@@ -24,6 +26,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made;
 
@@ -749,7 +753,72 @@ fn the_rolling_ball_takes_laws_ending_on_one_ball() {
     }
 }
 
+/// How the block's faces are written in the turns on nets below.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Written {
+    /// Planes.
+    Planes,
+    /// Each face its exact NURBS image, degree 1 each way ([`scx_bodyq::nurbs_twin`]).
+    Nets,
+    /// The same images raised to degree 3 by 2, with a knot inserted each way: the same
+    /// planes by other nets.
+    Refined,
+    /// The images, with the face at `z = 10` (`true`) or at `y = 0` bowed outward by 0.05 at
+    /// its middle, its four edges kept: a support that is no plane.
+    Bowed(bool),
+}
+
+/// The block with its faces so written.
+fn written(how: Written) -> Brep {
+    let body = block();
+    if how == Written::Planes {
+        return body;
+    }
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let faces: Vec<_> = twin.faces().map(|f| f.id()).collect();
+    let mut draft = twin.edit();
+    for id in faces {
+        let Surface::Nurbs(net) = &draft.face_mut(id).unwrap().surface else {
+            panic!("a face of the twin is no net");
+        };
+        let net = NurbsSurface::clone(net);
+        let mid = net.domain().mid();
+        let at = net.point([mid.x, mid.y], [Approach::Above; 2]).unwrap();
+        let new = match how {
+            Written::Refined => net
+                .elevate(ParamAxis::U, 2)
+                .and_then(|n| n.elevate(ParamAxis::V, 1))
+                .and_then(|n| n.insert_knot(ParamAxis::U, mid.x, 1))
+                .and_then(|n| n.insert_knot(ParamAxis::V, mid.y, 1))
+                .unwrap(),
+            Written::Bowed(top) if at[if top { 2 } else { 1 }] == if top { 10.0 } else { 0.0 } => {
+                let net = net
+                    .elevate(ParamAxis::U, 1)
+                    .and_then(|n| n.elevate(ParamAxis::V, 1))
+                    .unwrap();
+                let mut points = net.points().clone();
+                // the middle one of 3 by 3, which weighs 1/4 at the middle
+                let p = &mut points.row_mut(1).unwrap()[1];
+                if top {
+                    p[2] += 0.2;
+                } else {
+                    p[1] -= 0.2;
+                }
+                net.with_points(points).unwrap()
+            }
+            _ => continue,
+        };
+        draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(new));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
 #[test]
+#[allow(clippy::format_push_string, clippy::type_complexity)]
 fn show_law_turns_on_twins() {
     let mut shown = String::new();
     for laws in [
@@ -763,12 +832,15 @@ fn show_law_turns_on_twins() {
     ] {
         for round in [LawRound::RollingBall, LawRound::CrossSection] {
             let mut on_planes = f64::NAN;
-            for twin in [false, true] {
+            for twin in [
+                Written::Planes,
+                Written::Nets,
+                Written::Refined,
+                Written::Bowed(true),
+                Written::Bowed(false),
+            ] {
                 for proofs in [Proofs::Prove, Proofs::Sample] {
-                    let mut body = block();
-                    if twin {
-                        body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-                    }
+                    let body = written(twin);
                     let (v0, edges) = corner(&body);
                     let asks: Vec<BlendAsk> = laws
                         .iter()
@@ -785,12 +857,12 @@ fn show_law_turns_on_twins() {
                         .with_geometry_promotion_disabled(true);
                     let (mut scratch, stop) = (Scratch::new(), Stop::new());
                     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                    shown += &format!("SHOW {laws:?} {round:?} twin={twin} {proofs:?}: ");
+                    shown += &format!("SHOW {laws:?} {round:?} {twin:?} {proofs:?}: ");
                     match blend(&body, &asks, &mut cx) {
                         Ok(b) => {
                             let out = b.done.body;
                             let got = removed(&body, &out);
-                            if !twin {
+                            if twin == Written::Planes {
                                 on_planes = got;
                             }
                             shown += &format!(

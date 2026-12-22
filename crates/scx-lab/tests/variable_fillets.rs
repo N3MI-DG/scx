@@ -342,6 +342,7 @@ fn bad_laws_are_script_errors() {
 }
 
 #[test]
+#[allow(clippy::format_push_string)]
 fn show_loop_twins() {
     let mut out = String::new();
     for (shape, stations, r1, want) in [
