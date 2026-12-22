@@ -552,7 +552,8 @@
 //! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
 //! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
 //! not asked. Separate shells without a shared vertex retain the complete rim in the
-//! general intersector, unless their cells prove the two faces apart (module `parted`). At a
+//! general intersector, unless their cells prove the two faces apart (module `parted`; not
+//! asked where both faces fill the uv boxes the intersector is asked over). At a
 //! shared vertex the corner strips still bound the pinch
 //! (row PF2470) and the remaining intersection is scored against the vertex reach.
 //!
@@ -874,6 +875,8 @@ struct Bounds<'a> {
     by_x: Vec<(f64, usize)>,
     /// Whether an end's box has no low side along x to sort by (read every end then).
     unsorted: bool,
+    /// Whether the face fills its window ([`parted::fills`]), kept for its other pairs.
+    fills: OnceCell<bool>,
 }
 
 impl<'a> Bounds<'a> {
@@ -886,6 +889,7 @@ impl<'a> Bounds<'a> {
             ends,
             by_x,
             unsorted,
+            fills: OnceCell::new(),
         }
     }
 
@@ -2034,7 +2038,16 @@ fn pair<'n, 'b: 'n>(
         // whole rim can end on the rim's own curve, where the branch only touches the ask's
         // side and the intersector refuses it (row PF6567). A witness lies within the
         // allowance of each face, and each face's rim within it of the rim's edges.
-        if check_contact && at_corners.is_empty() {
+        // Not where both faces fill their windows: no part of a window is trimmed away for a
+        // branch to lie in, and the cells would only do the intersector's work before it.
+        // Chosen from the two trims before either is asked; it clears no pair by itself.
+        // perf: each boundary pcurve enclosed once a face, against up to `PAIRS` pairs of cells.
+        let filled = || {
+            [(&ba, ea), (&bb, eb)]
+                .iter()
+                .all(|(rim, window)| *rim.fills.get_or_init(|| parted::fills(rim, *window)))
+        };
+        if check_contact && at_corners.is_empty() && !filled() {
             match parted::parted([a, b], [ea, eb], 4.0 * allowed, parted::PAIRS, budget, stop) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
