@@ -5035,18 +5035,23 @@ fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
     Some((lower, len3(sub3(p, at(&a)))))
 }
 
-/// `PseudoBox::distance_to_point` is the exact distance (TV3b); the pin's plane
-/// intersections assume square faces and on a skew box can answer more or less than the
-/// distance. The check: containment and classification agree with the pin, and scx's
-/// distance lies between the face-plane lower bound and the descent's upper bound, and
-/// agrees with the descent.
+/// `PseudoBox::distance_to_point` is the exact distance (TV3b). So is the pin's since
+/// 4ea5c83307 (#33910), to rounding, but for a point so far off that the square of its distance
+/// overflows: there it answers `f64::MAX` on a skew box. The check: containment and
+/// classification agree with the pin, scx's distance lies between the face-plane lower bound and
+/// the descent's upper bound and agrees with the descent, and the pin's does too unless the point
+/// is that far off.
 /// `bug:distance-to-skew-box-assumes-square`.
 pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
     crate::harness::RecBetter {
-        reason: "the pin's distance to a skew box intersects face planes as if square",
+        reason: "the pin's distance from a skew box to a far point overflows",
         check: |(r, p, _), x, pin| {
             use crate::harness::{Item, Verdict, want};
             // The pin's answer is its fingerprint: the same shape as scx's, the distance last.
+            let pin_d = match pin.bits.last() {
+                Some(Item::F(b)) => f64::from_bits(*b),
+                _ => return Err("the pin's answer holds no distance".into()),
+            };
             let Some(x) = x else {
                 return if *pin == want(None::<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>)
                 {
@@ -5061,7 +5066,6 @@ pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
                 || pin.bits.len() != n
                 || n == 0
                 || ox.bits[..n - 1] != pin.bits[..n - 1]
-                || !matches!(pin.bits[n - 1], Item::F(_))
             {
                 return Err(
                     "containment or classification differs, or only one takes the box".into(),
@@ -5082,7 +5086,18 @@ pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
             if d < lower - slack || d > upper + slack || upper - d > 1e-7 * (1.0 + upper) {
                 return Err(format!("distance {d}, bounds [{lower}, {upper}]"));
             }
-            Ok(Verdict::Defect)
+            if pin_d >= lower - slack && (upper - pin_d).abs() <= 1e-7 * (1.0 + upper) {
+                return Ok(Verdict::Labelled(
+                    "the pin's distance is the true one too, apart in rounding",
+                ));
+            }
+            // its square is past f64's range (or, with the box's own coordinates, near it)
+            if biggest(p) > 1e150 {
+                return Ok(Verdict::Defect);
+            }
+            Err(format!(
+                "the pin's distance {pin_d} of a point of ordinary size, bounds [{lower}, {upper}]"
+            ))
         },
     }
 }
