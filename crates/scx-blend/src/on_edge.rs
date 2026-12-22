@@ -375,7 +375,12 @@ pub(crate) struct Touch {
     /// (module docs: **Ends**), each with its end's place along the edge from the strip's
     /// start (0 or `length`); empty where both are planes square to it.
     pub(crate) cuts: Vec<(EndCut, f64)>,
-    /// How far the region is swept past each end before the cuts ([`EndCut::reach`]).
+    /// How far past an end of the edge the ends' surfaces may cross the region: the farthest
+    /// [`EndCut::reach`], 0 with no cuts. Farther than this inside the ends the round and its
+    /// foot are the strip's whatever the cuts ([`Touch::foot`]).
+    pub(crate) reach: f64,
+    /// How far the region is swept past each end before the cuts: [`Self::reach`], or more to
+    /// keep the sweep's caps clear of a cut ([`swept_past`]). It bounds no crossing.
     pub(crate) past: f64,
     /// An open circle edge's ends on planes off the axis (row `PF2339`), `[from, to]` of the
     /// turn: each cut and the angle the region is turned past the end before it
@@ -479,6 +484,16 @@ impl EndCut {
     }
 }
 
+/// How far `cuts` reach past the strip's ends, and how far past them the region is swept
+/// ([`swept_past`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Swept {
+    /// The farthest any cut's surface may cross the region ([`EndCut::reach`]).
+    pub(crate) reach: f64,
+    /// The sweep's length past each end, at least `reach`.
+    pub(crate) past: f64,
+}
+
 /// How far past its ends the region (its points `v`, as in [`EndCut::reach`]) is swept for
 /// `cuts` to cut it back: the farthest any of them reaches. A plane square to `du` to rounding
 /// that still leaves the square section by more than `tol` ([`EndCut::square`]) reaches a few
@@ -486,10 +501,19 @@ impl EndCut {
 /// goes on by the region's width, clear of the cut (row `PF6378`). So it does past an end face
 /// flat and square to the edge whose surface is not a plane (a net flat on its face, bent past
 /// it or not read as its plane, row `PF5502`): its reach is nothing, and the cap would lie on
-/// it. `None` where a reach has no bound.
-pub(crate) fn swept_past(cuts: &[(EndCut, f64)], du: Vec3, v: [Vec3; 2], tol: f64) -> Option<f64> {
+/// it. That width is room for the cut only, so the reach is answered apart from it. `None`
+/// where a reach has no bound.
+pub(crate) fn swept_past(
+    cuts: &[(EndCut, f64)],
+    du: Vec3,
+    v: [Vec3; 2],
+    tol: f64,
+) -> Option<Swept> {
     let width = v.iter().map(|x| x.length()).fold(0.0, f64::max);
-    let mut past = 0.0_f64;
+    let mut swept = Swept {
+        reach: 0.0,
+        past: 0.0,
+    };
     for (cut, _) in cuts {
         let reach = cut.reach(du, v)?;
         let sliver = match cut.reach {
@@ -497,9 +521,32 @@ pub(crate) fn swept_past(cuts: &[(EndCut, f64)], du: Vec3, v: [Vec3; 2], tol: f6
             Reach::Within(d) => d <= tol,
             Reach::Radial(_) => false,
         };
-        past = past.max(if sliver { reach.max(width) } else { reach });
+        swept.reach = swept.reach.max(reach);
+        swept.past = swept
+            .past
+            .max(if sliver { reach.max(width) } else { reach });
     }
-    Some(past)
+    Some(swept)
+}
+
+impl Touch {
+    /// The stretch of the foot's rail `rail` on the kept face that is the strip's whatever its
+    /// ends' cuts: past an end that cuts the strip the rail runs on to the end's surface, which
+    /// crosses it within [`Self::reach`] of the edge's end, so the rail inside that. Not within
+    /// [`Self::past`], which may be the region's width past an end that reaches nothing (row
+    /// `PF5502`). `None` where nothing is left.
+    fn foot(&self, rail: &Curve) -> Option<Extent1d> {
+        match (&self.cuts[..], rail) {
+            // an open arc cut by an end off the axis (row PF2339): short of the cut ends
+            ([], Curve::Circle(_)) => self.arc_foot,
+            ([], _) => Some(self.over),
+            (_, Curve::Line(l)) => {
+                let k = self.reach / l.direction().length();
+                Extent1d::new(self.over.min() + k, self.over.max() - k).filter(|x| x.length() > 0.0)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// End face `g` at the strip's end point `at` as a cut (module docs: **Ends**): its surface and
@@ -1254,7 +1301,7 @@ fn taken(
     if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
         cuts.clear();
     }
-    let past = swept_past(&cuts, du, v, tol)?;
+    let Swept { reach, past } = swept_past(&cuts, du, v, tol)?;
     // the far edge sharp and convex, and the ball in its fan
     let c3 = sect.lift(c);
     let o_off = step!(outward_at(body, off, q3, budget, stop));
@@ -1317,6 +1364,7 @@ fn taken(
         ends,
         length,
         cuts,
+        reach,
         past,
         arc_cuts,
         arc_foot,
@@ -1494,20 +1542,8 @@ pub(crate) fn roll(
     // whose foot is above the wall's top). Refused by name; a trim the test cannot decide
     // keeps the roll.
     for (chain, t, _, rail_k) in &rolls {
-        // past an end that cuts the strip the foot's rail runs on to the end's surface, which
-        // crosses it within `past` of the edge's end ([`EndCut::reach`]): the rail inside
-        // that is the foot's, wholly (none left: nothing to test)
-        let over = match (&t.cuts[..], rail_k) {
-            // an open arc cut by an end off the axis (row PF2339): short of the cut ends
-            ([], Curve::Circle(_)) => t.arc_foot,
-            ([], _) => Some(t.over),
-            (_, Curve::Line(l)) => {
-                let k = t.past / l.direction().length();
-                Extent1d::new(t.over.min() + k, t.over.max() - k).filter(|x| x.length() > 0.0)
-            }
-            _ => None,
-        };
-        let Some(over) = over else {
+        // none left: nothing to test
+        let Some(over) = t.foot(rail_k) else {
             continue;
         };
         match curve_lies_on_face(body, t.kept, rail_k, over, res.approx(), budget, cx.stop) {
@@ -2390,11 +2426,12 @@ mod tests {
                     c.reach = Reach::Within(d);
                 }
             }
-            t.past = t
+            t.reach = t
                 .cuts
                 .iter()
                 .map(|(c, _)| c.reach(du, v).unwrap())
                 .fold(0.0, f64::max);
+            t.past = t.reach;
         };
         let mut t = t;
         let mut plain = PlainCx::new();
@@ -2430,6 +2467,114 @@ mod tests {
 
     fn v(x: f64, y: f64, z: f64) -> Vec3 {
         Vec3::new(x, y, z)
+    }
+
+    /// An end's reach is what it reaches, however far the sweep goes on past it: a net flat and
+    /// square reaches nothing, a plane a hair off square a few zones, and both are swept past
+    /// by the region's width.
+    #[test]
+    fn the_sweep_s_room_past_an_end_is_not_its_reach() {
+        let cut = |reach: Reach| {
+            let by = Surface::Plane(Plane::new(Frame::WORLD));
+            (
+                EndCut {
+                    by,
+                    front: false,
+                    reach,
+                },
+                0.0,
+            )
+        };
+        let tol = 1e-5;
+        let at = |cuts: &[(EndCut, f64)], w: f64| {
+            swept_past(cuts, Vec3::Z, [v(w, 0.0, 0.0), v(0.0, 1.0, 0.0)], tol).unwrap()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+        let net = at(&[cut(Reach::Within(0.0))], 4.0);
+        assert!(net.reach == 0.0 && near(net.past, 4.0), "{net:?}");
+        // 5e-10 off square: 1e-4 at the far corner of a region 2e5 wide
+        let lean = v(5e-10, 0.0, 1.0);
+        let plane = at(&[cut(Reach::Plane(lean))], 2e5);
+        assert!(
+            near(plane.reach, 1e-4) && near(plane.past, 2e5),
+            "{plane:?}"
+        );
+        // beside an end that does reach, the farther of each
+        let both = at(&[cut(Reach::Within(0.0)), cut(Reach::Within(1.5))], 4.0);
+        assert!(near(both.reach, 1.5) && near(both.past, 4.0), "{both:?}");
+        let far = at(&[cut(Reach::Within(6.0)), cut(Reach::Within(0.0))], 4.0);
+        assert!(near(far.reach, 6.0) && near(far.past, 6.0), "{far:?}");
+    }
+
+    /// A strip 6 long, the foot 4 from its edge, one square end a net and promotion disabled
+    /// (row `PF5502`): the net is cut, so the sweep goes on by 4 past both ends, and all 6 of
+    /// the foot is still tested. On a floor 3 wide it is off the trim, on one 10 wide on it.
+    #[test]
+    fn a_short_strip_s_foot_is_tested_along_its_whole_length() {
+        let doc = Document::default();
+        let tol = doc.resolution().approx().mm();
+        let block = |x: f64, z: f64| {
+            made::block(&Frame::WORLD, [x, 6.0, z].map(Length::from_mm), &doc)
+                .unwrap()
+                .body
+        };
+        // the wall 1 above the floor: a ball of 8.5 on its top edge rests 4 from it
+        let r = 8.5;
+        for (floor, on) in [(3.0, false), (10.0, true)] {
+            let body = boolean(
+                &block(2.0 + floor, 2.0),
+                &block(2.0, 3.0),
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let mid = Point3::new(2.0, 3.0, 2.0);
+            let end = end_at(&body, 6.0);
+            let body = scx_bodyq::nurbs_twin_of(&body, &[end]).unwrap().body;
+            let a = ask(&body, mid, r);
+            let e = a.edges[0];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let t = faces_of(&body, e)
+                .into_iter()
+                .find_map(|f| gates(&body, e, f, &a, tol, false, &mut budget, &stop).unwrap())
+                .unwrap();
+            assert_eq!(t.cuts.len(), 2);
+            assert!(t.reach <= tol && t.past >= 4.0, "{} {}", t.reach, t.past);
+            let (_, rail) = kept_support(&t, doc.resolution()).unwrap();
+            let over = t.foot(&rail).unwrap();
+            let Curve::Line(l) = &rail else {
+                panic!("the foot's rail is a line");
+            };
+            let tested = over.length() * l.direction().length();
+            assert!((tested - 6.0).abs() <= 2.0 * tol, "{tested}");
+            let lies = curve_lies_on_face(
+                &body,
+                t.kept,
+                &rail,
+                over,
+                doc.resolution().approx(),
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            assert_eq!(!matches!(lies, Lies::OutsideTrim), on, "{lies:?}");
+        }
+    }
+
+    /// The face of `b` in the plane y = `y`.
+    fn end_at(b: &Brep, y: f64) -> FaceId {
+        b.faces()
+            .find(|f| {
+                f.uses().all(|u| {
+                    let g = b.edge(u.record().edge).unwrap();
+                    [g.start(), g.end()]
+                        .iter()
+                        .all(|v| (v.point().y - y).abs() < 1e-9)
+                })
+            })
+            .unwrap()
+            .id()
     }
 
     #[test]

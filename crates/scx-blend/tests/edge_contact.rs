@@ -45,6 +45,11 @@ fn mm(x: f64) -> Length {
 
 /// The region of `segs` in world (x, z), extruded along y from `y = 10` to `y = -10`.
 fn slab_of(segs: Vec<Segment>) -> Brep {
+    slab_long(segs, 20.0)
+}
+
+/// [`slab_of`], `long` along y from `y = 10` down.
+fn slab_long(segs: Vec<Segment>, long: f64) -> Brep {
     let doc = Document::default();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
     let frame = Frame::new(
@@ -53,22 +58,25 @@ fn slab_of(segs: Vec<Segment>) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    made::extrude(&region, &frame, Span::new(mm(0.0), mm(20.0)), &doc)
+    made::extrude(&region, &frame, Span::new(mm(0.0), mm(long)), &doc)
         .unwrap()
         .body
 }
 
 /// The polygon `profile` in world (x, z), extruded 20 along y.
 fn slab(profile: &[[f64; 2]]) -> Brep {
+    slab_of(lines(profile))
+}
+
+/// The sides of the polygon `profile`.
+fn lines(profile: &[[f64; 2]]) -> Vec<Segment> {
     let n = profile.len();
-    slab_of(
-        (0..n)
-            .map(|i| {
-                let (a, b) = (profile[i], profile[(i + 1) % n]);
-                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
-            })
-            .collect(),
-    )
+    (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect()
 }
 
 /// The edge whose curve passes nearest `q` at its middle.
@@ -1063,16 +1071,68 @@ fn a_round_just_past_an_l_wall_reads_its_faces_as_they_are_written() {
 
 /// An L bracket `thick` thick, `floor` wide and `wall` high, 20 long, and its inside edge.
 fn l_bracket(thick: f64, floor: f64, wall: f64) -> (Brep, EdgeId) {
-    let body = slab(&[
+    l_bracket_long(thick, floor, wall, 20.0)
+}
+
+/// [`l_bracket`], `long` along y.
+fn l_bracket_long(thick: f64, floor: f64, wall: f64, long: f64) -> (Brep, EdgeId) {
+    let profile = [
         [0.0, 0.0],
         [floor, 0.0],
         [floor, thick],
         [thick, thick],
         [thick, wall],
         [0.0, wall],
-    ]);
-    let e = edge_at(&body, Point3::new(thick, 0.0, thick));
+    ];
+    let body = slab_long(lines(&profile), long);
+    let e = edge_at(&body, Point3::new(thick, 10.0 - 0.5 * long, thick));
     (body, e)
+}
+
+/// A strip 6 long and 4 wide, the ball of 8.5 on a wall 1 high, one square end a net and
+/// promotion disabled, so that end cuts the strip. On a floor 10 wide the round is built; on one
+/// 3 wide the ball's foot is off it, and the round is refused with the size it is refused with
+/// on planes, whatever room the sweep takes past the net.
+#[test]
+fn a_short_round_cut_by_a_square_net_end_is_refused_off_a_floor_too_narrow_for_its_foot() {
+    let (r, long) = (8.5, 6.0);
+    for (floor, on) in [(5.0, false), (12.0, true)] {
+        let (body, e) = l_bracket_long(2.0, floor, 3.0, long);
+        let ends: Vec<FaceId> = body
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => Vec3::from(p.frame().z()).y.abs() > 0.5,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(ends.len(), 2);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            let on_planes = rounded_with(&settings, &body, &[(vec![e], r)]);
+            for nets in [&ends[..1], &ends[1..], &ends[..]] {
+                let mixed = scx_bodyq::nurbs_twin_of(&body, nets).unwrap().body;
+                match (rounded_with(&settings, &mixed, &[(vec![e], r)]), &on_planes) {
+                    (Ok(got), Ok(_)) if on => {
+                        sound(&got.done.body);
+                        let added = vol(&got.done.body) - vol(&mixed);
+                        close(added, long * edge_contact_section(r, 1.0), 1e-9);
+                    }
+                    (
+                        Err(InsertError::TooLarge { fits, .. }),
+                        Err(InsertError::TooLarge { fits: want, .. }),
+                    ) if !on => close(fits, *want, 1e-9),
+                    (got, _) => panic!(
+                        "floor {floor}, {proofs:?}, {nets:?}: {:?}, on planes {:?}",
+                        got.map(|b| vol(&b.done.body) - vol(&mixed)),
+                        on_planes.as_ref().map(|b| vol(&b.done.body) - vol(&body)),
+                    ),
+                }
+            }
+        }
+    }
 }
 
 /// Past both inside faces no ball touches: refused on mixed faces as on planes.

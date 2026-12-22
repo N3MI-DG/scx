@@ -146887,6 +146887,8 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   round is built on the body's own nets. The setting reaches `on_edge::end_cut` from `roll` and from `outline`.
 - An end face flat and square to the edge on a surface that is not read as a plane has a reach of nothing, and the strip's cap
   would lie on it: the strip is swept past it by the region's width, as past a plane a hair off square (PF6378).
+  That width is room for the cut only (`Touch::past`). The foot is tested on the kept face over the edge less the ends' true
+  reach (`Touch::reach`, `Touch::foot`): less the width, a strip shorter than twice its width was not tested at all.
 - A budget that runs out, or a stop, inside the gates is the answer (`flat::Halt`), as in every step of the region (sweep, cut,
   union); none of them is read as "not a roll" or "not built".
 - `only_read` proves the rewrite on the two bodies: the same loops (edges, order, senses, a seam's two uses), each edge with the
@@ -146895,3 +146897,8 @@ ordinary lane (PF6925). sampled: none new. retries: none.
 - Tests added: every mix of the rib, the slanted rib, the boss and the L wall with promotion disabled, and the boss at a plate's corner
   with nets at the arc's ends, each right or refused by name; an L wall whose end is a net flat on its trim and bent beyond it
   (the round ends on the net); budgets from 1 up to the one the round needs, all exhausted; the gates at every budget.
+- A strip 6 long and 4 wide with a square net end, promotion disabled: all 6 of its foot is tested; on a floor 3 wide it is
+  refused with the size it is refused with on planes, on one 10 wide it is built.
+  No wrong body was found that the untested foot had let through: 46 rounds (brackets 1 to 20 long, floors short of the foot
+  and past it, the ribs), planes, each face and all as nets, both modes, promotion on and off, give the same answers with the
+  foot tested less the width and less the reach; the union had refused the short floors by itself.

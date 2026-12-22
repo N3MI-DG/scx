@@ -102,7 +102,7 @@ use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
-use crate::on_edge::{EndCut, RolledPast, Sect, Touch, face_edges, faces_of};
+use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan,
@@ -1121,7 +1121,7 @@ fn touch(
     {
         return Ok(None);
     }
-    let (length, cuts, past) = match spine {
+    let (length, cuts, swept) = match spine {
         Spine::Straight { du } => {
             let length = (ends3[1] - ends3[0]).dot(du);
             if length.is_nan() || length <= tol {
@@ -1149,12 +1149,19 @@ fn touch(
             if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
                 cuts.clear();
             }
-            let Some(past) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
+            let Some(swept) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
                 return Ok(None);
             };
-            (length, cuts, past)
+            (length, cuts, swept)
         }
-        Spine::Turned { .. } => (0.0, Vec::new(), 0.0),
+        Spine::Turned { .. } => (
+            0.0,
+            Vec::new(),
+            Swept {
+                reach: 0.0,
+                past: 0.0,
+            },
+        ),
     };
     let Some(kept_as) = body.face(kept).map(|f| f.surface().clone()) else {
         return Ok(None);
@@ -1174,7 +1181,8 @@ fn touch(
         ends,
         length,
         cuts,
-        past,
+        reach: swept.reach,
+        past: swept.past,
         arc_cuts: [None, None],
         arc_foot: Some(over),
         p,
@@ -1350,6 +1358,7 @@ fn rolled(
         ends,
         length: 0.0,
         cuts: Vec::new(),
+        reach: 0.0,
         past: 0.0,
         arc_cuts: [None, None],
         arc_foot: Some(over),
