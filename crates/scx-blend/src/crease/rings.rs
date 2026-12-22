@@ -617,7 +617,7 @@ fn circle(
             if let Some(last) = arcs.last() {
                 gaps.push(match open.take() {
                     Some(g) => g,
-                    None => touch(body, plane, last, t.centre, tol),
+                    None => touch(body, plane, last, tol),
                 });
             }
             arcs.push(Arc1 {
@@ -638,7 +638,7 @@ fn circle(
     if !t.whole {
         gaps.push(match (open.take(), arcs.last()) {
             (Some(g), _) => g,
-            (None, Some(last)) => touch(body, plane, last, t.centre, tol),
+            (None, Some(last)) => touch(body, plane, last, tol),
             (None, None) => Gap::Split,
         });
     }
@@ -751,51 +751,65 @@ fn one_ball(body: &Brep, a: FaceId, b: FaceId, tol: f64) -> bool {
     }
 }
 
-/// What lies between arc `last` of the circle about `centre` on `plane` and the arc that
-/// follows it in the loop with no edge between: a [`Gap::Touch`] where these and two rim arcs
-/// of one other plane face are all the edges at the vertex and the circle lies on the part's
-/// side of that plane (beyond it the part is concave there), else a [`Gap::Split`].
-fn touch(body: &Brep, plane: FaceId, last: &Arc1, centre: Point3, tol: f64) -> Gap {
+/// What lies between arc `last` of the circle on `plane` and the arc that follows it in the
+/// loop with no edge between: a [`Gap::Touch`] where another plane face's circle touches it at
+/// the vertex ([`rims_touch`]), else a [`Gap::Split`].
+fn touch(body: &Brep, plane: FaceId, last: &Arc1, tol: f64) -> Gap {
     let found = || {
         let e = body.edge(last.edge)?;
-        let v = if last.with { e.end() } else { e.start() };
-        let mut other: Option<(FaceId, Vec3)> = None;
-        let (mut own, mut theirs) = (0, 0);
-        for e in v.edges() {
-            let (mut flat, mut ball) = (None, false);
-            for f in e.fins() {
-                let Some(x) = body.face(f.face) else {
-                    continue;
-                };
-                match x.surface() {
-                    Surface::Plane(p) => {
-                        let n: Vec3 = p.frame().z().into();
-                        let solid = x.shell(scx_brep::FaceSide::Front).region().is_solid();
-                        flat = Some((f.face, if solid { -n } else { n }));
-                    }
-                    Surface::Sphere(_) => ball = true,
-                    _ => {}
-                }
-            }
-            let (Some((face, out)), true) = (flat, ball) else {
-                return None;
-            };
-            if face == plane {
-                own += 1;
-            } else if other.is_none_or(|(f, _)| f == face) {
-                other = Some((face, out));
-                theirs += 1;
-            } else {
-                return None;
-            }
-        }
-        let (face, out) = other.filter(|_| (own, theirs) == (2, 2))?;
-        ((centre - v.point()).dot(out) < -tol).then_some(Gap::Touch {
-            vertex: v.id(),
-            face,
-        })
+        let vertex = if last.with { e.end() } else { e.start() }.id();
+        let faces = rims_touch(body, vertex, tol)?;
+        let face = faces.into_iter().find(|f| *f != plane)?;
+        faces
+            .contains(&plane)
+            .then_some(Gap::Touch { vertex, face })
     };
     found().unwrap_or(Gap::Split)
+}
+
+/// The two plane faces whose rim circles on a ball touch at `v`, where all the edges at `v` are
+/// two arcs of each and the part is convex there: each circle lies on the part's side of the
+/// other's plane. The rounds of those circles meet in a sharp line (decision D97), so no ball
+/// is rolled between the planes at such a vertex ([`crate::touching_faces`]). `None` at any
+/// other vertex.
+pub(crate) fn rims_touch(body: &Brep, v: VertexId, tol: f64) -> Option<[FaceId; 2]> {
+    let v = body.vertex(v)?;
+    // per plane face: the unit normal out of the part, a circle's centre, the arcs met
+    let mut rims: Vec<(FaceId, Vec3, Point3, usize)> = Vec::new();
+    for e in v.edges() {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = e.shape()
+        else {
+            return None;
+        };
+        let (mut flat, mut ball) = (None, false);
+        for f in e.fins() {
+            let x = body.face(f.face)?;
+            match x.surface() {
+                Surface::Plane(p) => {
+                    let n: Vec3 = p.frame().z().into();
+                    let solid = x.shell(scx_brep::FaceSide::Front).region().is_solid();
+                    flat = Some((f.face, if solid { -n } else { n }));
+                }
+                Surface::Sphere(_) => ball = true,
+                _ => return None,
+            }
+        }
+        let ((face, out), true) = (flat?, ball) else {
+            return None;
+        };
+        match rims.iter_mut().find(|r| r.0 == face) {
+            Some(r) => r.3 += 1,
+            None => rims.push((face, out, c.frame().origin(), 1)),
+        }
+    }
+    let [(f, nf, cf, 2), (g, ng, cg, 2)] = rims[..] else {
+        return None;
+    };
+    let inside = |c: Point3, n: Vec3| (c - v.point()).dot(n) < -tol;
+    (inside(cf, ng) && inside(cg, nf)).then_some([f, g])
 }
 
 /// Edge `e` of `plane` as a [`Gap::Wall`] of the circle turning by `t`: a line to a plane square

@@ -207,7 +207,7 @@ use crate::{
 };
 
 mod rings;
-pub(crate) use rings::rings;
+pub(crate) use rings::{rims_touch, rings};
 
 /// Why a crease trim the checks took did not finish.
 #[derive(Debug, Clone, PartialEq)]
