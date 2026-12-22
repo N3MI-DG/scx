@@ -1836,37 +1836,52 @@ fn control_hull(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
     };
     let (i0, i1) = range(ParamAxis::U, uv.min().x, uv.max().x)?;
     let (j0, j1) = range(ParamAxis::V, uv.min().y, uv.max().y)?;
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let mut hold = |p: [Ivl; 3]| {
-        for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-            (*lo, *hi) = (lo.min(x.lo), hi.max(x.hi));
+    let none = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    let hold = |[lo, hi]: &mut [[f64; 3]; 2], p: [f64; 3]| {
+        for ((lo, hi), x) in lo.iter_mut().zip(hi).zip(p) {
+            (*lo, *hi) = (lo.min(x), hi.max(x));
         }
     };
+    // The coordinates known exactly, and those that are a rounded quotient. A quotient is
+    // within half an ulp of the exact one, so the least and greatest of them moved an ulp
+    // outward hold every exact one.
+    // perf: rounded once, at the end: an interval quotient per coordinate (`Ivl::div_ulp`)
+    // gives the same bounds at 2.4 times a 16-patch torus net's whole box.
+    let (mut exact, mut rounded) = (none, none);
     match n.weights().zip(n.weighted_points()) {
         Some((weights, weighted)) => {
             for i in i0..=i1 {
                 for j in j0..=j1 {
-                    let w = *weights.get(i, j)?;
+                    let (w, a) = (*weights.get(i, j)?, *weighted.get(i, j)?);
                     if w.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                         return None;
                     }
-                    let p = weighted
-                        .get(i, j)?
-                        .map(|a| Ivl::from(a).div_ulp(Ivl::from(w)));
-                    if !p.iter().all(|x| x.is_finite()) {
-                        return None;
+                    if w == 1.0 {
+                        hold(&mut exact, a);
+                    } else {
+                        hold(&mut rounded, a.map(|a| a / w));
                     }
-                    hold(p);
                 }
             }
         }
         None => {
             for i in i0..=i1 {
                 for j in j0..=j1 {
-                    hold(n.points().get(i, j)?.map(Ivl::from));
+                    hold(&mut exact, *n.points().get(i, j)?);
                 }
             }
         }
+    }
+    let ([mut lo, mut hi], [rlo, rhi]) = (exact, rounded);
+    for (lo, r) in lo.iter_mut().zip(rlo) {
+        *lo = lo.min(r.next_down());
+    }
+    for (hi, r) in hi.iter_mut().zip(rhi) {
+        *hi = hi.max(r.next_up());
+    }
+    // A quotient past the range of `f64` bounds nothing.
+    if !lo.iter().chain(&hi).all(|x| x.is_finite()) {
+        return None;
     }
     Extent3d::from_bounds(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
 }
