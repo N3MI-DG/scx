@@ -1773,14 +1773,14 @@ mod tests {
         );
     }
 
-    /// A net of degree 2 along (`x = 10 u`) and 1 across, its rim on `z = 0`, its far row at the heights
+    /// A net of degree 2 along (`x = 10 u`) and 1 across, its rim a parabola on `z = 0`, its far row at the heights
     /// `1, 1, end`: over `u` the far row is at `(1 - u)^2 + 2 u (1 - u) + end u^2 = 1 - (1 - end) u^2`.
     fn sinking(end: f64) -> Surface {
         let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let points = [(0.0, 1.0), (5.0, 1.0), (10.0, end)]
+        let points = [(0.0, 0.0, 1.0), (5.0, -1.0, 1.0), (10.0, 0.0, end)]
             .into_iter()
-            .flat_map(|(x, z)| [[x, 0.0, 0.0], [x, 1.0, z]])
+            .flat_map(|(x, y, z)| [[x, y, 0.0], [x, y + 1.0, z]])
             .collect();
         Surface::Nurbs(std::sync::Arc::new(
             NurbsSurface::new(along, across, Net::new(3, 2, points).unwrap(), None).unwrap(),
@@ -1801,7 +1801,7 @@ mod tests {
         let above = [scx_nurbs::Approach::Above; 2];
         for v in [0.25, 1.0] {
             let q = net.point([again, v], above).unwrap();
-            assert!(q[2].abs() < 1e-12 && (q[1] - v).abs() < 1e-12, "{q:?}");
+            assert!(q[2].abs() < 1e-12, "{q:?}");
         }
         let at = |lo: f64, hi: f64| {
             let uv = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
