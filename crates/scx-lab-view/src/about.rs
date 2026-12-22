@@ -337,13 +337,18 @@ pub fn node_label(case: &Case, i: usize) -> String {
             match law {
                 // a variable round: its radius at each station
                 Some(law) => format!(
-                    "{kind} {}{}",
+                    "{kind} {}{}{}",
                     law.stations
                         .iter()
                         .map(|[t, r]| format!("{} at {}", num(*r), num(*t)))
                         .collect::<Vec<_>>()
                         .join(", "),
-                    if law.cubic() { ", smooth" } else { "" }
+                    if law.cubic() { ", smooth" } else { "" },
+                    if law.along {
+                        ", once along the edges"
+                    } else {
+                        ""
+                    }
                 ),
                 None => format!("{kind} {}", num(*size)),
             }
