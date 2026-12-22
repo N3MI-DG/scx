@@ -1485,7 +1485,7 @@ fn continued_to(n: &Arc<NurbsSurface<3>>, over: &Extent2d) -> Result<(Surface, f
     if to == d {
         return Ok((Surface::Nurbs(n.clone()), 0.0));
     }
-    let (whole, e) = n.extended_bounded(to).map_err(SurfaceError::Nurbs)?;
+    let (whole, e) = n.extended_even_bounded(to).map_err(SurfaceError::Nurbs)?;
     let reach = whole
         .points()
         .points()
