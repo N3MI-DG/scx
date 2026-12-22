@@ -80,11 +80,13 @@
 //!
 //! Arcs leave each node along the four null directions of the relative form (the difference
 //! of the two second fundamental forms in the common tangent plane: two crossing branches),
-//! node by node; then each unused rim seed, inward (a seed whose curve only grazes a corner,
+//! node by node; then each unused rim seed at an end of its curve, inward, those on the very edge
+//! the curve crosses first (a seed whose curve only grazes a corner,
 //! entering one extent and leaving another within the coincidence, is no arc: it is the
 //! answer's touch there, row PF1073); then each unused seed left, which is on a
 //! closed loop (or, if the march from it reaches an end, on an arc marched both ways and
-//! joined). Each branch is oriented along `n_A x n_B` at its middle chord.
+//! joined). A rim seed more than the coincidence short of the edge its curve leaves by is one of
+//! those left: an arc started from it inward would lose the piece behind it (row PF6573). Each branch is oriented along `n_A x n_B` at its middle chord.
 //!
 //! # The answer
 //!
@@ -393,8 +395,11 @@ enum Way {
     /// Neither: the curve enters one extent and leaves another within the coincidence, so
     /// the seed is its one point within both (a grazed corner).
     Corner,
-    /// No edge the seed is on decides it.
-    Undecided,
+    /// Both: the curve runs on past the coincidence either way before any edge it leaves by, so
+    /// the seed is inside an arc, not at its end.
+    Inside,
+    /// Neither can be told: the seed is on an edge the curve runs along there.
+    Along,
 }
 
 /// One surface as the march reads it.
@@ -890,6 +895,8 @@ struct SeedRec {
     point: Point3,
     uv: [Point2; 2],
     rim: Option<Rim>,
+    /// On the very edge the curve leaves by there ([`March::at_edge`]).
+    end: bool,
     used: bool,
 }
 
@@ -952,6 +959,9 @@ struct March<'a, 'b> {
     sampled_owed: Vec<Owed>,
     budget: &'b mut Budget,
     stop: &'b Stop,
+    /// The rim seeds the chords of the arc being walked met inside the extents (row PF2811), and
+    /// the seed it is walked both ways from, if it is.
+    met: Vec<usize>,
     /// The steps tried so far, against [`march_tries_bound`].
     tries: u64,
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
@@ -1009,6 +1019,7 @@ impl<'a, 'b> March<'a, 'b> {
             rule: Rule::CERTIFIED,
             budget,
             stop,
+            met: Vec::new(),
             tries: 0,
             ends: BTreeMap::new(),
             strips: BTreeMap::new(),
@@ -1301,10 +1312,12 @@ pub(crate) fn march(
         let uv = m.clamp(s.uv);
         let st = m.state(uv).ok_or_else(|| stalled(s.point, 0.0))?;
         let rim = m.seed_rim(&st);
+        let end = rim.is_some() && m.at_edge(&st);
         m.seeds.push(SeedRec {
             point: s.point,
             uv,
             rim,
+            end,
             used: at_touch,
         });
     }
@@ -1366,32 +1379,43 @@ pub(crate) fn march(
         }
     }
     // Arcs from the rim, inward; a seed at a grazed corner is a point of the intersection.
+    // The seeds on the edge the curve crosses go first, as the pin starts from its boundary
+    // points before its interior ones. A seed up to `NEAR` coincidences inside that edge (on a
+    // piece's knot line, or where the curve touches another edge) reads as on the rim too, but
+    // an arc started from it would end there, short of the edge: it is left to the walks that
+    // pass it, or to the last loop, which walks it both ways to the edges (row PF6573).
     let mut grazed = Vec::new();
-    for i in 0..m.seeds.len() {
+    let (ends, inside): (Vec<usize>, Vec<usize>) =
+        (0..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
+    for i in ends.into_iter().chain(inside) {
         let Some(s) = m.seeds.get(i) else { continue };
         let (Some(rim), false) = (s.rim, s.used) else {
             continue;
         };
         let (point, uv) = (s.point, s.uv);
-        m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
         // A start point on a curve already found is not traced (`Owed::TraceOnFoundCurve`'s
         // Sample arm, taken under every rule while its Prove arm is pending; the pin's
         // `is_point_on_curve` test of each start point).
         if m.on_found(&st, &runs)? {
+            m.use_seed(i);
             m.sampled_owed.push(Owed::TraceOnFoundCurve);
             continue;
         }
         match m.inward(&st, point)? {
             Way::In(sign) => {
+                m.use_seed(i);
                 let arcs = m.walk(st, sign, Cut::Rim(rim), Some(i), None, &runs)?;
                 runs.extend(arcs);
             }
-            Way::Corner => grazed.push(Touch {
-                point,
-                uv: if swap { [uv[1], uv[0]] } else { uv },
-            }),
-            Way::Undecided => {}
+            Way::Corner => {
+                m.use_seed(i);
+                grazed.push(Touch {
+                    point,
+                    uv: if swap { [uv[1], uv[0]] } else { uv },
+                });
+            }
+            Way::Inside | Way::Along => {}
         }
     }
     // The seeds left: closed loops (or arcs between nodes, marched both ways).
@@ -1400,7 +1424,7 @@ pub(crate) fn march(
         if s.used {
             continue;
         }
-        let (point, uv) = (s.point, s.uv);
+        let (point, uv, s_rim) = (s.point, s.uv, s.rim.is_some());
         m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
         if m.on_found(&st, &runs)? {
@@ -1419,6 +1443,12 @@ pub(crate) fn march(
             m.found_curve_end = true;
             continue;
         }
+        if s_rim && matches!(m.inward(&st, point)?, Way::Along) {
+            return Err(stalled(point, 0.0));
+        }
+        // Both walks are one arc's: the seed itself, and a rim seed the first one met, may be
+        // where the second one ends.
+        m.met = vec![i];
         let fwd = m.walk(st, 1.0, Cut::Start, Some(i), None, &runs)?;
         if fwd.is_empty() {
             // Dropped at its first step, on a curve already found
@@ -1907,6 +1937,22 @@ impl March<'_, '_> {
         }
     }
 
+    /// Whether `st` is on an extent's edge the curve crosses there ([`Self::crossed_edge`]) to
+    /// the edge's rounding, where the survey's seeds on a patch's side are solved
+    /// ([`Self::on_edge`] reads one within [`NEAR`] coincidences). An edge the curve only
+    /// touches there is no end of it.
+    fn at_edge(&self, st: &State) -> bool {
+        (0..2)
+            .flat_map(|k| (0..2).map(move |axis| (k, axis)))
+            .any(|(k, axis)| {
+                let (sd, x) = (self.side(k), coord(&st.uv, k, axis));
+                let round = gamma(4) * sd.lo(axis).abs().max(sd.hi(axis).abs());
+                self.crossed_edge(st, k, axis).is_some_and(|low| {
+                    (x - if low { sd.lo(axis) } else { sd.hi(axis) }).abs() <= round
+                })
+            })
+    }
+
     /// Which rims `st` is on.
     fn rim_of(&self, st: &State) -> Option<Rim> {
         let on = |k| (0..2).any(|axis| self.on_edge(st, k, axis).is_some());
@@ -1998,7 +2044,8 @@ impl March<'_, '_> {
     /// An edge within the seeds' reach may lie ahead of the seed rather than at it: where a
     /// branch crosses from one rim to another in less than that reach, the way in is the one
     /// that runs on for more than the coincidence before any edge. A shorter run is the
-    /// grazed corner: its two ends are one seed (`Seed::same_as`).
+    /// grazed corner: its two ends are one seed (`Seed::same_as`). Where the curve runs on that
+    /// far both ways the seed is no end ([`Way::Inside`], row PF6573).
     fn inward(&self, st: &State, at: Point3) -> Result<Way, SsiError> {
         let fr = frame(st).ok_or_else(|| stalled(at, 0.0))?;
         // How far the curve runs along each sign to an edge it leaves by.
@@ -2029,7 +2076,7 @@ impl March<'_, '_> {
                     if depth > 0.0 {
                         continue;
                     }
-                    return Err(stalled(at, 0.0));
+                    return Ok(Way::Along);
                 }
                 let run = depth.max(0.0) / c.abs();
                 if c > 0.0 {
@@ -2039,16 +2086,11 @@ impl March<'_, '_> {
                 }
             }
         }
-        Ok(match (plus.is_finite(), minus.is_finite()) {
-            (false, true) => Way::In(1.0),
-            (true, false) => Way::In(-1.0),
-            (false, false) => Way::Undecided,
-            (true, true) => match (plus > self.tol, minus > self.tol) {
-                (true, false) => Way::In(1.0),
-                (false, true) => Way::In(-1.0),
-                (false, false) => Way::Corner,
-                (true, true) => Way::Undecided,
-            },
+        Ok(match (plus > self.tol, minus > self.tol) {
+            (true, false) => Way::In(1.0),
+            (false, true) => Way::In(-1.0),
+            (false, false) => Way::Corner,
+            (true, true) => Way::Inside,
         })
     }
 
@@ -3185,8 +3227,9 @@ impl March<'_, '_> {
         let mut steps = 0_usize;
         // The seam the walk was last moved across, until it takes a step inside.
         let mut crossed: Option<(usize, usize)> = None;
-        // The rim seeds this walk's chords met inside the extents (row PF2811).
-        let mut met: Vec<usize> = Vec::new();
+        if start != Cut::Start {
+            self.met.clear();
+        }
         loop {
             if steps >= MAX_WALK_STEPS {
                 return Err(stalled(st.p, last_h.unwrap_or(0.0)));
@@ -3409,7 +3452,7 @@ impl March<'_, '_> {
                     continue;
                 }
                 if s.rim.is_some() {
-                    met.push(i);
+                    self.met.push(i);
                 }
                 self.use_seed(i);
             }
@@ -3537,7 +3580,7 @@ impl March<'_, '_> {
                     // (the seed within `NEAR` coincidences of the chord, the step's end short
                     // of the rim) is this walk's own: the exit at it ends the arc there
                     // (row PF2811: a ridge mitre's ask stalled 3e-5 short of its corner seed).
-                    if s.used && !met.contains(&i) {
+                    if s.used && !self.met.contains(&i) {
                         return Err(stalled(s.point, h));
                     }
                     self.use_seed(i);
@@ -4562,6 +4605,187 @@ mod seam_close_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rim_end_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::super::loops::Site;
+    use super::*;
+    use scx_num::fmath;
+    use scx_num::units::Resolution;
+    use scx_nurbs_surface::Net;
+
+    const TOL: f64 = 1e-5;
+
+    /// The bilinear net on `[0, 1] x v` through `at`.
+    fn quad(v: [f64; 2], at: impl Fn(f64, f64) -> [f64; 3]) -> Surface {
+        let kv = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![at(0.0, v[0]), at(0.0, v[1]), at(1.0, v[0]), at(1.0, v[1])];
+        let net = Net::new(2, 2, points).unwrap();
+        let s = NurbsSurface::new(kv(0.0, 1.0), kv(v[0], v[1]), net, None).unwrap();
+        Surface::Nurbs(Arc::new(s))
+    }
+
+    /// The ends in `x` of the one arc of the floor `z = 0` over `x` in `[0, 1]`, `y` in
+    /// `[y0, 1]`, and the wall `y = line(x)`, from `seeds` in their order, each an `x` and how far
+    /// off the wall it was solved.
+    fn ends(y0: f64, line: impl Fn(f64) -> f64, seeds: &[(f64, f64)], rule: Rule) -> [f64; 2] {
+        let wall = quad([-1.0, 1.0], |u, v| [u, line(u), v]);
+        let got = arcs(y0, &wall, line, seeds, rule).unwrap();
+        assert_eq!(got.len(), 1, "{seeds:?}: {got:?}");
+        got[0]
+    }
+
+    /// [`ends`] of every arc, for any `wall` `(x, line(x), z)`.
+    fn arcs(
+        y0: f64,
+        wall: &Surface,
+        line: impl Fn(f64) -> f64,
+        seeds: &[(f64, f64)],
+        rule: Rule,
+    ) -> Result<Vec<[f64; 2]>, SsiError> {
+        let floor = quad([y0, 1.0], |u, v| [u, v, 0.0]);
+        let ea = Extent2d::from_bounds(0.0, y0, 1.0, 1.0).unwrap();
+        let eb = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let seeds: Vec<Seed> = seeds
+            .iter()
+            .map(|&(x, off)| {
+                let y = line(x) + off;
+                let uv = [Point2::new(x, y), Point2::new(x, 0.0)];
+                Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+            })
+            .collect();
+        let got = march(
+            [&floor, wall],
+            [&ea, &eb],
+            &seeds,
+            &[],
+            &[],
+            &[],
+            TOL,
+            Resolution::DEFAULT.approx().mm(),
+            None,
+            None,
+            false,
+            rule,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )?;
+        let ends = |b: &Branch| {
+            let k = b.curve.knots();
+            let at = |t: f64| b.curve.point(t, Approach::Above).unwrap()[0];
+            let mut x = [at(k[0]), at(k[k.len() - 1])];
+            x.sort_by(f64::total_cmp);
+            x
+        };
+        let mut all: Vec<_> = got.branches.iter().map(ends).collect();
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        Ok(all)
+    }
+
+    /// Row PF6573: a floor and a wall crossing along `x` in `[0, 1]`, one end seeded first two
+    /// coincidences inside the edge and then 1e-9 inside it, and the other end on its edge, 1e-9
+    /// inside it, or two coincidences inside it. Whichever seed the arc is started from, it runs
+    /// from edge to edge. An arc started from the seed two coincidences inside lost those two,
+    /// and used up the seed at the edge on its first span.
+    #[test]
+    fn an_arc_runs_to_the_edges_past_seeds_inside_them() {
+        for low in [true, false] {
+            let at = |depth: f64| if low { depth } else { 1.0 - depth };
+            for off in [0.0, 1e-7] {
+                for far in [1.0, 1.0 - 1e-9, 1.0 - 2.0 * TOL] {
+                    for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                        let seeds = [(at(2.0 * TOL), 0.0), (at(1e-9), off), (at(far), 0.0)];
+                        let x = ends(-1.0, |_| 0.0, &seeds, rule);
+                        assert!(
+                            x[0].abs() < 2e-9 && (x[1] - 1.0).abs() < 2e-9,
+                            "{seeds:?}: {x:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same with no seed at either edge, two coincidences short of both: the arc is walked
+    /// both ways from the first seed, and each walk ends on its edge.
+    #[test]
+    fn an_arc_with_no_seed_at_its_ends_is_walked_both_ways_to_the_edges() {
+        for x in [[2.0 * TOL, 1.0 - 2.0 * TOL], [1.0 - 2.0 * TOL, 2.0 * TOL]] {
+            for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                let got = ends(-1.0, |_| 0.0, &x.map(|x| (x, 0.0)), rule);
+                assert!(
+                    got[0].abs() < 1e-12 && (got[1] - 1.0).abs() < 1e-12,
+                    "{x:?}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// The wall leans a twentieth to the floor's edge `y = 0`, which it crosses at `x = 1/2`: a
+    /// seed two coincidences inside the edge is forty from the crossing along the curve, past any
+    /// reach the two could be told one end by.
+    #[test]
+    fn an_arc_across_a_slanted_edge_starts_at_the_edge() {
+        for up in [1.0, -1.0] {
+            let line = |x: f64| 0.05 * up * (x - 0.5);
+            let at = |y: f64| (0.5 + up * 20.0 * y, 0.0);
+            let far = (0.5 + 0.5 * up, 0.0);
+            for (near, rule) in [
+                (vec![at(2.0 * TOL), at(1e-9)], Rule::CERTIFIED),
+                (vec![at(2.0 * TOL), at(1e-9)], Rule::SAMPLED),
+                (vec![at(2.0 * TOL)], Rule::SAMPLED),
+            ] {
+                let seeds: Vec<_> = near.into_iter().chain([far]).collect();
+                let x = ends(0.0, line, &seeds, rule);
+                let want = [0.5_f64.min(far.0), 0.5_f64.max(far.0)];
+                assert!(
+                    (x[0] - want[0]).abs() < 1e-7 && (x[1] - want[1]).abs() < 1e-7,
+                    "{up} {seeds:?}: {x:?}"
+                );
+            }
+        }
+    }
+
+    /// The wall `y = (x - 1/2)^4` touches the floor's edge `y = 0` to the fourth order: the seed at
+    /// the touch reads as on an edge its curve runs along.
+    #[test]
+    fn an_arc_past_a_flat_touch_of_an_edge_is_whole_or_refused_there() {
+        let flat = |x: f64| fmath::powi(x - 0.5, 4);
+        let mut points = Vec::new();
+        for i in 0..5 {
+            // the blossom of `(x - 1/2)^4` at 0 `4 - i` times and 1 `i` times
+            let y = fmath::powi(-0.5, 4 - i) * fmath::powi(0.5, i);
+            points.extend([-1.0, 1.0].map(|z| [0.25 * f64::from(i), y, z]));
+        }
+        let kv = |d: usize, a: f64| {
+            KnotVector::new(d, [vec![a; d + 1], vec![1.0; d + 1]].concat()).unwrap()
+        };
+        let net = Net::new(5, 2, points).unwrap();
+        let wall = NurbsSurface::new(kv(4, 0.0), kv(1, -1.0), net, None).unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        // From the ends the arc passes the touch, whatever the seeds' order. With no other seed the
+        // march cannot tell which way it goes on, and says where.
+        for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+            for seeds in [
+                &[0.5, 0.0, 1.0][..],
+                &[0.0, 1.0, 0.5],
+                &[1.0, 0.5, 0.0],
+                &[0.5 + 2.0 * TOL, 0.5, 0.0, 1.0],
+            ] {
+                let seeds: Vec<_> = seeds.iter().map(|&x| (x, 0.0)).collect();
+                let got = arcs(0.0, &wall, flat, &seeds, rule).unwrap();
+                assert_eq!(got, [[0.0, 1.0]], "{seeds:?}");
+            }
+            let got = arcs(0.0, &wall, flat, &[(0.5, 0.0)], rule);
+            let there = Point3::new(0.5, 0.0, 0.0);
+            assert!(
+                matches!(got, Err(SsiError::Stalled { at, .. }) if at == there),
+                "{got:?}"
+            );
         }
     }
 }
