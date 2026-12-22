@@ -146861,3 +146861,11 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
 - Two ridges crossing (`crossing_class`): each round's side of the faces is its own edge's, convex or concave, in the ring's
   equations; a face's corner is read with the net's normal at the vertex; the clearance to a rounded far edge on a net is
   measured to the hull of the edge and of the net over the rail's certified uv boxes, seen along the proved normal.
+- The insert fits a fill's edge on the NURBS face beside it within the body's tolerance and records the bound on the use.
+- Two edges a join merged at one vertex miss each other: a rails' crossing no further ahead than twice that miss claims
+  nothing. Open: at 1e-4 degrees the inside rounds of the turned boxes' twin are still refused (`blend_via_setback`).
+- Results: the two rotated boxes' twins, rounds inside (r 1, also under Prove; r 0.5; the turn off by 1e-6 and -2.96e-5
+  degrees), outside, and all 64 edges (r 1; r 0.87 off by -1e-4), have the planes' face counts and volumes within the
+  resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
+- Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
+  first; a setback asked at an Auto turn on nets is not honoured.
