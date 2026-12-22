@@ -13,7 +13,10 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI, SQRT_2};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, FillError, HoleError, InsertError, SetbackError,
+    Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -206,8 +209,17 @@ fn a_lens_boss_keeps_its_setback_corners_and_its_refusal() {
             assert!(!vertex_at(&out, [x, 0.0, 15.0]), "{what} at {x}");
         }
     }
-    let refused = round(4.0, 2.0);
-    assert!(refused.is_err(), "4 / 2 built");
+    // the pin says `NoRoom`; here the refusal names the edge the setback runs past the room of
+    let refused = round(4.0, 2.0).expect_err("4 / 2 has no room");
+    let InsertError::Fill {
+        cause: FillError::Hole(HoleError::Setback(SetbackError::TooLong { edge, largest })),
+        ..
+    } = &refused
+    else {
+        panic!("4 / 2: {refused:?}")
+    };
+    assert!(rim.contains(edge) || walls.contains(edge), "{refused:?}");
+    assert!(largest.mm() > 0.0 && largest.mm() < 15.0, "{refused:?}");
 }
 
 /// The pin's `a_blend_at_a_flush_tab_s_foot_builds_beside_a_rounded_boss_with_chamfered_feet`
@@ -268,7 +280,8 @@ fn a_blend_at_a_flush_tabs_foot_builds_beside_a_boss_with_chamfered_feet() {
 /// 1.91 in from the front and the top. The top rim's round reaches the ball at the radius `r`
 /// where the round's middle does: `(r - 1.91) sqrt 2 + 1.9 = r`, 1.934144. At 2 it breaks in
 /// over 0.64 mm of a 30 mm edge; at 1.92 it builds and takes
-/// `100 r^2 (1 - pi / 4) + 2 pi r^2 (5 (1 - pi / 4) - (5 / 6 - pi / 4) r)`.
+/// `100 r^2 (1 - pi / 4) + 2 pi r^2 (5 (1 - pi / 4) - (5 / 6 - pi / 4) r)`. Open: the pin's
+/// second void, behind a curved corner, is not tested here.
 #[test]
 fn a_round_reaching_a_void_ball_is_refused_and_one_short_of_it_builds() {
     let b = block([0.0; 3], [40.0, 30.0, 20.0]);
@@ -295,18 +308,26 @@ fn a_round_reaching_a_void_ball_is_refused_and_one_short_of_it_builds() {
     assert!((got - takes).abs() < 1e-6, "{got}, not {takes}");
 }
 
-/// The pin's `a_chamfer_larger_than_a_plain_cube_is_still_refused` (#34792).
+/// The pin's `a_chamfer_larger_than_a_plain_cube_is_still_refused` (#34792): a chamfer of 20 on a
+/// 10 mm cube takes the whole of it (the pin's `TooLarge`, for `OverflowKeepsNothing`), and is
+/// refused naming the size whose rails stay on the two faces, 10 less the fit's margin.
 #[test]
 fn a_chamfer_larger_than_a_plain_cube_is_refused() {
     let b = block([0.0; 3], [10.0; 3]);
     let e = [edge_at(&b, [5.0, 0.0, 0.0])];
-    assert!(blend(&b, &[chamfer_ask(&e, 20.0)]).is_err());
+    let refused = blend(&b, &[chamfer_ask(&e, 20.0)]).expect_err("20 takes the whole cube");
+    let InsertError::TooLarge { edge, fits, .. } = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(edge, e[0]);
+    assert!(fits > 9.9 && fits <= 10.0, "{fits}");
 }
 
 /// The pin's `a_round_square_to_its_edge_meets_its_end_face_in_its_radius` (#34931): a cube's
 /// upright edge at (10, 10) rounded from `r` at the bottom to `s` at the top, each section
 /// square to the edge a circle: the middle of the end arc on the bottom is `r` from
-/// `(10 - r, 10 - r, 0)`. The volume taken is `(1 - pi / 4) 10 (r^2 + r s + s^2) / 3`.
+/// `(10 - r, 10 - r, 0)`. The volume taken is `(1 - pi / 4) 10 (r^2 + r s + s^2) / 3`. Open: the
+/// pin's other angles between the faces, and its concave edge, are not tested here.
 #[test]
 fn a_varying_round_meets_its_end_faces_in_circles_of_its_radius() {
     for (r, s) in [(1.0, 2.0), (2.0, 1.0)] {
@@ -348,18 +369,24 @@ fn a_varying_round_meets_its_end_faces_in_circles_of_its_radius() {
 }
 
 /// The pin's `a_variable_round_of_a_cylinder_rim_builds_either_way` (#34931): the top rim of a
-/// cylinder of radius 20 rounded by a cubic law of 2 at its seam and up to 3 halfway round:
-/// between the constant rounds of 2 and 4, which take `2 pi r^2 (20 (1 - pi / 4) -
-/// (5 / 6 - pi / 4) r)`.
+/// cylinder of radius 20 rounded by a cubic law of 2 at its seam and 3 halfway round. The
+/// section at each angle is a circle of the law's radius in the plane of the axis, so a round
+/// takes `2 pi (20 (1 - pi / 4) <r^2> - (5 / 6 - pi / 4) <r^3>)`, the means over the angle; a
+/// constant one is the same with its own `r^2` and `r^3`. The law's knots run over the edge by
+/// its parameter, a circle's angle. Its control 4 is not reached: cut at the middle knot
+/// (Boehm), the first half's controls are 2, 2, 3, 3, so there `r = 2 + 3 x^2 - 2 x^3` for `x`
+/// in 0..1, and the second half is its mirror. So `<r^2> = 223 / 35` and `<r^3> = 463 / 28`.
 #[test]
-fn a_varying_round_of_a_cylinders_rim_lies_between_its_least_and_greatest() {
+fn a_varying_round_of_a_cylinders_rim_takes_its_laws_means() {
     let b = cylinder([0.0; 3], 20.0, 60.0);
     let rim = level_edges(&b, 60.0);
     assert_eq!(rim.len(), 1);
     let from = b.edge(rim[0]).unwrap().ends()[0];
     let whole = 24000.0 * PI;
-    let takes = |r: f64| 2.0 * PI * r * r * (20.0 * CORNER - (5.0 / 6.0 - FRAC_PI_4) * r);
-    for r in [2.0, 4.0] {
+    let of_means =
+        |r2: f64, r3: f64| 2.0 * PI * (20.0 * CORNER * r2 - (5.0 / 6.0 - FRAC_PI_4) * r3);
+    let takes = |r: f64| of_means(r * r, r * r * r);
+    for r in [2.0, 3.0, 4.0] {
         let out = blend(&b, &[round_ask(&rim, r)]).unwrap();
         near(vol(&out), whole - takes(r), 1e-9, "a constant round");
     }
@@ -381,9 +408,11 @@ fn a_varying_round_of_a_cylinders_rim_lies_between_its_least_and_greatest() {
     sound(&out, "the varying round");
     let took = whole - vol(&out);
     assert!(
-        takes(2.0) < took && took < takes(4.0),
+        takes(2.0) < took && took < takes(3.0),
         "{took} not between {} and {}",
         takes(2.0),
-        takes(4.0)
+        takes(3.0)
     );
+    let want = of_means(223.0 / 35.0, 463.0 / 28.0);
+    assert!((took - want).abs() < 1e-6, "{took}, not {want}");
 }
