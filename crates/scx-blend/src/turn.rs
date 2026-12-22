@@ -1847,7 +1847,11 @@ pub(crate) fn net_side_turn(
         let to = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
         let wide = scx_surface::extend(side_f.surface(), to)
             .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
-        (wide.surface, to, Some(to))
+        let grown = crate::geom::Grown {
+            over: to,
+            on_own: false,
+        };
+        (wide.surface, to, Some(grown))
     } else {
         let (u, w) = (side_box.x_interval(), side_box.y_interval());
         let (du, dw) = (0.5 * u.length(), 0.5 * w.length());

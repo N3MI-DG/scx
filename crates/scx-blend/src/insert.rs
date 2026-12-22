@@ -12708,6 +12708,7 @@ fn once_routed(
         free_pieces: Vec::new(),
         past: Vec::new(),
         grown: Vec::new(),
+        grown_ribs: Vec::new(),
         gaps_gone: Vec::new(),
         feet_shared: Vec::new(),
         capped: Vec::new(),
@@ -13736,6 +13737,10 @@ struct Insert<'a> {
     /// (the pin's extended-surface map, `add_extended_original_surface_with_map`, row
     /// `PF4391`): every growth is of the face's own surface.
     grown: Vec<(FaceId, Surface, scx_num::extent2d::Extent2d)>,
+    /// Each rib whose end face was grown for it, with that face (row PF6348): once every
+    /// growth is known its bounds take the rest of its distance from the face's surface
+    /// ([`Insert::charge_grown`]).
+    grown_ribs: Vec<(EdgeId, FaceId, crate::geom::Grown)>,
     /// Each side face whose bevel gap was thinner than the resolution and went
     /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
     /// result and named by a warning.
@@ -14418,7 +14423,7 @@ impl Insert<'_> {
                                 self.on_cliff(id, *face);
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, rib)?;
+                            self.grow(*face, id, rib)?;
                             let cut = (id, on_face.clone(), rib.over());
                             match f.turned.get(k).copied().flatten() {
                                 Some(tb) => turned.push((*vertex, tb, cut)),
@@ -14464,7 +14469,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
-                                self.grow(*f, rib)?;
+                                self.grow(*f, id, rib)?;
                                 // a spoke's piece beyond its edge bounds the new face (BL35s)
                                 match spoke {
                                     Some(s) if spoke_piece(s) == i => {
@@ -14513,7 +14518,7 @@ impl Insert<'_> {
                                         face: *face,
                                         cut: id,
                                         at: *at,
-                                        grown,
+                                        grown: grown.over,
                                     });
                                 }
                                 // a gap thinner than the resolution goes (option A): `face`
@@ -14521,9 +14526,9 @@ impl Insert<'_> {
                                 (Some(SideGap::Gone { area }), _) => {
                                     self.gaps_gone.push((*face, *area));
                                     gaps_gone.push((*face, id));
-                                    self.grow(*face, cut)?;
+                                    self.grow(*face, id, cut)?;
                                 }
-                                _ => self.grow(*face, cut)?,
+                                _ => self.grow(*face, id, cut)?,
                             }
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             side_cuts.push((id, *face, (c, r), *off));
@@ -14556,7 +14561,7 @@ impl Insert<'_> {
                                 let id = self.rib(*vertex, cut.curve(), cut.over())?;
                                 self.sampled(id, cut);
                                 let on_face = cut.on_face().ok_or(InsertError::Loop { face })?;
-                                self.grow(face, cut)?;
+                                self.grow(face, id, cut)?;
                                 cuts.push((face, id, on_face.clone(), cut.over()));
                                 side_cuts.push((id, face, (c, r), [None; 2]));
                                 if i == 1 {
@@ -14581,7 +14586,7 @@ impl Insert<'_> {
                             let [cut, section] = &**two;
                             let id = self.cut_rib(*vertex, cut, &[*face])?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(*face, cut)?;
+                            self.grow(*face, id, cut)?;
                             let met = facing
                                 .iter()
                                 .find(|(v, e, _)| v == vertex && *e == crest.edge)
@@ -14675,7 +14680,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, &[*face])?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                                self.grow(*face, rib)?;
+                                self.grow(*face, id, rib)?;
                                 on.push((id, on_face.clone(), rib.over()));
                             }
                             let sec = self.rib(*vertex, section.curve(), section.over())?;
@@ -14736,6 +14741,7 @@ impl Insert<'_> {
             }
             ribs.push(chain_ribs);
         }
+        self.charge_grown()?;
         // row PF4403: each rail end moved onto another link's Join section records its gap
         for v in std::mem::take(&mut self.joined_ends) {
             budget.charge(1)?;
@@ -20752,10 +20758,11 @@ impl Insert<'_> {
     /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
     /// domain (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the
     /// face's pcurves hold, as the pin's end face takes its extended surface.
-    fn grow(&mut self, face: FaceId, rib: &Rib) -> Result<(), InsertError> {
-        let Some(b) = rib.grown else {
+    fn grow(&mut self, face: FaceId, id: EdgeId, rib: &Rib) -> Result<(), InsertError> {
+        let Some(made) = rib.grown else {
             return Ok(());
         };
+        let b = made.over;
         if !self.past.contains(&face) {
             self.past.push(face);
         }
@@ -20765,32 +20772,21 @@ impl Insert<'_> {
             // an analytic surface is its own continuation
             return Ok(());
         }
+        self.grown_ribs.push((id, face, made));
         // the pin keeps one extended surface per face, each made from the face's own surface
         // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`): a
         // later extension whose domain the earlier one holds, within the pin's `EFF_ZERO`, is
         // dropped; any other replaces it. The two concave corners of a loft's bottom loop
         // each grow the wall between them (row `PF4342`): the face is grown once, never a
-        // grown surface again by a sliver, a span the length of a rounding at its knot.
-        let own = match self.grown.iter().find(|g| g.0 == face) {
-            Some((_, own, had)) => {
-                let tol = scx_num::math::EFF_ZERO;
-                let (hu, hv, bu, bv) = (
-                    had.x_interval(),
-                    had.y_interval(),
-                    b.x_interval(),
-                    b.y_interval(),
-                );
-                if !(bu.min() < hu.min() - tol
-                    || bv.min() < hv.min() - tol
-                    || bu.max() > hu.max() + tol
-                    || bv.max() > hv.max() + tol)
-                {
-                    return Ok(());
-                }
-                own.clone()
-            }
-            None => rec.surface.clone(),
+        // grown surface again by a sliver, a span the length of a rounding at its knot. The
+        // replacement is over the box of both ([`crate::geom::grown_box`]; no blend is known
+        // whose later box leaves out an earlier cut: a box is padded past every side of the
+        // face).
+        let had = self.grown.iter().find(|g| g.0 == face);
+        let Some(b) = crate::geom::grown_box(b, had.map(|g| g.2)) else {
+            return Ok(());
         };
+        let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
         let wide = scx_surface::extend(&own, b)
             .map_err(|_| bad.clone())?
             .surface;
@@ -20799,6 +20795,66 @@ impl Insert<'_> {
             None => self.grown.push((face, own, b)),
         }
         self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
+    }
+
+    /// Adds to the bounds of each rib whose end face was grown what they do not hold yet of
+    /// its distance from the surface the face ended up on ([`crate::geom::Grown::owed`], row
+    /// PF6348): the edge's recorded accuracy and its uses' bounds. A traced cut is accepted
+    /// within the approximation tolerance of both surfaces; one past it so is refused.
+    fn charge_grown(&mut self) -> Result<(), InsertError> {
+        for (id, face, made) in core::mem::take(&mut self.grown_ribs) {
+            let Some((_, own, to)) = self.grown.iter().find(|g| g.0 == face) else {
+                continue;
+            };
+            let more = made.owed(own, *to);
+            if more == 0.0 {
+                continue;
+            }
+            let unbounded = InsertError::Unbounded { edge: id, face };
+            let further = |rec: &Recorded| {
+                let bound = Length::from_mm(rec.acc.length().mm() + more);
+                let basis = match rec.basis {
+                    // a crossing moves by more than its surfaces do where they are near
+                    // tangent: only the distance to the surfaces is claimed
+                    Basis::Certified(c) => Basis::Certified(match c.claim {
+                        Claim::CurveToIntersection => {
+                            scx_ssi::general::CurveBound::ToSurfaces(bound).cert(c.reads)
+                        }
+                        _ => Cert { bound, ..c },
+                    }),
+                    Basis::Unproven(c) => Basis::Unproven(Cert { bound, ..c }),
+                    kept @ (Basis::Measured
+                    | Basis::Stated
+                    | Basis::Sampled { .. }
+                    | Basis::Deferred { .. }
+                    | Basis::Decided { .. }) => kept,
+                };
+                Accuracy::new(bound).map(|acc| Arc::new(Recorded { acc, basis }))
+            };
+            let mut traced = false;
+            for (_, off) in self.stood.iter_mut().filter(|s| s.0 == id) {
+                traced = true;
+                *off += more;
+            }
+            for (_, rec) in self.held.iter_mut().filter(|h| h.0 == id) {
+                *rec = further(rec).ok_or_else(|| unbounded.clone())?;
+            }
+            let Some(edge) = self.draft.edge_mut(id) else {
+                continue;
+            };
+            if let Some(rec) = edge.accuracy.as_ref() {
+                let rec = further(rec).ok_or_else(|| unbounded.clone())?;
+                if traced && rec.acc.length().mm() > self.res.approx().mm() {
+                    return Err(unbounded);
+                }
+                edge.accuracy = Some(rec);
+            } else if !traced {
+                // a closed form's: its uses are read as exact, the edge as within the
+                // resolution
+                self.stood.push((id, more));
+            }
+        }
+        Ok(())
     }
 
     /// A bevel gap thinner than the resolution gone ([`SideGap::Gone`], row `PF4342` option
@@ -21046,7 +21102,14 @@ impl Insert<'_> {
                 interval: over,
             },
         );
-        let grown = scx_surface::extend(&rec.surface, g.grown)
+        // the face's own surface continued, the one the cut was made on, not one another rib
+        // grew it to
+        let own = self
+            .grown
+            .iter()
+            .find(|x| x.0 == g.face)
+            .map_or(&rec.surface, |x| &x.1);
+        let grown = scx_surface::extend(own, g.grown)
             .map_err(|_| bad.clone())?
             .surface;
         let mut uses = Vec::with_capacity(3);
