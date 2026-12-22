@@ -128,10 +128,12 @@ pub struct SideExtension {
 pub enum Growth {
     /// The surface grown.
     Grown(Box<SideExtension>),
-    /// A weight of the result is not positive: its denominator may vanish past the side.
+    /// A weight of the result is not positive by more than its rounding: its denominator may
+    /// vanish past the side.
     WeightNotPositive,
-    /// The result's net overflowed, or its knots would not survive the knot fixup at the
-    /// pin's merge scale (a span that rounds away): no extension to measure.
+    /// The result's net overflowed, its knots would not survive the knot fixup at the pin's
+    /// merge scale (a span that rounds away), or its rounding has no finite bound: no extension to
+    /// measure.
     Unproved,
 }
 
@@ -318,7 +320,7 @@ impl SideRows {
     }
 
     /// Natural: [`NurbsSurface::extended_bounded`] to the side's end moved by `e`, its
-    /// homogeneous bound made a 3D one ([`homogeneous_bound`]).
+    /// homogeneous bound made a 3D one ([`NurbsSurface::moved_by`]).
     fn natural(&self, e: f64) -> Result<Growth> {
         let d = self.surface.domain();
         let (mut u, mut v) = (d.x_interval(), d.y_interval());
@@ -348,19 +350,27 @@ impl SideRows {
         let kept = [ParamAxis::U, ParamAxis::V]
             .iter()
             .all(|&a| knot_fixup_preserves(surface.knot_vector(a).knots()));
-        Ok(if kept {
-            let extension = homogeneous_bound(&surface, err);
-            // a period along the side goes on, as [`Self::finish`]'s: each row is continued
-            // on its own points alone, so rows that close still close
-            let surface = surface.with_periods_of(self.along_periods());
-            Growth::Grown(Box::new(SideExtension {
-                surface,
-                extension,
-                source: 0.0,
-            }))
-        } else {
-            Growth::Unproved
-        })
+        let least = surface.weights().map_or(f64::INFINITY, |w| {
+            w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x))
+        });
+        if err.is_finite() && least <= err {
+            // positive as computed, but not by more than its rounding
+            return Ok(Growth::WeightNotPositive);
+        }
+        Ok(
+            if let (true, Some(extension)) = (kept, surface.moved_by(err)) {
+                // a period along the side goes on, as [`Self::finish`]'s: each row is continued
+                // on its own points alone, so rows that close still close
+                let surface = surface.with_periods_of(self.along_periods());
+                Growth::Grown(Box::new(SideExtension {
+                    surface,
+                    extension,
+                    source: 0.0,
+                }))
+            } else {
+                Growth::Unproved
+            },
+        )
     }
 
     /// The rows grown, as a surface: refused weights, then an overflowed net or knots the
@@ -1205,28 +1215,6 @@ impl Local {
         // the mirror's map mixes the weight into the points: its weights bounded by `err`
         out.err_w = if self.rational { out.err } else { 0.0 };
         Ok(out)
-    }
-}
-
-/// The 3D bound of a surface whose homogeneous control coordinates are each within `err` of
-/// the exact construction's, the weights too (as [`Local::bound`]): `S = sum N H / sum N w`
-/// moves at most `(sqrt 3 err + |S| err) / w_min`, `|S|` at most the largest l1 size of a
-/// control point; a polynomial surface's weights are exactly 1.
-fn homogeneous_bound(s: &NurbsSurface<3>, err: f64) -> f64 {
-    if err == 0.0 {
-        return 0.0;
-    }
-    let pmax = s
-        .points()
-        .points()
-        .iter()
-        .fold(0.0_f64, |m, p| m.max(p[0].abs() + p[1].abs() + p[2].abs()));
-    match s.weights() {
-        None => 2.0 * err * (1.0 + gamma(8)),
-        Some(w) => {
-            let wmin = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
-            (2.0 * err + pmax * err) / wmin * (1.0 + gamma(8))
-        }
     }
 }
 
