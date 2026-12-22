@@ -346,6 +346,36 @@ fn a_block_tilted_one_degree_over_a_face_touches_by_its_distance() {
     }
 }
 
+/// A rod lying under a slab, its caps' charts turned about its axis: a cap's rim is the part of
+/// it nearest the slab whichever way its `u` and `v` lie, so the turned rod costs about what the
+/// straight one does, not cells of the gap's size all along the rim (18 000 pairs of them).
+#[test]
+fn a_rod_turned_about_its_axis_touches_by_its_distance() {
+    fn under(psi: f64, g: f64) -> [Brep; 2] {
+        let (s, c) = (sin(psi), cos(psi));
+        let along = frame([5.0, 10.0, 8.0 - g], [1.0, 0.0, 0.0], [0.0, -s, c]);
+        [
+            cylinder(&along, 2.0, 10.0),
+            block([0.0, 0.0, 10.0], [20.0, 20.0, 1.0]),
+        ]
+    }
+    let rows: [(&str, Pair); 3] = [
+        ("straight", |g| under(0.0, g)),
+        ("a quarter", |g| under(core::f64::consts::FRAC_PI_2, g)),
+        ("37 degrees", |g| under(0.645_771_823_237_902, g)),
+    ];
+    right(&rows, &[Form::Own], &GAPS);
+    let work = |psi: f64| {
+        let f = full(
+            &beside(&under(psi, 2.0 * A), Form::Own, false),
+            Proofs::Prove,
+        );
+        f.spent.work
+    };
+    let (straight, turned) = (work(0.0), work(0.645_771_823_237_902));
+    assert!(turned <= 2 * straight, "{turned} against {straight}");
+}
+
 /// A torus about the axis of what it nears: the gap is the same all round a circle, where no
 /// pair of points stands out for the search to close on.
 #[test]

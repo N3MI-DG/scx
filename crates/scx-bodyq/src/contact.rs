@@ -14,9 +14,10 @@
 //!
 //! **Set aside.** The least distance between two boundaries is at points that are each on
 //! an edge or where the surface's partials are both square to the line joining them. A
-//! pair whose cell straddles its face's boundary, and whose partials keep the distance's
-//! derivative of one sign over the pair, holds no such point inside the face, so it is set
-//! aside; the first time a body has one set aside, its edges join the search as pieces
+//! pair whose cell straddles its face's boundary, and along which some direction of its surface
+//! keeps the distance's derivative of one sign over the pair, holds no such point inside
+//! the face, so it is set aside; the first time a body has one set aside, its edges join the
+//! search as pieces
 //! against the other body's tree (and against the other's edges once it has them too).
 //! This is what closes a gap whose least is on an edge, such as a peg in a hole.
 //!
@@ -1377,8 +1378,11 @@ type PushFn<'a, 'f> = dyn FnMut(
     + 'f;
 
 /// Whether no point of cell `c` inside its face can be nearest to a point in `other`: the
-/// derivative of `|S(u, v) - q|^2` along `u` or `v`, `2 (S - q) . S_u` (or `S_v`), keeps one
-/// sign over the cell and the box ([`Surface::along`] encloses the partials). The least
+/// derivative of `|S(u, v) - q|^2` along `u` or `v`, `2 (S - q) . S_u` (or `S_v`), or along the
+/// one mix of the two that faces the other box, keeps one sign over the cell and the box
+/// ([`Surface::along`] encloses the partials; at a least inside the face the derivative vanishes
+/// every way at once, so any one mix of fixed weights will do: a disc hanging under a plane has
+/// `u` and `v` turned any way about its axis, row PF6524). The least
 /// distance between two boundaries is at points where, on each side, the point is on an
 /// edge or both partials vanish (a point inside a face, the seam of a closed one included,
 /// moves freely), so a pair with such a cell can be set aside once the face's edges are in
@@ -1409,7 +1413,23 @@ fn no_inner_least(c: &Cell<'_>, other: &Extent3d) -> bool {
     ];
     let g = |w: [Ivl; 3]| d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
     let sign = |x: Ivl| x.is_finite() && x.mig() > 0.0;
-    sign(g(du)) || sign(g(dv))
+    if sign(g(du)) || sign(g(dv)) {
+        return true;
+    }
+    // the way from the other box to this one, along the axes they are apart on
+    let off = d.map(|x| if x.mig() > 0.0 { x.mid() } else { 0.0 });
+    if off == [0.0; 3] {
+        return false;
+    }
+    let off = Vec3::new(off[0], off[1], off[2]);
+    let part = |w: [Ivl; 3]| {
+        let w = Vec3::new(w[0].mid(), w[1].mid(), w[2].mid());
+        let k = off.dot(w) / w.dot(w);
+        Ivl::from(if k.is_finite() { k } else { 0.0 })
+    };
+    let (a, b) = (part(du), part(dv));
+    let mix = |u: Ivl, v: Ivl| a * u + b * v;
+    sign(g([mix(x.du, x.dv), mix(y.du, y.dv), mix(z.du, z.dv)]))
 }
 
 /// Whether cell `c` reaches a bounded end of its surface's domain.
