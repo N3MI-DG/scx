@@ -2098,7 +2098,9 @@ fn search<'a>(
         })
     };
     if let Err(e) = add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
-        let now = reached(&heap, &best, stuck).ok_or(ContactError::Query(BodyqError::Defect(
+        // the rims not yet queued bound nothing: the queue's least is no bound of the whole, and
+        // an empty queue is no missing boundary
+        let now = reached(&heap, &best, 0.0).ok_or(ContactError::Query(BodyqError::Defect(
             BodyqDefect::NoBoundary,
         )))?;
         return Err(cut(e, now));
