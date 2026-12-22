@@ -22,6 +22,7 @@
 //! | `Direction::UV` (both directions at once) | none: one call per direction |
 //! | `Surface::extended_by_distance`, Natural mode (`surface/extend.rs`) | [`NurbsSurface::extended`], to a parameter box (no distance solve) |
 
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
@@ -183,6 +184,55 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
         Ok((s, bound))
+    }
+
+    /// [`Self::extended`], and a certified bound on how far it is, at any parameter, from the
+    /// surface's exact continuation (this surface itself, on its domain):
+    /// [`Self::extended_bounded`]'s homogeneous bound `b` carried to the points. 0 where nothing
+    /// is continued. Two continuations of one surface, to any boxes, are within the sum of
+    /// their bounds of each other wherever both are defined (row PF6348).
+    ///
+    /// **The bound.** The numerators are within `sqrt(D) b` of the exact continuation's and the
+    /// weights within `b`, so with `S` the exact continuation and `R` the largest control point
+    /// here, `|S - S'| <= (sqrt(D) b + R b) / (wmin - b)`, whose exact weights are no less than
+    /// `wmin - b`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended`]; [`NurbsSurfaceError::Edit`] with [`NurbsError::Weight`]
+    /// where the least weight is not above its own bound.
+    pub fn extended_within(&self, to: Extent2d) -> Result<(Self, f64)> {
+        let (s, b) = self.extended_bounded(to)?;
+        let within = s.continued_within(b)?;
+        Ok((s, within))
+    }
+
+    /// How far this continued surface is from the exact one, each of whose homogeneous control
+    /// coordinates is within `b` of this one's ([`Self::extended_within`], **The bound**).
+    fn continued_within(&self, b: f64) -> Result<f64> {
+        if b == 0.0 {
+            return Ok(0.0);
+        }
+        #[allow(clippy::cast_precision_loss)] // D is a small dimension
+        let mut moved = (D as f64).sqrt() * b;
+        if let Some(w) = self.weights() {
+            let least = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
+            let reach = self.points().points().iter().fold(0.0_f64, |m, p| {
+                m.max(p.iter().fold(0.0, |s, x| s + x.abs()))
+            });
+            if least <= b {
+                return Err(NurbsSurfaceError::Edit {
+                    axis: ParamAxis::V,
+                    cause: NurbsError::Weight {
+                        index: 0,
+                        weight: least,
+                    },
+                });
+            }
+            moved = (moved + reach * b) / (least - b);
+        }
+        #[allow(clippy::arithmetic_side_effects)] // D is a small dimension
+        Ok(moved * (1.0 + gamma(D + 8)))
     }
 
     /// [`Self::extended_bounded`] keeping a ruled direction ruled (row PF1999): along a
@@ -1380,6 +1430,30 @@ mod tests {
                 let b = exact.point(uv, [Approach::Above; 2]).unwrap();
                 let gap = Point3::from(a).distance(Point3::from(b));
                 assert!(gap < 1e-11, "{uv:?}: {gap}");
+            }
+        }
+        // The bound of the continuation (row PF6348), worked out apart from this code: the
+        // running error of the blossoms, in exact arithmetic, gives 2.917e-11 on a homogeneous
+        // coordinate, the least weight is 0.7 and the largest point 18.68 (1-norm), so
+        // (sqrt(3) + 18.68) 2.917e-11 / 0.7 = 8.506e-10 (9.521e-9 to the larger box). A
+        // continuation to a larger box is the same surface
+        // within the sum of the two bounds, past the old sides too.
+        let (one, by) = n.extended_within(to).unwrap();
+        assert_eq!(one, exact);
+        assert!((by - 8.506e-10).abs() < 1e-13, "{by}");
+        let more = Extent2d::from_bounds(-0.5, -1.2, 1.5, 2.0).unwrap();
+        let (wide, by_wide) = n.extended_within(more).unwrap();
+        assert!((by_wide - 9.521e-9).abs() < 1e-12, "{by_wide}");
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let uv = [
+                    dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(i) / 12.0,
+                    dom.y_min() + (dom.y_max() - dom.y_min()) * f64::from(j) / 12.0,
+                ];
+                let a = one.point(uv, [Approach::Above; 2]).unwrap();
+                let b = wide.point(uv, [Approach::Above; 2]).unwrap();
+                let gap = Point3::from(a).distance(Point3::from(b));
+                assert!(gap <= by + by_wide, "{uv:?}: {gap}");
             }
         }
         // inside its own span the ruled direction is not continued

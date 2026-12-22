@@ -28,7 +28,8 @@
 //! the level adds the rounding of `alpha`, of `1 - alpha` and of the combination,
 //! `gamma_12 (A + 1)` of the level's largest input coordinate, the bound itself rounded up by
 //! `gamma_4` a level. The bound is in the coordinates as stored (homogeneous on a rational
-//! curve, its weights counted as coordinates).
+//! curve, its weights counted as coordinates). `alpha` is formed on the halved knots where a
+//! difference of two of them overflows, so its rounding is the same at any size of knots.
 //!
 //! At the pin, the Natural mode of `Surface::extended_by_distance` (`surface/extend.rs`) keeps
 //! the source's net and knots bit for bit and appends spans after the end knot at
@@ -169,7 +170,7 @@ impl<'a> Continuation<'a> {
                 let i = k - p + j;
                 let (lo, hi) = (*u.get(i)?, *u.get(i + p + 1 - r)?);
                 // `hi >= U[span + 1] > U[span] >= lo`: the span's own knots bracket it.
-                let alpha = (t - lo) / (hi - lo);
+                let alpha = ratio(t, lo, hi);
                 gain = gain.max(alpha.abs() + (1.0 - alpha).abs());
                 let (a, b) = (*d.get(j)?, *d.get(j - 1)?);
                 *d.get_mut(j)? = P::affine(alpha, 1.0 - alpha, a, b);
@@ -178,6 +179,21 @@ impl<'a> Continuation<'a> {
             e = (grown * e + gamma(12) * (grown + 1.0) * size) * (1.0 + gamma(4));
         }
         Some((*d.get(p)?, e))
+    }
+}
+
+/// `(t - lo) / (hi - lo)` within the rounding of its three operations, for `lo < hi` whose
+/// differences may overflow: `hi - lo` infinite would give a finite ratio, 0, that no bound of
+/// the rounding holds. The halves' differences never overflow, and where a difference does,
+/// one of its terms is past `2^969`: halving a term is exact unless it is subnormal, and then
+/// what it loses is under any rounding of that difference. A ratio that itself overflows is
+/// infinite, and the point it goes into is then not finite, which the net refuses.
+fn ratio(t: f64, lo: f64, hi: f64) -> f64 {
+    let (n, d) = (t - lo, hi - lo);
+    if n.is_finite() && d.is_finite() {
+        n / d
+    } else {
+        (0.5 * t - 0.5 * lo) / (0.5 * hi - 0.5 * lo)
     }
 }
 
@@ -621,6 +637,44 @@ mod tests {
         assert!(from >= 1e-9 && from > bound);
         let (_, none) = curves.extended_bounded(ext(0.0, 0.3), 1e-9).unwrap();
         assert_eq!(none, 1e-9);
+    }
+
+    /// The same continuation at any size of the knots: `2h - h^2/2` with `h = (u + M) / M`,
+    /// and `h` itself, continued from `h = 1` to `9/8`, past the high end and (reversed) past
+    /// the low one. At `M = 2^1023` the differences of the knots overflow; the points are the
+    /// ones at `M = 1`, bit for bit, with the bound.
+    #[test]
+    fn knot_differences_that_overflow_give_the_same_points() {
+        let points = vec![[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 1.5, 0.0]];
+        let ends = |m: f64, weights: Option<Vec<f64>>, lengthened: bool| {
+            let knots = KnotVector::new(2, vec![-m, -m, -m, 0.0, m, m]).unwrap();
+            let c = NurbsCurve::new(knots, points.clone(), weights).unwrap();
+            [
+                (c.clone(), ext(-m, 0.125 * m)),
+                (c.reversed(), ext(-0.125 * m, m)),
+            ]
+            .map(|(c, to)| {
+                let one = CompatibleCurves::from_curves(std::slice::from_ref(&c)).unwrap();
+                if lengthened {
+                    return (c.lengthened(to).unwrap().points().to_vec(), 0.0);
+                }
+                let (x, bound) = one.extended_bounded(to, 0.0).unwrap();
+                (x.curve(0).unwrap().points().to_vec(), bound)
+            })
+        };
+        // `x` at `h = 9/8`: 9/4 - 81/128
+        let want = 1.617_187_5;
+        for weights in [None, Some(vec![1.0, 1.0, 1.0]), Some(vec![1.0, 0.9, 1.1])] {
+            for lengthened in [false, true] {
+                let small = ends(1.0, weights.clone(), lengthened);
+                if weights.as_ref().is_none_or(|w| w[1] == 1.0) {
+                    assert_eq!(small[0].0.last().unwrap()[0], want, "{lengthened}");
+                    assert_eq!(small[1].0.first().unwrap()[0], want, "{lengthened}");
+                }
+                let big = ends(scx_num::fmath::powi(2.0, 1023), weights.clone(), lengthened);
+                assert_eq!(small, big, "{weights:?} {lengthened}");
+            }
+        }
     }
 
     /// An exact fraction (`i128` over a positive `i128`), for the continuation's blossom in

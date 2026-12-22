@@ -588,6 +588,40 @@ impl FaceRail {
     }
 }
 
+/// The box an end face's surface is continued over for a rib past the face (row `PT10c`), and
+/// the surface the rib was made on (row PF6348). The face may take on another continuation
+/// than the rib's, over a larger box where another rib grew the face too. Each is within a
+/// certified bound of the surface's exact continuation ([`scx_surface::extended_within`]), so
+/// within the two bounds' sum of the other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Grown {
+    /// The box.
+    pub(crate) over: Extent2d,
+    /// The rib was made on the face's own surface, read past its domain, not on that surface
+    /// continued to `over` ([`scx_surface::extend`]).
+    pub(crate) on_own: bool,
+}
+
+impl Grown {
+    /// How far the surface the rib was made on is, at most, from the one the face takes on,
+    /// `own` continued to `to`: what the rib's bounds do not hold; infinite where a net's
+    /// continuation has no bound. A procedural surface's carries none and adds none: a rib on
+    /// one is marched, its accuracy sampled and owed.
+    pub(crate) fn owed(&self, own: &Surface, to: Extent2d) -> f64 {
+        if matches!(own, Surface::Procedural(_)) {
+            return 0.0;
+        }
+        let from = |b: Extent2d| scx_surface::extended_within(own, b).unwrap_or(f64::INFINITY);
+        if self.on_own {
+            from(to)
+        } else if self.over == to {
+            0.0
+        } else {
+            from(self.over) + from(to)
+        }
+    }
+}
+
 /// An end rib: the curve a blend face ends on, from rail 0's end to rail 1's (in either
 /// order of its parameter).
 #[derive(Debug, Clone, PartialEq)]
@@ -605,7 +639,7 @@ pub struct Rib {
     /// The box the end face's surface is continued over where the cut ran past the face
     /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
     /// is its own continuation); `None` for a cut within the face.
-    pub(crate) grown: Option<Extent2d>,
+    pub(crate) grown: Option<Grown>,
     /// A traced cut's pcurves' certified distance from its curve, the larger of the two
     /// (row `PF1562`): the general intersector's residual of each pcurve on its surface
     /// ([`scx_ssi::general::Certificate::on_surface`]), or for a chart's inverse the chart's
@@ -6763,10 +6797,14 @@ impl Ctx<'_> {
             let hi = if o.max() > d.max() { p.max() } else { d.max() };
             Extent1d::new(lo, hi).unwrap_or(d)
         };
-        let grown = Some(Extent2d::from_intervals(
-            keep(ou, du, pad.x_interval()),
-            keep(ov, dv, pad.y_interval()),
-        ));
+        // the rib was made on the face's own surface, read past its domain
+        let grown = Some(Grown {
+            over: Extent2d::from_intervals(
+                keep(ou, du, pad.x_interval()),
+                keep(ov, dv, pad.y_interval()),
+            ),
+            on_own: true,
+        });
         Rib { grown, ..rib }
     }
 
@@ -8855,7 +8893,7 @@ impl Ctx<'_> {
         p: [Point3; 2],
         on: OnFace,
         march: March,
-        past: Option<(Option<&Surface>, Option<Extent2d>)>,
+        past: Option<(Option<&Surface>, Option<Grown>)>,
         touch: Option<Touch>,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
@@ -9248,6 +9286,7 @@ impl Ctx<'_> {
                 Ok(i) => i.into_foot(),
                 Err(cause) => return off(cause),
             };
+            let past = past_side(fs, foot.at, q);
             foot.at = nearest_turn(fs, foot.at, raw.mid());
             *slot = foot.at;
             if foot.distance > reach {
@@ -9273,6 +9312,11 @@ impl Ctx<'_> {
                 };
                 to = to.union(b);
                 far = true;
+            } else if bounded {
+                // the foot on a bounded surface stops at its domain's side, where an unbounded
+                // one's runs past it: read past it by the rail end's own step
+                slot.x += past.x;
+                slot.y += past.y;
             }
         }
         let inside = |a: Point2| {
@@ -9320,7 +9364,10 @@ impl Ctx<'_> {
         Ok(Some(EndBox {
             surface: on,
             over,
-            grown: Some(grown),
+            grown: Some(Grown {
+                over: grown,
+                on_own: false,
+            }),
             off: far,
         }))
     }
@@ -11631,6 +11678,33 @@ fn nearest_turn(surface: &Surface, at: Point2, to: Point2) -> Point2 {
     )
 }
 
+/// The step in uv from foot `at` of `q` on a bounded `surface` to `q`, out past each side of
+/// the domain the foot stops at (row PF6348); zero in a direction the foot is not stopped in,
+/// or past whose side `q` lies by no more than the rounding of its coordinates. A cut that
+/// meets the side at a tangent (a round's cut by a cylinder, tangent to its rim at a run-out
+/// rail's end) and is traced only to the side stops short of `q` by the root of that step:
+/// 3.2e-10 past the side, 2.0e-5 along the cut.
+fn past_side(surface: &Surface, at: Point2, q: Point3) -> Point2 {
+    let d = surface.domain();
+    let r = q - surface.point(at);
+    let size = q.x.abs().max(q.y.abs()).max(q.z.abs());
+    let noise = scx_num::tol::rounding_of_copies(size).mm();
+    let jet = surface.jet::<1>(at, [Approach::Above; 2]);
+    let step = |along: Option<Vec3>, t: f64, dom: ParamDomain| {
+        let (ParamDomain::Bounded(e), Some(along)) = (dom, along) else {
+            return 0.0;
+        };
+        let speed = along.length();
+        let by = r.dot(along) / speed;
+        let out = (t <= e.min() && by < -noise) || (t >= e.max() && by > noise);
+        if out { by / speed } else { 0.0 }
+    };
+    Point2::new(
+        step(jet.get(1, 0), at.x, d.u),
+        step(jet.get(0, 1), at.y, d.v),
+    )
+}
+
 /// Whether `at` falls in `b`, up to whole periods of a periodic direction.
 fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
     let fits = |t: f64, e: Extent1d, p: Option<f64>| match p {
@@ -12008,7 +12082,7 @@ struct EndBox {
     over: Extent2d,
     /// The box the face's surface was continued over (an analytic one is its own
     /// continuation), which the face takes on with its rib.
-    grown: Option<Extent2d>,
+    grown: Option<Grown>,
     /// A rail end lies off the face's bounded surface's domain.
     off: bool,
 }
