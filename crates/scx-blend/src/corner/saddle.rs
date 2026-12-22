@@ -353,7 +353,15 @@ fn rounds_leave_room(
                 lost(own, at, RollUnresolvedWhy::Contact);
                 continue;
             };
-            match rolled_contact::first(&mut track, at, *big_r, tol, budget, stop)? {
+            let (t, u) = (std::time::Instant::now(), budget.used());
+            let got = rolled_contact::first(&mut track, at, *big_r, tol, budget, stop)?;
+            eprintln!(
+                "ZZFIRST links {} work {} {:?} {got:?}",
+                run.len(),
+                budget.used() - u,
+                t.elapsed()
+            );
+            match got {
                 Contact::At { past, .. } => met.push((track, past, *big_r, [own, other])),
                 Contact::Never => return Ok(false),
                 Contact::Unresolved(at) => lost(own, at, RollUnresolvedWhy::Contact),
@@ -380,7 +388,14 @@ fn rounds_leave_room(
         let Some((track, past, big_r, [own, _])) = met.get_mut(i) else {
             continue;
         };
-        match rolled_contact::kept(track, *past, until, *big_r, tol, budget, stop)? {
+        let (t, u) = (std::time::Instant::now(), budget.used());
+        let got = rolled_contact::kept(track, *past, until, *big_r, tol, budget, stop)?;
+        eprintln!(
+            "ZZKEPT work {} {:?} {got:?}",
+            budget.used() - u,
+            t.elapsed()
+        );
+        match got {
             Kept::Clear(long) if long > ROOM * tol => {}
             Kept::Clear(_) => return Ok(false),
             Kept::Returns(at) => lost(*own, at, RollUnresolvedWhy::Returns),

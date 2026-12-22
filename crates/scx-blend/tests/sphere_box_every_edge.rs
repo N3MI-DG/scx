@@ -742,3 +742,42 @@ fn the_twins_with_promotion_disabled_round_to_the_truth() {
         }
     }
 }
+
+/// Temporary figures (row `PF6609`), never merged: a long side run split by the seam.
+#[test]
+fn zz_cost_long_run() {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let b = Placed {
+        w: 13.0,
+        d: 10.0,
+        rise: 5.0,
+        sink: 2.0,
+        turn: 0.5,
+    };
+    for (net, proofs) in [
+        (false, Proofs::Prove),
+        (false, Proofs::Sample),
+        (true, Proofs::Sample),
+    ] {
+        let mut body = joined(&b, proofs);
+        if net {
+            body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        }
+        let asks = [BlendAsk {
+            edges: edges(&body, &b, true),
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        }];
+        let t = std::time::Instant::now();
+        let got = with_cx_on(proofs, !net, |cx| {
+            blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| vol(&o.done.body))
+        });
+        let _ = write!(
+            s,
+            "\nZZCOST net {net} {proofs:?} blend+vol {:?} {got:?}",
+            t.elapsed()
+        );
+    }
+    panic!("{s}");
+}
