@@ -35,8 +35,8 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::{ContinueAs, Surface, SurfaceError};
 
 use super::{
-    ExtendRefusal, ExtendUnsupported, Grow, Keep, NEAR, Plan, box_corner, grow_error, net_view,
-    on_curve, pcurve_box, use_sides,
+    ExtendRefusal, ExtendUnsupported, Grow, Keep, NEAR, Plan, Runs, box_corner, grow_error,
+    net_view, on_curve, pcurve_box, use_sides,
 };
 use crate::error::LocalError;
 use crate::replace::{NewCurve, absent};
@@ -213,11 +213,11 @@ impl Grow<'_, '_> {
                 }
             };
             let mut edges = BTreeMap::new();
-            let span = self.span(e, Some(&piece), None, place(v0)?, place(v1)?, false)?;
+            let span = self.span(e, Some(&piece), Runs::Alike, place(v0)?, place(v1)?, false)?;
             edges.insert(e, span);
             for (_, nb, iso) in &ends {
                 let [a, b] = body.edge(*nb).ok_or_else(|| absent((*nb).into()))?.ends();
-                let span = self.span(*nb, Some(iso), None, place(a)?, place(b)?, false)?;
+                let span = self.span(*nb, Some(iso), Runs::Alike, place(a)?, place(b)?, false)?;
                 edges.insert(*nb, span);
             }
             return Ok(Plan {

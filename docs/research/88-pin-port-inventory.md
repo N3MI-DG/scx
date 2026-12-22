@@ -141799,10 +141799,13 @@ or new external dependency; determinism by plain f64 and `fmath`.
   first, and only a cylinder's was passed over (it is off the new ruling). A sphere's two are one great circle, so
   "on the new curve" cannot tell them apart: the radius 4 quarter patch to latitude 60 degrees, extended 12, lost half
   a turn (area 26.234408). A cone's gave a corner off the new ruling (`LoopOpen` at 60 on the radius 10, 30 degree one).
-- Now: a hit counts on the turned curve's side of the axis (`Keep::Side`), one rule for all three. Two more of the same
-  kind, found by reading: the corner of a ruling and a parallel both picked was looked for near its old place, wrong
+- Now: a hit counts on the turned curve's side of the axis (`Keep::Side`), one rule for all three. Three more of the same
+  kind, two found by reading and one by its test: the corner of a ruling and a parallel both picked was looked for near its old place, wrong
   past a quarter turn; and the new curve's direction was compared with the old one's unturned, which turned a steep
   meridian or a flat cone's ruling back near half a turn.
+  A parallel moved beside a turned ruling was compared with its old start too, and ran the other way round once that
+  start had gone past a quarter turn (seen in a run: "loop 0 winds round the surface"); its way is
+  now read on the old circle at the new start's angle (`Runs::Round`), and a full turn is refused there (`Wraps`).
 - Law: the turned angle's sector, `theta R^2 (sin v1 - sin v0)` on a sphere: `16 sin(60) pi/2 + 4 d`, so 69.765592 at
   12 and 85.765592 at 16; the cone 926.560137 at 60. Pin 784a872481 gives the same three.
 - Tests: scx-local `extend.rs` `a_side_turned_past_half_a_turn_ends_on_the_turned_curve`,

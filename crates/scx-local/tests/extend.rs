@@ -609,7 +609,7 @@ fn a_sphere_s_meridian_turns_by_the_length_across_its_middle() {
 /// `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
 #[test]
 fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
-    let grown = |b: &Brep, at: [f64; 3], d: f64, turn: f64, want: f64, to: [f64; 3]| {
+    let grown = |b: &Brep, at: [f64; 3], d: f64, want: f64, to: [f64; 3]| {
         let out = natural(b, edge_through(b, at), d);
         let got = total_area(&out);
         assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
@@ -627,7 +627,7 @@ fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
         let turn = d / (r * fmath::cos(PI / 6.0));
         assert_eq!(turn > PI, past);
         let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
-        grown(&b, [rho, 0.0, z], d, turn, want, round(rho, turn, z));
+        grown(&b, [rho, 0.0, z], d, want, round(rho, turn, z));
     }
     let a = PI / 6.0;
     let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
@@ -636,17 +636,17 @@ fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
     let turn = 60.0 / rad(5.0);
     let want = (PI / 2.0 + turn) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
     let (at, to) = ([rad(4.0), 0.0, 4.0], round(rad(4.0), turn, 4.0));
-    grown(&b, at, 60.0, turn, want, to);
+    grown(&b, at, 60.0, want, to);
     let b = quarter_cylinder();
     let want = 10.0 * (PI / 2.0 + 4.0) * 20.0;
-    grown(&b, [10.0, 0.0, 9.0], 40.0, 4.0, want, round(10.0, 4.0, 9.0));
+    grown(&b, [10.0, 0.0, 9.0], 40.0, want, round(10.0, 4.0, 9.0));
     let torus = Surface::Torus(Torus::new(plain(), mm(10.0), mm(2.0), Sense::Forward).unwrap());
     let w = PI / 4.0;
     let b = patch(&torus, [0.0, PI / 2.0], [0.0, w]);
     let turn = 45.0 / (10.0 + 2.0 * fmath::cos(w / 2.0));
     let want = (PI / 2.0 + turn) * 2.0 * (10.0 * w + 2.0 * fmath::sin(w));
     let (rho, z) = (10.0 + 2.0 * fmath::cos(0.3), 2.0 * fmath::sin(0.3));
-    grown(&b, [rho, 0.0, z], 45.0, turn, want, round(rho, turn, z));
+    grown(&b, [rho, 0.0, z], 45.0, want, round(rho, turn, z));
 }
 
 /// The cylinder of radius 10 between angles 0 and π/2 and heights 0 and 20.
@@ -682,6 +682,9 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
         let want = 10.0 * (PI / 2.0 + d / 10.0) * (20.0 + d);
         grown(&b, [[10.0, 0.0, 9.0], [h, h, 20.0]], d, want);
     }
+    let picks = [[10.0, 0.0, 9.0], [h, h, 20.0]].map(|p| edge_through(&b, p));
+    let err = run(&b, &picks, 48.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
     let a = PI / 6.0;
     let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
     let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);

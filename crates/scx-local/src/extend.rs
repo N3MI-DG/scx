@@ -560,6 +560,34 @@ struct Turn {
     side: Vec3,
 }
 
+/// How a moved edge's curve runs against the old one's.
+#[derive(Clone, Copy)]
+enum Runs {
+    /// As it, at its start.
+    Alike,
+    /// As it once taken round by this turn: a ruling or a meridian.
+    Turned(Turn),
+    /// As it all round the axis: a parallel beside a turned ruling or meridian, whose ends go
+    /// outward only, by any angle.
+    Round,
+}
+
+impl Runs {
+    /// How edge `e` runs, of ends `ends`, beside the moved edges `moved`.
+    fn of(e: EdgeId, ends: [VertexId; 2], moved: &BTreeMap<EdgeId, Moved>, body: &Brep) -> Self {
+        if let Some(t) = moved.get(&e).and_then(|m| m.turn) {
+            return Self::Turned(t);
+        }
+        let beside = moved.iter().any(|(&k, m)| {
+            m.turn.is_some()
+                && body
+                    .edge(k)
+                    .is_some_and(|x| x.ends().iter().any(|v| ends.contains(v)))
+        });
+        if beside { Self::Round } else { Self::Alike }
+    }
+}
+
 /// Which hits of a wall count, where it meets the face's surface in more than the new curve.
 enum Keep {
     /// Those on this curve.
@@ -866,13 +894,13 @@ impl Grow<'_, '_> {
                 }
             };
             let (p0, p1) = (place(v0)?, place(v1)?);
-            let turn = moved.get(&e).and_then(|m| m.turn);
+            let runs = Runs::of(e, [v0, v1], &moved, body);
             let new = moved
                 .get(&e)
                 .map(|m| &m.curve)
                 .or_else(|| self.lines.get(&e))
                 .cloned();
-            edges.insert(e, self.span(e, new.as_ref(), turn, p0, p1, v0 == v1)?);
+            edges.insert(e, self.span(e, new.as_ref(), runs, p0, p1, v0 == v1)?);
             faces.extend(edge.fins().map(|f| f.face));
         }
         Ok(Plan {
@@ -1947,13 +1975,13 @@ impl Grow<'_, '_> {
         Ok(best.map(|(_, p)| p))
     }
 
-    /// The edge's curve (its new one when given, turned to run as the old one did, that one
-    /// taken round by `turn` first) over its new ends; a closed edge takes a full turn.
+    /// The edge's curve (its new one when given, turned to run as the old one did, as
+    /// `runs` says) over its new ends; a closed edge takes a full turn.
     fn span(
         &mut self,
         e: EdgeId,
         new: Option<&Curve>,
-        turn: Option<Turn>,
+        runs: Runs,
         p0: Point3,
         p1: Point3,
         closed: bool,
@@ -1968,21 +1996,11 @@ impl Grow<'_, '_> {
         };
         let tol = self.work.tol;
         if let (None, Some(per), false) = (new, old.domain().period(), closed) {
-            // The old curve grown at its ends: unwrap the new ends outward from the old ones.
-            let eps = tol
-                / old.jet::<1>(interval.min(), Approach::Above).d[0]
-                    .length()
-                    .max(tol);
-            let mut t0 = old
-                .invert_within(p0, None, self.work.budget, self.work.stop)?
-                .foot()
-                .at;
-            let mut t1 = old
-                .invert_within(p1, None, self.work.budget, self.work.stop)?
-                .foot()
-                .at;
-            // A mate may trim the curve back: ends inside the old interval stay there.
+            // The old curve grown at its ends. A mate may trim the curve back: ends inside the
+            // old interval stay there.
             if self.mating.is_some() {
+                let eps = param_tol(old, interval, tol);
+                let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
                 let into = |mut t: f64| {
                     while t < interval.min() - eps {
                         t += per;
@@ -2001,29 +2019,19 @@ impl Grow<'_, '_> {
                     ));
                 }
             }
-            while t0 > interval.min() + eps {
-                t0 -= per;
-            }
-            while t0 + per <= interval.min() + eps {
-                t0 += per;
-            }
-            while t1 < interval.max() - eps {
-                t1 += per;
-            }
-            while t1 - per >= interval.max() - eps {
-                t1 -= per;
-            }
-            if t1 - t0 >= per - eps {
-                return Err(ExtendRefusal::Wraps(e).into());
-            }
-            return match Extent1d::new(t0, t1) {
-                Some(ivl) if t1 > t0 => Ok((old.clone(), ivl)),
-                _ => Err(ExtendRefusal::Flips(e).into()),
-            };
+            let ivl = self.grown_round(e, old, interval, per, [p0, p1])?;
+            return Ok((old.clone(), ivl));
         }
         let mut curve = new.unwrap_or(old).clone();
-        let old_dir = old.jet::<1>(interval.min(), Approach::Above).d[0];
-        let old_dir = turn.map_or(old_dir, |t| t.rot.apply_vec(old_dir));
+        let dir_at = |t: f64| old.jet::<1>(t, Approach::Above).d[0];
+        let old_dir = match (runs, old.domain().period()) {
+            (Runs::Turned(t), _) => t.rot.apply_vec(dir_at(interval.min())),
+            // read where the new start is, not where the old one was
+            (Runs::Round, Some(per)) if new.is_some() && !closed => {
+                dir_at(self.grown_round(e, old, interval, per, [p0, p1])?.min())
+            }
+            _ => dir_at(interval.min()),
+        };
         let mut t0 = curve
             .invert_within(p0, None, self.work.budget, self.work.stop)?
             .foot()
@@ -2065,6 +2073,54 @@ impl Grow<'_, '_> {
             _ => Err(ExtendRefusal::Flips(e).into()),
         }
     }
+
+    /// The parameter of `curve` nearest `p`.
+    fn foot_of(&mut self, curve: &Curve, p: Point3) -> Result<f64, LocalError> {
+        Ok(curve
+            .invert_within(p, None, self.work.budget, self.work.stop)?
+            .foot()
+            .at)
+    }
+
+    /// The range of edge `e`'s old periodic curve (period `per`) from beside `p0` to beside `p1`,
+    /// both outward of its old range `was` or at its ends; a full turn or more is refused.
+    fn grown_round(
+        &mut self,
+        e: EdgeId,
+        old: &Curve,
+        was: &Extent1d,
+        per: f64,
+        [p0, p1]: [Point3; 2],
+    ) -> Result<Extent1d, LocalError> {
+        let eps = param_tol(old, was, self.work.tol);
+        let (mut t0, mut t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
+        while t0 > was.min() + eps {
+            t0 -= per;
+        }
+        while t0 + per <= was.min() + eps {
+            t0 += per;
+        }
+        while t1 < was.max() - eps {
+            t1 += per;
+        }
+        while t1 - per >= was.max() - eps {
+            t1 -= per;
+        }
+        if t1 - t0 >= per - eps {
+            return Err(ExtendRefusal::Wraps(e).into());
+        }
+        match Extent1d::new(t0, t1) {
+            Some(ivl) if t1 > t0 => Ok(ivl),
+            _ => Err(ExtendRefusal::Flips(e).into()),
+        }
+    }
+}
+
+/// `tol` as a step of `curve`'s parameter at the start of `over`.
+fn param_tol(curve: &Curve, over: &Extent1d, tol: f64) -> f64 {
+    tol / curve.jet::<1>(over.min(), Approach::Above).d[0]
+        .length()
+        .max(tol)
 }
 
 /// The pin's `near` (ops `extend.rs`): an edge within ten tolerances of a box side runs along
@@ -3166,13 +3222,13 @@ impl Grow<'_, '_> {
                 }
             };
             let (p0, p1) = (place(v0)?, place(v1)?);
-            let turn = moved.get(&h).and_then(|m| m.turn);
+            let runs = Runs::of(h, [v0, v1], &moved, body);
             let new = moved
                 .get(&h)
                 .map(|m| &m.curve)
                 .or_else(|| self.lines.get(&h))
                 .cloned();
-            let span = self.span(h, new.as_ref(), turn, p0, p1, v0 == v1)?;
+            let span = self.span(h, new.as_ref(), runs, p0, p1, v0 == v1)?;
             plan.edges.insert(h, span);
         }
         plan.faces.extend(legs);
