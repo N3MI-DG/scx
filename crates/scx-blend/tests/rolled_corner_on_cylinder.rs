@@ -191,15 +191,17 @@ fn only_known(out: &Brep, undecided: &[Undecided], t: f64, what: &str) {
             [false, true] => (faces[1], faces[0]),
             _ => panic!("{what}: no upright's round with another face: {u:?}"),
         };
-        // the corner's round: between the cylinder and the upright's round, on neither
+        // the corner's round: between the cylinder and the upright's round, on neither, and
+        // about that corner alone (its sections stand square to the ball's path, so they lean a
+        // little past the upright's axis)
         let rims = rim(corner);
         assert!(
             rims.iter().all(|&p| {
                 let [x, y, _] = own(p, t);
                 off_log(p) < 1.0 + 1e-4
                     && off_post(p, t) < 1.0 + 1e-4
-                    && x.abs() > H - 1.0 - 1e-4
-                    && y.abs() > H - 1.0 - 1e-4
+                    && x.abs() > H - 1.5
+                    && y.abs() > H - 1.5
             }) && rims.iter().any(|&p| off_post(p, t) > 1e-2),
             "{what}: {u:?}"
         );

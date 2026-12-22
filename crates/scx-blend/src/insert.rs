@@ -10432,7 +10432,20 @@ fn saddle_passes(
         };
         let then = cx
             .metered(&mut left, |cx| blend_once(&done.body, &second, &opts, cx))
-            .map_err(|e| inherited.as_given(e))?;
+            .map_err(|e| match inherited.as_given(e) {
+                // a trace refused on a piece the first pass left, named by the asked edge it is
+                // a piece of and the ask given: the caller has neither the pass's body nor its asks
+                InsertError::Plan(PlanError::Trace { ask, cause }) => {
+                    InsertError::Plan(PlanError::Trace {
+                        ask: places.get(ask).copied().unwrap_or(ask),
+                        cause: cause.on(|edge| {
+                            let of = origin.iter().find(|(piece, _, _)| *piece == edge);
+                            of.map_or(edge, |&(_, asked, _)| asked)
+                        }),
+                    })
+                }
+                e => e,
+            })?;
         // the first pass's faces as the second left them: the ones it took away dropped, the
         // ones it split carried to their pieces (the pin's `take_first_pass_faces`)
         crate::keep_features::carry_made(

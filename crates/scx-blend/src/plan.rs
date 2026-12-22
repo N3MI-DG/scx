@@ -3071,7 +3071,7 @@ fn plan_body(
     }
 
     // Links: two asked edges, the only ones at the vertex, open, of one convexity and one
-    // ask's size and section, running on into each other with no sharp side edge between
+    // ask's size (radii as [`one_radius`] reads them) and section, running on into each other with no sharp side edge between
     // them ([`side_at`]).
     let same_ask = |a: EdgeId, b: EdgeId| {
         let (Some(&i), Some(&j)) = (ask_of.get(&a), ask_of.get(&b)) else {
@@ -3080,7 +3080,9 @@ fn plan_body(
         match (asks.get(i), asks.get(j)) {
             (Some(x), Some(y)) => {
                 x.section == y.section
-                    && (x.size == y.size || one_side(body, [a, b], [&x.size, &y.size]))
+                    && (x.size == y.size
+                        || one_radius([&x.size, &y.size])
+                        || one_side(body, [a, b], [&x.size, &y.size]))
             }
             _ => false,
         }
@@ -7061,6 +7063,13 @@ impl From<Stopped> for PlanError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
     }
+}
+
+/// Whether two asks' radii are one ([`crate::corner::same_radius`], as every corner reads them):
+/// their links are then one chain, rolled at the first ask's radius, no join of two sizes.
+fn one_radius(sizes: [&Size; 2]) -> bool {
+    matches!(sizes, [Size::Radius(x), Size::Radius(y)]
+        if crate::corner::same_radius(x.mm(), y.mm()))
 }
 
 /// Whether the chamfers `sizes` of the edges `edges`, linked at a vertex, are one size there
