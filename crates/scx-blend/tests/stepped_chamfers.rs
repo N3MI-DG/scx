@@ -261,18 +261,18 @@ const UP: [f64; 3] = [-4.9, 31.481_5, 11.518_5];
 
 /// The four edges up the front, chamfered 1. At the step the two chamfers end on three edges,
 /// the pin's: the piece of the slope's rail run on to the other chamfer, the seam the two
-/// share, and that other chamfer's cut by the slope. The volume is the pin's and, to 1e-11 of
-/// it, an integral of the removed sections computed apart from both.
+/// share, and that other chamfer's cut by the slope. The volume is the held
+/// distances', computed apart from both kernels (the pin's fixed offsets leave 33218.773340).
 #[test]
 fn two_chamfers_that_share_no_support_meet_on_a_seam_and_a_cut_each() {
     let out = chamfered(&part(), &[DOWN, COVE, SLOPE, UP], 1.0).done.body;
     sound(&out);
-    let (v, truth) = (vol(&out), 33_218.773_339_7);
+    let (v, truth) = (vol(&out), 33_218.643_167_31);
     assert!((v - truth).abs() <= 1e-9 * truth, "{v} against {truth}");
     let p = Point3::new;
-    let on_rail = p(-4.993_595_976, 29.0, 12.778_368_841);
-    let low = p(-5.033_481_371, 28.815_307_368, 13.0);
-    let high = p(-4.098_290_911, 29.140_256_841, 13.859_743_159);
+    let on_rail = p(-4.993_595_976, 29.0, 12.591_723_65);
+    let low = p(-5.089_004_88, 28.601_175_66, 13.0);
+    let high = p(-3.983_685_82, 29.006_951_13, 13.993_048_87);
     let own = p(-3.977_770_652, 29.0, 14.0);
     between(&out, on_rail, low);
     between(&out, high, own);
@@ -363,39 +363,44 @@ fn on_cove(body: &Brep, f: FaceId) -> bool {
 
 /// Row `PF937`: the slope's edge and the one above it alone end at the step, where the cove is
 /// split in two. The blend's rail on the cove runs on over the split to the free end, and the
-/// split is trimmed back to the rail. Volumes: the pin's, and an integral computed apart from
-/// both kernels (for a chamfer of the removed sections, for a round of the region under the
-/// ball's envelope). Faces, edges and vertices: the pin's 16, 38 and 24, the links meeting at
+/// split is trimmed back to the rail. Volumes: for a round the
+/// pin's and an integral of the region under the ball's envelope; for a chamfer the held
+/// distances' (rulings D59, D70 = B), apart from both kernels: each foot the distance along the
+/// body's faces at every station, the section swept by the plane square to the edge
+/// (`|P'| A - M . N'` a unit of the station, `A`, `M` its area and first moment about the edge's
+/// point), run on past both ends and clipped by `z = 14` and `z = 10`. The pin's fixed offsets
+/// leave 33231.876268, 33231.734626, 33231.239523, 33230.622140 and 33230.243680. Faces, edges and vertices: the pin's 16, 38 and 24, the links meeting at
 /// the other join at the crossing's section as the pin's (88, "PF1017 as built"); the two
 /// faces of the cove hold one surface, so the round runs on over the split whole, its rail
 /// split at the crossing, as the pin's (row `PF2402`).
 #[test]
 fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
-    // the size, then for the chamfer and for the round the pin's volume and the integral
+    // the size, then the chamfer's held volume (twice) and the round's: the pin's and the
+    // integral
     let rows = [
         (
             0.1,
-            [33_231.876_267_781_7, 33_231.876_267_801_6],
+            [33_231.875_277_05; 2],
             [33_231.891_880_234_6, 33_231.891_880_254_4],
         ),
         (
             0.25,
-            [33_231.734_626_413_2, 33_231.734_626_433_6],
+            [33_231.727_027_50; 2],
             [33_231.831_186_041_9, 33_231.831_186_061_3],
         ),
         (
             0.5,
-            [33_231.239_523_268_5, 33_231.239_523_296_7],
+            [33_231.198_897_75; 2],
             [33_231.618_128_714_4, 33_231.618_128_734_9],
         ),
         (
             0.7,
-            [33_230.622_140_235_6, 33_230.622_140_286_3],
+            [33_230.525_268_02; 2],
             [33_231.350_944_687_1, 33_231.350_944_699_8],
         ),
         (
             0.8,
-            [33_230.243_680_416_1, 33_230.243_680_487_7],
+            [33_230.105_468_56; 2],
             [33_231.186_430_903_7, 33_231.186_430_921_8],
         ),
     ];
@@ -688,11 +693,10 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
 /// at the crossing's section as the pin's (88, "PF1017 as built").
 #[test]
 fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cut() {
-    // the size, the pin's volume and the integral
-    let rows = [
-        (0.5, [33_228.574_677_112, 33_228.574_677_136]),
-        (1.0, [33_218.773_339_597, 33_218.773_339_674]),
-    ];
+    // the size and its held volume (the four edges' two sweeps, the slope's less what the
+    // front's takes; derived at `a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split`;
+    // the pin's fixed offsets leave 33228.574677 and 33218.773340)
+    let rows = [(0.5, [33_228.547_771_10; 2]), (1.0, [33_218.643_167_31; 2])];
     let part = merged();
     for map in [Map::IDENTITY, turned(), mirrored()] {
         let body = moved(&part, &map).unwrap();
@@ -941,8 +945,11 @@ fn curved_part() -> Brep {
 /// slope edge's certified accuracy (row `PF1628`), so its spine is the centre curve there too.
 #[test]
 fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
-    // the size and the pin's volume, where it builds
-    let rows = [(0.25, Some(33_161.266_819_699_7)), (0.5, None)];
+    // the size and its held volume (the pin leaves 33161.266820 at 0.25 and refuses 0.5)
+    let rows = [
+        (0.25, Some(33_161.252_397_70)),
+        (0.5, Some(33_158.749_633_08)),
+    ];
     let part = curved_part();
     assert!(
         (vol(&part) - 33_162.099_681_139_1).abs() <= 1e-6,
@@ -1354,11 +1361,8 @@ fn the_slope_and_up_edges_are_the_pins_blend() {
     let rows: [(Size, &[f64]); 4] = [
         (round(0.5), &[33_231.618_128_714_4, 33_231.618_128_734_9]),
         (round(1.0), &[33_230.798_149_784_99]),
-        (chamfer(0.5), &[33_231.239_523_268_5, 33_231.239_523_296_7]),
-        (
-            chamfer(1.0),
-            &[33_229.355_110_949_524, 33_229.355_111_091_5],
-        ),
+        (chamfer(0.5), &[33_231.198_897_75]),
+        (chamfer(1.0), &[33_229.101_572_09]),
     ];
     for (size, truths) in rows {
         let asks = set_ask(&part, &[SLOPE, UP], size.clone());
@@ -1393,14 +1397,15 @@ fn the_slope_and_up_edges_are_the_pins_blend() {
 fn a_rail_crossing_the_split_toward_a_join_is_split_there_on_one_blend_face() {
     let part = part();
     let old: Vec<FaceId> = part.faces().map(scx_brep::Face::id).collect();
-    // the edges, the size, the crossing's height on the pin
+    // the edges, the size, the crossing's height: the pin's, and on the four edges chamfered
+    // where the held foot crosses `y = 29` (the pin's fixed offsets: 13.389184, 12.778369)
     let rows: [(&[[f64; 3]], Size, f64); 6] = [
         (&[COVE], chamfer(0.5), 13.5),
         (&[COVE], chamfer(1.0), 13.0),
         (&[COVE], round(0.5), 13.5),
         (&[COVE], round(1.0), 13.0),
-        (&[DOWN, COVE, SLOPE, UP], chamfer(0.5), 13.389_184),
-        (&[DOWN, COVE, SLOPE, UP], chamfer(1.0), 12.778_369),
+        (&[DOWN, COVE, SLOPE, UP], chamfer(0.5), 13.297_389_23),
+        (&[DOWN, COVE, SLOPE, UP], chamfer(1.0), 12.591_723_65),
     ];
     for (at, size, z) in rows {
         let asks = set_ask(&part, at, size.clone());

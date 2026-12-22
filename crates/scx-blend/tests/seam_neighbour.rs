@@ -194,21 +194,69 @@ fn nearest(g: Groove, q: Point2) -> (Point2, Point2, f64) {
     best
 }
 
-/// The miss of the closed form at point `p` of a rail: a foot on the wall lies `r` along
-/// the wall's normal from a centre `r` off the profile, and a foot on the profile has `x`
-/// where the ball `r` into the material there touches the wall. The wall's slot first.
+/// The profile's height and slope at `y`.
+fn height(g: Groove, y: f64) -> (f64, f64) {
+    let on = |c: Point2, rad: f64, up: f64| {
+        let q = (rad * rad - (y - c.x) * (y - c.x)).sqrt();
+        (c.y + up * q, -up * (y - c.x) / q)
+    };
+    if y <= TOP || y >= g.round2().x {
+        (0.0, 0.0)
+    } else if y < g.p1().x {
+        on(ROUND1, 1.0, 1.0)
+    } else if y <= g.p2().x {
+        on(g.groove(), 3.0, -1.0)
+    } else {
+        on(g.round2(), 1.0, 1.0)
+    }
+}
+
+/// The feet of the chamfer `r` held at every station (rulings D59, D70 = B), the wall's first,
+/// at the edge's point over `y`: `r` straight along the wall square to the edge, and `r` of arc
+/// along the profile's section in that plane, over its smooth seams (stepped by its slope at
+/// each step's middle, 2000 steps: 1e-7 at a seam).
+fn held_feet(g: Groove, phi: f64, r: f64, y: f64) -> [Point3; 2] {
+    let (s, c) = fmath::sin_cos(phi);
+    let (z, dz) = height(g, y);
+    let p = Point3::new(y * s / c, y, z);
+    let along = Vec3::new(s / c, 1.0, dz).normalized().unwrap().as_vec();
+    let out = Vec3::new(c, -s, 0.0);
+    let down = along.cross(out).normalized().unwrap().as_vec();
+    let down = if down.z < 0.0 { down } else { -down };
+    let ahead = |q: Point3| {
+        let (_, dz) = height(g, q.y);
+        let t = Vec3::new(0.0, -dz, 1.0).cross(along);
+        let t = t.normalized().unwrap().as_vec();
+        if t.dot(out) < 0.0 { t } else { -t }
+    };
+    let h = r / 2000.0;
+    let mut q = p;
+    for _ in 0..2000 {
+        let half = q + ahead(q) * (0.5 * h);
+        q = q + ahead(half) * h;
+    }
+    [p + down * r, q]
+}
+
+/// The miss of the held chamfer at point `p` of a rail: its distance from the foot
+/// ([`held_feet`]) at the station whose plane, square to the edge, holds it. The wall's slot
+/// first.
 fn miss_at(g: Groove, phi: f64, r: f64, p: Point3) -> [f64; 2] {
     let (s, c) = fmath::sin_cos(phi);
-    let nw = Vec3::new(c, -s, 0.0);
-    if nw.dot(p - Point3::ORIGIN).abs() < 1e-7 {
-        let cen = p - nw * r;
-        let (_, _, d) = nearest(g, Point2::new(cen.y, cen.z));
-        [(d - r).abs(), 0.0]
+    let past = |y: f64| {
+        let (z, dz) = height(g, y);
+        Vec3::new(s / c, 1.0, dz).dot(p - Point3::new(y * s / c, y, z))
+    };
+    let (mut lo, mut hi) = (p.y - 1.5 * r, p.y + 1.5 * r);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if past(mid) > 0.0 { lo = mid } else { hi = mid }
+    }
+    let [wall, profile] = held_feet(g, phi, r, 0.5 * (lo + hi));
+    if Vec3::new(c, -s, 0.0).dot(p - Point3::ORIGIN).abs() < 1e-7 {
+        [(p - wall).length(), 0.0]
     } else {
-        let (foot, n, d) = nearest(g, Point2::new(p.y, p.z));
-        let qy = foot.x + r * n.x;
-        let xc = (-r + s * qy) / c;
-        [0.0, d.max((p.x - xc).abs())]
+        [0.0, (p - profile).length()]
     }
 }
 
@@ -267,8 +315,9 @@ fn faces_of(body: &Brep, edges: &[EdgeId]) -> (FaceId, Vec<FaceId>) {
     (wall, profile)
 }
 
-/// Row `BL16u`: the ball of an equal chamfer 0.5 along the wall misses each convex round of
-/// the groove block (it turns through `alpha` at radius 1), so the round's link runs with its
+/// Row `BL16u`: an equal chamfer 0.5 along the wall steps right over each convex round of the
+/// groove block (it turns through `alpha` at radius 1, and spans 0.342 or 0.208 of `y` where
+/// the foot 0.5 on is 0.43 further), so the round's link runs with its
 /// foot on the face across the round's far seam, the groove past the first round and the top
 /// past the second, the whole length of the link, its feet the closed form's. Main refused
 /// such a link as off its face from the start.
@@ -365,7 +414,7 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
 /// link whose ball misses its round runs on the neighbour, and the roll-on pieces that roll on
 /// again fill the wall's gaps end to end with the run's rails beside them. The pin builds it
 /// (chamfer 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices,
-/// volume 545.563648 from 548.598494. The faces on one pair of supports share one net and
+/// volume 545.563648 from 548.598494 at its fixed offsets. The faces on one pair of supports share one net and
 /// are one face (row PF2489). The first top's chamfer is a plane along all three of its
 /// links (`Blend::exact`, row PF2540): one exact plane face, the pin's 15 faces (the pin's
 /// face there is a B-spline). The body is Full-clean, and every point of a rail on
@@ -405,7 +454,11 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
         planes(&body) + 2,
         "the tops' chamfers plane faces"
     );
-    assert!((after - 545.563648).abs() < 1e-5, "{after}");
+    // what the held chamfer takes, apart from both kernels: the moving-plane integral
+    // `|P'| A - M . N'` of the sections between [`held_feet`], clipped by `y = 0` and
+    // `y = BACK` (two orders agree to 1e-10); the pin's fixed offsets take 3.034846
+    let taken = before - after;
+    assert!((taken - 2.992_137_881).abs() < 1e-5, "{taken}");
     let r = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
     assert_eq!(r.class, Class::Solid);
     assert!(r.list.is_empty(), "{:?}", r.list);

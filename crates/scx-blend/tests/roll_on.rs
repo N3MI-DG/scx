@@ -236,6 +236,15 @@ fn leaning(lean: f64) -> Brep {
 
 /// Chamfers of 1 along the front's edge at the top, at the round and at the wall, those of the
 /// three that `which` names.
+///
+/// What they take off is derived apart from both kernels where a test holds it: each foot
+/// stands 1 along the body's faces from the edge at every station (rulings D59, D70 = B), in
+/// the plane square to the edge, over the round's smooth edges where the section crosses them;
+/// the section is cut by the chord. A moving plane sweeps `|P'| A - M . N'` a unit of the
+/// station (`A`, `M` the section's area and first moment about the edge's point `P`, `N` its
+/// normal), integrated adaptively along the line `z = 10`, the ellipse in which the round
+/// meets the front and the line `x = 20`; the sections at the edges' ends are the caps. 40 and
+/// 80 steps to a walk agree to 1e-10.
 fn front(body: &Brep, which: &[usize]) -> BlendAsk {
     let s = 3.0 * (1.0 - core::f64::consts::FRAC_1_SQRT_2);
     let at = [
@@ -318,7 +327,7 @@ fn vol(b: &Brep) -> f64 {
 /// (10/22/14).
 #[test]
 fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
-    for (lean, off) in [(4.0, 11.729_084_213), (0.1, 10.617_862_869)] {
+    for (lean, off) in [(4.0, 10.437_696_035), (0.1, 10.592_664_381)] {
         for which in [[0, 1], [1, 0]] {
             let body = leaning(lean);
             let out = inserted(&body, &front(&body, &which)).unwrap();
@@ -342,7 +351,7 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
 /// vertices are the pin's (10/22/14), the top's chamfer and its run past the join one face.
 #[test]
 fn a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap() {
-    for (lean, off) in [(-4.0, 9.862_417_547), (-0.1, 10.571_196_203)] {
+    for (lean, off) in [(-4.0, 10.566_010_660), (-0.1, 10.595_997_649)] {
         for which in [[0, 1], [1, 0]] {
             let body = leaning(lean);
             let ask = front(&body, &which);
@@ -397,8 +406,9 @@ fn placed(body: &Brep, place: &Affine) -> Brep {
 /// With the round's edge and the wall's at a lean, the cap square to the round's edge at the
 /// top cuts the cylinder at a slant (row `PF973`): each rail stops where it crosses that plane
 /// (as row `PF922`'s end plane), the round cut by it is the rib, and the spoke on the cylinder
-/// is the ellipse the plane cuts. The pin takes off the same in the same faces (10/22/14),
-/// in either order, the block turned or mirrored.
+/// is the ellipse the plane cuts. The pin takes off its fixed offsets' volume
+/// (4.865190498 and 5.578444050) in the same faces (10/22/14), in either order, the block turned
+/// or mirrored.
 #[test]
 fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
     let places = [
@@ -406,7 +416,7 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
         Affine::rotation(Point3::new(3.0, -2.0, 1.5), Vec3::new(1.0, 2.0, -0.7), 0.7).unwrap(),
         Affine::reflection(Point3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.2, 0.0)).unwrap(),
     ];
-    for (lean, off) in [(4.0, 4.865_190_498), (0.1, 5.578_444_050)] {
+    for (lean, off) in [(4.0, 5.302_163_339), (0.1, 5.592_564_392)] {
         for place in &places {
             for which in [[1, 2], [2, 1]] {
                 let flat = leaning(lean);
@@ -433,7 +443,7 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
                 let ask = BlendAsk { edges, ..ask };
                 let out = inserted(&body, &ask).unwrap();
                 let got = vol(&body) - vol(&out);
-                // The pin's volume, within what the faces claim: every face of the result is
+                // The held distances' volume ([`front`]), within what the faces claim: every face of the result is
                 // within the body's resolution of its surface, so the volume taken off is
                 // within the resolution times the area of the faces the blend made. The
                 // marched curves' longer proved spans (row `PF968`) spread the placements by
@@ -458,12 +468,12 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
 /// With the round's edge and the wall's at a lean outward, the round's rail on its cylinder
 /// crosses the smooth edge onto the top before the cap's plane, square to the edge at the
 /// vertex: the ball rolls on over it, and the chamfer runs on over the top to that plane (row
-/// `PF1002`, the pin's rollover before an End at a smooth vertex). The pin takes off the same,
-/// in the same faces (11/25/16): the run on the round to the crossing and its piece on the top
+/// `PF1002`, the pin's rollover before an End at a smooth vertex). The pin takes off its fixed
+/// offsets' volume in the same faces (11/25/16): the run on the round to the crossing and its piece on the top
 /// past it.
 #[test]
 fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
-    for (lean, off) in [(-4.0, 6.437_879_876), (-0.1, 5.610_321_814)] {
+    for (lean, off) in [(-4.0, 5.431_228_520), (-0.1, 5.595_897_661)] {
         for which in [[1, 2], [2, 1]] {
             let body = leaning(lean);
             let ask = front(&body, &which);
