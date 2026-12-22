@@ -278,7 +278,7 @@ impl MadeBlend {
     pub fn exact(&self) -> Option<scx_surface::blend::ExactRound> {
         match self {
             Self::Rolled(b) => b.exact(),
-            Self::OnEdge(e) => Some(e.round.clone()),
+            Self::OnEdge(e) => e.round.clone(),
         }
     }
 
@@ -313,7 +313,7 @@ pub struct EdgeRoll {
     pub(crate) spine: Curve,
     pub(crate) size: scx_surface::blend::Size,
     pub(crate) section: scx_surface::blend::Section,
-    pub(crate) round: scx_surface::blend::ExactRound,
+    pub(crate) round: Option<scx_surface::blend::ExactRound>,
 }
 
 impl EdgeRoll {
@@ -354,9 +354,9 @@ impl EdgeRoll {
     }
 
     /// The round's exact surface: the torus (circle edge) or cylinder (line edge) the ball's
-    /// arc sweeps.
+    /// arc sweeps; `None` where the edge is neither (a groove's rim, row `PF6362`: a net).
     #[must_use]
-    pub fn round(&self) -> scx_surface::blend::ExactRound {
+    pub fn round(&self) -> Option<scx_surface::blend::ExactRound> {
         self.round.clone()
     }
 }
@@ -1988,15 +1988,18 @@ fn ordinary(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // only a request of one edge keeps a face's far edge (row PF3892, the pin's
-    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past
+    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past.
+    // The rim of a groove a ball sits in keeps the option as asked, read on its own chain: a
+    // turned seam cuts that one circle in several edges, and an edge picked elsewhere is no
+    // reason to cross it, nor a ball elsewhere one to keep another face's edge (row PF6362)
     let mut edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     edges.sort_unstable();
     edges.dedup();
     let as_asked = opts;
     let rolled;
-    let opts = if edges.len() > 1 && opts.edge_overflow != crate::EdgeOverflow::RollPast {
+    let opts = if edges.len() > 1 && opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
         rolled = BlendOptions {
-            edge_overflow: crate::EdgeOverflow::RollPast,
+            edge_overflow: crate::EdgeOverflow::KeepGrooveRim,
             ..opts.clone()
         };
         &rolled
@@ -11901,6 +11904,15 @@ fn once(
             // written into the faces it crosses ([`crate::crease_ring`]); decided from the
             // plan, before the crease trim of lines between planes
             if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+            // a ball in a groove, the round's contact past the groove's rim (row PF6362): the
+            // rim kept (the default) or rolled past, written into the faces it crosses
+            // ([`crate::groove_ring`])
+            if crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm()) {
+                let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
+                let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
