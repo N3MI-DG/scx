@@ -831,9 +831,9 @@ fn a_weld_drawn_on_moved_parts_is_the_weld_moved() {
     .unwrap();
     let by = Affine::translation(Vec3::new(1.0, 2.0, 3.0)) * turn;
     let there = Frame::new(
-        by.apply_point(Point3::ORIGIN),
-        by.apply_vector(Vec3::Z),
-        by.apply_vector(Vec3::X),
+        by.apply(Point3::ORIGIN),
+        by.apply_vec(Vec3::Z),
+        by.apply_vec(Vec3::X),
     )
     .unwrap();
     let top = 0.5 + 8.0 * tan(30.0);
@@ -908,7 +908,7 @@ fn along(region: &Region, steps: &[Step]) -> Brep {
                     angle: turn.abs(),
                 });
                 let by = Affine::rotation(centre, Vec3::Z, turn).unwrap();
-                p = by.apply_point(p);
+                p = by.apply(p);
                 a += turn;
             }
             Step::Turn(turn) => a += turn,
