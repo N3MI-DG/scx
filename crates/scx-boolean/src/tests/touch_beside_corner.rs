@@ -87,11 +87,18 @@ fn round() -> Curve {
     Curve::Circle(Circle::new(f, mm(0.25), Sense::Forward).unwrap())
 }
 
-/// A line that cuts the half circle `S / 2` short of its second end: the longer piece leaves
-/// the rail at one end only and comes back under the round's line of contact before it stops.
-fn short_of_the_rail() -> Curve {
-    let x = 0.5 * S;
-    line(at(-0.2, -0.15), at(x, (0.0625 - x * x).sqrt()))
+/// `body` with its half circle [`round`] before the rail split `S / 2` short of the rail at its
+/// second end: the longer piece leaves the rail at one end only and comes back under the round's
+/// line of contact before it stops. Both bodies are split at the one parameter: two cuts found
+/// each on its own differ by a rounding, and trims that differ are not one edge.
+fn stopped_short(body: &Brep) -> Brep {
+    let t = 1.5 * core::f64::consts::PI - scx_num::fmath::asin(2.0 * S);
+    assert!((round().point(t).x - 0.5 * S).abs() < 1e-12);
+    let mut draft = body.edit();
+    draft
+        .split_edge(before_the_rail(body, &round()), t)
+        .unwrap();
+    draft.finish(&Document::default()).unwrap().0
 }
 
 /// A step, its tread at `z = 0` cut across at `x = 0` and by `cuts`, and the fill of its corner
@@ -204,7 +211,7 @@ fn a_touch_on_an_edge_with_both_ends_on_the_face_is_kept() {
 #[test]
 fn a_touch_an_edge_returns_to_is_kept() {
     let on = round();
-    let bodies = step_and_fill(&[on.clone(), short_of_the_rail()]);
+    let bodies = step_and_fill(std::slice::from_ref(&on)).map(|b| stopped_short(&b));
     for got in both(&bodies, Some(&on)) {
         assert_eq!(got.len(), 1, "{got:?}");
         assert!((got[0] - at(0.0, -0.25)).length() < 1e-9, "{got:?}");
