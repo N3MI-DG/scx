@@ -87,8 +87,8 @@ fn rest(arc: &Arc, q0: f64, e2: f64, e3: f64, tol: f64) -> Option<(Rest, f64)> {
     // The grid: twice the spacing of the numbers of the largest coordinate's size.
     let grid = 2.0 * f64::EPSILON * power_of_two(largest(end.to_vec()) + largest(d3))?;
     let snap = |v: Vec3, step: f64| v.map(|x| (x / step).round() * step);
-    // Steps in the third point's reach: the fourth is then within `tol / 64` along the tangent.
-    let steps = 2.0 * power_of_two((32.0 * d2.length() / tol).max(1.0))?;
+    // Steps in the third point's reach: the fourth is then within `tol / 16` along the tangent.
+    let steps = 2.0 * power_of_two((8.0 * d2.length() / tol).max(1.0))?;
     let step = snap(d2 / steps, grid);
     let (s2, s3) = (step * steps, step * (steps * l3 / l2).round());
     if step == Vec3::ZERO || !s3.is_finite() {

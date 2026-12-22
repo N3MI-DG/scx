@@ -66,7 +66,8 @@
 //! there are parallel: turned apart by rounding alone they make a cusp of radius zero. So the
 //! control points at a resting end are stored on one line exactly, in whole steps of a grid
 //! (`fit::Rest`), and the end's vertex is on the grid too. That is so for the body as made;
-//! a turn or a move rounds the points again. The two panels either side of it have one tangent plane there.
+//! a turn or a move rounds the points again. The two panels either side of it have one tangent
+//! plane there.
 
 mod error;
 mod fit;
