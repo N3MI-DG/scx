@@ -44,7 +44,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Surface, SurfaceJets};
+use scx_surface::{Definition, IsoU, Surface, SurfaceJets};
 use std::sync::Arc;
 
 use crate::bands::Bands;
@@ -733,7 +733,7 @@ impl Reads {
         let mut line = jets.iso_u(u, side);
         for p in &self.places {
             let at = if p.moves { v } else { p.v };
-            row.push(normal(&line.jet(at, p.side))? * (p.half * scale));
+            row.push(normal_on(&mut line, at, p.side)? * (p.half * scale));
         }
         Ok(())
     }
@@ -747,8 +747,11 @@ fn inside(end: End) -> Approach {
     }
 }
 
-/// `S_u x S_v` of a jet.
-fn normal(j: &scx_num::jet::SurfaceJet<Vec3, 1>) -> Result<Vec3, Fail> {
+/// `S_u x S_v` on a line at `v`, read from `side`.
+// Out of line: the few reads of a normal alone leave the samples' own evaluation inlined.
+#[inline(never)]
+fn normal_on(line: &mut IsoU<'_, '_, 1>, v: f64, side: Approach) -> Result<Vec3, Fail> {
+    let j = line.jet(v, side);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
     };
@@ -1590,7 +1593,7 @@ impl Inner<'_> {
                 },
                 |line, s, end, row, meter| {
                     meter.charge(1)?;
-                    row.set(normal(&line.jet(s, inside(end)))?);
+                    row.set(normal_on(line, s, inside(end))?);
                     Ok(())
                 },
             )?;
@@ -1600,7 +1603,7 @@ impl Inner<'_> {
                         n.get()
                     } else {
                         meter.charge(1)?;
-                        normal(&line.jet(at, side))?
+                        normal_on(&mut line, at, side)?
                     };
                     let half = 0.5 * (b - a);
                     r.places.push(Place {
