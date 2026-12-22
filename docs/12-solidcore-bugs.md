@@ -5571,3 +5571,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 3be001b3ab, fixes on, `offset::construction::sheets::certify_regular(k, s, 0.0, None)`): `Regular` at `e = 1e-2`, `NotCertified` at `1e-3` and `1e-4` (0.29 s each, the budget spent); `NotCertified` on the cusp twin (`a = (1, 0)`, `b = (-1, 0)`, singular), correctly.
 - scx (PF6265): `Regular` at the surface's one patch (`N'_x = e > 0`), also turned and moved far from the origin; the cusp twin stays `NotCertified`. The skins of option H for the concave square loft at sag 4, 4.1 and 4.14 (PF6128) are the same kind.
 - Row: none (scx right). Seen: pin 3be001b3ab.
+
+### `pin-saddle-room-from-cosines`
+
+**solidcore reads how far a leaning upright round reaches along the floor edges from the cosines of their angles, so at thin angles it can take an edge that is too short for one long enough.**
+- Input (scx-blend `corner::saddle` test `a_thin_leaning_corner_s_reach_leaves_a_short_edge_no_room`): the odd edge along z, one pair edge at sine 1.01e-4 to it, the other square to it, their walls 2.4e-4 rad apart, R 0.001. Every angle test (over 1e-4) passes.
+- Truth (closed form): `R cot(alpha / 2) / s` = 82,508.25 along the first pair edge.
+- solidcore (pin 784a872481, `mixed_saddle_plan`, `mixed_saddle.rs` 571-586): 79,539.90, 3.6 per cent short (its formula evaluated in doubles, no body built): `sqrt(1 - lean^2)` and the arc cosine keep half the digits. An 81,000 edge passes both room tests, each corner's and the sum along the edge.
+- scx (PF4949): the sines are lengths of cross products and of their half sum and difference; 82,508.25, taken at the most its rounding leaves it.
+- Row: none (scx right). Seen: pin 784a872481.

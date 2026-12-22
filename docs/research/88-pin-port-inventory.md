@@ -141802,6 +141802,8 @@ The pin tests of #28689, #31095, #31628, #31102 and #30923 run on scx.
   (`leaning_setbacks`, `alpha` the walls' angle square to the odd edge). The second pass rolls r
   round the ellipse arc the first leaves on the floor, by the route any edge takes. A leaning
   odd edge with R <= r, or of the other bend, keeps the setback, as the pin's.
+  The sines come from cross products, not cosines, and the reach is taken at the most its rounding
+  leaves it: at thin angles the pin's reading falls short (bug:pin-saddle-room-from-cosines).
 - **#28689** (rim of a pocket whose walls stand on the outer rounds' tangent lines) built before
   this row. The arc's run starts on the outer round (`trace::neighbour`) and rolls onto the cap
   (`trace::roll_on`). `pocket_rim_on_outer_rounds.rs` holds it to the ball's opening.
