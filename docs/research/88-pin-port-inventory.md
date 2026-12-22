@@ -143267,3 +143267,52 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
   arcs that start, end or turn by a tip of ellipses down to 1e-8 thin; a thin conic joined across a gap and cut. `segment.rs`
   `an_ellipse_whose_bounds_are_not_finite_is_declined`.
 - sampled: none. retries: none. slow-downs: two enclosed points a conic below weight 1, not measured.
+
+## PF3990 slice 2a as built (12-22, area-cone-rod-6): a rim's seam vertex on the ruling a cone and a rod share
+
+Row PF3990 (tier S): a cone and a rod touching along a ruling, the rod turned about it by w. Of a
+grid of 1056 operations (five cones, rod inside and outside, four positions, w 0 to 1e-4 either
+way, U, A-B, I, B-A, both seams on the ruling) scx refused 55 the exact answer of which is known.
+
+**Cause.** The cone and the rod cross on the ruling and once more beside it. PF3410 reads the pair
+as one touch along the ruling and moves a rim's touch, found between the two crossings, onto
+it. It asked for the ruling's angle inside the rim's interval at the turn nearest the touch. With the
+rim's seam vertex on the ruling that angle is 0 or 2 pi to a rounding, outside as often as inside, so
+the touch stayed where it was: two vertices and an arc between them, which the imprint refused
+(`ThinnerThanResolution`, `NonManifold`).
+
+**Where the rim meets the ruling (`crescent::on_rim`).** First the turns of the angle inside the
+edge's interval, the nearest to the touch: a full rim always has one. Where none is inside (a rim
+split at the ruling), an end of the interval, only where that end is the vertex of another edge of
+the same wall lying on the ruling (`crescent::ends_on`: its seam, or an edge along the ruling that
+ends the wall there), and the ruling runs through it as far as the stored numbers can tell
+(`crescent::through`): an interval enclosure of how far the ruling's crossing with the rim's plane
+stands off the end point, along the tangent there and on the same half of the circle, holds zero.
+The enclosure alone rules an end out and never in. It is held along each axis apart, so a rim
+moved far off along one is as short of the ruling as it was. scx-ssi returns the ruling's own part of
+it (`SharedGenerator::off`, `turn`). An end whose enclosure is wider than the numeric zero of its
+size is not taken. The coincidence stays a separate test, as does the touch standing on the
+crescent.
+
+**One reading (`crescent::read`).** Stage 2 (the rim's touch), stage 4 (the pair) and the removal
+record read the crescent over the faces' own extents at the pair's coincidence (`pair_accuracy`).
+Before, stage 2 used the edge and face's reach and the record the faces' own accuracies. Stage 4 keeps
+its reading (`FaceFace::crescents`) and the record uses that.
+
+**What is left out is named.** With both seams on the ruling stage 4 keeps no section there, and a rod
+less the cone it stands out of by a crescent dropped it with no warning. `crescent::spans` joins the
+pair's tangent sections and the edges of either wall lying on the other along the ruling into connected
+stretches, each named once.
+
+**Fin order.** Full reads one `RadialOrder` tie (`why: Tangent`) on some of these results' four-fin edge.
+The order is proved apart, from the walls' sections in planes square to the ruling
+(`tests/tangent.rs`, `a_cone_less_a_rod_on_its_ruling_holds_the_walls_in_their_order_past_the_crescent`).
+
+**The grid.** 28 of the 55 build, and none of the 1052 operations that answered before is worse. That
+comparison was made before this slice was moved onto later main; four operations (the slender cone's
+rod past both ends at 1e-6) ran past their time limit and are not scored. The solidcore answers it is
+read against are of revision 3be001b3ab.
+
+**Left.** The crescent beside a ruling whose section has a far part inside both extents (cones 1 and 2,
+rod outside past both ends: the pair is traced whole), the slender cone at 1e-4, and the slender cone's
+rod past both ends, where the far part runs into the ruling.

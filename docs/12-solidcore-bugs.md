@@ -123,6 +123,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
 - [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
 - [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
+- [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
+- [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
+- [`cone-rod-inside-subtract-negative`](#cone-rod-inside-subtract-negative): a cone less a rod lying inside it along its ruling, turned a hair about the ruling, gives an invalid body of minus the rod's volume.
 
 **Wrong intersections, projections and sections**
 
@@ -1429,6 +1432,37 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx (PF5777): the truth both ways up (`Thicken::Both`; scx keeps whichever layer keeps every face, its own choice), volume and area to the closed form, Full clean.
 - Row: none for the pin (scx right). Evidence: scx-offset `tests/thicken_open_bend.rs` `a_bent_sheet_grown_both_ways_past_its_bends_radius_fills_behind_it_either_way_up`.
 - Seen: pin 6b3886e7c2.
+
+### `cone-rod-ruling-union-drops-the-rod`
+
+**A rod lying outside a cone along its ruling, past both of its ends, turned a hair about the ruling and united with the cone, gives the cone alone.**
+
+- Input (row `PF3990`'s cone-rod grid): a cone about z from z 0 with radius `r0` to `r0 + k h` at height `h`, and a rod of radius `rr` along the ruling at angle 0 (the line `(r0 + k z, 0, z)`), from -0.1 to 1.1 of the ruling's length, its axis `rr` off the ruling on the cone's outer side, turned about the ruling by `w`. Cone 1/0.3/5 with rod 1 at w = -1e-4; cone 4/-0.5/6 with rod 1 at w = +-1e-4; cone 4/-0.1/6 with rod 3 at w = -3e-5 and -1e-4.
+- Truth: the two meet only along the ruling and in a crescent the turn leaves, under the resolution thick, so the union is the cone plus the rod: `pi h (r0^2 + r0 r1 + r1^2) / 3 + pi rr^2 1.2 h sqrt(1 + k^2)`, 70.7304, 157.2362 and 463.2065 (closed form).
+- solidcore (pin 3be001b3ab, fixes on, release probe through `solidcore_ops::boolean`): 51.0509, 131.9469 and 258.6159, valid: the cone alone, the rod dropped. At the other turns of the grid it builds the truth.
+- scx: builds the truth, Full clean.
+- Row: none (scx right). Evidence: scx-boolean `tests/tangent.rs` `a_rod_turned_about_a_cone_ruling_its_seam_lies_on_builds_as_with_any_seam`; research 88, "PF3990 as built".
+- Seen: pin 3be001b3ab.
+
+### `cone-rod-inside-subtract-uncut`
+
+**A cone less a rod lying inside it along its ruling, the rod turned 4.714e-6 about the ruling, comes back uncut.**
+
+- Input (row `PF3990`'s cone-rod grid, as [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod) with the rod's axis on the cone's inner side): cone 4/-0.1/6 (radius 4 to 3.4 over 6) less a rod of radius 3 from 0.4 to 0.6 of the ruling's length, turned by 4.714e-6.
+- Truth: the rod lies inside the cone (its circle of radius 3 inside the cone's section, touching it along the ruling), so the result is the cone less the rod, `2 pi 41.16 - 9 pi 0.2 6 sqrt(1.01)` = 258.6159 - 34.0984 = 224.5175 (closed form).
+- solidcore (pin 3be001b3ab, fixes on): 258.6159, valid: the cone uncut. At w = 0, +-1e-6, +-3e-6 and -4.714e-6 it builds the truth.
+- scx: builds 224.5175, no Full finding (one fin order it cannot decide at a tangent tie, proved apart in scx-boolean `tests/tangent.rs` `a_cone_less_a_rod_on_its_ruling_holds_the_walls_in_their_order_past_the_crescent`).
+- Row: none (scx right). Seen: pin 3be001b3ab.
+
+### `cone-rod-inside-subtract-negative`
+
+**A cone less a rod lying inside it along its ruling, turned a hair about the ruling, gives an invalid body whose volume is minus the rod's.**
+
+- Input (row `PF3990`'s cone-rod grid, the rod's axis on the cone's inner side): cone 1/0.3/5 less rod 1 from 0.05 to 0.15 of the ruling's length at w = -4.714e-6, -3e-5, -1e-4; cone 4/-0.5/6 less rod 1 from 0.4 to 0.6 at w = -3e-5, -1e-4; cone 4/-0.1/6 less rod 3 from 0.4 to 0.6 at w = -3e-5, -1e-4. Also cone 4/-0.5/6 less rod 1 from 0.05 to 0.15 at w = -1e-4: the right volume, invalid.
+- Truth: the cone less the rod, which lies inside it: 49.4109, 127.7320 and 224.5175 (closed form, as above).
+- solidcore (pin 3be001b3ab, fixes on): -1.6400, -4.2149 and -34.0984, `check` invalid: minus the rod's volume (the rod's faces alone, reversed).
+- scx: builds the truth on each, no Full finding (cone 1/0.3/5 and cone 4/-0.5/6 since row `PF3990`, refused `NonManifold` before).
+- Row: none (scx right). Evidence: as [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod). Seen: pin 3be001b3ab.
 
 ## Wrong intersections, projections and sections
 
