@@ -82,14 +82,6 @@ pub(crate) enum End {
     Inside,
 }
 
-/// What is asked of an integrand whose area components have a crease where its normals turn over.
-pub(crate) enum Ask<'s, 'r, R> {
-    /// Its value, and with a row its normals there.
-    Sample(Sample<'s>, Option<&'r mut R>),
-    /// The normals alone, at the places the last sample read them.
-    Normals(End, &'r mut R),
-}
-
 /// How a range is watched for turns.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Watch {
@@ -183,6 +175,11 @@ impl<R: Row> Pass<R> {
             self.right = (x, self.now.clone());
             return Ok(());
         }
+        if self.now.normals().is_empty() {
+            // (a trim standing still along its range there weighs nothing: the next is compared
+            // with the read before it)
+            return Ok(());
+        }
         self.most = larger(size(&self.now), self.most);
         let before = x < self.centre;
         let side = if before {
@@ -205,16 +202,16 @@ impl<R: Row> Pass<R> {
 
     /// Compares the outermost nodes of `rule` with the normals at the ends of `part` no turn was
     /// cut at.
-    fn ends<F>(
+    fn ends<C, N>(
         &mut self,
         part: Part,
         rule: &Rule,
         watch: Watch,
-        f: &mut F,
+        (cx, normals): (&mut C, &mut N),
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail>
     where
-        F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
+        N: FnMut(&mut C, f64, End, &mut R, &mut Meter<'_>) -> Result<(), Fail>,
     {
         // A polynomial of degree `d` on `[-1, 1]` has a slope of at most `d^2` times its size
         // there (Markov); the size is a little over the largest at the nodes.
@@ -236,7 +233,7 @@ impl<R: Row> Pass<R> {
                 continue;
             }
             self.now.clear();
-            f(at, Ask::Normals(end, &mut self.now), meter)?;
+            normals(cx, at, end, &mut self.now, meter)?;
             let hides = hidden(side.1.normals(), self.now.normals(), (at - side.0).abs());
             if hides > self.held {
                 let (near, far) = (side.clone(), (at, self.now.clone()));
@@ -260,14 +257,15 @@ struct Part {
     cut: (bool, bool),
 }
 
-/// [`kronrod::integrate`] of `f`, the range cut where its normals turn over as `watch` says
-/// (module docs). `f` is any [`Ask`]'s answer.
+/// [`kronrod::integrate`] of `sample`, the range cut where its normals turn over as `watch` says
+/// (module docs). Given a row, `sample` writes its normals there too; `normals` reads them alone,
+/// at the places the last sample read them. Both work in `cx`.
 // perf: the normals at a range's two ends, where the outermost nodes' do not rule a turn out:
 // up to 2 surface reads beside an inner rule's 15, and 4 a window beside an outer rule's 105.
 // A part with a turn is integrated again from its cuts: what was read of it up to there is
 // dropped, at most one pass of each rule.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn integrate<R, F>(
+pub(crate) fn integrate<R, C, S, N>(
     rules: &[&Rule],
     (start, stop): (f64, f64),
     tol: Tol<'_>,
@@ -275,25 +273,17 @@ pub(crate) fn integrate<R, F>(
     value: &mut [f64],
     error: &mut [f64],
     meter: &mut Meter<'_>,
-    f: &mut F,
+    cx: &mut C,
+    mut sample: S,
+    mut normals: N,
 ) -> Result<(), Fail>
 where
     R: Row,
-    F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
+    S: FnMut(&mut C, f64, Sample<'_>, Option<&mut R>, &mut Meter<'_>) -> Result<(), Fail>,
+    N: FnMut(&mut C, f64, End, &mut R, &mut Meter<'_>) -> Result<(), Fail>,
 {
     let width = stop - start;
     let watched = watch.areas > 0 && width > ROUNDINGS * start.abs().max(stop.abs());
-    if !watched {
-        return kronrod::integrate(
-            rules,
-            (start, stop),
-            tol,
-            value,
-            error,
-            meter,
-            |x, out, m| f(x, Ask::Sample(out, None), m),
-        );
-    }
     let held = tol.accuracy * tol.floor.first().copied().unwrap_or(0.0);
     let mut whole = Some(Part {
         ends: (start, stop),
@@ -302,40 +292,49 @@ where
     let mut parts = Vec::new();
     let mut cuts = 0;
     let mut stated = 0.0;
+    let mut floor = [0.0; MAX_COMPONENTS];
     while let Some(part) = whole.take().or_else(|| parts.pop()) {
         let (a, b) = part.ends;
-        let share = (b - a) / width;
-        let mut floor = [0.0; MAX_COMPONENTS];
-        for (s, t) in floor.iter_mut().zip(tol.floor) {
-            *s = t * share;
-        }
-        let of_part = Tol {
-            floor: floor.get(..tol.floor.len()).unwrap_or_default(),
-            ..tol
+        let share = if cuts == 0 { 1.0 } else { (b - a) / width };
+        let of_part = if cuts == 0 {
+            tol
+        } else {
+            for (s, t) in floor.iter_mut().zip(tol.floor) {
+                *s = t * share;
+            }
+            Tol {
+                floor: floor.get(..tol.floor.len()).unwrap_or_default(),
+                ..tol
+            }
         };
-        let mut pass = Pass::new(if cuts < MAX_CUTS {
+        let mut pass = Pass::<R>::new(if cuts < MAX_CUTS {
             held * share
         } else {
             f64::INFINITY
         });
         let done = kronrod::integrate(rules, (a, b), of_part, value, error, meter, |x, out, m| {
-            let Some(rule) = rules.get(pass.rule) else {
-                return f(x, Ask::Sample(out, None), m);
+            let rule = rules.get(pass.rule).filter(|_| watched);
+            let row = rule.map(|_| {
+                pass.now.clear();
+                &mut pass.now
+            });
+            sample(cx, x, out, row, m)?;
+            let Some(rule) = rule else {
+                return Ok(());
             };
-            pass.now.clear();
-            f(x, Ask::Sample(out, Some(&mut pass.now)), m)?;
             pass.node(x)?;
             if pass.read == rule.evaluations() {
                 pass.read = 0;
                 pass.rule += 1;
-                pass.ends(part, rule, watch, f, m)?;
+                pass.ends(part, rule, watch, (&mut *cx, &mut normals), m)?;
             }
             Ok(())
         });
         match (done, pass.found.take()) {
             (Err(Fail::Cut), Some(pair)) => {
                 cuts += 1;
-                let (first, last, left) = places(&pair, held * share, f, meter)?;
+                let (first, last, left) =
+                    places(&pair, held * share, (&mut *cx, &mut normals), meter)?;
                 stated += left;
                 parts.push(Part {
                     ends: (last, b),
@@ -367,15 +366,15 @@ where
 /// The first and the last place between the reads of `pair` where one of their normals turns
 /// over, one place where a crease lies square across the range, and what is left between the two
 /// sides of them.
-fn places<R, F>(
+fn places<R, C, N>(
     pair: &Pair<R>,
     held: f64,
-    f: &mut F,
+    (cx, normals): (&mut C, &mut N),
     meter: &mut Meter<'_>,
 ) -> Result<(f64, f64, f64), Fail>
 where
     R: Row,
-    F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
+    N: FnMut(&mut C, f64, End, &mut R, &mut Meter<'_>) -> Result<(), Fail>,
 {
     let ((lo, from), (hi, to)) = pair;
     let (from, to) = (from.normals(), to.normals());
@@ -392,11 +391,11 @@ where
     else {
         return Err(Fail::Step);
     };
-    let (first, mut left) = place(pair, i, held, f, meter)?;
+    let (first, mut left) = place(pair, i, held, (&mut *cx, &mut *normals), meter)?;
     if i == j {
         return Ok((first, first, left));
     }
-    let (last, more) = place(pair, j, held, f, meter)?;
+    let (last, more) = place(pair, j, held, (cx, normals), meter)?;
     left += more;
     Ok((first.min(last), first.max(last), left))
 }
@@ -405,16 +404,16 @@ where
 /// between the two sides it was found from: the root of its product with the difference of the
 /// two reads, which goes from below zero to above it, by regula falsi (Illinois), every third
 /// step a halving.
-fn place<R, F>(
+fn place<R, C, N>(
     ((lo, from), (hi, to)): &Pair<R>,
     i: usize,
     held: f64,
-    f: &mut F,
+    (cx, normals): (&mut C, &mut N),
     meter: &mut Meter<'_>,
 ) -> Result<(f64, f64), Fail>
 where
     R: Row,
-    F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
+    N: FnMut(&mut C, f64, End, &mut R, &mut Meter<'_>) -> Result<(), Fail>,
 {
     let entry = |r: &R| r.normals().get(i).copied().ok_or(Fail::NotFinite);
     let (a, b) = (entry(from)?, entry(to)?);
@@ -439,7 +438,7 @@ where
             falsi
         };
         row.clear();
-        f(x, Ask::Normals(End::Inside, &mut row), meter)?;
+        normals(cx, x, End::Inside, &mut row, meter)?;
         let n = entry(&row)?;
         let g = n.dot(way);
         if g <= 0.0 {

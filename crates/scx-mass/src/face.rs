@@ -57,7 +57,7 @@ use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
 use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
 use crate::rounding::{gamma, larger};
-use crate::turn::{self, Ask, End, One, Watch};
+use crate::turn::{self, End, One, Watch};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
 const SAMPLES: u32 = 16;
@@ -736,6 +736,14 @@ impl Reads {
             row.push(normal(&line.jet(at, p.side))? * (p.half * scale));
         }
         Ok(())
+    }
+}
+
+/// The side a range's `end` is read from.
+fn inside(end: End) -> Approach {
+    match end {
+        End::Stop => Approach::Below,
+        End::Start | End::Inside => Approach::Above,
     }
 }
 
@@ -1551,26 +1559,8 @@ impl Inner<'_> {
                 g.get_mut(..n).unwrap_or_default(),
                 ge.get_mut(..n).unwrap_or_default(),
                 meter,
-                &mut |s, ask: Ask<'_, '_, One>, meter| {
-                    let (out, row) = match ask {
-                        Ask::Sample(out, row) => (out, row),
-                        Ask::Normals(end, row) => {
-                            meter.charge(1)?;
-                            let from = if end == End::Stop {
-                                Approach::Below
-                            } else {
-                                Approach::Above
-                            };
-                            let n = normal(&line.jet(s, from))?;
-                            for (f, (at, side)) in at_end.iter_mut().zip(&ends) {
-                                if *at == s && *side == from {
-                                    *f = Some(n);
-                                }
-                            }
-                            row.set(n);
-                            return Ok(());
-                        }
-                    };
+                &mut line,
+                |line, s, out, row: Option<&mut One>, _| {
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
@@ -1609,6 +1599,18 @@ impl Inner<'_> {
                             *d = larger(*a, *d);
                         }
                     }
+                    Ok(())
+                },
+                |line, s, end, row, meter| {
+                    meter.charge(1)?;
+                    let from = inside(end);
+                    let n = normal(&line.jet(s, from))?;
+                    for (f, (at, side)) in at_end.iter_mut().zip(&ends) {
+                        if *at == s && *side == from {
+                            *f = Some(n);
+                        }
+                    }
+                    row.set(n);
                     Ok(())
                 },
             )?;
@@ -1997,7 +1999,6 @@ fn attempt(
                 degree: None,
                 ..inner.along_u
             };
-            let (mut reads, mut speed) = (Reads::default(), 0.0);
             turn::integrate(
                 rules,
                 (a, b),
@@ -2006,15 +2007,9 @@ fn attempt(
                 value.get_mut(..n).unwrap_or_default(),
                 error.get_mut(..n).unwrap_or_default(),
                 meter,
-                &mut |t, ask, meter| {
-                    let (out, row) = match ask {
-                        Ask::Sample(out, row) => (out, row),
-                        Ask::Normals(_, row) => {
-                            let q = p.point(t);
-                            let at = cell.read(q.x, point_rounding(q, build));
-                            return reads.again(&mut jets, at, q.y, speed, row, meter);
-                        }
-                    };
+                // the trim's speed along `u` at the last sample beside what it read
+                &mut (&mut jets, Reads::default(), 0.0),
+                |(jets, reads, speed), t, out, row: Option<&mut Vec<Vec3>>, meter| {
                     // Where the sample's rounding is read on an exact pcurve, its point and
                     // derivative come with their chart rounding from one curve jet.
                     let (q, d, chart_noise, chart_moved) = match &chart {
@@ -2037,16 +2032,16 @@ fn attempt(
                     inner.at(
                         cell.read(q.x, dq),
                         (base, q.y),
-                        &mut jets,
+                        jets,
                         &mut g,
                         &mut ge,
                         &mut peak,
-                        row.is_some().then_some(&mut reads),
+                        row.is_some().then_some(&mut *reads),
                         meter,
                     )?;
                     if let Some(row) = row {
-                        speed = d.x.abs();
-                        row.extend(reads.normals.iter().map(|n| *n * speed));
+                        *speed = d.x.abs();
+                        row.extend(reads.normals.iter().map(|n| *n * *speed));
                     }
                     // The pcurve's rounding (72 §14.31): a point off by `dq` in `v` moves
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
@@ -2091,6 +2086,11 @@ fn attempt(
                         }
                     }
                     Ok(())
+                },
+                |(jets, reads, speed), t, _, row, meter| {
+                    let q = p.point(t);
+                    let at = cell.read(q.x, point_rounding(q, build));
+                    reads.again(jets, at, q.y, *speed, row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
@@ -2182,7 +2182,6 @@ fn attempt(
                 &K7
             };
             let count = f64::from(cell.count);
-            let mut reads = Reads::default();
             turn::integrate(
                 &[rule],
                 (a, b),
@@ -2191,26 +2190,16 @@ fn attempt(
                 value.get_mut(..n).unwrap_or_default(),
                 error.get_mut(..n).unwrap_or_default(),
                 meter,
-                &mut |u, ask, meter| {
-                    let (out, row) = match ask {
-                        Ask::Sample(out, row) => (out, row),
-                        Ask::Normals(end, row) => {
-                            let from = if end == End::Stop {
-                                Approach::Below
-                            } else {
-                                Approach::Above
-                            };
-                            return reads.again(&mut jets, (u, from), hi, count.abs(), row, meter);
-                        }
-                    };
+                &mut (&mut jets, Reads::default()),
+                |(jets, reads), u, out, row: Option<&mut Vec<Vec3>>, meter| {
                     inner.at(
                         (u, Approach::Above),
                         (lo, hi),
-                        &mut jets,
+                        jets,
                         out.value,
                         out.error,
                         &mut widest,
-                        row.is_some().then_some(&mut reads),
+                        row.is_some().then_some(&mut *reads),
                         meter,
                     )?;
                     if let Some(row) = row {
@@ -2227,6 +2216,9 @@ fn attempt(
                         }
                     }
                     Ok(())
+                },
+                |(jets, reads), u, end, row, meter| {
+                    reads.again(jets, (u, inside(end)), hi, count.abs(), row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
