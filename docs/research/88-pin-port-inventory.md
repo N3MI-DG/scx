@@ -147039,7 +147039,14 @@ edge, a slot cut down into its front, shelled open at its top. scx refused 11 of
   shell's refusal, and a made offset too near the slot is `ShellWhy::LandedCut`. Tests force each on the body and on the source a
   round was dropped from (`landing.rs`). How far a face stands from the slot is measured from the slot's own planes, and
   the rounding of the body's coordinates is charged to it, so a part far from the origin answers alike.
-- sampled: none. retries: none.
+- Not kept: a drilled block with a rib 3 wide standing on it, a flat notch landing in its back, shelled closed by 2. Main builds it on
+  a route past the offset's refusal (16732.4956 mm3); here the rest of the body, drilled and ribbed, refuses `TopologyChanges`,
+  and so does the shell. With a slot in the notch's place main refuses too.
+- Cost of the operation, instructions, release: the plate landing at 2 is 376 M and the one that drops its round 159 M (main refuses
+  both; the pin 3,709 M and 8,864 M). A shell with no landed cut reads its floors for under 1% (136.21 M against 136.16 M on a
+  rounded plate). On a block of planes the split of the cut took 53 M where the body's own route takes 9.5 M, for the same
+  solid, which is the other reason those bodies keep it.
+- sampled: none. retries: none new; RD54's (`Owed::ScxRetry`) for the rest of the body, as above.
 
 ## PF6814 as built (12-22): a round-ended notch in a shell's feature split
 
