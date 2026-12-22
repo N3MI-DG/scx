@@ -10253,7 +10253,8 @@ impl LineDip {
 /// The solve's starts come from the net's second-order shape at the foot of `l(t0)`: the
 /// line's height off the tangent plane against the normal curvature along it, the two
 /// roots of that quadratic, each start's `uv` the foot's moved by the line's tangential
-/// step. The starts only seed the solve; each answer is the proved root. `None` where `s`
+/// step. The starts only seed the solve; each answer is a proved root
+/// ([`scx_surface::net_root`]), however near the net its start is. `None` where `s`
 /// is no NURBS surface, the quadratic has no two real roots, either solve does not prove
 /// its root, the two are one place, or whether a root is on the net is not decided at the
 /// reach ([`crossing_on_net`]): the touch then stands as it was read.
@@ -10306,7 +10307,7 @@ pub(crate) fn net_line_crossings(
     let curve = Curve::Line(*l);
     let solve = |tau: f64| {
         let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
-        scx_surface::net_crossing(&curve, interval, net, t0 + tau, uv)
+        scx_surface::net_root(&curve, interval, net, t0 + tau, uv)
     };
     let taus = [(dn - root) / (2.0 * a), (dn + root) / (2.0 * a)];
     let past = |tau: f64| {
@@ -10320,15 +10321,22 @@ pub(crate) fn net_line_crossings(
         }
     };
     let xs = taus.map(|tau| (solve(tau), past(tau)));
-    let mut on_net = |x: &scx_surface::NetCrossing| crossing_on_net(x, s, reach, budget, stop);
+    let mut on_net = |x: &scx_surface::NetRoot| crossing_on_net(x, s, reach, budget, stop);
     match xs {
         [(Some(x), _), (Some(y), _)] => {
-            let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
+            let (x, y) = if x.crossing.t <= y.crossing.t {
+                (x, y)
+            } else {
+                (y, x)
+            };
+            let on = [&x, &y];
+            let [x, y] = on.map(|r| r.crossing);
             let apart = x.point.distance(y.point) - x.bound - y.bound;
             if !(x.t < y.t && apart > reach) {
                 return Ok(None);
             }
-            Ok(match [on_net(&x)?, on_net(&y)?] {
+            let [on_x, on_y] = on;
+            Ok(match [on_net(on_x)?, on_net(on_y)?] {
                 [Some(true), Some(true)] => Some(LineDip::Two([x, y])),
                 [Some(true), Some(false)] => Some(LineDip::One(x)),
                 [Some(false), Some(true)] => Some(LineDip::One(y)),
@@ -10336,23 +10344,24 @@ pub(crate) fn net_line_crossings(
             })
         }
         [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
-            let apart = x.point.distance(l.point(end)) - x.bound;
+            let crossing = x.crossing;
+            let apart = crossing.point.distance(l.point(end)) - crossing.bound;
             Ok((apart > reach && on_net(&x)? == Some(true))
-                .then_some(LineDip::Past { crossing: x, end }))
+                .then_some(LineDip::Past { crossing, end }))
         }
         _ => Ok(None),
     }
 }
 
 /// Whether the net `s`, which ends at its sides, passes within `reach` of the crossing `x`
-/// ([`scx_surface::net_crossing`] solves on its end pieces continued past them). The proved
+/// ([`scx_surface::net_root`] solves on its end pieces continued past them). The proved
 /// box inside the net's domain is on it. Any other is decided by the crossing's distance to
 /// the net, enclosed: from above by the net's own point at the certified foot, from below by
 /// the foot less the gap its search certified, each widened by how far the crossing may lie
-/// from `x.point`. `None` where the two stand either side of `reach`, or `s` is no NURBS
+/// from its point. `None` where the two stand either side of `reach`, or `s` is no NURBS
 /// surface.
 fn crossing_on_net(
-    x: &scx_surface::NetCrossing,
+    x: &scx_surface::NetRoot,
     s: &Surface,
     reach: f64,
     budget: &mut Budget,
@@ -10361,7 +10370,7 @@ fn crossing_on_net(
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };
-    let (have, root) = (net.domain(), x.uv_box);
+    let (have, root, x) = (net.domain(), x.uv_box, x.crossing);
     if have.x_min() <= root.x_min()
         && root.x_max() <= have.x_max()
         && have.y_min() <= root.y_min()
