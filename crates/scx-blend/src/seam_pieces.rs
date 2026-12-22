@@ -216,7 +216,7 @@ fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> O
 ///   edge's other face `E` stands square to `C` at the vertex (their normals there, within
 ///   `PARALLEL_ANGLE_RAD`: read from the surfaces as stored, so a cylinder on a plane and their
 ///   exact NURBS images answer alike, row PF6562), and the round's contact on `E`, `r` from the
-///   vertex along `C`'s outward normal, is on `E`'s boundary: [`boundary_entity`](scx_bodyq::boundary_entity) puts it
+///   vertex along `C`'s outward normal, is on `E`'s boundary: [`edge_or_vertex_at`](scx_bodyq::edge_or_vertex_at) puts it
 ///   on an edge or vertex of `E`, within coincidence. Such an end runs out at the seam (a fin
 ///   whose side lies in a tube's seam plane, #19505; a half-round foot whose ends lie on the
 ///   block's front plane). A contact inside `E` or off it keeps the seam: the blend builds
@@ -306,10 +306,8 @@ fn whole_section(
         return Ok(true);
     };
     let p = at.point();
-    let normal = |f: FaceId, budget: &mut Budget| {
-        let foot = scx_bodyq::face_uv(body, f, p, budget, cx.stop)?;
-        scx_bodyq::outward_normal(body, f, foot.uv)
-    };
+    let normal =
+        |f, budget: &mut Budget| scx_bodyq::outward_normal_near(body, f, p, budget, cx.stop);
     let normals = normal(c, budget).and_then(|out| Ok((out, normal(e, budget)?)));
     let class = normals.and_then(|n| {
         let (Some(out), Some(other)) = n else {
@@ -318,8 +316,8 @@ fn whole_section(
         if out.dot(other).abs() > fmath::sin(PARALLEL_ANGLE_RAD) {
             return Ok(None);
         }
-        // only the boundary is asked for: no ray is fired to tell the region
-        scx_bodyq::boundary_entity(body, p + out * r.mm(), budget, cx.stop).map(Some)
+        // only the edges are asked for: no face is searched and no ray fired
+        scx_bodyq::edge_or_vertex_at(body, p + out * r.mm(), budget, cx.stop).map(Some)
     });
     let class = match class {
         Ok(Some(class)) => class,

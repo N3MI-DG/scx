@@ -182,7 +182,7 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
                     "{what} {when}: {found:?}"
                 );
                 for u in &found.undecided {
-                    let scx_check::Undecided::SsiRefused { a, b: other, .. } = u else {
+                    let Undecided::SsiRefused { a, b: other, .. } = u else {
                         panic!("{what} {when}: {u:?}");
                     };
                     let heights = [*a, *other].map(|f| {

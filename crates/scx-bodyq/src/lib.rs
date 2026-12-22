@@ -198,7 +198,7 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{
-    PointClass, boundary_entity, classify_point, classify_point_sampled, ray_region_sampled,
+    PointClass, classify_point, classify_point_sampled, edge_or_vertex_at, ray_region_sampled,
 };
 pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
@@ -284,7 +284,8 @@ pub use reads::{
     classified_material, closest_to_point, closest_to_points, edge_at, edge_closest_point,
     edge_distance, face_contains, face_contains_except, face_interior, face_line_hits,
     face_line_nearest, face_normal_angle, face_uv, faces_against, faces_at, outward_normal,
-    point_on_face, point_within_face_outline, rim_edges, trim_segments, turn_to_parallel,
+    outward_normal_near, point_on_face, point_within_face_outline, rim_edges, trim_segments,
+    turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,

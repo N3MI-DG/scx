@@ -144937,4 +144937,5 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   map by more than the tolerance, and for a net that is linear the curve's enclosure over the interval,
   in pieces (at most 1024 for each knot span: `COVER_PIECES_A_SPAN`; read on touching curves, at most 250).
   `whole_section` reads the image's normals and where the contact stands on the boundary, which it did not ask of a net before;
-  it fires no ray (`scx_bodyq::boundary_entity`).
+  it asks no face's loops at the vertex, searches no face for the contact and fires no ray
+  (`scx_bodyq::outward_normal_near`, `edge_or_vertex_at`).
