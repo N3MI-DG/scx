@@ -3636,7 +3636,7 @@ fn a_leaning_profile_builds_until_its_walls_cross() {
             // a reach past the bend the path starts with is refused there: a cubic's from its
             // first three points, 3/2 |d|^3 / |d x e|
             let (d, e) = (at(x1, 1.0) - at(0.0, 0.0), at(1.0, 2.0) - at(x1, 1.0));
-            let first = 1.5 * d.length().powi(3) / d.cross(e).length();
+            let first = 1.5 * d.length_squared() * d.length() / d.cross(e).length();
             let (rho, place) = if r / cos > first {
                 (first, 0.0)
             } else {

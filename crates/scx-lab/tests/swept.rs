@@ -175,7 +175,9 @@ fn a_tip_on_the_arcs_axis_turns_in_place() {
 
 /// One lens leaning on the bow (R19d, PF6369): it reaches 10 where the bow bends to a radius of
 /// 6.25, so its sections turn back at the tip, but its walls keep clear of each other. The body
-/// is what they enclose, V = A L cos(lean) = 538.918367, as the pin's.
+/// is what they enclose, V = A L cos(lean) = 538.918367, as the pin's. One wall for each of the
+/// section's four arcs, none cut half way, where the bow's curvature does not jump; the pin
+/// joins the two arcs of a side (4 faces).
 #[test]
 fn a_lens_that_turns_back_on_the_bow_builds() {
     for nurbs in ["off", "on"] {
@@ -193,7 +195,7 @@ fn a_lens_that_turns_back_on_the_bow_builds() {
         for m in &r.modes {
             let v = volume(m);
             assert!((v - 538.918_367).abs() <= 1e-4, "{v}: {m:?}");
-            assert_eq!(m.counts, Some([4, 6, 4]), "{m:?}");
+            assert_eq!(m.counts, Some([6, 12, 8]), "{m:?}");
             assert!(
                 m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
                 "{m:?}"

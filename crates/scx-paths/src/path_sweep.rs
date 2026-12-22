@@ -2352,7 +2352,12 @@ impl<'a> Walk<'a> {
             let (Some((_, ka)), Some((kb, _))) = (a.curvatures(), b.curvatures()) else {
                 return Err(PathCause::Interval.into());
             };
+            // no jump but rounding: nothing creases, also where a section turns back (PF6369)
+            // and nothing below bounds its turn
             let most = ka.length().max(kb.length());
+            if (kb - ka).length() <= gamma(64) * most {
+                continue;
+            }
             let bend = most * reach * (1.0 + gamma(8));
             let jump = (kb - ka).length() + gamma(64) * most;
             let step = jump * side * (1.0 + bend / (1.0 - bend)) * (1.0 + gamma(16));
