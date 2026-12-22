@@ -804,7 +804,6 @@ fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_
         .unwrap()
         .value
     };
-    let before = volume(&body);
     for (links, d, truth) in [
         (3, 1.45, 88.748_490_597_9),
         (3, 1.5, 87.931_741_097_6),
