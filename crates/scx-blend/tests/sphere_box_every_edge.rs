@@ -760,3 +760,55 @@ fn a_bar_with_arc_ends_rounds_to_the_rolling_ball() {
     });
     rounds_to(&bar, 2.0, 531_584.805_774_23, "arc-ended bar");
 }
+
+#[test]
+fn zz_two_twins() {
+    for (what, b, r) in [
+        (
+            "short",
+            Placed {
+                w: 6.0,
+                d: 6.0,
+                rise: 3.0,
+                sink: 1.0,
+                turn: 44.94270422048692_f64.to_radians(),
+            },
+            1.0,
+        ),
+        (
+            "wd",
+            Placed {
+                w: 13.0,
+                d: 10.0,
+                rise: 5.0,
+                sink: 2.0,
+                turn: std::f64::consts::FRAC_PI_4,
+            },
+            3.0,
+        ),
+    ] {
+        for (net, top) in [(true, true), (true, false)] {
+            let mut body = joined(&b, Proofs::Sample);
+            if net {
+                body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+            }
+            let asks = [BlendAsk {
+                edges: edges(&body, &b, top),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            eprintln!(
+                "== {what} net {net} top {top} edges {}",
+                asks[0].edges.len()
+            );
+            let got = with_cx_on(Proofs::Sample, false, |cx| {
+                blend_with(&body, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
+            });
+            match got {
+                Ok(o) => eprintln!("built {} faces {}", vol(&o), o.faces().count()),
+                Err(e) => eprintln!("ERR {e}\n{e:?}"),
+            }
+        }
+    }
+    panic!("probe");
+}

@@ -9183,6 +9183,46 @@ impl Ctx<'_> {
         };
         let fe = padded(&raw).ok_or(general)?;
         let pieces = self.cut_pieces(surface, re, f, fs, [&fe, &raw], traced, budget)?;
+        let mut said = format!(
+            "ZZ e {e:?} f {f:?} p {p:?} reach {reach} end {} re {re:?} raw {raw:?} fsdom {:?} sdom {:?} skind {}\n",
+            end.is_some(),
+            fs.domain(),
+            surface.domain(),
+            &format!("{surface:?}").chars().take(300).collect::<String>()
+        );
+        for q in p {
+            for (n, s) in [("round", surface), ("face", fs)] {
+                if let Ok(i) = s.invert(q, None, None, budget, self.stop) {
+                    said += &format!(
+                        "  p on {n}: uv {:?} off {}\n",
+                        i.foot().at,
+                        i.foot().distance
+                    );
+                }
+            }
+        }
+        for piece in &pieces {
+            if let ParamDomain::Bounded(d) = piece.curve.domain() {
+                for t in [d.min(), d.mid(), d.max()] {
+                    let q = piece.curve.point(t);
+                    said += &format!("  piece t {t} at {q:?}");
+                    for (n, s) in [("round", surface), ("face", fs)] {
+                        if let Ok(i) = s.invert(q, None, None, budget, self.stop) {
+                            said += &format!(" {n} {:?}", i.foot().at);
+                        }
+                    }
+                    said += "\n";
+                }
+            }
+            for q in p {
+                match piece.curve.invert_within(q, None, budget, self.stop) {
+                    Ok(i) => {
+                        said += &format!("  foot at {} off {}\n", i.foot().at, i.foot().distance)
+                    }
+                    Err(e) => said += &format!("  foot ERR {e}\n"),
+                }
+            }
+        }
         for piece in pieces {
             let mut feet = [None; 2];
             for (slot, q) in feet.iter_mut().zip(p) {
@@ -9257,6 +9297,17 @@ impl Ctx<'_> {
                 corner: None,
             });
         }
+        eprintln!("{said}");
+        eprintln!(
+            "{}",
+            std::backtrace::Backtrace::force_capture()
+                .to_string()
+                .lines()
+                .filter(|l| l.contains("scx_blend") || l.contains("scx-blend/src"))
+                .take(24)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         Err(general)
     }
 
