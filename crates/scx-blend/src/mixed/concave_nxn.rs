@@ -619,12 +619,11 @@ pub(crate) fn corner(
             }
             _ => None,
         };
-        match ring {
-            Some(t) => Some((laid, Filling::Ring(t))),
-            None => {
-                asked.holds(false)?;
-                solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
-            }
+        if let Some(t) = ring {
+            Some((laid, Filling::Ring(t)))
+        } else {
+            asked.holds(false)?;
+            solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
         }
     } else {
         None
