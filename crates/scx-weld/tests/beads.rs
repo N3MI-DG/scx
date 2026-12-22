@@ -2757,6 +2757,69 @@ fn a_weld_between_two_parts_runs_on_across_a_split_face() {
     }
 }
 
+/// SolidCraft's `an_intermittent_fillet_between_two_parts...` and `an_intermittent_fillet_on_a_web_
+/// longer_than_its_base...`: two lengths of 10 at a pitch of 25 on the joint of a base 40 long and
+/// a web as long as it, or running 100 past one of its ends. They are measured along the joint, so
+/// both webs get the same two pieces, each the triangle of legs 5 along 10.
+#[test]
+fn intermittent_lengths_between_two_parts_lie_along_their_joint() {
+    let d = doc();
+    let base = slab([-30.0, 0.0, 0.0], [60.0, 40.0, 8.0]);
+    let spans = [(0.0, 0.25), (0.625, 0.875)];
+    let run = BeadRun::new(&spans, [BeadEnd::Square; 2]).unwrap();
+    for from in [0.0, -100.0] {
+        let web = slab([-4.0, from, 8.0], [8.0, 40.0 - from, 32.0]);
+        let side = face_through(&web, Point3::new(4.0, 20.0, 20.0), Vec3::X);
+        let top = face_through(&base, Point3::new(15.0, 20.0, 8.0), Vec3::Z);
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let found = joints_found_between([&web, &base], [side, top], &cx).unwrap();
+        let [f] = &found[..] else {
+            panic!("{from}: {found:?}")
+        };
+        assert_eq!(f.cut_short.is_some(), from < 0.0, "{from}: {found:?}");
+        // the joint found, run from its end at y = 0
+        let ends = [f.joint.interval.min(), f.joint.interval.max()].map(|t| f.joint.curve.point(t));
+        let [lo, hi] = if ends[0].y < ends[1].y {
+            ends
+        } else {
+            [ends[1], ends[0]]
+        };
+        assert!(lo.y.abs() <= zone() && (hi.y - 40.0).abs() <= zone());
+        let j = line_joint(
+            [0, 1],
+            [side, top],
+            [lo.x, lo.y, lo.z],
+            [hi.x, hi.y, hi.z],
+            [5.0; 2],
+        );
+        let got = run_on_along(&[&web, &base], &[j], &run).unwrap();
+        // to the zone the cut joint's ends are found within
+        let slack = 12.5 * 4.0 * zone();
+        let v: f64 = solid(&got).iter().sum();
+        assert!((v - 250.0).abs() <= slack.max(1e-6), "{from}: {v}");
+        let [bead] = &got[..] else {
+            panic!("{from}: {} beads", got.len())
+        };
+        let pieces = bead.done.body.regions().filter(|r| r.is_solid()).count();
+        assert_eq!(pieces, 2, "{from}");
+        let (low, high) = bounds(bead);
+        for (got, want) in [
+            (low[1], 0.0),
+            (high[1], 35.0),
+            (high[0], 9.0),
+            (high[2], 13.0),
+        ] {
+            assert!(
+                (got - want).abs() <= 1e-6 + zone(),
+                "{from}: {got}, not {want}"
+            );
+        }
+    }
+}
+
 /// Pin #27265 (`a_weld_stops_where_the_part_under_it_ends`): a web standing on a base and
 /// running 20 past both its ends (y from -20 to 120 on a base 100 long) meets the base along
 /// the stretch of its foot over the base, cut short: one joint 100 long (closed form, to the
