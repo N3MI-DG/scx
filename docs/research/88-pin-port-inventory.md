@@ -143460,10 +143460,12 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 
 - `scx_dxf::read` skipped an `ARC` from 0 to 360 degrees as `Degenerate` (its ends meet). It is a circle now, by the
   rule of the 3-D placement (`start_and_sweep`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
-- Equal angles are a circle too. SolidCraft's two readers differ there: the 3-D one draws the circle, the 2-D one
-  gives an arc of no length (docs/12 `dxf-arc-of-equal-angles-lost`).
-- Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole turn.
-  An arc whose ends fall on one point (1.7e-9 long at 1e9) takes its place.
+- Equal angles stay a `Degenerate` skip, as before and as in the 3-D placement. SolidCraft's two readers differ
+  there: the 3-D one draws the circle, the 2-D one gives an arc of no length (docs/12
+  `dxf-arc-of-equal-angles-two-ways`; which is meant is an open question, 12-22).
+- Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole
+  turn as written, and now a positive case in every encoding (`whole_turn_cases`). An arc whose ends fall on one point
+  (1.7e-9 long at 1e9) takes its place among the skips.
 - tests: `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
   for the block, which `expand` places as any circle).
 - sampled: none. retries: none. slow-downs: none (one remainder an arc).

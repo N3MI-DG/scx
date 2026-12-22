@@ -6102,9 +6102,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
 ### `dxf-arc-of-equal-angles-lost`
 
+### `dxf-arc-of-equal-angles-two-ways`
+
 **SolidCraft's 2-D DXF reader gives an arc of no length for an `ARC` whose two angles are equal; its 3-D reader draws the circle.**
 - Input: an `ARC` at (4, 2), radius 1.5, from 30 to 30 degrees, through `read_dxf` and `read_dxf_3d`.
-- Truth: one of the two is wrong. An arc runs counter-clockwise from its start to its end, and an entity with a radius is drawn: the circle.
-- solidcore (pin 784a872481): `Geom2::Arc` from 30 to 30 in 2-D (`whole_turns`: "equal angles are not a turn"), two half circles in 3-D. An `ARC` from 360 to 0 is the other way round: a circle in 2-D, nothing at all in 3-D.
-- scx (PF6537, PF5077): a circle in both, for both: `crates/scx-dxf/tests/entities.rs` `an_arc_of_a_whole_turn_is_its_circle`.
-- Row: none (scx right). Seen: pin 784a872481.
+- Truth: open. The format gives equal angles no meaning of their own: a writer may have dropped a whole turn, or a trim may have left nothing. One file should not read both ways.
+- solidcore (pin 784a872481): `Geom2::Arc` from 30 to 30 in 2-D (`whole_turns`: "equal angles are not a turn"), two half circles in 3-D. An `ARC` from 360 to 0 is a circle in 2-D and nothing at all in 3-D; that one is a whole turn as written.
+- scx (PF6537, PF5077): no length in both, reported as skipped (`SkipReason::Degenerate`, `NoArc::Degenerate`), until the open question (12-22) is answered; 360 to 0 is a circle in both. `crates/scx-dxf/tests/entities.rs` `an_arc_of_equal_angles_is_skipped_as_no_length`, `an_arc_of_a_whole_turn_is_its_circle`.
+- Row: none. Seen: pin 784a872481.

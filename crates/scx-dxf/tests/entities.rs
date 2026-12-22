@@ -342,8 +342,7 @@ fn arcs_of_quadrant_angles_end_exactly_on_the_axes_from_the_centre() {
 }
 
 /// Some writers store a circle as an `ARC` from 0 to 360 degrees. Its ends meet, and it was skipped
-/// as an entity of no length (PF6537). The pin's cases, and equal angles, which its 3-D reader
-/// takes for a circle and its 2-D reader for nothing.
+/// as an entity of no length (PF6537). The pin's cases, and angles of many turns.
 #[test]
 fn an_arc_of_a_whole_turn_is_its_circle() {
     let arc = |a0: f64, a1: f64, x: f64, normal: f64| {
@@ -382,8 +381,6 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         (0.0, 720.0),
         (0.0, 359.999_999_999_999_94),
         (0.0, 360.000_000_000_000_06),
-        (0.0, 0.0),
-        (30.0, 30.0),
     ] {
         for (x, normal) in [(4.0, 1.0), (-4.0, -1.0)] {
             let (got, want) = (ok(&arc(a0, a1, x, normal)), ok(&circle(x, normal)));
@@ -396,6 +393,8 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         (0.0, 359.0),
         (359.999_999_999_9, 0.000_000_000_1),
         (179.999_999_999_9, 180.000_000_000_1),
+        // 1e-11 degrees as written, where 0 to 360 rounded up ends as near its start.
+        (0.0, 1e-11),
     ] {
         let d = ok(&arc(a0, a1, 4.0, 1.0));
         let s = &segs(&d, 0)[0];
@@ -411,6 +410,26 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         let [got, want] = [far, near].map(|(a0, a1)| segs(&ok(&arc(a0, a1, 4.0, 1.0)), 0));
         assert_eq!(got, want, "{far:?}");
         assert!(matches!(got[0], Segment::Arc { .. }), "{far:?}: {got:?}");
+    }
+}
+
+/// Equal angles say nothing of a turn: a writer may have dropped one, or a trim have left no arc.
+/// The record comes back as skipped, never as a circle nobody drew.
+#[test]
+fn an_arc_of_equal_angles_is_skipped_as_no_length() {
+    for angle in [0.0, 30.0, -90.0, 360.0, 390.0] {
+        let d = ok(&ents(vec![
+            t(0, "ARC"),
+            t(8, "0"),
+            r(10, 4.0),
+            r(20, 2.0),
+            r(40, 1.5),
+            r(50, angle),
+            r(51, angle),
+        ]));
+        assert!(d.entities.is_empty(), "{angle}: {:?}", d.entities);
+        let reasons: Vec<_> = d.skipped.iter().map(|s| &s.reason).collect();
+        assert_eq!(reasons, [&SkipReason::Degenerate], "{angle}");
     }
 }
 
