@@ -1747,6 +1747,40 @@ fn an_unproved_depth_is_refused_where_it_is() {
     }
 }
 
+/// One unproved dip refuses the whole split, a plain crossing elsewhere with it: the cubic
+/// y = k x^2 (x - a) crosses the flat y = c once below x = 0 and dips 1.7e-7 past it at
+/// x = 2a/3, both of them nets. Two pieces are right; cutting at the crossing alone would take
+/// the dip for shallow unproved, and cutting at both gives three (row PF6666).
+#[test]
+fn an_unproved_dip_refuses_the_crossing_beside_it_too() {
+    let doc = Document::default();
+    let (k, a) = (0.017_841_347_110_312_124, 2.640_843_651_239_226);
+    let c = -0.048_680_009_357_449_09;
+    let low = -4.0 * k * a * a * a / 27.0;
+    assert!(c > low && c - low < 2e-7, "{c} over {low}");
+    let mut s = SheetDraft::new();
+    s.polygon(
+        &[
+            [-5.0, c, -1.0],
+            [a + 4.0, c, -1.0],
+            [a + 4.0, c, 9.0],
+            [-5.0, c, 9.0],
+        ],
+        [0.0, -1.0, 0.0],
+    );
+    let flat = as_nurbs(&s.finish());
+    let bent = cubic(k, a, [-3.0, a + 2.0], 8.0);
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match split_sheet(&bent, &flat, &mut cx) {
+        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::TouchDepth {
+            at, ..
+        })) => assert!((at.x - 2.0 * a / 3.0).abs() < 0.01, "{at:?}"),
+        other => panic!("{:?}", other.map(|v| v.len())),
+    }
+}
+
 /// A target run up to a tool stops where it touches it: the tube comes out as its half up to
 /// the wall that only rests on it, which a trim leaves whole.
 #[test]
