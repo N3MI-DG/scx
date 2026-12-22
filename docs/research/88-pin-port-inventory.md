@@ -142191,3 +142191,22 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   `Crowded`. The lab turns promotion off and refuses `blend_via_setback`: `PF6017`'s, the general route on NURBS faces.
 - `FeatureRemoved`: at -1e-4 deg the join, not the blend, records 8 pieces under the resolution (`build.rs`
   `shortened_slivers`), each with the area of both whole faces, 800, a loose bound.
+- **#30923 / #29742** (a top round rolling onto an earlier foot round just before its end, also
+  row PF5272). The foot round leans to the end face, so the ball at the edge's end touches it
+  short of that face, and the piece on it, marched to the edge's end, had one rail that never
+  met the face. `plan::end_cut` reads the end's shape before the march: where one end face cuts
+  the round, `trace::roll_on` runs the piece on past the vertex, as the run itself ran, and that
+  face cuts both rails (the pin solves the rolled rail's end past its side edge, retraces and
+  finds the other end again on the retraced rail). `runout::shape` reads the piece's rails
+  (`run_at`) and the rolled-on rail's end on the edge past the rolled-off face's side edge
+  (`side_edge`). `sc_d10_pocket.rs` holds r 1.2, 1.4, 1.6 and 2.0 to the ball's contacts.
+  The piece is judged once its leaves are read (`plan::cut_short`): its rolled-on rail must leave
+  onto the planned end face (or through that face's own corner) and its kept rail must meet that
+  face on the traced interval (`runout::cut_on_trace`). Otherwise the plan refuses `RollOn`: at a
+  second smooth seam crossed before the end, else at the first. The pin refuses the tests' cases
+  too (a faceted foot at r 1.2, 1.5 and 2; a post on the corner at r 1.4 and 2).
+  A piece both of whose rails left their faces at that end is a free end's (row PF953), whole by the
+  march, and is not judged (the slanted strips of `tangent_rollover.rs`).
+- Open from #31095: `seam_pieces::off_short_pieces` (a closed B-spline's own seam) compares a
+  piece with the round's radius only, without the pin's corner factor `cot(a / 2)`
+  (`within_corner_reach`). A cylinder's seam has no vertex in scx, so its cases do not need it.

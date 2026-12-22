@@ -118,9 +118,10 @@ fn shape(
     e: EdgeId,
 ) -> Option<(FaceId, Option<[FaceId; 2]>)> {
     let corner = plan.corner(v)?;
-    let (run, leaves) = run_of(plan, e)?;
+    let (run, leaves) = run_at(plan, e, v)?;
     let end = end_at(body, e, v)?;
     let supports = run.faces();
+    let own = run_of(plan, e)?.0.faces();
     let faces = |x: EdgeId| -> Option<[FaceId; 2]> {
         let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
         fs.try_into().ok()
@@ -128,7 +129,14 @@ fn shape(
     // row PF1186: a face the round rolled off stands at the vertex for the support it
     // rolled onto ([`crate::tangent_roll::support_of`])
     let off = |fs: [FaceId; 2]| -> Option<(FaceId, FaceId)> {
-        let support = |x| crate::tangent_roll::support_of(plan.rolled_over(), e, &supports, x);
+        // row PF4949: so does the face the run rolled off part way along, for the support of
+        // its piece to this end ([`run_at`]), which keeps the run's other support in its slot
+        let support = |x| {
+            crate::tangent_roll::support_of(plan.rolled_over(), e, &supports, x).or_else(|| {
+                let slot = own.iter().position(|&f| f == x)?;
+                supports.get(slot).copied()
+            })
+        };
         match fs.map(support) {
             [Some(s), None] => Some((s, fs[1])),
             [None, Some(s)] => Some((s, fs[0])),
@@ -372,6 +380,48 @@ pub(crate) fn crossing(
     Retried { value, retried }
 }
 
+/// Row `PF4949`: whether rail `k` of `run`, run out at end `end` (vertex `v`), meets end face
+/// `f` between the rail's other end and where its trace stopped: the crossing the end is cut at
+/// ([`crossing`], read as [`crate::geom`] reads it), which looks as far inside the vertex as
+/// the trace ran past it and so, of a trace that stopped short of the vertex, past its stop. A
+/// rail that only comes nearest its side edge, or crosses its line past the far end, is not cut.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn cut_on_trace(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    (f, v, end): (FaceId, VertexId, usize),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve { interval, .. }) if end == 0 => interval.min(),
+        Some(EdgeShape::Curve { interval, .. }) => interval.max(),
+        _ => return Ok(false),
+    };
+    let (Some(TraceEnd::RunsOut { t: reached }), Some(&inner)) = (
+        run.ends().get(k).and_then(|e| e.get(end)).copied(),
+        run.rails().get(k).and_then(|r| r.get(1 - end)),
+    ) else {
+        return Ok(false);
+    };
+    let reach = 4.0 * tol + run.bound();
+    let ts = [tv, reached, inner];
+    // a proof owed here is recorded by the end's own reading of the same crossing
+    match crossing(body, run, k, f, v, ts, reach, false, budget, stop).value {
+        Ok((t, _)) => Ok(inner.min(reached) <= t && t <= inner.max(reached)),
+        Err(Missed::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(Missed::Stopped) => Err(TraceError::Stopped),
+        Err(Missed::NoCrossing | Missed::Unread | Missed::Crest(_) | Missed::PastFar(_)) => {
+            Ok(false)
+        }
+    }
+}
+
 /// Side edge `x` at `v` and the pieces that continue it across seams' vertices
 /// ([`crate::chain::side_chain`]), in order from `v`, with the last piece's far vertex: the
 /// pin's `side_edge_pieces` walked from the End's own vertex (#32020, row PF4831). Just `x`
@@ -446,10 +496,11 @@ fn crossing_owing(
     let support = *run.faces().get(k).ok_or(Missed::NoCrossing)?;
     let s = run.blend().supports().get(k).ok_or(Missed::NoCrossing)?;
     let vertex = body.vertex(v).ok_or(Missed::NoCrossing)?;
-    let ek = vertex.edges().find(|x| {
-        let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
-        fs.contains(&support) && fs.contains(&f)
-    });
+    // the side edge, from the vertex it leaves the end from
+    let (ek, v) = match side_edge(body, run.edge(), v, support, f) {
+        Some((x, w)) => (Some(x), w),
+        None => (None, v),
+    };
     // from as far inside the vertex as the trace ran past it (not past the rail's other
     // end) out to where it stopped
     let span = reached - tv;
@@ -1643,6 +1694,55 @@ pub(crate) fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
         }
     }
     None
+}
+
+/// The run of `e` that reaches its end at `v`, with its leaves: the piece it rolled on to
+/// that end over a smooth seam part way along ([`crate::plan::Planned::run_ending`], the pin's
+/// geometry after its rollover), else the traced run ([`run_of`]).
+pub(crate) fn run_at(plan: &Plan, e: EdgeId, v: VertexId) -> Option<(&Run, &[Leave])> {
+    plan.chains()
+        .iter()
+        .find_map(|c| c.piece_ending(e, v))
+        .or_else(|| run_of(plan, e))
+}
+
+/// The side edge between support `support` of the run on `e` and end face `f` at `e`'s end `v`,
+/// with the vertex it leaves the end from. That is `v`, or, where the support is a face the
+/// round rolled onto part way along (row `PF4949`), the far vertex `W` of the rolled-off
+/// face's side edge: the end face's boundary runs on there between the end face and the
+/// support (the pin's `side_edgeuse_across_rolled_edge`). `None` where `f` meets the support
+/// at neither.
+fn side_edge(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    support: FaceId,
+    f: FaceId,
+) -> Option<(scx_brep::Edge<'_>, VertexId)> {
+    let between = |w: VertexId, a: FaceId| {
+        body.vertex(w)?.edges().find(|x| {
+            let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
+            fs.contains(&a) && fs.contains(&f)
+        })
+    };
+    if let Some(x) = between(v, support) {
+        return Some((x, v));
+    }
+    let own: Vec<FaceId> = body.edge(e)?.fins().map(|g| g.face).collect();
+    own.into_iter().find_map(|off| {
+        let x = between(v, off)?;
+        let w = match x.ends() {
+            [a, b] if a == v && b != v => b,
+            [a, b] if b == v && a != v => a,
+            _ => return None,
+        };
+        // across the rolled-over edge only: it leaves `W` between the two faces
+        body.vertex(w)?.edges().find(|t| {
+            let fs: Vec<FaceId> = t.fins().map(|g| g.face).collect();
+            fs.contains(&off) && fs.contains(&support)
+        })?;
+        Some((between(w, support)?, w))
+    })
 }
 
 /// The two blended edges at the mixed corner `v` (row `BL11`) whose rails cross before

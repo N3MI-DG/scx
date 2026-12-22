@@ -12591,7 +12591,7 @@ fn open_run_outs(
         let v = c.vertex();
         let (Some(f), Some((run, _)), Some(edge)) = (
             crate::runout::end_face(body, plan, v, *e),
-            crate::runout::run_of(plan, *e),
+            crate::runout::run_at(plan, *e, v),
             body.edge(*e),
         ) else {
             continue;
