@@ -130,6 +130,45 @@ fn a_tail_leaving_where_a_circle_closes_is_a_branch_from_every_arc() {
     assert_eq!(order(&whole, 0), Err(Branches));
 }
 
+/// The same circle and tail with any of the arcs given the other way round: the walk that goes
+/// round against the tail does not meet the fork, the one with it does, so every arc is a branch
+/// still, the circle alone is a chain, and the line still goes back round it.
+#[test]
+fn a_circle_s_tail_is_a_branch_whichever_way_its_arcs_run() {
+    let third = 2.0 * PI / 3.0;
+    let turned = |c: CurveEnds| {
+        let back = |e: CurveEnd| CurveEnd {
+            tangent: -e.tangent,
+            ..e
+        };
+        CurveEnds {
+            start: back(c.end),
+            end: back(c.start),
+        }
+    };
+    for senses in 0..8_u8 {
+        let mut curves: Vec<CurveEnds> = (0..3_u8)
+            .map(|i| {
+                let from = f64::from(i) * third;
+                let c = arc(from, from + third);
+                if senses & (1 << i) == 0 { c } else { turned(c) }
+            })
+            .collect();
+        for i in 0..3 {
+            let round = order(&curves, i).unwrap().unwrap();
+            assert_eq!(round[0], Step::along(i), "senses {senses:03b}");
+            assert_eq!(round.len(), 3, "senses {senses:03b}, arc {i}");
+        }
+        curves.push(line(p(1.0, 0.0), p(1.0, 5.0)));
+        for i in 0..3 {
+            assert_eq!(order(&curves, i), Err(Branches), "{senses:03b}, arc {i}");
+        }
+        let from_line = order(&curves, 3).unwrap().unwrap();
+        let indices: Vec<usize> = from_line.iter().map(|s| s.index).collect();
+        assert_eq!(indices, [0, 1, 2, 3], "senses {senses:03b}");
+    }
+}
+
 #[test]
 fn curves_meeting_end_to_end_are_one_stretch() {
     let run = |a: f64, b: f64| [p(a, 0.0), p(b, 0.0)];
@@ -319,6 +358,74 @@ fn a_path_does_not_depend_on_the_order_its_joints_are_listed_in() {
             }
         }
     }
+}
+
+/// Every order of `n` things.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let shorter = orders(n - 1);
+    let put = |o: &Vec<usize>, at: usize| {
+        let mut o = o.clone();
+        o.insert(at, n - 1);
+        o
+    };
+    let all = shorter
+        .iter()
+        .flat_map(|o| (0..n).map(move |at| put(o, at)));
+    all.collect()
+}
+
+/// A piece shorter than the reach, both its ends near the piece before it and one near the piece
+/// after: it is walked the way that reaches both, whatever the order of the list, at any scale.
+#[test]
+fn a_short_piece_is_walked_the_way_that_meets_both_its_neighbours() {
+    for scale in [1.0, 1e-6, 1e6] {
+        // The second middle piece has its tighter fit to the first piece the wrong way round.
+        for middle in [[0.95, 0.2], [0.39, -0.6]] {
+            let next = middle[0] + 0.9;
+            let on = |a: f64, b: f64| piece(p(a * scale, 0.0), p(b * scale, 0.0));
+            let pieces = [on(-10.0, 0.0), on(middle[0], middle[1]), on(next, 10.0)];
+            for list in orders(3) {
+                let listed: Vec<Piece> = list.iter().map(|&i| pieces[i]).collect();
+                let path = Chain::of(&listed, scale);
+                let path = path.unwrap_or_else(|e| panic!("{list:?} at {scale}: {e}"));
+                let mut walk: Vec<(usize, bool)> = path
+                    .links()
+                    .iter()
+                    .map(|l| (list[l.step.index], l.step.reversed))
+                    .collect();
+                // The path runs the way its first piece does: the short one runs against it.
+                if walk[0].0 == 2 {
+                    walk.reverse();
+                    walk.iter_mut().for_each(|w| w.1 = !w.1);
+                }
+                let want = [(0, false), (1, true), (2, false)];
+                assert_eq!(walk, want, "{list:?} at {scale}");
+            }
+        }
+    }
+}
+
+/// Two short pieces side by side between two long ones: either could come first, so no order of
+/// the list is a path. More short pieces than a path sorts out are refused, in any order.
+#[test]
+fn short_pieces_that_fit_two_ways_are_refused_in_every_order() {
+    let short = |y: f64| piece(p(-0.1, y), p(0.1, y));
+    let long = [
+        piece(p(-10.0, 0.0), p(-0.3, 0.0)),
+        piece(p(0.3, 0.0), p(10.0, 0.0)),
+    ];
+    let pieces = [long[0], short(0.1), short(-0.1), long[1]];
+    for list in orders(4) {
+        let listed: Vec<Piece> = list.iter().map(|&i| pieces[i]).collect();
+        let path = Chain::of(&listed, 1.0);
+        assert_eq!(path, Err(NotOnePath::Ambiguous), "{list:?}");
+    }
+    let mut crowd: Vec<Piece> = (0..7).map(|i| short(f64::from(i) * 0.01)).collect();
+    crowd.push(long[0]);
+    assert_eq!(Chain::of(&crowd, 1.0), Err(NotOnePath::Ambiguous));
 }
 
 #[test]

@@ -107,6 +107,15 @@ fn a_piece_is_all_some_or_none_of_the_run() {
     assert_eq!(part(5.0, 20.0), RunPart::Between([0.5, 1.0]));
     assert_eq!(part(5.0, 5.0), RunPart::Nothing);
     assert_eq!(part(12.0, 20.0), RunPart::Nothing);
+    // A run shorter than twice the tolerance: every place on it is within that of both its ends,
+    // and still a piece of no length is none of it.
+    let short = JointRun {
+        path: [p(0.0, 0.0, 0.0), p(1.5e-6, 0.0, 0.0)],
+        ..run
+    };
+    let middle = p(0.75e-6, 0.0, 0.0);
+    assert_eq!(short.part([middle; 2], 1e-6), RunPart::Nothing);
+    assert_eq!(short.part(short.path, 1e-6), RunPart::Whole);
     let point = JointRun {
         path: [Point3::ORIGIN; 2],
         gap: [0.0; 2],
