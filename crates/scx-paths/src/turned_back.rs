@@ -27,6 +27,17 @@
 //! way, and of the other end's. Every quantity is an interval over the whole part, so no
 //! sample decides. What stays unsettled at the least part, or past [`MOST_PAIRS`], is not
 //! proved clear, and the sweep is refused as undecided.
+//!
+//! That two walls do meet is shown by bounds too (`Walls::meets`). Take a stretch `Q` of the
+//! outline higher within than at both its ends (or lower). At every height just under its top
+//! it has two points, one either side of the top; the points of the section between them lie
+//! in the box about `Q`. Let every offset in that box cross the section at the path's start
+//! forwards and the section at a tight place backwards. Then the strip those points sweep
+//! between the two sections keeps its sense at the one and turns it at the other. Were the two
+//! tracks and the strip's two ends one simple closed curve, the strip would cover its inside
+//! with one sense, so they are not: a track meets the other, or itself, or an end. The ends
+//! shrink to a point as the height nears the top (or the top is flat, and its own wall is
+//! folded over itself), so walls meet.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -50,6 +61,8 @@ const MOST_HALVINGS: u32 = 40;
 const FINE_OUTLINE: f64 = 1.0 / 64.0;
 /// The equal parts of each path piece whose tangent and curvature are enclosed once.
 const PARTS: u32 = 16;
+/// The equal steps each side of the outline is read in for a crossing ([`Walls::meets`]).
+const OUTLINE_STEPS: u32 = 128;
 /// The slack kept on every angle compared (radians), far over its rounding.
 const ANGLE_SLACK: f64 = 1e-9;
 
@@ -113,7 +126,7 @@ struct Walls {
 pub(crate) enum Standing {
     /// No two walls meet, proved.
     Clear,
-    /// Two walls cross.
+    /// Two walls meet away from their common edge, proved.
     Crosses,
     /// Neither shown.
     Undecided,
@@ -582,44 +595,62 @@ impl Walls {
         Some(true)
     }
 
-    /// Whether some outline point where the height turns runs forwards at the path's start and
-    /// backwards at `at`. The outline's two branches meet there, so their tracks cross each
-    /// other beside the place between where it stops.
-    fn crosses(&self, at: f64) -> bool {
-        let speed = |w: [f64; 2], p: &Part| {
-            let ([wx, wy], k) = (w, p.bend.mid());
-            (1.0 - k * wy) * fmath::cos(self.lean) + k * wx * fmath::sin(self.lean)
-        };
+    /// Whether two walls are shown to meet: some stretch of the outline, higher (or lower)
+    /// within than at both its ends, crosses the section at the path's start forwards and the
+    /// one at `at` backwards, all of it (module docs).
+    fn meets(&self, at: f64) -> bool {
         let (Some(start), Some(tight)) = (self.over(0.0, 0.0), self.over(at, at)) else {
             return false;
         };
-        let (Some(start), Some(tight)) = (start.first(), tight.first()) else {
-            return false;
+        // how fast the offsets `w` cross the section: the sign is the path's own at the start
+        let (cos, sin) = (fmath::cos(self.lean), fmath::sin(self.lean));
+        let rounded = Ivl::new(-ANGLE_SLACK, ANGLE_SLACK);
+        let speed = |[wx, wy]: [Ivl; 2], p: &Part| {
+            (Ivl::from(1.0) - p.bend * wy) * (Ivl::from(cos) + rounded)
+                + p.bend * wx * (Ivl::from(sin) + rounded)
         };
-        // the heights of a side's points in the loop's order, and their offsets
-        let steps = 64_u32;
-        let read = |side: &Side, k: u32| {
-            let f = f64::from(k) / f64::from(steps);
-            let f = if side.ahead { f } else { 1.0 - f };
-            let q = side.curve.point(side.lo + (side.hi - side.lo) * f);
-            let along = |i: usize| {
-                let c = |v: &[f64; 3]| v.get(i).copied().unwrap_or(f64::NAN);
-                c(&self.at) + q.x * c(&self.ex) + q.y * c(&self.ey)
-            };
-            ([along(0), along(1)], along(2))
+        let turns_back = |w: [Ivl; 2]| {
+            start.iter().all(|p| speed(w, p).lo > 0.0) && tight.iter().all(|p| speed(w, p).hi < 0.0)
         };
-        self.sides.iter().any(|side| {
-            (1..=steps).any(|k| {
-                let (_, before) = read(side, k - 1);
-                let (w, y) = read(side, k);
-                let after = if k < steps {
-                    Some(read(side, k + 1).1)
-                } else {
-                    self.sides.get(side.next).map(|n| read(n, 1).1)
+        (0..self.sides.len()).any(|side| {
+            (0..OUTLINE_STEPS).any(|k| {
+                let height = |j: u32| self.held(self.step(side, j)?).map(|h| h.y);
+                // three steps either way: the steps next to an extreme between two of them tie
+                let (Some(from), Some(mid), Some(to)) = (height(k), height(k + 3), height(k + 6))
+                else {
+                    return false;
                 };
-                let turns = after.is_some_and(|after| (y - before) * (after - y) <= 0.0);
-                turns && speed(w, start) > 1e-6 && speed(w, tight) < -1e-6
+                let peak = mid.lo > from.hi.max(to.hi) || mid.hi < from.lo.min(to.lo);
+                let mut over: Option<[Ivl; 2]> = None;
+                for j in k..=k + 6 {
+                    let Some([x, y]) = self
+                        .step(side, j)
+                        .and_then(|c| self.held(c))
+                        .map(|h| h.w)
+                        .filter(|_| peak)
+                    else {
+                        return false;
+                    };
+                    over = Some(over.map_or([x, y], |[a, b]| [a.hull(x), b.hull(y)]));
+                }
+                over.is_some_and(turns_back)
             })
+        })
+    }
+
+    /// The `k`-th of the [`OUTLINE_STEPS`] equal steps along `side`, as its loop runs, and past
+    /// its end those of the side that follows.
+    fn step(&self, side: usize, k: u32) -> Option<Cell> {
+        let s = self.sides.get(side)?;
+        if k >= OUTLINE_STEPS {
+            return self.step(s.next, k - OUTLINE_STEPS);
+        }
+        let k = if s.ahead { k } else { OUTLINE_STEPS - 1 - k };
+        let at = |k: u32| s.lo + (s.hi - s.lo) * (f64::from(k) / f64::from(OUTLINE_STEPS));
+        Some(Cell {
+            side,
+            lo: at(k),
+            hi: at(k + 1),
         })
     }
 }
@@ -649,7 +680,7 @@ pub(crate) fn clear(
         return Standing::Undecided;
     };
     let (piece, x) = tight;
-    if walls.crosses(piece as f64 + x) {
+    if walls.meets(piece as f64 + x) {
         return Standing::Crosses;
     }
     match walls.clear(budget) {
