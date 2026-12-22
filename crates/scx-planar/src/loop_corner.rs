@@ -186,9 +186,17 @@ fn line_crosses(at: Point2, along: Vec2, c: Circle, slack: f64, near: Point2) ->
 /// than an outer touch, or nearer than an inner one, touch, at the point between them. `None` for
 /// circles that do not cross, concentric ones, and a crossing that is not finite.
 ///
-/// Worked out from the smaller circle's centre, with `l^2 - r^2` of the larger one taken as
-/// `(l - r)(l + r)`: the plain `(l^2 + r0^2 - r1^2) / 2l` loses the small circle to cancellation
-/// when the other is far larger (radii 1e6 and 0.002 gave a point 0.001 off the small circle).
+/// Worked out from the smaller circle's centre: the crossings lie `(l^2 + rs^2 - rl^2) / 2l` along
+/// the line of centres, `l` the centres' distance and `rs` and `rl` the radii. Two of the three
+/// squares may be far larger than what is left of them, so their difference is taken as a product:
+///
+/// - `l >= rs`: `(l - rl)(l + rl) + rs^2`. Taking the squares one by one put the crossing of
+///   circles of radii 1e6 and 0.002 a thousandth off the small one.
+/// - `l < rs`: `l^2 + (rs - rl)(rs + rl)`. The first form loses `l^2` in `rl^2` here: circles of one
+///   radius 8192 with centres 2^-14 apart crossed at a centre's height, not halfway between.
+///
+/// Circles that cross have `|l - rl| <= rs` and `rl - rs <= l`, so either way the place along the
+/// line is right to a few roundings of `rs` or of `l`, the larger: no worse than the centres' own.
 #[must_use]
 pub fn circles_cross(a: Circle, b: Circle, slack: f64, near: Point2) -> Option<Point2> {
     let (small, large) = if a.radius.abs() <= b.radius.abs() {
@@ -206,7 +214,12 @@ pub fn circles_cross(a: Circle, b: Circle, slack: f64, near: Point2) -> Option<P
         return None;
     }
     let u = (large.centre - small.centre) * (1.0 / l);
-    let x = ((l - rl) * (l + rl) + rs * rs) / (2.0 * l);
+    let squares = if l < rs.abs() {
+        l * l + (rs - rl) * (rs + rl)
+    } else {
+        (l - rl) * (l + rl) + rs * rs
+    };
+    let x = squares / (2.0 * l);
     let half = (rs * rs - x * x).max(0.0).sqrt();
     let (mid, across) = (small.centre + u * x, u.perp() * half);
     let met = nearer(mid + across, mid - across, near);

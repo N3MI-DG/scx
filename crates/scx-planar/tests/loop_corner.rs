@@ -87,6 +87,54 @@ fn circles_of_very_different_radii_cross_on_both() {
     assert!((at.distance(small.centre) - small.radius).abs() < 1e-12);
     assert!((at.distance(large.centre) - large.radius).abs() < 1e-9);
     assert_eq!(circles_cross(small, large, 0.0, O), Some(at));
+    // the point itself, from the closed form in 60 digits
+    near(at, p(-5.0e-13, 0.001), 1e-12);
+}
+
+/// Circles of one radius cross halfway between their centres, however near those are: at `l / 2`
+/// and `sqrt(r^2 - l^2 / 4)`, which for 8192 and `l = 2^-14` is 8192 to the last bit.
+#[test]
+fn circles_of_one_radius_cross_halfway_between_near_centres() {
+    let (r, l) = (8192.0, 1.0 / 16384.0);
+    let (a, b) = (circle(O, r), circle(p(l, 0.0), r));
+    for (c, d) in [(a, b), (b, a)] {
+        for y in [r, -r] {
+            let at = circles_cross(c, d, 1e-9, p(l / 2.0, y));
+            assert_eq!(at, Some(p(l / 2.0, y)), "{c:?} {d:?}");
+        }
+    }
+}
+
+/// Radii 8192 and 8192 + 2^-16 about centres 2^-14 apart: `x = (l^2 + r0^2 - r1^2) / 2l`, all
+/// powers of two, is -2047.999971389770507812 and `y = sqrt(r0^2 - x^2)` is 7931.86990041991921610.
+/// The place along the centres is known to a rounding of the radius.
+#[test]
+fn circles_of_nearly_one_radius_cross_where_the_closed_form_says() {
+    let (l, more) = (1.0 / 16384.0, 1.0 / 65536.0);
+    let (a, b) = (circle(O, 8192.0), circle(p(l, 0.0), 8192.0 + more));
+    let expected = p(-2_047.999_971_389_770_5, 7_931.869_900_419_919);
+    for (c, d) in [(a, b), (b, a)] {
+        let at = circles_cross(c, d, 1e-9, expected).expect("a crossing");
+        near(at, expected, 4e-12);
+    }
+}
+
+/// The two forms meet where the centres are the smaller radius apart: about `(0, 0)` and `(l, 0)`
+/// with radii 3 and 4 the crossing is `((l^2 - 7) / 2l, ..)` on either side of `l = 3`.
+#[test]
+fn the_crossing_is_the_same_on_either_side_of_the_smaller_radius() {
+    for l in [2.0, 3.0_f64.next_down(), 3.0, 3.0_f64.next_up(), 4.0] {
+        let x = (l * l - 7.0) / (2.0 * l);
+        let expected = p(x, (9.0 - x * x).sqrt());
+        let (a, b) = (circle(O, 3.0), circle(p(l, 0.0), 4.0));
+        for (c, d) in [(a, b), (b, a)] {
+            near(
+                circles_cross(c, d, 0.0, expected).expect("a crossing"),
+                expected,
+                4e-15,
+            );
+        }
+    }
 }
 
 /// The allowance is on the centres' distance: circles of radius 1 and 2 touch at 1 and 3 apart.

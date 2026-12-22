@@ -201,6 +201,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-share-creases-simple-knots`](#loft-share-creases-simple-knots): a loft through smooth spline sections whose knots nearly agree moves them to a shared mean, leaving triple knots where the skin creases between the sections.
 - [`end-tangent-at-interior-knot`](#end-tangent-at-interior-knot): an edge that is one span of a polyline curve reads its neighbour span's tangent at one end, so a round on it is taken to run on tangentially at a sharp corner and is refused as `ContinuesInto`.
 - [`loop-flatten-negative-zero`](#loop-flatten-negative-zero): nearly flat measured loops that share a corner come apart, or a loop is left open, where one of them writes a coordinate as -0.
+- [`circles-cross-near-centres`](#circles-cross-near-centres): two circles of nearly one radius with near centres are said to cross up to half the centres' distance off.
 
 **Solver, boxes and queries**
 
@@ -2117,6 +2118,15 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx (PF5074): a corner is known by its coordinates' values: both cases give what they give with 0.
 - Evidence: scx-algo `loop_flatten::a_corner_at_minus_zero_is_the_corner_at_zero`.
 - Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `circles-cross-near-centres`
+
+**`circles_cross` loses the square of the centres' distance when the centres are far nearer than the radii, so the crossing comes out beside its place, and in another place when the circles are given the other way round.**
+- Input: radii 8192 about (0, 0) and (l, 0), l = 2^-14, slack 1e-9, near (l/2, 8192).
+- Truth: circles of one radius cross halfway between their centres: x = l/2 = 0.000030517578125, y = 8192 to the last bit.
+- solidcore (784a872481, `cad-geom` `loop_corner.rs::circles_cross`): x = 0, and x = l = 0.00006103515625 with the circles the other way round (the function compiled alone and run, 12-22). `(l - r)(l + r)` rounds to `-r^2`, and adding `r^2` leaves nothing. That form is right for a small circle beside a far larger one, which it was written for.
+- scx (PF5074): that form where the centres are at least the smaller radius apart, `l^2 + (rs - rl)(rs + rl)` where they are nearer: x = l/2 exactly, both ways round.
+- Evidence: scx-planar `loop_corner::circles_of_one_radius_cross_halfway_between_near_centres`, `loop_offset::a_nearly_round_lens_keeps_its_corners_halfway_between_its_centres`.
 
 ## Solver, boxes and queries
 

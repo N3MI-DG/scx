@@ -141904,7 +141904,10 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   are `MovedCornerError`. `opening_corner`'s `round: bool` is an `Opening`, its two optional pieces a slice.
 - **Changed in scx**: `offset_loop`'s private `circles_cross` was the pin's older form, which loses a small circle
   beside a far larger one to cancellation (radii 1e6 and 0.002: 0.001 off the small circle). It is gone; the all-arc
-  loop calls the new one, with the same 1e-9 of slack.
+  loop calls the new one, with the same 1e-9 of slack. **Unlike the pin's**, `(l - r)(l + r)` is used only where
+  the centres are at least the smaller radius apart; nearer ones take `l^2 + (rs - rl)(rs + rl)`, since the pin's form
+  loses `l^2` there (radii 8192, centres 2^-14 apart: a crossing half the centres' distance off;
+  `bug:circles-cross-near-centres`).
 - `scx_algo::geom::loop_flatten` (new). A corner is known by its coordinates' values, not their bits
   (`bug:loop-flatten-negative-zero`). The corners are numbered once, not hashed again in each of up to 500 rounds.
 - `scx_planar::rolling_circle` (new). The pin answers `None` both for "no cut" and for input it cannot read, so a
