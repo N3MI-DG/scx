@@ -501,31 +501,41 @@ fn an_off_centre_balls_arcs_stop_at_the_walls_their_rail_reaches() {
 
 /// Below the size that uses the edges up (0.195238 at R 14.2) each arc has its own round: 14
 /// faces and 24 rounds.
-fn own_rounds(cases: &[(f64, f64)]) {
+fn own_rounds(ask: Ask, cases: &[(f64, f64)]) {
     let b = capped(14.2, [0.0; 3]);
     let edges = all_of(&b);
     for &(s, truth) in cases {
-        let got = built(&b, &[round(edges.clone(), s)], Proofs::Sample)
-            .unwrap_or_else(|e| panic!("round {s}: {e:?}"));
-        holds(&got, truth, WITHIN, &edges, &format!("round {s}"));
-        assert_eq!(got.done.body.faces().count(), 38, "round {s}");
+        let got = built(&b, &[ask(edges.clone(), s)], Proofs::Sample)
+            .unwrap_or_else(|e| panic!("size {s}: {e:?}"));
+        holds(&got, truth, WITHIN, &edges, &format!("size {s}"));
+        assert_eq!(got.done.body.faces().count(), 38, "size {s}");
     }
 }
 
 #[test]
 fn below_that_size_each_arc_keeps_its_own_round() {
-    own_rounds(&[(0.05, 7_737.671_211_397), (0.1, 7_737.618_733_082)]);
+    own_rounds(
+        round,
+        &[(0.05, 7_737.671_211_397), (0.1, 7_737.618_733_082)],
+    );
 }
 
-/// The same just below that size, down to 0.2 of each edge left. The pin builds these.
+/// The same just below that size, down to 0.2 of each edge left (row PF6523): the arc and the
+/// cube edge it meets are 7.3 degrees off one line, and the arc's rail is run on to its crossing
+/// with that edge all the same, the edge between two rounds and not one a round runs on along.
+/// The pin builds these.
 #[test]
-#[ignore = "PF6404: the corner's mitre is refused (CornerError::Apart) from round 0.15 to 0.195"]
 fn just_below_that_size_each_arc_keeps_its_own_round() {
-    own_rounds(&[
-        (0.15, 7_737.530_902_105),
-        (0.19, 7_737.434_896_203),
-        (0.194, 7_737.424_024_662),
-    ]);
+    own_rounds(
+        round,
+        &[
+            (0.15, 7_737.530_902_105),
+            (0.19, 7_737.434_896_203),
+            (0.194, 7_737.424_024_662),
+        ],
+    );
+    // the chamfer that leaves 0.37 of each edge: 0.081667 would use it up
+    own_rounds(chamfer, &[(0.08, 7_736.968_238_872)]);
 }
 
 /// The ball of radius `10 sqrt 2`, whose circles touch at the middles of the cube's edges: four

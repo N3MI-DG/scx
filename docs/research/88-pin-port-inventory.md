@@ -144285,7 +144285,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Still refused: R 14.2 round 0.2 to 0.75 (tested 0.2, 0.25, 0.3, 0.5, 0.75; `SsiPair` torus and torus, row PF6453; the
   pin refuses those blends too), but for 0.3 under Sample, which builds since `PF6719` (7737.049942839); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
   building them, the sizes just below the trigger, R 14.2 round 0.15 to 0.194 and chamfer 0.08, by the corner solve
-  (`CornerError::Apart`, gap 0.044 to 0.059), not by this route.
+  (`CornerError::Apart`, gap 0.044 to 0.059), not by this route; built since PF6523, below.
 - The touch, R = `10 sqrt 2` (Brett's D97: a sharp line, continuous from the smaller sizes): the circles of two faces
   touch at the middle of each cube edge, four arcs meet at the vertex and no edge is there to pick. `touch` reads that
   vertex (two arcs of this circle, two of one other plane face's, all against the ball, the part convex there) and the
@@ -144310,3 +144310,20 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
 14.14214, where 14.1421361 and 14.1421363 build. This is `PF6453`'s crossing, on every base tried back to
 574c1a95f2. No loss is known: main without the row refuses the four refused sizes, asked one by one
 (`blend_corner_solve`); 14.1421361 and 14.1421363, which build here, were never asked of main.
+
+## PF6523 as built (12-22): a rail run on to a sharp edge near its arc's tangent, between two rounds
+
+- Case: the ball of radius 14.2 and the cube of half side 10 in common, the 24 rim arcs rounded 0.15 to 0.194 (chamfered
+  0.08), just under the size that uses up each cube edge. The pin builds them; scx refused with `CornerError::Apart`
+  (gap 0.044 to 0.059).
+- Cause 1: `runout::run_on` left the rail on the plane short of the cube edge, taking the edge, 7.3 degrees off the arc's
+  tangent, for the arc running on smoothly. The pin does ask within 10 degrees (`continuing_edges`), but only where one
+  blended edge ends at the vertex (`fillet_corner/p3.rs`, `end_at_smooth_vertex`). With two it is a corner of both and the
+  rounds' surfaces are met (`calc_nx2_vert_fillet_x_fillet`). `run_on` now asks where no other asked edge comes in.
+- Cause 2: `turn::crossing`'s tangent step from the side point, where the two rails on the ball lie almost side by side,
+  passes far beyond the crossing and was dropped (gap 0.24 at 0.19). It is halved until it brings the feet nearer.
+- sampled: none new. retries: none. slow-downs: up to 15 more pairs of feet a tangent step, of up to 16
+  steps where halved ones keep bringing the feet nearer; rails that do not cross stop after the first step whose 16
+  shares all fail. The operation's cost is not measured yet.
+- Test: scx-blend `arcs_used_up::just_below_that_size_each_arc_keeps_its_own_round`: rounds 0.15, 0.19 and 0.194, and
+  the chamfer 0.08, each to its own integral.
