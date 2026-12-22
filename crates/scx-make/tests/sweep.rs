@@ -8992,22 +8992,37 @@ fn bend_between_legs(
     theta: f64,
     legs: [f64; 2],
 ) -> Result<scx_make::Made<SweepFaces>, MakeError> {
+    bend_between_legs_at(section, radius, theta, legs, 0.0)
+}
+
+/// [`bend_between_legs`] with the path starting `x` along the x axis; a negative `radius` turns
+/// the bend toward `-x`, its axis at `x = radius` in the section.
+fn bend_between_legs_at(
+    section: &Region,
+    radius: f64,
+    theta: f64,
+    legs: [f64; 2],
+    x: f64,
+) -> Result<scx_make::Made<SweepFaces>, MakeError> {
     let (s, c) = fmath::sin_cos(theta);
-    let foot = p3(0.0, 0.0, legs[0]);
-    let end = p3(radius - radius * c, 0.0, legs[0] + radius * s);
+    let way = radius.signum();
+    let foot = p3(x, 0.0, legs[0]);
+    let end = p3(x + radius - radius * c, 0.0, legs[0] + radius.abs() * s);
     let pieces = [
-        line(Point3::ORIGIN, foot),
+        line(p3(x, 0.0, 0.0), foot),
         Piece::Arc {
-            centre: p3(radius, 0.0, legs[0]),
-            axis: unit(0.0, 1.0, 0.0),
+            centre: p3(x + radius, 0.0, legs[0]),
+            axis: unit(0.0, way, 0.0),
             start: foot,
             angle: theta,
         },
-        line(end, p3(end.x + legs[1] * s, 0.0, end.z + legs[1] * c)),
+        line(end, p3(end.x + way * legs[1] * s, 0.0, end.z + legs[1] * c)),
     ];
+    let start = plain();
+    let start = Frame::new(p3(x, 0.0, 0.0), start.z().as_vec(), start.x().as_vec()).unwrap();
     sweep(
         section,
-        &plain(),
+        &start,
         &path(&pieces),
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
@@ -9056,14 +9071,15 @@ fn mitred_fault(
 /// small one), over radius, turn and reach. Every body is the truth (`mitred_volume`), clean, of
 /// the faces a user counts: the legs' and the bend's flat sides are one face each.
 ///
-/// Before, the legs' walls were united where they run `e (1 - cos theta)` apart past the axis,
-/// which under the resolution was refused (row `PF5372`). Now only a reach within the resolution,
-/// 1e-5 mm, is not mitred: the profile's edge turns in place there, or, where a slanted side runs
-/// on by more than the resolution, the bar is refused by the same name.
+/// The same at every reach: within the resolution, 1e-5 mm, and within the band where the pin
+/// turns the profile's edge in place. Only a pointed bar's tip is one vertex there, where its
+/// cut sides are shorter than the resolution (3.2 `e`); it and what ends on it record how far
+/// that vertex stands off them. The path starts at the origin and at x 2000.
 #[test]
 fn a_bends_legs_are_mitred_past_its_axis() {
     let reaches = [
-        1e-6, 9e-6, 1e-5, 1.05e-5, 1.2e-5, 2e-5, 4.5e-5, 1e-4, 2e-4, 4.5e-4, 1e-3, 1e-2, 0.1,
+        1e-9, 1e-7, 1e-6, 3e-6, 3.3e-6, 9e-6, 1e-5, 1.05e-5, 1.2e-5, 2e-5, 4.5e-5, 1e-4, 2e-4,
+        4.5e-4, 1e-3, 1e-2, 0.1,
     ];
     let mut faults = Vec::new();
     for (radius, theta) in [
@@ -9076,20 +9092,31 @@ fn a_bends_legs_are_mitred_past_its_axis() {
         (1000.0, 1.0),
         (2.0, 2.0),
     ] {
-        for e in reaches {
-            let square = region(&[polygon(&[
-                [radius - 6.0, -3.0],
-                [radius + e, -3.0],
-                [radius + e, 3.0],
-                [radius - 6.0, 3.0],
-            ])]);
-            let pointed = region(&[polygon(&[
-                [radius - 6.0, -3.0],
-                [radius - 1.0, -3.0],
-                [radius + e, 0.0],
-                [radius - 1.0, 3.0],
-                [radius - 6.0, 3.0],
-            ])]);
+        for (e, x, way) in reaches
+            .iter()
+            .flat_map(|&e| [(e, 0.0, 1.0), (e, 2000.0, 1.0), (e, 0.0, -1.0)])
+        {
+            // the profile's points at these distances from the axis, past it above zero
+            let at = |m: f64| way * (radius + m);
+            let turned = |mut points: Vec<[f64; 2]>| {
+                if way < 0.0 {
+                    points.reverse();
+                }
+                region(&[polygon(&points)])
+            };
+            let square = turned(vec![
+                [at(-6.0), -3.0],
+                [at(e), -3.0],
+                [at(e), 3.0],
+                [at(-6.0), 3.0],
+            ]);
+            let pointed = turned(vec![
+                [at(-6.0), -3.0],
+                [at(-1.0), -3.0],
+                [at(e), 0.0],
+                [at(-1.0), 3.0],
+                [at(-6.0), 3.0],
+            ]);
             let w = 6.0 / (1.0 + e);
             for (name, section, area, near, far, faces) in [
                 ("square", &square, 6.0 * (6.0 + e), 108.0, 3.0 * e * e, 9),
@@ -9102,37 +9129,11 @@ fn a_bends_legs_are_mitred_past_its_axis() {
                     13,
                 ),
             ] {
-                let what = format!("{name}, radius {radius}, theta {theta}, e {e:e}");
-                let made = bend_between_legs(section, radius, theta, [10.0, 10.0]);
+                let what = format!("{name}, radius {radius}, theta {theta}, e {e:e}, x {x}, {way}");
+                let made = bend_between_legs_at(section, way * radius, theta, [10.0, 10.0], x);
                 let truth = mitred_volume(area, near, far, theta, 20.0);
-                if e > 1e-5 {
-                    if let Some(f) = mitred_fault(made, truth, faces) {
-                        faults.push(format!("{what}: {f}"));
-                    }
-                    continue;
-                }
-                match made {
-                    // at the resolution itself a sharp turn's two sides, that thick, may not
-                    // join: a named refusal
-                    Err(MakeError::Unsupported(Unsupported::CornerJoin(_)))
-                        if e == 1e-5 && theta > FRAC_PI_2 => {}
-                    // the edge turned in place: the truth to what the records allow (a pointed
-                    // bar's pcurves stand up to 3.2 `e` off their edges, within the resolution
-                    // but over what testkit allows: row `PF6905`)
-                    Ok(m) => {
-                        assert_full(&m.body, &what);
-                        let volume = measure_to(&m.body, 1e-13).unwrap().volume;
-                        let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
-                        if (volume - truth).abs() > bound + 1e-9 {
-                            faults.push(format!("{what}: {volume} vs {truth}"));
-                        }
-                    }
-                    Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
-                        piece: 1,
-                        reach,
-                        apart,
-                    })) if (reach - e).abs() < 1e-9 && apart <= 2.0 * reach => {}
-                    Err(other) => faults.push(format!("{what}: {other:?}")),
+                if let Some(f) = mitred_fault(made, truth, faces) {
+                    faults.push(format!("{what}: {f}"));
                 }
             }
         }

@@ -1,0 +1,956 @@
+// Written for solidcorex. Apache-2.0.
+//! The walls about a bend whose legs are mitred past its axis ([`mitred`](super::super::mitred),
+//! row `PF5371`), written as one boundary.
+//!
+//! Past the axis nothing is turned: each leg's wall runs to the plane through the axis that
+//! halves the turn, where it meets the other leg's. So a profile vertex past the axis takes one
+//! place for both of the arc piece's sections, the point where its two rails meet
+//! ([`Mitre::place`]), and a segment past it is one edge there, between the two legs' walls.
+//!
+//! A segment crossing the axis is cut there ([`Bit`]), at the arc piece's two sections only: its
+//! leg wall stays one face, with a corner on the axis. Where that corner is within the resolution
+//! of the segment's own end, the two are one vertex, at the mitre: the vertex, the edge and its
+//! use on the turned wall record how far apart they are.
+//!
+//! A line square to the axis sweeps one plane along the legs and round the bend: one face
+//! ([`Build::flat`]), which needs no corner on the axis at all.
+
+use super::{
+    Accuracy, AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Basis, Build, Curve, Curve2,
+    Defect, EdgeId, EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Point2,
+    Point3, Recorded, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom,
+    Vec2, Vec3, Verdict, VertexId, Wall, fmath, gamma, rail_length, rail_width,
+};
+use scx_num::cert::{Cert, Claim, Method, Reads};
+
+/// An end of a [`Bit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tip {
+    /// The outer loop's vertex.
+    Vertex(usize),
+    /// The segment's own point on the axis, by [`Mitre::axis`].
+    Axis(usize),
+}
+
+/// A part of an outer segment on one side of a bend's axis, running the segment's way.
+#[derive(Debug, Clone)]
+pub(super) struct Bit {
+    segment: Segment,
+    circle: Option<Arc2>,
+    far: bool,
+    tips: [Tip; 2],
+    /// How far each end's vertex stands off the end, where the two were made one.
+    off: [f64; 2],
+}
+
+/// Bits short of the axis that turn as one wall: one, or a circle's two about its start.
+#[derive(Debug, Clone)]
+pub(super) struct Sector {
+    bits: Vec<usize>,
+    circle: Option<Arc2>,
+    segment: Segment,
+    surface: Surface,
+}
+
+/// An outer segment cut at a bend's axis.
+#[derive(Debug, Clone)]
+pub(super) struct CutItem {
+    bits: Vec<Bit>,
+    sectors: Vec<Sector>,
+}
+
+/// A bend whose legs are mitred past its axis.
+#[derive(Debug, Clone)]
+pub(super) struct Mitre {
+    /// Where the profile past the axis lies on the plane that halves the turn.
+    pub(super) place: Place,
+    /// Points of cut segments on the axis.
+    axis: Vec<Point3>,
+    /// By outer item: whether it lies past the axis whole.
+    pub(super) far: Vec<bool>,
+    /// By outer item: whether it is a line square to the axis, one plane with its legs'.
+    pub(super) flat: Vec<bool>,
+    pub(super) cut: BTreeMap<usize, CutItem>,
+}
+
+impl Mitre {
+    /// Whether arc piece's wall of item `i` is not the item's own, whole.
+    pub(super) fn shapes(&self, i: usize) -> bool {
+        self.far.get(i) == Some(&true)
+            || self.flat.get(i) == Some(&true)
+            || self.cut.contains_key(&i)
+    }
+
+    /// The vertices made one with a segment's point on the axis, and how far off it they are.
+    pub(super) fn stand_off(&self) -> BTreeMap<usize, f64> {
+        let mut out = BTreeMap::new();
+        for b in self.cut.values().flat_map(|c| &c.bits) {
+            for (tip, &off) in b.tips.iter().zip(&b.off) {
+                if let Tip::Vertex(j) = *tip
+                    && off > 0.0
+                {
+                    let at = out.entry(j).or_insert(0.0_f64);
+                    *at = at.max(off);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A mitred arc piece as its walls read it: its run about the axis, the profile's place at its
+/// start, the tangent there, the direction to the axis in the profile and the axis' distance.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Bent {
+    pub(super) piece: usize,
+    pub(super) run: Run,
+    pub(super) start: Place,
+    pub(super) tangent: Vec3,
+    pub(super) toward: (f64, f64),
+    pub(super) radius: f64,
+    /// The rounding of a distance from the axis.
+    pub(super) pad: f64,
+    pub(super) zone: f64,
+}
+
+impl Bent {
+    fn angle(&self) -> f64 {
+        match self.run {
+            Run::Arc { angle, .. } => angle.abs(),
+            Run::Line => 0.0,
+        }
+    }
+
+    /// How far past the axis `q` lies, and its place along it.
+    fn past(&self, q: Point2) -> (f64, f64) {
+        let d = self.toward;
+        (q.x * d.0 + q.y * d.1 - self.radius, q.y * d.0 - q.x * d.1)
+    }
+
+    /// The profile's place on the plane through the axis that halves the turn: each point moved
+    /// along the first leg as far as it lies past the axis times the half turn's tangent, where
+    /// the second leg's line through it passes too.
+    pub(super) fn mitre(&self) -> Place {
+        let back = self.tangent * fmath::tan(0.5 * self.angle());
+        let s = &self.start;
+        Place {
+            at: s.at + back * self.radius,
+            ex: s.ex - back * self.toward.0,
+            ey: s.ey - back * self.toward.1,
+            rigid: false,
+        }
+    }
+
+    /// Whether the vertex at `q` takes one place for both sections: past the axis, or short of
+    /// it so little that its circle round the axis is no longer than the resolution.
+    pub(super) fn meets(&self, q: Point2) -> bool {
+        if self.past(q).0 > -self.pad {
+            return true;
+        }
+        let from = self.start.point(q);
+        // (an arc's length reads its start and its turn alone)
+        rail_length(self.run, from, from).above(self.zone) != Verdict::Yes
+            || rail_width(self.run, from).is_some_and(|w| w.above(self.zone) != Verdict::Yes)
+    }
+
+    fn beside(&self, reach: f64, apart: f64) -> MakeError {
+        MakeError::Unsupported(Unsupported::WallsBesideAxis {
+            piece: self.piece,
+            reach,
+            apart,
+        })
+    }
+    fn longer(&self, a: Point3, b: Point3) -> bool {
+        rail_length(Run::Line, a, b).above(self.zone) == Verdict::Yes
+    }
+
+    /// `q`, a point of the profile on the axis, as the point of the axis it is.
+    fn on_axis(&self, q: Point2) -> Point3 {
+        let p = self.start.point(q);
+        match self.run {
+            Run::Arc { foot, axis, .. } => foot + axis * (p - foot).dot(axis),
+            Run::Line => p,
+        }
+    }
+
+    /// Where segment `s` (its circle `circle`) crosses the axis inside itself, in its order.
+    fn crossings(&self, s: &Segment, circle: Option<&Arc2>) -> Vec<Point2> {
+        let (a, b) = (s.start(), s.end());
+        let Some(g) = circle else {
+            let (ma, mb) = (self.past(a).0, self.past(b).0);
+            if ma.abs() <= self.pad || mb.abs() <= self.pad || (ma > 0.0) == (mb > 0.0) {
+                return Vec::new();
+            }
+            let t = ma / (ma - mb);
+            return vec![Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))];
+        };
+        let (m, _) = self.past(g.centre);
+        let half = ((g.radius - m) * (g.radius + m)).max(0.0).sqrt();
+        if half <= self.pad {
+            return Vec::new();
+        }
+        let d = self.toward;
+        let mut found: Vec<(f64, Point2)> = [half, -half]
+            .into_iter()
+            .filter_map(|h| {
+                let w = (-m * d.0 - h * d.1, -m * d.1 + h * d.0);
+                let on = (fmath::atan2(w.1, w.0) - g.a0).rem_euclid(TAU);
+                let at = if g.sense == Sense::Forward {
+                    on
+                } else {
+                    g.sweep - on
+                };
+                let q = Point2::new(g.centre.x + w.0, g.centre.y + w.1);
+                // an end on the axis to rounding is the crossing
+                let inside = on < g.sweep
+                    && on > 0.0
+                    && [a, b]
+                        .iter()
+                        .all(|&e| self.past(e).0.abs() > self.pad || e.distance(q) > self.zone);
+                inside.then_some((at, q))
+            })
+            .collect();
+        found.sort_by(|x, y| x.0.total_cmp(&y.0));
+        found.into_iter().map(|(_, q)| q).collect()
+    }
+
+    /// The outer loop's items cut at the axis: `items` with their circles, `meets` by vertex
+    /// ([`Bent::meets`]), `at` naming an item.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported::WallsBesideAxis`] where two points on the axis, or one and a vertex short
+    /// of it, are one place to the resolution; the surfaces'.
+    pub(super) fn cut(
+        &self,
+        items: &[(Segment, Option<Arc2>, bool)],
+        meets: &[bool],
+        at: impl Fn(usize) -> super::SegmentRef,
+    ) -> Result<Mitre, MakeError> {
+        let place = self.mitre();
+        let n = items.len();
+        let mut out = Mitre {
+            place,
+            axis: Vec::new(),
+            far: vec![false; n],
+            flat: vec![false; n],
+            cut: BTreeMap::new(),
+        };
+        let on = |j: usize| meets.get(j) == Some(&true);
+        for (i, &(s, circle, run)) in items.iter().enumerate() {
+            let next = (i + 1) % n.max(1);
+            let line = matches!(s, Segment::Line { .. }) && !run;
+            let (a, b) = (self.past(s.start()), self.past(s.end()));
+            if line && (a.1 - b.1).abs() <= self.pad {
+                if let Some(f) = out.flat.get_mut(i) {
+                    *f = true;
+                }
+                continue;
+            }
+            // a free curve lies on one side ([`super::super::mitred::mitres`])
+            let whole = (line || run || circle.is_none()) && on(i) && on(next);
+            if whole {
+                if let Some(f) = out.far.get_mut(i) {
+                    *f = true;
+                }
+                continue;
+            }
+            if run || !(line || circle.is_some()) {
+                continue;
+            }
+            let crossings = self.crossings(&s, circle.as_ref());
+            if crossings.is_empty() {
+                let middle = self.past(s.point_at(0.5)).0;
+                if on(i) && on(next) && middle > 0.0 {
+                    if let Some(f) = out.far.get_mut(i) {
+                        *f = true;
+                    }
+                }
+                continue;
+            }
+            let mut stops = vec![(s.start(), Tip::Vertex(i))];
+            for q in crossings {
+                stops.push((q, Tip::Axis(out.axis.len())));
+                out.axis.push(self.on_axis(q));
+            }
+            stops.push((s.end(), Tip::Vertex(next)));
+            let mut bits = Vec::new();
+            for w in stops.windows(2) {
+                let &[(p, from), (q, to)] = w else { continue };
+                let (segment, part) = match (s, circle) {
+                    (Segment::Arc { .. } | Segment::Circle { .. }, Some(g)) => (
+                        Segment::Arc {
+                            centre: g.centre,
+                            start: p,
+                            end: q,
+                            sense: g.sense,
+                        },
+                        Some(Arc2::between(g.centre, [p, q], g.sense, Some(g.radius))),
+                    ),
+                    _ => (Segment::line(p, q), None),
+                };
+                let far = self.past(segment.point_at(0.5)).0 > 0.0;
+                bits.push(Bit {
+                    segment,
+                    circle: part,
+                    far,
+                    tips: [from, to],
+                    off: [0.0; 2],
+                });
+            }
+            let point = |t: Tip, q: Point2| match t {
+                Tip::Vertex(j) if on(j) => place.point(q),
+                Tip::Vertex(_) => self.start.point(q),
+                Tip::Axis(_) => self.on_axis(q),
+            };
+            // an end's bit shorter than the resolution is that end's vertex
+            for last in [false, true] {
+                let k = if last { bits.len() - 1 } else { 0 };
+                let Some(bit) = bits.get(k).cloned() else {
+                    continue;
+                };
+                let ends = [bit.segment.start(), bit.segment.end()];
+                let [p, q] = [point(bit.tips[0], ends[0]), point(bit.tips[1], ends[1])];
+                let (tip, side) = (bit.tips[usize::from(last)], usize::from(last));
+                let Tip::Vertex(j) = tip else { continue };
+                if bits.len() < 2 || self.longer(p, q) {
+                    continue;
+                }
+                if !on(j) {
+                    return Err(self.beside(self.past(s.end()).0.max(a.0), p.distance(q)));
+                }
+                bits.remove(k);
+                let k = if last { bits.len() - 1 } else { 0 };
+                if let Some(b) = bits.get_mut(k) {
+                    b.tips[side] = tip;
+                    b.off[side] = p.distance(q);
+                }
+            }
+            if bits.iter().all(|b| b.far) {
+                if let Some(f) = out.far.get_mut(i) {
+                    *f = true;
+                }
+                continue;
+            }
+            let sectors = self.sectors(&bits, matches!(s, Segment::Circle { .. }), at(i))?;
+            out.cut.insert(i, CutItem { bits, sectors });
+        }
+        // no two of the bend's points on its axis are one place
+        let vertices: Vec<(Tip, Point3)> = items
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| on(j))
+            .map(|(j, (s, ..))| (Tip::Vertex(j), place.point(s.start())))
+            .collect();
+        let used: Vec<Tip> = out
+            .cut
+            .values()
+            .flat_map(|c| c.bits.iter().flat_map(|b| b.tips))
+            .collect();
+        for (a, &p) in out.axis.iter().enumerate() {
+            if !used.contains(&Tip::Axis(a)) {
+                continue;
+            }
+            let others = out
+                .axis
+                .iter()
+                .enumerate()
+                .filter(|&(b, _)| b > a && used.contains(&Tip::Axis(b)))
+                .map(|(_, &q)| q)
+                .chain(vertices.iter().map(|&(_, q)| q));
+            for q in others {
+                if !self.longer(p, q) {
+                    return Err(self.beside(0.0, p.distance(q)));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The walls the bits short of the axis turn.
+    fn sectors(
+        &self,
+        bits: &[Bit],
+        whole: bool,
+        at: super::SegmentRef,
+    ) -> Result<Vec<Sector>, MakeError> {
+        let Run::Arc { foot, axis, u, .. } = self.run else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (j, b) in bits.iter().enumerate() {
+            if !b.far {
+                groups.push(vec![j]);
+            }
+        }
+        // a circle's two bits about its start turn as one
+        if whole
+            && groups.len() > 1
+            && let (Some(first), Some(last)) = (bits.first(), bits.last())
+            && !first.far
+            && !last.far
+            && let Some(tail) = groups.pop()
+            && let Some(g) = groups.first_mut()
+        {
+            g.splice(0..0, tail);
+        }
+        groups
+            .into_iter()
+            .map(|group| {
+                let (Some(a), Some(b)) = (
+                    group.first().and_then(|&j| bits.get(j)),
+                    group.last().and_then(|&j| bits.get(j)),
+                ) else {
+                    return Err(MakeError::Defect(Defect::Interval));
+                };
+                let ends = [a.segment.start(), b.segment.end()];
+                let surface;
+                let circle = a
+                    .circle
+                    .map(|g| Arc2::between(g.centre, ends, g.sense, Some(g.radius)));
+                let segment = if let Some(g) = circle {
+                    let centre = self.start.point(g.centre) - foot;
+                    let sphere = centre.dot(u).abs() <= self.pad;
+                    surface = if sphere {
+                        let frame = super::Frame::new(foot + axis * centre.dot(axis), axis, u)
+                            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+                        Surface::Sphere(super::Sphere::new(
+                            frame,
+                            Length::from_mm(g.radius),
+                            g.sense,
+                        )?)
+                    } else {
+                        let spindle = Spindle::of(&self.start, &g)?
+                            .ok_or(MakeError::Unsupported(Unsupported::SpindleTorus { at }))?;
+                        super::revolution(spindle.generator, foot, axis)?
+                    };
+                    Segment::Arc {
+                        centre: g.centre,
+                        start: ends[0],
+                        end: ends[1],
+                        sense: g.sense,
+                    }
+                } else {
+                    let foot = [a.segment.start(), a.segment.end()]
+                        .map(|q| self.past(q).0.abs() <= self.pad);
+                    surface = super::wall(
+                        self.run,
+                        (&self.start, false, true),
+                        [&self.start, &self.start],
+                        self.tangent,
+                        (
+                            &a.segment,
+                            None,
+                            None,
+                            Turning::InPlace {
+                                piece: self.piece,
+                                foot,
+                                ends: foot,
+                            },
+                        ),
+                        at,
+                        self.zone,
+                    )?;
+                    a.segment
+                };
+                Ok(Sector {
+                    bits: group,
+                    circle,
+                    segment,
+                    surface,
+                })
+            })
+            .collect()
+    }
+}
+
+/// `off` as the reach of an edge or its use, proved: the two run apart along a line, or stand
+/// apart at one end alone, by no more than that.
+fn reach_of(off: f64) -> Option<Recorded> {
+    let bound = Length::from_mm(off * (1.0 + gamma(16)));
+    (off > 0.0).then_some(())?;
+    Some(Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
+/// What [`Build`] has made of the mitred bends.
+#[derive(Default)]
+pub(super) struct Made {
+    /// By `(arc piece, axis point)`.
+    axis: BTreeMap<(usize, usize), VertexId>,
+    /// By `(section, item, bit)`, a far bit's under its arc piece's first section.
+    bits: BTreeMap<(usize, usize, usize), (EdgeId, Sense)>,
+    /// By `(first piece, item)`.
+    flats: BTreeMap<(usize, usize), FaceId>,
+}
+
+type Uses = Vec<(EdgeId, Sense)>;
+
+fn backward(uses: Uses) -> Uses {
+    uses.into_iter()
+        .rev()
+        .map(|(e, s)| (e, s.reversed()))
+        .collect()
+}
+
+impl Build<'_, '_> {
+    /// The mitred bend one of whose two sections is `k`, by its arc piece.
+    fn mitred_at(&self, k: usize) -> Option<usize> {
+        let k = k % self.plan.sections.len().max(1);
+        let n = self.plan.runs.len();
+        let is = |p: usize| self.plan.mitres.get(p).is_some_and(Option::is_some);
+        let before = if k == 0 {
+            self.plan.closed.then(|| n.saturating_sub(1))
+        } else {
+            Some(k - 1)
+        };
+        Some(k).filter(|&p| is(p)).or(before.filter(|&p| is(p)))
+    }
+
+    fn mitre(&self, p: usize) -> Option<&Mitre> {
+        self.plan.mitres.get(p).and_then(Option::as_ref)
+    }
+
+    /// The outer item `i`'s place in section `k` where it lies past the axis of a mitred bend
+    /// there.
+    pub(super) fn far_place(&self, k: usize, l: usize, i: usize) -> Option<Place> {
+        let m = self.mitre(self.mitred_at(k).filter(|_| l == 0)?)?;
+        (m.far.get(i) == Some(&true)).then_some(m.place)
+    }
+
+    fn tip(&mut self, k: usize, p: usize, tip: Tip) -> Result<VertexId, MakeError> {
+        let a = match tip {
+            Tip::Vertex(j) => return self.vertex(k, 0, j),
+            Tip::Axis(a) => a,
+        };
+        if let Some(&v) = self.past.axis.get(&(p, a)) {
+            return Ok(v);
+        }
+        let at = self
+            .mitre(p)
+            .and_then(|m| m.axis.get(a))
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let v = self.asm.vertex(at)?;
+        self.past.axis.insert((p, a), v);
+        Ok(v)
+    }
+
+    /// Bit `j` of item `i` cut at the axis of arc piece `p`, in section `k`.
+    fn bit(
+        &mut self,
+        k: usize,
+        (p, i, j): (usize, usize, usize),
+    ) -> Result<(EdgeId, Sense), MakeError> {
+        let (bit, mitre) = self
+            .mitre(p)
+            .and_then(|m| Some((m.cut.get(&i)?.bits.get(j)?.clone(), m.place)))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let (k, place) = self.section(if bit.far { p } else { k })?;
+        if let Some(&e) = self.past.bits.get(&(k, i, j)) {
+            return Ok(e);
+        }
+        let place = if bit.far { mitre } else { place };
+        let ends = [self.tip(k, p, bit.tips[0])?, self.tip(k, p, bit.tips[1])?];
+        let reach = reach_of(bit.off[0].max(bit.off[1]));
+        let e = match (&bit.circle, reach) {
+            (None, None) => self.asm.line(ends[0], ends[1])?,
+            (None, reach) => {
+                let [a, b] = [self.asm.point(ends[0])?, self.asm.point(ends[1])?];
+                let along = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
+                let line = Curve::Line(scx_curve::Line::new(a, b - a)?);
+                (
+                    self.asm.edge_within(line, along, ends, reach)?,
+                    Sense::Forward,
+                )
+            }
+            (Some(g), reach) => {
+                let (curve, along) = super::arc_curve(&place, g, None)?;
+                let ends = match g.sense {
+                    Sense::Forward => ends,
+                    Sense::Reversed => [ends[1], ends[0]],
+                };
+                (self.asm.edge_within(curve, along, ends, reach)?, g.sense)
+            }
+        };
+        self.past.bits.insert((k, i, j), e);
+        Ok(e)
+    }
+
+    /// Item `i` in section `k`, its edges in its order: more than one where a mitred bend's
+    /// axis cuts it there.
+    fn chain(&mut self, k: usize, l: usize, i: usize) -> Result<Uses, MakeError> {
+        let cut = self.mitred_at(k).filter(|_| l == 0).and_then(|p| {
+            let c = self.mitre(p)?.cut.get(&i)?;
+            Some((p, c.bits.len()))
+        });
+        match cut {
+            None => Ok(vec![self.rim(k, l, i)?]),
+            Some((p, n)) => (0..n).map(|j| self.bit(k, (p, i, j))).collect(),
+        }
+    }
+
+    /// The wall of the outer item `i` along piece `p` where a mitred bend shapes it, else
+    /// `None`.
+    pub(super) fn past_axis(&mut self, p: usize, i: usize) -> Result<Option<Wall>, MakeError> {
+        if let Some(w) = self.flat(p, i)? {
+            return Ok(Some(w));
+        }
+        if let Some(m) = self.mitre(p) {
+            if m.far.get(i) == Some(&true) {
+                return Ok(Some(Wall::Buried));
+            }
+            let Some(c) = m.cut.get(&i) else {
+                return Ok(None);
+            };
+            let sectors = c.sectors.clone();
+            let mut faces = Vec::with_capacity(sectors.len());
+            for s in &sectors {
+                faces.push(self.sector(p, i, s)?);
+            }
+            return Ok(Some(match faces[..] {
+                [f] => Wall::Face(f),
+                [before, after] => Wall::Split { before, after },
+                _ => Wall::Pieces(faces),
+            }));
+        }
+        let cut = [p, p + 1].into_iter().any(|k| {
+            self.mitred_at(k)
+                .and_then(|b| self.mitre(b))
+                .is_some_and(|m| m.cut.contains_key(&i))
+        });
+        if !cut {
+            return Ok(None);
+        }
+        let surface = self.surface(p, i)?;
+        let mut uses = self.chain(p, 0, i)?;
+        uses.push(self.rail(p, 0, i + 1)?);
+        uses.extend(backward(self.chain(p + 1, 0, i)?));
+        uses.extend(backward(vec![self.rail(p, 0, i)?]));
+        let sides = self.outer_sides()?;
+        Ok(Some(Wall::Face(self.asm.face_between(
+            surface,
+            &[uses],
+            sides,
+        )?)))
+    }
+
+    fn surface(&self, p: usize, i: usize) -> Result<Surface, MakeError> {
+        self.plan
+            .surfaces
+            .get(p)
+            .and_then(|w| w.first())
+            .and_then(|w| w.get(i))
+            .cloned()
+            .flatten()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    fn outer_sides(&self) -> Result<[super::ShellId; 2], MakeError> {
+        self.sides
+            .first()
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    /// The one plane item `i` sweeps along the legs of the mitred bends about piece `p` and
+    /// round them; `None` where the item is not square to such a bend's axis there.
+    fn flat(&mut self, p: usize, i: usize) -> Result<Option<Wall>, MakeError> {
+        let n = self.plan.runs.len();
+        let bend = |q: usize| self.mitre(q).is_some_and(|m| m.flat.get(i) == Some(&true));
+        let back = |q: usize| match q.checked_sub(1) {
+            Some(b) => Some(b),
+            None => self.plan.closed.then(|| n - 1),
+        };
+        let on = |q: usize| {
+            Some(q + 1)
+                .filter(|&q| q < n)
+                .or(self.plan.closed.then_some(0))
+        };
+        let joined = |a: Option<usize>, q: usize| a.filter(|&a| bend(a) || bend(q));
+        let mut first = p;
+        let mut round = false;
+        while let Some(b) = joined(back(first), first) {
+            first = b;
+            if first == p {
+                round = true;
+                break;
+            }
+        }
+        if round {
+            first = 0;
+        }
+        let mut pieces = vec![first];
+        let mut q = first;
+        while let Some(b) = joined(on(q), q) {
+            if b == first {
+                break;
+            }
+            pieces.push(b);
+            q = b;
+        }
+        if pieces.len() < 2 {
+            return Ok(None);
+        }
+        if let Some(&f) = self.past.flats.get(&(first, i)) {
+            return Ok(Some(Wall::Face(f)));
+        }
+        let leg = pieces
+            .iter()
+            .copied()
+            .find(|&q| !bend(q))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let surface = self.surface(leg, i)?;
+        let mut side = |build: &mut Self, j: usize| {
+            let mut uses = Vec::with_capacity(pieces.len());
+            for &q in &pieces {
+                if !build.on_axis(q, 0, j) {
+                    uses.push(build.rail(q, 0, j)?);
+                }
+            }
+            Ok::<_, MakeError>(uses)
+        };
+        let (up, down) = (side(self, i + 1)?, backward(side(self, i)?));
+        let loops = if round {
+            // round a closed path a ring each side, the wider first
+            let mut rings = vec![up, down];
+            let area = |uses: &Uses| self.enclosed(uses, &surface).abs();
+            rings.sort_by(|a, b| area(b).total_cmp(&area(a)));
+            rings
+        } else {
+            let mut uses = self.chain(first, 0, i)?;
+            uses.extend(up);
+            uses.extend(backward(self.chain(q + 1, 0, i)?));
+            uses.extend(down);
+            vec![uses]
+        };
+        let sides = self.outer_sides()?;
+        let f = self.asm.face_between(surface, &loops, sides)?;
+        self.past.flats.insert((first, i), f);
+        Ok(Some(Wall::Face(f)))
+    }
+
+    /// The area a ring of rails in a plane encloses: its chords' polygon and each arc's piece
+    /// past its chord.
+    fn enclosed(&self, uses: &Uses, plane: &Surface) -> f64 {
+        let Surface::Plane(plane) = plane else {
+            return 0.0;
+        };
+        let normal = plane.frame().z().as_vec();
+        let mut sum = 0.0;
+        let mut from = None;
+        for &(e, s) in uses {
+            let Some((curve, along)) = self.asm.curve(e) else {
+                continue;
+            };
+            let [a, b] = [along.min(), along.max()].map(|t| curve.point(t));
+            let [a, b] = if s == Sense::Forward { [a, b] } else { [b, a] };
+            let o: Point3 = *from.get_or_insert(a);
+            sum += 0.5 * (a - o).cross(b - o).dot(normal);
+            if let Curve::Circle(c) = curve {
+                let t = along.max() - along.min();
+                let r = c.radius().mm();
+                let way = c.frame().z().as_vec().dot(normal).signum() * s.sign();
+                sum += way * 0.5 * r * r * (t - fmath::sin(t));
+            }
+        }
+        sum
+    }
+
+    /// One turned wall of a cut item ([`Sector`]), its loop as [`Build::wall`]'s.
+    fn sector(&mut self, p: usize, i: usize, s: &Sector) -> Result<FaceId, MakeError> {
+        let bits: Vec<Bit> = {
+            let all = self
+                .mitre(p)
+                .and_then(|m| m.cut.get(&i))
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            s.bits
+                .iter()
+                .filter_map(|&j| all.bits.get(j).cloned())
+                .collect()
+        };
+        let (Some(a), Some(b)) = (bits.first().cloned(), bits.last().cloned()) else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let row = |build: &mut Self, k: usize| {
+            s.bits
+                .iter()
+                .map(|&j| build.bit(k, (p, i, j)))
+                .collect::<Result<Uses, MakeError>>()
+        };
+        let (bottom, top) = (row(self, p)?, row(self, p + 1)?);
+        let pole = !matches!(s.surface, Surface::Plane(_));
+        // the side at one end: a rail, or where the end is on the axis a collapsed edge there
+        let mut side = |build: &mut Self, tip: Tip| {
+            if let Tip::Vertex(j) = tip
+                && !build.on_axis(p, 0, j)
+            {
+                let (e, sense) = build.rail(p, 0, j)?;
+                return Ok::<_, MakeError>((e, Some(sense)));
+            }
+            let v = build.tip(p, p, tip)?;
+            Ok((build.asm.collapsed(v)?, None))
+        };
+        let (start, end) = (side(self, a.tips[0])?, side(self, b.tips[1])?);
+        let sides = self.outer_sides()?;
+        let off = [a.off[0], b.off[1]];
+        let by_hand = matches!(s.surface, Surface::Procedural(_))
+            || (matches!(s.surface, Surface::Cone(_)) && off != [0.0; 2]);
+        if !by_hand {
+            let mut uses = bottom;
+            let mut push =
+                |uses: &mut Uses, (e, sense): (EdgeId, Option<Sense>), way: Sense| match sense {
+                    Some(s) if way == Sense::Forward => uses.push((e, s)),
+                    Some(s) => uses.push((e, s.reversed())),
+                    None if pole => uses.push((e, Sense::Forward)),
+                    None => {}
+                };
+            push(&mut uses, end, Sense::Forward);
+            uses.extend(backward(top));
+            push(&mut uses, start, Sense::Reversed);
+            return self.asm.face_between(s.surface.clone(), &[uses], sides);
+        }
+        let Some(Run::Arc {
+            foot, axis, angle, ..
+        }) = self.plan.runs.get(p).copied()
+        else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let (_, place) = self.section(p)?;
+        let defect = |e| MakeError::Defect(Defect::Curve(e));
+        let interval = |a, b| Extent1d::new(a, b).ok_or(MakeError::Defect(Defect::Interval));
+        let arcs = Arcs::turn(1.0);
+        let end_u = arcs.parameter(angle);
+        let spindle = match &s.circle {
+            Some(g) => Spindle::of(&place, g)?.map(|sp| (sp, *g)),
+            None => None,
+        };
+        // the wall's `v` at the segment's start and end
+        let v = match (&spindle, &s.surface) {
+            (Some((sp, _)), _) => {
+                let d = sp.generator.domain();
+                [d.max(), d.min()]
+            }
+            (None, Surface::Cone(c)) => {
+                let apex = c.pole().v;
+                let o = c.frame().origin();
+                [s.segment.start(), s.segment.end()].map(|q| {
+                    let w = place.point(q) - foot;
+                    if (w - axis * w.dot(axis)).length() <= self.plan.zone {
+                        apex
+                    } else {
+                        (place.point(q) - o).dot(axis)
+                    }
+                })
+            }
+            _ => return Err(MakeError::Defect(Defect::Interval)),
+        };
+        let unit = interval(0.0, 1.0)?;
+        let with = |mut u: EdgeUse, off: f64| {
+            u.bound = reach_of(off).map(Arc::new);
+            u
+        };
+        let rim = |(e, sense): (EdgeId, Sense), bit: &Bit, u: f64, way: Sense| {
+            let (curve, over) = match (&spindle, &bit.circle) {
+                (Some((sp, whole)), Some(g)) => {
+                    // the bit's own angles start this far on along the wall's circle
+                    let on = (g.a0 - whole.a0).rem_euclid(TAU);
+                    let on = if TAU - on <= 1e-9 { 0.0 } else { on };
+                    let line = AngleLine2::new(
+                        sp.arcs,
+                        AngleAxis::V,
+                        sp.sense.sign() * on,
+                        sp.sense,
+                        u,
+                        0.0,
+                    )
+                    .map_err(defect)?;
+                    (Curve2::AngleLine(line), interval(0.0, g.sweep)?)
+                }
+                _ => {
+                    let [from, to] = if sense == Sense::Forward {
+                        v
+                    } else {
+                        [v[1], v[0]]
+                    };
+                    let line = Line2::new(Point2::new(u, from), Vec2::new(0.0, to - from))
+                        .map_err(defect)?;
+                    (Curve2::Line(line), unit)
+                }
+            };
+            let sense = if way == Sense::Forward {
+                sense
+            } else {
+                sense.reversed()
+            };
+            let off = if bit.circle.is_some() {
+                0.0
+            } else {
+                bit.off[0].max(bit.off[1])
+            };
+            Ok::<_, MakeError>(with(
+                EdgeUse::new(
+                    e,
+                    sense,
+                    UseGeom::Pcurve {
+                        curve,
+                        interval: over,
+                    },
+                ),
+                off,
+            ))
+        };
+        let rail = |(e, sense): (EdgeId, Option<Sense>), v: f64, off: f64, way: Sense| {
+            let Some(sense) = sense else {
+                let (from, d) = match way {
+                    Sense::Forward => (0.0, end_u),
+                    Sense::Reversed => (end_u, -end_u),
+                };
+                let line = Line2::new(Point2::new(from, v), Vec2::new(d, 0.0)).map_err(defect)?;
+                return Ok(with(
+                    EdgeUse::new(
+                        e,
+                        Sense::Forward,
+                        UseGeom::Pcurve {
+                            curve: Curve2::Line(line),
+                            interval: unit,
+                        },
+                    ),
+                    off,
+                ));
+            };
+            let line =
+                AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, v, 0.0).map_err(defect)?;
+            Ok::<_, MakeError>(EdgeUse::new(
+                e,
+                if way == Sense::Forward {
+                    sense
+                } else {
+                    sense.reversed()
+                },
+                UseGeom::Pcurve {
+                    curve: Curve2::AngleLine(line),
+                    interval: interval(0.0, angle)?,
+                },
+            ))
+        };
+        let mut uses = Vec::with_capacity(6);
+        for (&e, bit) in bottom.iter().zip(&bits) {
+            uses.push(rim(e, bit, 0.0, Sense::Forward)?);
+        }
+        uses.push(rail(end, v[1], off[1], Sense::Forward)?);
+        for (&e, bit) in top.iter().zip(&bits).rev() {
+            uses.push(rim(e, bit, end_u, Sense::Reversed)?);
+        }
+        uses.push(rail(start, v[0], off[0], Sense::Reversed)?);
+        self.asm
+            .face_records_between(s.surface.clone(), vec![LoopRecord::new(uses)], sides)
+    }
+}

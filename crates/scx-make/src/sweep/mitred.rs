@@ -11,26 +11,73 @@
 //! profile past it is swept along the two legs alone, met on the plane through the axis that
 //! halves the turn, and the part short of it as before.
 //!
-//! The parts are the near side's two legs and its sector, and the far side's two mitred legs as
-//! one body. They meet face to face, on the sector's two caps and on the plane of the axis along
-//! each leg, and nowhere run beside each other: the legs' walls past the axis, `e (1 - cos T)`
-//! apart at the bend's ends, are cut on the halving plane before anything is united. A leg
-//! between two such bends is parted between them past both mitres.
+//! The walls module writes the boundary at once (`walls::past_axis`): nothing thinner than the
+//! resolution is made on the way and nothing is united, so the reach `e` itself sets no limit
+//! but its own rounding.
 
-use scx_brep::op::Cx;
 use scx_num::certified::gamma;
 use scx_num::fmath;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
-use super::bent::{Bend, Cut, Placed, cut_at_axis, named_walls, side_joins, station};
-use super::cornered::Part;
-use super::walls::{self, SweepFaces};
-use crate::error::{Defect, MakeError};
+use super::walls;
 use crate::frames::{Path, Piece};
-use crate::revolve::{Lens, Turn, revolve_joined_lens};
-use crate::{Made, extrude::Arcs};
+
+/// A bend's axis as the profile carried to its start sees it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Seen {
+    pub(super) radius: f64,
+    /// The profile's farthest reach toward the axis, from the path.
+    pub(super) reach: f64,
+    /// The direction in the profile's plane from the path toward the axis.
+    pub(super) toward: (f64, f64),
+    /// The magnitudes the reach past the axis is made of (the arc's centre's and start's
+    /// distances from the origin, the radius and the reach).
+    pub(super) scale: f64,
+}
+
+impl Seen {
+    /// The axis of `piece`, an arc, from the profile's axes `(ex, ey)` where the path brings it
+    /// there, `outer` its outer loop; `None` for any other piece or an arc of no radius.
+    pub(super) fn of(
+        piece: &Piece,
+        (ex, ey): (Vec3, Vec3),
+        outer: &[Segment],
+        zone: f64,
+    ) -> Option<Self> {
+        let Piece::Arc {
+            centre,
+            axis,
+            start,
+            ..
+        } = *piece
+        else {
+            return None;
+        };
+        let a = axis.as_vec();
+        let d = start - centre;
+        let radial = d - a * a.dot(d);
+        let radius = radial.length();
+        let u = radial.normalized()?.as_vec() * -1.0;
+        let toward = (u.dot(ex), u.dot(ey));
+        let reach = walls::reach(outer, toward, zone);
+        Some(Self {
+            radius,
+            reach,
+            toward,
+            scale: (centre - Point3::ORIGIN).length()
+                + (start - Point3::ORIGIN).length()
+                + radius
+                + reach.abs(),
+        })
+    }
+
+    /// The rounding of a distance from the axis.
+    pub(super) fn pad(&self) -> f64 {
+        gamma(16) * self.scale
+    }
+}
 
 /// Whether the profile whose stored loop `outer` winds counter-clockwise is, past the line
 /// `q . d = at` (`d` a unit direction in its plane), one stretch from that line at every height
@@ -86,17 +133,18 @@ pub(super) fn one_stretch(outer: &[Segment], d: (f64, f64), at: f64, pad: f64) -
     })
 }
 
-/// How long the legs' mitre is past each bend's axis, `e tan(turn / 2)`, for the bends this
-/// module sweeps (module docs), `None` for any other: a turn under a half one between two lines
-/// joined to it smoothly, the profile past the axis by over the zone (the far side's bodies are
-/// that thick), [`one_stretch`] there at every height and no hole of it reaching there, and the
-/// legs longer than their mitres by over the zone. The mitre's own length may be under the zone:
-/// no edge of the body is that long. A free curve that crosses the axis is not taken: its legs'
-/// walls are nets, which the join of the two sides leaves parted along the axis.
+/// How long the legs' mitre is past each bend's axis, `e tan(turn / 2)`, for the bends whose
+/// legs are mitred there (module docs), `None` for any other. Such a bend turns by under a half
+/// turn between two lines joined to it smoothly; the profile reaches past its axis by more than
+/// rounding, there as [`one_stretch`] at every height with no hole reaching the axis; and each
+/// leg is longer than its mitres, those at both its ends, by over the resolution. A leg as long
+/// as its mitres, or longer by no more than that, is not taken: the wall left on it past the
+/// axis would be a face no wider than the resolution. A free curve that crosses the axis is not
+/// taken either.
 pub(super) fn mitres(
     profile: &Region,
     path: &Path,
-    bends: &[Option<Bend>],
+    bends: &[Option<Seen>],
     closed: bool,
     zone: f64,
 ) -> Vec<Option<f64>> {
@@ -113,7 +161,7 @@ pub(super) fn mitres(
         .map(|(i, b)| {
             let b = b.as_ref()?;
             let past = b.reach - b.radius;
-            let pad = gamma(16) * b.scale;
+            let pad = b.pad();
             let &(Piece::Arc { angle, .. }, corner) = joints.get(i)? else {
                 return None;
             };
@@ -122,17 +170,17 @@ pub(super) fn mitres(
             line(after)?;
             let corners = corner || joints.get(after?)?.1;
             let t = angle.abs();
-            if past - pad <= zone || corners || t >= core::f64::consts::PI || before == after {
+            if past <= pad || corners || t >= core::f64::consts::PI || before == after {
                 return None;
             }
+            // a vertex nearer the axis than this turns through no more than the resolution
+            let close = zone / t;
             let short = profile
                 .holes()
                 .iter()
-                .all(|h| walls::reach(h.segments(), b.toward, zone) <= b.radius + pad);
-            let parted = outer
-                .iter()
-                .any(|s| s.is_general() && crosses(s, b.toward, b.radius));
-            (short && !parted && one_stretch(outer, b.toward, b.radius, pad))
+                .all(|h| walls::reach(h.segments(), b.toward, zone) < b.radius - close);
+            let held = outer.iter().all(|s| holds(s, b, (close, pad), t, zone));
+            (short && held && one_stretch(outer, b.toward, b.radius, pad))
                 .then(|| past * fmath::tan(0.5 * t))
         })
         .collect();
@@ -163,40 +211,26 @@ pub(super) fn mitres(
     out
 }
 
-/// How far, at the most, the two legs' walls past the axis of bend `i` leave each other's plane:
-/// each is as long as its leg less the leg's mitres (`mitres`), and they turn by the bend. Within
-/// the resolution the two are one face to it, and the body's own edges between them are lost.
-pub(super) fn stand_apart(i: usize, path: &Path, mitres: &[Option<f64>], closed: bool) -> f64 {
-    let joints: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    let n = joints.len();
-    let at = |i: Option<usize>| {
-        i.and_then(|i| mitres.get(i).copied().flatten())
-            .unwrap_or(0.0)
-    };
-    let turn = match joints.get(i) {
-        Some(Piece::Arc { angle, .. }) => angle.abs().min(core::f64::consts::FRAC_PI_2),
-        _ => 0.0,
-    };
-    let [before, after] = legs(i, n, closed);
-    [before, after]
-        .into_iter()
-        .flatten()
-        .filter_map(|j| match joints.get(j)? {
-            Piece::Line { from, to } => {
-                let [a, b] = legs(j, n, closed);
-                Some(from.distance(*to) - at(a) - at(b))
-            }
-            _ => None,
-        })
-        .fold(0.0, f64::max)
-        * fmath::sin(turn)
-}
-
-/// Whether the free curve `s` may lie on both sides of the line `q . d = at`: its controls do.
-fn crosses(s: &Segment, d: (f64, f64), at: f64) -> bool {
-    let d = scx_num::vector2d::Vec2::new(d.0, d.1);
-    let (lo, hi) = walls::extent_along(core::slice::from_ref(s), d);
-    lo < at && at < hi
+/// Whether the walls can hold segment `s` of the outer loop at a mitred bend of turn `t`: a free
+/// curve lies past the axis or short of it by over `close`, whole; an arc that dips past the axis
+/// or short of it does so over more than the resolution; and a vertex short of the axis by at most
+/// `close`, which takes the place its legs' lines meet in, is within the resolution of it.
+fn holds(s: &Segment, b: &Seen, (close, pad): (f64, f64), t: f64, zone: f64) -> bool {
+    let d = scx_num::vector2d::Vec2::new(b.toward.0, b.toward.1);
+    if s.is_general() {
+        let (lo, hi) = walls::extent_along(core::slice::from_ref(s), d);
+        return hi < b.radius - close || lo >= b.radius - pad;
+    }
+    let q = s.start();
+    let short = b.radius - (q.x * d.x + q.y * d.y);
+    if short > pad && short <= close && short * fmath::tan(0.5 * t) > zone {
+        return false;
+    }
+    walls::arc2(s).is_none_or(|g| {
+        let m = g.centre.x * d.x + g.centre.y * d.y - b.radius;
+        let half = ((g.radius - m) * (g.radius + m)).max(0.0).sqrt();
+        half == 0.0 || 2.0 * half > zone
+    })
 }
 
 /// Whether a line of `outer` slanted to the axis `q . d = at` crosses it and runs on past it by
@@ -233,168 +267,4 @@ pub(super) fn legs(i: usize, n: usize, closed: bool) -> [Option<usize>; 2] {
     } else {
         [i.checked_sub(1), Some(i + 1).filter(|&j| j < n)]
     }
-}
-
-/// Where the two bends at the ends of a leg `length` long part it, from its start: midway
-/// between their mitres `[first, second]`. A leg with one bend is that bend's whole.
-fn parted(length: f64, [first, second]: [Option<f64>; 2]) -> Option<f64> {
-    let (a, b) = (first?, second?);
-    Some(a + 0.5 * (length - a - b))
-}
-
-/// The parts of the bend `bend` (module docs) and of its two legs, or of their stretches
-/// nearer it than the next such bend, in the order they join.
-///
-/// # Errors
-///
-/// The cut's, the walls' and the revolution's.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn parts(
-    profile: &Region,
-    joins: &[Vec<bool>],
-    plane: &Frame,
-    path: &Path,
-    (bend, mitres): (&Bend, &[Option<f64>]),
-    basis: &mut Option<scx_num::cert::Basis>,
-    cx: &mut Cx<'_>,
-) -> Result<Vec<Part>, MakeError> {
-    let res = cx.doc.resolution();
-    let gap = || MakeError::Defect(Defect::Interval);
-    let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
-    let (n, closed) = (joints.len(), path.is_closed(res));
-    let i = bend.piece;
-    let [Some(before), Some(after)] = legs(i, n, closed) else {
-        return Err(gap());
-    };
-    let Placed {
-        frame,
-        turn,
-        region,
-    } = super::bent::placed(profile, plane, path, bend, res)?;
-    let (centre, k) = (frame.origin(), frame.y().as_vec());
-    // Each leg along its own direction, its part of the path moved onto the axis: its ends there,
-    // the end away from the bend first.
-    let leg = |j: usize, first: bool| -> Result<(Vec3, Point3, [bool; 2]), MakeError> {
-        let Some(&(Piece::Line { from, to }, f)) = joints.get(j) else {
-            return Err(gap());
-        };
-        let length = from.distance(to);
-        let at = |i: usize| mitres.get(i).copied().flatten();
-        let ends = |i: usize| legs(i, n, closed);
-        let [near, far] = [(j + n - 1) % n, (j + 1) % n];
-        let shared = parted(
-            length,
-            [
-                at(near).filter(|_| ends(near)[1] == Some(j)),
-                at(far).filter(|_| ends(far)[0] == Some(j)),
-            ],
-        );
-        let whole = shared.is_none();
-        let caps = [
-            whole && first && j == 0 && !closed,
-            whole && !first && j + 1 == n && !closed,
-        ];
-        let t = station(path, f)?.tangent.as_vec();
-        // the leg's own end away from the bend, so its cap is where the path has it
-        let end = match shared {
-            None if first => from,
-            None => to,
-            Some(s) => from + t * s,
-        };
-        Ok((t, end + k.cross(t) * bend.radius, caps))
-    };
-    let (t1, from, [starts, _]) = leg(before, true)?;
-    let (t2, to, [_, ends]) = leg(after, false)?;
-    let square =
-        |at, t: Vec3| Frame::new(at, t, k.cross(t)).ok_or(MakeError::Defect(Defect::PlaneFrame));
-    let mut out = Vec::new();
-    // `made`, a sweep of the cut's piece `cut` along the pieces `along`, as a part.
-    let mut take = |made: Made<SweepFaces>, cut: &Cut, along: &[usize]| {
-        let loose = along
-            .iter()
-            .zip(&made.faces.walls)
-            .map(|(&p, w)| Ok((p, named_walls(profile, &cut.sources, w)?)))
-            .collect::<Result<Vec<_>, MakeError>>()?;
-        out.push(Part {
-            body: made.body,
-            walls: Vec::new(),
-            start: if starts && along.first() == Some(&before) {
-                made.faces.start
-            } else {
-                Vec::new()
-            },
-            end: if ends && along.last() == Some(&after) {
-                made.faces.end
-            } else {
-                Vec::new()
-            },
-            loose,
-            at_corners: Vec::new(),
-            warnings: made.faces.warnings,
-        });
-        Ok::<_, MakeError>(())
-    };
-    let near = cut_at_axis(&region, true, bend, profile, cx)?;
-    for cut in &near {
-        if cut.basis.is_some() {
-            *basis = cut.basis;
-        }
-        let joins = side_joins(profile, joins, &cut.region, &cut.sources);
-        let straight = |a, b| path.alike(&[Piece::Line { from: a, to: b }], res);
-        let leg = walls::build(
-            &cut.region,
-            &joins,
-            &square(from, t1)?,
-            &straight(from, centre)?,
-            *cx.doc,
-        )?;
-        take(leg, cut, &[before])?;
-        let sector = revolve_joined_lens(
-            &cut.region,
-            &joins,
-            &frame,
-            Turn::Partial {
-                from: 0.0,
-                to: turn,
-            },
-            (Arcs::Join, Lens::Horn),
-            cx,
-        )?;
-        let sector = Made {
-            body: sector.body,
-            faces: SweepFaces {
-                start: Vec::new(),
-                end: Vec::new(),
-                walls: vec![sector.faces.walls],
-                corners: Vec::new(),
-                basis: None,
-                warnings: Vec::new(),
-            },
-        };
-        take(sector, cut, &[i])?;
-        let leg = walls::build(
-            &cut.region,
-            &joins,
-            &square(centre, t2)?,
-            &straight(centre, to)?,
-            *cx.doc,
-        )?;
-        take(leg, cut, &[after])?;
-    }
-    let mitred = path.alike(
-        &[
-            Piece::Line { from, to: centre },
-            Piece::Line { from: centre, to },
-        ],
-        res,
-    )?;
-    for cut in &cut_at_axis(&region, false, bend, profile, cx)? {
-        if cut.basis.is_some() {
-            *basis = cut.basis;
-        }
-        let joins = side_joins(profile, joins, &cut.region, &cut.sources);
-        let legs = walls::build(&cut.region, &joins, &square(from, t1)?, &mitred, *cx.doc)?;
-        take(legs, cut, &[before, after])?;
-    }
-    Ok(out)
 }

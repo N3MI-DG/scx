@@ -96,6 +96,15 @@ pub(super) struct Bend {
 }
 
 impl Bend {
+    fn seen(&self) -> mitred::Seen {
+        mitred::Seen {
+            radius: self.radius,
+            reach: self.reach,
+            toward: self.toward,
+            scale: self.scale,
+        }
+    }
+
     /// PF3400: whether a lone bend's ([`super::walls::Cap::Lone`]) profile reaches past its
     /// axis by less than the zone (its band, [`super::walls::band`]) but past the rounding,
     /// through a segment other than a line that crosses the axis (a circle's lens past it).
@@ -161,44 +170,36 @@ fn reached(
     zone: f64,
     closed: bool,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
-    Ok(bends_reached(profile, plane, path, zone, (closed, false))?.0)
+    Ok(bends_reached(profile, plane, path, zone, closed)?.0)
 }
 
 /// The bends reached and, by piece, the length of the legs' mitre at each ([`bends_reached`]).
 type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
 
-/// [`reached`], and how long the legs' mitre past each one's axis is where the legs are mitred
-/// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is
-/// reached also where the walls' band would
-/// turn the profile's vertex in place (row `PF6903`: at a large radius the band is wider than the
-/// sweep's own faces can hold). `mitred` is false for a smooth run
-/// of a path with corners (module `cornered`), which keeps its bends' sides: mitred, one such
-/// section came out with a gap within the zone recorded as closed over its whole area, for a
-/// reason not traced yet (row `PF5371`).
+/// [`reached`], and how long the legs' mitre past each bend's axis is where the legs are mitred
+/// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is not
+/// reached: the walls hold it, with the stretch it is in.
 fn bends_reached(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     zone: f64,
-    (closed, mitred): (bool, bool),
+    closed: bool,
 ) -> Result<Reached, MakeError> {
     let capped = super::walls::capped(path, closed, zone, lever(profile));
     let axes = axes(profile, plane, path, zone, &capped)?;
-    let mitres = if mitred {
-        mitred::mitres(profile, path, &axes, closed, zone)
-    } else {
-        vec![None; axes.len()]
-    };
+    let seen: Vec<_> = axes.iter().map(|b| b.as_ref().map(Bend::seen)).collect();
+    let mitres = mitred::mitres(profile, path, &seen, closed, zone);
     let bends = axes
         .into_iter()
         .zip(&mitres)
         .map(|(b, mitre)| {
             b.filter(|b| {
                 let cap = capped.get(b.piece).is_some_and(|c| c.any());
-                super::walls::past_band(b.radius - b.reach, b.near.past, cap)
-                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
-                        && b.lens_under_zone(profile, zone))
-                    || mitre.is_some()
+                mitre.is_none()
+                    && (super::walls::past_band(b.radius - b.reach, b.near.past, cap)
+                        || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
+                            && b.lens_under_zone(profile, zone)))
             })
         })
         .collect();
@@ -312,7 +313,7 @@ pub(super) fn takes(
     plane: &Frame,
     path: &Path,
     zone: f64,
-    (closed, mitred): (bool, bool),
+    closed: bool,
 ) -> Result<bool, MakeError> {
     let pieces: Vec<(Piece, bool)> = path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
     if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
@@ -337,8 +338,8 @@ pub(super) fn takes(
     {
         return Ok(false);
     }
-    let (bends, _) = bends_reached(profile, plane, path, zone, (closed, mitred))?;
-    refuse_slants_in_place(profile, plane, path, &bends, closed, zone)?;
+    let (bends, mitres) = bends_reached(profile, plane, path, zone, closed)?;
+    refuse_slants_in_place(profile, plane, path, (&bends, &mitres), closed, zone)?;
     if bends.iter().all(Option::is_none) {
         return Ok(false);
     }
@@ -1796,7 +1797,7 @@ fn refuse_slants_in_place(
     profile: &Region,
     plane: &Frame,
     path: &Path,
-    reached: &[Option<Bend>],
+    (reached, mitres): (&[Option<Bend>], &[Option<f64>]),
     closed: bool,
     zone: f64,
 ) -> Result<(), MakeError> {
@@ -1811,6 +1812,9 @@ fn refuse_slants_in_place(
         let (Some(b), None, Some(Piece::Arc { angle, .. })) = (b, at, joints.get(i)) else {
             continue;
         };
+        if mitres.get(i).copied().flatten().is_some() {
+            continue;
+        }
         let [before, after] = mitred::legs(i, joints.len(), closed);
         let (past, pad) = (b.reach - b.radius, gamma(16) * b.scale);
         if past > pad
@@ -1854,11 +1858,9 @@ fn beside(past: f64, angle: f64) -> f64 {
 /// walls by the reach at least, over the zone here: [`super::walls::band`].)
 ///
 /// Where the legs are mitred past the axis ([`mitred::mitres`], row `PF5371`) their walls are
-/// never beside each other. Only where both legs are so short past their mitres that each wall
-/// lies in the other's plane to the resolution ([`mitred::stand_apart`]) is the bend refused.
+/// never beside each other, and the bend is not reached.
 fn refuse_walls_beside(
     bends: &[Option<Bend>],
-    (mitres, path): (&[Option<f64>], &Path),
     joints: &[(Piece, f64)],
     closed: bool,
     zone: f64,
@@ -1873,17 +1875,6 @@ fn refuse_walls_beside(
             continue;
         };
         let past = b.reach - b.radius;
-        if mitres.get(i).copied().flatten().is_some() {
-            let apart = mitred::stand_apart(i, path, mitres, closed);
-            if apart <= zone {
-                return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
-                    piece: b.piece,
-                    reach: past,
-                    apart,
-                }));
-            }
-            continue;
-        }
         let [before, after] = mitred::legs(i, n, closed);
         if !(line(before) && line(after)) || angle.abs() >= FRAC_PI_2 {
             continue;
@@ -1913,17 +1904,13 @@ pub(super) fn plain(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
-    (buried, mitred): (bool, bool),
+    buried: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
     let closed = path.is_closed(res);
-    let (bends, mut mitres) = bends_reached(profile, plane, path, zone, (closed, mitred))?;
-    // a bend the walls turn in place is no mitre's
-    for (m, b) in mitres.iter_mut().zip(&bends) {
-        *m = m.filter(|_| b.is_some());
-    }
+    let (bends, _) = bends_reached(profile, plane, path, zone, closed)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = joints.len();
     let (x, z) = (plane.x().as_vec(), plane.z().as_vec());
@@ -1931,33 +1918,13 @@ pub(super) fn plain(
     // stretch lead (SolidCraft's `swept_run`), each part ranked: 0 a stretch, 1 a bend's side
     // nearer the path, 2 its other side
     refuse_curves_round_bends_in_a_row(profile, &bends, &joints, zone)?;
-    refuse_walls_beside(&bends, (&mitres, path), &joints, closed, zone)?;
-    // the legs of a mitred bend are swept with it (`mitred`)
-    let mut leg = vec![false; n];
-    for i in (0..n).filter(|&i| mitres.get(i).copied().flatten().is_some()) {
-        for j in mitred::legs(i, n, closed).into_iter().flatten() {
-            if let Some(l) = leg.get_mut(j) {
-                *l = true;
-            }
-        }
-    }
+    refuse_walls_beside(&bends, &joints, closed, zone)?;
     let mut groups: Vec<Vec<(u8, Part)>> = Vec::new();
     let mut lead: Vec<(u8, Part)> = Vec::new();
     let mut basis = None;
     let mut removed = Vec::new();
     let mut i = 0;
     while i < n {
-        if leg.get(i) == Some(&true) {
-            i += 1;
-            continue;
-        }
-        if let (Some(Some(bend)), Some(Some(_))) = (bends.get(i), mitres.get(i)) {
-            let parts =
-                mitred::parts(profile, joins, plane, path, (bend, &mitres), &mut basis, cx)?;
-            groups.push(parts.into_iter().map(|p| (0, p)).collect());
-            i += 1;
-            continue;
-        }
         if let Some(Some(bend)) = bends.get(i) {
             // the reached bends after it about its axis turn with it as one: their sides
             // continue each other's surfaces, no union between them
@@ -1980,12 +1947,7 @@ pub(super) fn plain(
             i = through + 1;
             continue;
         }
-        let j = i + bends
-            .iter()
-            .zip(&leg)
-            .skip(i)
-            .take_while(|(b, leg)| b.is_none() && !**leg)
-            .count();
+        let j = i + bends.iter().skip(i).take_while(|b| b.is_none()).count();
         let pieces: Vec<Piece> = joints
             .get(i..j)
             .unwrap_or_default()
@@ -2092,9 +2054,8 @@ pub(super) fn plain(
     }
     let by_sides = bends
         .iter()
-        .zip(&leg)
         .enumerate()
-        .filter(|(_, (b, leg))| b.is_some() || **leg)
+        .filter(|(_, b)| b.is_some())
         .map(|(piece, _)| piece);
     for piece in by_sides {
         let sides: Vec<Vec<Vec<Option<Wall>>>> = whole

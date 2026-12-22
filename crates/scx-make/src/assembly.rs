@@ -375,6 +375,14 @@ impl<'d> Assembly<'d> {
     }
 
     /// Where the vertex `v` is.
+    /// Edge `e`'s curve and interval, if it has one.
+    pub(crate) fn curve(&self, e: EdgeId) -> Option<(&Curve, Extent1d)> {
+        match self.draft.edge(e)?.shape()? {
+            EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+            EdgeShape::Collapsed => None,
+        }
+    }
+
     pub(crate) fn point(&self, v: VertexId) -> Result<Point3, MakeError> {
         self.draft
             .vertex(v)
