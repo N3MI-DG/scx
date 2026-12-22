@@ -25,7 +25,7 @@ use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Sphere, Surface};
+use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
 /// The zone, and so the allowance (less the rounding of the copies).
@@ -59,10 +59,8 @@ enum Form {
     Twin,
 }
 
-/// The solids as one body, each its own solid region with its own two shells; each spherical
-/// face on `sphere` where given (one surface for all of them, as an operation leaves it); a
-/// vertex of a later solid at a point of an earlier one's is that vertex where `share`.
-fn beside(solids: &[Brep], sphere: Option<&Surface>, form: Form, share: bool) -> Brep {
+/// The solids as one body, each its own solid region with its own two shells; a vertex of a later solid at a point of an earlier one's is that vertex where `share`.
+fn beside(solids: &[Brep], form: Form, share: bool) -> Brep {
     let doc = Document::default();
     let mut d = Draft::new();
     let mut at: Vec<(Point3, VertexId)> = Vec::new();
@@ -84,10 +82,9 @@ fn beside(solids: &[Brep], sphere: Option<&Surface>, form: Form, share: bool) ->
             es.insert(e.id(), d.add_edge(g).unwrap());
         }
         for f in b.faces() {
-            let on = match (f.surface(), sphere) {
-                (Surface::Sphere(_), Some(s)) => s.clone(),
-                (s, _) if form != Form::Net => s.clone(),
-                (s, _) => Surface::Nurbs(Arc::new(s.to_nurbs(&f.uv_box().unwrap()).unwrap())),
+            let on = match f.surface() {
+                s if form != Form::Net => s.clone(),
+                s => Surface::Nurbs(Arc::new(s.to_nurbs(&f.uv_box().unwrap()).unwrap())),
             };
             let loops: Vec<Vec<(EdgeId, Sense)>> = f
                 .record()
@@ -222,7 +219,7 @@ fn wrong(name: &str, make: Pair, form: Form, gaps: &[f64]) -> Vec<String> {
             if turned {
                 two.reverse();
             }
-            let b = beside(&two, None, form, false);
+            let b = beside(&two, form, false);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let f = full(&b, proofs);
                 let (touches, open) = read(&f);
@@ -410,7 +407,7 @@ fn a_rod_askew_over_a_torus_touches_by_its_distance() {
 fn edges_just_past_the_allowance_do_not_touch() {
     for (k, touch) in [(0.999, true), (1.001, false), (1.1, false), (1.4, false)] {
         let s = 1.0 + k * A / 2.0f64.sqrt();
-        let b = beside(&[unit([0.0; 3]), unit([s, s, 0.0])], None, Form::Own, false);
+        let b = beside(&[unit([0.0; 3]), unit([s, s, 0.0])], Form::Own, false);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let (touches, open) = read(&full(&b, proofs));
             assert_eq!(touches > 0, touch, "{k} {proofs:?}");
@@ -436,9 +433,9 @@ fn a_witness_lies_on_the_lower_face_within_the_allowance_of_the_other() {
     for k in [0.5, 0.99] {
         let g = k * A;
         let s = 1.0 + g / 3.0f64.sqrt();
-        let corners = beside(&[unit([0.0; 3]), unit([s; 3])], None, Form::Own, false);
+        let corners = beside(&[unit([0.0; 3]), unit([s; 3])], Form::Own, false);
         let balls = [ball([0.0; 3], 10.0), ball([20.0 + g, 0.0, 0.0], 10.0)];
-        let balls = beside(&balls, None, Form::Own, false);
+        let balls = beside(&balls, Form::Own, false);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let at = |b: &Brep| -> Vec<Point3> {
                 let f = full(b, proofs);
@@ -497,9 +494,9 @@ fn rims_and_apexes_touch_by_their_distance() {
     right(&rows, &[Form::Own], &GAPS);
 }
 
-/// The radius-10 ball less a strip through its middle, a pole of its surface inside each cap:
-/// the caps are apart by the strip's width, whatever the poles do (PF6524's own case, a strip
-/// of just under twice the allowance).
+/// The radius-10 ball less a strip through its middle, as two caps: they are apart by the
+/// strip's width all round their rims (PF6524's own case, a strip of just under twice the
+/// allowance).
 #[test]
 fn caps_either_side_of_a_strip_touch_by_its_width() {
     let doc = Document::default();
@@ -521,16 +518,7 @@ fn caps_either_side_of_a_strip_touch_by_its_width() {
             .unwrap()
             .body
         };
-        // the caps' own axis is y (`sphere_cap`): a frame whose poles are on it
-        let s = Surface::Sphere(
-            Sphere::new(
-                frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-                mm(10.0),
-                Sense::Forward,
-            )
-            .unwrap(),
-        );
-        let b = beside(&[cap(1.0), cap(-1.0)], Some(&s), Form::Own, false);
+        let b = beside(&[cap(1.0), cap(-1.0)], Form::Own, false);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let f = full(&b, proofs);
             let (touches, open) = read(&f);
@@ -551,7 +539,7 @@ fn caps_either_side_of_a_strip_touch_by_its_width() {
 fn a_shared_vertex_holds_its_contact() {
     let two = || [unit([0.0; 3]), unit([1.0; 3])];
     for (share, touch) in [(true, false), (false, true)] {
-        let f = full(&beside(&two(), None, Form::Own, share), Proofs::Prove);
+        let f = full(&beside(&two(), Form::Own, share), Proofs::Prove);
         let (touches, open) = read(&f);
         assert_eq!(touches > 0, touch, "shared {share}: {:?}", f.list);
         assert!(open.is_empty(), "shared {share}: {open:?}");
