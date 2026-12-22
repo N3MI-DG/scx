@@ -8278,6 +8278,52 @@ fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
     }
 }
 
+/// PF6821 (PF4065): a closed arch, its half turn of radius 2 and its base straight, by (2, -1)
+/// (a reflex V into the arch) or by (2, -8), under the bar `[-2.5, 2.5]`. The arch is 4 wide and
+/// the bar reaches 2.5 in from each side, so the body is the whole of the mitred outline: the
+/// half disc of radius 4.5 and the strip 9 wide under it, down to the base's offset by 2.5.
+/// The pin builds 97.904741, 86.068716 and 114.524976 (docs/12 `arch-under-a-wide-bar-short`).
+#[test]
+fn a_bar_wider_than_the_arch_it_goes_round_fills_it() {
+    let disc = 81.0 * PI / 8.0;
+    for (via, want) in [
+        (None, disc + 76.5),
+        (
+            Some(-1.0),
+            disc + 9.0 * (6.0 + 2.5 * 7.25_f64.sqrt()) + 5.625,
+        ),
+        (Some(-8.0), disc + 9.0 * (6.0 + 2.5 * 2.0_f64.sqrt()) - 2.25),
+    ] {
+        let (foot, far) = (p3(0.0, 0.0, -6.0), p3(4.0, 0.0, -6.0));
+        let mut pieces = vec![
+            line(foot, Point3::ORIGIN),
+            Piece::Arc {
+                centre: p3(2.0, 0.0, 0.0),
+                axis: unit(0.0, 1.0, 0.0),
+                start: Point3::ORIGIN,
+                angle: PI,
+            },
+            line(p3(4.0, 0.0, 0.0), far),
+        ];
+        match via {
+            None => pieces.push(line(far, foot)),
+            Some(z) => pieces.extend([line(far, p3(2.0, 0.0, z)), line(p3(2.0, 0.0, z), foot)]),
+        }
+        let what = format!("base by {via:?}");
+        let m = sweep(
+            &region(&[polygon(&[[-2.5, 0.0], [2.5, 0.0], [2.5, 1.0], [-2.5, 1.0]])]),
+            &at_start(&pieces),
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let got = measure_to(&m.body, 1e-9).unwrap().volume;
+        assert!((got - want).abs() <= 1e-6, "{what}: volume {got} vs {want}");
+        assert_full(&m.body, &what);
+    }
+}
+
 /// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
 /// other's padded part while the boxes take nothing of the body: the sector at 280 degrees
 /// under `[-1, 4.5]` (4.5 on the loop's outside), and at 270 degrees under the wide bar
