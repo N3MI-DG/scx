@@ -4054,7 +4054,7 @@ fn section(
                     return Ok(Err(RollWhy::NotExact));
                 };
                 let folds = b
-                    .balls_fold(run, cx.stop)
+                    .balls_fold(run, tol, cx.stop)
                     .map_err(|_| InsertError::Stopped)?;
                 // a linear rolling-ball law is its cone (above); a cross-section law's
                 // sections are square to the edge, linear or not

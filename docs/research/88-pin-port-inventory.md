@@ -144815,6 +144815,73 @@ Slow-downs: none.
   (`VmHWM`) with 16 points at once, 1477 s and 11.1 GB with 4. Main's queue over every case, on every core (e25a704612), has taken its
   place; its memory was not measured here. A point that panics now fails the test with its own message.
 - tests: `rim_over_corner.rs` (changed), `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `rolled_corner_on_cylinder.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
+
+#### PF6407 as built (2026-12-22): a varying round on a wall with a knot line
+
+- Case: lab `variable_fillets`, the half-cylinder's top arc under a radius law, its body as its exact NURBS twin. Nine
+  twins were refused `trace_blend` ("the balls fold"), where the analytic body builds.
+- Why: `Blend::balls_fold` proves the balls do not fold span by span, each span's feet in one piece of each support. The
+  wall's knot line (between two quarters of the turn, or where the wall is ruled on past the arc's end) lies in every
+  halving of its span, so the span stayed unproved at the floor, and an unproved span is refused. The pin
+  (`ball_is_regular`) reads the progress at stations, one side of a knot, and proves nothing.
+- Now: such a span is proved on every piece its feet's enclosure reaches, each piece's polynomial read on past the line
+  over the whole span (`net/lines.rs`, `progress_across`). Whether a piece is reached is read from the knot itself; the
+  pin's margin (`1e-9 (1 + |k|)`) only names the line to look at. The route is chosen from where the feet stand.
+- The pieces of an exact twin do not quite meet: its points are rounded, so the normals either side of the line are about 1e-16
+  rad apart, and at some stations the ball has its foot on neither piece. Every proof is therefore of one corrected wall beside the
+  stored one (`blend/corrected.rs`): the same knots and weights, the row after each full knot put straight on from the two before it,
+  `P+ = P0 + s (P0 - P-)` with one `s` for the line. Where the three rows' weights keep one ratio, the unit normals are then the same
+  all along the line, whatever its curve.
+- No coordinate of a point may move by more than 64 half units in the last place of the net's largest value of that coordinate, in all: the
+  rounding of making a turned conic and moving it twice. A real bend moves a point further, however small it is, and the line is then
+  not crossed. An allowance in one coordinate gives none to another. Lines in a row add their moves.
+- The corrected wall is never written in `f64`. The support gives each proof (stations, sections, progress, joints, net) the stored
+  wall's partials widened by the moved points' own, from their Taylor form, exact over any box; such an enclosure holds both walls.
+- `Blend::new` chooses the wall once, by the size: a varying law's blend reads the corrected one everywhere, any other the stored one, as before.
+  Nothing proved of a constant size crosses a line, and widening its supports cost two built cases (every inner knot of a net in Bézier form
+  is a full one, and a move over a short knot span is large in the series' higher orders).
+- On the corrected wall the pieces crossed are one continuous system. It has at most one root over the hull of their boxes
+  (`station::one_root`), so at every station one piece holds its own foot; the progress is proved on each.
+- How far the corrected wall's ball, its centre and both feet, stands from the stored wall's is bounded through the station's Jacobian
+  (`station::beside`: the wall's move and the size times its normal's), added once to the net's recorded bound and so taken once from
+  its accuracy. The fold test holds it to the accuracy too: a line beside a short handle can fit by its position and not by its turn.
+- Two spans that meet are proved to follow the same balls (`one_branch`): at a hollow bend a ball stands on each wall at one
+  station, and each span's proof about its own middle station would clear a round that jumps from one to the other. At a knot
+  of the spine the two spans read two pieces of it: the feet are enclosed from both sides and compared there.
+- The touch circle is square to the centres' tangent, which a radius law's normals, rate and station plane fix: it turns no more
+  than the normals do. A chord's width gives the radius by the normals, so its rate jumps with the wall's curvature: such a law is
+  undecided at a line repeated often enough for the curvature to jump (a refusal, as before this row).
+- Left, before this row as well: at a knot of the spine where its curvature jumps, the station's plane starts to turn, and a varying
+  ball's touch circle jumps though its feet and centre do not (0.03 on `a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides`).
+  `one_branch` compares the feet and the centre only, so a round is still called clear there.
+- Cost, `balls_fold` alone (release, instructions), main | now: the analytic arc 2 -> 3 1.813 G | 1.898 G, 1 -> 5 4.537 G |
+  4.749 G; its twin (refused on main) 2.069 G, 4.654 G. Away from a knot line a join costs one value of the system
+  (`station::root_by`, from the Jacobian the span before enclosed); a Newton root and a point box for each made it 2.471 G.
+  A straight spine with 200 knots, 400 mm: 0.211 G | 0.369 G (its two sides differ by rounding, so each knot is solved on both).
+  The whole op in Sample, main | now | pin: bump 2 -> 3 -> 2 3.295 G | 3.427 G | 1.862 G; its twin refused | 4.220 G | 2.075 G.
+- Left: a station past a sharp jump of curvature can stop at the wrong feet (`station::solve_from` ends at the first step that
+  does not shrink); the span is then undecided and the round refused, on a hollow of 3.3 for a ball of 3.
+- Not so proved (a bend past the points' rounding, at any accuracy), a line whose rows' weights keep no one ratio (a torus or a
+  sphere, whose products are rounded), or two lines reached by one coordinate in a span: undecided,
+  refused in Prove and in Sample. No smoothness is sampled.
+- A linear law's corner on such a line (2 -> 3 -> 2) was then refused `geom_rolling_ball_law`: the touch circle there
+  reads the centres' tangent from a box the line cuts. `Blend::section_circle` takes the side its round lies on: a law
+  corner's its own, and an exact round's end section (`round_section`) below at the high parameter, above at the low one.
+  The one exact round of a varying law is the cone on a straight spine between planes, where both sides give one circle.
+  Two kinds of evidence: the law corner's side is a body that failed (the lab points above). The end section's side is a
+  changed helper only, with a test of the helper; no body was found that fails without it, and none is claimed.
+- Truth: the half-cylinder less what no ball of the law reaches (midpoint rule, apart from both kernels), held to 1e-4
+  on both forms, cut in one edge or two, for all six laws. Pin 784a872481 builds two of the nine
+  (`arc_whole_linear` 0.020 too much, docs/12; `arc_whole_smooth` 1527.910275) and refuses seven.
+- Tests: scx-surface `a_walls_knot_line_is_not_a_fold`, `a_touch_circle_on_a_walls_knot_line_is_the_cylinders`,
+  `a_hollow_just_past_a_far_off_knot_is_judged`, `two_knot_lines_nearer_than_the_margin_are_no_fold`,
+  `a_wall_bent_less_than_a_degree_at_a_knot_is_not_clear`, `a_jump_is_no_clearer_far_from_the_origin`,
+  `a_small_bend_before_a_tight_hollow_is_a_long_jump`, `a_bend_met_at_a_corner_of_two_knot_lines_is_not_clear`,
+  `a_turned_cylinders_quarters_meet_on_the_corrected_net`, `a_correction_is_held_to_the_stored_points_rounding`,
+  `a_foot_read_past_both_pieces_ends_is_no_crossing`, `a_turned_or_far_walls_knot_line_is_not_a_fold`,
+  `a_short_handles_turn_is_held_to_the_accuracy`, `a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides`;
+  scx-blend `a_rounds_end_sections_are_read_from_its_own_side`; scx-lab
+  `an_arcs_round_holds_the_laws_volume_on_both_forms`; the nine points.
 - sampled: none new. retries: none.
 
 ## PF6774 slice 1 as built (12-22): an intersection's memo of its pieces has a bound
@@ -148630,3 +148697,12 @@ sampled: none new. retries: none.
   main: the size it names is one that builds, and is built once to show it. Any other refusal costs what it did.
   Sizing the wall that stopped the rail in the one search, needed or not, is up to 8.8 of it (the windows at 3.2 were 31.1 and 90.3
   before that).
+
+#### PF6639 as built (2026-12-22): Prove's net of a varying round across a knot line
+
+- Case: the nine twins above in Prove, refused `geom_net`. The term a net owes at a joint (`crossing_owed`) encloses the
+  sections across the line, and a varying ball's section is a touch circle, read by the centres' tangent: none was given.
+- Now `crossing_rate` encloses that tangent over the crossing's parameters on both pieces, each read on past the line, the
+  crossing's feet in the box where its root is alone. A knot of the spine among the parameters is refused as before.
+- Prove builds the nine at the integral's volumes to 1e-6 (scx-lab `an_arcs_nurbs_twin_is_built_in_prove_too`).
+- sampled: none. retries: none.
