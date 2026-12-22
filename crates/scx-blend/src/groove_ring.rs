@@ -395,7 +395,9 @@ pub(crate) fn merging(
 /// plan's runs): past it that way keeps the wall between two contacts, within it it does not.
 fn one_point(doc: scx_brep::Document, plan: &Plan) -> f64 {
     let runs = plan.chains().iter().filter_map(|c| c.trace());
-    let bound = runs.flat_map(|t| t.runs()).map(crate::trace::Run::bound);
+    let bound = runs
+        .flat_map(crate::trace::Trace::runs)
+        .map(crate::trace::Run::bound);
     let bound = bound.fold(0.0, f64::max);
     crate::insert::vertex_reach(doc.resolution().approx().mm(), bound)
 }
