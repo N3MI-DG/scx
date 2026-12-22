@@ -123,19 +123,17 @@ impl Ring {
     }
 }
 
-/// The two parameters, in the turn about `near`, at which the circle `e` crosses the sphere `s`,
-/// the arc between them inside the ball: the circle's plane cuts the ball in a disk, the two circles
-/// cross at two places farther apart than `reach`, and their centres are on opposite sides of the
-/// chord between those, so between them the arc is at least as deep in the ball as the chord. `None`
-/// for any other. (Centres on one side: two circles within the reach of each other all round may cross
-/// twice too, and there the arc does lie on the ball.)
-fn arc_in_ball(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]> {
+/// The two parameters, in the turn about `near`, at which the circle `e` crosses the sphere `s`, the
+/// shorter arc of `e` between them: the circle's plane cuts the ball in a disk, and the two circles
+/// cross at two places farther apart than `reach`. The shorter arc is the one nearest the disk's
+/// centre, inside the ball (a lens, or the larger ball's seam in a crescent), or the one farthest
+/// from it, outside (the smaller ball's seam in a crescent). `None` where no such pair is proved.
+fn short_arc(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]> {
     let (f, r, k) = (e.frame(), e.radius().mm(), s.radius().mm());
-    let w = s.frame().origin().map(Ivl::from) - f.origin().map(Ivl::from);
+    let w = between(f.origin(), s.frame().origin());
     let n = f.z().as_vec().map(Ivl::from);
     let up = dot(n, w) / dot(n, n);
-    let flat = w - n.map(|x| x * up);
-    let d = dot(flat, flat).sqrt();
+    let d = length(w - n.map(|x| x * up));
     if !d.is_positive() {
         return None;
     }
@@ -143,23 +141,23 @@ fn arc_in_ball(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]
     // how far the chord is from the circle's centre, towards the disk's
     let chord = (dot(w, w) + ri * ri - ki * ki) / (d * Ivl::from(2.0));
     let half = ri * ri - chord * chord;
-    if !(chord.is_positive() && (d - chord).is_positive() && half.is_positive())
-        || half.sqrt().lo * 2.0 <= reach
-    {
+    let within = chord.is_positive();
+    if !((within || chord.hi < 0.0) && half.is_positive()) || half.sqrt().lo * 2.0 <= reach {
         return None;
     }
     let to = s.frame().origin() - f.origin();
+    let to = if within { to } else { to * -1.0 };
     let mid = fmath::atan2(
         to.dot(f.y().as_vec()) * e.sense().sign(),
         to.dot(f.x().as_vec()),
     );
     let mid = near + (mid - near + PI).rem_euclid(TAU) - PI;
-    let span = fmath::atan2(half.sqrt().mid(), chord.mid());
+    let span = fmath::atan2(half.sqrt().mid(), chord.mid().abs());
     Some([mid - span, mid + span])
 }
 
 /// Where the seam `ed` of a ball of `body`, on the circle `c`, crosses the ball `s` about the
-/// parameter `near` ([`arc_in_ball`]). A seam has its ball on both sides, so it meets `s` where
+/// parameter `near` ([`short_arc`]). A seam has its ball on both sides, so it meets `s` where
 /// the two balls' circle does ([`Ring`]). `None` for any other edge, and where that circle turns
 /// back within `reach` of the seam's plane: the two run along each other there.
 pub(crate) fn seam_dip(
@@ -179,7 +177,7 @@ pub(crate) fn seam_dip(
     if k != l || !Ring::of(k, s, reach, zone)?.passes(c, reach) {
         return None;
     }
-    arc_in_ball(c, s, near, reach)
+    short_arc(c, s, near, reach)
 }
 
 /// The other body's region on each side of the ball's face `mine` along its section `along` with

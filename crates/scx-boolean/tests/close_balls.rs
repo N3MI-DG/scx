@@ -704,24 +704,22 @@ const PLACED: [Placing; 5] = [
     ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
 ];
 
-/// The two balls `d` apart along x at height `y`, placed `p` and `q`, under `op`: the result, its
-/// volume and its Full check, or what is wrong with it.
+/// `op` on two balls at height `y`, each by its centre's x, its radius and its placing: the
+/// result, its volume and its Full check, or what is wrong with it.
 fn placed(
-    [p, q]: [Placing; 2],
-    d: f64,
+    balls: [(f64, f64, Placing); 2],
     y: f64,
     op: BooleanOp,
 ) -> Result<(Brep, f64, Findings), String> {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
-    let ball = |x: f64, (z, turn): Placing| {
+    let [a, b] = balls.map(|(x, r, (z, turn))| {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let at = Frame::new(Point3::new(x, y, 0.0), v(z), v(turn)).unwrap();
-        sphere(&at, Length::from_mm(R), &doc).unwrap().body
-    };
+        sphere(&at, Length::from_mm(r), &doc).unwrap().body
+    });
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let done =
-        boolean(&ball(0.0, p), &ball(d, q), op, &mut cx).map_err(|e| e.name().to_string())?;
+    let done = boolean(&a, &b, op, &mut cx).map_err(|e| e.name().to_string())?;
     let body = done.body;
     if body.faces().count() == 0 {
         return Err("empty".to_string());
@@ -742,8 +740,8 @@ fn placed(
 }
 
 /// Whether all `full` holds is one finding: the two facing poles, the two points on the line of
-/// centres, their distance measured to a few roundings of 1e-5 and not above the allowance.
-fn names_the_facing_poles(body: &Brep, full: &Findings, y: f64) -> bool {
+/// centres at `x` and 1e-5 past it, their distance measured to a few roundings of 1e-5 and not above the allowance.
+fn names_the_facing_poles(body: &Brep, full: &Findings, [x, y]: [f64; 2]) -> bool {
     let [
         Finding::VerticesWithinCoincidence {
             a,
@@ -757,7 +755,7 @@ fn names_the_facing_poles(body: &Brep, full: &Findings, y: f64) -> bool {
     };
     let mut at = [a, b].map(|v| body.vertex(v).unwrap().point());
     at.sort_by(|p, q| p.x.total_cmp(&q.x));
-    let poles = [R - 1e-5, R];
+    let poles = [x, x + 1e-5];
     full.undecided.is_empty()
         && at
             .iter()
@@ -783,7 +781,7 @@ fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
             for (j, q) in PLACED.into_iter().enumerate() {
                 for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
                     let tag = format!("{depth:e} {i} {j} {op:?}");
-                    let (body, got, full) = match placed([p, q], d, 0.0, op) {
+                    let (body, got, full) = match placed([(0.0, R, p), (d, R, q)], 0.0, op) {
                         Ok(got) => got,
                         Err(e) => {
                             bad.push(format!("{tag}: {e}"));
@@ -803,7 +801,7 @@ fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
                     }
                     let facing = depth == 1e-5 && (i, j) == (3, 3) && op == BooleanOp::Intersect;
                     let as_known = if facing {
-                        names_the_facing_poles(&body, &full, 0.0)
+                        names_the_facing_poles(&body, &full, [R - 1e-5, 0.0])
                     } else {
                         full.is_clean()
                     };
@@ -837,11 +835,11 @@ fn a_thin_lens_does_not_depend_on_where_the_balls_stand() {
     ];
     for y in [1e4, 1e8] {
         for (i, j) in pairs {
-            let two = [PLACED[i], PLACED[j]];
+            let two = |d| [(0.0, R, PLACED[i]), (d, R, PLACED[j])];
             let d = 2.0 * R - 1e-5;
             for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
                 let tag = format!("{y:e} {i} {j} {op:?}");
-                let (body, got, full) = match placed(two, d, y, op) {
+                let (body, got, full) = match placed(two(d), y, op) {
                     Ok(got) => got,
                     Err(e) => {
                         bad.push(format!("{tag}: {e}"));
@@ -855,7 +853,7 @@ fn a_thin_lens_does_not_depend_on_where_the_balls_stand() {
                 };
                 let facing = (i, j) == (3, 3) && op == BooleanOp::Intersect;
                 let as_known = if facing {
-                    names_the_facing_poles(&body, &full, y)
+                    names_the_facing_poles(&body, &full, [R - 1e-5, y])
                 } else {
                     full.is_clean()
                 };
@@ -864,11 +862,75 @@ fn a_thin_lens_does_not_depend_on_where_the_balls_stand() {
                 }
             }
             for depth in [9.9e-6, -1e-6] {
-                let met = placed(two, 2.0 * R - depth, y, BooleanOp::Intersect);
+                let met = placed(two(2.0 * R - depth), y, BooleanOp::Intersect);
                 if let Ok((_, got, _)) = met {
                     bad.push(format!(
                         "{y:e} {i} {j} at {depth:e}: a common part of {got}"
                     ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A ball of radius 3 almost inside one of radius 5, out of it by the resolution or twice that: the
+/// thin part is a crescent, outside the larger ball, and a seam or a pole of either in it lies on
+/// neither. The crescent itself is the smaller ball less the larger, the difference of the two caps
+/// past the circle's plane; the union is the larger ball and the crescent.
+#[test]
+fn a_seam_or_a_pole_in_a_thin_crescent_lies_on_neither() {
+    let cap = |r: f64, h: f64| PI * h * h * (3.0 * r - h) / 3.0;
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    let mut bad = Vec::new();
+    for (y, out) in [(0.0, 1e-5), (0.0, 2e-5), (1e4, 1e-5)] {
+        let d = 2.0 + out;
+        let plane = (d * d + 16.0) / (2.0 * d);
+        let crescent = cap(3.0, d + 3.0 - plane) - cap(R, R - plane);
+        for (i, p) in PLACED.into_iter().enumerate() {
+            for (j, q) in PLACED.into_iter().enumerate() {
+                let (big, small) = ((0.0, R, p), (d, 3.0, q));
+                for (what, pair, op, want, within) in [
+                    (
+                        "crescent",
+                        [small, big],
+                        BooleanOp::Subtract,
+                        crescent,
+                        crescent * 1e-6,
+                    ),
+                    (
+                        "union",
+                        [big, small],
+                        BooleanOp::Union,
+                        ball(R) + crescent,
+                        1e-8,
+                    ),
+                    (
+                        "common",
+                        [big, small],
+                        BooleanOp::Intersect,
+                        ball(3.0) - crescent,
+                        1e-8,
+                    ),
+                ] {
+                    let tag = format!("{y:e} {out:e} {i} {j} {what}");
+                    let (body, got, full) = match placed(pair, y, op) {
+                        Ok(got) => got,
+                        Err(e) => {
+                            bad.push(format!("{tag}: {e}"));
+                            continue;
+                        }
+                    };
+                    let facing = out == 1e-5 && (i, j) == (3, 3) && what == "crescent";
+                    let as_known = if facing {
+                        names_the_facing_poles(&body, &full, [R, y])
+                    } else {
+                        full.is_clean()
+                    };
+                    if (got - want).abs() > within || !as_known {
+                        let line = format!("{tag}: {got} against {want}, {full:?}");
+                        bad.push(line.chars().take(400).collect());
+                    }
                 }
             }
         }

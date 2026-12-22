@@ -147223,14 +147223,22 @@ seam there was read as touching the other ball at the middle and lying on it to 
 refusal. A pole there was read as a corner on the other ball.
 - **First wrong decision.** The surface against curve reader gave the seam's dip into the other ball as one tangent hit. Everything after
   it followed from that.
-- **The rule** (`scx_boolean::ball_ring`). A ball is smooth across its seam and at its poles, so either is on the other ball only where the two
-  balls' circle is. A seam that dips is given its two crossings with the other ball, where that circle crosses the seam's plane by
-  more than the reach and the two circles' centres stand on opposite sides of their chord; between them the arc is inside the ball, by the
-  form of the two circles. A pole farther than the reach from the circle is not on the other ball, and two balls' poles facing
-  each other in the lens are two corners.
-- Asked only of two spheres whose lens, or crescent, is no thinner than the reach. A thinner one is a touch, as before.
-- **Exactly at the resolution** two poles that face each other are two corners 1e-5 apart. The common part's volume and contract are right,
-  and the Full check names the two (`VerticesWithinCoincidence`), where it leaves edges at the same distance undecided.
-- **Tests.** `crates/scx-boolean/tests/close_balls.rs`: `a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither` (five placings of each ball,
-  three depths, volume by the closed form, contract, Full).
+- **One decision.** `scx_ssi::analytic::spheres_cross` says whether two balls cross in a circle: it is the closed form's own reading of
+  the pair (`coaxial::circles`, a lens or crescent proved thinner than the zone is a touch, one exactly the zone deep crosses, D103).
+  `scx_boolean::ball_ring::Ring` holds that circle in intervals, from the difference of the stored centres, and only where its radius is
+  proved positive. No bound in it grows with the coordinates.
+- **What reads it.** A seam has its two crossings with the other ball, and nothing of it lies on that ball between them (`ef`,
+  `faceface::seam_inside`; a seam only, no other circular edge). A pole proved farther than the reach from the circle is not on the other
+  ball (`pole_apart`), and two balls' poles facing each other in the lens are two corners (`vv`). Which side of the circle is in the other
+  ball is the closed form too (`ball_ring::sides`): a ball's points past the circle's plane are in the other ball, however shallow the lens.
+  `sides_along` asked the depth again, of the reach, which grows with the coordinates, and found no side from 10 m off the origin.
+- A crescent, a ball out of another by the zone, is the same decision: the smaller ball's seam runs outside the other between its
+  crossings, the larger one's inside, the shorter arc of the seam's circle either way (`short_arc`).
+- A crossing at a seam's own end stays when its parameter comes out a rounding past the end (`ball_ring::on_edge`).
+- **Exactly at the resolution** two poles that face each other are two corners stored 3.8e-16 under 1e-5 apart. The common part's volume
+  and contract are right, and the Full check names the pair (`VerticesWithinCoincidence`), rightly. Open. Every other placing of the two
+  balls is clean there. Turning a chart to be rid of the finding is not taken: the solid does not depend on where its seam lies.
+- **Tests.** `tests/close_balls.rs`: `a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither` (five placings of each ball, three depths,
+  volume, contract, Full clean but for that one pair) and `a_thin_lens_does_not_depend_on_where_the_balls_stand` (10 m and 100 km off), `a_seam_or_a_pole_in_a_thin_crescent_lies_on_neither`.
+  `ball_ring::tests`: the circle at the origin, 1e8 and 4e9, the tie, thinner, apart, a crescent, a circle not proved, the sides, an end.
 - sampled: none. retries: none. No pin function was ported.
