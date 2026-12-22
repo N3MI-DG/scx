@@ -20,8 +20,10 @@ use crate::sc::b3::{
     full_clean, has_vertex, mm, p2, p3, plane_xy, polygon, round_or_chamfer, shells, union, vol,
     with_cx,
 };
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
@@ -106,6 +108,14 @@ fn a_blend_runs_into_a_cylinder_at_its_end() {
     }
 }
 
+/// [`with_cx`] with geometry promotion on (the default) or, `promotes` false, disabled.
+fn with_cx_on<T>(promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(!promotes);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
 /// The same end (solidcraft#556 as recorded): the boss's seam turned to 35 degrees off the
 /// side, as the recorded body has it, and a boss of radius 60. The boss's face is a whole turn
 /// above the box, large beside a round of 0.5, and its tangency to `y = 8` is read over the
@@ -133,24 +143,57 @@ fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
         // its NURBS twin ends the same (row PF6773)
         let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
         let (arc, bevel) = ((1.0 - FRAC_PI_4) * 0.25, 0.125);
-        for (body, round, area) in [
-            (&body, true, arc),
-            (&body, false, bevel),
-            (&twin, true, arc),
-            (&twin, false, bevel),
+        // and so with geometry promotion disabled, where no net is read as its closed form
+        for (body, nurbs, promotes, round, area) in [
+            (&body, false, true, true, arc),
+            (&body, false, true, false, bevel),
+            (&twin, true, true, true, arc),
+            (&twin, true, true, false, bevel),
+            (&twin, true, false, true, arc),
+            (&twin, true, false, false, bevel),
         ] {
-            let nurbs = std::ptr::eq(body, &raw const twin);
-            let what = format!("seam {seam:?} radius {r} round {round} nurbs {nurbs}");
-            let out = round_or_chamfer(body, &[p3(40.0, 4.0, 0.0)], 0.5, round)
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            // the radius 12 twin's top plane against its boss is undecided before the blend too:
-            // the blend adds nothing to that
-            let full = |b: &Brep| with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
-            let (was, found) = (full(body), full(&out));
-            assert!(found.list.is_empty(), "{what}: {found:?}");
-            assert_eq!(found.undecided, was.undecided, "{what}");
-            assert!(nurbs || found.is_clean(), "{what}: {found:?}");
-            assert_eq!(found.class, Class::Solid, "{what}");
+            let what =
+                format!("seam {seam:?} radius {r} round {round} nurbs {nurbs} promotes {promotes}");
+            let edges = edges_at(body, &[p3(40.0, 4.0, 0.0)]);
+            let ask = if round {
+                crate::sc::b3::round_ask(edges, 0.5)
+            } else {
+                crate::sc::b3::chamfer_ask(edges, 0.5)
+            };
+            let out = with_cx_on(promotes, |cx| {
+                scx_blend::blend_with(body, &[ask], &scx_blend::BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+            // the plate's top against the boss's wall is not decided on the radius 12 twin, before
+            // the blend or after it: that one pair and nothing else
+            let known = nurbs && r == 12.0;
+            for (b, when) in [(body, "before"), (&out, "after")] {
+                let found =
+                    with_cx_on(promotes, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+                assert!(found.list.is_empty(), "{what} {when}: {found:?}");
+                assert_eq!(found.class, Class::Solid, "{what} {when}");
+                assert_eq!(
+                    found.undecided.len(),
+                    usize::from(known),
+                    "{what} {when}: {found:?}"
+                );
+                for u in &found.undecided {
+                    let scx_check::Undecided::SsiRefused { a, b: other, .. } = u else {
+                        panic!("{what} {when}: {u:?}");
+                    };
+                    let heights = [*a, *other].map(|f| {
+                        let at = b.face(f).unwrap().bounding_box().unwrap();
+                        [at.min().z.round(), at.max().z.round()]
+                    });
+                    assert!(
+                        heights == [[20.0, 20.0], [0.0, 40.0]]
+                            || heights == [[0.0, 40.0], [20.0, 20.0]],
+                        "{what} {when}: {heights:?} {u:?}"
+                    );
+                }
+            }
             let removed = v0 - vol(&out);
             // the run on under the wall would add at least 9e-6 (the round, radius 60)
             assert!(
