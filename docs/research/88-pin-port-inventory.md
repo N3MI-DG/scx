@@ -143016,13 +143016,16 @@ the touch stayed where it was: two vertices and an arc between them, which the i
 
 **Where the rim meets the ruling (`crescent::on_rim`).** First the turns of the angle inside the
 edge's interval, the nearest to the touch: a full rim always has one. Where none is inside (a rim
-split at the ruling), an end of the interval, only where the ruling runs through that end to the
-rounding (`crescent::through`): the ruling's crossing with the rim's plane stands off the end point,
-along the tangent there and on the same half of the circle, by no more than a forward bound on
-evaluating both from the stored numbers. scx-ssi returns the ruling's own part of that bound with it
-(`SharedGenerator::off`, `turn`). An end short of the ruling by more is short, at any distance inside
-the coincidence, and an end whose bound passes the numeric zero of its size is not taken. The
-coincidence stays a separate test, as does the touch standing on the crescent.
+split at the ruling), an end of the interval, only where that end is the vertex of another edge of
+the same wall lying on the ruling (`crescent::ends_on`: its seam, or an edge along the ruling that
+ends the wall there), and the ruling runs through it as far as the stored numbers can tell
+(`crescent::through`): an interval enclosure of how far the ruling's crossing with the rim's plane
+stands off the end point, along the tangent there and on the same half of the circle, holds zero.
+The enclosure alone rules an end out and never in. It is held along each axis apart, so a rim
+moved far off along one is as short of the ruling as it was. scx-ssi returns the ruling's own part of
+it (`SharedGenerator::off`, `turn`). An end whose enclosure is wider than the numeric zero of its
+size is not taken. The coincidence stays a separate test, as does the touch standing on the
+crescent.
 
 **One reading (`crescent::read`).** Stage 2 (the rim's touch), stage 4 (the pair) and the removal
 record read the crescent over the faces' own extents at the pair's coincidence (`pair_accuracy`).
@@ -143037,6 +143040,11 @@ stretches, each named once.
 **Fin order.** Full reads one `RadialOrder` tie (`why: Tangent`) on some of these results' four-fin edge.
 The order is proved apart, from the walls' sections in planes square to the ruling
 (`tests/tangent.rs`, `a_cone_less_a_rod_on_its_ruling_holds_the_walls_in_their_order_past_the_crescent`).
+
+**The grid.** 28 of the 55 build, and none of the 1052 operations that answered before is worse. That
+comparison was made before this slice was moved onto later main; four operations (the slender cone's
+rod past both ends at 1e-6) ran past their time limit and are not scored. The solidcore answers it is
+read against are of revision 3be001b3ab.
 
 **Left.** The crescent beside a ruling whose section has a far part inside both extents (cones 1 and 2,
 rod outside past both ends: the pair is traced whole), the slender cone at 1e-4, and the slender cone's

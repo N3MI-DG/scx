@@ -15,8 +15,9 @@ use scx_num::consts::EPS_REL;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::Vec3;
 use scx_ssi::analytic::{Contact, SharedGenerator};
 use scx_surface::{Contact as HitContact, CurveSurfaceHit, Surface};
 
@@ -94,7 +95,8 @@ pub(crate) fn rim_touch(
         let Some(line) = read(faces.map(|f| f.0), reach) else {
             continue;
         };
-        let Some(t) = on_rim(&line, c, interval, t, reach) else {
+        let ends = ends_on(&line, own, ed, reach);
+        let Some(t) = on_rim(&line, c, (interval, ends), t, reach) else {
             continue;
         };
         let point = c.point(t);
@@ -117,13 +119,15 @@ pub(crate) fn rim_touch(
 /// touch at `t` on the crescent beside it (no farther off the generator than its widest chord,
 /// to the coincidence `reach`): the generator's crossing with the circle's plane, on the
 /// circle within `reach`, at the turn of its angle that lies inside `interval`, the nearest
-/// to `t` of several. Where none does, the end of the interval the generator runs through to
-/// the rounding ([`through`], PF3990: a rim whose end vertex lies on the generator). An edge
-/// that ends short of the generator, by however little, does not meet it.
+/// to `t` of several. Where none does, an end of the interval that is the vertex of an edge
+/// lying on the generator (`ends`, [`ends_on`]: a rim split at the seam or the generator edge
+/// the walls touch along, PF3990) and that the generator runs through as far as the stored
+/// numbers can tell ([`through`]). The rounding alone never makes an end the generator's: an
+/// edge that ends short of it, by however little, does not meet it.
 pub(crate) fn on_rim(
     line: &SharedGenerator,
     c: &Circle,
-    interval: Extent1d,
+    (interval, ends): (Extent1d, [bool; 2]),
     t: f64,
     reach: f64,
 ) -> Option<f64> {
@@ -152,56 +156,85 @@ pub(crate) fn on_rim(
         .or_else(|| {
             [interval.min(), interval.max()]
                 .into_iter()
-                .filter(|&end| through(line, c, end))
+                .zip(ends)
+                .filter(|&(end, held)| held && through(line, c, end))
+                .map(|(end, _)| end)
                 .min_by(nearest)
         })?;
     (c.point(s).distance(x) <= reach).then_some(s)
 }
 
-/// Whether the generator `line` runs through the point of the circle `c` at `end` as far as
-/// the stored numbers can tell: its crossing `x` with the circle's plane stands off that point
-/// along the circle by no more than the rounding of evaluating both. The displacement is read
-/// as a length along the tangent there, on the same half of the circle, so no angle and no
-/// turn of one is rounded. An end short of the generator by more is short, and so is one
-/// where the bound itself passes the numeric zero of its size ([`EPS_REL`]): the generator
-/// meets the plane too flat, or its direction is too poorly held, to say.
+/// Whether each end of the edge `ed`, a rim of the face `own`, is the vertex of another edge of
+/// that face lying on the generator `line` within `reach`: its seam, or an edge along the
+/// generator that ends the face there.
+pub(crate) fn ends_on(
+    line: &SharedGenerator,
+    own: Face<'_>,
+    ed: Edge<'_>,
+    reach: f64,
+) -> [bool; 2] {
+    ed.ends().map(|v| {
+        own.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+            let e = u.edge();
+            e.id() != ed.id()
+                && e.ends().contains(&v)
+                && matches!(e.shape(), scx_brep::EdgeShape::Curve { curve, interval }
+                    if along(line, curve, *interval, reach).is_some())
+        })
+    })
+}
+
+/// Whether the stored numbers allow the generator `line` to run through the point of the circle
+/// `c` at `end`: the enclosure of how far its crossing with the circle's plane stands off that
+/// point along the circle holds zero, on the same half of the circle. The displacement is read
+/// as a length along the tangent there, so no angle and no turn of one is rounded. Not where
+/// the enclosure is wider than the numeric zero of the place's size ([`EPS_REL`]): the
+/// generator meets the plane too flat, or its direction is too poorly held, to say. It rules
+/// an end out and never in: [`on_rim`] asks which vertex the end is.
 ///
-/// The bound, first order steps each taken up to a whole `gamma_n`: with `q = o - apex`,
-/// `run = q . z / d . z` and `x = apex + run d`,
-/// - `o` as stored `gamma_4 |o|`, `z` as stored `gamma_4`, so `q . z` is held to the apex's
-///   and `o`'s and `gamma_10 |q|`, and `d . z` to `d`'s and `gamma_8`;
-/// - `run` to those over what is left of `|d . z|`, and its division;
-/// - `x` to the apex's, `|run|` times `d`'s, `run`'s, and `gamma_4 (|apex| + |run|)`;
-/// - the circle's point to `gamma_4 |o|`, its axes, radius, sine and cosine and their
-///   products and sums `gamma_16 r`, and `end` as stored `gamma_4 |end| r`;
-/// - their difference and its part along the tangent to `gamma_16` of itself.
+/// In interval arithmetic, along each axis apart (a rim far off along one is held no worse
+/// along the others), with `o` the circle's centre, `z` its axis, `e` its point at `end`, `run =
+/// (o - apex) . z / d . z` and the crossing `x = apex + run d`: `x - e = (run d - (o - apex)) -
+/// (e - o)`, against the tangent `z x (e - o) / r`. The apex and `d` are held to the
+/// generator's own bounds, `o` to `gamma_4` of each coordinate, `z` to `gamma_4`, and `e - o`, its
+/// axes, radius, sine and cosine and their products and sum, to `gamma_16 r` and the stored `end`'s
+/// `gamma_4 |end| r`.
 fn through(line: &SharedGenerator, c: &Circle, end: f64) -> bool {
     let f = c.frame();
-    let (o, z, r) = (f.origin(), f.z().as_vec(), c.radius().mm());
-    let size = |p: Point3| p.to_vec().length();
-    let q = o - line.apex;
-    let den = line.d.dot(z);
-    let run = q.dot(z) / den;
-    let x = line.apex + line.d * run;
-    let e = c.point(end);
-    let arm = e - o;
-    if (x - o).dot(arm) <= 0.0 {
+    let r = c.radius().mm();
+    let held = |x: f64, by: f64| Ivl::checked(x - by, x + by);
+    let vector = |v: Vec3, by: f64| [v.x, v.y, v.z].map(|x| held(x, by));
+    let dot = |[a0, a1, a2]: [Ivl; 3], [b0, b1, b2]: [Ivl; 3]| a0 * b0 + a1 * b1 + a2 * b2;
+    let (o, apex, [e0, e1, e2]) = (f.origin(), line.apex, line.off);
+    let part = |o: f64, a: f64, by: f64| held(o, gamma(4) * o.abs()) - held(a, by);
+    let q = [
+        part(o.x, apex.x, e0),
+        part(o.y, apex.y, e1),
+        part(o.z, apex.z, e2),
+    ];
+    let z = vector(f.z().as_vec(), gamma(4));
+    let d = vector(line.d, line.turn);
+    let (sin, cos) = fmath::sin_cos(end);
+    let arm = (f.x().as_vec() * cos + f.y().as_vec() * (sin * c.sense().sign())) * r;
+    let arm = vector(arm, (gamma(16) + gamma(4) * end.abs()) * r);
+    let den = dot(d, z);
+    if den.mig() <= 0.0 {
         return false;
     }
-    let off = line.off.mm();
-    let err_den = line.turn + gamma(8);
-    let left = den.abs() - err_den;
-    if left <= 0.0 {
+    let run = dot(q, z) / den;
+    // The crossing from the centre, and from the circle's point.
+    let [x0, x1, x2] = [d[0] * run - q[0], d[1] * run - q[1], d[2] * run - q[2]];
+    if !dot([x0, x1, x2], arm).is_positive() {
         return false;
     }
-    let err_run = (off + gamma(4) * size(o) + gamma(10) * q.length() + run.abs() * err_den) / left
-        + gamma(1) * run.abs();
-    let err_x = off + run.abs() * line.turn + err_run + gamma(4) * (size(line.apex) + run.abs());
-    let err_e = gamma(4) * size(o) + (gamma(16) + gamma(4) * end.abs()) * r;
-    let by = x - e;
-    let slip = err_x + err_e + gamma(16) * by.length();
-    let along = by.dot(z.cross(arm)) / r;
-    slip <= EPS_REL * (1.0 + size(o) + r) && along.abs() <= slip
+    let tangent = [
+        z[1] * arm[2] - z[2] * arm[1],
+        z[2] * arm[0] - z[0] * arm[2],
+        z[0] * arm[1] - z[1] * arm[0],
+    ];
+    let slip = dot([x0 - arm[0], x1 - arm[1], x2 - arm[2]], tangent) / Ivl::from(r);
+    let size = 1.0 + o.to_vec().length() + r;
+    slip.lo <= 0.0 && slip.hi >= 0.0 && slip.hi - slip.lo <= 2.0 * EPS_REL * size
 }
 
 /// The stretches of a pair's shared generator its faces touch along beside a crescent wider

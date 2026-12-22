@@ -442,8 +442,9 @@ pub struct SharedGenerator {
     /// crescent's widest chord), where that is past the tolerance less the class's moves,
     /// else zero.
     pub wide: Length,
-    /// How far rounding may put `apex` off the exact one.
-    pub off: Length,
+    /// How far rounding may put `apex` off the exact one along each axis, in mm: a far placement
+    /// along one axis rounds nothing along the others.
+    pub off: [f64; 3],
     /// How far rounding may put `d` off the exact one, a length per unit of run.
     pub turn: f64,
 }

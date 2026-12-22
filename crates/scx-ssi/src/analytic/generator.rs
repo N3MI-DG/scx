@@ -175,22 +175,23 @@ pub(super) fn crescent_line(
         Reach::Off if g.one_sided(clip) => g.widest(&spans),
         Reach::Missed | Reach::Off => return None,
     };
-    let [off, turn] = rounding(cone, cyl)?;
+    let (off, turn) = rounding(cone, cyl)?;
     Some(SharedGenerator {
         apex: g.apex,
         d: g.d,
         wide: Length::from_mm(wide),
-        off: Length::from_mm(off),
+        off,
         turn,
     })
 }
 
 /// How far the evaluated generator stands from the exact one of the surfaces' stored numbers
-/// and of what those round: its apex, in mm, and its unit direction (row PF3990). Forward
+/// and of what those round: its apex, in mm along each axis, and its unit direction (row
+/// PF3990). Forward
 /// bounds on [`class`]'s steps, `u` the unit roundoff, `c = cos alpha`, `gamma_n` as
 /// [`gamma`]:
 /// - a stored unit direction is within `gamma_4` of the one it rounds (a square root and a
-///   division), a stored point within `gamma_4` of its size, the half angle within `u` of
+///   division), a stored point within `gamma_4` of each coordinate, the half angle within `u` of
 ///   itself, which moves the direction by at most `gamma_4` and `1 / k` by `gamma_4 / c`
 ///   of itself;
 /// - `t = g - z (g . z)`: two directions and five operations a component, `gamma_16`; made
@@ -201,7 +202,7 @@ pub(super) fn crescent_line(
 ///   the sum.
 ///
 /// `None` where `t` vanishes (no class there).
-fn rounding(cone: &Revolution, cyl: &Revolution) -> Option<[f64; 2]> {
+fn rounding(cone: &Revolution, cyl: &Revolution) -> Option<([f64; 3], f64)> {
     let Form::Cone { r, k } = cone.form else {
         return None;
     };
@@ -212,8 +213,9 @@ fn rounding(cone: &Revolution, cyl: &Revolution) -> Option<[f64; 2]> {
     }
     let c = 1.0 / fmath::hypot(1.0, k);
     let turn = 4.0 * c * k.abs() * gamma(16) / t + gamma(32);
-    let off = gamma(8) * cone.axes.o.to_vec().length() + gamma(16) * (r / k).abs() / c;
-    Some([off, turn])
+    let o = cone.axes.o;
+    let off = [o.x, o.y, o.z].map(|o| gamma(8) * o.abs() + gamma(16) * (r / k).abs() / c);
+    Some((off, turn))
 }
 
 /// Where the rest lies inside both extents, against the generator (PF3390).
