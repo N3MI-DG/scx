@@ -146151,3 +146151,16 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   test allows 1e-14, a tolerance for that fixture, not a derived bound.
 - Cost: the box with every edge rounded, 17431 M instructions before and 16171 M after (Sample).
 - sampled: none. retries: none.
+## PF6864 as built (2026-12-22): a refused build is no proof that nothing is shared
+
+`scx_boolean::interference` answered `Touch` where the common part's build refused with `ThinnerThanResolution` and it took the
+refusal for "nothing left". That is not what the refusal says: the build already leaves out material it has proved thinner than the
+resolution (PF3173) and then returns no body, which is still `Touch`. A refusal is what is left when the thinness is not proved.
+- `none_thinner` is gone: every refusal of the build comes back as that refusal, under its own name. No new name was needed.
+- **Census**, one CI run of the whole test suite: one query changes. A chamfered pin exactly 1e-5 off its hole, where the float
+  cannot tell the crescent from the resolution, was `Touch` and is `Refused(ThinnerThanResolution)`. Below 1e-5 it is still a touch
+  and past it an overlap.
+- **Probed**, 882 queries on rods 1e-6 to 1e-3 deep, walls parted or not: 69 overlaps that main calls `Touch` are refused by that
+  name; the other 813 answers are main's. PF6253 slice 2, not in this change, answers those 69 `Overlap`.
+- **Test.** `crates/scx-boolean/tests/pin_in_hole.rs::touches_below_the_zone`: at exactly one zone, an overlap or that refusal, never a touch.
+- sampled: none. retries: none. No pin function was ported.
