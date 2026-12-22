@@ -301,7 +301,7 @@ fn saddle(x: f64, y: f64) -> f64 {
 }
 
 fn faces_of(b: &Brep) -> Vec<FaceId> {
-    b.faces().map(|f| f.id()).collect()
+    b.faces().map(scx_brep::Face::id).collect()
 }
 
 fn sheet_area(b: &Brep) -> f64 {
@@ -400,6 +400,29 @@ fn a_sheet_with_a_flat_border_fairs_to_the_flat_sheet() {
     assert!((sheet_area(faired) - 100.0).abs() < 1e-7);
 }
 
+/// The block's bumpy top as a sheet, against the pin's own answers (kernel `fair_faces`, pin
+/// 784a872481): the energies, the steps and the movement.
+#[test]
+fn a_bumpy_sheet_fairs_to_the_pins_energies() {
+    let sheet = with_cx(|cx| scx_make::nurbs_sheet(bumpy_top(), None, cx))
+        .unwrap()
+        .body;
+    let face = faces_of(&sheet)[0];
+    for (hold, energy) in [
+        (Hold::Boundary, 844.036_396_627),
+        (Hold::Tangent, 2_978.460_474_640),
+    ] {
+        let opts = FairOptions::new(1.0, 10, hold, 0.8).unwrap();
+        let out = with_cx(|cx| fair_faces(&sheet, &[face], &opts, cx)).unwrap();
+        assert_same_edges(&sheet, out.body.body());
+        let r = &out.fairing;
+        assert!((r.energy_before - 3_400.139_997_934).abs() < 1e-8);
+        assert!((r.energy_after - energy).abs() < 1e-8, "{}", r.energy_after);
+        assert_eq!(r.steps, 1);
+        assert!((r.movement - 0.8).abs() < 1e-12);
+    }
+}
+
 #[test]
 fn a_flat_ring_of_faces_round_a_hole_fairs_flat() {
     let sheet = ring(|_, _| 10.0);
@@ -447,9 +470,10 @@ fn a_curved_ring_keeps_its_edges_and_with_tangent_its_normals_there() {
             .iter()
             .zip(&after)
             .fold(0.0_f64, |m, (a, b)| m.max((*a - *b).length()));
-        match hold {
-            Hold::Tangent => assert!(turned < 1e-12, "{turned}"),
-            _ => assert!(turned > 1e-3, "{turned}"),
+        if hold == Hold::Tangent {
+            assert!(turned < 1e-12, "{turned}");
+        } else {
+            assert!(turned > 1e-3, "{turned}");
         }
     }
 }
@@ -490,7 +514,8 @@ fn a_sheet_whose_edges_hold_its_whole_net_is_left_as_it_is() {
 }
 
 /// A hole cut inside one face's surface: its edges are not the net's border, which is all
-/// the fairing holds, so the face is refused by name rather than moved off them.
+/// the fairing holds, so the face is refused by name rather than moved off them (the pin moves
+/// it: docs/12, `pin-fair-moves-a-holed-face-off-its-hole`).
 #[test]
 fn a_face_with_a_hole_inside_its_net_is_refused() {
     let line =

@@ -201,7 +201,7 @@ pub fn fair_faces(
         done.unwrap_or_else(|| Done::new(body.clone(), Changes::default(), Report::empty(0)));
     // Only a body that bounds material has a contract to prove; the fairing keeps the
     // topology, so the body given says which.
-    let body = if body.regions().any(|r| r.is_solid()) {
+    let body = if body.regions().any(scx_brep::Region::is_solid) {
         Finished::Solid(exit_since(
             Feature::Fair,
             body,
