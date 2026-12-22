@@ -303,6 +303,67 @@ fn a_solid_operand_is_unsupported() {
     );
 }
 
+/// `sheets` stitched for `want` under default settings.
+fn stitched(sheets: &[&Brep], want: Want) -> Brep {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    stitch(sheets, want, &mut cx).unwrap().done.body
+}
+
+/// `solid` with every region a void: its faces a closed sheet, as a union of open sheets that
+/// closes leaves them.
+fn emptied(solid: &Brep) -> Brep {
+    let mut d = solid.edit();
+    let ids: Vec<RegionId> = solid.regions().map(scx_brep::Region::id).collect();
+    for r in ids {
+        d.region_mut(r).unwrap().solid = false;
+    }
+    finish(d)
+}
+
+/// A sheet given closed is filled, as the pin's stitch does (`fill_closed_shell`, SolidCraft
+/// #31037: two open boxes united into a closed sheet, then stitched to a solid): what it
+/// encloses is material whichever way its faces look, a closed sheet inside another is a cavity,
+/// and one beside open sheets that close too is filled with them. Left a sheet by
+/// [`Want::Sheets`], and beside a sheet that stays open.
+#[test]
+fn a_sheet_given_closed_is_filled() {
+    let block = solid(Kind::Block, 0, 1);
+    let shut = emptied(&block);
+    assert_eq!(regions(&shut), (0, 1));
+    let all = explode(&block, |_| true);
+    let turned = emptied(&run(&refs(&all)).unwrap().done.body);
+    let hollow = emptied(&solid(Kind::Cavity, 0, 1));
+    let ball = emptied(&solid(Kind::Sphere, 0, 4));
+    for (what, body, volume, voids) in [
+        ("block", &shut, 1.0, 0),
+        ("faces looking in", &turned, 1.0, 0),
+        ("one inside another", &hollow, 26.0, 1),
+        ("ball", &ball, 4.0 / 3.0 * PI, 0),
+    ] {
+        for want in [Want::Closed, Want::Solid] {
+            let b = stitched(&[body], want);
+            assert_solid(&b, volume);
+            assert_eq!(regions(&b), (1, voids), "{what} {want:?}");
+            assert_eq!(b.faces().count(), body.faces().count(), "{what} {want:?}");
+        }
+        let b = stitched(&[body], Want::Sheets);
+        assert_eq!(regions(&b).0, 0, "{what}: left a sheet");
+    }
+    // beside sheets that stay open nothing is filled
+    let mut open: Vec<&Brep> = vec![&shut];
+    let far: Vec<Brep> = explode(&cube(50.0, 1.0), |_| false);
+    open.extend(far.iter().take(5));
+    let b = stitched(&open, Want::Closed);
+    assert_eq!(regions(&b).0, 0);
+    // beside sheets that close, both are solids
+    open.extend(far.iter().skip(5));
+    let b = stitched(&open, Want::Closed);
+    assert_solid(&b, 2.0);
+    assert_eq!(regions(&b), (2, 0));
+}
+
 #[test]
 fn sheets_keep_their_sides_without_want_solid() {
     let block = solid(Kind::Block, 0, 1);
