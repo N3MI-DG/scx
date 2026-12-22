@@ -760,3 +760,76 @@ fn a_bar_with_arc_ends_rounds_to_the_rolling_ball() {
     });
     rounds_to(&bar, 2.0, 531_584.805_774_23, "arc-ended bar");
 }
+
+#[test]
+fn zz_wide_balls_in_arc_ends() {
+    let bar = with_cx(Proofs::Sample, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mut bar = block(&at(-15.2, -3.6, 0.0), [30.4, 7.2, 75.0].map(mm), cx)
+            .unwrap()
+            .body;
+        for x in [-15.2, 15.2] {
+            let round = cylinder(&at(x, 0.0, -10.0), mm(6.0), mm(100.0), cx)
+                .unwrap()
+                .body;
+            let slab = block(&at(x - 10.0, -3.6, 0.0), [20.0, 7.2, 75.0].map(mm), cx)
+                .unwrap()
+                .body;
+            let end = boolean(&slab, &round, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            bar = boolean(&bar, &end, BooleanOp::Union, cx).unwrap().body;
+        }
+        let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
+        boolean(&ball, &bar, BooleanOp::Union, cx).unwrap().body
+    });
+    let net = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+    for fillet in [2.0, 3.0, 5.0, 5.9, 6.0, 6.1, 6.5, 8.0] {
+        for (body, name) in [(&bar, "analytic"), (&net, "net")] {
+            for both in [false, true] {
+                let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
+                let edges: Vec<_> = body
+                    .edges()
+                    .filter(|e| {
+                        let f: Vec<_> = e.fins().map(|f| f.face).collect();
+                        let ends = e.ends().map(|v| body.vertex(v).unwrap().point());
+                        let upright = (ends[0] - ends[1])
+                            .cross(scx_num::vector3d::Vec3::Z)
+                            .length()
+                            < 1e-9;
+                        f.len() == 2
+                            && f[0] != f[1]
+                            && !e.ends().into_iter().all(on_top)
+                            && (both || upright)
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                let n = edges.len();
+                let asks = [BlendAsk {
+                    edges,
+                    size: Size::Radius(mm(fillet)),
+                    section: Section::Circle,
+                }];
+                let said = with_cx_on(Proofs::Sample, false, |cx| {
+                    match blend_with(body, &asks, &BlendOptions::default(), cx) {
+                        Ok(b) => {
+                            let out = b.done.body;
+                            let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+                            format!(
+                                "built {} faces {} findings {:?} undecided {}",
+                                vol(&out),
+                                out.faces().count(),
+                                found.list,
+                                found.undecided.len()
+                            )
+                        }
+                        Err(e) => format!("ERR {e} | {e:?}").chars().take(500).collect(),
+                    }
+                });
+                eprintln!("ZW r {fillet} {name} both {both} n {n}: {said}");
+            }
+        }
+    }
+    panic!("probe");
+}
