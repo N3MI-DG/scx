@@ -1597,7 +1597,14 @@ pub(crate) fn spring(
     let x = p - a * s;
     let room = 1e-12 * scale.max(1.0);
     let met = (x - (q - b * t)).length() <= 1e-9 * scale.max(1.0);
-    if !(s > room && t > room && met) {
+    // the rails' tangents pass each other: no flat edge joins the ends, whatever the setback
+    if !met {
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::FlatOffFace,
+        });
+    }
+    if !(s > room && t > room) {
         return Err(pinched);
     }
     // B(u) = p + 2u D + u² A, D = X - p, A = p - 2X + q; its vertex at u0 = -D.A / |A|², and
