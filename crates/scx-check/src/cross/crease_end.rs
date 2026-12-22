@@ -323,31 +323,27 @@ fn a_long_tangent_run_hides_no_crossing_and_no_spent_budget() {
     }
 }
 
-/// On a budget its band cannot be proved in, the edge is unbanded: creased at an end the nets
-/// are asked and the budget is what stops them; with that end unread the pair is refused.
+/// On a budget its band cannot be proved in, the edge is unbanded: whether its crease can be read
+/// (the nets are asked) or not (the pair is refused), what is said is that the budget ran out,
+/// as more of it proves the band (row `PF6377`).
 #[test]
-fn an_unbanded_edge_is_asked_only_with_a_crease_at_an_end() {
-    let why = |stalled| {
-        let (b, _) = body(Drawn {
-            stalled: Some(stalled),
-            ..ONE
-        });
-        ask(&b, 100, &Stop::new()).0.unwrap().1
-    };
-    assert!(matches!(
-        why(1).as_slice(),
-        [Undecided::FacesCross {
-            why: Why::Exhausted,
-            ..
-        }]
-    ));
-    assert!(matches!(
-        why(0).as_slice(),
-        [Undecided::SsiRefused {
-            cause: SsiError::Procedural { .. },
-            ..
-        }]
-    ));
+fn a_band_lost_to_the_budget_is_the_budget_s_on_either_route() {
+    for stalled in [None, Some(1), Some(0)] {
+        let (b, _) = body(Drawn { stalled, ..ONE });
+        let limit = if stalled.is_some() { 100 } else { 30 };
+        let (list, undecided) = ask(&b, limit, &Stop::new()).0.unwrap();
+        assert!(list.is_empty(), "{stalled:?}: {list:?}");
+        assert!(
+            matches!(
+                undecided.as_slice(),
+                [Undecided::FacesCross {
+                    why: Why::Exhausted,
+                    ..
+                }]
+            ),
+            "{stalled:?}: {undecided:?}"
+        );
+    }
 }
 
 #[test]
