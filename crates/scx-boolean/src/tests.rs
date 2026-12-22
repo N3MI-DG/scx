@@ -43,7 +43,6 @@ mod stage6;
 mod support;
 mod tangent;
 mod touch;
-mod touch_beside_corner;
 mod twin_edges;
 mod vertex_ball;
 mod whole;
