@@ -8,11 +8,12 @@
 
 use std::collections::BTreeMap;
 
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::NurbsCurve;
+use scx_planar::wire3d::MEET;
 use scx_planar::{EllipseArc2, Segment};
 
-use crate::space::unclosed;
+use crate::space::gap_and_limit;
 use crate::text::{CodePage, DecodeError, Encoding, RawName, decode};
 use crate::units::Units;
 
@@ -119,13 +120,38 @@ pub enum Geometry {
     Insert(Insert),
 }
 
-/// What an `ARC` over a half turn leaves out of its circle, by the file's own numbers.
+/// What an `ARC` over a half turn leaves out of its circle, by the file's own numbers. They hold
+/// where the arc's two points do not: far from the origin these round, even to one point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OpenTurn {
     /// The radius as written (times the scale of the inserts, once expanded).
     pub radius: f64,
     /// The degrees from the arc's end on to its start.
     pub left_out: f64,
+    /// The direction from the centre to the arc's start, a unit vector (turned and mirrored with
+    /// the inserts, once expanded).
+    pub towards_start: Vec2,
+}
+
+/// What [`Entity::close_circle`] tells of an `ARC`'s ends, for the import report.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TurnEnds {
+    /// The arc is a circle now.
+    Closed(ClosedArc),
+    /// The arc is open, and its points no longer show it.
+    Lost(LostGap),
+}
+
+/// An `ARC` left open whose ends, as rounded where it lies, are one point to a sketch or have passed
+/// each other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LostGap {
+    /// The line of the entity, as [`Entity::line`].
+    pub line: u64,
+    /// The distance between the arc's ends (mm), by its radius and angles.
+    pub gap: f64,
+    /// The arc's ends as rounded.
+    pub ends: [Point2; 2],
 }
 
 /// An `ARC` made the circle its writer did not close ([`Entity::close_circle`]).
@@ -162,7 +188,8 @@ pub struct Entity {
     pub paper_space: bool,
     /// The line (or group place, in binary) of the entity's `0` group.
     pub line: u64,
-    /// For an `ARC` over a half turn, what it leaves open.
+    /// For an `ARC` over a half turn, what it leaves open. Its segment's two ends may be one point,
+    /// by rounding: [`Entity::close_circle`] tells.
     pub open_turn: Option<OpenTurn>,
 }
 
@@ -174,9 +201,14 @@ impl Entity {
     /// [`Drawing::expand`].
     ///
     /// The rule is [`crate::arc_pieces`]'s: over 359 degrees with the ends under 0.001 mm apart, or
-    /// over a half turn with ends that a sketch takes as one point. `None`, and nothing changed,
-    /// for any other entity, and for a scale that is not finite and above 0.
-    pub fn close_circle(&mut self, scale: f64) -> Option<ClosedArc> {
+    /// over a half turn with ends that a sketch takes as one point. It is asked of the radius and
+    /// the angles, so where the arc lies changes nothing.
+    ///
+    /// An arc that stays open, but whose ends its place has rounded to one point (or past each
+    /// other), is [`TurnEnds::Lost`] and is not changed: its segment has no length, or almost
+    /// none, and the import names it. `None`, and nothing changed, for any other entity, and for a
+    /// scale that is not finite and above 0.
+    pub fn close_circle(&mut self, scale: f64) -> Option<TurnEnds> {
         let (
             Some(turn),
             Geometry::Segment(Segment::Arc {
@@ -192,16 +224,23 @@ impl Entity {
         if !(scale.is_finite() && scale > 0.0) {
             return None;
         }
-        let (gap, limit) = unclosed(turn.radius, turn.left_out, scale)?;
-        let closed = ClosedArc {
-            line: self.line,
-            gap,
-            limit,
-            ends: [*start, *end],
-        };
-        self.geometry = Geometry::Segment(Segment::circle(*centre, turn.radius, *sense));
-        self.open_turn = None;
-        Some(closed)
+        let (line, ends) = (self.line, [*start, *end]);
+        let (gap, limit) = gap_and_limit(turn.radius, turn.left_out, scale);
+        if gap < limit {
+            self.geometry = Geometry::Segment(Segment::circle(*centre, turn.radius, *sense));
+            self.open_turn = None;
+            return Some(TurnEnds::Closed(ClosedArc {
+                line,
+                gap,
+                limit,
+                ends,
+            }));
+        }
+        let (a, b) = (*start - *centre, *end - *centre);
+        // As written, the end lies behind the start in the arc's own sense.
+        let passed = a.dot(b) > 0.0 && a.cross(b) * sense.sign() >= 0.0;
+        let lost = passed || start.distance(*end) * scale < MEET;
+        lost.then_some(TurnEnds::Lost(LostGap { line, gap, ends }))
     }
 }
 

@@ -17,8 +17,8 @@
 
 use proptest::prelude::*;
 use scx_dxf::{
-    Drawing, DxfCause, DxfError, Geometry, Malformed, Normal, RefusalCause, SkipReason,
-    SplineSource, Units, ValueKind, read, value_kind,
+    ClosedArc, Drawing, DxfCause, DxfError, Entity, Geometry, Malformed, Normal, RefusalCause,
+    SkipReason, SplineSource, TurnEnds, Units, ValueKind, read, value_kind,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -26,7 +26,7 @@ use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{Param, parameters};
-use scx_planar::Segment;
+use scx_planar::{EllipseArcError, Segment};
 
 const TAU: f64 = core::f64::consts::TAU;
 
@@ -412,6 +412,15 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
     }
 }
 
+/// The circle an import makes of `e`, if it does.
+fn closed(e: &mut Entity, scale: f64) -> Option<ClosedArc> {
+    match e.close_circle(scale) {
+        Some(TurnEnds::Closed(c)) => Some(c),
+        Some(TurnEnds::Lost(l)) => panic!("{l:?}"),
+        None => None,
+    }
+}
+
 /// An arc over 359 degrees whose ends are under 0.001 mm apart is a circle its writer did not
 /// close: read as it is, and made the `CIRCLE` of its own numbers when the import asks, at the
 /// import's scale and inside a block's.
@@ -449,7 +458,7 @@ fn a_nearly_whole_arc_is_closed_when_the_import_asks() {
             let mut d = ok(&ents(arc(100.0, 0.0, turn(gap), normal)));
             let read = segs(&d, 0);
             assert!(matches!(read[0], Segment::Arc { .. }), "{gap}: {read:?}");
-            let closed = d.entities[0].close_circle(1.0).unwrap();
+            let closed = closed(&mut d.entities[0], 1.0).unwrap();
             assert!((closed.gap - gap).abs() < 1e-12, "{gap}: {closed:?}");
             assert_eq!(closed.limit, 1e-3);
             assert_eq!(closed.line, d.entities[0].line);
@@ -476,7 +485,82 @@ fn a_nearly_whole_arc_is_closed_when_the_import_asks() {
     // A gap of 0.0002 in inches is one of 0.00508 mm; one of 0.00003 is 0.000762.
     for (gap, closes) in [(2e-4, false), (3e-5, true)] {
         let mut d = ok(&ents(arc(100.0, 0.0, turn(gap), 1.0)));
-        assert_eq!(d.entities[0].close_circle(25.4).is_some(), closes, "{gap}");
+        assert_eq!(closed(&mut d.entities[0], 25.4).is_some(), closes, "{gap}");
+    }
+}
+
+/// An `ARC` of radius 10, a tenth of a degree short of a whole turn. At 1e15 a number steps by an
+/// eighth, so its two ends, 0.0175 apart, are one point there.
+fn tenth_open(centre: (f64, f64), from: f64, normal: f64) -> Vec<G> {
+    vec![
+        t(0, "ARC"),
+        t(8, "0"),
+        r(10, centre.0),
+        r(20, centre.1),
+        r(40, 10.0),
+        r(50, from),
+        r(51, from + 359.9),
+        r(210, 0.0),
+        r(220, 0.0),
+        r(230, normal),
+    ]
+}
+
+/// The gap of [`tenth_open`]: its chord.
+fn tenth_gap() -> f64 {
+    20.0 * fmath::sincosd(0.05).0
+}
+
+/// Only the angles make a circle without a word. An open arc whose ends round to one point, far
+/// from the origin, is closed by the gap at its scale, with the report, or stays open and is named.
+#[test]
+fn an_open_arc_whose_ends_round_together_is_closed_only_by_the_gap_rule() {
+    for (at, lost) in [(0.0, false), (1e15, true)] {
+        let mut d = ok(&ents(tenth_open((at, at), 0.0, 1.0)));
+        assert!(d.skipped.is_empty(), "{:?}", d.skipped);
+        let read = segs(&d, 0);
+        assert!(matches!(read[0], Segment::Arc { .. }), "{read:?}");
+        assert_eq!(read[0].start() == read[0].end(), lost);
+        match d.entities[0].close_circle(1.0) {
+            Some(TurnEnds::Lost(l)) if lost => {
+                assert!((l.gap - tenth_gap()).abs() < 1e-12, "{l:?}");
+                assert_eq!(l.line, d.entities[0].line);
+                assert_eq!(l.ends, [read[0].start(), read[0].end()]);
+            }
+            None if !lost => {}
+            other => panic!("at {at}: {other:?}"),
+        }
+        assert_eq!(segs(&d, 0), read, "not changed");
+        // A hundredth of the size, the gap is under 0.001 mm.
+        let c = closed(&mut d.entities[0], 0.01).unwrap();
+        assert!((c.gap - 0.01 * tenth_gap()).abs() < 1e-14, "{c:?}");
+        assert_eq!(c.limit, 1e-3);
+        assert_eq!(
+            segs(&d, 0),
+            [Segment::circle(p(at, at), 10.0, Sense::Forward)]
+        );
+    }
+    // An arc under a half turn there has no length to keep: its ends are one point.
+    let mut short = tenth_open((1e15, 1e15), 0.0, 1.0);
+    short[6] = r(51, 0.1);
+    let d = ok(&ents(short));
+    assert_eq!(d.skipped[0].reason, SkipReason::Degenerate);
+}
+
+/// Ends whose rounding has carried them past each other would read as an arc a hair long.
+#[test]
+fn an_open_arc_whose_ends_passed_each_other_is_named() {
+    let mut d = ok(&ents(tenth_open((0.0, 0.0), 0.0, 1.0)));
+    for (y, lost) in [(1e-6, true), (-1e-6, false)] {
+        d.entities[0].geometry = Geometry::Segment(Segment::arc(
+            p(0.0, 0.0),
+            p(10.0, 0.0),
+            p(10.0, y),
+            Sense::Forward,
+        ));
+        let got = d.entities[0].close_circle(1.0);
+        assert_eq!(matches!(got, Some(TurnEnds::Lost(_))), lost, "{got:?}");
+        assert_eq!(got.is_some(), lost);
     }
 }
 
@@ -1243,7 +1327,7 @@ fn expand(d: &Drawing) -> scx_dxf::Expanded {
     d.expand(&mut Budget::unlimited(), &Stop::new()).unwrap()
 }
 
-fn one_seg(e: &scx_dxf::Entity) -> Segment {
+fn one_seg(e: &Entity) -> Segment {
     match &e.geometry {
         Geometry::Segment(s) => *s,
         g => panic!("{g:?}"),
@@ -1475,7 +1559,7 @@ fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
         let ins = insert("B", (100.0, 0.0), sx, sy, 0.0, vec![]);
         let d = ok(&file(vec![], block("B", (0.0, 0.0), body.clone()), ins));
         let mut e = expand(&d).entities.remove(0);
-        let closed = e.close_circle(1.0);
+        let closed = closed(&mut e, 1.0);
         assert_eq!(closed.is_some(), closes, "{sx} by {sy}: {closed:?}");
         if let Some(closed) = closed {
             assert!((closed.gap - 0.000_8).abs() < 1e-12, "{closed:?}");
@@ -1485,6 +1569,103 @@ fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
             assert_eq!((centre, radius), (p(100.0 + sx, 0.0), 20.0));
         }
     }
+}
+
+/// The gap of an open arc is the file's, times the scale of its inserts, wherever they put it.
+#[test]
+fn an_open_arc_far_away_keeps_its_gap_through_nested_inserts() {
+    let nested = |centre: (f64, f64), at: (f64, f64), inner: f64, outer: f64| {
+        // Mirrored, inside an insert turned a quarter.
+        let blocks = cat(vec![
+            block("A", (0.0, 0.0), tenth_open(centre, 0.0, 1.0)),
+            block(
+                "B",
+                (0.0, 0.0),
+                insert("A", (0.0, 0.0), -inner, inner, 0.0, vec![]),
+            ),
+        ]);
+        let ins = insert("B", at, outer, outer, 90.0, vec![]);
+        let x = expand(&ok(&file(vec![], blocks, ins)));
+        assert!(x.refused.is_empty(), "{:?}", x.refused);
+        x.entities.into_iter().next().unwrap()
+    };
+    // (x, y) goes to (-x, y), then to (-y, -x).
+    let far = p(-1e15, -1e15);
+    for (centre, at) in [
+        ((1e15, 1e15), (0.0, 0.0)),
+        // Its ends are apart in the block, and one point where the insert puts them.
+        ((0.0, 0.0), (-1e15, -1e15)),
+    ] {
+        let mut e = nested(centre, at, 2.0, 0.5);
+        assert!(e.open_turn.is_some());
+        let s = one_seg(&e);
+        assert_eq!(s.start(), s.end());
+        let got = e.close_circle(1.0);
+        let Some(TurnEnds::Lost(l)) = got else {
+            panic!("{got:?}")
+        };
+        assert!((l.gap - tenth_gap()).abs() < 1e-12, "{l:?}");
+        assert_eq!(one_seg(&e), s);
+        // The same at a hundredth, by the import's scale.
+        assert!(closed(&mut e, 0.01).is_some());
+        assert_eq!(one_seg(&e), Segment::circle(far, 10.0, Sense::Reversed));
+    }
+    // And by the inserts' scale: a quarter and a sixteenth, a gap of 0.00027.
+    let mut e = nested((0.0, 0.0), (-1e15, -1e15), 0.25, 0.0625);
+    let c = closed(&mut e, 1.0).unwrap();
+    assert!((c.gap - tenth_gap() / 64.0).abs() < 1e-14, "{c:?}");
+    assert_eq!(one_seg(&e), Segment::circle(far, 0.15625, Sense::Reversed));
+}
+
+/// Under unequal scales an open arc is an ellipse arc as open as it was written, also where its
+/// ends round to one point in the block. The block's base point is the arc's centre, so the image
+/// lies at the origin.
+#[test]
+fn an_open_arc_far_away_is_an_open_ellipse_arc_under_unequal_scales() {
+    let turn = 359.9_f64.to_radians();
+    for (normal, sx) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        for at in [0.0, 1e15] {
+            let arc = tenth_open((normal * at, at), 30.0, normal);
+            let ins = insert("B", (0.0, 0.0), sx, 2.0, 0.0, vec![]);
+            let x = expand(&ok(&file(vec![], block("B", (at, at), arc), ins)));
+            let e = &x.entities[0];
+            let Geometry::Ellipse(ellipse) = &e.geometry else {
+                panic!("{x:?}")
+            };
+            assert!((ellipse.sweep() - turn).abs() < 1e-12, "{ellipse:?}");
+            assert_eq!(e.open_turn, None);
+            // The arc's ends at 30 and 29.9 degrees; an ellipse arc runs counter-clockwise, so a
+            // mirror changes the two over.
+            let side = normal * sx;
+            let end = |deg: f64| {
+                let (s, c) = fmath::sincosd(deg);
+                p(side * 10.0 * c, 20.0 * s)
+            };
+            let mut want = [end(30.0), end(389.9)];
+            if side < 0.0 {
+                want.reverse();
+            }
+            let s = ellipse.start();
+            for (t, want) in [s, s + ellipse.sweep()].into_iter().zip(want) {
+                let got = ellipse.point(t);
+                assert!(got.distance(want) < 1e-12, "{normal} {sx} {at}: {got:?}");
+            }
+        }
+    }
+}
+
+/// A bulge of 1e-17 puts the centre 2.5e16 away: its two ends lie in one direction from there. It
+/// is refused in a block of unequal scales, and was a whole ellipse.
+#[test]
+fn an_arc_too_flat_for_an_angle_is_no_whole_ellipse() {
+    let path = lw(&[(0.0, 0.0, 1e-17), (1.0, 0.0, 0.0)], false);
+    let ins = insert("B", (0.0, 0.0), 1.0, 2.0, 0.0, vec![]);
+    let x = expand(&ok(&file(vec![], block("B", (0.0, 0.0), path), ins)));
+    assert!(x.entities.is_empty(), "{:?}", x.entities);
+    assert_eq!(
+        x.refused[0].cause,
+        RefusalCause::Ellipse(EllipseArcError::SweepRange)
+    );
 }
 
 #[test]
@@ -1548,7 +1729,7 @@ fn layer_zero_in_a_block_takes_the_inserts_layer() {
     ins[1] = t(8, "Plan");
     let d = ok(&file(vec![], block("B", (0.0, 0.0), body), ins));
     let x = expand(&d);
-    let name = |e: &scx_dxf::Entity| d.layer(e.layer).unwrap().0.clone();
+    let name = |e: &Entity| d.layer(e.layer).unwrap().0.clone();
     assert_eq!(name(&x.entities[0]), b"Plan");
     assert_eq!(name(&x.entities[1]), b"Own");
 }
@@ -1723,11 +1904,7 @@ fn binary_and_ascii_files_read_to_the_same_drawing() {
     assert_eq!(a.skipped.len(), 1);
     assert_eq!(a.blocks.len(), 1);
     // The lines differ between the forms (a text line against a group's place); the rest is equal.
-    let strip = |d: &Drawing| -> (
-        Vec<scx_dxf::Entity>,
-        Vec<scx_dxf::Skipped>,
-        Vec<scx_dxf::Entity>,
-    ) {
+    let strip = |d: &Drawing| -> (Vec<Entity>, Vec<scx_dxf::Skipped>, Vec<Entity>) {
         let mut ents = d.entities.clone();
         ents.iter_mut().for_each(|e| e.line = 0);
         let mut sk = d.skipped.clone();

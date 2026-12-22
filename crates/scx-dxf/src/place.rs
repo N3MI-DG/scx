@@ -253,7 +253,13 @@ fn image_ellipse(
     }
 }
 
-fn place_segment(s: &Segment, xf: &Transform2) -> Result<Placed, RefusalCause> {
+/// `open` is what an `ARC` over a half turn leaves out: under unequal scales its angles are read
+/// there, not from its rounded ends.
+fn place_segment(
+    s: &Segment,
+    open: Option<&OpenTurn>,
+    xf: &Transform2,
+) -> Result<Placed, RefusalCause> {
     let flip = |sense: Sense| {
         if xf.is_mirroring() {
             sense.reversed()
@@ -304,18 +310,29 @@ fn place_segment(s: &Segment, xf: &Transform2) -> Result<Placed, RefusalCause> {
         ) => {
             // The arc's points are `centre + r (cos t, sin t)`: an ellipse through the linear
             // part of the map.
-            let a = *start - *centre;
-            let b = *end - *centre;
-            let r = fmath::hypot(a.x, a.y);
-            let (ts, te) = (fmath::atan2(a.y, a.x), fmath::atan2(b.y, b.x));
-            let (from, to) = match sense {
-                Sense::Reversed => (te, ts),
-                Sense::Forward => (ts, te),
+            let (r, from, sweep) = if let Some(turn) = open {
+                let d = turn.towards_start;
+                let (at, sweep) = (fmath::atan2(d.y, d.x), (360.0 - turn.left_out).to_radians());
+                let from = match sense {
+                    Sense::Reversed => at - sweep,
+                    Sense::Forward => at,
+                };
+                (turn.radius, from, sweep)
+            } else {
+                let a = *start - *centre;
+                let b = *end - *centre;
+                let (ts, te) = (fmath::atan2(a.y, a.x), fmath::atan2(b.y, b.x));
+                let (from, to) = match sense {
+                    Sense::Reversed => (te, ts),
+                    Sense::Forward => (ts, te),
+                };
+                // Ends in one direction, to rounding, are a sweep of 0 or, from just behind, of a
+                // whole turn. Both are refused, as a sweep of 0: nothing here tells an arc too short
+                // for its angle from one too long, and neither is a whole ellipse.
+                let sweep = (to - from).rem_euclid(TAU);
+                let sweep = if sweep < TAU { sweep } else { 0.0 };
+                (fmath::hypot(a.x, a.y), from, sweep)
             };
-            let mut sweep = (to - from).rem_euclid(TAU);
-            if sweep == 0.0 {
-                sweep = TAU;
-            }
             let u = xf.apply_vec(Vec2::new(r, 0.0));
             let v = xf.apply_vec(Vec2::new(0.0, r));
             image_ellipse(xf.apply(*centre), u, v, from, sweep)
@@ -383,12 +400,13 @@ fn place_spline(s: &Spline, xf: &Transform2) -> Result<Spline, RefusalCause> {
 /// non-uniform map, one per segment.
 fn place_geometry(
     g: &Geometry,
+    open: Option<&OpenTurn>,
     xf: &Transform2,
     out: &mut Vec<Geometry>,
 ) -> Result<(), RefusalCause> {
     match g {
         Geometry::Point(p) => out.push(Geometry::Point(xf.apply(*p))),
-        Geometry::Segment(s) => out.push(match place_segment(s, xf)? {
+        Geometry::Segment(s) => out.push(match place_segment(s, open, xf)? {
             Placed::Segment(s) => Geometry::Segment(s),
             Placed::Ellipse(e) => Geometry::Ellipse(e),
         }),
@@ -397,7 +415,7 @@ fn place_geometry(
             let placed = p
                 .segments
                 .iter()
-                .map(|s| place_segment(s, xf))
+                .map(|s| place_segment(s, None, xf))
                 .collect::<Result<Vec<_>, _>>()?;
             if placed.iter().all(|p| matches!(p, Placed::Segment(_))) {
                 out.push(Geometry::Path(Path {
@@ -677,7 +695,7 @@ fn place_entity(
         cause,
         block: within.cloned(),
     };
-    match place_geometry(&e.geometry, &place.xf, &mut placed) {
+    match place_geometry(&e.geometry, e.open_turn.as_ref(), &place.xf, &mut placed) {
         Err(cause) => out.refused.push(refused(cause)),
         Ok(()) if !placed.iter().all(geometry_finite) => {
             out.refused.push(refused(RefusalCause::NotFinite));
@@ -685,10 +703,14 @@ fn place_entity(
         Ok(()) => {
             for geometry in placed {
                 let open_turn = match (e.open_turn, place.xf.uniform_scale()) {
-                    (Some(turn), Some(k)) => Some(OpenTurn {
-                        radius: turn.radius * k,
-                        ..turn
-                    }),
+                    (Some(turn), Some(k)) => {
+                        let d = place.xf.apply_vec(turn.towards_start);
+                        Some(OpenTurn {
+                            radius: turn.radius * k,
+                            left_out: turn.left_out,
+                            towards_start: Vec2::new(d.x / k, d.y / k),
+                        })
+                    }
                     _ => None,
                 };
                 out.entities.push(Entity {

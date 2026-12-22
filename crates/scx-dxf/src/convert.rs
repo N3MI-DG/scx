@@ -364,8 +364,10 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
     let Some((_, sweep)) = start_and_sweep([a0, a1]) else {
         return Ok(Outcome::Skip(SkipReason::Degenerate));
     };
-    let whole = sweep >= 360.0 || (sweep > 180.0 && start == end);
-    if start == end && !whole {
+    // The angles alone make a whole turn. A longer arc whose ends round to one point, far from the
+    // origin, is kept with its open turn: whether it closes is asked at its scale in the sketch.
+    let whole = sweep >= 360.0;
+    if start == end && sweep <= 180.0 {
         return Ok(Outcome::Skip(SkipReason::Degenerate));
     }
     let seg = if whole {
@@ -389,6 +391,7 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
         *open_turn = (!whole && sweep > 180.0).then_some(OpenTurn {
             radius: r,
             left_out: 360.0 - sweep,
+            towards_start: Vec2::new(normal.sign() * c0, s0),
         });
     }
     Ok(out)

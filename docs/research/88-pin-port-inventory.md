@@ -143472,6 +143472,15 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole
   turn as written, and now a positive case in every encoding (`whole_turn_cases`). An arc whose ends fall on one point
   (1.7e-9 long at 1e9) takes its place among the skips.
-- tests: `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
+- Only the angles make a circle without a report. An open arc so far from the origin that its ends round to one point
+  (0 to 359.9 degrees on a radius of 10 at 1e15) keeps its open turn through `expand`. `close_circle` closes it by the
+  gap rule, or tells that the gap is lost there (`TurnEnds::Lost`). Under unequal scales its ellipse arc is made from
+  the open turn, as open as it was written.
+- An arc of a path whose two ends lie in one direction from its centre, to rounding, was a whole ellipse in a block of
+  unequal scales; it is refused (`RefusalCause::Ellipse(SweepRange)`), as no angle is left to tell its length.
+- tests: `an_open_arc_whose_ends_round_together_is_closed_only_by_the_gap_rule`,
+  `an_open_arc_far_away_keeps_its_gap_through_nested_inserts`,
+  `an_arc_too_flat_for_an_angle_is_no_whole_ellipse`; `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
   for the block, which `expand` places as any circle).
-- sampled: none. retries: none. slow-downs: none (one remainder an arc).
+- sampled: none. retries: none. slow-downs: reading an `ARC` takes 6511 instructions against 6323 on main, 3.0% more
+  (a file of 100,000 arcs, release; measured before the start's direction was kept; the pin was not measured).
