@@ -479,7 +479,7 @@ pub fn mesh_points(b: &Brep, chord: f64) -> Vec<Point3> {
 /// `y` from 0 to its line there, and `area(t, y)` is the boss's section inside that. Simpson's rule
 /// over the angle `t = d (1 - cos s)`, in which the round's line is smooth.
 pub fn kept_below(rolled: bool, d: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
-    let n = 4000_u32;
+    let n = 40_000_u32;
     let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
     let at = |i: u32| {
         let s = h * f64::from(i);
