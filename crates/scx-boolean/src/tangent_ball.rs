@@ -39,8 +39,8 @@
 //! square to the axis. That it is positive also keeps the rail on one nappe, off the apex, so
 //! the side read at one of its points is the side everywhere.
 //!
-//! **The net's bound.** Certified, the check proves. Where the net is a sampled fit, its
-//! estimate, under [`Proofs::Sample`] and [`Proofs::Defer`] alone: the check then holds as far
+//! **The net's bound.** Certified, the check proves. Where the net is a sampled fit, or
+//! its certificate stopped at its rounding floor (a round of this size on a cone does), its estimate, under [`Proofs::Sample`] and [`Proofs::Defer`] alone: the check then holds as far
 //! as the estimate does ([`Contact::Estimated`]) and the result owes what the round's rail
 //! records of it ([`debt`]). Under [`Proofs::Prove`] such a net is [`Contact::NoProof`].
 
@@ -105,7 +105,14 @@ pub(crate) fn meets_along(cone: &Cone, round: &Surface, reach: f64, proofs: Proo
     let (bound, found) = match p.proof() {
         NetProof::Certified { bound } => (bound, Contact::Proved),
         _ if proofs == Proofs::Prove => return Contact::NoProof,
-        _ => match base.deferred().map(|d| d.0).or_else(|| base.sampled()) {
+        // a sampled fit's own estimate, or that of a net whose certificate stopped at its
+        // rounding floor (`Owed::NetSpanFloor` on its rails), every span sampled
+        _ => match base
+            .deferred()
+            .map(|d| d.0)
+            .or_else(|| base.sampled())
+            .or_else(|| base.floor_sampled_over(base.along(), false, 0.5 * reach))
+        {
             Some(estimate) => (estimate, Contact::Estimated),
             None => return Contact::NoProof,
         },

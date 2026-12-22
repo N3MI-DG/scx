@@ -67,6 +67,19 @@ fn told(what: &str, b: Option<Brep>) -> Option<Brep> {
             println!("ZZ     {:?} {s} {:?}", f.id(), f.accuracy());
             if let Surface::Procedural(p) = f.surface() {
                 println!("ZZ     net {:?}", p.proof());
+                if let scx_surface::Definition::Blend(b) = p.definition() {
+                    let n = b.base();
+                    println!(
+                        "ZZ     sampled {:?} deferred {:?} floor {:?} {:?}",
+                        n.sampled(),
+                        n.deferred(),
+                        n.floor_sampled_over(n.along(), false, 1.0),
+                        n.floor_sampled_over(n.along(), true, 1.0)
+                    );
+                }
+                for u in f.uses() {
+                    println!("ZZ     rail {:?} {:?}", u.edge().id(), u.edge().accuracy());
+                }
             }
         }
     }
