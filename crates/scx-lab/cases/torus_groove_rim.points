@@ -614,8 +614,8 @@ point after_rim_chamfer_0_1
   scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25: both refuse. scx names a smaller size it has built.
-  row PF6364
+  note The lower rim chamfered 1, then the lower junction rounded 0.25: the two meet, both refuse. scx names a smaller size it has built. Owed: the round running on over the chamfer's edge, which waits for the rim chamfer's own truth (PF1992).
+  row PF1992
   mode sample
   param blend chamfer
   param jblend round

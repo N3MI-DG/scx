@@ -195,8 +195,8 @@ point tall_nurbs
   equivalence required the same planes written as splines: scx builds the analytic form, so a refusal of the images is no answer
 
 point tower_in
-  note The tower drafted in 5 degrees, all six rounded: both build 26 faces. scx 3826.997581 against the pin's 3827.499620 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note The tower drafted in 5 degrees, all six rounded: both build 26 faces. scx 3826.997581 against the pin's 3827.499620 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -231,8 +231,8 @@ point tower_in_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point tower_in_10
-  note Brett's report 5ac9d9d1: the tower drafted in 10 degrees, all six rounded: both build 26 faces. scx 3674.199723 against the pin's 3675.101390 (-0.902, 2.5e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note Brett's report 5ac9d9d1: the tower drafted in 10 degrees, all six rounded: both build 26 faces. scx 3674.199723 against the pin's 3675.101390 (-0.902, 2.5e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -267,8 +267,8 @@ point tower_in_10_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point tower_out
-  note The tower drafted out 5 degrees, all six rounded: both build 26 faces. scx 4195.625968 against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note The tower drafted out 5 degrees, all six rounded: both build 26 faces. scx 4195.625968 against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -303,8 +303,8 @@ point tower_out_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_x_in
-  note Wing x drafted in 5 degrees, all six rounded: both build 26 faces. scx 3826.997581 against the pin's 3827.499620 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note Wing x drafted in 5 degrees, all six rounded: both build 26 faces. scx 3826.997581 against the pin's 3827.499620 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -339,8 +339,8 @@ point wing_x_in_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_x_out
-  note Wing x drafted out 5 degrees, all six rounded: both build 26 faces. scx 4195.625968 against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note Wing x drafted out 5 degrees, all six rounded: both build 26 faces. scx 4195.625968 against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -375,8 +375,8 @@ point wing_x_out_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_y_in
-  note Wing y drafted in 5 degrees, all six rounded: both build 26 faces. scx 3826.997581 against the pin's 3827.499615 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note Wing y drafted in 5 degrees, all six rounded: both build 26 faces. scx 3826.997581 against the pin's 3827.499615 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -411,8 +411,8 @@ point wing_y_in_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point wing_y_out
-  note Wing y drafted out 5 degrees, all six rounded: both build 26 faces. scx 4195.625968 against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note Wing y drafted out 5 degrees, all six rounded: both build 26 faces. scx 4195.625968 against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -447,8 +447,8 @@ point wing_y_out_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point all_in
-  note All three drafted in 5 degrees, all six rounded: both build 33 faces. scx 3483.369081 against the pin's 3484.691927 (-1.323, 3.8e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note All three drafted in 5 degrees, all six rounded: both build 33 faces. scx 3483.369081 against the pin's 3484.691927 (-1.323, 3.8e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
@@ -483,8 +483,8 @@ point all_in_nurbs
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
 point mixed
-  note Tower and wing y in 5 degrees, wing x out 5, all six rounded: both build 33 faces. scx 3848.504159 against the pin's 3848.963239 (-0.459, 1.2e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, its ribs its own design (PF6121).
-  row PF6121
+  note Tower and wing y in 5 degrees, wing x out 5, all six rounded: both build 33 faces. scx 3848.504159 against the pin's 3848.963239 (-0.459, 1.2e-04 of it): the six-sided corner patch has no one volume; scx's is tangent to every round, the pin's creased (D104). No failure: the lab has no expectation for it yet (PF7097).
+  row PF7097
   mode sample
   param H 20.0
   param blend round
