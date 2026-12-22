@@ -1490,8 +1490,8 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: no intersection unless the distance is zero.
 - solidcore: coincident.
 - scx: right.
-- Evidence: `pin_defects::gu_intersect_two_planes`.
-- Seen: current pin.
+- Evidence: the pin's test `issue_33607_antiparallel_separated_planes_are_not_coincident`.
+- Seen: pin 784a872481 and earlier. Fixed in the pin at #33693 (pin 54472e42f5): it compares the absolute distances, as scx does.
 
 ### `best-fit-plane-ignores-points-below`
 
@@ -2229,7 +2229,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Truth: exact arithmetic.
 - solidcore: 0, NaN or infinity as an answer.
 - scx: right, or refuses.
-- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`.
+- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_two_planes`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`.
 - Seen: current pin.
 
 ### `non-finite-input-answered`

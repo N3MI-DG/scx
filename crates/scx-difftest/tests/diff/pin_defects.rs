@@ -2464,21 +2464,17 @@ pub fn gu_intersect_three_planes() -> PinDefect<V6, Option<Option<XP3>>> {
 
 type TwoPlanes = Option<Option<(&'static str, Vec<f64>)>>;
 
-/// `intersect_two_planes` where the pin calls antiparallel planes apart coincident, or
-/// answers a line point not finite.
+/// `intersect_two_planes` where the pin answers a line point not finite.
 ///
-/// For antiparallel normals the pin's two signed distances `(p2 - p1)·n1` and
-/// `(p1 - p2)·n2` are equal, so planes any distance apart pass its `< scaled zero` test
-/// on the side they face away. For a point not finite or past range it answers NaN or
-/// infinity. The check: parallel normals (`|n1 × n2|² < SM_EFF_ZERO_SQ`, with a band) are
-/// "Coincident" exactly when both absolute distances are below
+/// For a point not finite or past range the pin answers NaN or infinity. The check:
+/// parallel normals (`|n1 × n2|² < SM_EFF_ZERO_SQ`, with a band) are "Coincident" exactly when both absolute distances are below
 /// `SM_EFF_ZERO (1 + max |coordinate|)` (with a band), else "Parallel"; a line's point lies
 /// on both planes and the plane through their midpoint normal to both, and its direction
 /// is `n̂1 × n̂2` normalised; a refusal only as [`gu_intersect_three_planes`].
-/// `bug:antiparallel-planes-called-coincident`.
+/// `bug:utilities-overflow-silently`.
 pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
     PinDefect {
-        reason: "the pin calls antiparallel planes on opposite sides coincident",
+        reason: "the pin answers a line point not finite",
         applies: Applies::Disagreeing,
         check: |&(a, m, b, n), r| {
             let (Some(m), Some(n)) = (gu_unit(m), gu_unit(n)) else {
