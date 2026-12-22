@@ -186,6 +186,19 @@ fn a_foot_round_on_nets_wholly_past_a_small_box_s_top_is_capped_by_it_in_prove()
     capped(2.0, 2.0, 1.5, Proofs::Prove);
 }
 
+/// A 2 by 3 box, round 1.5: past the top all along with sides unequal, so that the rounds meet
+/// at stepped corners over the top.
+#[test]
+fn a_foot_round_on_nets_wholly_past_an_oblong_box_s_top_is_capped_by_it() {
+    capped(2.0, 3.0, 1.5, Proofs::Sample);
+}
+
+/// The same under Prove.
+#[test]
+fn a_foot_round_on_nets_wholly_past_an_oblong_box_s_top_is_capped_by_it_in_prove() {
+    capped(2.0, 3.0, 1.5, Proofs::Prove);
+}
+
 /// A hole and a post standing in the fill are never filled over: the foot is refused by name.
 #[test]
 fn a_foot_round_on_nets_over_a_hole_or_a_post_is_refused_as_occupied() {

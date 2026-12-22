@@ -881,7 +881,8 @@ fn to_uprights(
         let [a, b] = met.as_slice() else {
             continue;
         };
-        if !((a.3 - b.3).length() <= a.4 + b.4) {
+        // not a number is apart
+        if (a.3 - b.3).length().total_cmp(&(a.4 + b.4)).is_gt() {
             continue;
         }
         for (at, i, t, ..) in met {
@@ -1045,6 +1046,8 @@ fn write(
                     .iter()
                     .all(|(e, _)| (r.curve().point(*e) - r.curve().point(t)).length() > reach)
             {
+                // on the line the base is cut along, so that neither piece runs past its domain
+                let t = some(crate::unroll::at_cut(support, r.on_support(), o, t))?;
                 let x = d.vertex(r.curve().point(t));
                 if seam_to.replace(x).is_some() {
                     return Err(Halt::Not);
