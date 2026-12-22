@@ -3875,7 +3875,11 @@ pub(crate) const fn loops_error(
             scx_num::error::ErrorKind::Unsupported => {
                 BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face })
             }
-            _ => BooleanError::Defect(BooleanDefect::Loops { operand, face }),
+            _ => BooleanError::Defect(BooleanDefect::Loops {
+                operand,
+                face,
+                cause: e.name(),
+            }),
         },
     }
 }

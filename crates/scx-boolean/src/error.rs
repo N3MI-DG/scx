@@ -223,8 +223,8 @@ pub enum NurbsSite {
     Trim,
     /// A search on a NURBS edge's curve (a foot, an inversion or a certificate) that failed.
     CurveSearch,
-    /// A later stage's defect after a point was placed on a curved NURBS edge.
-    AfterFoot,
+    /// A later stage's defect, held here, after a point was placed on a curved NURBS edge.
+    AfterFoot(BooleanDefect),
     /// Work past a sampled range on a NURBS edge that ran out of budget.
     Ranged,
     /// A coincident piece on a net read round a cylinder (stage 4's `reading`) with a side
@@ -252,7 +252,7 @@ impl NurbsSite {
             Self::EdgeFoot => "edge foot",
             Self::Trim => "trim",
             Self::CurveSearch => "curve search",
-            Self::AfterFoot => "after a foot",
+            Self::AfterFoot(_) => "after a foot",
             Self::Ranged => "past a sampled range",
             Self::RoundOverlap => "round overlap",
             Self::SeamStrip => "seam strip",
@@ -531,6 +531,8 @@ pub enum BooleanDefect {
         operand: Operand,
         /// The face.
         face: FaceId,
+        /// The writer's reason, by its stable name ([`scx_brep::PcurveWriteError::name`]).
+        cause: &'static str,
     },
     /// A piece of an edge the imprint looked for (by parameter, or along the other
     /// operand's edge) is not there.
@@ -1164,8 +1166,12 @@ impl fmt::Display for BooleanError {
                 InterferenceUnsupported::Query(u) => write!(f, "{}", BodyqError::Unsupported(u)),
             },
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at, site }) => {
-                let site = site.name();
-                write!(f, "{operand}: {at}: NURBS geometry is not intersected yet ({site})")
+                let name = site.name();
+                write!(f, "{operand}: {at}: NURBS geometry is not intersected yet ({name}")?;
+                if let NurbsSite::AfterFoot(d) = site {
+                    write!(f, ": {}", Self::Defect(d))?;
+                }
+                f.write_str(")")
             }
             Self::Unsupported(BooleanUnsupported::SsiPair {
                 a,
@@ -1266,10 +1272,14 @@ impl fmt::Display for BooleanError {
             Self::Defect(BooleanDefect::Trace { operand, face }) => {
                 write!(f, "{operand}: {face}: the imprint's walk lost its way")
             }
-            Self::Defect(BooleanDefect::Loops { operand, face }) => {
+            Self::Defect(BooleanDefect::Loops {
+                operand,
+                face,
+                cause,
+            }) => {
                 write!(
                     f,
-                    "{operand}: {face}: the pcurve writer refused a traced loop"
+                    "{operand}: {face}: the pcurve writer refused a traced loop ({cause})"
                 )
             }
             Self::Defect(BooleanDefect::Piece { operand, edge }) => {
