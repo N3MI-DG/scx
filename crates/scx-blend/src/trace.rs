@@ -67,7 +67,7 @@ pub(crate) use roll_on::{
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
-    Chord, Piece, chords_and_seams, chords_at, pieces, span as station_span,
+    Chord, Piece, chords_and_seams, chords_at, pieces, reach as station_reach,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];

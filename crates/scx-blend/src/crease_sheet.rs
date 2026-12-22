@@ -1333,7 +1333,12 @@ pub(crate) fn sheet_of(
         let Some(run) = trace.runs().iter().find(|r| r.edge() == link.edge()) else {
             return Ok(None);
         };
-        let [lo, hi] = crate::trace::station_span(run);
+        let [lo, hi] = match crate::trace::station_reach(body, run) {
+            Ok(over) => over,
+            Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
         #[allow(clippy::cast_precision_loss)]
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))

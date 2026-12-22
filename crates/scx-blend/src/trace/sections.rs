@@ -38,7 +38,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
 
 use super::neighbour::{led_across, side_across, smooth_neighbours};
-use super::{Run, Tracer, placeholder};
+use super::{Run, TraceEnd, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::curve_of;
 
@@ -90,6 +90,38 @@ const SEAM_STEPS: usize = 40;
 pub(crate) fn span(run: &Run) -> [f64; 2] {
     let rails = run.rails();
     [rails[0][0].min(rails[1][0]), rails[0][1].max(rails[1][1])]
+}
+
+/// [`span`], run on to the link's end where the run stops short of its join. Row `PF1992`: a
+/// run led over a seam from its edge's own face ends for both rails where its foot comes back
+/// over that seam, since the led support has no section past it; the link goes on there on the
+/// face the lead came from ([`Rolling::back_over`]), to the end vertex the run's other rail is
+/// joined at.
+///
+/// # Errors
+///
+/// Those of reading the link's edge.
+pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
+    let mut out = span(run);
+    if run.blend().supports().iter().all(|s| s.leads().is_empty()) {
+        return Ok(out);
+    }
+    let (_, over) = curve_of(body, run.edge())?;
+    let Some(ends) = body.edge(run.edge()).map(scx_brep::Edge::ends) else {
+        return Ok(out);
+    };
+    for (i, (end, slot)) in ends.into_iter().zip(out.iter_mut()).enumerate() {
+        let at = run.ends().map(|e| pick(e, i == 0));
+        let joined = at
+            .iter()
+            .any(|e| matches!(e, TraceEnd::Join { vertex } if *vertex == end));
+        let left = at.iter().any(|e| matches!(e, TraceEnd::Boundary { .. }));
+        if joined && left {
+            let t = pick(over, i == 0);
+            *slot = if i == 0 { slot.min(t) } else { slot.max(t) };
+        }
+    }
+    Ok(out)
 }
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved
@@ -181,7 +213,7 @@ pub(crate) fn pieces(
     if swaps.len() != swapped {
         return Ok(None);
     }
-    let [lo, hi] = span(run);
+    let [lo, hi] = reach(body, run)?;
     let (mut up, mut down): (Vec<Swapped>, Vec<Swapped>) = swaps.into_iter().partition(|s| s.up);
     up.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
     down.sort_by(|a, b| b.at.0.total_cmp(&a.at.0));
@@ -263,6 +295,8 @@ fn marched(
         };
         let mut seed = first.uv();
         let mut last = start;
+        // the last section that solved, for a led foot's way back
+        let mut was = first.clone();
         let order: Vec<f64> = if into_out {
             part.to_vec()
         } else {
@@ -283,9 +317,22 @@ fn marched(
                     feet: n.feet,
                 }
             } else {
-                let s = r.blend.station_from(t, seed).map_err(station_err)?;
+                let before = r.faces;
                 let (faces, blend) = (r.faces, seams.is_some().then(|| r.blend.clone()));
-                let s = r.on_faces(t, s, tol, budget, stop)?;
+                let (s, back) = match r.blend.station_from(t, seed) {
+                    Ok(s) => (r.on_faces(t, s, tol, budget, stop)?, false),
+                    Err(cause) => match r.back_over(t, &was, tol, budget, stop)? {
+                        Some(s) => (s, true),
+                        None => return Err(station_err(cause)),
+                    },
+                };
+                // the seam's section is solved on the support that has sections on both sides
+                // of it: the one left, or, for a led foot's way back, the one come back to
+                let (faces, blend) = if back {
+                    (r.faces, blend.map(|_| r.blend.clone()))
+                } else {
+                    (faces, blend)
+                };
                 let seam = r.seam.take();
                 if seam.is_some() {
                     *swapped += 1;
@@ -293,7 +340,7 @@ fn marched(
                 if let (Some(out), Some(blend), Some(seam)) = (seams.as_deref_mut(), blend, seam)
                     && let Some(first) = [true, false]
                         .into_iter()
-                        .find(|&f| pick(faces, f) != pick(r.faces, f))
+                        .find(|&f| pick(before, f) != pick(r.faces, f))
                     && let Some(found) = seam_section(
                         body,
                         &blend,
@@ -302,7 +349,7 @@ fn marched(
                             seam,
                             face: pick(faces, first),
                             between: [last, t],
-                            seed,
+                            seed: if back { s.uv() } else { seed },
                         },
                         tol,
                         budget,
@@ -317,6 +364,7 @@ fn marched(
                     });
                 }
                 seed = s.uv();
+                was = s.clone();
                 Chord {
                     centre: s.centre(),
                     feet: s.feet(),
@@ -394,6 +442,31 @@ impl Rolling<'_> {
             }
         }
         Ok(s)
+    }
+
+    /// The station at `t` on the face a led foot comes back to: past the station where a foot
+    /// led over a seam comes back over it, its own support has no section, and the face the
+    /// lead came from has. `s` is the last section that solved. `None` where neither support
+    /// is led, or no neighbour of a led one has the foot.
+    fn back_over(
+        &mut self,
+        t: f64,
+        s: &Station,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Station>, TraceError> {
+        for first in [true, false] {
+            let [a, b] = self.blend.supports();
+            let led = !(if first { a } else { b }).leads().is_empty();
+            if led
+                && !pick(self.run.past(), first)
+                && let Some(found) = self.swap(first, t, s, tol, budget, stop)?
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// The station at `t` with the first slot's support (the second's where `first` is
