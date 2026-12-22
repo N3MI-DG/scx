@@ -51,7 +51,7 @@
 //! further, where some fin's normal box at the end holds the zero vector (a cone's apex, a
 //! sphere's pole: the surface is degenerate there and the order is the limit's), is
 //! excused. Any other piece that cannot be halved is [`Why::Precision`]; a share of the
-//! budget or [`MAX_PIECES`] spent is [`Why::Exhausted`]; a use without a pcurve or a curve
+//! budget spent is [`Why::Exhausted`], and [`MAX_PIECES`] is [`Why::Ceiling`]; a use without a pcurve or a curve
 //! with no tangent at the middle is [`Why::Enclosure`].
 //!
 //! **Kinks.** A NURBS curve is only `C^0` across a knot of multiplicity at least its degree:
@@ -111,7 +111,7 @@ mod sides;
 
 /// The most pieces each run of one edge's certificate (the stretch between two kinks or
 /// bends, [`bends`]) is cut into, in all over the edge; past it the edge is
-/// [`Why::Exhausted`]. Per run, so a coil's edge of hundreds of turns, cut every half turn of
+/// [`Why::Ceiling`]. Per run, so a coil's edge of hundreds of turns, cut every half turn of
 /// its tangent, gets the pieces a short one gets for each half turn (row PF3298).
 pub(crate) const MAX_PIECES: usize = 4096;
 
@@ -461,7 +461,7 @@ impl<'a> Edgewise<'a> {
             }
             pieces += 1;
             if pieces > most {
-                return open(a, b, Why::Exhausted);
+                return open(a, b, Why::Ceiling);
             }
             let at = match self.enclose(a, b, &todo, budget) {
                 Ok(at) => at,
@@ -734,7 +734,7 @@ impl<'a> Edgewise<'a> {
     /// 6e-5 rad beside a grazing contact (its tangent turning 0.4 rad per mm there), the
     /// slope over a piece 2.6e-4 long was `[-6.6e8, 6.6e8]` against `S = 1.65e5` at its
     /// middle, so the centred form took pieces 5e-4 long and the edge ran past
-    /// [`MAX_PIECES`] ([`Why::Exhausted`]); the hulls' slope is `C'''`'s size times the
+    /// [`MAX_PIECES`] ([`Why::Ceiling`]); the hulls' slope is `C'''`'s size times the
     /// piece, and the whole edge is certified in 1,107 pieces (a torus cut's three traced
     /// edges, past 12,289, 4,097 and 4,097 before, in 947, 375 and 375).
     fn slope(&self, p: Pair, a: f64, b: f64, budget: &mut Budget) -> Option<(Ivl, f64)> {
@@ -1431,6 +1431,7 @@ pub(crate) fn run(
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
         one(edge, zone, contact, scope, proofs, &mut sub, &mut out);
+        out.short |= sub.used() > share;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }

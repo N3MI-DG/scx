@@ -665,9 +665,9 @@ pub enum TrimFault {
 pub enum Why {
     /// The item's share of the caller's budget ran out (74 R6): more budget may settle it.
     Exhausted,
-    /// A pair of faces' search reached a limit of its own (the work one pair may spend, the
-    /// pieces it holds, the branches a solve takes) with budget left: more budget does not
-    /// settle it.
+    /// A search reached a limit of its own (the work one pair of faces may spend, the pieces
+    /// an edge or a pair is cut into, the branches a solve takes) with budget left: more
+    /// budget does not settle it.
     Ceiling,
     /// The pieces that keep the bracket open cannot be cut finer in floating point.
     Precision,
@@ -1006,8 +1006,8 @@ pub struct Findings {
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     pub unchecked: Vec<(Entity, Owed)>,
-    /// Whether a question filed as owed had run out of its share of the budget
-    /// ([`Findings::ran_short`]).
+    /// Whether a question ran out of its share of the budget that `undecided` does not say it
+    /// of ([`Findings::ran_short`]).
     short: bool,
 }
 
@@ -1032,7 +1032,7 @@ impl Findings {
 
     /// Whether a question ran out of its share of the budget ([`Undecided::ran_short`]), one
     /// a cx under `Proofs::Sample` files as owed and not as undecided (a pair of faces, an
-    /// edge against itself) among them. A gap or a shape the pin's samples then answered is
+    /// edge against itself) among them, and one open first for its geometry. A gap or a shape the pin's samples then answered is
     /// not: it has its answer.
     #[must_use]
     pub fn ran_short(&self) -> bool {
@@ -1377,6 +1377,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         let Found {
             mut list,
             mut undecided,
+            short,
             ..
         } = loops::run(body, budget, cx.stop)?;
         list.sort_by_key(gaps::finding_key);
@@ -1391,7 +1392,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
-            short: false,
+            short,
         })
     })
 }
@@ -2216,7 +2217,7 @@ fn checked(
         undecided.extend(order.undecided);
         let mut knees = Vec::new();
         let mut vanishing_touches = Vec::new();
-        let mut short = false;
+        let mut short = order.short;
         if scope.own_result() {
             // Under `Scope::Feature` in a cx that does not prove, the pairs left unasked are
             // owed, never taken as checked (row PF3765, ruled 12-13): `check_since` leaves the
@@ -2274,7 +2275,7 @@ fn checked(
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
-            short |= looped.undecided.iter().any(Undecided::ran_short);
+            short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);
             // The own-edge site (row PF5138): under Proofs::Sample a NURBS edge the search
             // could not settle against itself is owed, not undecided (the pin's loop test
             // never pairs an edge with itself); a proved crossing stays a finding.
