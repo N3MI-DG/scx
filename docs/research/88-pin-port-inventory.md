@@ -142548,3 +142548,27 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF5075 as built (12-22): cad-geom slice S9, the drawing modules (research 107)
+
+- All in `scx_drawing`, from the pin at 54472e42f5: `view_break` (`drawing_break` and its `placed`: `BreakMap`, `Placement`,
+  `BrokenView`), `text_frame` (`annotation`'s text box and table lines), `dimension` (`annotation`'s dimension lines, `dimension`'s
+  grips, `circle_points`' `radial_through`, `along`, `moved_along`), `dimension_snap`, `sight` (`view_orientation`), `torus_view`.
+- Types: a view's paper is a `Frame`, a direction a unit vector, so "no direction" and "not square" cannot be asked; refusals are
+  typed (`BreakError`, `AlignError`); a dimension's axis is an `Axis2`, a snap's side a `Side`. A view's cutting budget is a limit
+  given and the `work` returned.
+- Curves are followed by chords through `scx_planar::Segment::polyline`, the pin's step counts for arcs, cubics and Beziers. A conic
+  goes in as its rational form: `Segment::conic` can take one whose three points are in line for an ellipse past its ends.
+- **Differs, scx right** (docs/12): `pin-break-leaves-a-speck`, `pin-half-break-line`, `pin-aligned-turn-of-360`,
+  `pin-snap-kind-by-roundoff`, `pin-dimension-side-by-roundoff`, `pin-outward-from-roundoff`.
+- Also: a line up to 1e-9 mm long is kept or removed whole, where the pin refuses it alone and keeps it in a stroke; a `lean` that
+  is no number is refused; a line of a broken view that runs along a break line is one piece, where the pin's may be two end to end.
+- Same otherwise: a probe ran the pin's files beside these on 300,000 random maps, strokes, boxes and marks, 300,000 dimensions
+  and text boxes, 1,000,000 alignments and 200,000 each of snaps, tori and strokes. What differs beyond the above is a tie the
+  roundoff breaks (a gap as wide as its band, a coordinate at the paper's limit, an edge a quarter turn either way) and curves
+  that graze a break line within the chord, which agree at a finer chord.
+- Not ported: `screen_distance`, `screen_unit`, `behind`, `off_line` (one expression each); `snaps_counted` and its `Work`.
+- Ledger: 67 `cad_geom` keys; `dimension_snap`, `tangents_along` are newer than the ledger's pin and have none.
+- tests: scx-drawing `view_break.rs`, `dimension.rs`, `dimension_snap.rs`, `view_reading.rs`: every pin test of the modules but the
+  work count's, and closed forms for the strokes, marks and boxes, which the pin does not test.
+- sampled: none. retries: none. slow-downs: none.

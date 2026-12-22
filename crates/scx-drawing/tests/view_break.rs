@@ -521,3 +521,39 @@ fn a_zigzag_runs_from_end_to_end_with_low_teeth_on_a_short_mark() {
     assert!(zigzag([p(1.0, 1.0); 2]).is_empty());
     assert!(zigzag([p(0.0, 0.0), (Vec2::X * f64::INFINITY).to_point()]).is_empty());
 }
+
+/// A box whose corner alone is on a break line's kept side shows nothing of it there.
+#[test]
+fn a_box_with_a_corner_on_a_break_line_does_not_reach_across_it() {
+    let bands = [
+        band(-20.0, 0.0, 0.5),
+        band(10.0, 40.0, 0.5),
+        band(60.0, 70.0, 5.0),
+    ];
+    let m = normal_map(FRAC_PI_4, 1.0, &bands).unwrap();
+    let low = p(30.0, 27.548_923_064_821_018);
+    let high = p(107.936_950_543_481_69, 30.0);
+    let shown = BrokenView::new(Point2::ORIGIN, m)
+        .unwrap()
+        .boundary(Extent2d::spanning(low, high).unwrap())
+        .unwrap();
+    // What is kept is below the line x - y = 20 sqrt 2, unmoved.
+    near(shown.min(), p(low.y + 20.0 * 2.0_f64.sqrt(), low.y));
+    near(shown.max(), high);
+}
+
+/// A break line along the box's right side, its cosine a roundoff off 0, is as long as the side.
+#[test]
+fn a_break_line_along_a_side_of_the_box_is_whole() {
+    let plane = Placement::new(Point2::ORIGIN, 1.0).unwrap();
+    let sheet = Extent2d::spanning(p(-10.0, -10.0), p(0.0, 10.0)).unwrap();
+    for (coordinate, x) in [(0.0, 0.0), (-10.0, -10.0), (-4.0, -4.0)] {
+        let [a, b] = plane
+            .cut_line(sheet, -FRAC_PI_2, coordinate)
+            .unwrap()
+            .unwrap();
+        close(a.distance(b), 20.0);
+        close(a.x, x);
+        close(b.x, x);
+    }
+}
