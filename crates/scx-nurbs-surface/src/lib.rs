@@ -151,7 +151,8 @@ pub use error::{
     WeightCause,
 };
 pub use extend_exact::{
-    ExactContinuity, Growth, MAX_MIRROR_STEPS, SideExtension, SideRows, square_to,
+    ExactContinuity, Growth, MAX_MIRROR_STEPS, SideExtension, SideRows, rows_moved_within,
+    square_to, uneven_by,
 };
 pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuity};
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};

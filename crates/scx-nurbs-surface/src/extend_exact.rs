@@ -82,7 +82,7 @@ use scx_nurbs::{KnotVector, MAX_DEGREE, NurbsCurve, NurbsError};
 
 mod uniform;
 
-pub use uniform::square_to;
+pub use uniform::{rows_moved_within, square_to, uneven_by};
 
 use crate::{Boundary, ExtendCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 

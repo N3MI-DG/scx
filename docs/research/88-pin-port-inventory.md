@@ -147417,4 +147417,9 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   are not listed over that box). A torus's meridian by 30, past a second focus, is refused as `Crosses`, not `Folds`.
 - A sheet of several faces grows each face by its own step. One of whose faces would step unevenly is refused under `AllAlong`
   (`ExtendRefusal::UnevenInSheet`), judged on the picked edges and those the growth runs on to over smooth seams
-  (`extend::steps`); `AtMiddle` grows it as before. The pin grows it with the distance at the middle. Building it all along is PF6811.
+  (`extend::steps`), each seam proved once
+  for the judging and the growth (`Seams`), a budget that runs out on one `SeamProofExhausted`; `AtMiddle` grows it as before. The pin
+  grows it with the distance at the middle. Building it all along is PF6811.
+- A net that is one row moved but for its rounding (a lofted arch, turned in space or not) is even where the unevenness of the piece it is
+  grown by comes to no more than the `1e-9 d` the distance is solved to (`scx_nurbs_surface::uneven_by`: linear in the errors of the
+  control points and weights, no allowance of roundings). One predicate for the choice of route and for the refusal.

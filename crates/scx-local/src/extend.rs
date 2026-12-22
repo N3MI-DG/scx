@@ -455,7 +455,16 @@ pub fn extend_sheet(
     // The edge moved the distance all along, where one step of the surface past it is not one
     // distance.
     let along = measure == Measure::AllAlong
-        && curved::steps_unevenly(sheet, &picked, band, d, how, x.work.budget, stop)?;
+        && curved::steps_unevenly(
+            sheet,
+            &picked,
+            band,
+            d,
+            how,
+            &mut x.seams,
+            x.work.budget,
+            stop,
+        )?;
     let (mut made, changes) = if along {
         x.all_along(&picked, proofs, how, cx)?
     } else {
@@ -464,7 +473,7 @@ pub fn extend_sheet(
         } else if wise || several_nurbs(sheet) {
             // perf: each grown face taken alone, as SolidCraft's `continued` takes it, a copy of
             // the sheet less its other faces per grown face.
-            let grow = grown(sheet, &picked, x.work.budget, stop)?;
+            let grow = grown(sheet, &picked, &mut x.seams, x.work.budget, stop)?;
             let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
             for &f in grow.keys() {
                 let others: Vec<FaceId> = sheet
@@ -598,6 +607,8 @@ struct Grow<'a, 'b> {
     /// The vertices where a side lengthened along a crease runs on along an edge of the face
     /// beside it, which does not grow ([`Grow::along_at`]): the vertex moves along both.
     along: BTreeSet<VertexId>,
+    /// Which of the sheet's seams are smooth, as far as they were asked.
+    seams: Seams,
 }
 
 /// An edge's middle and the directions across it there ([`Grow::outward`]).
@@ -770,6 +781,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             owed: Vec::new(),
             free: BTreeSet::new(),
             along: BTreeSet::new(),
+            seams: Seams::default(),
         }
     }
 }
@@ -803,7 +815,9 @@ impl Grow<'_, '_> {
         let mut free: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
         if self.mating.is_none() {
             for &e in &picked {
-                for (v, side) in runs_free(body, e, self.work.budget, self.work.stop)? {
+                for (v, side) in
+                    runs_free(body, e, &mut self.seams, self.work.budget, self.work.stop)?
+                {
                     free.insert(v, side);
                     if let Some(fin) = body.edge(e).and_then(|x| x.fins().next()) {
                         self.free.insert(fin.face);
@@ -1730,22 +1744,10 @@ impl Grow<'_, '_> {
         Ok(Some((g, c)))
     }
 
-    /// Whether seam `s` is smooth: its faces meet tangent all along it at [`TANGENT_ANGLE`]
-    /// (SolidCraft's `smooth_joins`); refuted, undecided or out of budget is a crease.
+    /// Whether seam `s` is smooth ([`Seams::smooth`]).
     fn smooth(&mut self, s: EdgeId) -> Result<bool, LocalError> {
-        match tangent_all_along(
-            self.work.body,
-            s,
-            TANGENT_ANGLE,
-            self.work.budget,
-            self.work.stop,
-        ) {
-            Ok(Tangency::Tangent { .. }) => Ok(true),
-            Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
-            | Err(BodyqError::Exhausted { .. }) => Ok(false),
-            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-            Err(other) => Err(LocalDefect::Tangency(other).into()),
-        }
+        let work = &mut self.work;
+        self.seams.smooth(work.body, s, work.budget, work.stop)
     }
 
     /// A side running on free past its corner `v` (the pin's `continued` with a free side: the
@@ -3292,12 +3294,47 @@ impl Grow<'_, '_> {
     }
 }
 
+/// Which seams of one sheet are smooth, each proved once an operation: [`steps`] judges the
+/// faces by the same seams [`grown`] then walks over.
+#[derive(Default)]
+struct Seams(BTreeMap<EdgeId, bool>);
+
+impl Seams {
+    /// Whether the faces across `side` meet tangent all along it ([`tangent_all_along`] at
+    /// [`TANGENT_ANGLE`]); refuted or undecided is no.
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::SeamProofExhausted`] where the budget ran out first: no answer, so neither
+    /// a crease to refuse the pick for nor an end to what the growth runs on to.
+    fn smooth(
+        &mut self,
+        body: &Brep,
+        side: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LocalError> {
+        if let Some(&known) = self.0.get(&side) {
+            return Ok(known);
+        }
+        let smooth = match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
+            Ok(Tangency::Tangent { .. }) => true,
+            Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. }) => false,
+            Err(BodyqError::Exhausted { .. }) => return Err(LocalError::SeamProofExhausted(side)),
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(other) => return Err(LocalDefect::Tangency(other).into()),
+        };
+        self.0.insert(side, smooth);
+        Ok(smooth)
+    }
+}
+
 /// The edges each face of a sheet grown face by face grows past (SolidCraft's kernel
 /// `surface_extend::grown`): the picked ones, and those that continue a grown edge across a
 /// side it lengthens (the face's edge beside it round its outer loop) onto the face across
 /// that side, where the two faces meet tangent there (proved all along the side,
-/// [`tangent_all_along`] at [`TANGENT_ANGLE`]; refuted, undecided or out of budget is a
-/// crease, as SolidCraft's `smooth_joins` takes an undecided edge as not smooth). A side
+/// [`tangent_all_along`] at [`TANGENT_ANGLE`]; refuted or undecided is a crease, as SolidCraft's
+/// `smooth_joins` takes an undecided edge as not smooth; `seams` keeps each answer). A side
 /// that is a crease is refused ([`ExtendRefusal::PickAcross`]) unless the face across grows
 /// past its continuing edge anyway. A side between more than two faces, one whose continuing
 /// edge is not a boundary edge of the outer loop across, or the only side of the face across
@@ -3305,10 +3342,10 @@ impl Grow<'_, '_> {
 fn grown(
     body: &Brep,
     picked: &BTreeSet<EdgeId>,
+    seams: &mut Seams,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<FaceId, BTreeSet<EdgeId>>, LocalError> {
-    let mut smooth: BTreeMap<EdgeId, bool> = BTreeMap::new();
     let mut grow: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
     let mut todo: Vec<(EdgeId, FaceId)> = Vec::new();
     for &e in picked {
@@ -3342,19 +3379,7 @@ fn grown(
                 _ => return Err(ExtendUnsupported::Vertex(at).into()),
             };
             let cont = continuing(body, g, side, at)?;
-            let is_smooth = if let Some(&known) = smooth.get(&side) {
-                known
-            } else {
-                let known = match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
-                    Ok(Tangency::Tangent { .. }) => true,
-                    Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
-                    | Err(BodyqError::Exhausted { .. }) => false,
-                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-                    Err(other) => return Err(LocalDefect::Tangency(other).into()),
-                };
-                smooth.insert(side, known);
-                known
-            };
+            let is_smooth = seams.smooth(body, side, budget, stop)?;
             if is_smooth {
                 todo.push((cont, g));
             } else {
@@ -3376,6 +3401,7 @@ fn grown(
 fn steps(
     body: &Brep,
     picked: &BTreeSet<EdgeId>,
+    seams: &mut Seams,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeSet<(FaceId, EdgeId)>, LocalError> {
@@ -3401,12 +3427,8 @@ fn steps(
                 if !free || found.contains(&(g, cont)) {
                     continue;
                 }
-                match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
-                    Ok(Tangency::Tangent { .. }) => todo.push((g, cont)),
-                    Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
-                    | Err(BodyqError::Exhausted { .. }) => {}
-                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-                    Err(other) => return Err(LocalDefect::Tangency(other).into()),
+                if seams.smooth(body, side, budget, stop)? {
+                    todo.push((g, cont));
                 }
             }
         }
@@ -3445,6 +3467,7 @@ fn next_to(body: &Brep, f: FaceId, e: EdgeId) -> Result<Vec<(EdgeId, VertexId)>,
 fn runs_free(
     body: &Brep,
     e: EdgeId,
+    seams: &mut Seams,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(VertexId, EdgeId)>, LocalError> {
@@ -3480,14 +3503,8 @@ fn runs_free(
         {
             continue;
         }
-        match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
-            Ok(Tangency::Tangent { .. }) => {
-                return Err(ExtendUnsupported::TangentPastCorner(side).into());
-            }
-            Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
-            | Err(BodyqError::Exhausted { .. }) => {}
-            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-            Err(other) => return Err(LocalDefect::Tangency(other).into()),
+        if seams.smooth(body, side, budget, stop)? {
+            return Err(ExtendUnsupported::TangentPastCorner(side).into());
         }
         match past_corner(body, side, f, at, STRAIGHT).map_err(LocalDefect::Corner)? {
             PastCorner::Leaves => out.push((at, side)),

@@ -29,12 +29,14 @@ use scx_local::{
 };
 use scx_make::{Bound, Span, extrude, face, sheet};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
 
@@ -98,6 +100,14 @@ fn refused_together(b: &Brep, edges: &[EdgeId], d: f64) {
     let err = run(b, edges, d, Continuation::Natural).unwrap_err();
     let face = b.faces().next().unwrap().id();
     assert_eq!(refusal(err), ExtendRefusal::SeveralUneven(face), "{d}");
+}
+
+/// The edges of `b`, a sheet of several faces, whose first steps unevenly, asked all along: refused
+/// by name (row `PF6811` builds it).
+fn refused_in_sheet(b: &Brep, edges: &[EdgeId], d: f64) {
+    let err = run(b, edges, d, Continuation::Natural).unwrap_err();
+    let face = b.edge(edges[0]).unwrap().fins().next().unwrap().face;
+    assert_eq!(refusal(err), ExtendRefusal::UnevenInSheet(face), "{d}");
 }
 
 fn natural(b: &Brep, e: EdgeId, d: f64) -> Brep {
@@ -1657,7 +1667,8 @@ fn nurbs_faces_that_are_not_one_surfaces_pieces_grow_face_by_face() {
         .body;
     assert_eq!(body.faces().count(), 2);
     let e = edge_through(&body, [0.0, 5.0, 0.0]);
-    let out = natural(&body, e, 5.0);
+    refused_in_sheet(&body, &[e], 5.0);
+    let out = at_middle(&body, e, 5.0).unwrap().body;
     assert_eq!(counts(&out), counts(&body));
     let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
     assert!(
@@ -1721,7 +1732,8 @@ fn faces_grown_across_a_crease_that_stop_apart_on_the_seam_are_refused_as_parts(
     let seam = edge_through(&s, [10.0, 0.0, 5.0]);
     let ea = edge_through(&s, [6.5, 0.0, 10.0]);
     let eb = edge_through(&s, [10.0, 5.0, 10.0]);
-    let r = run(&s, &[ea, eb], 5.0, Continuation::Natural);
+    refused_in_sheet(&s, &[ea, eb], 5.0);
+    let r = all_at_middle(&s, &[ea, eb], 5.0);
     assert_eq!(refusal(r.unwrap_err()), ExtendRefusal::Parts(seam));
 }
 
@@ -1741,7 +1753,8 @@ fn coplanar_faces_grown_face_by_face_that_stop_apart_on_the_seam_are_refused_as_
     assert_eq!(s.faces().count(), 2);
     let seam = edge_through(&s, [10.0, 0.0, 5.0]);
     let ea = edge_through(&s, [6.5, 0.0, 10.0]);
-    let r = run(&s, &[ea], 5.0, Continuation::Natural);
+    refused_in_sheet(&s, &[ea], 5.0);
+    let r = all_at_middle(&s, &[ea], 5.0);
     assert_eq!(refusal(r.unwrap_err()), ExtendRefusal::Parts(seam));
 }
 
@@ -3251,4 +3264,104 @@ fn an_edge_moved_past_its_centre_across_a_loft_grows_only_when_asked_at_its_midd
     let area = total_area(&out.body);
     assert!(rel(area, 420.850_867_663_091_8) < 1e-7, "{area}");
     assert_eq!(class(&out.body), Class::Sheet);
+}
+
+/// Row `PF6493`, review 1222mR: the lofted arch turned in space, every coordinate of its net rounded,
+/// is still even: it grows all along on its top (`40 pi` to `60 pi`) and at its end (10 more), as it
+/// does where it was made.
+#[test]
+fn a_turned_arch_grows_all_along_as_the_arch_does() {
+    let (about, axis) = (Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0));
+    let to = Affine::rotation(about, axis, 0.7).unwrap();
+    let mut turned = compound_arch().edit();
+    turned.transform(&to, &doc()).unwrap();
+    let b = turned.finish(&doc()).unwrap().0;
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let at = |p: [f64; 3]| {
+        let q = to.apply(Point3::from_array(p));
+        [q.x, q.y, q.z]
+    };
+    let top = edge_through(&b, at([5.0 * w, 5.0 * w, 10.0]));
+    let end = edge_through(&b, at([5.0, 0.0, 5.0]));
+    let area = 40.0 * PI;
+    for (e, d, more) in [(top, 5.0, 20.0 * PI), (end, 1.0, 10.0)] {
+        let out = natural(&b, e, d);
+        assert_eq!(counts(&out), (2, 7, 6), "{d}");
+        assert!(rel(total_area(&out), area + more) < 1e-7, "{d}");
+    }
+}
+
+/// A wave of `n` NURBS walls 10 high, each over a parabola from `x = 10 k` to `10 k + 10` that leaves
+/// the next one's way: smooth over every seam, each wall on a net of its own.
+fn wave(n: u32) -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let wall = |k: u32| {
+        let x = 10.0 * f64::from(k);
+        let y = if k % 2 == 0 { 4.0 } else { -4.0 };
+        let row = |x: f64, y: f64| [[x, y, 0.0], [x, y, 10.0]];
+        let points = [row(x, 0.0), row(x + 5.0, y), row(x + 10.0, 0.0)].concat();
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(along, up, Net::new(3, 2, points).unwrap(), None).unwrap();
+        scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let walls: Vec<Brep> = (0..n).map(wall).collect();
+    let all: Vec<&Brep> = walls.iter().collect();
+    with_cx(|cx| scx_stitch::stitch(&all, scx_stitch::Want::Sheets, cx).unwrap())
+        .done
+        .body
+}
+
+/// Row `PF6493`, review 1222mR: a pick that runs on over many smooth seams. Judging the faces' steps
+/// proves each seam and the growth takes those answers, so all along costs what the middle does. A
+/// budget that runs out on a seam says so, whatever it had proved by then, and never calls the seam a
+/// crease the pick stops at.
+#[test]
+fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
+    let b = wave(12);
+    assert_eq!(b.faces().count(), 12);
+    let e = edge_through(&b, [5.0, 2.0, 10.0]);
+    let grow = |measure: Measure, limit: u64| {
+        let mut budget = Budget::new(limit);
+        let natural = Continuation::Natural;
+        with_cx(|cx| {
+            cx.metered(&mut budget, |cx| {
+                extend_sheet(&b, &[e], mm(5.0), natural, measure, cx)
+            })
+        })
+    };
+    let whole = grow(Measure::AllAlong, u64::MAX).unwrap().body;
+    assert!(rel(total_area(&whole), 1.5 * total_area(&b)) < 1e-9);
+    // the least budget that proves every seam the pick runs on over
+    let least = |measure: Measure| {
+        let on_a_seam =
+            |limit| matches!(grow(measure, limit), Err(LocalError::SeamProofExhausted(_)));
+        let (mut short, mut enough) = (0_u64, 1_u64 << 40);
+        assert!(on_a_seam(short) && !on_a_seam(enough));
+        while enough - short > 1 {
+            let mid = short.midpoint(enough);
+            if on_a_seam(mid) {
+                short = mid;
+            } else {
+                enough = mid;
+            }
+        }
+        enough
+    };
+    let all = least(Measure::AllAlong);
+    assert_eq!(all, least(Measure::AtMiddle));
+    // eleven seams, each more than a unit
+    assert!(all > 11, "{all}");
+    for part in 0..16 {
+        let limit = all * part / 16;
+        let err = grow(Measure::AllAlong, limit).unwrap_err();
+        assert!(
+            matches!(err, LocalError::SeamProofExhausted(_)),
+            "{limit} of {all}: {err}"
+        );
+        assert_eq!(err.kind(), ErrorKind::Exhausted);
+    }
 }

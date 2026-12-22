@@ -154,6 +154,7 @@ pub(super) fn steps_unevenly(
     band: f64,
     d: f64,
     how: Continuation,
+    seams: &mut super::Seams,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
@@ -169,14 +170,12 @@ pub(super) fn steps_unevenly(
         }
         return Ok(false);
     }
-    // perf: on a sheet with a face that can step unevenly, the seams the grown edges run on
-    // over are read for tangency once more than the growth itself reads them.
     let even =
         |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_));
     if sheet.faces().all(even) {
         return Ok(false);
     }
-    for (f, e) in super::steps(sheet, picked, budget, stop)? {
+    for (f, e) in super::steps(sheet, picked, seams, budget, stop)? {
         let f = sheet.face(f).ok_or_else(|| absent(f.into()))?;
         if !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
             return Err(ExtendRefusal::UnevenInSheet(f.id()).into());
@@ -236,13 +235,9 @@ fn uneven(
     let (Some(side), None) = (sides.next(), sides.next()) else {
         return Ok(false);
     };
-    Ok(!scx_surface::distance_is_uniform(
-        s,
-        dom,
-        side,
-        d,
-        how.into(),
-    )?)
+    let even = scx_surface::distance_is_uniform(s, dom, side, d, how.into())
+        .map_err(|err| super::grow_error(err, f.id(), e))?;
+    Ok(!even)
 }
 
 /// Whether face `f` grows its trim within its surface past its edge `e`: on a cylinder, cone,
