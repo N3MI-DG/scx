@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 4ea5c83307
 
 point rounded
   note The block's top-left edge rounded 10, the hole through; no second blend.
@@ -57,7 +57,7 @@ point rim_round_small
   param hx 10.0
   param nurbs off
   param second round
-  pin {"area":6877.5899332333265,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23151.572285776732}
+  pin {"area":6877.5899332333265,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23151.57228577672}
   expect match
 
 point rim_round_small_nurbs
@@ -226,7 +226,7 @@ point rim_round_2
   param hx 10.0
   param nurbs off
   param second round
-  pin {"area":6840.734080430312,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.68912641329}
+  pin {"area":6840.7340790874705,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413286}
   expect match
 
 point rim_round_2_nurbs
@@ -237,7 +237,7 @@ point rim_round_2_nurbs
   param hx 10.0
   param nurbs on
   param second round
-  pin {"area":6840.734026893718,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413297}
+  pin {"area":6840.734025550874,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413297}
   expect match
 
 point rim_round_2_3
@@ -248,7 +248,7 @@ point rim_round_2_3
   param hx 10.0
   param nurbs off
   param second round
-  pin {"area":6831.644438091927,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475733}
+  pin {"area":6831.64443538484,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475737}
   expect match
 
 point rim_round_2_3_nurbs
@@ -259,7 +259,7 @@ point rim_round_2_3_nurbs
   param hx 10.0
   param nurbs on
   param second round
-  pin {"area":6831.6443842961935,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475737}
+  pin {"area":6831.644381919752,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475733}
   expect match
 
 point rim_round_2_4

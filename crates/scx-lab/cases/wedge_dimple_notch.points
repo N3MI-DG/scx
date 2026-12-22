@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 4ea5c83307
 
 point wedge_only
   note The wedge, dimple and notch, no blend.
@@ -20,7 +20,7 @@ point round_1
   param edges all
   param nurbs off
   param r 1.0
-  pin {"area":1854.980633917491,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
+  pin {"area":1854.9806343623973,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
   expect match
 
 point chamfer_1
@@ -42,7 +42,7 @@ point round_0_5
   param edges all
   param nurbs off
   param r 0.5
-  pin {"area":1864.9702860593572,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.4545857314456}
+  pin {"area":1864.9702867358321,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.454585731445}
   expect match
 
 point curves_round

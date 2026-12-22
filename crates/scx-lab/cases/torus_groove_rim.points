@@ -1,5 +1,5 @@
 points 1
-pin 54472e42f5
+pin 4ea5c83307
 
 point unblended
   note The groove, no blend.
@@ -571,7 +571,7 @@ point after_rim_chamfer_0_1
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2113.31077856212,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834905}
+  pin {"area":2113.3107785621196,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834906}
   expect known
   scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
@@ -673,7 +673,7 @@ point lower_rim_chamfer
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":2114.872702403347,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
+  pin {"area":2114.8727024033474,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
   expect known
   scx {"area":2114.6952729706577,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.3440918946935}
 
