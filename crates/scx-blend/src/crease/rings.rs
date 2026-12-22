@@ -213,6 +213,16 @@ pub(crate) fn rings(
         let Some(t) = r.turned else {
             return Ok(None);
         };
+        // a ball wider than its centre's circle: decided here, its region has no torus face
+        if let Some((c, radius)) = r.circle {
+            let w = r.start + c - t.centre;
+            if (w - t.axis * w.dot(t.axis)).length() < radius {
+                return Err(InsertError::Unrolled {
+                    overflow: Box::new(overflow),
+                    why: RollWhy::PastAxis { edge: r.edge },
+                });
+            }
+        }
         match turned_region(&r, &t, &[None, None], &[], None, budget, cx) {
             Ok(Ok(w)) => regions.push(w),
             Ok(Err(why)) => {
@@ -280,6 +290,7 @@ enum Reach {
 }
 
 /// Where the rail on the plane lies, from the asked size.
+#[derive(Clone, Copy)]
 enum Foot1 {
     /// The foot of the point `off_plane` off the plane and `off_ball` inside the ball (a
     /// rolling ball's centre, or a chamfer given by offsets).
@@ -955,7 +966,7 @@ impl Sector {
     fn at(&self, p: Point3) -> (f64, f64) {
         let v = p - self.centre;
         let (a, b) = (v.dot(self.x), v.dot(self.y));
-        (fmath::atan2(b, a).abs(), a.hypot(b))
+        (fmath::atan2(b, a).abs(), fmath::hypot(a, b))
     }
 
     /// Whether `curve` over `over` comes more than `zone` into the sector: a point of it there,
@@ -1106,7 +1117,7 @@ mod tests {
             Foot1::Offsets {
                 off_plane: p,
                 off_ball: b,
-            } => ((r - b).powi(2) - (a - p).powi(2)).sqrt(),
+            } => ((r - b) * (r - b) - (a - p) * (a - p)).sqrt(),
             Foot1::Back(s) => (r * r - a * a).sqrt() - s,
             Foot1::Read => a,
         };
@@ -1163,7 +1174,7 @@ mod tests {
     #[test]
     fn the_double_below_the_touch_leaves_an_edge_on_a_large_part() {
         let s = 2_500.0_f64.next_down();
-        let m = ((15_000.0 - s).powi(2) - (10_000.0 - s).powi(2)).sqrt();
+        let m = ((15_000.0 - s) * (15_000.0 - s) - (10_000.0 - s) * (10_000.0 - s)).sqrt();
         assert!((m - 10_000.0).abs() <= 2e-12);
         for (foot, want) in [
             (round(s), Reach::Leaves),

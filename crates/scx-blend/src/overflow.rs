@@ -449,6 +449,12 @@ pub enum RollWhy {
         /// The straight edge.
         edge: EdgeId,
     },
+    /// The round's ball is larger than the circle its centre runs along, so its tube crosses its
+    /// own axis (a spindle torus), whose turned region is not built (row `PF6404`).
+    PastAxis {
+        /// The arc.
+        edge: EdgeId,
+    },
     /// The rounds of two circles that touch at `vertex` meet in a sharp line there, and the
     /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`). Never the
     /// ball rolled over the touch in its place (decision D97).
@@ -567,6 +573,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "the blend runs on past the end of its arc into the next arc of the circle, \
                  which is not blended"
+            ),
+            Self::PastAxis { .. } => write!(
+                f,
+                "the round's radius is larger than the circle its ball's centre runs along, so \
+                 the round crosses its own axis"
             ),
             Self::TouchUncut { .. } => write!(
                 f,
@@ -2909,10 +2920,10 @@ impl scx_brep::Located for RollWhy {
             Self::RunsOff { face, onto, .. } => {
                 [face.loci(), onto.map_or_else(Vec::new, |g| g.loci())].concat()
             }
-            Self::TouchUncut { vertex } => vertex.loci(),
             Self::NotLine { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }
+            | Self::PastAxis { edge }
             | Self::ReachUndecided { edge }
             | Self::Rollover { edge }
             | Self::Loose { edge }
@@ -2920,7 +2931,8 @@ impl scx_brep::Located for RollWhy {
             Self::Crowded { vertex }
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }
-            | Self::Cap { vertex } => vertex.loci(),
+            | Self::Cap { vertex }
+            | Self::TouchUncut { vertex } => vertex.loci(),
             Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
             Self::Partway
             | Self::Chain
