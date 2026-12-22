@@ -144836,3 +144836,23 @@ Slow-downs: none.
   `a_blend_ends_on_a_boss_of_any_seam_and_radius` (now on the NURBS twins, round and chamfer, with geometry promotion on and
   disabled; the radius 12 twin's top plane against its boss is the one pair left undecided by the full check, before the blend as after it).
 - sampled: none. retries: none. slow-downs: a face that reaches the cells reads its pcurves near the triangle once; not measured.
+## PF6898 as built (12-22): a trim's end on an inner knot is read from the trim's side
+
+A face whose net has a crease in `u` (`S_u` jumps at a knot), with a corner of its outline on that knot, had no volume:
+`StepControl` at every accuracy. The two trims at the corner join over a few roundings of `u`, and a sample of that join
+rounded onto the knot was read from the span past it. The integrand jumped there and halving never passes a jump.
+
+- `scx-mass` `face.rs` `Cell::read`: a sample on its cell's upper line is read from below. Before, that was done only
+  where the face ended at the line (PF2015); on an inner line it was read from above. `Cell::last` is gone.
+- Why the window's side is right wherever this is read: `Cell::read` has one caller, the outer rule over a trim's
+  window. A window is cut at every crossing of a `u` line, so it lies between its cell's two lines, and what it
+  integrates at an end is the limit from inside. A trim along a line has `du = 0` or its middle on the line, which
+  puts it in the cell above, read from above as before. Where the net is smooth at the knot both sides agree to
+  rounding. The band cells do not come here: their nodes are inside their cells.
+- The unit assertion that changed held `(1, Above)` for a sample at 1 of the cell `[0, 1]` because "the band cells' ends
+  read it" so. That is the partial of the cell `[1, 2]`, where no part of the window lies: wrong at a crease, and unseen
+  because every net it was tried on is smooth there.
+- Tests: `knot_spans.rs` `a_corner_a_rounding_short_of_an_inner_crease_has_its_volume`: a triangular prism, its top a
+  flat net twice as fast past the corner, the corner 0 to 4 floats short of the knot, in place and turned and moved,
+  against its area by its height at three accuracies.
+- Sampled: none. Retries: none (two fewer where the third attempt was reached). Slow-downs: none known, not measured.
