@@ -412,33 +412,29 @@ fn the_lean_union_at_equal_radii_keeps_a_s_wall_one_face() {
     assert!((v - truth).abs() <= 1e-9, "{v} vs {truth}");
 }
 
-/// Row `PF5799`: at `rb` 0.75 the joint chamfered 0.05 and 0.1 builds at both rim corners,
-/// in Prove and Sample, and is the same solid wherever `b`'s seam lies. Its corners are the
-/// fixed-offset chamfers' (each run's offsets read once at its middle, row `BL54a`, where both
-/// faces' sections in the plane `y = 0` are lines, so the feet are exactly `d` along them:
-/// offsets `d tan 60` on the disc run, `d tan 75` on `a`'s wall run): the disc chamfer's
-/// side rail on the disc's plane meets the wall chamfer at `x`, and their rails on `b`'s wall
-/// cross at `c` (the pin's `calc_nx2_vert_fillet_x_fillet` vertex and its `FilletXFillet`
-/// edge's other end), solved from those offsets alone (Newton on the two balls' centre
-/// curves). The pin builds this corner by the same route; its
-/// volume moves with `b`'s seam (22.695250, 22.674698, 22.665947 at 0.05 for seams by `x`,
-/// `-x`, `y`) because it reads each piece of a run split by the seam at the piece's middle
-/// (docs/12 `chamfer-wedge-at-link-middle`, fifth input): with the disc run read at its half's
-/// middle, the same solve gives the pin's corner at the seam by `x`,
-/// `x` (3, 0.53192, 1.03763) and `c` (3.05385, 0.50587, 1.12377).
+/// Rows `PF5799` and `PF1992`: at `rb` 0.75 the joint chamfered 0.05 and 0.1 builds at both rim
+/// corners, in Prove and Sample, and is the same solid wherever `b`'s seam lies. Each run's
+/// feet stand `d` along both faces at every station (rulings D59, D70 = B), so the corners are
+/// solved from the plain cylinders alone, each foot walked `d` of arc over its cylinder in the
+/// plane square to the edge: `x`, where the disc chamfer's rail on the disc's plane meets `a`'s
+/// rim, and `c`, where the two runs' rails on `b`'s wall cross past the corner. On the disc's
+/// plane the disc rail passes the wall chamfer inside `a`'s rim, so the wall chamfer's side does
+/// not meet it. The fixed offsets it had before (row `BL54a`), read at each run's middle, stood
+/// 0.19 further out, where the wedge at the corner is far from the middle's; the pin builds
+/// those and its volume moves with `b`'s seam (docs/12 `chamfer-wedge-at-link-middle`).
 #[test]
-fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_body() {
+fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_holds_its_distances() {
     let mut failed = Vec::new();
     for (d, x, c) in [
         (
             0.05,
-            [3.0, 0.532_085_04, 1.036_585_12],
-            [3.054_622_42, 0.505_649_58, 1.123_984_59],
+            [3.0, 0.379_154_84, 0.925_333_24],
+            [3.044_774_96, 0.336_070_80, 0.983_686_84],
         ),
         (
             0.1,
-            [3.0, 0.630_389_18, 1.053_233_67],
-            [3.119_048_32, 0.585_259_28, 1.259_215_82],
+            [3.0, 0.433_740_98, 0.901_037_60],
+            [3.089_942_83, 0.352_238_10, 1.019_406_83],
         ),
     ] {
         let mut first: Option<(f64, f64)> = None;
@@ -495,11 +491,23 @@ fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_
 /// the other chain's own offsets: the wall at 0.02 crosses within WR-609's reach (estimate
 /// 0.1417 against 0.1866), 0.05 and 0.1 past it (0.3879, 0.7982), so both sides of the
 /// search's step are built. At 0.05 both asks are the equal chamfer's, the solid
-/// [`a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_is_the_fixed_offset_body`]
+/// [`a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_holds_its_distances`]
 /// builds.
 #[test]
 fn a_leaning_joint_chamfered_unequally_into_the_rim_corner_is_one_solid_in_any_order() {
     let mut failed = Vec::new();
+    // both runs asked together, one equal chamfer
+    let size = Size::Chamfer(Chamfer::Equal(mm(0.05)));
+    let hint = Vec3::new(1.0, 0.0, 0.0);
+    let one = built(
+        &joined_with(0.75, hint),
+        0.75,
+        size,
+        Section::Chord,
+        Proofs::Prove,
+    )
+    .unwrap();
+    let (equal, _) = measures(&one);
     for wall in [0.02, 0.05, 0.1] {
         for hint in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
             let b = joined_with(0.75, hint);
@@ -552,9 +560,9 @@ fn a_leaning_joint_chamfered_unequally_into_the_rim_corner_is_one_solid_in_any_o
                             "wall {wall} seam {hint:?} {proofs:?} order {k}: v {v} a {a} vs {v0} {a0}"
                         ));
                     }
-                    if wall == 0.05 && ((v - 22.695_292_361).abs() > BOUND || v.is_nan()) {
+                    if wall == 0.05 && ((v - equal).abs() > BOUND || v.is_nan()) {
                         failed.push(format!(
-                            "wall 0.05 seam {hint:?} {proofs:?} order {k}: v {v}"
+                            "wall 0.05 seam {hint:?} {proofs:?} order {k}: v {v} vs {equal}"
                         ));
                     }
                 }
