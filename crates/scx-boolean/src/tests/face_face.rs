@@ -1075,3 +1075,106 @@ fn a_line_over_a_long_wall_it_never_meets_is_no_dip() {
         assert!(dip.is_none(), "over {over:?}: {dip:?}");
     }
 }
+
+/// PF5027 (review): a solve that proves nothing says nothing of where its root is. A wall of
+/// three quadratic pieces, at the scale `d = 1/512`: flat at `y = 4 d^2` up to `x = -0.75 d`,
+/// straight down through `(-31/84 d, d^2)`, and a parabola from there with its foot at the
+/// origin, which the line `y = d^2` crosses at `x = d`. The parabola's bend puts the other
+/// crossing at `-d`, over the flat piece, where the solve proves nothing: past the end of the
+/// line's interval `[-0.7 d, 2 d]`, though the crossing is inside it. The touch stands there,
+/// on `[-2 d, 2 d]`, and on the wall's reflection.
+#[test]
+fn a_root_not_proved_is_not_past_the_lines_end() {
+    use crate::faceface::net_line_crossings;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let d = 1.0 / 512.0;
+    let row = [
+        [-2.0, 4.0],
+        [-1.375, 4.0],
+        [-0.75, 4.0],
+        [-0.5, 2.03125],
+        [-0.25, 0.0625],
+        [0.875, -0.5],
+        [2.0, 4.0],
+    ];
+    let knots = [0.0, 0.0, 0.0, 1.25, 1.25, 1.75, 1.75, 4.0, 4.0, 4.0];
+    for side in [1.0, -1.0] {
+        let mut row = row.map(|[x, y]| [side * x * d, y * d * d]);
+        let mut ku = knots;
+        if side < 0.0 {
+            row.reverse();
+            ku = knots.map(|k| 4.0 - k);
+            ku.reverse();
+        }
+        let points = row
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let ku = KnotVector::new(2, ku.to_vec()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(7, 2, points).unwrap(), None).unwrap();
+        let wall = Surface::Nurbs(std::sync::Arc::new(net));
+        let line =
+            scx_curve::Line::new(Point3::new(0.0, d * d, 0.5), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        for far in [0.7, 2.0] {
+            let (a, b) = (-side * far * d, side * 2.0 * d);
+            let dip = net_line_crossings(
+                &line,
+                Extent1d::new(a.min(b), a.max(b)).unwrap(),
+                &wall,
+                0.0,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(dip.is_none(), "side {side}, to {far} d: {dip:?}");
+        }
+    }
+}
+
+/// PF5027: a line that runs off a net's side before its own end is not in the dip up to that
+/// end. The parabola `y = x^2 / 4` over `[0, 4]` and the line `y = 1e-9`, whose other root,
+/// 6.3e-5 past the wall's side, is past the line's end too: with that end 5e-5 past the side
+/// there is no wall by it, and the line crosses once; with it 1e-6 past, the wall is within
+/// the reach and the dip runs to the end.
+#[test]
+fn a_line_ending_past_a_nets_side_is_not_in_the_dip_there() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let points = [[0.0, 0.0], [2.0, 0.0], [4.0, 4.0]]
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 6.0]])
+        .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(std::sync::Arc::new(net));
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let dip = |end: f64| {
+        net_line_crossings(
+            &line,
+            Extent1d::new(end, 1.0).unwrap(),
+            &wall,
+            1e-5,
+            1e-5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (off, by) = (dip(-5e-5), dip(-1e-6));
+    assert!(matches!(off, Some(LineDip::One(_))), "{off:?}");
+    assert!(
+        matches!(by, Some(LineDip::Past { end, .. }) if end == -1e-6),
+        "{by:?}"
+    );
+}
