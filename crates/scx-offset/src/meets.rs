@@ -568,7 +568,7 @@ pub(crate) fn meet_surface(
         && !tube_closed(face)
         && extension_margins(face, distances, zone).is_some_and(|m| m.parted[2] || m.parted[3]);
     let s = if ruled_torus {
-        let fb = round_the_axis(face.uv_box().ok_or(OffsetSurfaceError::NoBox)?);
+        let fb = round_the_axis(face.uv_enclosure().ok_or(OffsetSurfaceError::NoBox)?);
         let net = face.surface().to_nurbs(&fb).map_err(surface_error)?;
         // a whole turn keeps its period, so the face's seam lies on the net's: proved on the
         // net's own end rows ([`NurbsSurface::with_period`]), since the face's box spans a turn
@@ -602,7 +602,14 @@ pub(crate) fn meet_surface(
     }
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(n) if along.mm() != 0.0 => {
-            let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+            // A torus's image is made over the face's enclosure ([`round_the_axis`]), so its
+            // tube continues from where the face ends, not from its pcurves' looser box.
+            let fb = if ruled_torus {
+                face.uv_enclosure()
+            } else {
+                face.uv_box()
+            }
+            .ok_or(OffsetSurfaceError::NoBox)?;
             // A net its certificate proves a plane, cylinder, cone, sphere or torus over its
             // box continues as itself, whatever is asked (row PF1512, the pin's
             // `analytic_extended_sides`): decided once, before anything is extended.
@@ -912,10 +919,12 @@ fn tube_closed(face: Face<'_>) -> bool {
 /// loops leave, #25686), so `revolution_turned_on` finds its sides round the axis closed and
 /// grows them not at all; a narrower face keeps its box (its sides grown by at most a quarter
 /// of the turn it leaves open, `Frame::quarter`). The pin's own test, on the face's span, so
-/// chosen up front. A box a turn wide (to its rounding) is `fb`.
+/// chosen up front. A box past a turn (the enclosure's tolerance on each end of a whole one) is
+/// the turn about its middle, which holds every point round the axis and has its seam on the
+/// face's: a torus has no image over more than a turn.
 fn round_the_axis(fb: Extent2d) -> Extent2d {
     let open = 1.0 - (fb.x_max() - fb.x_min());
-    if open <= 0.0 || open >= 0.5 {
+    if open >= 0.5 {
         return fb;
     }
     let to = fb.x_max() + 0.5 * open;
