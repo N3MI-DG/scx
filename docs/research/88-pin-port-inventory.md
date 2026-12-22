@@ -146765,3 +146765,25 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   which stands at its work limit (row `PF6926`).
 - perf: one more image and proof for a piece whose box proves nothing, in place of cutting it to the rounding.
 - sampled: none. retries: none (a refinement: one box, the same test). pin-shape: none; the pin does not prove feet.
+## PF6926 as built (2026-12-22): a flat net is proved clear of its neighbour beside their edge
+
+- Fault: a round between a plate and a slanting end face, as the twin's nets, took 16,775,670 of the pair check's 16,777,216 units (`PAIR_WORK`)
+  in one pair, Sample. The next change of the round's net would have made it undecided.
+- Cause: the pair meets along one shared edge and nowhere else. On a plane PF2576's height proof (`band/crease.rs`) says so in at most 4,096
+  cells. The twin's end face is a flat net, which the proof did not take, and the edge runs across its box, where no side band reaches. The
+  whole pair went to the general search, which cut the two nets to pieces beside the edge.
+- Fix: the proof takes a flat net where it takes a plane. The normal is the cross of the net's diagonals; the flat net's height is an interval
+  over all its control points, so its own departure from a plane is counted. The other face is read over its whole box as before: each cell is
+  off the flat face's range, outside its trim, at an end of the edge, or beside the edge.
+- Where it is tried, told from the edge's pcurves before anything is asked: two nets, only where the shared edge runs across a box. Along a
+  side the bands decide the pair for less. Also trying it at the first ask the bands leave cost a block's twin 2,120 units for 140 and an
+  arch 422 for 130, and won nothing on any case measured.
+- Work: the proofs of one check have half of its budget between them, and a pair's at most half of the pair's. A proof that does not decide
+  leaves the pair to the search with the rest; none is made after a search.
+- A net's normal and height range are read once a face, whatever the number of its pairs, and never for a pair that shares no edge. That
+  reading, one pass over the control points, is not charged.
+- Two curved faces have no such proof. The costly pairs of the thickened lofts (PF6873) are of that kind, each edge along a side: unchanged.
+- The proof now answers the pair PF6943 was found on, so the clear wall of `faces_cross_flat_net.rs` no longer reaches that row's fix.
+- pin: none, its check asks no pair. sampled: none. retries: none.
+- slow-downs: a pair the proof does not decide pays for its cells and then the search, 131 to 346 units on the controls.
+- Tests: scx-check `faces_cross_flat_net.rs`; scx-blend `wing_cap.rs` `a_round_s_slanting_ends_are_searched_in_bounded_work`.
