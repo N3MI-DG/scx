@@ -994,6 +994,29 @@ impl Findings {
     pub fn is_proved(&self) -> bool {
         self.is_clean() && self.unchecked.is_empty()
     }
+
+    /// Whether an item's reading ran out of its share of the budget (a curve's shape test,
+    /// [`ShapeOpen::Exhausted`], or a gap, crossing, order or clearance, [`Why::Exhausted`]):
+    /// undecided for want of budget, not for the geometry.
+    #[must_use]
+    pub fn ran_short(&self) -> bool {
+        self.undecided.iter().any(|u| match u {
+            Undecided::CurveShape { open, .. } => *open == ShapeOpen::Exhausted,
+            Undecided::EdgeOffFace { why, .. }
+            | Undecided::PcurveOffEdge { why, .. }
+            | Undecided::VertexOffEdge { why, .. }
+            | Undecided::DegenerateEdge { why, .. }
+            | Undecided::EdgesWithinCoincidence { why, .. }
+            | Undecided::EdgeAlongChain { why, .. }
+            | Undecided::VerticesWithinCoincidence { why, .. }
+            | Undecided::TubeNotClear { why, .. }
+            | Undecided::FacesCross { why, .. }
+            | Undecided::ShellsTouch { why, .. }
+            | Undecided::LoopsCross { why, .. }
+            | Undecided::RadialOrder { why, .. } => *why == Why::Exhausted,
+            _ => false,
+        })
+    }
 }
 
 /// Only the faces-crossing part of [`check`] at [`Scope::Full`]: the pairs of faces that pass

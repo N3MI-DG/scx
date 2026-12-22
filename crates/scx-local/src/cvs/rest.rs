@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Draft, Entity, FaceId, VertexId};
-use scx_check::{CheckError, Finding, Scope, Undecided, Why, check, check_since, orders_since};
+use scx_check::{CheckError, Finding, Scope, check, check_since, orders_since};
 use scx_curve::{CurveError, ShapeTest};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::Owed;
@@ -137,23 +137,6 @@ fn refusal(f: &Finding) -> NetRefusal {
     }
 }
 
-/// Whether the budget cut the question `u` short, of those a moved face's shape bears on.
-const fn cut(u: &Undecided) -> bool {
-    matches!(
-        u,
-        Undecided::FacesCross {
-            why: Why::Exhausted,
-            ..
-        } | Undecided::RadialOrder {
-            why: Why::Exhausted,
-            ..
-        } | Undecided::LoopsCross {
-            why: Why::Exhausted,
-            ..
-        }
-    )
-}
-
 /// The error for a check cut short.
 fn cut_short(e: CheckError) -> LocalError {
     match e {
@@ -211,7 +194,7 @@ pub(super) fn stays_solid(
         }
         return Ok(());
     }
-    if found.undecided.iter().any(cut) || budget.remaining() == 0 {
+    if found.ran_short() || budget.remaining() == 0 {
         return Err(spent(limit));
     }
     // The check owes each face of a pair it could not settle, and each of a pair of two faces
