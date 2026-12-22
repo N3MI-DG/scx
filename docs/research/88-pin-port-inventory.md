@@ -144999,7 +144999,7 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
   `a_meridian_not_continued_is_refused`.
 - sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over
   the continuation too: that test's operation takes 1.87 times the instructions, moved out as well (row PF6906).
-- Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's (row PF6863).
+- A screw's offset the same: row PF6863, below.
 ## PF3990 slice 2b as built (12-22, area-cone-rod-7 and -8): a crossing apart from the crescent is its own curve
 
 **Cause.** A rod turned by w about a cone's ruling crosses the cone on the ruling and along a rational
@@ -147526,3 +147526,22 @@ alone, and a round end meets the notch's walls tangent.
 - The pin (4ea5c83307, through SolidCraft's shell) refuses 2 and builds 2.001, 2.1 and 2.5, at the closed form the test holds scx to.
 - Test: `repin_c6_offset.rs` `a_round_ended_notch_shelled_past_the_back_leaves_two_cavities` (ignored before).
 - sampled: none. retries: the feature split's own (RD54), as for any notch. slow-downs: none; the split runs only where the offset refused.
+## PF6863 as built (12-22): a moved screw flank is fitted over all it is used on
+
+- PF5863's fault on a screw sweep (a thread's flank). The offset of the profile is a fit over the flank's own range; moved in, the flank
+  runs on past its old end to the wall, where the fit's own polynomial was continued. A bent flank at -0.3 stood 3.35e-5 off the exact
+  offset there (height at the same radius) against a zone of 1e-5, with a bound that covered the old range only.
+- `scx_surface::continued_along_profile` continues the profile first, which is exact, by the margins past its ends. `meet_revolved` then
+  offsets that, so the fit's certified bound covers the part used. A net read as a screw is continued as the screw it is read as. The
+  turn's margins are left for the offset: a screw continued along its turn is the same screw.
+- The continuation goes only as far as the offset is proved regular, by the walk PF5863 uses (`reach`). An edge that needs more finds the
+  net ends short and is refused as a gap. A budget or a stop that ends the walk refuses the offset.
+- A conic profile is one rational formula per quarter, and an interval is read on the quarter its lower end starts (two neighbouring floats have no middle: `a_conic_a_float_from_its_quarter_point_is_read_on_its_own_quarter`). The walk and the
+  offset's own regularity proof are cut at every quarter point inside (`OffsetGenerator::pieces`), each piece charged and proved on its
+  own quarter, the walk stopping at the first that is not (`a_flank_of_a_part_conic_is_continued_across_its_quarter_and_not_past_a_fold`).
+- Different from the pin on purpose: it continues a bent flank Ruled, up to 5.3e-3 off
+  (`bug:offset-face-continued-ruled-past-unmoved-neighbour`, D84).
+- tests: scx-surface `a_flank_continued_before_it_is_offset_is_within_its_bound_past_both_ends`,
+  `a_flank_is_continued_only_as_far_as_its_offset_is_regular`, `a_flanks_continuation_cut_short_is_refused`; scx-offset
+  `a_slanted_flank_moved_stands_the_distance_off_past_its_end`.
+- sampled: none in the code. retries: none. slow-downs: the fit runs over the continuation too.
