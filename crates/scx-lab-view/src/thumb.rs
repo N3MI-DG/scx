@@ -563,8 +563,8 @@ mod tests {
 
     #[test]
     fn a_point_whose_blend_fails_gets_no_picture_of_its_input() {
-        // sphere_box corner_nurbs: the blend is refused and the viewer shows its input, whose
-        // NURBS sphere face the mesher leaves out (PF6203): neither is the model
+        // sphere_box edges_all_seam_short_link_nurbs: the blend is refused and the viewer shows
+        // its input, whose NURBS sphere face the mesher leaves out (PF6203): neither is the model
         let (_, source) = crate::CASES
             .iter()
             .find(|(n, _)| *n == "sphere_box")
@@ -574,7 +574,7 @@ mod tests {
         let p = file
             .list()
             .iter()
-            .find(|p| p.name == "corner_nurbs")
+            .find(|p| p.name == "edges_all_seam_short_link_nurbs")
             .unwrap();
         let got = of_case_at(source, &p.values, p.mode, POINT_WIDTH, POINT_HEIGHT);
         assert!(

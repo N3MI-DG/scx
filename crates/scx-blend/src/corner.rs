@@ -2786,7 +2786,8 @@ const CONCAVITY_LIMIT_DEG: f64 = 2.0;
 /// (the pin's `check_face_complimentary_corner_concavity`): its angle there is past a half
 /// turn by more than [`CONCAVITY_LIMIT_DEG`]. The angle's sine is read off the face's loop at
 /// `v` about the support's normal there, as [`reflex_at`] reads a plane's: the loop arriving
-/// along one rounded edge and leaving along the other turns right by it. `false` where the
+/// along one rounded edge and leaving along the other, past a seam of the support between them
+/// ([`past_seams`]), turns right by it. `false` where the
 /// vertex has other edges, the two share no support, or the loop or the normal cannot be read.
 ///
 /// # Errors
@@ -2859,7 +2860,7 @@ pub(crate) fn concave_turn(
     };
     let mut found = None;
     for u in f.uses().filter(|u| u.end().id() == v) {
-        let (x, y) = (u.edge().id(), u.next().edge().id());
+        let (x, y) = (u.edge().id(), past_seams(f, u, v).edge().id());
         if !(edges.contains(&x) && edges.contains(&y) && x != y) {
             continue;
         }
@@ -2876,6 +2877,31 @@ pub(crate) fn concave_turn(
         });
     }
     Ok(found.filter(|t| t.arrive.1.cross(t.leave.1).dot(n) < -CONCAVITY_LIMIT_DEG.to_radians()))
+}
+
+/// The use of `face`'s loop leaving `v` after `u` arrives there, past any seam of the face that
+/// ends at `v`: the loop runs out along such a seam and back in along its other use, so the face
+/// goes on across it and its corner is between the edges either side (row `PF6352`, a box's
+/// corner on the seam of the sphere it stands on; the pin's #35498 finds that seam read as one
+/// more edge of the corner).
+fn past_seams<'b>(
+    face: scx_brep::Face<'b>,
+    u: scx_brep::Use<'b>,
+    v: VertexId,
+) -> scx_brep::Use<'b> {
+    let mut on = u.next();
+    // each step passes one seam at `v`, so no more steps than the face has uses
+    for _ in face.uses() {
+        // the edge's other use, coming back to `v` (`on` leaves it): none where it is no seam
+        let back = face
+            .uses()
+            .find(|w| w.edge().id() == on.edge().id() && w.end().id() == v);
+        let Some(back) = back.filter(|_| on.end().id() != v) else {
+            break;
+        };
+        on = back.next();
+    }
+    on
 }
 
 /// A support's concave corner between two blended edges ([`concave_turn`]).
