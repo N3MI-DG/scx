@@ -1631,6 +1631,11 @@ impl Inner<'_> {
 /// not is bounded only by 100,000 pieces a call, two deep (see [`integrate`]).
 pub(crate) const FIRST_WORK: u64 = 200_000;
 
+/// The evaluations any first attempt may take: four times the costliest one seen to converge, a
+/// loft's wall of 840 knots (2.4 million). Past it the inner integrals' error is what stops it
+/// ([`InnerError::Noise`]): such a wall took 486 million to give up, and half a million after.
+const ANY_FIRST_WORK: u64 = 50 * FIRST_WORK;
+
 /// The face's `set` integrals about its reference, each piece held to `accuracy / 10`.
 ///
 /// Where the coordinates' own rounding (`eps` of the distance from the origin, over the
@@ -1646,7 +1651,8 @@ pub(crate) const FIRST_WORK: u64 = 200_000;
 /// exactly, and the test is made on the moved coordinates: it then integrates as it does in
 /// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
 ///
-/// Where the outer rule still gives up, the face is integrated once more with the inner
+/// Where the outer rule still gives up, or takes more work than any face that converges
+/// ([`ANY_FIRST_WORK`]), the face is integrated once more with the inner
 /// integrals' stated error read as the outer samples' noise ([`InnerError::Noise`]). Each
 /// `G(u, v)` is its own adaptive integral, and where its cuts change with `u` it steps by up
 /// to its error: the outer rule sees a jump whose difference of rules shrinks with the piece
@@ -1689,7 +1695,9 @@ pub(crate) fn integrate(
     let local = local.as_ref();
     let held = accuracy / 10.0;
     let (first, held, reported) = if noise <= held {
+        meter.allow(Some(ANY_FIRST_WORK));
         let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        meter.allow(None);
         (first, held, 0.0)
     } else {
         meter.allow(Some(FIRST_WORK));
