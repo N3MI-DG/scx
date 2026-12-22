@@ -685,45 +685,23 @@ impl Run {
         }
     }
 
-    /// The plane that holds the run's section at the spine parameter `t`, its normal on
-    /// `frame.z()`'s side: through both rails' points there and the ball's centre. A chord
-    /// lies in every plane through those points: the one squarest to `frame.z()`.
-    ///
-    /// # Errors
-    ///
-    /// [`TraceError::Station`] where the ball there is not found, and
-    /// [`TraceError::JoinUncrossed`] where the points give no plane.
-    fn section_at(&self, t: f64, frame: Frame, vertex: VertexId) -> Result<Frame, TraceError> {
-        let uncrossed = TraceError::JoinUncrossed {
-            edge: self.edge,
-            vertex,
-        };
-        let [s0, s1] = self.blend.supports();
-        let (uv0, uv1) = (s0.rail().point(t), s1.rail().point(t));
-        let (p0, p1) = (s0.surface().point(uv0), s1.surface().point(uv1));
-        let chord = p1 - p0;
+    /// The plane of the run's section at the spine parameter `t`: through both rails' points
+    /// there, square to the edge's direction `frame.z()` but for the chord between them.
+    fn section_at(&self, t: f64, frame: Frame) -> Option<Frame> {
+        let mut p = [Point3::ORIGIN; 2];
+        for (j, slot) in p.iter_mut().enumerate() {
+            let s = self.blend.supports().get(j)?;
+            *slot = s.surface().point(s.rail().point(t));
+        }
+        let chord = p[1] - p[0];
         let len = chord.length();
-        if len.is_nan() || len <= 0.0 {
-            return Err(uncrossed);
+        if len <= 0.0 {
+            return None;
         }
         let c = chord * (1.0 / len);
         let z0 = Vec3::from(frame.z());
-        let z = match self.blend.section() {
-            Section::Chord => z0 - c * z0.dot(c),
-            _ => {
-                let centre = self
-                    .blend
-                    .feet_from(t, [uv0, uv1])
-                    .map_err(|cause| TraceError::Station {
-                        edge: self.edge,
-                        cause,
-                    })?
-                    .centre;
-                let n = (p0 - centre).cross(p1 - centre);
-                if n.dot(z0) < 0.0 { -n } else { n }
-            }
-        };
-        Frame::new(p0, z, c).ok_or(uncrossed)
+        let z = z0 - c * z0.dot(c);
+        Frame::new(p[0], z, c)
     }
 
     /// Ends the rail of end `end` that runs on to the Join at the spine parameter `t`, where
@@ -1855,8 +1833,11 @@ fn trace_links(
             continue;
         }
         // across a sharp side edge (row `PF1613`) the two links' sections square to their own
-        // edges differ by the side faces' angle on their other faces: the Join is the first
-        // link's section, and the second's rails end where they cross its plane
+        // edges differ by the side faces' angle on their other faces: the Join is one link's
+        // section, and the other's rails end where they cross its plane. The pin always takes
+        // the first link's. scx does too, but for a joint by the first-order bound
+        // ([`Chain::behind_at`]) whose side edge leans toward the second link: there it takes
+        // the second's, whose rail meets that edge before the joint (`second_owns` below)
         if chain.across_at(v) {
             cuts.push((k, ea, next, eb, v));
             continue;
@@ -2126,10 +2107,10 @@ fn trace_links(
         }
         let frame = match runs.get(own).and_then(|a| a.side_crossing(oe, frame)) {
             Some(t) => {
-                let at = match runs.get(own) {
-                    Some(a) => a.section_at(t, frame, v)?,
-                    None => frame,
-                };
+                let at = runs
+                    .get(own)
+                    .and_then(|a| a.section_at(t, frame))
+                    .unwrap_or(frame);
                 if let Some(a) = runs.get_mut(own) {
                     a.end_join_rail_at(oe, t);
                 }

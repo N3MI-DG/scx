@@ -338,9 +338,11 @@ impl Chain {
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge ([`Chain::joined_across`]):
-    /// the pin's Join section there is one link's (the first, or the link the side edge leans
-    /// toward), and the other link's rails end where they cross its plane
-    /// (`FilletBrep::calc_join_section`).
+    /// the Join section there is one link's, and the other link's rails end where they cross
+    /// its plane. The pin always takes the first link's, in the plane through `v` square to
+    /// its edge (`FilletBrep::calc_join_section`). scx takes the first link's too, but at a
+    /// joint by the first-order bound ([`Chain::behind_at`]) whose side edge leans toward the
+    /// second link it takes the second's.
     pub(crate) fn across_at(&self, v: VertexId) -> bool {
         self.across.contains(&v)
     }

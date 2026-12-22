@@ -175,7 +175,7 @@ fn rounds_joined_across_a_side_edge_off_the_section_share_one_section() {
 }
 
 /// The top sloping the other way: the side edge leans toward the second link, which owns the
-/// section; and the walls turning the other way, either link owning it.
+/// section; and the walls turning the other way, either link owning it. In both pick orders.
 #[test]
 fn rounds_joined_across_a_side_edge_leaning_to_the_second_link_share_its_section() {
     for (k, s, r) in [
@@ -187,27 +187,30 @@ fn rounds_joined_across_a_side_edge_leaning_to_the_second_link_share_its_section
         (-0.005, -0.003, 0.2),
         (-0.001, 0.01, 0.3),
     ] {
-        let what = format!("k {k} s {s} r {r}");
         let (body, edges, along) = plate(k, s);
-        let ask = BlendAsk {
-            edges: edges.to_vec(),
-            size: Size::Radius(Length::from_mm(r)),
-            section: Section::Circle,
-        };
-        let out = with_cx(|cx| blend(&body, &[ask], cx))
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-            .done
-            .body;
-        let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
-        assert!(found.is_clean(), "{what}: {:?}", found.list);
-        assert_eq!(found.class, Class::Solid, "{what}");
-        assert_eq!(out.faces().count(), 8, "{what}");
-        let lost = vol(&body) - vol(&out);
-        let square = (1.0 - PI / 4.0) * r * r * along;
-        assert!(
-            lost > 0.9 * square && lost < 1.05 * square,
-            "{what}: lost {lost} of {square}"
-        );
+        let [a, b] = edges;
+        for picked in [vec![a, b], vec![b, a]] {
+            let what = format!("k {k} s {s} r {r} {picked:?}");
+            let ask = BlendAsk {
+                edges: picked,
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let out = with_cx(|cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+            assert!(found.is_clean(), "{what}: {:?}", found.list);
+            assert_eq!(found.class, Class::Solid, "{what}");
+            assert_eq!(out.faces().count(), 8, "{what}");
+            let lost = vol(&body) - vol(&out);
+            let square = (1.0 - PI / 4.0) * r * r * along;
+            assert!(
+                lost > 0.9 * square && lost < 1.05 * square,
+                "{what}: lost {lost} of {square}"
+            );
+        }
     }
 }
 
