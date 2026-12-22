@@ -18,21 +18,24 @@
 
 use std::sync::Arc;
 
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
-    SurfaceError, Torus, continuation_for, extend, extend_by_distance, extend_by_distance_at,
-    extend_by_margin, extend_by_side_margins, extend_offset_by_distance, extend_sides,
-    extend_sides_over, extend_sides_over_by,
+    Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Plane, Procedural, Revolution,
+    SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
+    distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
+    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
+    extend_sides_over_by,
 };
 
 fn frame() -> Frame {
@@ -2386,4 +2389,175 @@ fn a_blend_face_cut_an_ulp_inside_its_end_ends_there_and_an_ulp_strip_is_refused
     let strip = scx_num::extent1d::Extent1d::new(mid, mid.next_up()).unwrap();
     let err = src.over_v(strip).unwrap_err();
     assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+}
+
+const EVERY_WAY: [ContinueAs; 4] = [
+    ContinueAs::Natural,
+    ContinueAs::Tangent,
+    ContinueAs::Curvature,
+    ContinueAs::Ruled,
+];
+const SIDES: [Boundary; 4] = [
+    Boundary::UMin,
+    Boundary::UMax,
+    Boundary::VMin,
+    Boundary::VMax,
+];
+
+/// The quadratic of the rows `[x, y, z]` at v = 0 and at v = 1, over the unit box.
+fn two_rows(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> Surface {
+    let points = a.into_iter().zip(b).flat_map(|(p, q)| [p, q]).collect();
+    NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .into()
+}
+
+/// The length of `s` along u at `v`, from `u0` to `u1`, by Simpson's rule on its points' chords
+/// refined once (Richardson): under 1e-9 on the smooth rows here.
+fn length_at(s: &Surface, v: f64, u0: f64, u1: f64) -> f64 {
+    let chords = |n: u32| -> f64 {
+        let at = |i: u32| s.point(Point2::new(u0 + (u1 - u0) * f64::from(i) / f64::from(n), v));
+        (0..n).map(|i| (at(i + 1) - at(i)).length()).sum()
+    };
+    (4.0 * chords(2000) - chords(1000)) / 3.0
+}
+
+/// The pin's `a_side_is_uniform_where_one_step_makes_one_distance_on_every_row` (solidcore#33017):
+/// one step past a side is one distance all along it exactly where the rows across it are one
+/// row moved. The parabola extruded meets 0.5 at every point of the side; the loft from
+/// `y = x^2` to `y = 2 x^2` meets it at the middle only, and is said not to be uniform.
+#[test]
+fn a_side_is_uniform_where_one_step_makes_one_distance_on_every_row() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let past = |s: &Surface, v: f64| {
+        let e = extend_by_distance(s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap();
+        length_at(&e.extended.surface, v, 1.0, e.to.max().x)
+    };
+    let uniform =
+        |s: &Surface| distance_is_uniform(s, dom, Boundary::UMax, ContinueAs::Natural).unwrap();
+    let s = parabola();
+    assert!(uniform(&s));
+    for v in [0.1, 0.25, 0.5, 0.75, 0.9] {
+        let l = past(&s, v);
+        assert!((l - 0.5).abs() < 1e-6, "{l} at v = {v}");
+    }
+    let row = |y: f64, z: f64| [[0.0, 0.0, z], [0.5, 0.0, z], [1.0, y, z]];
+    let loft = two_rows(row(1.0, 0.0), row(2.0, 1.0));
+    assert!(!uniform(&loft));
+    assert!((past(&loft, 0.5) - 0.5).abs() < 1e-6);
+    let (low, high) = (past(&loft, 0.1), past(&loft, 0.9));
+    assert!((low - high).abs() > 1e-3, "{low} and {high}");
+}
+
+/// The pin's `distance_is_uniform_on_every_kind_and_side` (solidcore#33017), on scx's kinds.
+/// Against the pin: a cone, sphere and torus are themselves in every continuation, so their
+/// generators are uniform in all of them (the pin's sphere and torus: Natural only).
+#[test]
+fn distance_is_uniform_on_every_kind_and_side() {
+    let f = frame();
+    let unit = boxed(0.0, 0.0, 1.0, 1.0);
+    let says =
+        |what: &str, s: &Surface, dom: Extent2d, want: &dyn Fn(Boundary, ContinueAs) -> bool| {
+            for side in SIDES {
+                for how in EVERY_WAY {
+                    assert_eq!(
+                        distance_is_uniform(s, dom, side, how).unwrap(),
+                        want(side, how),
+                        "{what} {side:?} {how:?}"
+                    );
+                }
+            }
+        };
+    let every = |_: Boundary, _: ContinueAs| true;
+    let none = |_: Boundary, _: ContinueAs| false;
+    let generators =
+        |side: Boundary, _: ContinueAs| matches!(side, Boundary::VMin | Boundary::VMax);
+    let natural = |side: Boundary, how: ContinueAs| {
+        matches!(side, Boundary::VMin | Boundary::VMax) && how == ContinueAs::Natural
+    };
+    says("plane", &Plane::new(f).into(), unit, &every);
+    let cylinder = Cylinder::new(f, mm(2.0), Sense::Forward).unwrap();
+    says("cylinder", &cylinder.into(), unit, &every);
+    let cone = Cone::new(f, mm(2.0), 0.3, Sense::Forward).unwrap();
+    says("cone", &cone.into(), unit, &generators);
+    let ball = Sphere::new(f, mm(2.0), Sense::Forward).unwrap();
+    says(
+        "sphere",
+        &ball.into(),
+        boxed(0.0, -0.5, 1.0, 0.5),
+        &generators,
+    );
+    let ring = Torus::new(f, mm(5.0), mm(1.0), Sense::Forward).unwrap();
+    says("torus", &ring.into(), unit, &generators);
+
+    // rows moved square to themselves, polynomial and rational; and moved at a slant
+    says("parabola", &parabola(), unit, &every);
+    says("quarter", &quarter(), unit, &every);
+    let row = |x: f64, z: f64| [[x, 0.0, z], [x + 0.5, 0.0, z], [x + 1.0, 1.0, z]];
+    says(
+        "slanted",
+        &two_rows(row(0.0, 0.0), row(0.5, 1.0)),
+        unit,
+        &none,
+    );
+
+    // extrusions of a parabolic arc and of a quarter circle in z = 0
+    let arc = |points: Vec<[f64; 3]>, weights: Option<Vec<f64>>| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::from(NurbsCurve::new(knots, points, weights).unwrap())
+    };
+    let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let swept = |c: &Curve, by: Vec3| {
+        let e = Extrusion::new(c, ext(0.0, 1.0), by, ext(0.0, 1.0)).unwrap();
+        Surface::from(Procedural::new(e).unwrap())
+    };
+    let bent = arc(
+        vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]],
+        None,
+    );
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let round = arc(
+        vec![[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
+        Some(vec![1.0, h, 1.0]),
+    );
+    says(
+        "extrusion",
+        &swept(&bent, Vec3::new(0.0, 0.0, 2.0)),
+        unit,
+        &every,
+    );
+    says(
+        "oblique",
+        &swept(&bent, Vec3::new(1.0, 0.0, 2.0)),
+        unit,
+        &none,
+    );
+    says(
+        "right cylinder",
+        &swept(&round, Vec3::new(0.0, 0.0, 20.0)),
+        unit,
+        &every,
+    );
+
+    // a line turned about z: on a meridian plane at a slant (a cone), uniform along it, Natural;
+    // off it, (2, t, t), its turned copies are not square to the parallels: never
+    let turned = |b: Point3| {
+        let a = Point3::new(2.0, 0.0, 0.0);
+        let line = Curve::from(Line::new(a, b - a).unwrap());
+        let r =
+            Revolution::new(&line, ext(0.0, (b - a).length()), Point3::ORIGIN, Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    says(
+        "meridian",
+        &turned(Point3::new(1.0, 0.0, 1.0)),
+        unit,
+        &natural,
+    );
+    says("askew", &turned(Point3::new(2.0, 1.0, 1.0)), unit, &none);
 }
