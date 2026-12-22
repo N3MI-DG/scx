@@ -3,10 +3,14 @@
 //! rod's wrap threshold s* = (10 + zA) tan(half), where the rail's lowest point (the section
 //! there is the rod's straight generator) reaches the slit's mid-plane.
 
+use scx_brep::Brep;
+use scx_curve::Curve;
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, run};
+use scx_lab::run::{Mode, run, run_mode_body};
 use scx_lab::{Point, load};
 use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 const CASE: &str = include_str!("../cases/groove_tip_in_sphere.rhai");
 const R: f64 = 10.0;
@@ -104,6 +108,93 @@ fn the_tilt_turns_the_slit_on_every_host() {
             .is_some_and(|(a, b)| (a - b).abs() < 1e-7 * a),
         "ball: {flat:?} {turned:?}"
     );
+}
+
+/// The rod cut by wall a's plane alone (`cut plane`, PF6269), at every lean and tilt: what is
+/// left is the rod from the plane to its end x = 40. The plane meets the axis at
+/// x = -zA tan(half) / cos(tilt), so the volume is pi R^2 (40 + zA tan(half) / cos(tilt)). The cut
+/// face is one whole ellipse, one edge from its seam vertex to itself: the section of the rod
+/// over the cosine cos(half) cos(tilt) of the plane's normal to the axis in area, on the plane
+/// through (0, 0, zA). (The box's corner did not turn with its axes: at half 45, tilt 15 its
+/// face passed that point by 1.364.)
+#[test]
+fn the_rod_cut_by_the_tilted_plane_is_its_closed_form() {
+    for (z_a, half, tilt) in [
+        (8.0, 45.0, 0.0),
+        (8.0, 45.0, 15.0),
+        (9.5, 45.0, 20.0),
+        (6.0, 5.0, 20.0),
+    ] {
+        let what = format!("zA {z_a} half {half} tilt {tilt}");
+        let p = at(&[
+            ("host", Value::Text("cylinder".into())),
+            ("cut", Value::Text("plane".into())),
+            ("blend", Value::Text("none".into())),
+            ("zA", Value::Num(z_a)),
+            ("half", Value::Num(half)),
+            ("tilt", Value::Num(tilt)),
+        ]);
+        let case = load(CASE, &p).unwrap_or_default();
+        let (report, body) = run_mode_body(&case, Mode::Sample);
+        let ([sh, ch], [st, ct]) = (sin_cos(half), sin_cos(tilt));
+        let section = core::f64::consts::PI * R * R;
+        let want = section * (40.0 + z_a * sh / (ch * ct));
+        assert!(
+            report.unmet.is_empty()
+                && report
+                    .volume
+                    .is_some_and(|(v, _)| (v - want).abs() < 1e-7 * want),
+            "{what}: want {want}, {report:?}"
+        );
+        // the cut face: the plane whose normal is wall a's
+        let normal = Vec3::new(ch * ct, ch * st, -sh);
+        let body = body.as_ref();
+        let cuts: Vec<_> = body
+            .into_iter()
+            .flat_map(Brep::faces)
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => Vec3::from(p.frame().z()).cross(normal).length() < 1e-9,
+                _ => false,
+            })
+            .collect();
+        let [cut] = cuts.as_slice() else {
+            panic!("{what}: {} cut faces", cuts.len());
+        };
+        let Surface::Plane(plane) = cut.surface() else {
+            unreachable!()
+        };
+        let apex = Point3::new(0.0, 0.0, z_a);
+        let off = (plane.frame().origin() - apex).dot(normal);
+        assert!(off.abs() < 1e-9, "{what}: {off}");
+        let rims: Vec<_> = cut
+            .loops()
+            .flat_map(|l| l.uses())
+            .map(|u| u.edge())
+            .collect();
+        let [rim] = rims.as_slice() else {
+            panic!("{what}: {} rim edges", rims.len());
+        };
+        let scx_brep::EdgeShape::Curve {
+            curve: Curve::Ellipse(e),
+            interval,
+        } = rim.shape()
+        else {
+            panic!("{what}: {:?}", rim.shape());
+        };
+        assert!((interval.length() - core::f64::consts::TAU).abs() < 1e-12);
+        // semi-axes R and R over the cosine, about the axis's point on the plane
+        let mut semi = [e.semi_x().mm(), e.semi_y().mm()];
+        semi.sort_by(f64::total_cmp);
+        assert!((semi[0] - R).abs() < 1e-9 && (semi[1] - R / (ch * ct)).abs() < 1e-9);
+        let centre = Point3::new(-z_a * sh / (ch * ct), 0.0, 0.0);
+        assert!((e.frame().origin() - centre).length() < 1e-9, "{what}");
+    }
+}
+
+/// The sine and cosine of `deg` degrees.
+fn sin_cos(deg: f64) -> [f64; 2] {
+    let (s, c) = fmath::sin_cos(deg.to_radians());
+    [s, c]
 }
 
 #[test]

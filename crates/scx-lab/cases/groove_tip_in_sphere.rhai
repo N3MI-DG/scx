@@ -68,12 +68,18 @@ let wa = box(frame(turn.call([-40.0 * c, -15.0, zA + 40.0 * sn]), turn.call([sn,
 // wall b: its mirror in x = 0
 let wb = box(frame(turn.call([0.0, -15.0, zA]), turn.call([-sn, 0.0, c]), turn.call([c, 0.0, sn])), 40.0, 30.0, 40.0);
 let plane = cut == "plane" && host == "cylinder";
-// the rod cut by wall a's plane alone: its left half-space, a box with wall a its +x face,
-// wide and deep enough to hold the rod's whole part left of the plane at every lean
+// the rod cut by wall a's plane alone: its left half-space, a box whose +x face lies on wall a
+// about the apex (0, 0, zA): 100 deep, 50 either way up the wall and 30 either way along the
+// turned y, past the rod's reach there at every tilt (40 sin(20) + 10 cos(20) = 23.08)
 let groove = if plane {
     let xa = turn.call([c, 0.0, -sn]);
     let za = turn.call([sn, 0.0, c]);
-    box(frame([-100.0 * xa[0] - 50.0 * za[0], -20.0, zA - 100.0 * xa[2] - 50.0 * za[2]], za, xa), 100.0, 40.0, 100.0)
+    let ya = turn.call([0.0, 1.0, 0.0]);
+    box(frame([
+        -100.0 * xa[0] - 30.0 * ya[0] - 50.0 * za[0],
+        -100.0 * xa[1] - 30.0 * ya[1] - 50.0 * za[1],
+        zA - 100.0 * xa[2] - 50.0 * za[2]
+    ], za, xa), 100.0, 60.0, 100.0)
 } else {
     intersect(wa, wb)
 };
