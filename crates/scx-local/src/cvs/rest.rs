@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Draft, Entity, FaceId, VertexId};
-use scx_check::{CheckError, Finding, Scope, Undecided, Why, check, check_since};
+use scx_check::{CheckError, Finding, Scope, Undecided, Why, check, check_since, orders_since};
 use scx_curve::{CurveError, ShapeTest};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::Owed;
@@ -170,7 +170,8 @@ fn spent(limit: u64) -> LocalError {
 /// Refuses `made`, the edit's result, where `body` was a solid that passes the full check and
 /// `made` is one no more, naming the first fault: the check's questions
 /// ([`scx_check::check_since`]), the gaps and the face pairs asked only of what the edit could
-/// have changed. A kink ([`is_kink`]) is no fault. A body that is no solid, or that failed
+/// have changed, and the faces' order round each edge it changed certified in every mode
+/// ([`scx_check::orders_since`]). A kink ([`is_kink`]) is no fault. A body that is no solid, or that failed
 /// before, is not judged, as the pin judges none. Two faces that only touch pass, as in the
 /// pin. A question about a face of the edit that is not settled leaves the body standing, owing
 /// [`Owed::EditPairs`]; one the budget cut short ends the edit as out of work. The work is
@@ -187,11 +188,20 @@ pub(super) fn stays_solid(
         return Ok(());
     }
     let limit = budget.remaining();
-    let found = cx
+    let mut found = cx
         .metered(budget, |cx| {
             check_since(made, body, &[], cx, Scope::Feature)
         })
         .map_err(cut_short)?;
+    if !cx.proves() {
+        // The check read each edge's order at one point; a face pushed past its edge partway
+        // along is out of order elsewhere on it.
+        let (list, open) = cx
+            .metered(budget, |cx| orders_since(made, body, cx))
+            .map_err(cut_short)?;
+        found.list.extend(list);
+        found.undecided.extend(open);
+    }
     if let Some(&fault) = found.list.iter().find(|f| !is_kink(f)) {
         let before = cx
             .metered(budget, |cx| check(body, cx, Scope::Full))
@@ -207,10 +217,8 @@ pub(super) fn stays_solid(
     // The check owes each face of a pair it could not settle, and each of a pair of two faces
     // the edit left as they were: only the first are the edit's.
     let touched: BTreeSet<FaceId> = scx_check::faces_since(made, body).into_iter().collect();
-    let owed = found.unchecked.iter().any(|(at, owed)| match at {
-        Entity::Face(f) => *owed == Owed::CrossPairs && touched.contains(f),
-        Entity::Edge(_) => *owed == Owed::RadialOrderAtPoint,
-        _ => false,
+    let owed = found.unchecked.iter().any(|(at, owed)| {
+        *owed == Owed::CrossPairs && matches!(at, Entity::Face(f) if touched.contains(f))
     });
     if owed || !found.undecided.is_empty() {
         cx.scratch.owe(Owed::EditPairs, None);

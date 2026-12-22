@@ -1345,6 +1345,38 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
     })
 }
 
+/// Only the radial-order part of [`check`], certified over each whole edge in every proofs
+/// mode, and only of the edges whose geometry the edit from `base` changed
+/// ([`Brep::edges_since`]; every edge where the two bodies have different resolutions): for an
+/// operation that must not hand on faces out of order at an edge, where [`check_since`] under
+/// `Proofs::Sample` reads the order at one point of it. The findings are
+/// [`Finding::RadialOrder`] and the undecided [`Undecided::RadialOrder`]. The work is charged to
+/// a fresh budget of `cx`'s settings. Reads only.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `cx.stop` is set.
+pub fn orders_since(
+    body: &Brep,
+    base: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    charged(cx, |cx, budget| {
+        let only = body
+            .changed_since(base)
+            .map(|since| body.edges_since(base, &since));
+        let found = radial::run(
+            body,
+            only.as_deref(),
+            Scope::Full,
+            cx.settings.proofs,
+            budget,
+            cx.stop,
+        )?;
+        Ok((found.list, found.undecided))
+    })
+}
+
 /// Only the faces-crossing part of [`check`] at [`Scope::Full`], and only for the pairs
 /// given (each asked once, the lower id first, as [`faces_cross`] asks it): for a caller that
 /// knows which faces are new (a blend's room check, research 80 row `BL40`). The findings
@@ -2133,7 +2165,7 @@ fn checked(
         let twins = clearance::edges(body, budget, cx.stop)?;
         let chained = clearance::chains(body, budget, cx.stop)?;
         let tubes = tube::run(body, scope, budget, cx.stop)?;
-        let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
+        let order = radial::run(body, None, scope, cx.settings.proofs, budget, cx.stop)?;
         unchecked.extend(
             order
                 .unchecked

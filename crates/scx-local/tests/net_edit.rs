@@ -1208,7 +1208,7 @@ fn a_box_top_pushed_out_through_its_wall_is_refused() {
             let kept = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, z])], cx).unwrap();
             clean_solid(&kept.body, volume(z), cx);
         }
-        for (z, s) in [(0.5, 1.55), (0.5, 2.0), (-1.0, 1.55), (-1.0, 2.0)] {
+        for (z, s) in [(0.5, 1.505), (0.5, 2.0), (-1.0, 1.505), (-1.0, 2.0)] {
             let through = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, z])], cx);
             assert!(crosses(&through), "z {z} s {s}: {through:?}");
         }

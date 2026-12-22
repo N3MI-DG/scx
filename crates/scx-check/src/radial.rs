@@ -81,7 +81,7 @@
 use core::cell::OnceCell;
 use core::f64::consts::TAU;
 
-use scx_brep::{Brep, Edge, EdgeShape, Fin, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Fin, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -1409,10 +1409,12 @@ impl Leaves {
     }
 }
 
-/// The radial order of every curve edge of `body` with two fins or more, the edges sharing
-/// what is left of `budget` as the gaps do (74 R6).
+/// The radial order of every curve edge of `body` with two fins or more, of those in `only`
+/// (in id order) where it is given, the edges sharing what is left of `budget` as the gaps do
+/// (74 R6).
 pub(crate) fn run(
     body: &Brep,
+    only: Option<&[EdgeId]>,
     scope: Scope,
     proofs: Proofs,
     budget: &mut Budget,
@@ -1423,6 +1425,7 @@ pub(crate) fn run(
     let mut out = Found::default();
     let edges: Vec<Edge<'_>> = body
         .edges()
+        .filter(|e| only.is_none_or(|o| o.binary_search(&e.id()).is_ok()))
         .filter(|e| e.fins().len() >= 2 && matches!(e.shape(), EdgeShape::Curve { .. }))
         .collect();
     let n = edges.len();
