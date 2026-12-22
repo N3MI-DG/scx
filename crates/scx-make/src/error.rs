@@ -383,7 +383,7 @@ pub enum Unsupported {
     /// [`hull_of_circles`](crate::hull_of_circles) does not make yet.
     CircleHull(CircleHullShape),
     /// An arc whose circle crosses the axis outside the arc, where its revolution is not
-    /// made: a whole spindle torus, or (a sweep) an arc that ends on the axis.
+    /// made: a whole spindle torus, or (a sweep) an arc in a section that is not rigid.
     SpindleTorus {
         /// The segment.
         at: SegmentRef,

@@ -145987,3 +145987,25 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   known -> truth.
 - sampled: the skin is `Owed::PathSkin` as before. retries: none new. slow-downs: a few more stations beside each
   uncut joint of an oblique skin (`// perf:` in `Walk::creased`), fewer walls; not measured.
+
+## area-lab-star-sweep-1 as built (12-22): PF6370 a swept arc that ends on the bend's axis
+
+- Case: the star section of `twisted_star_sweeps` (tips at 10) swept a quarter turn round an arc of radius 10, so one
+  tip lies on the bend's axis. scx refused it `spindle_torus`: the tip's two sides lie on circles that cross the axis
+  there. Truth, Pappus: A rp th = 1895.605069; the pin 1895.605068, 18 faces, 47 edges, 31 vertices.
+  scx counts 49 edges: each of the tip's two walls also has its side closed to the pole, of no length.
+- Built: such an arc's wall is the exact revolution of its rational form, as PF1604 already made it for an arc clear of
+  the axis (the pin sweeps the same arc as a B-spline of revolution). The end on the axis is the revolution's pole: the
+  wall has no rail there, but a collapsed edge at the vertex, a line in `u` in its pcurve (`Build::general_wall`), as the
+  revolve writes its spindle arcs. One rule for every arc whose circle crosses the axis; nothing is split by angle.
+- Still refused: a vertex turning in place farther than the zone from the axis on such a circle (`TightArc`, PF3346), an
+  arc in a section that is not rigid (`SpindleTorus`).
+- A wall snapped to the horn torus (`Snaps`) is snapped only where its circle passes the axis by at most the zone.
+- Tests: `sweep_spindle::a_spindle_arc_ending_on_the_axis_sweeps_to_its_pole` (an arc bulging out, one hollowed in, a
+  lens with its tip on the axis; a quarter, a half and nearly a whole turn; volume by Green's theorem to 1e-9, no
+  finding; it replaces the test that asserted the refusal) and the lab's `a_tip_on_the_arcs_axis_turns_in_place` (both
+  modes). Points `arc10_untwisted` and its NURBS twin: known -> match.
+- Left: where two walls share only the pole, both pointed there (an arc's wall and a cone, or the two arcs' walls of a
+  plain lens), the full check may leave their touch open (`Unresolved`, about 1e-5 across): row PF6800. The test allows
+  that pair, by face, and nothing else. The star's two walls at the pole come out clean in both modes.
+- sampled: none. retries: none. slow-downs: none known (these cases were refused); not measured.

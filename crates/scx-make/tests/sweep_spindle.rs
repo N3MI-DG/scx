@@ -7,9 +7,9 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_6};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -51,13 +51,18 @@ fn segment() -> (f64, f64) {
 /// The plain sweep of `outer` (in the plane through the axis, `x` away from it) a quarter
 /// turn about z from `(PATH_R, 0, 0)`.
 fn swept(outer: Vec<Segment>, doc: Document) -> Brep {
+    turned(outer, FRAC_PI_2, doc)
+}
+
+/// [`swept`], `angle` round.
+fn turned(outer: Vec<Segment>, angle: f64, doc: Document) -> Brep {
     let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
     let path = Path::new(
         &[Piece::Arc {
             centre: Point3::ORIGIN,
             axis: UnitVec3::Z,
             start: Point3::new(PATH_R, 0.0, 0.0),
-            angle: FRAC_PI_2,
+            angle,
         }],
         doc.resolution(),
     )
@@ -74,23 +79,53 @@ fn swept(outer: Vec<Segment>, doc: Document) -> Brep {
     .body
 }
 
-/// Checked clean as a solid, one procedural face (the arc's wall) and its volume `want`.
+/// Checked clean as a solid, one procedural face (the arc's wall) of 6 and its volume `want`.
 fn assert_body(b: &Brep, doc: Document, want: f64) {
+    assert_faces(b, doc, [6, 1], want);
+}
+
+/// Checked clean as a solid of `faces` faces, `walls` of them procedural, and volume `want`.
+fn assert_faces(b: &Brep, doc: Document, counts: [usize; 2], want: f64) {
+    assert_faces_open_at(b, doc, counts, want, None);
+}
+
+/// [`assert_faces`]; with `pole`, the check may leave open the touch, at that vertex, of the
+/// two walls pointed there, and of no other pair (row PF6800).
+fn assert_faces_open_at(
+    b: &Brep,
+    doc: Document,
+    [faces, walls]: [usize; 2],
+    want: f64,
+    pole: Option<Point3>,
+) {
     let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     // Nothing undecided (PF1620): the revolution's rims are certified on its definition
     // (the rails its parallels, the rims its generator's arcs) and its crossings asked of
     // its net within the net's bound.
+    let pointed = pole.map(|p| pointed_walls(b, p));
+    let open = |u: &scx_check::Undecided| match (u, pole, pointed) {
+        (
+            &scx_check::Undecided::SsiRefused {
+                a: f,
+                b: g,
+                cause: scx_ssi::SsiError::Unresolved { at, .. },
+            },
+            Some(p),
+            Some([v, w]),
+        ) => ((f, g) == (v, w) || (f, g) == (w, v)) && at.distance(p) < 1e-4,
+        _ => false,
+    };
     assert!(
-        found.list.is_empty() && found.undecided.is_empty(),
-        "{found:?}"
+        found.list.is_empty() && found.undecided.iter().all(open),
+        "{pointed:?}: {found:?}"
     );
     assert_eq!(found.class, Class::Solid);
-    assert_eq!(b.faces().len(), 6);
+    assert_eq!(b.faces().len(), faces);
     let procedural = b
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
         .count();
-    assert_eq!(procedural, 1);
+    assert_eq!(procedural, walls);
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
     let m = mass(
         b,
@@ -105,6 +140,23 @@ fn assert_body(b: &Brep, doc: Document, want: f64) {
         "volume {} vs {want}",
         m.volume
     );
+}
+
+/// The two walls that close to the vertex at `pole`: its faces but the flat ends.
+fn pointed_walls(b: &Brep, pole: Point3) -> [FaceId; 2] {
+    let v = b
+        .vertices()
+        .find(|v| v.point().distance(pole) < 1e-9)
+        .unwrap();
+    let mut at: Vec<FaceId> = v
+        .edges()
+        .flat_map(|e| e.uses().map(scx_brep::Use::face).collect::<Vec<_>>())
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    at.try_into().unwrap()
 }
 
 /// The rectangle `[0, c0] x [-15, 15]` and the segment beyond it: the arc bulges away from
@@ -141,38 +193,86 @@ fn a_spindle_arc_hollowed_in_sweeps_its_revolution() {
     assert_body(&swept(outer, doc), doc, FRAC_PI_2 * moment);
 }
 
-/// An arc that ends on the axis would pass the revolution's pole, which the wall's loop
-/// does not reach: still refused as a spindle torus.
+/// The first moment about the axis of the region inside `outer` (counter-clockwise), by
+/// Green's theorem over its lines and arcs in closed form.
+fn moment_of(outer: &[Segment]) -> f64 {
+    // the integral of x^2 / 2 dy round the outline, x from the axis
+    outer
+        .iter()
+        .map(|s| match *s {
+            Segment::Line { start, end } => {
+                let (a, b) = (start.x + PATH_R, end.x + PATH_R);
+                (end.y - start.y) * (a * a + a * b + b * b) / 6.0
+            }
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let c = centre.x + PATH_R;
+                let (u, w) = (start - centre, end - centre);
+                let r = u.length();
+                let (t0, t1) = (fmath::atan2(u.y, u.x), fmath::atan2(w.y, w.x));
+                let turn = if sense == Sense::Forward {
+                    (t1 - t0).rem_euclid(2.0 * PI)
+                } else {
+                    -((t0 - t1).rem_euclid(2.0 * PI))
+                };
+                // (c + r cos t)^2 r cos t / 2, integrated
+                let f = |t: f64| {
+                    let (s, k) = (fmath::sin(t), fmath::cos(t));
+                    let (i1, i2) = (s, 0.5 * (t + s * k));
+                    let i3 = s - s * s * s / 3.0;
+                    0.5 * r * (c * c * i1 + 2.0 * c * r * i2 + r * r * i3)
+                };
+                f(t0 + turn) - f(t0)
+            }
+            _ => panic!("a line or an arc"),
+        })
+        .sum()
+}
+
+/// An arc ending on the axis (PF6370): its wall is the same revolution, its end the
+/// revolution's pole, where the wall closes to one vertex. Three outlines, each at a quarter
+/// turn, a half turn and nearly a whole one: the arc bulging out and starting on the axis, the
+/// arc hollowed in and ending on it, and a lens of two arcs with its tip on it (the end of a
+/// star's spike on the bend's axis). The outline's two walls at the pole share only that point,
+/// both pointed there: the full check may leave open whether that pair meets beside it (row
+/// PF6800), and nothing else; the volume holds.
 #[test]
-fn a_spindle_arc_ending_on_the_axis_is_refused() {
+fn a_spindle_arc_ending_on_the_axis_sweeps_to_its_pole() {
     let doc = Document::default();
     let c = c0();
     let h = (R * R - (PATH_R + CX) * (PATH_R + CX)).sqrt();
-    let on_axis = q(-PATH_R, -h);
-    let outer = vec![
-        Segment::arc(q(CX, 0.0), on_axis, q(c, -15.0), Sense::Forward),
+    let pole = q(-PATH_R, -h);
+    let bulging = vec![
+        Segment::arc(q(CX, 0.0), pole, q(c, -15.0), Sense::Forward),
         Segment::line(q(c, -15.0), q(c, 15.0)),
-        Segment::line(q(c, 15.0), on_axis),
+        Segment::line(q(c, 15.0), pole),
     ];
-    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
-    let path = Path::new(
-        &[Piece::Arc {
-            centre: Point3::ORIGIN,
-            axis: UnitVec3::Z,
-            start: Point3::new(PATH_R, 0.0, 0.0),
-            angle: FRAC_PI_2,
-        }],
-        doc.resolution(),
-    )
-    .unwrap();
-    let start = Frame::new(Point3::new(PATH_R, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
-    let e = sweep(
-        &region,
-        &start,
-        &path,
-        &PathFrame::Shaped(Shape::PLAIN),
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap_err();
-    assert_eq!(e.name(), "spindle_torus", "{e}");
+    let hollowed = vec![
+        Segment::line(pole, q(0.0, -FAR)),
+        Segment::line(q(0.0, -FAR), q(c, -FAR)),
+        Segment::line(q(c, -FAR), q(c, -15.0)),
+        Segment::arc(q(CX, 0.0), q(c, -15.0), pole, Sense::Reversed),
+    ];
+    // tips (-18, 0) on the axis and (18, 0), through (0, -+3.6): circles of radius 46.8
+    let (tip, far) = (q(-PATH_R, 0.0), q(PATH_R, 0.0));
+    let lens = vec![
+        Segment::arc(q(0.0, 43.2), tip, far, Sense::Forward),
+        Segment::arc(q(0.0, -43.2), far, tip, Sense::Forward),
+    ];
+    for (outer, faces, walls) in [(bulging, 5, 1), (hollowed, 6, 1), (lens, 4, 2)] {
+        for angle in [FRAC_PI_2, PI, 6.2] {
+            let b = turned(outer.clone(), angle, doc);
+            let at = b
+                .vertices()
+                .map(scx_brep::Vertex::point)
+                .find(|p| fmath::hypot(p.x, p.y) < 1e-6);
+            assert!(at.is_some(), "no vertex on the axis");
+            let want = angle * moment_of(&outer);
+            assert_faces_open_at(&b, doc, [faces, walls], want, at);
+        }
+    }
 }

@@ -34,7 +34,8 @@
 //   the disc (5.798016865), middle = lens ∩ lens (15.611436256).
 //   line: V = A L (1 + s + s^2)/3, any twist (the section turns about its centroid on the axis):
 //   1206.779667 at L 10; s 2: 2815.819224.
-//   arc:  V = A rp th (1 + s + s^2)/3 while rp > t (Pappus). rp < t, twist 0: the tip past the
+//   arc:  V = A rp th (1 + s + s^2)/3 while rp >= t (Pappus; rp = t: the tip
+//   turns in place on the axis, a pole of its two spindle walls). rp < t, twist 0: the tip past the
 //   axis sweeps out on the far side, so V = Pappus + 2 th M, M = integral over x > rp of (x - rp)
 //   (the pin gives Pappus: that piece counted negative). rp < t twisted: the body meets itself;
 //   scx refuses (correct), the pin builds the Pappus value self-overlapping.

@@ -49,7 +49,8 @@
 //!   (an outer arc or circle touching it inside itself is split there first: the pin's horn
 //!   bend, [`Wall::Split`], each part's wall a horn torus closing to the touch), or at the
 //!   end of an arc that reaches farthest towards the axis there (its wall's pole: a sphere
-//!   for an arc centred on the axis, the pin's half disc turned about its diameter, #24082).
+//!   for an arc centred on the axis, the pin's half disc turned about its diameter, #24082;
+//!   the apex of a spindle torus where the circle crosses the axis there, PF6370).
 //!   Other arcs and holes must keep `near` off the axis.
 //! - **Refused.** An arc piece the profile passes through the axis of by more than `near`,
 //!   or touches other than as above, or whose axis an arc's circle passes by more than the
@@ -202,8 +203,9 @@ pub struct CornerFaces {
 ///   closed path that doubles back where it closes.
 /// - [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`], [`Unsupported::Segment`] for
 ///   a profile segment of a kind with no exact NURBS form, and [`Unsupported::SpindleTorus`]
-///   for a profile arc whose circle crosses an arc piece's axis outside it and which ends on
-///   that axis (one clear of it is swept as its exact revolution).
+///   for a profile arc whose circle crosses an arc piece's axis outside it in a section that
+///   is not rigid (elsewhere it is swept as its exact revolution, a pole where it ends on
+///   the axis).
 /// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a
 ///   pinch (`Region::with_pinches`) along any path but one straight line ([`straight`]).
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
@@ -1503,6 +1505,7 @@ impl Plan {
                             Turning::InPlace {
                                 piece: p,
                                 foot: [foot(i), foot(i + 1)],
+                                ends: [on(i), on(i + 1)],
                             }
                         } else {
                             Turning::No
@@ -1819,8 +1822,18 @@ fn wall(
                                 + (foot - Point3::ORIGIN).length()
                                 + r,
                         );
-                    let horn = snapped || ((cr - r).abs() <= zone && !ring);
-                    if cr.abs() <= zone && !snapped {
+                    // a snapped wall whose circle crosses the axis (a spindle torus's arc
+                    // ending there, PF6370) has no horn torus near it: its own revolution
+                    let horn = (snapped && r - cr <= zone) || ((cr - r).abs() <= zone && !ring);
+                    // an end turning in place farther than the zone from the axis
+                    let off_pole = match turning {
+                        Turning::InPlace { ends, .. } => [s.start(), s.end()]
+                            .into_iter()
+                            .zip(ends)
+                            .any(|(q, on)| on && rh(q).0.abs() > zone),
+                        _ => false,
+                    };
+                    if cr.abs() <= zone && !(snapped && horn) {
                         Ok(Surface::Sphere(Sphere::new(
                             axial(ch)?,
                             Length::from_mm(r),
@@ -1839,11 +1852,9 @@ fn wall(
                             Length::from_mm(0.5 * (cr + r)),
                             g.sense,
                         )?))
-                    } else if rh(s.start()).0.abs() <= zone || rh(s.end()).0.abs() <= zone {
-                        // An end on the axis would be the revolution's pole, which this
-                        // wall's loop does not pass (only a torus's, sphere's or cone's).
-                        Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
-                    } else if let Turning::InPlace { piece, .. } = turning {
+                    } else if let Turning::InPlace { piece, .. } = turning
+                        && off_pole
+                    {
                         // A circle past the axis by more than the zone at a vertex that turns
                         // in place there (PF3346): the profile's lens past the axis turns the
                         // other way round it, through what the rest of the profile sweeps (on
@@ -1863,10 +1874,12 @@ fn wall(
                         }))
                     } else {
                         // A spindle torus's arc (its circle crosses the axis outside the
-                        // arc; the profile is kept off the axis above, so the arc is clear
-                        // of it): the exact revolution of the arc's rational quadratic form
-                        // about the axis, as the pin's B-spline surface swept from the arc's
-                        // NURBS (#22569 cusp_block cut 3; PF1604). No torus holds it.
+                        // arc, which is clear of the axis or ends on it): the exact
+                        // revolution of the arc's rational quadratic form about the axis, as
+                        // the pin's B-spline surface swept from the arc's NURBS (#22569
+                        // cusp_block cut 3; PF1604). No torus holds it. An end on the axis is
+                        // the revolution's pole, which the wall's loop passes by a collapsed
+                        // edge (`general_wall`, PF6370).
                         // both rims circles: the sections rigid (no mitre's ellipse)
                         let spindle = if to.rigid {
                             Spindle::of(from, &g)?
@@ -2753,6 +2766,8 @@ enum Turning {
         piece: usize,
         /// Whether the start and the end are a lone bend's foot on the axis.
         foot: [bool; 2],
+        /// Whether the start and the end turn in place.
+        ends: [bool; 2],
     },
     /// `turns` snapped the wall at that end to the horn torus (`Snaps`, PF3346).
     Snapped,
@@ -4294,7 +4309,8 @@ impl<'p, 'd> Build<'p, 'd> {
     /// The wall of a general segment (its surface from [`wall`]), with its pcurves written out:
     /// its rims are its NURBS form in the piece's two sections, its rails lines or circles
     /// about the arc piece's axis, and the loop runs as [`Self::wall`]'s. A general segment
-    /// keeps off an arc piece's axis (`touch` refuses it there), so no rail is missing.
+    /// keeps off an arc piece's axis (`touch` refuses it there); a spindle torus's arc may end
+    /// on it, its rail there the revolution's pole, a collapsed edge (PF6370).
     ///
     /// - **A line piece**: the ruled surface's `u` is the rim curves' own parameter and its
     ///   `v` runs `[0, 1]` from the start section to the end ([`ruled_loop`]).
@@ -4319,8 +4335,18 @@ impl<'p, 'd> Build<'p, 'd> {
             .ok_or(MakeError::Defect(Defect::Interval))?;
         let bottom = self.rim(p, l, i)?;
         let top = self.rim(p + 1, l, i)?;
-        let start = self.rail(p, l, i)?;
-        let end = self.rail(p, l, i + 1)?;
+        // no rail at a vertex on the arc piece's axis: a collapsed edge there (PF6370)
+        let mut side = |j: usize| {
+            Ok::<_, MakeError>(if self.on_axis(p, l, j) {
+                let v = self.vertex(p, l, j)?;
+                (self.asm.collapsed(v)?, None)
+            } else {
+                let (e, sense) = self.rail(p, l, j)?;
+                (e, Some(sense))
+            })
+        };
+        let start = side(i)?;
+        let end = side(i + 1)?;
         let (_, place) = self.section(p)?;
         let seg = self.segment(l, i)?;
         let along = nurbs_rim(&place, (&seg, self.form(l, i)), self.at(l, i)?)?.domain();
@@ -4335,7 +4361,18 @@ impl<'p, 'd> Build<'p, 'd> {
             _ => None,
         };
         let record = match run {
-            Run::Line => ruled_loop(along, [0.0, 1.0], [bottom, top], [start, end])?,
+            Run::Line => {
+                // a line piece has no axis to end on
+                let [Some(s0), Some(s1)] = [start.1, end.1] else {
+                    return Err(MakeError::Defect(Defect::Interval));
+                };
+                ruled_loop(
+                    along,
+                    [0.0, 1.0],
+                    [bottom, top],
+                    [(start.0, s0), (end.0, s1)],
+                )?
+            }
             Run::Arc { angle, .. } => {
                 let arcs = Arcs::turn(1.0);
                 let end_u = if self.plan.sections.len() == 1 {
@@ -4400,8 +4437,26 @@ impl<'p, 'd> Build<'p, 'd> {
                         UseGeom::Pcurve { curve, interval },
                     ))
                 };
-                // A rail at `v`, in its own parameter (the angle from the start section).
-                let rail = |(e, sense): (EdgeId, Sense), v: f64, use_sense: Sense| {
+                // A rail at `v`, in its own parameter (the angle from the start section); at
+                // a pole the collapsed edge, a line in `u` over its `[0, 1]` the loop's way.
+                let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
+                let rail = |(e, sense): (EdgeId, Option<Sense>), v: f64, use_sense: Sense| {
+                    let Some(sense) = sense else {
+                        let (from, d) = match use_sense {
+                            Sense::Forward => (0.0, end_u),
+                            Sense::Reversed => (end_u, -end_u),
+                        };
+                        let line =
+                            Line2::new(Point2::new(from, v), Vec2::new(d, 0.0)).map_err(defect)?;
+                        return Ok(EdgeUse::new(
+                            e,
+                            Sense::Forward,
+                            UseGeom::Pcurve {
+                                curve: Curve2::Line(line),
+                                interval: unit,
+                            },
+                        ));
+                    };
                     Ok::<_, MakeError>(EdgeUse::new(
                         e,
                         if use_sense == Sense::Forward {
