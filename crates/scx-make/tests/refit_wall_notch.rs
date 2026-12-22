@@ -110,19 +110,44 @@ fn extruded(segs: Vec<Segment>, from: f64, to: f64) -> Brep {
 
 /// The sheet: the base `y = 0`, sides up to 1, and the arch, over `z` in `[0, 1]`.
 fn sheet() -> Brep {
-    let x = |k: f64| -HALF + 2.0 * HALF * k / 3.0;
-    let [y0, y1, y2, y3] = ARCH;
-    let arch = [(0.0, y0), (1.0, y1), (2.0, y2), (3.0, y3)].map(|(k, y)| Point2::new(x(k), y));
-    extruded(
-        vec![
-            Segment::line(Point2::new(-HALF, 0.0), Point2::new(HALF, 0.0)),
-            Segment::line(Point2::new(HALF, 0.0), Point2::new(HALF, 1.0)),
-            cubic(rev(arch)),
-            Segment::line(Point2::new(-HALF, 1.0), Point2::new(-HALF, 0.0)),
-        ],
-        0.0,
-        1.0,
-    )
+    sheet_with(&[])
+}
+
+/// The sheet with its arch cut at the parameters `seams` (de Casteljau's subdivision, each
+/// piece's control heights the arch's blossom and its control points even in `x`): one face
+/// of the wall per piece, the same wall.
+fn sheet_with(seams: &[f64]) -> Brep {
+    let x = |t: f64| -HALF + 2.0 * HALF * t;
+    let mut ts = vec![0.0];
+    ts.extend_from_slice(seams);
+    ts.push(1.0);
+    let mut arch: Vec<Segment> = ts
+        .windows(2)
+        .map(|w| {
+            let &[s, t] = w else {
+                panic!("a window of two")
+            };
+            let at =
+                |k: f64, abc: [f64; 3]| Point2::new(x(s + (t - s) * k / 3.0), blossom(ARCH, abc));
+            cubic(rev([
+                at(0.0, [s, s, s]),
+                at(1.0, [s, s, t]),
+                at(2.0, [s, t, t]),
+                at(3.0, [t, t, t]),
+            ]))
+        })
+        .collect();
+    arch.reverse();
+    let mut segs = vec![
+        Segment::line(Point2::new(-HALF, 0.0), Point2::new(HALF, 0.0)),
+        Segment::line(Point2::new(HALF, 0.0), Point2::new(HALF, 1.0)),
+    ];
+    segs.extend(arch);
+    segs.push(Segment::line(
+        Point2::new(-HALF, 1.0),
+        Point2::new(-HALF, 0.0),
+    ));
+    extruded(segs, 0.0, 1.0)
 }
 
 /// The notch: under the arch of heights `y`, down to the chord 0.5 below its ends, over `z`
@@ -231,5 +256,35 @@ fn a_notch_a_tenth_of_a_micron_under_the_wall_leaves_the_skin() {
             volume(&c)
         );
         assert!(skin_is_material(&c, 1e-4), "{proofs:?}");
+    }
+}
+
+/// The record's shape (SolidCraft's sheet is folded, its wall two faces with a seam): the
+/// sheet's wall cut into two faces at a seam inside the notch, at its middle and a hair
+/// (1e-2) from its end. Each of the wall's faces shares a region with the notch's top, the
+/// seam's edge a side of both regions and inside the top. The volume is the uncut sheet's
+/// less the notch's: the subdivision keeps the wall.
+#[test]
+fn a_notch_across_a_seam_of_the_refit_wall_is_cut() {
+    let y = notch_heights(MOVE, 0.0);
+    let b = notch(y);
+    let whole = 2.0 * HALF * mean(ARCH);
+    for along in [WIDTH / 2.0, WIDTH - 1e-2] {
+        let a = sheet_with(&[T0 + along / (2.0 * HALF)]);
+        assert_eq!(a.faces().len(), 7, "the wall is two faces");
+        assert!(
+            (volume(&a) - whole).abs() <= 1e-9,
+            "{along}: {}",
+            volume(&a)
+        );
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let c = cut(&a, &b, proofs);
+            let want = whole - notch_volume(y);
+            assert!(
+                (volume(&c) - want).abs() <= 1e-7,
+                "{along} {proofs:?}: {} vs {want}",
+                volume(&c)
+            );
+        }
     }
 }
