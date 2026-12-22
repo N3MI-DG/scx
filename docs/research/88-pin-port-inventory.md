@@ -147330,3 +147330,30 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   4,729.5 M and 4,731.8 M; one pair of 32, 455.7 M and 455.8 M. No difference past the spread. PF6645's own cost, measured apart: within
   0.5%, but for tubes of 24 wall faces (+2.0% under Prove, +1.0 to +1.7% with level rims chamfered or rounded) and flat rods sunk 5e-6 (+1.2%);
   3.2 M of the 5.0 M on the first was the corner's repeated lookup. The tubes were not measured again after it.
+
+## PF7055 as built (2026-12-22): the box of an offset whose net was only sampled
+
+- A net fitted under Sample states twice the largest distance seen at its samples. That is no bound between them, yet the
+  offset's certified box was the net's box widened by it: a sheet with a bump between the samples, moved 1 up, had points
+  0.37 above its box.
+- `Procedural::proved_net_over` gives no net for such a fit. `box_over`, `piece_boxes` and `range_along` then read the
+  definition: its interval form met with `Offset::moved_box`, the base's box moved along its enclosed unit normal. The
+  same on every turn of a closed face. A certified fit, and a blend's placed net, are read as before.
+- The box is looser than the net's was on a wide face: about 7 mm on a parabola 1 x 1 in its parameters read whole, 0.03 mm
+  on 1/256 of it. It takes less time to read.
+- Cost, instructions of a Subtract alone (release, best of 3, main / with it), the sheet's face on a sampled offset. The pin was not
+  measured:
+
+  | sheet, block | Sample | Prove |
+  |---|---|---|
+  | trough, slab across | 25.3M / 27.8M | 25.2M / 27.7M |
+  | trough, block at a side | 47.9M / 55.6M | 69.9M / 68.4M |
+  | trough, block beside it | 1.19M / 1.15M | 1.19M / 1.15M |
+  | 12 x 12 spans, slab across | 546.7M / 570.1M | 837.1M / 917.4M |
+  | 12 x 12 spans, block at a side | 355.2M / 363.8M | 477.2M / 507.7M |
+  | 12 x 12 spans, block beside it | 20.0M / 20.0M | 20.0M / 20.0M |
+
+  A face on a certified offset costs the same as before, within 0.2%.
+- Not mended here: a Boolean still reads such a face through its net (`read_as`), so a block over the bump alone leaves the
+  sheet whole, under Prove too (PF7071).
+- sampled: none added. retries: none. slow-downs: the table, up to 16%.
