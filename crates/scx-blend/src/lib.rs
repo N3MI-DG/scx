@@ -171,6 +171,8 @@ mod split_back;
 mod split_support;
 mod stand_in;
 mod still_line;
+mod strip;
+mod strip_end;
 mod swath;
 mod taken_whole;
 mod tangent_roll;

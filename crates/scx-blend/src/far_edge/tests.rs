@@ -4,6 +4,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+
 use super::*;
 
 const O: Point3 = Point3::ORIGIN;
@@ -125,10 +128,116 @@ fn a_sum_of_roots_that_cancels_is_zero() {
         v: of(-3.0),
         a: of(2.0),
         b: of(2.0),
-        s: of(2.0),
+        c: of(4.0),
     };
     assert_eq!(over(6.0).exact(), 0);
     assert_eq!(over(6.0_f64.next_up()).exact(), 1);
     assert_eq!(over(6.0_f64.next_up()).near(), Some(1));
     assert_eq!(over(6.0_f64.next_down()).near(), Some(-1));
+}
+
+/// Where the rail of `g` beside `w` passes the cylinder of `radius` about `axis` through `centre`,
+/// the rail on the face there.
+fn passes(
+    g: &Wedge,
+    w: Point3,
+    (centre, axis, x): (Point3, Vec3, Vec3),
+    radius: f64,
+) -> Option<Crossing> {
+    let left = g.left(w);
+    assert!(left.on_face(), "{left:?}");
+    let frame = Frame::new(centre, axis, x).unwrap();
+    let c = Cylinder::new(frame, Length::from_mm(radius), Sense::Forward).unwrap();
+    let [x, y, z] = [0, 1, 2].map(|k| read(&g.along[k]).mid());
+    let next = w + Vec3::new(x, y, z) * 0.1;
+    g.crossing(&Surface::Cylinder(c), w, left, next)
+}
+
+/// t2's second control. The rail stays on the face, exactly `r` deep, and the cylinder below
+/// shrinks from the one it touches, a double at a time: the rail is a contact while it misses the
+/// cylinder by no more than the stored coordinates' rounding, and off it at the next double. The
+/// last step taken is worked out apart from the stored doubles to 90 digits, `last`; the
+/// enclosure of the miss, some doubles wide, held the allowance for steps past it too. A turned
+/// wedge, the same moved out, and a leaning one whose second normal is no unit.
+#[test]
+fn a_rail_that_misses_the_round_by_more_than_the_stored_rounding_is_no_contact() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let turned = Vec3::new(0.6, 0.8, 0.0);
+    let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let there = Wedge::between(
+        [(at(100.0, -30.0, 7.0), z), (at(94.0, -38.0, 7.0), turned)],
+        (at(94.0, -38.0, 7.0), z.cross(turned)),
+        10.0,
+        Vec3::new(6.0, 8.0, 0.0),
+    )
+    .unwrap();
+    let here = wedge(
+        z,
+        (at(-6.0, -8.0, 0.0), turned),
+        10.0,
+        Vec3::new(6.0, 8.0, 0.0),
+    );
+    let leaning = wedge(
+        z,
+        (O, Vec3::new(0.0, 0.8, 0.6)),
+        3.0,
+        Vec3::new(0.0, 1.5, 0.0),
+    );
+    for (name, g, w, centre, last) in [
+        ("turned", &here, O, at(-5.4, -7.2, 0.0), 11),
+        (
+            "moved",
+            &there,
+            at(100.0, -30.0, 7.0),
+            at(94.6, -37.2, 7.0),
+            89,
+        ),
+        (
+            "leaning",
+            &leaning,
+            at(0.0, 1.5, 0.0),
+            at(0.0, -7.5, 0.0),
+            5,
+        ),
+    ] {
+        let mut radius = 9.0_f64;
+        for step in 0..=last + 40 {
+            let got = passes(g, w, (centre, z, Vec3::new(1.0, 0.0, 0.0)), radius);
+            assert_eq!(got.is_some(), step <= last, "{name}, {step} down: {got:?}");
+            if step == last {
+                assert!(got.unwrap().contact.unwrap().hi > 0.0, "{name}");
+            }
+            radius = radius.next_down();
+        }
+        // and one it crosses is a crossing still
+        let got = passes(g, w, (centre, z, Vec3::new(1.0, 0.0, 0.0)), 9.0 + 1e-12);
+        assert_eq!(got.unwrap().contact, None, "{name}");
+    }
+}
+
+/// A miss of exactly the allowance is a contact, a double more is not. Square to the axes, moved 4096:
+/// half a last place each of the face's sides 4096 (twice, the corner is on the cylinder too)
+/// and 4086, of the axis 4079 and of the radius 17, `769 * 2^-49` in all. A round of the next
+/// double past 10 beside a cylinder `k 2^-48` under 17 misses it by `(2 k + 1) 2^-49`.
+#[test]
+fn a_miss_of_exactly_the_allowance_is_a_contact() {
+    let unit = scx_num::fmath::powi(2.0, -49);
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let w = Point3::new(0.0, 4096.0, 0.0);
+    let g = Wedge::between(
+        [(O, x), (Point3::new(0.0, 4086.0, 0.0), y)],
+        (Point3::new(0.0, 4086.0, 0.0), x.cross(y)),
+        10_f64.next_up(),
+        Vec3::new(0.0, 10.0, 0.0),
+    )
+    .unwrap();
+    let axis = (Point3::new(0.0, 4079.0, 0.0), x, y);
+    for (k, on) in [(383.0, true), (384.0, true), (385.0, false)] {
+        let got = passes(&g, w, axis, 17.0 - 2.0 * k * unit);
+        assert_eq!(got.is_some(), on, "{k}");
+        if let Some(c) = got {
+            let miss = Ivl::from((2.0 * k + 1.0) * unit);
+            assert_eq!(c.contact, Some(miss), "{k}");
+        }
+    }
 }

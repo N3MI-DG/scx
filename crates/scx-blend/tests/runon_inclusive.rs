@@ -25,11 +25,12 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chain, InsertError, Leave, Size, TraceError, blend_with, leaves, trace,
+    BlendAsk, BlendOptions, Chain, Chamfer, InsertError, Leave, Size, TraceError, blend_with,
+    leaves, trace,
 };
 use scx_brep::need::reach;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -37,6 +38,7 @@ use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::blend::Section;
 use scx_surface::{Aim, Surface, curve_surface_gap};
 use scx_testkit::relations::{Map, moved};
@@ -410,8 +412,8 @@ fn a_rail_just_inside_its_faces_far_edge_is_read_where_it_crosses_the_round_belo
         ));
         // the spine's parameter there
         let (curve, over) = match edge.shape() {
-            scx_brep::EdgeShape::Curve { curve, interval } => (curve, interval),
-            scx_brep::EdgeShape::Collapsed => panic!("the upright edge has a curve"),
+            EdgeShape::Curve { curve, interval } => (curve, interval),
+            EdgeShape::Collapsed => panic!("the upright edge has a curve"),
         };
         let at = |t: f64| curve.point(t).z;
         let [lo, hi] = l.t();
@@ -467,7 +469,7 @@ fn a_body_made_from_a_contact_covers_it_in_its_edges_and_vertices() {
             let case = format!("r {r:?} {proofs:?}");
             let res = out.resolution();
             for x in out.edges() {
-                let scx_brep::EdgeShape::Curve { curve, interval } = x.shape() else {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
                     continue;
                 };
                 let most = reach(x.accuracy(), res);
@@ -496,7 +498,7 @@ fn a_body_made_from_a_contact_covers_it_in_its_edges_and_vertices() {
                 let (p, most) = (v.point(), reach(v.accuracy(), res));
                 let mut off: f64 = 0.0;
                 for x in v.edges() {
-                    let scx_brep::EdgeShape::Curve { curve, interval } = x.shape() else {
+                    let EdgeShape::Curve { curve, interval } = x.shape() else {
                         continue;
                     };
                     let ends =
@@ -546,7 +548,7 @@ fn a_rail_that_misses_the_round_below_by_a_rounding_is_a_contact_not_a_crossing(
         }
         let b = moved(&drawn, &m).unwrap();
         let edge = b.edge(e[0]).unwrap();
-        let scx_brep::EdgeShape::Curve { curve, .. } = edge.shape() else {
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
             panic!("the upright edge has a curve");
         };
         let far = edge.start().point().y;
@@ -707,4 +709,113 @@ fn a_round_as_wide_as_a_leaning_face_rolls_down_it_across_an_ellipse() {
         });
         assert!((under - at).abs() < 1e-3, "{proofs:?}: {under} vs {at}");
     }
+}
+
+/// Where the strip beside the rail is taken, the cube's arc and the round's end curve meet at the
+/// rail's end with no rail between them. The round is tangent to the column's face along the
+/// rail, so its section with the cube's round leaves in the arc's own direction, at any width:
+/// the fitted curve holds it to a sine of 1e-10, well inside what the check follows a boundary
+/// through, and the body is Full-clean.
+#[test]
+fn the_round_leaves_the_arc_it_carries_on_in_the_arcs_direction() {
+    let b = column_on_round();
+    let e = upright(&b);
+    let mut missed = Vec::new();
+    for w in [9.3e-6, 7e-6, 5e-6, 3.1e-6, 2e-6, 1e-6, 4.7e-7, 1e-7] {
+        let r = 10.0 - w;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let out = round_in(&b, &e, r, proofs).unwrap();
+            let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+            // the rail's end on the cube's round, `w` in from the front
+            let at = Point3::new(10.0, w, 11.0 + (w * (18.0 - w)).sqrt());
+            let v = out
+                .vertices()
+                .min_by(|p, q| {
+                    let far = |v: &scx_brep::Vertex<'_>| v.point().distance(at);
+                    far(p).total_cmp(&far(q))
+                })
+                .unwrap();
+            assert!(v.point().distance(at) < 1e-6, "w {w:e}: {:?}", v.point());
+            let into: Vec<Vec3> = v
+                .edges()
+                .map(|x| {
+                    let EdgeShape::Curve { curve, interval } = x.shape() else {
+                        panic!("w {w:e}: a collapsed edge");
+                    };
+                    let (t, side, way) = if x.ends()[0] == v.id() {
+                        (interval.min(), Approach::Above, 1.0)
+                    } else {
+                        (interval.max(), Approach::Below, -1.0)
+                    };
+                    let [d] = curve.jet::<1>(t, side).d;
+                    d * (way / d.length())
+                })
+                .collect();
+            // of all the pairs of edges there, the straightest
+            let mut sine = f64::INFINITY;
+            for (i, p) in into.iter().enumerate() {
+                for q in &into[i + 1..] {
+                    if p.dot(*q) < 0.0 {
+                        sine = sine.min(p.cross(*q).length());
+                    }
+                }
+            }
+            if !(sine <= 1e-10 && report.is_clean() && report.class == Class::Solid) {
+                missed.push(format!(
+                    "w {w:e} {proofs:?}: {} edges, sine {sine:e}, clean {}",
+                    into.len(),
+                    report.is_clean()
+                ));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// The same corner bevelled in place of rounded, a control: a chamfer is not tangent to the column's
+/// side face, so neither the round's reading of the far edge nor its strip is for it. It ends on
+/// the cube's top at every size, `r^2 / 2` over the 10 above, as it did before the round's rule.
+#[test]
+fn a_chamfer_beside_the_far_edge_is_not_read_as_a_round() {
+    let b = column_on_round();
+    let (e, v0) = (upright(&b), vol(&b));
+    for r in [5.0, 9.0, 9.9999, 9.99999, 10.0 - 1e-6, 10.0 - 1e-9, 10.0] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let ask = BlendAsk {
+                edges: e.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(r))),
+                section: Section::Chord,
+            };
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+                .unwrap()
+                .done
+                .body;
+            let (v, want) = (vol(&out), v0 - 5.0 * r * r);
+            assert!((v - want).abs() < 1e-6, "{r} {proofs:?}: {v} vs {want}");
+        }
+    }
+}
+
+/// The corner's other face is as deep, and moved across only the first is stored short: on the 10 x
+/// 10 column the widest round read as wide as that face is past the other by more than its
+/// rounding, which has none, and is refused there. The contacts above take a column 5 wider, so
+/// that one boundary is asked at a time.
+#[test]
+fn a_contact_on_one_face_does_not_excuse_the_other() {
+    let drawn = column_on_round();
+    let e = upright(&drawn);
+    let m = placements()
+        .into_iter()
+        .find(|m| m.name == "across 4096")
+        .unwrap();
+    let b = moved(&drawn, &m).unwrap();
+    let got = try_leaves_at(&b, &e, ROUNDED_4096);
+    assert!(
+        matches!(got, Err(TraceError::StartsOutside { .. })),
+        "{got:?}"
+    );
 }

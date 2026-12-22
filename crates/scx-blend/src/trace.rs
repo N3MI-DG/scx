@@ -13750,6 +13750,7 @@ mod tests {
                 Support::new(Arc::new(f.surface().clone()), Side::Front, rail)
             };
             Tracer {
+                inward: [Vec2::default(); 2],
                 sides: Sides::default(),
                 body: &body,
                 edge: edge.id(),

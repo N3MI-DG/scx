@@ -90,6 +90,15 @@ fn sign_with_root(p: &Expansion, q: &Expansion, b: &Expansion) -> i32 {
     of_p * p.mul(p).sub(&q.mul(q).mul(b)).sign()
 }
 
+/// The sign of `q sqrt(b) + r sqrt(c)`, `b` and `c` above zero, exactly.
+fn sign_of_roots([q, b]: [&Expansion; 2], [r, c]: [&Expansion; 2]) -> i32 {
+    let (of_q, of_r) = (q.sign(), r.sign());
+    if of_q * of_r >= 0 {
+        return (of_q + of_r).signum();
+    }
+    of_q * q.mul(q).mul(b).sub(&r.mul(r).mul(c)).sign()
+}
+
 /// The sign of `p + q sqrt(b) + r sqrt(c)`, `b` and `c` above zero, exactly.
 fn sign_with_roots(p: &Expansion, [q, b]: [&Expansion; 2], [r, c]: [&Expansion; 2]) -> i32 {
     let (of_pq, of_r) = (sign_with_root(p, q, b), r.sign());
@@ -142,7 +151,8 @@ fn half_ulp(x: f64) -> f64 {
     0.5 * (x.abs().next_up() - x.abs())
 }
 
-/// `p + q sqrt(b) + sqrt(a) (u + v sqrt(s))`, with `a`, `b` and `s` above zero ([`Wedge::over`]).
+/// `p + q sqrt(b) + u sqrt(a) + v sqrt(c)`, with `a`, `b` and `c` above zero ([`Wedge::over`],
+/// [`Wedge::within`]).
 struct Over {
     p: Expansion,
     q: Expansion,
@@ -150,7 +160,7 @@ struct Over {
     v: Expansion,
     a: Expansion,
     b: Expansion,
-    s: Expansion,
+    c: Expansion,
 }
 
 impl Over {
@@ -159,11 +169,7 @@ impl Over {
     fn near(&self) -> Option<i32> {
         let mut plain = self.p.clone();
         let mut rest = Ivl::from(0.0);
-        for (by, x) in [
-            (&self.q, &self.b),
-            (&self.u, &self.a),
-            (&self.v, &self.a.mul(&self.s)),
-        ] {
+        for (by, x) in [(&self.q, &self.b), (&self.u, &self.a), (&self.v, &self.c)] {
             let whole = root(x);
             let m = Expansion::of(whole.mid());
             plain = plain.add(&by.mul(&m));
@@ -190,20 +196,28 @@ impl Over {
             v,
             a,
             b,
-            s,
+            c,
         } = self;
-        let (first, second) = (sign_with_root(p, q, b), sign_with_root(u, v, s));
+        let (first, second) = (sign_with_root(p, q, b), sign_of_roots([u, a], [v, c]));
         if first * second >= 0 {
             return (first + second).signum();
         }
-        // `(p + q sqrt(b))^2 - a (u + v sqrt(s))^2`
+        // `(p + q sqrt(b))^2 - (u sqrt(a) + v sqrt(c))^2`
         let plain = p
             .mul(p)
             .add(&q.mul(q).mul(b))
-            .sub(&a.mul(&u.mul(u).add(&v.mul(v).mul(s))));
-        let (pq, uv) = (p.mul(q), a.mul(&u.mul(v)));
+            .sub(&u.mul(u).mul(a).add(&v.mul(v).mul(c)));
+        let (pq, uv) = (p.mul(q), u.mul(v));
         let two = Expansion::of(2.0);
-        first * sign_with_roots(&plain, [&pq.mul(&two), b], [&uv.mul(&two).neg(), s])
+        let both = a.mul(c);
+        first * sign_with_roots(&plain, [&pq.mul(&two), b], [&uv.mul(&two).neg(), &both])
+    }
+
+    /// Its sign: by [`Over::near`], squared out only where that does not tell.
+    fn sign(&self) -> i32 {
+        // perf: squared out only where two doubles a root do not tell, some 1e-30 from equal;
+        // a wedge whose roots are doubles is told by them at equality too
+        self.near().unwrap_or_else(|| self.exact())
     }
 }
 
@@ -306,6 +320,17 @@ impl Wedge {
         Self::between(planes, (line.origin(), line.direction()), radius.mm(), over)
     }
 
+    /// [`Wedge::of`], the rail's side read at the station `t`: `Some` proves the blend a ball of one
+    /// radius between two planes, its rail `j` the line it touches its plane along.
+    pub(crate) fn at(blend: &Blend, j: usize, t: f64) -> Option<Self> {
+        let s = blend.supports().get(j)?;
+        let foot = s.surface().point(s.rail().point(t));
+        let Curve::Line(line) = blend.spine().single()? else {
+            return None;
+        };
+        Self::of(blend, j, foot - line.point(t))
+    }
+
     /// [`Wedge::of`] from the numbers alone: a point and the normal of the rail's plane and of
     /// the other, the edge's line, and the round's radius.
     fn between(
@@ -400,10 +425,7 @@ impl Wedge {
         if !slack.is_finite() {
             return false;
         }
-        let over = self.over(from, slack);
-        // perf: squared out only where two doubles a root do not tell, some 1e-30 from equal;
-        // a wedge whose roots are doubles is told by them at equality too
-        over.near().unwrap_or_else(|| over.exact()) >= 0
+        self.over(from, slack).sign() >= 0
     }
 
     /// The depth less the setback and the slack, times `sqrt(A S)`, which is above zero.
@@ -424,10 +446,54 @@ impl Wedge {
             q: r.mul(&a).neg(),
             u: Expansion::of(self.side).mul(&r).mul(&self.cosine),
             v: Expansion::of(slack),
+            c: a.mul(&dot(&self.along, &self.along)),
             a,
             b: dot(n1, n1),
-            s: dot(&self.along, &self.along),
         }
+    }
+
+    /// Whether the rail passes cylinder `c` no farther outside than `most`, exactly. `m` is the
+    /// edge's direction by the axis, `side` the sign of `w`'s distance from the axis along it.
+    ///
+    /// With `A`, `B`, `C` and `S` as in [`Wedge::over`], `p_k = n_k . (w - o_k)`, `M = |m|^2` and
+    /// `D = m . (A n_1 - C n_0)`, a point of the planes' common line is
+    /// `w + ((p_1 C - p_0 B) n_0 + (p_0 C - p_1 A) n_1) / S`, and the rail lies off that line by
+    /// `sign r (sqrt(B) - side C / sqrt(A)) (A n_1 - C n_0) / S`. So the rail's distance `h` from
+    /// the axis along `m` has `S sqrt(M) h = K + sign r D (sqrt(B) - side C sqrt(A) / A)`, with
+    /// `K = S m . (w - axis) + (p_1 C - p_0 B) m . n_0 + (p_0 C - p_1 A) m . n_1`, and
+    /// `R + most - side_w h` has the sign of itself times `A S sqrt(M)`, a sum of three roots.
+    fn within(&self, w: Point3, c: &Cylinder, m: &Exact3, side: f64, most: f64) -> bool {
+        if !most.is_finite() {
+            return false;
+        }
+        let [n0, n1] = &self.n;
+        let [o0, o1] = self.origins;
+        let (p0, p1) = (dot(n0, &between(w, o0)), dot(n1, &between(w, o1)));
+        let (a, b, cos) = (dot(n0, n0), dot(n1, n1), &self.cosine);
+        let s = dot(&self.along, &self.along);
+        let (m0, m1) = (dot(m, n0), dot(m, n1));
+        let line = s
+            .mul(&dot(m, &between(w, c.frame().origin())))
+            .add(&p1.mul(cos).sub(&p0.mul(&b)).mul(&m0))
+            .add(&p0.mul(cos).sub(&p1.mul(&a)).mul(&m1));
+        let across = a.mul(&m1).sub(&cos.mul(&m0));
+        // `-side_w sign r D`
+        let foot = Expansion::of(-side * self.sign)
+            .mul(&Expansion::of(self.radius))
+            .mul(&across);
+        let over = Over {
+            p: Expansion::of(-side).mul(&a).mul(&line),
+            q: foot.mul(&a),
+            u: foot.mul(cos).mul(&Expansion::of(-self.side)),
+            v: Expansion::of(c.radius().mm())
+                .add(&Expansion::of(most))
+                .mul(&s)
+                .mul(&a),
+            a,
+            b,
+            c: dot(m, m),
+        };
+        over.sign() >= 0
     }
 
     /// What is left of the rail's face past the rail at `w`, a point of it.
@@ -505,9 +571,11 @@ impl Wedge {
     /// is taken.
     ///
     /// That the two meet is proved from the stored data alone ([`Wedge::inside`]). Where it is not,
-    /// but the rail is read on the face ([`Left::on_face`]) and the coordinates' rounding is
-    /// enough to make them meet, no crossing is claimed: the place is the rail's nearest pass,
-    /// and how far off the surface that is goes with it ([`Crossing::contact`]).
+    /// but the rail is read on the face ([`Left::on_face`]) and passes outside by no more than the
+    /// coordinates' rounding, no crossing is claimed: the place is the rail's nearest pass, and how
+    /// far off the surface that is goes with it ([`Crossing::contact`]). That comparison is of the
+    /// stored numbers' own miss, exact where the enclosure of it does not tell ([`Wedge::within`]):
+    /// the enclosure's width is never spent as an allowance.
     ///
     /// `None` where the two miss by more than the rounding, run along each other, or for another
     /// surface.
@@ -539,6 +607,11 @@ impl Wedge {
         let [o0, _] = self.origins;
         let [n0, _] = &self.n;
         let off = neg(read(&dot(n0, &between(w, o0))));
+        let off = if is_unit(n0) {
+            off
+        } else {
+            off.div_ulp(read(&dot(n0, n0)))
+        };
         let normal = ivl(n0);
         let back = neg(left.depth);
         let beside = |v: &[Ivl; 3]| sum(back.by(dots(&self.across, v)), off.by(dots(&normal, v)));
@@ -585,15 +658,26 @@ impl Wedge {
                 let contact = if inside.lo >= 0.0 {
                     None
                 } else {
-                    // the axis's and the radius's own rounding, square to the rail
+                    // the axis's and the radius's own rounding, square to the rail, and the
+                    // face's: the sum's lower end, which is it where it is a double
                     let o = c.frame().origin();
-                    let loose: f64 = [(w.x, o.x), (w.y, o.y), (w.z, o.z)]
+                    let loose = [(w.x, o.x), (w.y, o.y), (w.z, o.z)]
                         .iter()
                         .zip(m_unit)
-                        .map(|((w, o), m)| m.mag() * (self.rounding(*w) + self.rounding(*o)))
-                        .sum();
-                    let most = inside.hi + left.slack + loose + self.rounding(radius.hi);
-                    if !left.on_face() || !(most >= 0.0) {
+                        .map(|((w, o), m)| {
+                            let each = sum(self.rounding(*w).into(), self.rounding(*o).into());
+                            Ivl::from(m.mig()).by(each)
+                        })
+                        .fold(Ivl::from(left.slack), sum);
+                    let most = sum(loose, self.rounding(radius.hi).into()).lo;
+                    let meets = if inside.lo >= -most {
+                        true
+                    } else if inside.hi < -most {
+                        false
+                    } else {
+                        self.within(w, c, &m, side.lo, most)
+                    };
+                    if !left.on_face() || !meets {
                         return None;
                     }
                     Some(neg(inside))
