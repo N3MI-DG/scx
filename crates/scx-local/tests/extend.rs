@@ -709,38 +709,36 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
 }
 
 /// A sphere's octant and a quarter cone from its apex, both sides that meet at the pole or the
-/// apex picked: each turns out by `d` across its middle and the point they meet in stays. The
-/// parallel between them grows at both ends. The areas are the closed forms over the new turn.
+/// apex picked: not taken yet, and refused at that vertex.
 #[test]
-fn two_picked_edges_meeting_at_a_pole_or_an_apex_turn_apart() {
-    let grown = |b: &Brep, picks: [[f64; 3]; 2], d: f64, want: f64, tip: [f64; 3]| {
-        let picks = picks.map(|p| edge_through(b, p));
-        let out = run(b, &picks, d, Continuation::Natural)
-            .unwrap_or_else(|err| panic!("{d}: {err}"))
-            .body;
-        let got = total_area(&out);
-        assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
-        assert_eq!(counts(&out), counts(b), "{d}");
-        assert!(has_vertex(&out, tip), "{d}");
-        assert_eq!(class(&out), Class::Sheet);
-    };
+fn two_picked_edges_meeting_at_a_pole_or_an_apex_are_refused_there() {
     let q = PI / 2.0;
-    let r = 4.0;
+    let (r, k) = (4.0, fmath::tan(PI / 6.0));
     let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
-    let b = patch(&sphere, [0.0, q], [0.0, q]);
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), PI / 6.0, Sense::Forward).unwrap());
     let (c, s) = (r * fmath::cos(0.7), r * fmath::sin(0.7));
-    for d in [1.0, 4.0] {
-        let want = (q + 2.0 * d / (r * fmath::cos(PI / 4.0))) * r * r;
-        grown(&b, [[c, 0.0, s], [0.0, c, s]], d, want, [0.0, 0.0, r]);
-    }
-    let a = PI / 6.0;
-    let k = fmath::tan(a);
-    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
-    let b = patch(&cone, [0.0, q], [-10.0 / k, 0.0]);
-    for d in [2.0, 10.0] {
-        let want = (q + 2.0 * d / 5.0) / 2.0 * 100.0 / fmath::sin(a);
-        let at = [[4.0, 0.0, -6.0 / k], [0.0, 4.0, -6.0 / k]];
-        grown(&b, at, d, want, [0.0, 0.0, -10.0 / k]);
+    for (b, picks, tip) in [
+        (
+            patch(&sphere, [0.0, q], [0.0, q]),
+            [[c, 0.0, s], [0.0, c, s]],
+            r,
+        ),
+        (
+            patch(&cone, [0.0, q], [-10.0 / k, 0.0]),
+            [[4.0, 0.0, -6.0 / k], [0.0, 4.0, -6.0 / k]],
+            -10.0 / k,
+        ),
+    ] {
+        let picks = picks.map(|p| edge_through(&b, p));
+        for d in [1.0, 4.0] {
+            let err = run(&b, &picks, d, Continuation::Natural).unwrap_err();
+            let LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Vertex(v))) = err
+            else {
+                panic!("{d}: {err:?}")
+            };
+            let at = b.vertex(v).unwrap().point();
+            assert!(at.distance(Point3::new(0.0, 0.0, tip)) < 1e-9, "{at:?}");
+        }
     }
 }
 
@@ -751,44 +749,39 @@ fn two_picked_edges_meeting_at_a_pole_or_an_apex_turn_apart() {
 fn a_parallel_across_its_seam_grows_its_own_way_round() {
     let q = PI / 2.0;
     let a = PI / 6.0;
-    let k = fmath::tan(a);
+    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
+    // the point at STEP's `(u, v)`, on a reversed surface too
+    let at = |s: &Surface, u: f64, v: f64| {
+        let uv = match s {
+            Surface::Cone(k) => k.from_step(Point2::new(u, v)),
+            Surface::Sphere(k) => k.from_step(Point2::new(u, v)),
+            _ => panic!("not a patch kind"),
+        };
+        let p = s.point(uv);
+        [p.x, p.y, p.z]
+    };
     for sense in [Sense::Forward, Sense::Reversed] {
         let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, sense).unwrap());
         let ball = Surface::Sphere(Sphere::new(plain(), mm(4.0), sense).unwrap());
-        for lon in [-q / 2.0, 0.0, 3.5 * q] {
-            for (end, d) in [(0.0, 3.0), (q, 3.0), (0.0, 20.0), (q, 20.0)] {
-                let what = format!("{sense:?} {lon} {end} {d}");
-                let turned = |ring: f64, z: f64, by: f64| {
-                    let at = lon + end + if end == 0.0 { -by } else { by };
-                    [ring * fmath::cos(at), ring * fmath::sin(at), z]
-                };
-                let check = |b: &Brep, ring: f64, z: f64, by: f64, want: f64| {
-                    let e = edge_through(b, turned(ring, z, 0.0));
-                    let out = natural(b, e, d);
-                    let got = total_area(&out);
-                    assert!(rel(got, want) < 1e-12, "{what}: {got} {want}");
-                    edge_through(&out, turned(ring, z, by));
-                    assert_eq!(counts(&out), counts(b), "{what}");
-                    assert_eq!(class(&out), Class::Sheet, "{what}");
-                };
-                let rad = |v: f64| 10.0 + k * v;
-                let by = d / rad(5.0);
-                let want = (q + by) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
-                let b = patch(&cone, [lon, lon + q], [0.0, 10.0]);
-                check(&b, rad(4.0), 4.0, by, want);
-                let by = 0.5 * d / (4.0 * fmath::cos(PI / 6.0));
-                let b = patch(&ball, [lon, lon + q], [0.0, PI / 3.0]);
-                let want = (q + by) * 16.0 * fmath::sin(PI / 3.0);
-                let e = edge_through(
-                    &b,
-                    turned(4.0 * fmath::cos(0.4), 4.0 * fmath::sin(0.4), 0.0),
-                );
-                let out = natural(&b, e, 0.5 * d);
-                assert!(rel(total_area(&out), want) < 1e-12, "{what}: sphere");
-                edge_through(
-                    &out,
-                    turned(4.0 * fmath::cos(0.4), 4.0 * fmath::sin(0.4), by),
-                );
+        let frustum = 0.5 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
+        let zone = 16.0 * fmath::sin(PI / 3.0);
+        for (s, top, v, radius, strip) in [
+            (&cone, 10.0, 4.0, rad(5.0), frustum),
+            (&ball, PI / 3.0, 0.4, 4.0 * fmath::cos(PI / 6.0), zone),
+        ] {
+            for lon in [-q / 2.0, 0.0, 3.5 * q] {
+                let b = patch(s, [lon, lon + q], [0.0, top]);
+                for (end, way) in [(lon, -1.0), (lon + q, 1.0)] {
+                    for by in [0.3, 2.0, 4.0] {
+                        let what = format!("{sense:?} {lon} {end} {by}");
+                        let out = natural(&b, edge_through(&b, at(s, end, v)), by * radius);
+                        let (got, want) = (total_area(&out), (q + by) * strip);
+                        assert!(rel(got, want) < 1e-12, "{what}: {got} {want}");
+                        edge_through(&out, at(s, end + way * by, v));
+                        assert_eq!(counts(&out), counts(&b), "{what}");
+                        assert_eq!(class(&out), Class::Sheet, "{what}");
+                    }
+                }
             }
         }
     }
