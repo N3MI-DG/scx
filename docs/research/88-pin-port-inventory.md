@@ -146304,6 +146304,7 @@ Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled:
   (`spline_pcurve`, to half the zone). An arc's distance is its net row's from the arc on the same parameter
   (`deviation::distance_within`), the way `pcurve_of` certifies a circle on a net's
   row. Which form a side takes is decided from its quarter points before anything is proved.
+  `AngleLine2::parameter` is that form's inverse, for a caller placing a point of the patch on such a side.
   The distance is certified and recorded on the use: past the fill's tolerance (at least the zone) the patch is
   refused, `PatchCause::OffFill`; past the edge's reach the edge is raised, `Measured`.
 - `PatchCause::FlatCorner`: the pin's `refuse_flat_corners` (#27709), asked of every such sheet before it is joined: a
