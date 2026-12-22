@@ -147352,5 +147352,6 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   edges lying along each other. The span is dropped where a run of the rim that itself stays covers it from the vertex through
   the split, by the certified gap both ways within the distance it was read at, and nothing else that stage 2 finds is at the
   split (the pin's `other_event_at_point`), nor any contact whose midpoint stage 3 would join to the split's. Two runs that cover each other both stay. The pin samples 17 points of the section curve.
-- Built: #29753 in a band wider than the pocket, and #29445 with its round end drawn as one arc or two. Not yet: #28779
+- Built, under Prove and under Sample: #29753 in a band wider than the pocket, and #29445 with its round end drawn as one arc or two.
+  Not yet: #28779
   (PF5043, `LoopSense`) and #29753 with the band's ends touching the pocket, chamfers 0.2 and 0.1 (`EdgeSurface`).
