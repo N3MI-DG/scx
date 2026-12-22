@@ -263,6 +263,139 @@ fn a_junction_round_past_the_rims_rounds_corners_names_29_22() {
     }
 }
 
+/// The rim's round `l` and the junction's `r` asked in one blend, on the upper side.
+fn together(
+    b: &Brep,
+    l: f64,
+    r: f64,
+    how: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let rim = (upper(b, false), l);
+    let junction = (upper(b, true), r);
+    asked(b, &[rim, junction], how, proofs)
+}
+
+fn asked(
+    b: &Brep,
+    asks: &[(Vec<EdgeId>, f64)],
+    edge_overflow: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|(edges, r)| BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(*r)),
+            section: Section::Circle,
+        })
+        .collect();
+    with_cx(proofs, |cx| {
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        blend_with(b, &asks, &opts, cx).map(|x| x.done.body)
+    })
+}
+
+/// The rim's round and the junction's in one blend, past where they meet on the wall
+/// (0.6687369 at one size): the junction goes first and the rim's ball rolls on its round over
+/// the middle of each cube face (row PF6364). What the junction adds to the body with the rim
+/// alone rounded, by quadrature outside the kernel: its own section turned about the axis,
+/// and what the rim's round takes less for rolling on it (flux through the strips that differ).
+#[test]
+fn a_rims_round_gives_way_to_the_junctions_in_one_blend() {
+    let b = body();
+    for (l, r, added) in [
+        (0.7, 0.7, 4.330_497_13 + 0.001_391_40),
+        (0.8, 0.8, 5.781_563_75 + 0.045_945_78),
+        (1.0, 1.0, 9.465_827_44 + 0.396_737_61),
+        (1.02, 1.02, 9.896_590_51 + 0.452_600_62),
+        (1.0, 0.6, 3.115_338_16 + 0.010_477_71),
+        (1.5, 0.8, 5.781_563_75 + 0.651_301_86),
+        (0.5, 1.0, 9.465_827_44 + 0.046_527_48),
+    ] {
+        let rim = volume(&round(&b, upper(&b, false), l, Proofs::Sample).unwrap());
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                let got = together(&b, l, r, how, proofs)
+                    .unwrap_or_else(|e| panic!("{l} {r} {how:?} {proofs:?}: {e:?}"));
+                full_clean(&got);
+                let v = volume(&got);
+                assert!(
+                    (v - rim - added).abs() < 5e-5,
+                    "{l} {r} {how:?} {proofs:?}: adds {}, not {added}",
+                    v - rim
+                );
+                if (l, r) == (1.0, 1.0) {
+                    assert!((v - 6_549.563_931).abs() < 5e-5, "{v}");
+                }
+            }
+        }
+    }
+    // just past where they meet
+    let just = together(&b, 0.669, 0.669, EdgeOverflow::KeepEdges, Proofs::Sample).unwrap();
+    full_clean(&just);
+}
+
+/// The order of the picks and of the asks, and one ask or two, make no difference; the lower
+/// side asked too adds the same again.
+#[test]
+fn one_blends_picks_come_in_any_order() {
+    let b = body();
+    let (rim, junction) = (upper(&b, false), upper(&b, true));
+    let mut all = rim.clone();
+    all.extend(&junction);
+    let mut back = all.clone();
+    back.reverse();
+    let keep = EdgeOverflow::KeepEdges;
+    for asks in [
+        vec![(all, 1.0)],
+        vec![(back, 1.0)],
+        vec![(junction.clone(), 1.0), (rim.clone(), 1.0)],
+    ] {
+        let got = asked(&b, &asks, keep, Proofs::Sample).unwrap_or_else(|e| panic!("{e:?}"));
+        full_clean(&got);
+        let v = volume(&got);
+        assert!((v - 6_549.563_931).abs() < 5e-5, "{v}");
+    }
+    let every: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let torus = |f: scx_brep::FaceId| {
+                b.face(f)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
+            };
+            let on: Vec<bool> = e.fins().map(|f| torus(f.face)).collect();
+            on.contains(&true) && on.contains(&false)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let got = asked(&b, &[(every, 1.0)], keep, Proofs::Sample).unwrap();
+    full_clean(&got);
+    let (v, base) = (volume(&got), volume(&b));
+    assert!(
+        (v - base - 2.0 * (6_549.563_931 - base)).abs() < 1e-4,
+        "{v}"
+    );
+}
+
+/// In one blend the junction's round may reach the rim's own edge, 35/34, and no farther: past
+/// it that size is named, and it builds.
+#[test]
+fn one_blend_past_the_rim_itself_names_35_34() {
+    let b = body();
+    let keep = EdgeOverflow::KeepEdges;
+    let e = together(&b, 1.1, 1.1, keep, Proofs::Sample).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    let limit = 35.0 / 34.0;
+    assert!(fits < limit && limit - fits < 0.0101, "{fits}");
+    full_clean(&together(&b, fits, fits, keep, Proofs::Sample).unwrap());
+}
+
 /// The lower rim's round is no bound of the upper junction's: the round of the sharp upper rim.
 #[test]
 fn a_round_across_the_groove_bounds_nothing() {

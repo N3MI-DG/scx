@@ -96,29 +96,55 @@ impl Groove {
         flats: &BTreeMap<FaceId, Flat>,
         tol: f64,
     ) -> Option<(f64, Point3)> {
-        let (s, big) = self.ball;
         let mut least: Option<(f64, Point3)> = None;
         for u in body.face(self.face)?.uses() {
             let e = body.edge(u.record().edge)?;
             for v in [e.start(), e.end()] {
                 let q = v.point();
-                let off_ball = ((q - s).length() - big).abs() > tol;
-                if !off_ball || !self.beside(q) || !self.corner(v, flats) {
+                if !self.off_ball(q, tol) || !self.beside(q) || !self.corner(v, flats) {
                     continue;
                 }
-                // towards the tube's circle: the groove is the void inside the tube
-                let w = q - self.centre;
-                let out = w - self.axis * w.dot(self.axis);
-                let Some(x) = crate::crease::unit(out) else {
-                    continue;
-                };
-                let n = (self.centre + x * self.major - q) * (1.0 / self.minor);
-                let d = q - s;
-                let below = 2.0 * (big - d.dot(n));
-                let r = (d.dot(d) - big * big) / below;
-                if below > 0.0 && r > 0.0 && least.is_none_or(|(l, _)| r < l) {
+                if let Some(r) = self.touching(q)
+                    && least.is_none_or(|(l, _)| r < l)
+                {
                     least = Some((r, q));
                 }
+            }
+        }
+        least
+    }
+
+    /// Whether `q`, on the wall, is off the sphere.
+    fn off_ball(&self, q: Point3, tol: f64) -> bool {
+        ((q - self.ball.0).length() - self.ball.1).abs() > tol
+    }
+
+    /// The radius of the ball touching the wall at `q` and the sphere (module docs); `None`
+    /// where none does.
+    fn touching(&self, q: Point3) -> Option<f64> {
+        let (s, big) = self.ball;
+        // towards the tube's circle: the groove is the void inside the tube
+        let w = q - self.centre;
+        let x = crate::crease::unit(w - self.axis * w.dot(self.axis))?;
+        let n = (self.centre + x * self.major - q) * (1.0 / self.minor);
+        let d = q - s;
+        let below = 2.0 * (big - d.dot(n));
+        let r = (d.dot(d) - big * big) / below;
+        (below > 0.0 && r > 0.0).then_some(r)
+    }
+
+    /// The largest round whose contact stays on the wall short of the sharp rim at every one of
+    /// `flats`, and the point of the rim it reaches there, nearest the axis.
+    pub(crate) fn reaches_rim(&self, flats: &BTreeMap<FaceId, Flat>) -> Option<(f64, Point3)> {
+        let mut least: Option<(f64, Point3)> = None;
+        for f in flats.values().filter(|f| f.lead <= 0.0) {
+            let h = f.off - self.major;
+            let z = (self.minor * self.minor - h * h).sqrt();
+            let q = self.centre + f.out * f.off + self.axis * (z * self.up);
+            if let Some(r) = self.touching(q)
+                && least.is_none_or(|(l, _)| r < l)
+            {
+                least = Some((r, q));
             }
         }
         least

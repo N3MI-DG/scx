@@ -25,6 +25,13 @@
 //! ([`crate::groove_net`], its lead) and comes back. The contact on it takes the place of the
 //! dropped pieces of that edge in the round's own face ([`Work::onto_rounds`]).
 //!
+//! A rim rounded **in the same blend** (row `PF6364`): the junction goes first (t2, 12-21), so
+//! where the two rounds meet it is the rim's ball that gives way, rolling on the flat face and
+//! on the junction's round in the wall's place ([`crate::groove_net::OnRing`]). The other
+//! rounds are blended first, then the junction is written into them: its torus whole
+//! ([`Work::merge`]), and each rim round it reaches cut in two at the sections where its ball
+//! leaves the wall, the rolled piece between them ([`merged`]).
+//!
 //! The rim crosses the contact circle at a shallow angle, so on a flat face the crossings are
 //! taken in the half plane where the circle itself, in closed form, meets the flat face (or the
 //! ball on it its round); elsewhere they are the
@@ -59,7 +66,7 @@ use scx_surface::{
 };
 
 use crate::crease_trim::Creased;
-use crate::groove_net::{Flat, OnRim, RimNet};
+use crate::groove_net::{Flat, OnRim, OnRing, RimNet, Rolling};
 use crate::groove_rim::Groove;
 use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
 
@@ -180,6 +187,19 @@ enum On {
     Rim(FaceId),
     /// The rim's round, this face; the contact on it by the edge's own angle.
     Round(FaceId, Curve2),
+    /// The junction's round, by the rim's ball.
+    Ring(OnRingAt),
+}
+
+/// Where the rim's ball rolls on the junction's round.
+struct OnRingAt {
+    /// The rim's round it is a piece of.
+    round: FaceId,
+    flat: Flat,
+    /// The junction's round, and the contact on it by the offsets `over`.
+    torus: Surface,
+    rail: Curve2,
+    over: Extent1d,
 }
 
 /// The round in the half plane through the axis, `(rho, height)` from the tube circle's centre:
@@ -229,6 +249,19 @@ impl Meridian {
         })
     }
 
+    /// The round's torus, its frame's x along `x`.
+    fn torus(&self, g: &Groove, x: Vec3, r: f64) -> Option<Torus> {
+        let at = Frame::new(g.centre + g.axis * self.centre[1], g.axis, x)?;
+        let [major, minor] = [self.centre[0], r].map(Length::from_mm);
+        Torus::new(at, major, minor, Sense::Forward).ok()
+    }
+
+    /// The angle about the round's tube circle at which `p` lies.
+    fn tube(&self, p: [f64; 2]) -> f64 {
+        let c = self.centre;
+        wrap(fmath::atan2(p[1] - c[1], p[0] - c[0]))
+    }
+
     /// The contact circle through `p`, whose face's meridian passes its plane again at radius
     /// `other`, its frame's x along `x`.
     fn contact(&self, g: &Groove, x: Vec3, p: [f64; 2], other: f64) -> Option<Contact> {
@@ -243,6 +276,138 @@ impl Meridian {
             keep: [p[0] - self.edge[0], p[1] - self.edge[1]],
         })
     }
+}
+
+/// What the junction's round does where the wall runs out under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PastWall {
+    /// The ball rolls on the rim, or on its round.
+    Keep,
+    /// The round goes on past a sharp rim.
+    RollPast,
+    /// The round goes on, and the rim's own round, of the same blend, rolls on it.
+    RimGivesWay,
+}
+
+/// The chains of `plan` a blend takes in two passes, the junctions in grooves whose rim's
+/// round they reach ([`merged`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Merging {
+    /// The junctions' chains.
+    pub(crate) junctions: Vec<usize>,
+}
+
+/// The junctions of `plan` whose round reaches the round of the groove's own rim, asked in the
+/// same blend: the two balls touch the wall at one point somewhere, equality included. `None`
+/// where there is none.
+///
+/// # Errors
+///
+/// [`InsertError::TooLarge`] where the junction's round reaches the sharp rim itself, past the
+/// round of it: the rim's ball would roll on the junction's rolling round, which no case is
+/// derived for. [`InsertError::Exhausted`], [`InsertError::Stopped`].
+pub(crate) fn merging(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Merging>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let round = |c: &crate::Planned| match asks.get(c.ask()) {
+        Some(BlendAsk {
+            size: crate::size::Size::Radius(r),
+            section: Section::Circle,
+            ..
+        }) => Some(r.mm()),
+        _ => None,
+    };
+    let mut junctions = Vec::new();
+    for (chain, c) in plan.chains().iter().enumerate() {
+        if c.bend() != crate::Bend::Concave {
+            continue;
+        }
+        let (Some(r), Some(g)) = (round(c), Groove::of(body, plan, c, tol)) else {
+            continue;
+        };
+        let Some(first) = c.chain().links().first().map(crate::chain::Link::edge) else {
+            continue;
+        };
+        let flats = flats(body, &g, tol, budget, cx)?;
+        let Some(m) = middle(body, first).and_then(|p| Meridian::of(&g, r, p)) else {
+            continue;
+        };
+        let mut meets = false;
+        for rim in plan
+            .chains()
+            .iter()
+            .filter(|x| x.bend() == crate::Bend::Convex)
+        {
+            let Some(l) = round(rim) else { continue };
+            for e in rim
+                .chain()
+                .links()
+                .iter()
+                .filter_map(|x| body.edge(x.edge()))
+            {
+                let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                if !on.contains(&g.face) || !g.beside(e.start().point()) {
+                    continue;
+                }
+                let flat = on
+                    .iter()
+                    .find_map(|f| flats.get(f))
+                    .filter(|f| f.lead <= 0.0);
+                meets |= flat.is_some_and(|f| {
+                    let off = f.off - l;
+                    off > 0.0 && Flat { off, lead: l, ..*f }.reach(m.wall[0]).is_some()
+                });
+            }
+        }
+        if !meets {
+            continue;
+        }
+        if let Some((limit, at)) = g.reaches_rim(&flats) {
+            let named = limit - crate::plan::FIT_MARGIN * tol;
+            if r > named {
+                let site = crate::insert::FitSite {
+                    face: g.face,
+                    at: Some(at),
+                };
+                return Err(InsertError::too_large_at(first, named, Some(site)));
+            }
+        }
+        junctions.push(chain);
+    }
+    Ok((!junctions.is_empty()).then_some(Merging { junctions }))
+}
+
+/// Writes the junctions of `with` into `first`, the body `plan`'s other rounds made, `rounds`
+/// their faces: the rim's rounds give way to them. The body, its changes from `first` and the
+/// new faces, each piece of the rim's rounds that rolls on a junction's round among them.
+///
+/// # Errors
+///
+/// [`write`]'s.
+pub(crate) fn merged(
+    first: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    with: &Merging,
+    rounds: &[crate::MadeFace],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    write_chains(
+        first,
+        plan,
+        asks,
+        PastWall::RimGivesWay,
+        &with.junctions,
+        rounds,
+        budget,
+        cx,
+    )
 }
 
 /// The parts every step reads.
@@ -272,6 +437,27 @@ pub(crate) fn write(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
+    let past = if keep {
+        PastWall::Keep
+    } else {
+        PastWall::RollPast
+    };
+    let all: Vec<usize> = (0..plan.chains().len()).collect();
+    write_chains(body, plan, asks, past, &all, &[], budget, cx)
+}
+
+/// [`write`] of `chains` only, into a body whose other rounds are `rounds`.
+#[allow(clippy::too_many_arguments)]
+fn write_chains(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    past: PastWall,
+    chains: &[usize],
+    rounds: &[crate::MadeFace],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
     let doc = *cx.doc;
     let tol = doc.resolution().approx().mm();
     let bad = match plan.overflows().first() {
@@ -286,7 +472,8 @@ pub(crate) fn write(
     };
     let mut draft = body.edit();
     let mut made = Vec::new();
-    for (chain, c) in plan.chains().iter().enumerate() {
+    for &chain in chains {
+        let c = plan.chains().get(chain).ok_or_else(|| bad.clone())?;
         let edges: Vec<EdgeId> = c
             .chain()
             .links()
@@ -346,10 +533,12 @@ pub(crate) fn write(
         // a rounded rim is rolled on under either option; beside a sharp one rolled past, no
         // one face holds the round
         let rounded = reached(true);
-        if rounded && !keep && reached(false) {
+        if rounded && past == PastWall::RollPast && reached(false) {
             return Err(concave(&bad));
         }
-        let faces = if rounded || (keep && reached(false)) {
+        let faces = if past == PastWall::RimGivesWay {
+            w.merge(body, &groove, &flats, &edges, r)?
+        } else if rounded || (past == PastWall::Keep && reached(false)) {
             w.keep(body, &groove, &flats, &edges, r)?
         } else {
             vec![(w.round(body, &groove, &flats, &edges, r, corner)?, None)]
@@ -359,6 +548,18 @@ pub(crate) fn write(
                 None => crate::MadeBlend::Rolled(blend.clone()),
                 Some(On::Rim(flat)) => {
                     on_rim(body, &groove, &blend, first, flat).ok_or_else(|| bad.clone())?
+                }
+                // the rim's own round, by its chain
+                Some(On::Ring(at)) => {
+                    let of = rounds.iter().find(|m| m.face == at.round);
+                    let of = of.ok_or_else(|| bad.clone())?;
+                    let blend = on_ring(&groove, of, &at).ok_or_else(|| bad.clone())?;
+                    made.push(crate::MadeFace {
+                        face,
+                        blend,
+                        ..of.clone()
+                    });
+                    continue;
                 }
                 Some(On::Round(face, rail)) => {
                     on_round(body, &groove, &blend, face, rail).ok_or_else(|| bad.clone())?
@@ -407,28 +608,19 @@ impl Work<'_, '_, '_> {
         let from = middle(body, first).ok_or_else(bad)?;
         let w = corner - g.centre;
         let x = crate::crease::unit(w - g.axis * w.dot(g.axis)).ok_or_else(bad)?;
-        let base = Frame::new(g.centre, g.axis, x).ok_or_else(bad)?;
         let m = Meridian::of(g, r, from).ok_or_else(bad)?;
-        let (c, on_wall, on_ball) = (m.centre, m.wall, m.ball);
+        let (on_wall, on_ball) = (m.wall, m.ball);
         let wall_at = m
             .contact(g, x, on_wall, 2.0 * g.major - on_wall[0])
             .ok_or_else(bad)?;
         let ball_at = m.contact(g, x, on_ball, -on_ball[0]).ok_or_else(bad)?;
         let ball_face = self.ball_face(body, g, first)?;
         // the round's torus about the axis
-        let round_at = Frame::new(g.centre + g.axis * c[1], g.axis, x).ok_or_else(bad)?;
-        let round = Torus::new(
-            round_at,
-            Length::from_mm(c[0]),
-            Length::from_mm(r),
-            Sense::Forward,
-        )
-        .map_err(|_| bad())?;
+        let round = m.torus(g, x, r).ok_or_else(bad)?;
         let torus = Surface::Torus(round);
-        let tube = |p: [f64; 2]| wrap(fmath::atan2(p[1] - c[1], p[0] - c[0]));
         // the section's angles, radians: the seam's circle runs in them, the torus's own
         // parameters are turns
-        let (v_wall, v_ball) = (tube(on_wall), tube(on_ball));
+        let (v_wall, v_ball) = (m.tube(on_wall), m.tube(on_ball));
 
         let sides_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
         let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
@@ -441,7 +633,33 @@ impl Work<'_, '_, '_> {
             band(&round, vs).ok_or_else(bad)?,
             first,
         )?;
+        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, &sides_from, first)?;
+        self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
+        Ok(id)
+    }
 
+    /// The round's face, one band of its torus all the way round the axis, its seam at the
+    /// frame's `x`: the wall's circle where the wall stands and `creases` between, and the
+    /// sphere's circle.
+    #[allow(clippy::too_many_arguments)]
+    fn ring(
+        &mut self,
+        g: &Groove,
+        m: &Meridian,
+        x: Vec3,
+        r: f64,
+        [wall, ball]: [&Clipped; 2],
+        creases: &[(Arc1, EdgeUse)],
+        sides_from: &FaceRecord,
+        first: EdgeId,
+    ) -> Result<FaceId, InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let c = m.centre;
+        let base = Frame::new(g.centre, g.axis, x).ok_or_else(bad)?;
+        let torus = Surface::Torus(m.torus(g, x, r).ok_or_else(bad)?);
+        let [v_wall, v_ball] = [m.wall, m.ball].map(|p| m.tube(p));
+        let vs = Extent1d::new(v_wall.min(v_ball), v_wall.max(v_ball)).ok_or_else(bad)?;
         // the round's loop: the wall's circle and the creases counterclockwise, the seam, the
         // sphere's circle back, the seam back
         let mut uses = Vec::new();
@@ -505,12 +723,11 @@ impl Work<'_, '_, '_> {
         }
         crate::insert::turn_outer(&mut uses, &torus, g.face)?;
         let a = wall.arcs.first().ok_or_else(bad)?;
-        let sides = self.sides(&torus, &sides_from, a, first)?;
+        let sides = self.sides(&torus, sides_from, a, first)?;
         let id = self
             .draft
             .add_face(FaceRecord::new(torus, sides, vec![LoopRecord::new(uses)]))?;
         self.draft.derive(id, Origin::Edge(first))?;
-        self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
         Ok(id)
     }
 
@@ -749,6 +966,244 @@ impl Work<'_, '_, '_> {
         let gone = edges.iter().chain(&wall.dropped).chain(&ball.dropped);
         self.clear(gone.chain(&joints))?;
         Ok(faces)
+    }
+
+    /// Writes one groove's round with its rim's own round giving way: its torus, and over each
+    /// run where the wall is gone the rim's ball rolling on it and on the flat face, in the
+    /// place of the middle of the rim's round.
+    fn merge(
+        &mut self,
+        body: &Brep,
+        g: &Groove,
+        flats: &BTreeMap<FaceId, Flat>,
+        edges: &[EdgeId],
+        r: f64,
+    ) -> Result<Vec<(FaceId, Option<On>)>, InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let first = *edges.first().ok_or_else(bad)?;
+        let from = middle(body, first).ok_or_else(bad)?;
+        let m = Meridian::of(g, r, from).ok_or_else(bad)?;
+        // azimuth 0 at the end of a run, a vertex of the round there
+        let x = flats
+            .values()
+            .find_map(|f| f.reach(m.wall[0]).map(|t| f.out * f.off + f.along * t))
+            .and_then(crate::crease::unit)
+            .ok_or_else(bad)?;
+        let wall_at = m
+            .contact(g, x, m.wall, 2.0 * g.major - m.wall[0])
+            .ok_or_else(bad)?;
+        let ball_at = m.contact(g, x, m.ball, -m.ball[0]).ok_or_else(bad)?;
+        let ball_face = self.ball_face(body, g, first)?;
+        let wall_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
+        let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
+        let runs = self.runs(g, flats, &wall)?;
+        let ball = self.clip(ball_face, edges, &ball_at, flats, &mut [], first)?;
+        let torus = Surface::Torus(m.torus(g, x, r).ok_or_else(bad)?);
+
+        let mut gone: Vec<EdgeId> = Vec::new();
+        let mut creases = Vec::new();
+        let mut faces = Vec::new();
+        for run in runs {
+            let on = OnRing {
+                flat: run.flat,
+                axis: g.axis,
+                circle: m.centre,
+                r,
+                up: m.wall[1].signum(),
+            };
+            let within = 0.25 * self.tol;
+            let net = on
+                .net(g.centre, run.over, within, self.budget, self.cx.stop)?
+                .ok_or_else(bad)?;
+            let rail = Curve::Nurbs(Arc::clone(&net.rail));
+            let foot = self.edge(&rail, run.over, run.ends, Origin::Edge(first))?;
+            let on_torus = self.on(&torus, &foot, Sense::Forward)?;
+            let (id, dropped) = self.give_way(g, &run, &net, &foot)?;
+            creases.push((foot, on_torus.clone()));
+            gone.extend(dropped);
+            let UseGeom::Pcurve { curve: rail, .. } = on_torus.geom else {
+                return Err(bad());
+            };
+            let at = OnRingAt {
+                round: run.rim.first().ok_or_else(bad)?.face,
+                flat: run.flat,
+                torus: torus.clone(),
+                rail,
+                over: run.over,
+            };
+            faces.push((id, Some(On::Ring(at))));
+        }
+        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, &wall_from, first)?;
+        faces.insert(0, (id, None));
+        let old = edges.iter().chain(&wall.dropped).chain(&ball.dropped);
+        self.clear(old.chain(&gone))?;
+        Ok(faces)
+    }
+
+    /// Puts `net` in the place of the middle of the rim's round over `run`, its side on the
+    /// junction's round written as `foot`: the rim's round is cut at the net's two end sections
+    /// and the flat face's edge between them replaced by the net's. The new face, and the edges
+    /// no face uses any more.
+    fn give_way(
+        &mut self,
+        g: &Groove,
+        run: &Run,
+        net: &RimNet,
+        foot: &Arc1,
+    ) -> Result<(FaceId, Vec<EdgeId>), InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let mut rounds: Vec<FaceId> = run.rim.iter().map(|p| p.face).collect();
+        rounds.dedup();
+        let from = Origin::Face(*rounds.first().ok_or_else(bad)?);
+        let flat = run.flat;
+        // the rim's rounds' edges on the flat face
+        let top = |w: &Self| -> Vec<(EdgeId, Curve, Extent1d)> {
+            let Some(f) = w.draft.face(flat.face) else {
+                return Vec::new();
+            };
+            let uses = f.record().loops.iter().flat_map(|l| &l.uses);
+            uses.filter_map(|u| w.draft.edge(u.edge))
+                .filter(|e| e.fins().any(|x| rounds.contains(&x.face)))
+                .filter_map(|e| match e.geometry().shape.clone() {
+                    EdgeShape::Curve { curve, interval } => Some((e.id(), curve, interval)),
+                    EdgeShape::Collapsed => None,
+                })
+                .collect()
+        };
+        // each end section, from the wall's vertex to the flat face's edge at the same offset
+        let mut sections: Vec<Arc1> = Vec::with_capacity(2);
+        let ends = [run.over.min(), run.over.max()].into_iter().zip(run.ends);
+        for ((t, low), section) in ends.zip(&net.ends) {
+            let plane = Frame::new(g.centre + flat.along * t, flat.along, flat.out);
+            let plane = plane.ok_or_else(bad)?;
+            let mut at = None;
+            for (e, curve, interval) in top(self) {
+                let reach = 4.0 * (g.major + g.minor);
+                for (s, _) in self.meets(&curve, interval, plane, reach)? {
+                    if at.replace((e, s)).is_some() {
+                        return Err(bad());
+                    }
+                }
+            }
+            let (e, s) = at.ok_or_else(bad)?;
+            let (high, _) = self.draft.split_edge(e, s).map_err(|_| bad())?;
+            let over = Extent1d::new(0.0, 1.0).ok_or_else(bad)?;
+            let curve = Curve::Nurbs(Arc::clone(section));
+            sections.push(self.edge(&curve, over, [low, high], from)?);
+        }
+        let [back, down] = <[Arc1; 2]>::try_from(sections).map_err(|_| bad())?;
+        let mut gone: Vec<EdgeId> = top(self)
+            .into_iter()
+            .filter(|(_, c, over)| {
+                let t = (c.point(over.mid()) - g.centre).dot(flat.along);
+                run.over.min() < t && t < run.over.max()
+            })
+            .map(|(e, _, _)| e)
+            .collect();
+        let crest = Curve::Nurbs(Arc::clone(&net.crest));
+        let high = self.edge(&crest, run.over, [back.ends[1], down.ends[1]], from)?;
+        self.replace(flat.face, &gone, &high)?;
+        // the edges between two of the rim's rounds go whole: from the wall to the flat face
+        for p in run.rim.windows(2) {
+            let [p, q] = p else { continue };
+            if p.face == q.face {
+                continue;
+            }
+            let v = self.draft.vertex(p.ends[1]).ok_or_else(bad)?;
+            let joint = v.edges().find(|e| {
+                let on = |f: FaceId| e.fins().any(|x| x.face == f);
+                on(p.face) && on(q.face)
+            });
+            gone.push(joint.ok_or_else(bad)?.id());
+        }
+        gone.extend(run.rim.iter().map(|p| p.edge));
+        let was = {
+            let f = rounds.first().and_then(|f| self.draft.face(*f));
+            f.ok_or_else(bad)?.record().clone()
+        };
+        for f in &rounds {
+            self.cut_round(*f, &gone, [&back, &down])?;
+        }
+
+        let surface = Surface::Nurbs(Arc::clone(&net.surface));
+        let (along, across) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+        let (lo, hi) = (run.over.min(), run.over.max());
+        let uses = [
+            line(foot, Sense::Forward, Point2::ORIGIN, along),
+            line(&down, Sense::Forward, Point2::new(hi, 0.0), across),
+            line(&high, Sense::Reversed, Point2::new(0.0, 1.0), along),
+            line(&back, Sense::Reversed, Point2::new(lo, 0.0), across),
+        ];
+        let uses = uses.into_iter().collect::<Option<Vec<_>>>();
+        let mut uses = uses.ok_or_else(bad)?;
+        let edge = *gone.last().ok_or_else(bad)?;
+        let sides = self.sides(&surface, &was, &back, edge)?;
+        if !crate::insert::fit_loop(&mut uses, 0, &surface.domain()) {
+            return Err(bad());
+        }
+        crate::insert::turn_outer(&mut uses, &surface, flat.face)?;
+        let record = FaceRecord::new(surface, sides, vec![LoopRecord::new(uses)]);
+        let id = self.draft.add_face(record)?;
+        self.draft.derive(id, from)?;
+        Ok((id, gone))
+    }
+
+    /// Cuts the rim's round `face` where its uses of `gone` go: each run of its uses left is
+    /// closed by one of `sections` into a face of its own.
+    fn cut_round(
+        &mut self,
+        face: FaceId,
+        gone: &[EdgeId],
+        sections: [&Arc1; 2],
+    ) -> Result<(), InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let rec = self.draft.face(face).ok_or_else(bad)?.record().clone();
+        let [l] = rec.loops.as_slice() else {
+            return Err(bad());
+        };
+        let is_gone = |u: &EdgeUse| gone.contains(&u.edge);
+        let k = l.uses.iter().position(is_gone).ok_or_else(bad)?;
+        let mut uses = l.uses.clone();
+        uses.rotate_left(k);
+        let mut loops = Vec::new();
+        for left in uses.split(is_gone).filter(|x| !x.is_empty()) {
+            let end = |u: Option<&EdgeUse>, last: bool| {
+                let u = u.ok_or_else(bad)?;
+                let [a, b] = self.draft.edge(u.edge).ok_or_else(bad)?.ends();
+                let forward = u.sense == Sense::Forward;
+                Ok::<_, InsertError>(if forward == last { b } else { a })
+            };
+            let (a, b) = (end(left.first(), false)?, end(left.last(), true)?);
+            let closing = sections.into_iter().find_map(|s| {
+                if s.ends == [b, a] {
+                    Some((s, Sense::Forward))
+                } else {
+                    (s.ends == [a, b]).then_some((s, Sense::Reversed))
+                }
+            });
+            let (s, sense) = closing.ok_or_else(bad)?;
+            let mut own = left.to_vec();
+            own.push(self.on(&rec.surface, s, sense)?);
+            if !crate::insert::fit_loop(&mut own, 0, &rec.surface.domain()) {
+                return Err(bad());
+            }
+            loops.push(LoopRecord::new(own));
+        }
+        let mut loops = loops.into_iter();
+        let kept = loops.next().ok_or_else(bad)?;
+        self.draft
+            .edit_face(face, |r| r.loops = vec![kept])
+            .ok_or_else(bad)?;
+        for l in loops {
+            let mut r = rec.clone();
+            r.loops = vec![l];
+            let id = self.draft.add_face(r)?;
+            self.draft.derive(id, Origin::Face(face))?;
+        }
+        Ok(())
     }
 
     /// A new face of the round, its one loop `uses`.
@@ -1023,14 +1478,7 @@ impl Work<'_, '_, '_> {
             let uv = curve.point(t);
             at.push((angle, [uv.x, uv.y]));
         }
-        at.sort_by(|p, q| p.0.total_cmp(&q.0));
-        let mut knots = vec![at.first().ok_or_else(bad)?.0];
-        knots.extend(at.iter().map(|p| p.0));
-        knots.push(at.last().ok_or_else(bad)?.0);
-        let knots = KnotVector::new(1, knots).map_err(|_| bad())?;
-        let points = at.iter().map(|p| p.1).collect();
-        let n = NurbsCurve::new(knots, points, None).map_err(|_| bad())?;
-        Ok(Curve2::Nurbs(Arc::new(n)))
+        seeded(at).ok_or_else(bad)
     }
 
     /// The use of the rim's edge `e` on its run's net, at `v = 1`: the edge's offset along the
@@ -2050,6 +2498,88 @@ fn on_rim(
         section: blend.section(),
         round: None,
     }))
+}
+
+/// The definition of a face the rim's ball rolls on its flat face and on the junction's round:
+/// the rim's round `of` with that round in the wall's place, its contact there by the rim's own
+/// parameter.
+fn on_ring(g: &Groove, of: &crate::MadeFace, at: &OnRingAt) -> Option<crate::MadeBlend> {
+    const STATIONS: u32 = 16;
+    let blend = of.blend.rolled()?;
+    let [a, b] = blend.supports().clone();
+    // the flat face's support is the one whose surface is flat along the axis there
+    let flat = |s: &Support| {
+        let n = s.surface().normal(Point2::ORIGIN, ABOVE);
+        matches!(s.analytic().unwrap_or(s.surface()), Surface::Plane(_))
+            && n.is_some_and(|n| Vec3::from(n).cross(at.flat.out).length() <= SAME_WAY)
+    };
+    let on_flat = match (flat(&a), flat(&b)) {
+        (true, false) => a,
+        (false, true) => b,
+        _ => return None,
+    };
+    let spine = blend.spine().single()?.clone();
+    let over = match (on_flat.rail(), &spine) {
+        (Curve2::Nurbs(n), _) => n.domain(),
+        (_, Curve::Nurbs(n)) => n.domain(),
+        _ => return None,
+    };
+    let offset = |s: f64| (spine.point(s) - g.centre).dot(at.flat.along);
+    let (lo, hi) = (over.min(), over.max());
+    let grows = offset(lo) < offset(hi);
+    // the rim's parameter at an offset, by halving: the offset runs one way along the rim
+    let place = |t: f64| {
+        let (mut p, mut q) = (lo, hi);
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let m = 0.5 * (p + q);
+            if (offset(m) < t) == grows {
+                p = m;
+            } else {
+                q = m;
+            }
+        }
+        0.5 * (p + q)
+    };
+    // the wall's seam may cut the rim: the part of the run on this piece of it
+    let ends = [offset(lo), offset(hi)];
+    let from = at.over.min().max(ends[0].min(ends[1]));
+    let to = at.over.max().min(ends[0].max(ends[1]));
+    if from >= to {
+        return None;
+    }
+    let stations = (0..=STATIONS).map(|k| {
+        let t = from + (to - from) * (f64::from(k) / f64::from(STATIONS));
+        let uv = at.rail.point(t);
+        (place(t), [uv.x, uv.y])
+    });
+    let rail = seeded(stations.collect())?;
+    // at the tube's outermost point, where the way out of the tube is the way from the axis
+    let n = Vec3::from(at.torus.normal(Point2::ORIGIN, ABOVE)?);
+    let p = at.torus.point(Point2::ORIGIN) - g.centre;
+    let side = if n.dot(p) > 0.0 {
+        Side::Front
+    } else {
+        Side::Back
+    };
+    let ring = Support::new(Arc::new(at.torus.clone()), side, rail);
+    Blend::new([ring, on_flat], spine, blend.size(), blend.section())
+        .ok()
+        .map(crate::MadeBlend::Rolled)
+}
+
+/// The most the normals of one flat face, read off two bodies, differ.
+const SAME_WAY: f64 = 1e-9;
+
+/// The curve through `at`, a parameter and a point each, linear between them.
+fn seeded(mut at: Vec<(f64, [f64; 2])>) -> Option<Curve2> {
+    at.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut knots = vec![at.first()?.0];
+    knots.extend(at.iter().map(|p| p.0));
+    knots.push(at.last()?.0);
+    let knots = KnotVector::new(1, knots).ok()?;
+    let points = at.iter().map(|p| p.1).collect();
+    let n = NurbsCurve::new(knots, points, None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(n)))
 }
 
 /// The definition of a face the ball rolls on the sphere and on the rim's round `face`, its

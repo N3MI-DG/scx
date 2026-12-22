@@ -19,6 +19,13 @@
 //! ball touches it where its centre is `r + l` from that curve, so the formulas are the same
 //! with `q` on it, `C = q + (r + l) u` and the contact at `q + l u`; `l = 0` is the sharp rim.
 //!
+//! **Where the rim gives way** (row `PF6364`, both rounds in one blend): the ball of the rim's
+//! round, radius `l` in the material, rolls on the junction's round where that has taken the
+//! wall, a torus with its tube's circle at `(c0, c1)` in `(rho, height)` and radius `r`. Its
+//! centre stays at `d - l` from the axis and is `l + r` from that circle, again the rim of a
+//! groove: `C = (d - l) n + t m + z a`, `(z - c1)^2 = (l + r)^2 - (rho - c0)^2`. Its feet are
+//! `C + l n` on the flat face and `C` moved `l` towards the circle on the torus ([`OnRing`]).
+//!
 //! **Net.** `u` is `t`, `v` the arc's own rational quadratic from `F` (`v = 0`) to `q`
 //! (`v = 1`). Along `u` each homogeneous control point `Q_j = (w_j P_j, w_j)` is its cubic
 //! Hermite interpolant between the span ends, as [`scx_surface::blend`]'s nets are.
@@ -99,7 +106,7 @@ pub(crate) struct OnRim {
 
 /// One station: the section's homogeneous control points, the ball's centre and direction and
 /// the rim's tangent, as series in the offset.
-struct Station<T: GnScalar> {
+pub(crate) struct Station<T: GnScalar> {
     points: [VSer<T>; 3],
     weight: Ser<T>,
     centre: VSer<T>,
@@ -111,11 +118,11 @@ struct Station<T: GnScalar> {
 #[derive(Clone, Debug)]
 pub(crate) struct RimNet {
     pub(crate) surface: Arc<NurbsSurface<3>>,
-    /// Its side `v = 0`, on the sphere.
+    /// Its side `v = 0`, on the sphere, or on the junction's round.
     pub(crate) rail: Arc<NurbsCurve<3>>,
-    /// Its side `v = 1`, on the rim or its round.
+    /// Its side `v = 1`, on the rim or its round, or on the flat face.
     pub(crate) crest: Arc<NurbsCurve<3>>,
-    /// Its sections at the run's two ends, from the sphere (0) to the rim (1).
+    /// Its sections at the run's two ends, from its rail (0) to its crest (1).
     pub(crate) ends: [Arc<NurbsCurve<3>>; 2],
     /// How far a point of it is at most from the exact round's of the same parameters.
     pub(crate) gap: f64,
@@ -127,7 +134,7 @@ pub(crate) struct RimNet {
 /// point.
 type Bezier = [[[f64; 4]; 4]; 3];
 
-struct Span {
+pub(crate) struct Span {
     a: f64,
     b: f64,
     rows: Bezier,
@@ -196,8 +203,9 @@ impl OnRim {
         }
         out
     }
+}
 
-    /// The station at offset `t`: exact to rounding in `f64`, an enclosure over `t` in [`Ivl`].
+impl Rolling for OnRim {
     fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>> {
         let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
         let (r, off, lead) = (T::of(self.r), T::of(self.flat.off), T::of(self.flat.lead));
@@ -245,14 +253,9 @@ impl OnRim {
         // its foot on the sphere, and the arc between
         let from = c.sub(&s, tr);
         let foot = s.add(&from.times(&exact(big / (big + r)), tr), tr);
-        // the unit directions from the centre to the foot and to the rim, added
-        let sum = from.times(&exact(T::of(-1.0) / (big + r)), tr).sub(&u, tr);
-        // |a + b|^2 = 2 (1 + a.b) = 4 w^2
-        let (twice, inverse) = root(&sum.dot(&sum, tr), tr)?;
-        let weight = twice.scale(half, tr);
-        let mid = c
-            .times(&weight, tr)
-            .add(&sum.times(&inverse.scale(r, tr), tr), tr);
+        let to_foot = from.times(&exact(T::of(-1.0) / (big + r)), tr);
+        let to_rim = u.times(&scalar(-1.0), tr);
+        let (mid, weight) = arc_middle(&c, [&to_foot, &to_rim], r, tr)?;
         Some(Station {
             points: [foot, mid, touch],
             weight,
@@ -262,31 +265,135 @@ impl OnRim {
         })
     }
 
-    /// The span `[a, b]`; `None` where a condition is not proved over it.
-    fn span(&self, a: f64, b: f64) -> Option<Span> {
-        let over = self.station::<Ivl>(Ivl::checked(a, b))?;
-        let coefficient = |v: &VSer<Ivl>, k: usize| {
-            let [x, y, z] = &v.a;
-            Vec3::new(x.at(k, 0), y.at(k, 0), z.at(k, 0))
-        };
-        // between the two normals: the ball never turns past the face's
+    /// Between the two normals: the ball never turns past the face's.
+    fn clear(&self, over: &Station<Ivl>, middle: &Station<Ivl>) -> bool {
         let n = self.flat.out.map(Ivl::from);
         let turned = |s: &Station<Ivl>| {
             coefficient(&s.to_ball, 0)
                 .cross(n)
                 .dot(coefficient(&s.tangent, 0))
         };
-        let middle = Ivl::from(0.5 * (a + b));
-        let at_middle = turned(&self.station::<Ivl>(middle)?);
-        let now = turned(&over);
-        let clear = (now.is_positive() && at_middle.is_positive())
-            || ((Ivl::from(0.0) - now).is_positive() && (Ivl::from(0.0) - at_middle).is_positive());
+        let (now, at_middle) = (turned(over), turned(middle));
+        (now.is_positive() && at_middle.is_positive())
+            || ((Ivl::from(0.0) - now).is_positive() && (Ivl::from(0.0) - at_middle).is_positive())
+    }
+
+    fn radius(&self) -> f64 {
+        self.r
+    }
+}
+
+/// The homogeneous middle control point of the arc of radius `r` about `c` between the unit
+/// directions `ends` from it, and its weight; `None` where they are not proved off opposite.
+fn arc_middle<T: GnScalar>(
+    c: &VSer<T>,
+    [a, b]: [&VSer<T>; 2],
+    r: T,
+    tr: Trunc,
+) -> Option<(VSer<T>, Ser<T>)> {
+    let sum = a.add(b, tr);
+    // |a + b|^2 = 2 (1 + a.b) = 4 w^2
+    let (twice, inverse) = root(&sum.dot(&sum, tr), tr)?;
+    let weight = twice.scale(T::of(0.5), tr);
+    let mid = c
+        .times(&weight, tr)
+        .add(&sum.times(&inverse.scale(r, tr), tr), tr);
+    Some((mid, weight))
+}
+
+fn coefficient(v: &VSer<Ivl>, k: usize) -> Vec3<Ivl> {
+    let [x, y, z] = &v.a;
+    Vec3::new(x.at(k, 0), y.at(k, 0), z.at(k, 0))
+}
+
+/// The ball of a rim's round rolling on its flat face and on the junction's round, a torus
+/// about the groove's axis (module docs).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OnRing {
+    pub(crate) flat: Flat,
+    pub(crate) axis: Vec3,
+    /// The torus's tube circle, `(rho, height)` from the groove's centre, and its radius.
+    pub(crate) circle: [f64; 2],
+    pub(crate) r: f64,
+    /// The rim's side of the groove along the axis: 1 or -1.
+    pub(crate) up: f64,
+}
+
+impl Rolling for OnRing {
+    fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>> {
+        let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
+        let (l, off) = (T::of(self.flat.lead), T::of(self.flat.off));
+        let reach = l + T::of(self.r);
+        let [c0, c1] = self.circle.map(T::of);
+        let mut x = Ser::constant(t);
+        x.set(1, 0, T::of(1.0));
+        let rho2 = x.mul(&x, long).add(&exact(off * off), long);
+        let (rho, inverse) = root(&rho2, long)?;
+        let h = rho.sub(&exact(c0), long);
+        let z2 = exact(reach * reach).sub(&h.mul(&h, long), long);
+        let (z, _) = root(&z2, long)?;
+        let z = z.scale(T::of(self.up), long);
+        let flat = vector(self.flat.out)
+            .times(&exact(off), long)
+            .add(&vector(self.flat.along).times(&x, long), long);
+        let up = vector(self.axis);
+        let c = flat.add(&up.times(&z.add(&exact(c1), long), long), long);
+        let [cx, cy, cz] = &c.a;
+        let tangent = VSer {
+            a: [rate(cx, tr), rate(cy, tr), rate(cz, tr)],
+        };
+        // from the tube's circle to the centre, in the half plane through the axis
+        let from = flat
+            .times(&inverse.mul(&h, long), long)
+            .add(&up.times(&z, long), long);
+        let to_ring = from.times(&exact(T::of(-1.0) / reach), tr);
+        let to_flat = vector(self.flat.out);
+        let (mid, weight) = arc_middle(&c, [&to_ring, &to_flat], l, tr)?;
+        Some(Station {
+            points: [
+                c.add(&to_ring.times(&exact(l), tr), tr),
+                mid,
+                c.add(&to_flat.times(&exact(l), tr), tr),
+            ],
+            weight,
+            centre: c,
+            to_ball: to_ring,
+            tangent,
+        })
+    }
+
+    /// Its feet are where its centre's offsets from the two surfaces are, on every branch.
+    fn clear(&self, _: &Station<Ivl>, _: &Station<Ivl>) -> bool {
+        true
+    }
+
+    fn radius(&self) -> f64 {
+        self.flat.lead
+    }
+}
+
+/// A ball rolling over offsets along a flat face, and the net its arcs sweep.
+pub(crate) trait Rolling {
+    /// The station at offset `t`: exact to rounding in `f64`, an enclosure over `t` in [`Ivl`].
+    fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>>;
+
+    /// Whether the ball touches where it is meant to all over a span, by the station over it
+    /// and the one at its middle.
+    fn clear(&self, over: &Station<Ivl>, middle: &Station<Ivl>) -> bool;
+
+    /// The ball's radius.
+    fn radius(&self) -> f64;
+
+    /// The span `[a, b]`; `None` where a condition is not proved over it.
+    fn span(&self, a: f64, b: f64) -> Option<Span> {
+        let over = self.station::<Ivl>(Ivl::checked(a, b))?;
+        let middle = self.station::<Ivl>(Ivl::from(0.5 * (a + b)))?;
         // no fold: |C''| r < |C'|^2
         let (c1, c2) = (coefficient(&over.centre, 1), coefficient(&over.centre, 2));
-        let r = Ivl::from(self.r);
+        let r = Ivl::from(self.radius());
         let bend = c2.dot(c2) * Ivl::from(4.0) * r * r;
         let run = c1.dot(c1);
-        if !clear || !(run * run - bend).is_positive() {
+        if !self.clear(&over, &middle) || !(run * run - bend).is_positive() {
             return None;
         }
         let h = Ivl::from(b) - Ivl::from(a);
@@ -339,8 +446,8 @@ impl OnRim {
         }
         // the exact round's points lie within the ball's reach of its centre
         let c = coefficient(&over.centre, 0);
-        let reach =
-            reach.max(scx_num::interval::norm3_upper([c.x.mag(), c.y.mag(), c.z.mag()]) + self.r);
+        let reach = reach
+            .max(scx_num::interval::norm3_upper([c.x.mag(), c.y.mag(), c.z.mag()]) + self.radius());
         let gap = (far + reach * off) / least * (1.0 + 16.0 * f64::EPSILON);
         let q1 = coefficient(over.points.last()?, 1);
         let speed = scx_num::interval::norm3_upper([q1.x.mag(), q1.y.mag(), q1.z.mag()]);
@@ -360,7 +467,7 @@ impl OnRim {
     /// # Errors
     ///
     /// [`InsertError::Exhausted`], [`InsertError::Stopped`].
-    pub(crate) fn net(
+    fn net(
         &self,
         origin: Point3,
         run: Extent1d,
@@ -580,6 +687,53 @@ mod tests {
             &Stop::new(),
         );
         assert!(matches!(made, Ok(None)), "{made:?}");
+    }
+
+    /// The rim's ball, 1, on the junction's round 1 (its circle at `(10.375, sqrt(121 -
+    /// 10.375^2))`): both feet at the ball's radius from its centre, one on the flat face, the
+    /// other on the torus, and the net on the ball between.
+    #[test]
+    fn a_rims_ball_on_a_ring_touches_the_ring_and_the_flat() {
+        let c0 = 10.375_f64;
+        let c1 = (121.0 - c0 * c0).sqrt();
+        let on = OnRing {
+            flat: Flat {
+                off: 9.0,
+                lead: 1.0,
+                face: FaceId::from_raw(0),
+                wall: [12.0, 5.0],
+                out: Vec3::X,
+                along: Vec3::Y,
+            },
+            axis: Vec3::Z,
+            circle: [c0, c1],
+            r: 1.0,
+            up: 1.0,
+        };
+        let run = Extent1d::new(-3.2, 3.2).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let n = on
+            .net(Point3::ORIGIN, run, 2.5e-6, &mut budget, &stop)
+            .unwrap()
+            .unwrap();
+        for i in 0..=100 {
+            let t = -3.2 + 6.4 * f64::from(i) / 100.0;
+            let c = value(&on.station::<f64>(t).unwrap().centre, 0);
+            let at = |v: f64| {
+                let p = n.surface.point([t, v], [scx_nurbs::Approach::Above; 2]);
+                let p = p.unwrap();
+                Vec3::new(p[0], p[1], p[2])
+            };
+            for j in 0..=8 {
+                let off = (at(f64::from(j) / 8.0) - c).length() - 1.0;
+                assert!(off.abs() <= n.gap, "{t} {j}: {off} past {}", n.gap);
+            }
+            let (ring, flat) = (at(0.0), at(1.0));
+            let tube = (ring.x * ring.x + ring.y * ring.y).sqrt() - c0;
+            let tube = (tube * tube + (ring.z - c1) * (ring.z - c1)).sqrt();
+            assert!((tube - 1.0).abs() <= n.gap, "{t}: {tube}");
+            assert!((flat.x - 10.0).abs() <= n.gap && (flat.y - t).abs() <= n.gap);
+        }
     }
 
     /// The enclosure holds the exact square of a distance one bit off a round number, whose
