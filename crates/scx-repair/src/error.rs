@@ -164,7 +164,7 @@ pub enum PatchCause {
         /// The allowance asked.
         within: Length,
     },
-    /// A matched G2 fill ([`crate::Fill::Matched`]) leaves a hole edge farther from its
+    /// A fill (any but a plane or a support) leaves a hole edge farther from its
     /// surface than the fill's own tolerance (the pin's `face_tolerance`), by the pcurve
     /// writer's certified bound.
     OffFill {
