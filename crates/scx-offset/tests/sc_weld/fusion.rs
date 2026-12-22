@@ -10,16 +10,16 @@ use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::Brep;
 use scx_make::{Turn, revolve};
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_planar::{Region, Segment, Sense};
 
-use super::{cap, line, turn};
+use super::{cap, line};
 use crate::sc_b12::{extrude_in, frame, near, p2, reach_box, sound, vol, with_cx};
 
 /// The sheets, meeting at z = 0, and the weld's width.
 const T1: f64 = 1.0;
 const T2: f64 = 1.5;
 const W: f64 = 3.0;
-const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// One body's section across the path.
 #[derive(Clone, Copy, Debug)]
@@ -143,11 +143,23 @@ struct Path {
     arc: Option<([f64; 2], [f64; 2], f64, f64)>,
 }
 
+/// The section in `f` revolved about its y axis.
+fn swung(f: &Frame, section: Vec<Segment>, turn: Turn) -> Brep {
+    with_cx(|cx| {
+        let region = Region::new(section, Vec::new(), cx.doc.resolution()).unwrap();
+        revolve(&region, f, turn, cx).unwrap().body
+    })
+}
+
 fn drawn(piece: Piece, path: &Path) -> Brep {
     let mut bodies: Vec<Brep> = path
         .joints
         .iter()
-        .map(|&[x, y]| turn([x, y, 0.0], UP, piece.section(0.0, false)))
+        .map(|&[x, y]| {
+            // turned from +x, as SolidCraft turns it
+            let f = frame([x, y, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            swung(&f, piece.section(0.0, false), Turn::Full)
+        })
         .collect();
     for &[a, b] in &path.legs {
         let d = [b[0] - a[0], b[1] - a[1]];
@@ -159,13 +171,8 @@ fn drawn(piece: Piece, path: &Path) -> Brep {
     }
     if let Some((c, x, radius, to)) = path.arc {
         let f = frame([c[0], c[1], 0.0], [x[1], -x[0], 0.0], [x[0], x[1], 0.0]);
-        bodies.push(with_cx(|cx| {
-            let outline = piece.section(radius, true);
-            let region = Region::new(outline, Vec::new(), cx.doc.resolution()).unwrap();
-            revolve(&region, &f, Turn::Partial { from: 0.0, to }, cx)
-                .unwrap()
-                .body
-        }));
+        let partial = Turn::Partial { from: 0.0, to };
+        bodies.push(swung(&f, piece.section(radius, true), partial));
     }
     let (first, rest) = bodies.split_first().unwrap();
     let rest: Vec<&Brep> = rest.iter().collect();

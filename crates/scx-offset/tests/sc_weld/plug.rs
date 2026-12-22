@@ -12,7 +12,7 @@ use scx_stitch::{Want, stitch};
 
 use super::{cap, line, turn};
 use crate::sc_b12::{
-    all_faces, at, block, circle, cut, extrude_xy, face_at, faces_at, mm, near, p2, patch_in,
+    all_faces, block, circle, cut, extrude_xy, face_at, faces_at, frame, mm, near, p2, patch_in,
     polygon, reach_box, sound, vol, with_cx,
 };
 
@@ -64,9 +64,16 @@ fn filled(top: &Brep, walls: &[[f64; 3]], low: Vec<Segment>, high: Vec<Segment>)
         .unwrap()
         .done
         .body;
+    // SolidCraft caps the hole on its own edges: a circle about z starts where a turned wall's
+    // seam meets it, on +y, so the sewn rim is one edge
+    let start = if low.len() == 1 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
     let caps = [
-        patch_in(&at([0.0; 3]), low, Vec::new()),
-        patch_in(&at([0.0, 0.0, T]), high, Vec::new()),
+        patch_in(&frame([0.0; 3], UP, start), low, Vec::new()),
+        patch_in(&frame([0.0, 0.0, T], UP, start), high, Vec::new()),
     ];
     let sheets = [&walls, &caps[0], &caps[1]];
     with_cx(|cx| stitch(&sheets, Want::Solid, cx))
