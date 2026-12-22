@@ -690,3 +690,76 @@ fn balls_a_little_apart_under_sample_read_the_circles_gaps_at_samples() {
         assert_eq!(counts[0], counts[1], "{op:?}: Prove and Sample counts");
     }
 }
+
+/// Two balls sunk into each other by the resolution, or a little more, a seam or a pole of either in
+/// the lens or away from it (PF6889). The balls cross in a circle of radius 7e-3, and nothing of
+/// one lies on the other between: the seam read as lying there gave the lens an edge of four fins,
+/// and the pole was refused. The pin was not asked.
+#[test]
+fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let ball = |x: f64, z: [f64; 3], turn: [f64; 3]| {
+        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), v(z), v(turn)).unwrap();
+        sphere(&at, Length::from_mm(R), &doc).unwrap().body
+    };
+    let (up, along) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let placed = [
+        (up, [1.0, 0.0, 0.0]),
+        (up, [-1.0, 0.0, 0.0]),
+        (up, [0.6, 0.8, 0.0]),
+        (along, [0.0, 1.0, 0.0]),
+        ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
+    ];
+    let mut bad = Vec::new();
+    for depth in [1e-5, 1.01e-5, 1.5e-5] {
+        let d = 2.0 * R - depth;
+        for (i, p) in placed.iter().enumerate() {
+            for (j, q) in placed.iter().enumerate() {
+                let (a, b) = (ball(0.0, p.0, p.1), ball(d, q.0, q.1));
+                for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                    let (settings, mut scratch, stop) =
+                        (Settings::new(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let tag = format!("{depth:e} {i} {j} {op:?}");
+                    let done = match boolean(&a, &b, op, &mut cx) {
+                        Ok(done) => done.body,
+                        Err(e) => {
+                            bad.push(format!("{tag}: {}", e.name()));
+                            continue;
+                        }
+                    };
+                    if let Err(e) = scx_check::contract(&done, &mut cx, Contacts::Refused) {
+                        bad.push(format!("{tag}: {e:?}"));
+                        continue;
+                    }
+                    let got = scx_mass::volume(
+                        &done,
+                        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap()
+                    .value;
+                    // the lens is 7.9e-10 at 1e-5, under the rounding of a whole ball's volume
+                    let within = if op == BooleanOp::Intersect {
+                        want(op, d) * 1e-6
+                    } else {
+                        1e-10
+                    };
+                    if (got - want(op, d)).abs() > within
+                        || done.regions().filter(|r| r.is_solid()).count() != 1
+                    {
+                        bad.push(format!("{tag}: {got} against {}", want(op, d)));
+                    }
+                    let full = scx_check::check(&done, &mut cx, scx_check::Scope::Full).unwrap();
+                    if !full.list.is_empty() || (depth > 1e-5 && !full.is_clean()) {
+                        bad.push(format!("{tag}: {full:?}").chars().take(300).collect());
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}

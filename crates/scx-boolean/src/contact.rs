@@ -2443,6 +2443,11 @@ fn pole_apart(
     if p.distance(at) > reach {
         return Ok(false);
     }
+    if let Surface::Sphere(s) = other.surface()
+        && balls_cross_away(k, s, p, reach)
+    {
+        return Ok(true);
+    }
     let Some(ng) = other.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(false);
     };
@@ -2501,6 +2506,31 @@ fn pole_apart(
     };
     let q = c + *dir * r;
     near_face(other, side.other(), q, reach, budget, stop)
+}
+
+/// Whether the balls `k` and `s` cross in one circle farther than `reach` from the point `p` of `k`,
+/// their lens (or the crescent one leaves of the other) no thinner than `reach` to the rounding of
+/// their places: one thinner is a touch, and `p` in it a point of that. The two spheres meet on that
+/// circle alone, so `p` is on `k` and not on `s`, however near: at the middle of a lens exactly the
+/// resolution deep a pole stands that far from the other ball, its normal the ball's own, where the
+/// reading by tilt and bend ([`pole_apart`]) proves nothing (PF6889).
+fn balls_cross_away(k: &Sphere, s: &Sphere, p: Point3, reach: f64) -> bool {
+    let (c, o) = (k.frame().origin(), s.frame().origin());
+    let (r, q, d) = (k.radius().mm(), s.radius().mm(), c.distance(o));
+    let Some(axis) = (o - c).normalized() else {
+        return false;
+    };
+    let slack = rounding_of_copies(size_of(&[p, c, o])).mm();
+    if (r + q - d).min(d - (r - q).abs()) < reach - slack {
+        return false;
+    }
+    // the circle: `x` along the axis from `k`'s centre, its radius `y`
+    let x = (d * d + (r - q) * (r + q)) / (2.0 * d);
+    let y = ((r - x) * (r + x)).max(0.0).sqrt();
+    let w = p - c;
+    let along = w.dot(*axis);
+    let square = (w - *axis * along).length();
+    fmath::hypot(along - x, square - y) > reach + slack
 }
 
 /// The sphere `v` is a pole of, and its point: a collapsed edge ends there and every face
