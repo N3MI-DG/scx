@@ -146128,3 +146128,11 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   plain lens), the full check may leave their touch open (`Unresolved`, about 1e-5 across): row PF6800. The test allows
   that pair, by face, and nothing else. The star's two walls at the pole come out clean in both modes.
 - sampled: none. retries: none. slow-downs: none known (these cases were refused); not measured.
+
+## PF6916 as built (12-22): a skin round a smooth closed path is cut where the pin's runs meet
+
+- In Sample a plain sweep round a smooth closed path made one skin for the whole loop; round a closed stadium of cubics its volume was
+  1.1e-5 off and its wall up to 3.0e-3 mm, with a clean Full check. It is now cut where the path's straight and curved runs meet, as an
+  open path is: 16 faces, the pin's count. Prove keeps its 4 faces, within 7.4e-5 mm.
+- Cost (M instructions, square 2.4 round the stadium): Sample 1727 to 2638, Prove 2647 to 2648, pin 1094 and 1386. Open sweeps are
+  unchanged. The gap to the pin is row PF7017.
