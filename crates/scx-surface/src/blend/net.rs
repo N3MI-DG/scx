@@ -2508,10 +2508,25 @@ fn span_solved(
         breaks::carried(homes, breaks::homes(blend, at), e.root, one)
             .is_some_and(|(root, _)| breaks::within(root, ov.region))
     });
+    let got = station_solved(blend, ts, Approach::Above, x, &ov, K);
+    if station::LOOK.load(core::sync::atomic::Ordering::Relaxed) < 60 {
+        eprintln!(
+            "LOOK span {:?} {:?} on_branch {on_branch} series {} root {:?} region {:?}",
+            ts.lo,
+            ts.hi,
+            got.is_some(),
+            ov.root.map(|i| [i.lo, i.hi]),
+            ov.region.map(|i| [i.lo, i.hi])
+        );
+        eprintln!(
+            "LOOK  columns {:?}",
+            ov.columns.map(|c| c.map(|i| [i.lo, i.hi]))
+        );
+    }
     if !on_branch {
         return Err(Cert::Over(f64::INFINITY));
     }
-    station_solved(blend, ts, Approach::Above, x, &ov, K).ok_or(Cert::Over(f64::INFINITY))
+    got.ok_or(Cert::Over(f64::INFINITY))
 }
 
 /// An interval holding the equal-area weight of the Gⁿ section of order `n` (the pin's
@@ -4057,9 +4072,13 @@ fn finish(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<BlendNet, NetError> {
+    station::LOOK.store(0, core::sync::atomic::Ordering::Relaxed);
+    eprintln!("LOOK blend {:?}", blend.supports());
+    eprintln!("LOOK spine {:?}", blend.spine());
     let done = decide(
         blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
     )?;
+    eprintln!("LOOK spans {}", done.len());
     build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
 }
 

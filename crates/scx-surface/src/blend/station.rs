@@ -995,6 +995,8 @@ pub(super) fn over_met(blend: &Blend, ts: Ivl, side: Approach, x: [f64; 4]) -> R
     over_met_on(blend, ts, side, x, OFF_LINES)
 }
 
+pub(super) static LOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 /// [`over_met`] with the feet on `lines` read on their sides ([`homes_on`]).
 pub(super) fn over_met_on(
     blend: &Blend,
@@ -1007,13 +1009,32 @@ pub(super) fn over_met_on(
     let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
+    let look = LOOK.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 60;
     let proof = krawczyk_region(
         x,
         c_inv,
         |y| Ok(value(y)?.map(|v| v.f)),
         |y| Ok(value(y)?.map(|v| v.columns)),
-    )?
-    .ok_or(Miss::NoBox)?;
+    )?;
+    if look && ts.hi > ts.lo {
+        eprintln!(
+            "LOOK over ts {:?} {:?} x {x:?} ok {}",
+            ts.lo,
+            ts.hi,
+            proof.is_some()
+        );
+        if proof.is_none() {
+            eprintln!("LOOK  c_inv {c_inv:?}");
+            if let Ok(Some(v)) = value(x.map(Ivl::from)) {
+                eprintln!("LOOK  f {:?}", v.f.map(|i| [i.lo, i.hi]));
+                eprintln!(
+                    "LOOK  columns {:?}",
+                    v.columns.map(|c| c.map(|i| [i.lo, i.hi]))
+                );
+            }
+        }
+    }
+    let proof = proof.ok_or(Miss::NoBox)?;
     let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
     Ok(Over {
         root: proof.root,
