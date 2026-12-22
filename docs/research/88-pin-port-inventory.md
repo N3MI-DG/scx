@@ -146002,6 +146002,13 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   (`stopped_at_axis`), and its walls, rims and caps are read from the shorter arc; run on, its wall would have a pole
   inside it and its radius turned about beyond. The part left out must lie within the zone of the end. On a steep arc it
   need not (tip 8e-6 past the axis, the circle meeting it 8e-5 away): refused `TightArc`, naming the reach.
+- One circle per arc (12-22, star-sweep-3). An arc's two ends may differ in their distance from its centre by up to the
+  region's resolution; the circle is of their mean. It was read again from the stopped arc, whose ends have another mean,
+  and the wall's generator passed the axis inside the wall by 3e-7 (tip 1e-6 past the axis or on it, far point 8e-6 off).
+  Now `Lp::circles` holds the circle and the interval kept of it, chosen once, and the walls, rims and caps read that.
+  Whether an end is past the axis is read on the circle, so an end given on the axis may be drawn back too.
+  `Spindle::overshoot` then checks the generator's own end: past the axis by more than its rounding, or farther than the
+  zone from the vertex, is refused `TightArc`. Test: `an_arc_with_unequal_ends_keeps_one_circle_to_the_axis`.
 - Still refused: a vertex turning in place farther than the zone from the axis on such a circle (`TightArc`, PF3346), an
   arc in a section that is not rigid (`SpindleTorus`).
 - A wall snapped to the horn torus (`Snaps`) is snapped only where its circle passes the axis by at most the zone.

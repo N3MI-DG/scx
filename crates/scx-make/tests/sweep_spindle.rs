@@ -98,10 +98,24 @@ fn assert_faces(b: &Brep, doc: Document, counts: [usize; 2], want: f64) {
 fn assert_faces_open_at(
     b: &Brep,
     doc: Document,
-    [faces, walls]: [usize; 2],
+    counts: [usize; 2],
     want: f64,
     pole: Option<Point3>,
 ) {
+    let volume = checked_volume(b, doc, counts, pole);
+    assert!(
+        (volume - want).abs() <= (1e-9 * want).min(1e-6),
+        "volume {volume} vs {want}"
+    );
+}
+
+/// [`assert_faces_open_at`] but for the volume, which it returns.
+fn checked_volume(
+    b: &Brep,
+    doc: Document,
+    [faces, walls]: [usize; 2],
+    pole: Option<Point3>,
+) -> f64 {
     let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     // Nothing undecided (PF1620): the revolution's rims are certified on its definition
     // (the rails its parallels, the rims its generator's arcs) and its crossings asked of
@@ -131,19 +145,46 @@ fn assert_faces_open_at(
         .count();
     assert_eq!(procedural, walls);
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
-    let m = mass(
+    mass(
         b,
         &spec,
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap();
-    assert!(
-        (m.volume - want).abs() <= (1e-9 * want).min(1e-6),
-        "volume {} vs {want}",
-        m.volume
-    );
+    .unwrap()
+    .volume
+}
+
+/// The signed distance from the axis (positive on the path's side) of each revolution wall's
+/// own generator, at its end nearer the axis: the wall's points in the start section, whose
+/// plane is `y = 0`. None may lie past the axis anywhere on it, to rounding.
+fn generator_tips(b: &Brep) -> Vec<f64> {
+    b.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => Some(p),
+            _ => None,
+        })
+        .map(|p| {
+            let d = p.domain();
+            let scx_num::domain::ParamDomain::Bounded(v) = d.v else {
+                panic!("{d:?}")
+            };
+            let (lo, hi) = (v.min(), v.max());
+            let xs: Vec<f64> = (0..=256)
+                .map(|i| {
+                    let s = f64::from(i) / 256.0;
+                    let at = p.point(q(0.0, lo + s * (hi - lo)));
+                    assert!(at.y.abs() < 1e-12, "{at:?}");
+                    at.x
+                })
+                .collect();
+            for x in &xs {
+                assert!(*x > -1e-13, "the generator passes the axis: {x}");
+            }
+            xs[0].min(xs[256])
+        })
+        .collect()
 }
 
 /// The two walls that close to the vertex at `pole`: its faces but the flat ends.
@@ -337,6 +378,9 @@ fn an_arc_ending_a_hair_past_the_axis_stops_at_it() {
             }
         }
         assert_eq!(ends, 4, "{c} {a}");
+        for x in generator_tips(&b) {
+            assert!((x - a.max(0.0)).abs() < 1e-13, "{c} {a}: {x}");
+        }
     }
     let e = try_turned(lens(1.8, -8e-6), FRAC_PI_2, doc).unwrap_err();
     assert!(
@@ -347,4 +391,43 @@ fn an_arc_ending_a_hair_past_the_axis_stops_at_it() {
         ),
         "{e:?}"
     );
+}
+
+/// The same lens with its far point `off` its place, so each arc's two ends differ in their
+/// distance from its centre, `R1` at the tip and `R2` at the far point, by 3.1e-6 (PF6370, t2's
+/// second review). An arc has one circle, of their mean `R`, in its wall, its rims and the
+/// caps, also once it is stopped at the axis: read again from the shorter arc its radius would
+/// be another, and the wall's generator pass the axis inside the wall by 3e-7. The generator's
+/// own end, signed: on the axis where the circle is past it at the tip, though the tip itself
+/// may be on it (`a = 0`), and `(R1 - R) 18 / R1` short of it where the circle is.
+#[test]
+fn an_arc_with_unequal_ends_keeps_one_circle_to_the_axis() {
+    let doc = Document::default();
+    let c = 43.2;
+    for (a, off) in [(-1e-6, 8e-6), (0.0, 8e-6), (0.0, -8e-6)] {
+        let (tip, far) = (q(a - PATH_R, 0.0), q(a + PATH_R + off, 0.0));
+        let outer = vec![
+            Segment::arc(q(a, c), tip, far, Sense::Forward),
+            Segment::arc(q(a, -c), far, tip, Sense::Forward),
+        ];
+        let b = turned(outer.clone(), FRAC_PI_2, doc);
+        let (r1, r2) = (fmath::hypot(18.0, c), fmath::hypot(18.0 + off, c));
+        let short = (r1 - 0.5 * (r1 + r2)) * 18.0 / r1;
+        let tips = generator_tips(&b);
+        assert_eq!(tips.len(), 2);
+        for x in tips {
+            assert!((x - (a + short).max(0.0)).abs() < 1e-12, "{a} {off}: {x}");
+        }
+        let pole = b
+            .vertices()
+            .map(scx_brep::Vertex::point)
+            .find(|p| fmath::hypot(p.x, p.y) < 1e-6);
+        assert!(pole.is_some(), "{a} {off}: no vertex on the axis");
+        let volume = checked_volume(&b, doc, [4, 2], pole);
+        // the circle is `|r1 - r2| / 2` from either end's, so the section's first moment is
+        // known to that times each arc's length (under 40) and its reach from the axis
+        let want = FRAC_PI_2 * moment_of(&outer);
+        let known = FRAC_PI_2 * 2.0 * 0.5 * (r1 - r2).abs() * 40.0 * 36.1;
+        assert!((volume - want).abs() <= known, "{a} {off}: {volume} {want}");
+    }
 }
