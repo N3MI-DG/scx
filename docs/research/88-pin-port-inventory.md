@@ -141789,3 +141789,14 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF6525 as checked (2026-12-22): `offset_loop` at a sharp corner of an arc and a line
+
+- The pin (54472e42f5) refuses the same input. `build.rs::offset_loop` moves walls, and passes no corner mode to
+  `offset_segments`; its test `a_section_of_an_arc_meeting_a_line_at_a_corner_meets_where_circle_and_line_cross` asserts
+  the refusal for the half disc moved by 1. `moved_corner` is reached only from `section_loop`, the sections its check of
+  a drafted face's holes reads. `scx_planar::offset_loop` refuses with `ArcAtCorner`: the same answer, nothing to port.
+- `section_loop` -> `scx_planar::offset` with `Offset::section`, replaced: exact sections under the three corner rules
+  (`half_disc_outward_corner_rules`), which `scx_taper::extrude` builds holes with too.
+- tests: scx-taper `a_half_disc_with_a_square_hole_is_its_outline_less_the_hole`, the pin's #32786 case under each rule.
+  sampled: none. retries: none. slow-downs: none.
