@@ -5750,21 +5750,11 @@ fn blend_turned(
                 },
             )
         }
-        // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
-        // PF1375): refused naming the largest size whose rails stay on their faces, as the
-        // pin's `note_fit_on_its_faces` names it, else as it is
-        // (a chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
-        // judgement that routes it into the wall, row PF5612: kept as it is)
+        // a chamfer's rail into the material beyond a wall under [`WallFoot::Stop`]: no refusal
+        // of its size but the judgement that routes it into the wall (row PF5612), kept as it is
         Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts).is_some() => {
             Err(e)
         }
-        Err(e @ InsertError::IntoMaterial { .. }) => Err(
-            match faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)) {
-                Ok(Some(refused)) => refused,
-                Ok(None) => e,
-                Err(stopped) => stopped,
-            },
-        ),
         // a ball off the face it keeps where no asked edge rolls over (an L bracket's inside
         // bend past both its sharp-edged faces, PF3037): the pin's `RailLeavesFace`, named by
         // every edge's fit on its faces (`note_fit_on_its_faces`); a rolled one as above
@@ -5785,7 +5775,8 @@ fn blend_turned(
         // crosses another edge of its support partway along (row `PF4241`, the pin's
         // `RailLeavesFace`) the same way; and a station along the edge that does not settle (row
         // PF5557: a screw blade's round past where its bore rail reaches the far edge, the
-        // pin's fit named on a failed blend)
+        // pin's fit named on a failed blend); and any other rail into the material beyond a wall
+        // (the pin's `RoundIntoMaterial`, PF1375), named by `note_fit_on_its_faces`
         Err(
             e @ (InsertError::Plan(PlanError::Trace {
                 cause: crate::TraceError::RollOn { .. } | crate::TraceError::Station { .. },
@@ -5795,7 +5786,8 @@ fn blend_turned(
                 cause: GeomError::MidRun { .. },
                 ..
             }
-            | InsertError::LeavesFace { .. }),
+            | InsertError::LeavesFace { .. }
+            | InsertError::IntoMaterial { .. }),
         ) => Err(
             match faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)) {
                 Ok(Some(refused)) => refused,
@@ -6327,6 +6319,8 @@ fn faces_fit_bounded(
 /// ([`FitScope::CutUnder`]), but where nothing else names a size the wall that stopped the
 /// refused rail does: the rail was not cut under it (row PF4948: a chamfer of two edges beside a
 /// wall, one past a ridge). Both are read in the one search.
+// perf: the walls that stopped the rail are sized though another bound may name the size: up to
+// 8.8M instructions on the windows of row PF4948 at 3.2 (31.1M -> 39.7M, 90.3M -> 99.1M)
 fn faces_fit_on(
     body: &Brep,
     asks: &[BlendAsk],

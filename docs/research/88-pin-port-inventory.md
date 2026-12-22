@@ -148161,19 +148161,28 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
 - Left: slope 0 under `Stop` is row PF6617.
 - retries: none. sampled: none. slow-downs: where an end that runs out has no route, its section and side edge are read
   (`// perf:` in `once`); a refusal there costs one more plan and the fit's search.
-- Cost (op only, release, one core, M instructions, Sample / Prove, pin 4ea5c83307 beside it; the pin's chamfers are `CutUnder`):
+- Cost (op only, release, one core, M instructions, Sample / Prove; main b48209d3e6 and here on the same base and machine, pin
+  4ea5c83307 beside them; the pin's chamfers are `CutUnder`):
 
-  | case (slope, corners at 2.6) | main 90597165b5 | here | pin |
+  | case (slope, corners at 2.6) | main | here | pin |
   |---|---|---|---|
   | 0.2, 2.59, builds in both | 2.8 / 4.2 | 2.8 / 4.2 | 84.9 |
-  | 0.2, 2.99, `CutUnder`, main refuses | 1.9 / 3.2 | 19.8 / 20.4 | 110.2 |
-  | 0.2, 3.0, `CutUnder`, main refuses | 19.8 / 34.7 | 39.1 / 53.3 | 182.2, refuses |
-  | 0.2, 3.00001, `CutUnder`, refused, the size now built and named | 13.6 / 12.9 | 30.6 / 30.4 | |
-  | 0.2, 5, `Stop`, refused, the size now built and named | 15.1 / 15.8 | 43.8 / 42.8 | 164.1 |
-  | 0, 3.2, `CutUnder`, refused in both | 21.3 / 22.1 | 31.1 / 31.1 | 147.6 |
-  | -0.2, 3.2, `CutUnder`, refused in both | 81.1 / 74.4 | 90.3 / 82.8 | 147.9 |
-  | tube, 2.9, `CutUnder`, main refuses | 3.4 / 5.3 | 40.4 / 40.0 | 510.5 |
-  | tube, 2.9, `Stop`, main refuses | 3.4 / 5.3 | 87.8 / 53.7 | |
-  | tube, 3.2, `Stop`, refused, the size now built and named | 28.3 / 27.6 | 115.4 / 78.3 | 724.3 |
+  | 0.2, 2.99, `CutUnder`, main refuses | 1.9 / 3.3 | 19.9 / 20.5 | 110.2 |
+  | 0.2, 3.0, `CutUnder`, main refuses | 19.8 / 34.8 | 39.3 / 53.4 | 182.2, refuses |
+  | 0.2, 3.00001, `CutUnder`, refused, the size now built and named | 13.9 / 13.1 | 33.9 / 33.8 | |
+  | 0.2, 5, `Stop`, refused, the size now built and named | 15.4 / 16.1 | 44.5 / 43.5 | 164.1 |
+  | 0, 3.2, `CutUnder`, refused in both | 21.6 / 22.4 | 39.7 / 39.7 | 147.6 |
+  | -0.2, 3.2, `CutUnder`, refused in both | 81.9 / 75.2 | 99.1 / 91.7 | 147.9 |
+  | tube, 2.9, `CutUnder`, main refuses | 3.4 / 5.3 | 40.5 / 40.1 | 510.5 |
+  | tube, 2.9, `Stop`, main refuses | 3.4 / 5.3 | 87.9 / 53.8 | |
+  | tube, 3.2, `Stop`, refused, the size now built and named | 28.1 / 27.4 | 115.9 / 78.8 | 724.3 |
+  | a plain block, 2, builds in both | 2.3 / 3.3 | 2.3 / 3.3 | |
+  | two edges past a ridge beside a wall, 2, `CutUnder`, refused naming 1.49 in both | 29.9 / 33.6 | 29.9 / 33.6 | |
+  | the same, 3 | 30.0 / 33.8 | 30.1 / 33.8 | |
+  | a chamfer cut under a wall and one by a rod, 3, refused naming no size in both | 23.0 / 44.1 | 23.0 / 44.1 | |
+  | a closed bore inside the edge, 3, refused naming no size in both | 17.4 / 18.6 | 17.4 / 18.6 | |
 
-  The tube under `Stop` took 54.4 (2.9) and 81.6 (3.2) before #259 (row PF7016). The refusals cost 1.1 to 4.1 times main: the size they name is now one that builds, and is built once to show it.
+  The tube under `Stop` took 54.4 (2.9) and 81.6 (3.2) before #259 (row PF7016). A refusal of these windows costs 1.2 to 4.1 times
+  main: the size it names is one that builds, and is built once to show it. Any other refusal costs what it did.
+  Sizing the wall that stopped the rail in the one search, needed or not, is up to 8.8 of it (the windows at 3.2 were 31.1 and 90.3
+  before that).

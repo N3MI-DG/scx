@@ -1179,9 +1179,9 @@ fn a_chamfer_cut_under_a_wall_takes_no_blame_for_another_edge() {
         for picks in [[under, other], [other, under]] {
             let why = chamfer_cut_under(b, &picks, d).map(drop).unwrap_err();
             assert!(!matches!(why, InsertError::TooLarge { .. }), "{why:?}");
-            let at = format!("{:?}", scx_brep::Located::loci(&why));
-            assert!(at.contains(&format!("{other:?}")), "{why:?}: {at}");
-            assert!(!at.contains(&format!("{under:?}")), "{why:?}: {at}");
+            let said = format!("{why:?}");
+            assert!(said.contains(&format!("{other:?}")), "{said}");
+            assert!(!said.contains(&format!("{under:?}")), "{said}");
         }
     }
 }
