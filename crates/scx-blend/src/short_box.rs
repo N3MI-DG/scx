@@ -5,10 +5,15 @@
 //! Both are read on the whole foot. It is covered by [`Stretch`]es, each the chord of a piece of it
 //! grown by a bound on how far the piece leaves the chord, so a foot that dips into the box
 //! between two of its points is not passed over. What the cover leaves unclear is not clear.
+//!
+//! Where things lie along a direction is enclosed ([`along`]), measured from a point nearby, and
+//! the cut is checked on the corners it returns: far from the origin a corner rounds to a step
+//! of its own coordinates, which can be the foot's own place.
 
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::Segment;
 
@@ -25,6 +30,12 @@ pub(crate) struct Stretch {
     radius: f64,
 }
 
+/// How far `p` lies along `n` from `from`, enclosed.
+fn along(p: Point2, n: Vec2, from: Point2) -> Ivl {
+    let part = |p: f64, from: f64, n: f64| (Ivl::from(p) - Ivl::from(from)) * Ivl::from(n);
+    part(p.x, from.x, n.x) + part(p.y, from.y, n.y)
+}
+
 impl Stretch {
     /// What holds `piece`; `None` for a kind [`spread`] does not know.
     fn of(piece: &Segment) -> Option<Self> {
@@ -36,16 +47,18 @@ impl Stretch {
         .then_some(Self { points, radius })
     }
 
-    /// The least and greatest of it along the unit `n`.
-    fn along(&self, n: Vec2) -> [f64; 2] {
-        let [lo, hi] = self
-            .points
+    /// Bounds on the least and greatest of it along `n`, from `from`.
+    fn along(&self, n: Vec2, from: Point2) -> [f64; 2] {
+        self.points
             .iter()
-            .map(|p| (*p - Point2::ORIGIN).dot(n))
-            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], t| {
-                [lo.min(t), hi.max(t)]
-            });
-        [lo - self.radius, hi + self.radius]
+            .map(|&p| {
+                let at = along(p, n, from);
+                let grown = |by: f64| at + Ivl::from(by);
+                [grown(-self.radius).lo, grown(self.radius).hi]
+            })
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], [a, b]| {
+                [lo.min(a), hi.max(b)]
+            })
     }
 
     /// How far apart the two are, or less: below zero where they may meet. The hulls' distance is
@@ -66,10 +79,13 @@ impl Stretch {
         for a in &self.points {
             ways.extend(other.points.iter().map(|b| *b - *a));
         }
+        let Some(&from) = self.points.first() else {
+            return f64::NEG_INFINITY;
+        };
         ways.into_iter()
             .filter_map(|n| n.normalized().map(Vec2::from))
             .map(|n| {
-                let ([a0, a1], [b0, b1]) = (self.along(n), other.along(n));
+                let ([a0, a1], [b0, b1]) = (self.along(n, from), other.along(n, from));
                 (a0 - b1).max(b0 - a1)
             })
             .fold(f64::NEG_INFINITY, f64::max)
@@ -140,13 +156,14 @@ pub(crate) fn clear_of(region: &[Segment], foot: &[Stretch], tolerance: f64) -> 
 }
 
 /// The outline `region`, of lines, cut off half way between the run `pieces` and the foot `foot` of
-/// another wall, square to that foot's chord or to `along`, whichever leaves more room. `None`
-/// where neither tells the two apart by more than `tolerance`, or the cut leaves no one outline.
+/// another wall, square to that foot's chord or to `way`, whichever leaves more room. `None`
+/// where neither tells the two apart by more than `tolerance`, the cut leaves no one outline, or
+/// its corners as they are written are not proved short of the foot and past the run.
 pub(crate) fn short_of(
     region: &[Segment],
     pieces: &[Segment],
     foot: &[Stretch],
-    along: Vec2,
+    way: Vec2,
     tolerance: f64,
 ) -> Option<Vec<Segment>> {
     if !region.iter().all(|s| matches!(s, Segment::Line { .. })) {
@@ -157,27 +174,30 @@ pub(crate) fn short_of(
         .map(Stretch::of)
         .collect::<Option<Vec<Stretch>>>()?;
     let chord = *foot.last()?.points.last()? - *foot.first()?.points.first()?;
-    let mut best: Option<(f64, Vec2, f64)> = None;
-    for n in [Vec2::new(chord.y, -chord.x), along] {
+    let from = pieces.first()?.start();
+    // the room, its direction, and how far the run and the foot reach along it
+    let mut best: Option<(f64, Vec2, [f64; 2])> = None;
+    for n in [Vec2::new(chord.y, -chord.x), way] {
         let Some(n) = n.normalized().map(Vec2::from) else {
             continue;
         };
         for n in [n, -n] {
             let run = run
                 .iter()
-                .map(|s| s.along(n)[1])
+                .map(|s| s.along(n, from)[1])
                 .fold(f64::NEG_INFINITY, f64::max);
             let foot = foot
                 .iter()
-                .map(|s| s.along(n)[0])
+                .map(|s| s.along(n, from)[0])
                 .fold(f64::INFINITY, f64::min);
             if best.is_none_or(|(room, ..)| foot - run > room) {
-                best = Some((foot - run, n, 0.5 * (foot + run)));
+                best = Some((foot - run, n, [run, foot]));
             }
         }
     }
-    let (_, n, at) = best.filter(|&(room, ..)| room > tolerance)?;
-    let past = |p: Point2| (p - Point2::ORIGIN).dot(n) - at;
+    let (_, n, [run, foot]) = best.filter(|&(room, ..)| room > tolerance)?;
+    let at = 0.5 * (run + foot);
+    let past = |p: Point2| (p - from).dot(n) - at;
     let mut kept: Vec<Point2> = Vec::new();
     let mut crossed = 0;
     for side in region {
@@ -190,8 +210,16 @@ pub(crate) fn short_of(
             crossed += 1;
         }
         if (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0) {
-            kept.push(p + (q - p) * (a / (a - b)));
+            let cut = p + (q - p) * (a / (a - b));
+            if along(cut, n, from).lo <= run {
+                return None;
+            }
+            kept.push(cut);
         }
+    }
+    // the outline is within its corners' hull, so short of the foot where they are
+    if kept.iter().any(|&p| along(p, n, from).hi >= foot) {
+        return None;
     }
     (kept.len() > 2 && crossed <= 2).then(|| {
         let next = kept.iter().cycle().skip(1);
@@ -327,5 +355,36 @@ mod tests {
         // a run that reaches past the nearest point is not told apart from it
         let run = rect([5.0, 16.5], [-4.0, 14.0]);
         assert!(short_of(&region, &run, &foot, Vec2::new(20.0, 0.0), TOL).is_none());
+    }
+
+    /// t2's 1222gK: at 2^37, where a coordinate's step is 2^-15, a run and a foot one step apart
+    /// leave no place between them for a corner, though the step is more than the tolerance.
+    /// With 1 between them there, the cut is half way, as it is near the origin.
+    #[test]
+    fn a_cut_that_rounds_onto_the_foot_is_not_made() {
+        let (far, step) = (
+            scx_num::fmath::powi(2.0, 37),
+            scx_num::fmath::powi(2.0, -15),
+        );
+        assert!(step > TOL && far + step > far && far + 0.5 * step == far);
+        let way = Vec2::new(1.0, 0.0);
+        let cut = |base: f64, run: f64, foot: f64| {
+            let foot = [Stretch {
+                points: [-4.0, 4.0].map(|y| Point2::new(foot, y)).to_vec(),
+                radius: 0.0,
+            }];
+            let run = [Segment::line(Point2::new(run, -1.0), Point2::new(run, 1.0))];
+            let region = rect([base - 4.0, base + 4.0], [-2.0, 2.0]);
+            assert!(!clear_of(&region, &foot, TOL));
+            let cut = short_of(&region, &run, &foot, way, TOL)?;
+            assert!(clear_of(&cut, &foot, TOL));
+            Some(cut.iter().map(|s| s.start().x).fold(base - 4.0, f64::max))
+        };
+        assert_eq!(cut(far, far + step, far + 2.0 * step), None);
+        // two steps leave one place between
+        assert_eq!(cut(far, far, far + 2.0 * step), Some(far + step));
+        for base in [0.0, far, -far] {
+            assert_eq!(cut(base, base + 1.0, base + 2.0), Some(base + 1.5));
+        }
     }
 }

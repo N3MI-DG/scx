@@ -144342,6 +144342,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - The foot is read whole, not at points (`short_box::stretches`): each piece is held by its chord grown by half its length times the radius of its
   derivative's enclosure. The box is clear where no stretch comes within the tolerance of its outline and one point of the foot is outside; the cut keeps short of
   every stretch. Unclear, or a foot not read, is not clear. (17 points let a line through a box between two of them, and put the cut past a dip.)
+- Places along the cut's direction are enclosed from a nearby point, and the cut is made only where its corners as written are proved short of the foot and past the run
+  (t2's 1222gK: at 2^37 the cut between two places a step apart rounded onto the foot).
 - A foot counts as planned only where a run that survives every check of the plan holds it (`clear_of_end_walls`), read again whenever a run is left out.
   An acute end alone does not plan it: with its far end on a leaning wall B gets no column, and A's box must still leave it standing.
 - The side a pick ends on that a pick runs on itself (a pocket's rim) is still taken with the box, as before. A right angle written in a turned part
@@ -144351,5 +144353,5 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - tests: `wall_foot_setting` `a_blend_beside_a_wall_ends_on_the_wall_its_edge_ends_on` (B long, 3 long and leaning; A free and run to the back; the part
   turned; both settings), `a_blend_ends_on_a_leaning_foot_that_gets_no_column` and `a_wall_is_stopped_on_whatever_stands_beside_it`.
 - The pin: chamfers 40 and 90, its rounds beside A refused naming 1.499. solidcore bugs: `round-cuts-under-a-square-wall-beside-a-leaning-one`.
-- sampled: none new. retries: none.
+- sampled: none new; this foot is not read at points, but the plan's heights and its walls carried on as solids still are. retries: none.
   slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run; not measured.
