@@ -509,3 +509,64 @@ fn binomial(n: usize, k: usize) -> Option<f64> {
     }
     Some(out as f64)
 }
+
+/// The meter inside a cell's product with the second patch's spans ([`gap`]).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod gap_tests {
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net as Points, NurbsSurface};
+
+    use super::*;
+
+    /// The unit square of `z = 0` over itself, in `n` even spans a side.
+    fn square(n: u32) -> Surface {
+        let at: Vec<f64> = (0..=n).map(|k| f64::from(k) / f64::from(n)).collect();
+        let knots = || KnotVector::new(1, [&[0.0], &at[..], &[1.0]].concat()).unwrap();
+        let net = at
+            .iter()
+            .flat_map(|&x| at.iter().map(move |&y| [x, y, 0.0]))
+            .collect();
+        let net = Points::new(at.len(), at.len(), net).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// A stop set once a cell of the first patch is mapped ends its product with the second's
+    /// 400 spans at the next pair of spans, not at the cell's end.
+    #[test]
+    fn a_stop_ends_the_product_of_a_cells_spans() {
+        let (a, b) = (square(1), square(20));
+        let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let cuts = [vec![0.0, 1.0], vec![0.0, 1.0]];
+        let stop = Stop::new();
+        let grid = Grid::of(
+            [&a, &b],
+            &cuts,
+            Point2::new(0.0, 0.0),
+            1e-6,
+            &|p, _| Some(p),
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .ok()
+        .flatten()
+        .unwrap();
+        let cell = grid.cell(&cuts, &unit, 0, 0).unwrap();
+        let Surface::Nurbs(nb) = &b else {
+            panic!("a net");
+        };
+        let knots = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
+        let run = |budget: &mut Budget| gap(&a, &b, &cell, &knots, &unit, budget, &stop);
+        let mut whole = Budget::unlimited();
+        assert!(run(&mut whole).ok().flatten().is_some_and(|g| g <= 1e-6));
+        assert_eq!(whole.used(), 400);
+        stop.set();
+        let mut cut = Budget::unlimited();
+        assert!(matches!(run(&mut cut), Err(Cut::End(SsiError::Stopped))));
+        assert_eq!(cut.used(), 1);
+    }
+}

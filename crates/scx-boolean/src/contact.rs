@@ -4570,7 +4570,7 @@ mod pole_tests {
 
 /// [`lying_through`] on edges whose runs are known by hand (PF4990).
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 mod lying_tests {
     use std::f64::consts::FRAC_PI_2;
     use std::sync::Arc;
@@ -4584,7 +4584,7 @@ mod lying_tests {
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Plane, Surface};
+    use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Plane, Surface, Torus, grown_by};
 
     use super::lying_through;
 
@@ -4718,5 +4718,83 @@ mod lying_tests {
                 "from {from}"
             );
         }
+    }
+
+    /// An edge along a Villarceau circle of a torus, through the place where the cuts of both of
+    /// the torus' parameters cross, over a face whose box runs across the two: neither cut ends
+    /// the run, whichever turn each side of the box is given in. The edge that leaves along the
+    /// circle's tangent past the cuts keeps its hit.
+    #[test]
+    fn the_cuts_of_both_of_a_toruss_parameters_end_no_run() {
+        let origin = Point3::new(7.0, -3.0, 11.0);
+        let (up, out) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let minor = 3.0;
+        let torus = Surface::Torus(
+            Torus::new(
+                Frame::new(origin, up, out).unwrap(),
+                Length::from_mm(RADIUS),
+                Length::from_mm(minor),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let d = torus.domain();
+        let turns = [d.u.period().unwrap(), d.v.period().unwrap()];
+        // The circle of the major radius about the point `minor` out from the centre, in the
+        // plane through `out` whose slope has the sine `minor / RADIUS`. At the angle 0 it is on
+        // the outer equator, on the ray `out`: the start of both parameters.
+        let tilt = minor / RADIUS;
+        let across = Vec3::new(0.0, (1.0 - tilt * tilt).sqrt(), tilt);
+        let way = |a: f64| out * scx_num::fmath::cos(a) + across * scx_num::fmath::sin(a);
+        let at = |r: f64, a: f64| origin + out * minor + way(a) * r;
+        let (a, b, c) = (-0.4, 0.2, 0.6);
+        let arc = |a: f64, b: f64| {
+            let w = scx_num::fmath::cos(0.5 * (b - a));
+            (at(RADIUS / w, 0.5 * (a + b)), w)
+        };
+        let on = |x: f64| (at(RADIUS, x), 1.0);
+        let first = arc(a, b);
+        let lies = two_pieces([0.0, 0.5, 1.0], [on(a), first, on(b), arc(b, c), on(c)]);
+        let along = |s: f64| (at(RADIUS, b) + way(b + FRAC_PI_2) * s, 1.0);
+        let leaves = two_pieces(
+            [0.0, 0.5, 1.0],
+            [on(a), first, on(b), along(1.0), along(2.0)],
+        );
+        for u in [-0.25, 0.75] {
+            for v in [-0.25, 0.75] {
+                let [u0, v0] = [u * turns[0], v * turns[1]];
+                let over = Extent2d::from_bounds(u0, v0, u0 + 0.5 * turns[0], v0 + 0.5 * turns[1])
+                    .unwrap();
+                let ends = [0.0, 1.0];
+                let whole = runs(&lies, ends, 0.1, &torus, over).unwrap();
+                assert_eq!(whole, [Extent1d::new(0.0, 1.0).unwrap()], "from {u}, {v}");
+                let kept = runs(&leaves, ends, 0.1, &torus, over);
+                assert_eq!(kept, None, "from {u}, {v}");
+            }
+        }
+    }
+
+    /// A straight edge in a plane that runs off the face's side at its parameter 0, where
+    /// floats do not run out by halving. At 10 mm to the unit the halvings place the exit to
+    /// rounding, and the run up to it is one overlap. At 1e5 mm to the unit they leave the exit
+    /// between two points 1e-11 apart: it is not found, and the hit stays.
+    #[test]
+    fn an_exit_not_found_to_rounding_keeps_the_hit() {
+        let plane = Surface::Plane(Plane::new(frame()));
+        let over = Extent2d::from_bounds(-1e6, -1.0, 1.0, 1.0).unwrap();
+        let side = grown_by(&plane, over, REACH).x_max();
+        let edge = |speed: f64| {
+            let p = |x: f64| (Point3::new(side + speed * x, 0.0, 0.0), 1.0);
+            two_pieces([-1.0, 0.0, 1.0], [p(-1.0), p(-0.5), p(0.0), p(0.5), p(1.0)])
+        };
+        let found = runs(&edge(10.0), [-1.0, 1.0], -0.5, &plane, over).unwrap();
+        let [run] = found[..] else {
+            panic!("{found:?}");
+        };
+        assert!(
+            run.min() == -1.0 && run.max().abs() < 1e-12,
+            "the run {run:?}"
+        );
+        assert_eq!(runs(&edge(1e5), [-1.0, 1.0], -0.5, &plane, over), None);
     }
 }
