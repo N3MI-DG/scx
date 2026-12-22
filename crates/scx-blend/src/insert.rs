@@ -2691,8 +2691,9 @@ fn mixed_setback_checked(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RollRefusedWhy {
-    /// The convex round, built, leaves a concave edge no piece surely longer than ten
-    /// tolerances.
+    /// The convex round, built, leaves a concave edge no piece established to be longer than
+    /// ten tolerances. The lengths read are a screen, not a proof that no round fits: a
+    /// piece may be longer than the length established for it.
     NoRoom,
     /// The convex round is built and leaves each concave edge its piece, but no run of edges
     /// between that round and the face the two share joins the pieces: the round ends off that
@@ -2704,6 +2705,9 @@ pub enum RollRefusedWhy {
     /// The convex round runs on into one that ends on a corner built in one pass (two concave
     /// rounds of unequal radii, say), so it cannot be built ahead of that corner's.
     Shared,
+    /// The corner's planes stand square, so its ball was to be the ring torus built in one
+    /// pass, and the rounds as built do not lie on one. Nothing else is tried.
+    NoRing,
 }
 
 impl RollRefusedWhy {
@@ -2720,12 +2724,13 @@ impl RollRefusedWhy {
 impl fmt::Display for RollRefusedWhy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NoRoom => "the outer round leaves an edge beside it no room",
+            Self::NoRoom => "the outer round leaves an edge beside it too little established room",
             Self::NoArc => "the outer round leaves no arc between the edges beside it",
             Self::Closed => "an edge beside the outer round comes back to the corner",
             Self::Shared => {
                 "the outer round runs on to a corner whose inner rounds are not of one radius"
             }
+            Self::NoRing => "the rounds beside it do not lie on the ball's ring torus",
         })
     }
 }
@@ -12682,6 +12687,12 @@ fn once_routed(
                 sine,
                 drift,
             },
+            CornerError::Mixed(crate::mixed::MixedError::ConcaveNxN {
+                step: crate::mixed::ConcaveNxNStep::NotRing,
+            }) => InsertError::RollRefused {
+                vertex: *v,
+                why: RollRefusedWhy::NoRing,
+            },
             CornerError::Exhausted(x) => InsertError::Exhausted(x),
             CornerError::Stopped => InsertError::Stopped,
             CornerError::Trace(cause) => InsertError::Mitre { vertex: *v, cause },
@@ -12793,8 +12804,19 @@ fn once_routed(
             // the pin's concave N x N corner (rows PT67g'b1, PT67g'b2): one tangent Coons face
             CornerRoute::ConcaveNxN => {
                 budget.charge(1)?;
+                // a corner taken in one pass because its ball is the ring torus (row PF6656)
+                // is built as that or refused; an asked setback is not the ball's
+                let ball = opts.corner_style(*v) != crate::CornerChoice::Setback
+                    && plan
+                        .corner(*v)
+                        .is_some_and(|c| corner::saddle::one_pass_rolls(body, plan, asks, c));
+                let ring = if ball {
+                    crate::mixed::concave_nxn::RingAsked::Only
+                } else {
+                    crate::mixed::concave_nxn::RingAsked::Any
+                };
                 let solved = crate::mixed::concave_nxn::corner(
-                    body, plan, asks, &mut all, *v, tolerance, res,
+                    body, plan, asks, &mut all, *v, ring, tolerance, res,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);

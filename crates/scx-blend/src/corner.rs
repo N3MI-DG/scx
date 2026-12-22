@@ -3241,7 +3241,15 @@ pub(crate) fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
         .is_some_and(|a| a.section == Section::Circle && a.size.radius().is_some())
 }
 
-/// Whether every round at the corner has one size (to a part in 10^12).
+/// Whether two radii in millimetres are one: to a part in 10^12 of the larger, at least of 1 mm
+/// (the pin's `eq_r`). Below 1 mm two radii within 1e-12 mm are one, far under the resolution.
+/// The routes of a mixed corner all read equal radii here, so none takes for one ball what
+/// another builds as two.
+pub(crate) fn same_radius(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Whether every round at the corner has one size ([`same_radius`]).
 pub(crate) fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
     let sizes: Option<Vec<f64>> = blended
         .iter()
@@ -3249,7 +3257,7 @@ pub(crate) fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) ->
         .collect();
     sizes.is_some_and(|s| {
         s.windows(2)
-            .all(|w| matches!(w, [a, b] if (a - b).abs() <= 1e-12 * a.abs().max(b.abs())))
+            .all(|w| matches!(w, [a, b] if same_radius(*a, *b)))
     })
 }
 

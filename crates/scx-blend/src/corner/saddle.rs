@@ -48,8 +48,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
+use scx_surface::Surface;
 
-use super::{away, ball_round, plane_round, size_of};
+use super::{away, ball_round, plane_round, same_radius, size_of};
 use crate::insert::RollRefusedWhy;
 use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
@@ -61,8 +62,9 @@ const SQUARE: f64 = 1e-6;
 /// The least sine and cosine of the half wedge taken (the pin's `1e-4`).
 const HALF_WEDGE: f64 = 1e-4;
 
-/// Equal radii: to a part in 10^12 of the larger, at least of 1 mm (the pin's `eq_r`).
-const SAME_R: f64 = 1e-12;
+/// How many times nearer square than the ring torus's own test the stored planes stand where
+/// the one pass is taken for it ([`one_pass_rolls`]).
+const RING_MARGIN: f64 = 4.0;
 
 /// The pin's margin below the fold radius (`1 - 1e-6`).
 const FOLD_MARGIN: f64 = 1e-6;
@@ -273,7 +275,6 @@ fn rolled_corner(
         body.edge(e)
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
     };
-    let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
     let v = c.vertex();
     let blended = c.blended();
     let of = |bend: Bend| -> Vec<EdgeId> {
@@ -295,11 +296,11 @@ fn rolled_corner(
         return Ok(Read::Other);
     }
     let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
-    let (Some(big_r), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
+    let (Some(_), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
         return Ok(Read::Other);
     };
     // one radius along the pair, so the second pass rolls one ball along the arc
-    if !same(r, r_b) {
+    if !same_radius(r, r_b) {
         return Ok(Read::Other);
     }
     let (fa, fb, fo) = (faces_of(a), faces_of(b), faces_of(odd));
@@ -319,7 +320,7 @@ fn rolled_corner(
     if sa == sb {
         return Ok(Read::Other);
     }
-    let one_pass = c.others().is_empty() && one_pass_rolls(body, v, odd, [a, b], big_r, r);
+    let one_pass = one_pass_rolls(body, plan, asks, c);
     let needs = !(held || one_pass);
     // each pair edge run on through the vertices where only a seam parts it, to the
     // run's far end (row PF6274)
@@ -342,33 +343,100 @@ fn rolled_corner(
     })))
 }
 
-/// Whether the one pass's patch at the corner `v` is the ball's own sweep (the ring torus of
-/// [`crate::mixed::concave_nxn`], rows `PF2253`, `PF2308`): the three edges straight between stored
-/// planes, `odd` square to both of the pair, and `R` below the fold `r sin(theta) / (1 -
-/// sin(theta))` (module docs), past which that patch's side on the floor is no arc. The two
-/// passes would give the same solid.
+/// Whether the one pass builds the ball's own sweep at the corner `v`, one convex round `odd` of
+/// radius `R` between two concave ones of one radius `r`: the ring torus of
+/// [`crate::mixed::concave_nxn`] (rows `PF2253`, `PF2308`). The two passes would give the same
+/// solid. `false` where it is not certain, and the two passes are taken.
+///
+/// That builder makes the torus only where the odd round stands square to the floor within the
+/// tolerance over the corner's size, its coordinates included (`ring_torus`), so this asks the
+/// same of the stored planes, with [`RING_MARGIN`] to spare over the largest size the corner's
+/// points can give:
+///
+/// - the edges are straight between stored planes, and the odd round's axis, both as its edge
+///   runs and as its two sides cross (a shallow wedge turns a small lean of a side into a large
+///   one of the axis), is the floor's normal;
+/// - each pair edge lies along the floor and its side;
+/// - the foot circle passes the vertex ([`ROOM`] tolerances), so the patch's side on the floor
+///   is its arc: `R` below the fold `r sin(theta) / (1 - sin(theta))` (module docs);
+/// - no rail leaves its face past the vertex, where the builder takes the pin's fill.
+///
+/// The builder is held to it: [`crate::insert`] asks this again for the corner it builds and
+/// passes the answer on, and a ring that is not built there is refused at the vertex
+/// ([`RollRefusedWhy::NoRing`]), with no other fill and no second try. Work: three directions,
+/// three normals and one pass over the plan's overflows.
 // perf: these corners keep the one pass, half the work of the two for the same solid
-fn one_pass_rolls(
+pub(crate) fn one_pass_rolls(
     body: &Brep,
-    v: VertexId,
-    odd: EdgeId,
-    [a, b]: [EdgeId; 2],
-    big_r: f64,
-    r: f64,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &crate::Corner,
 ) -> bool {
-    if ![odd, a, b].iter().all(|&e| plane_round(body, e)) {
+    let v = c.vertex();
+    let of = |bend: Bend| -> Vec<EdgeId> {
+        c.blended()
+            .iter()
+            .copied()
+            .filter(|&e| super::bend_of(plan, e) == Some(bend))
+            .collect()
+    };
+    let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
+    let (&[odd], &[a, b]) = (convex.as_slice(), concave.as_slice()) else {
+        return false;
+    };
+    if c.blended().len() != 3
+        || !c.others().is_empty()
+        || !c
+            .blended()
+            .iter()
+            .all(|&e| ball_round(plan, asks, e) && plane_round(body, e))
+        || !super::equal_sizes(plan, asks, &[a, b])
+        || crate::overflow::leaves_past(body, plan, v)
+    {
         return false;
     }
-    let (Ok((d_o, _)), Ok((d_a, _)), Ok((d_b, _))) =
+    let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
+    let (Some(big_r), Some(r), Some(at)) = (size(odd), size(a), body.vertex(v)) else {
+        return false;
+    };
+    let (Ok((d_o, sides)), Ok((d_a, fa)), Ok((d_b, fb))) =
         (away(body, odd, v), away(body, a, v), away(body, b, v))
     else {
         return false;
     };
-    let cos_2t = d_a.dot(d_b).clamp(-1.0, 1.0);
-    let sin_t = ((1.0 - cos_2t) / 2.0).sqrt();
-    d_o.dot(d_a).abs() <= SQUARE
-        && d_o.dot(d_b).abs() <= SQUARE
-        && big_r * (1.0 - sin_t) < r * sin_t * (1.0 - FOLD_MARGIN)
+    let normal = |f: FaceId| match body.face(f)?.surface() {
+        Surface::Plane(p) => Some(p.frame().z().as_vec()),
+        _ => None,
+    };
+    let floor = fa.iter().find(|f| fb.contains(f) && !sides.contains(f));
+    let (Some(n), Some(n0), Some(n1)) = (
+        floor.and_then(|&f| normal(f)),
+        normal(sides[0]),
+        normal(sides[1]),
+    ) else {
+        return false;
+    };
+    let Some(axis) = n0.cross(n1).normalized() else {
+        return false;
+    };
+    let sin_t = ((1.0 - d_a.dot(d_b).clamp(-1.0, 1.0)) / 2.0).sqrt();
+    if sin_t < HALF_WEDGE {
+        return false;
+    }
+    let tol = body.resolution().approx().mm();
+    // the corner's points lie on the pair's sides and rails, no farther from the vertex than
+    // the odd round's setback and the pair's radius
+    let reach = big_r * (1.0 - sin_t * sin_t).max(0.0).sqrt() / sin_t + r;
+    let p = at.point();
+    // the builder's size: 1, the largest coordinate and two distances between the points
+    let size = 1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()) + 5.0 * reach;
+    let lean = tol / (RING_MARGIN * size);
+    d_o.cross(n).length() <= lean
+        && axis.as_vec().cross(n).length() <= lean
+        && d_a.dot(n).abs() <= lean
+        && d_b.dot(n).abs() <= lean
+        && big_r > ROOM * tol
+        && r * sin_t - big_r * (1.0 - sin_t) > (ROOM * tol * sin_t).max(FOLD_MARGIN * r * sin_t)
 }
 
 /// The convex asked edges of `plan`, grouped by the vertices they share: each group's rounds
@@ -425,7 +493,6 @@ fn pair_run(
     first: EdgeId,
     r: f64,
 ) -> Result<Option<Vec<EdgeId>>, InsertError> {
-    let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
     let chain_of = |e: EdgeId| {
         plan.chains()
             .iter()
@@ -448,7 +515,7 @@ fn pair_run(
                 && chain_of(n).is_some()
                 && chain_of(n) == chain_of(cur)
                 && ball_round(plan, asks, n)
-                && size_of(plan, asks, n).is_some_and(|x| same(x.mm(), r))
+                && size_of(plan, asks, n).is_some_and(|x| same_radius(x.mm(), r))
         });
         match on {
             Some(n) => {
@@ -626,7 +693,7 @@ fn overflowing_odd(
         let Some(r) = size_of(plan, asks, e).map(Length::mm) else {
             return Ok(None);
         };
-        let one = radius.is_none_or(|r0| (r - r0).abs() <= SAME_R * r.max(r0).max(1.0));
+        let one = radius.is_none_or(|r0| same_radius(r, r0));
         if !(r.is_finite() && r > 0.0 && one) {
             return Ok(None);
         }
@@ -727,20 +794,19 @@ fn candidate(
     let concave = [c0, c1, c2];
     let concaves = concave.iter().filter(|&&c| c).count();
     let mixed = concaves == 1 || concaves == 2;
-    let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
     let (odd, overflows) = if mixed {
         let odd_concave = concaves == 1;
         (concave.iter().position(|&c| c == odd_concave)?, false)
     } else {
         // one convexity: a unique radius beside an equal pair, or an equal convex corner whose
         // one short square edge ends on a cliff (row PF5591)
-        if same(r0, r1) && !same(r2, r0) {
+        if same_radius(r0, r1) && !same_radius(r2, r0) {
             (2, false)
-        } else if same(r0, r2) && !same(r1, r0) {
+        } else if same_radius(r0, r2) && !same_radius(r1, r0) {
             (1, false)
-        } else if same(r1, r2) && !same(r0, r1) {
+        } else if same_radius(r1, r2) && !same_radius(r0, r1) {
             (0, false)
-        } else if concaves == 0 && same(r0, r1) && same(r0, r2) {
+        } else if concaves == 0 && same_radius(r0, r1) && same_radius(r0, r2) {
             (overflow?, true)
         } else {
             return None;
@@ -753,7 +819,7 @@ fn candidate(
     };
     let (big_r, r, r_b) = (*radii.get(odd)?, *radii.get(a)?, *radii.get(b)?);
     // one radius along the pair, so the second pass rolls one ball along the arc
-    if !same(r, r_b) {
+    if !same_radius(r, r_b) {
         return None;
     }
     let (fa, fb, fo) = (read.get(a)?.2, read.get(b)?.2, read.get(odd)?.2);

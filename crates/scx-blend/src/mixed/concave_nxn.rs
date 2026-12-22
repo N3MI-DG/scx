@@ -163,6 +163,9 @@ pub enum ConcaveNxNStep {
     },
     /// Two of the corner's points coincide.
     NoRoom,
+    /// The corner is to be the ball's own ring torus and its sides do not lie on one
+    /// ([`RingAsked::Only`]): no other face is made for it.
+    NotRing,
     /// `T` is procedural and its definition has no NURBS image over the corner's window
     /// certified within [`T_FIT_AIM`] of the corner's size (the kind's fit stopping past the
     /// aim), or the side leaves the window (row `PF2045`).
@@ -186,6 +189,7 @@ impl ConcaveNxNStep {
             Self::Crossing { .. } => "concave_nxn_crossing",
             Self::Mate { .. } => "concave_nxn_mate",
             Self::NoRoom => "concave_nxn_no_room",
+            Self::NotRing => "concave_nxn_not_ring",
             Self::TFit => "concave_nxn_t_fit",
             Self::Patch { .. } => "concave_nxn_patch",
         }
@@ -200,7 +204,38 @@ const fn patch(step: MixedStep) -> CornerError {
     refuse(ConcaveNxNStep::Patch { step })
 }
 
-/// Solves the concave N x N corner at `v` (module docs).
+/// What the corner's face may be ([`corner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RingAsked {
+    /// The ring torus, or the fill the sides ask for.
+    Any,
+    /// The ring torus alone: the one pass was taken because it builds the rolled ball
+    /// ([`crate::corner::saddle::one_pass_rolls`], row `PF6656`), so a corner that is not one
+    /// is refused ([`ConcaveNxNStep::NotRing`]) and no other fill is tried.
+    Only,
+}
+
+impl RingAsked {
+    /// Whether another fill may be made for the corner.
+    const fn fills(self) -> bool {
+        matches!(self, Self::Any)
+    }
+
+    /// Whether the corner's face may be made, `ring` where its sides lie on the ring torus.
+    ///
+    /// # Errors
+    ///
+    /// [`ConcaveNxNStep::NotRing`] where only the torus is asked and they do not.
+    const fn holds(self, ring: bool) -> Result<(), CornerError> {
+        if ring || self.fills() {
+            Ok(())
+        } else {
+            Err(refuse(ConcaveNxNStep::NotRing))
+        }
+    }
+}
+
+/// Solves the concave N x N corner at `v` (module docs), its face held to `asked`.
 ///
 /// Work: two crossings of a line with a line or a circle (a curve meeting search where a
 /// rail is NURBS), two closed-form mates (a rail inversion each on a net round); three
@@ -222,6 +257,7 @@ pub(crate) fn corner(
     asks: &[BlendAsk],
     all: &mut [Vec<BlendFace>],
     v: VertexId,
+    asked: RingAsked,
     tolerance: Length,
     res: Resolution,
 ) -> Result<Solved, CornerError> {
@@ -545,6 +581,7 @@ pub(crate) fn corner(
             }
             _ => None,
         };
+        asked.holds(ring.is_some())?;
         let face = if let Some(t) = ring {
             Surface::Torus(t)
         } else if kinked {
@@ -597,7 +634,7 @@ pub(crate) fn corner(
     // WR-547): its ribs Sampled ([`Owed::MixedCorner`]), as past the corner. Decided by the
     // exact fill's own solves, which have no other answer there; not a retry of one method
     let shaped = match shape(all, pin_first) {
-        Err(e) if !pin_first && !chamfer && exact_unmet(&e) => shape(all, true)?,
+        Err(e) if asked.fills() && !pin_first && !chamfer && exact_unmet(&e) => shape(all, true)?,
         r => r?,
     };
     let Shaped {
@@ -2897,9 +2934,12 @@ impl scx_brep::Located for ConcaveNxNStep {
         match self {
             Self::NotThree { vertex } => vertex.loci(),
             Self::Crossing { edge } | Self::Mate { edge } => edge.loci(),
-            Self::Faces | Self::Roles | Self::NoRoom | Self::TFit | Self::Patch { .. } => {
-                Vec::new()
-            }
+            Self::Faces
+            | Self::Roles
+            | Self::NoRoom
+            | Self::NotRing
+            | Self::TFit
+            | Self::Patch { .. } => Vec::new(),
         }
     }
 }
@@ -2907,6 +2947,22 @@ impl scx_brep::Located for ConcaveNxNStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A corner held to the ring torus (row `PF6656`) has no other face: refused by name where its
+    /// sides do not lie on one, and that refusal is not one the pin's fill is made after.
+    #[test]
+    fn a_corner_held_to_the_ring_has_no_other_fill() {
+        assert!(RingAsked::Only.holds(true).is_ok() && RingAsked::Any.holds(false).is_ok());
+        assert!(RingAsked::Any.fills() && !RingAsked::Only.fills());
+        let refused = RingAsked::Only.holds(false).err();
+        assert!(matches!(
+            refused,
+            Some(CornerError::Mixed(MixedError::ConcaveNxN {
+                step: ConcaveNxNStep::NotRing
+            }))
+        ));
+        assert!(refused.is_some_and(|e| !exact_unmet(&e)));
+    }
 
     /// The unit circle about `z` from angle 0 in `n` quarters, each its own rational quadratic
     /// (weights 1, `sqrt 2 / 2`, 1) over `[k, k + 1]`: C1 in space, the weight's derivative

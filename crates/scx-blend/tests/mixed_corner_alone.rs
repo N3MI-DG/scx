@@ -21,7 +21,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, RollRefusedWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, InsertError, PlanError, RollRefusedWhy, Size, TraceError, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -36,6 +38,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// The sphere's radius.
@@ -106,19 +109,37 @@ fn quadrant(x: f64, y: f64) -> usize {
     }
 }
 
+/// Where the bodies stand: moved by `by`, the post leaning `lean` radians about the x line
+/// through the middle of its foot at z = 0.
+#[derive(Debug, Clone, Copy)]
+struct Stand {
+    by: Vec3,
+    lean: f64,
+}
+
+const HOME: Stand = Stand {
+    by: Vec3::new(0.0, 0.0, 0.0),
+    lean: 0.0,
+};
+
 /// The post on the ball or on a slab (20 x 20 x 5, its top at z = 0).
-fn joined(ball: bool, way: Way) -> Brep {
+fn joined(ball: bool, way: Way, at: Stand) -> Brep {
     let body = with_cx(way, |cx| {
+        let origin = Point3::new(0.0, 0.0, 0.0) + at.by;
         let (base, lo, hi) = if ball {
             let lowest = (R * R - 2.0 * H * H).sqrt();
-            let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
+            let f = Frame::new(origin, Vec3::Z, Vec3::X).unwrap();
+            let ball = sphere(&f, mm(R), cx).unwrap().body;
             (ball, lowest - 1.0, TOP)
         } else {
-            let f = Frame::new(Point3::new(-10.0, -10.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+            let corner = origin + Vec3::new(-10.0, -10.0, -5.0);
+            let f = Frame::new(corner, Vec3::Z, Vec3::X).unwrap();
             let slab = block(&f, [mm(20.0), mm(20.0), mm(5.0)], cx).unwrap().body;
             (slab, -1.0, TALL)
         };
-        let f = Frame::new(Point3::new(-H, -H, lo), Vec3::Z, Vec3::X).unwrap();
+        let (sn, cs) = fmath::sin_cos(at.lean);
+        let (y, z) = (Vec3::new(0.0, cs, sn), Vec3::new(0.0, -sn, cs));
+        let f = Frame::new(origin + Vec3::X * -H + y * -H + z * lo, z, Vec3::X).unwrap();
         let post = block(&f, [mm(W), mm(W), mm(hi - lo)], cx).unwrap().body;
         boolean(&base, &post, BooleanOp::Union, cx).unwrap().body
     });
@@ -130,20 +151,22 @@ fn joined(ball: bool, way: Way) -> Brep {
 }
 
 /// The asks on `body`, one a radius.
-fn asks(body: &Brep, ball: bool, a: &Asked) -> Vec<BlendAsk> {
+fn asks(body: &Brep, ball: bool, a: &Asked, at: Stand) -> Vec<BlendAsk> {
     let top = if ball { TOP } else { TALL };
     let mut by: Vec<(f64, Vec<EdgeId>)> = Vec::new();
     for e in body.edges() {
         let faces: Vec<_> = e.fins().map(|f| f.face).collect();
-        let [p, q] = e.ends().map(|v| body.vertex(v).unwrap().point());
-        let on_post = |p: Point3| p.x.abs() < H + 1e-6 && p.y.abs() < H + 1e-6 && p.z > -1e-6;
+        let [p, q] = e.ends().map(|v| body.vertex(v).unwrap().point() - at.by);
+        // the post's lean moves its top by `TALL` times it
+        let to = 1e-6 + 2.0 * TALL * at.lean;
+        let on_post = |p: Point3| p.x.abs() < H + to && p.y.abs() < H + to && p.z > -to;
         if faces.len() != 2 || faces[0] == faces[1] || !(on_post(p) && on_post(q)) {
             continue;
         }
         let (x, y) = (0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
         let r = if (p.z - q.z).abs() > 1.0 {
             a.up[quadrant(x, y)]
-        } else if p.z > top - 1e-6 && q.z > top - 1e-6 {
+        } else if p.z > top - to && q.z > top - to {
             a.top
         } else if x.abs() > y.abs() {
             a.side[if x > 0.0 { 0 } else { 2 }]
@@ -168,19 +191,31 @@ fn asks(body: &Brep, ball: bool, a: &Asked) -> Vec<BlendAsk> {
 
 /// The blend of `a` one way.
 fn blended(ball: bool, a: &Asked, way: Way) -> Result<Brep, InsertError> {
-    let body = joined(ball, way);
-    let asks = asks(&body, ball, a);
-    with_cx(way, |cx| {
+    blended_at(ball, a, way, HOME).1
+}
+
+/// The joined body and its blend.
+fn blended_at(ball: bool, a: &Asked, way: Way, at: Stand) -> (Brep, Result<Brep, InsertError>) {
+    let body = joined(ball, way, at);
+    let asks = asks(&body, ball, a, at);
+    let out = with_cx(way, |cx| {
         blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| o.done.body)
-    })
+    });
+    (body, out)
 }
 
 /// [`blended`], built and with nothing found wrong by the full check. Pairs of faces the check
 /// leaves undecided (row `PF6275`: the intersector's refusals on net rounds) are allowed under
 /// `Prove` only.
 fn built(ball: bool, a: &Asked, way: Way) -> Brep {
-    let what = format!("ball {ball} {a:?} {way:?}");
-    let out = blended(ball, a, way).unwrap_or_else(|e| panic!("{what}: {e}"));
+    built_at(ball, a, way, HOME)
+}
+
+fn built_at(ball: bool, a: &Asked, way: Way, at: Stand) -> Brep {
+    let what = format!("ball {ball} {a:?} {way:?} {at:?}");
+    let out = blended_at(ball, a, way, at)
+        .1
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
     let found = with_cx(way, |cx| scx_check::check(&out, cx, Scope::Full).unwrap());
     assert!(found.list.is_empty(), "{what}: {found:?}");
     assert!(
@@ -234,6 +269,12 @@ fn off_post(p: Point3, up: [f64; 4]) -> f64 {
 /// The junction's rounds at the corners `corners` roll the ball of radius `r`: at every point
 /// read there, the ball touching the face at the point touches the floor and the rounded post.
 fn rolls(out: &Brep, ball: bool, a: &Asked, corners: &[usize], r: f64, what: &str) {
+    rolls_at(out, ball, a, corners, r, HOME, what);
+}
+
+/// [`rolls`] of a body standing `at`, read moved back (the lean, 5e-7 rad, moves the ball less
+/// than the bound within a radius of the floor).
+fn rolls_at(out: &Brep, ball: bool, a: &Asked, corners: &[usize], r: f64, at: Stand, what: &str) {
     let off_floor = |p: Point3| {
         if ball { p.to_vec().length() - R } else { p.z }
     };
@@ -244,7 +285,7 @@ fn rolls(out: &Brep, ball: bool, a: &Asked, corners: &[usize], r: f64, what: &st
             .uses()
             .flat_map(|u| match u.edge().shape() {
                 EdgeShape::Curve { curve, interval } => (0..=8)
-                    .map(|i| curve.point(interval.evaluate(f64::from(i) / 8.0)))
+                    .map(|i| curve.point(interval.evaluate(f64::from(i) / 8.0)) - at.by)
                     .collect::<Vec<_>>(),
                 EdgeShape::Collapsed => Vec::new(),
             })
@@ -261,10 +302,16 @@ fn rolls(out: &Brep, ball: bool, a: &Asked, corners: &[usize], r: f64, what: &st
         let uvs: Vec<Point2> = pts
             .iter()
             .map(|&p| {
-                s.invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-                    .unwrap()
-                    .into_foot()
-                    .at
+                s.invert(
+                    p + at.by,
+                    None,
+                    None,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .into_foot()
+                .at
             })
             .collect();
         let n = uvs.len();
@@ -273,7 +320,7 @@ fn rolls(out: &Brep, ball: bool, a: &Asked, corners: &[usize], r: f64, what: &st
             [0.25, 0.5, 0.75].map(|t| Point2::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)))
         });
         for uv in uvs.iter().copied().chain(inner) {
-            let p = s.point(uv);
+            let p = s.point(uv) - at.by;
             let j = quadrant(p.x, p.y);
             let q = a.up[j];
             // a middle taken across a periodic face's seam lands elsewhere on it
@@ -362,8 +409,53 @@ fn one_corner_on_a_flat_floor_rolls_in_either_form() {
     }
 }
 
+/// Row `PF6099`: the post's twin on the sphere, uprights 1, refused under `Prove` because the
+/// stations' planes fold on one of the junction's sides. Which body does it depends on where it
+/// stands, not on its shape: [`the_same_post_7_lower_builds_under_prove`].
+fn folds(body: &Brep, got: Result<Brep, InsertError>, what: &str) {
+    let Err(InsertError::Plan(PlanError::Trace {
+        cause: TraceError::Folds { edge, .. },
+        ..
+    })) = &got
+    else {
+        panic!("{what}: {:?}", got.map(|b| vol(&b)));
+    };
+    // a side of the junction: both ends on the sphere, one half side out
+    let ends = body.edge(*edge).unwrap().ends();
+    for v in ends {
+        let p = body.vertex(v).unwrap().point();
+        assert!((p.to_vec().length() - R).abs() < 1e-5, "{what}: {p:?}");
+        assert!(p.x.abs().max(p.y.abs()) < H + 1e-5, "{what}: {p:?}");
+    }
+}
+
+/// The body [`folds`] names, moved 7 mm down whole: built, and right.
+#[test]
+fn the_same_post_7_lower_builds_under_prove() {
+    let a = Asked {
+        side: ONE,
+        up: ONE,
+        top: 0.0,
+    };
+    let at = Stand {
+        by: Vec3::new(0.0, 0.0, -7.0),
+        lean: 0.0,
+    };
+    for promotes in [true, false] {
+        let way = Way {
+            net: true,
+            promotes,
+            proofs: Proofs::Prove,
+        };
+        let what = format!("{way:?} {at:?}");
+        let out = built_at(true, &a, way, at);
+        near(vol(&out), TRUTH_1, way, &what);
+        rolls_at(&out, true, &a, &[0, 1, 2, 3], 1.0, at, &what);
+    }
+}
+
 /// The post on the sphere, uprights 1 and 2.9. The twin under `Prove` is refused at the
-/// uprights 1 (row `PF6099`'s folding stations), never built otherwise.
+/// uprights 1 (row `PF6099`, [`folds`]), never built otherwise.
 #[test]
 fn a_post_on_a_sphere_rolls_in_either_form() {
     for (q, truth) in [(1.0, TRUTH_1), (2.9, TRUTH_29)] {
@@ -375,8 +467,8 @@ fn a_post_on_a_sphere_rolls_in_either_form() {
         for way in ways() {
             let what = format!("{a:?} {way:?}");
             if way.net && matches!(way.proofs, Proofs::Prove) && q < 2.0 {
-                let e = blended(true, &a, way).expect_err(&what).to_string();
-                assert!(e.contains("fold"), "{what}: {e}");
+                let (body, got) = blended_at(true, &a, way, HOME);
+                folds(&body, got, &what);
                 continue;
             }
             let out = built(true, &a, way);
@@ -404,8 +496,8 @@ fn equal_corners_beside_unequal_ones_roll_their_ball() {
             let what = format!("ball {ball} {way:?}");
             if ball && way.net && matches!(way.proofs, Proofs::Prove) {
                 // row PF6099, as for the post with every corner equal
-                let e = blended(ball, &a, way).expect_err(&what).to_string();
-                assert!(e.contains("fold"), "{what}: {e}");
+                let (body, got) = blended_at(ball, &a, way, HOME);
+                folds(&body, got, &what);
                 continue;
             }
             let out = built(ball, &a, way);
@@ -492,6 +584,79 @@ fn straight_sides_either_side_of_ten_tolerances_are_refused_or_right() {
                     near(vol(&out), on_slab(a.up, 1.0, [true; 4]), way, &what);
                 }
                 (got, _) => panic!("{what}: {:?}", got.map(|b| vol(&b))),
+            }
+        }
+    }
+}
+
+/// The faces of `out` that are ring tori of tube `r` about an upright's round of radius 1.
+fn rings(out: &Brep, r: f64) -> usize {
+    out.faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Torus(t)
+                if (t.minor().mm() - r).abs() < 1e-9 && (t.major().mm() - 1.0 - r).abs() < 1e-9)
+        })
+        .count()
+}
+
+/// The one pass is taken only where its ring torus is sure to be built. Its builder wants the
+/// upright square to the floor within the tolerance over the body's coordinates: about 6e-7 rad
+/// at the origin, 5e-9 at x = 1000. A post square to the floor, and one leaning 5e-7 rad, at
+/// both places: each corner's ball, and the closed form (the lean turned the other way is the
+/// mirror image, so the volume has no first order in it, and the second is 1e-10). The square one's
+/// corners are the tori.
+#[test]
+fn a_post_square_or_a_hair_off_rolls_wherever_it_stands() {
+    let a = Asked {
+        side: ONE,
+        up: ONE,
+        top: 0.0,
+    };
+    for x in [0.0, 1000.0] {
+        for lean in [0.0, 5e-7] {
+            let at = Stand {
+                by: Vec3::new(x, 0.0, 0.0),
+                lean,
+            };
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let way = Way {
+                    net: false,
+                    promotes: true,
+                    proofs,
+                };
+                let what = format!("{at:?} {way:?}");
+                let out = built_at(false, &a, way, at);
+                near(vol(&out), on_slab(ONE, 1.0, [true; 4]), way, &what);
+                rolls_at(&out, false, &a, &[0, 1, 2, 3], 1.0, at, &what);
+                if lean == 0.0 {
+                    assert_eq!(rings(&out, 1.0), 4, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Below 1 mm two radii are one within 1e-12 mm, by every route alike: a side of the junction
+/// 5e-13 over the others' 0.1 rolls every corner's ball; 2e-12 over, the two corners at that side
+/// have two radii and keep their patch, and the other two roll theirs.
+#[test]
+fn radii_below_1_mm_are_one_or_two_by_every_route_alike() {
+    let r = 0.1;
+    for (over, corners) in [(5e-13, &[0, 1, 2, 3][..]), (2e-12, &[2, 3])] {
+        let a = Asked {
+            side: [r, r + over, r, r],
+            up: ONE,
+            top: 0.0,
+        };
+        for way in ways() {
+            let what = format!("over {over:e} {way:?}");
+            let out = built(false, &a, way);
+            rolls(&out, false, &a, corners, r, &what);
+            if corners.len() == 4 {
+                near(vol(&out), on_slab(ONE, r, [true; 4]), way, &what);
+            }
+            if !way.net {
+                assert_eq!(rings(&out, r), corners.len(), "{what}");
             }
         }
     }
