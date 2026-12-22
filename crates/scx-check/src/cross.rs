@@ -7576,6 +7576,14 @@ mod tests {
         };
         let zone = body.resolution().zone().mm();
         assert_eq!(crate::gaps::stated(None, zone), zone);
+        // a record made only to carry a debt states no accuracy either
+        let owes = scx_brep::op::owing(
+            scx_num::cert::Basis::Decided {
+                owed: scx_num::cert::Owed::PointClass,
+            },
+            None,
+        );
+        assert_eq!(crate::gaps::stated(Some(&owes), zone), zone);
         assert_eq!(crate::gaps::reach_mm(None, zone), zone);
         let mut uses = 0;
         for f in body.faces() {

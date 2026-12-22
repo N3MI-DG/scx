@@ -195,7 +195,8 @@ const ROUND: &[(&str, usize)] = &[
 /// before any cut (`emboss_round_chamfer.rs`): the face's crossing with another, and the order
 /// of the faces round an edge of it over a piece it cannot enclose. Nothing else may stay
 /// undecided, and of these no more than `open` lists: each kind of pair or edge by its faces'
-/// kinds, with how many there are.
+/// kinds, with how many there may be. One list serves both proof modes: a body built under
+/// [`Proofs::Sample`] may leave fewer, never more nor another kind.
 fn sound(b: &Brep, what: &str, open: &[(&str, usize)]) {
     let report = with_cx(|cx| check(b, cx, Scope::Full).unwrap());
     assert!(
@@ -253,8 +254,13 @@ fn sound(b: &Brep, what: &str, open: &[(&str, usize)]) {
         };
         *found.entry(name).or_default() += 1;
     }
-    let found: Vec<(&str, usize)> = found.iter().map(|(k, &n)| (k.as_str(), n)).collect();
-    assert_eq!(found, open, "{what}: what the check leaves undecided");
+    for (kind, n) in &found {
+        let most = open.iter().find(|(k, _)| k == kind).map_or(0, |x| x.1);
+        assert!(
+            *n <= most,
+            "{what}: the check leaves {n} of {kind} undecided, {most} allowed: {found:?}"
+        );
+    }
 }
 
 /// Pin #28779, `cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim`: the slot's
@@ -477,7 +483,10 @@ fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
     holds_the_pocket("wide", band, sleeve, c);
 }
 
-/// The same with every body built under [`Proofs::Sample`], and held to the same.
+/// The same with every body built under [`Proofs::Sample`], and held to the same. Its sleeve
+/// has 8 faces, 10 under Prove: the chamfer's touch at the rim's lowest and highest points is
+/// read as a run there, not as a point, and the wall is not split at it (row PF5043). The two
+/// bodies enclose the same solid within what they record, and the cut has 8 faces in both.
 #[test]
 fn a_wider_band_keeps_the_same_chamfered_round_pocket_built_under_sample() {
     let (band, c, _, sleeve) = round_pocket(Proofs::Sample, 14.5, 15.5, POCKET);

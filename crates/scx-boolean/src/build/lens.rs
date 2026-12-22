@@ -1739,7 +1739,10 @@ fn near_bound(m: &Imprint, g: FaceId, e: EdgeId, zone: f64) -> Option<f64> {
         .iter()
         .flat_map(|l| &l.uses)
         .filter(|u| u.edge == e)
-        .map(|u| u.bound.as_deref().map_or(zone, |r| r.acc.length().mm()))
+        .map(|u| {
+            let stated = u.bound.as_deref().and_then(Recorded::stated);
+            stated.map_or(zone, |a| a.length().mm())
+        })
         .reduce(f64::max)
 }
 

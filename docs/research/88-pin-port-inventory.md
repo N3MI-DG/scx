@@ -147353,5 +147353,12 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   the split, by the certified gap both ways within the distance it was read at, and nothing else that stage 2 finds is at the
   split (the pin's `other_event_at_point`), nor any contact whose midpoint stage 3 would join to the split's. Two runs that cover each other both stay. The pin samples 17 points of the section curve.
 - Built, under Prove and under Sample: #29753 in a band wider than the pocket, and #29445 with its round end drawn as one arc or two.
-  Not yet: #28779
+  Under Sample the round pocket's sleeve has 8 faces, 10 under Prove: `touch_edges_across` asks the rail's meetings with the
+  rim within a reach made from the runs' bounds (2.5e-5, 9.5e-4 under Prove), is given an overlap round the touch instead of
+  a point, and leaves the wall whole (PF5043). The cut has 8 faces in both.
+- **A zero that owes states no accuracy** (`scx_num::cert::Recorded::stated`). `owing` gives an entity with no record one of
+  accuracy 0 to carry its mark. It means what no record means, within the resolution: Sample's rails stand 5.5e-7 mm from the
+  exact ones with it. Three readers took it as exact: a map that stretches left it 0, where no record becomes the resolution
+  stretched; the check's lean of an edge at a joint (`gaps::stated`); and the lens' `near_bound`. They read it as no record.
+- Not yet: #28779
   (PF5043, `LoopSense`) and #29753 with the band's ends touching the pocket, chamfers 0.2 and 0.1 (`EdgeSurface`).
