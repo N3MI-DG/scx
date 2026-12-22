@@ -146007,4 +146007,7 @@ goes on refusing there.
 - **Now** (`straight_stop::on_line`): each coordinate has a grid of its own. The points are the end and `m` and `n` times one
   step, and the line needs only `m` and `n` to be the same for the three. The convergent `n / m` is chosen by what it moves the
   points over the three grids. The same edge moves by about 1e-14 mm.
+- **The search ends** where the least that every later convergent carries, along each axis the lesser of half its grid times `m`
+  and the whole distance, is past the best found. A lean of 2^-40 along a far axis no longer ends it early (t2 1222lF: 2.2e-5 mm
+  before, 6.3e-16 now). A size past the numbers is refused, not put at 0.
 - Beyond the pin, which mends no such end. sampled: none. retries: none. slow-downs: not measured.

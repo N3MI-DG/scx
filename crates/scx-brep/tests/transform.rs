@@ -1212,6 +1212,56 @@ fn a_bare_edge_far_out_stays_within_the_resolution() {
     }
 }
 
+/// Row PF6632: what the resting edge's curve was moved by to be put back on its line reaches the
+/// records of the edge and of the vertices at its ends, and is added before one that a scale
+/// took under the resolution is dropped. Halved, turned so that the edge runs along z and
+/// shifted there to an odd number of steps, it is moved a whole step of z's numbers, past the
+/// resolution, the vertices not at all. The other edges and the vertex that did not move keep no
+/// record, nor does any near the origin.
+#[test]
+fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
+    let zone = doc().resolution().zone().mm();
+    let had = 1.2e-5;
+    let before = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(had)).unwrap(),
+        basis: Basis::Measured,
+    });
+    // x to z, y to x, z to y: exact.
+    let turn = Affine::from_axes(Vec3::Z, Vec3::X, Vec3::Y, Point3::ORIGIN);
+    let half = Affine::uniform_scaling(Point3::ORIGIN, 0.5).unwrap();
+    let step = 1.0 / 65_536.0;
+    for (k, map, rec) in [(1.0, turn, None), (0.5, turn * half, Some(&before))] {
+        let (b, side) = upright_triangle(rec);
+        for z in [0.0, FAR] {
+            let a = Affine::translation(Vec3::new(5.0 / 3.0, 0.0, z + step)) * map;
+            let m = moved(&b, &a).0;
+            let what = format!("scale {k} at {z:e}");
+            let (edge_gap, end_gap) = side_gaps(&m, side);
+            let far = z == FAR;
+            assert_eq!(edge_gap > zone, far, "{what}: {edge_gap:e}");
+            assert_eq!(end_gap > zone, far, "{what}: {end_gap:e}");
+            let e = m.edge(side).unwrap();
+            for (r, gap) in [
+                (e.accuracy(), edge_gap),
+                (e.start().accuracy(), end_gap),
+                (e.end().accuracy(), end_gap),
+            ] {
+                assert_eq!(r.is_some(), far, "{what}: {r:?} for {gap:e}");
+                if let Some(r) = r {
+                    assert_eq!(r.basis, Basis::Measured, "{what}");
+                    // x's own rounding, which a measured record does not count, is under 1e-14
+                    let whole = rec.map_or(0.0, |_| k * had) + gap - 1.0e-14;
+                    assert!(r.acc.length().mm() >= whole, "{what}: {r:?} for {gap:e}");
+                }
+            }
+            let bare = [m.edges().filter(|e| e.accuracy().is_none()).count(), {
+                m.vertices().filter(|v| v.accuracy().is_none()).count()
+            }];
+            assert_eq!(bare, if far { [2, 1] } else { [3, 3] }, "{what}");
+        }
+    }
+}
+
 /// Asserts that the records of the resting edge `side`, of its use and of the vertices at its ends
 /// cover the image's own gaps, no record being the resolution's; and the vertices' gap.
 fn assert_side_covered(m: &Brep, side: EdgeId, what: &str) -> f64 {
