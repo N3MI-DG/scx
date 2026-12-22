@@ -18,6 +18,7 @@ mod seam;
 mod spot;
 mod spot_curved;
 mod spot_spline;
+mod stake;
 
 use core::f64::consts::PI;
 
