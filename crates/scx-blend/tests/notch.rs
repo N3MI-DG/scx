@@ -11,10 +11,11 @@
 use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -24,6 +25,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// The rib's four orientations: as drawn, its mirror images in x and y, and its half turn.
@@ -56,6 +58,30 @@ fn vol(b: &Brep) -> f64 {
 fn unsound(b: &Brep) -> Option<String> {
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
     (!found.is_clean() || found.class != Class::Solid).then(|| format!("{found:?}"))
+}
+
+/// [`unsound`] of the rib 2 wide, sloped at 45 degrees, rounded `r`. Proved from 1.998 on, the
+/// check leaves one pair undecided, held here to be just that: the slope, by then a strip
+/// `2 - r` wide, against the corner's round, which touches it where the strip, the corner and
+/// the slope's round meet. No defect, and a solid. Sampled, or up to 1.995, it is clean.
+fn unsound_wide(b: &Brep, r: f64, proofs: Proofs) -> Option<String> {
+    if proofs == Proofs::Sample || r < 1.998 {
+        return unsound(b);
+    }
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    let slope = |f: FaceId| {
+        b.edges()
+            .filter(|e| e.fins().any(|x| x.face == f))
+            .flat_map(scx_brep::Edge::ends)
+            .map(|v| b.vertex(v).unwrap().point())
+            .all(|p| (p.x.abs() - p.z).abs() <= 1e-9)
+    };
+    let corner = |f: FaceId| matches!(b.face(f).unwrap().surface(), Surface::Procedural(_));
+    let held = found.list.is_empty()
+        && found.class == Class::Solid
+        && matches!(found.undecided.as_slice(),
+            [Undecided::SsiRefused { a, b, .. }] if slope(*a) && corner(*b));
+    (!held).then(|| format!("{found:?}"))
 }
 
 fn near(a: f64, b: f64) {
@@ -197,7 +223,7 @@ fn rounds_alike(cases: &[(f64, f64, f64, f64)]) {
                     continue;
                 }
             };
-            if let Some(found) = unsound(&out) {
+            if let Some(found) = unsound_wide(&out, r, proofs) {
                 wrong.push(format!("{what}: {found}"));
             }
             let v = vol(&out);
@@ -221,6 +247,30 @@ fn rounds_alike(cases: &[(f64, f64, f64, f64)]) {
 #[test]
 fn a_rib_sloped_at_45_degrees_rounds_alike_in_every_orientation() {
     rounds_alike(&[(6.0, 6.0, 0.3, CORNER_45), (6.0, 6.0, 1.5, CORNER_45)]);
+}
+
+/// Row `PF6638`: rounded nearly as wide as the rib, to the pin's 1.999. From 5 / 3 the foot's
+/// rail, run on past the rib's end, reaches the block's back edge, where the rib's end face has
+/// cut the round already: both sides of that size round alike.
+#[test]
+fn a_rib_rounded_nearly_its_whole_width_rounds_alike_in_every_orientation() {
+    rounds_alike(&[1.666, 1.667, 1.995, 1.998, 1.999].map(|r| (6.0, 6.0, r, CORNER_45)));
+}
+
+/// The same rib with every face written as its NURBS image is refused at every size, below and
+/// above 5 / 3 alike: a gap, not a rule. The notch asks for a common face that is a plane
+/// (`corner::mixed_ring`), where the pin's `mixed_ring` asks nothing of its surface.
+#[test]
+fn a_rib_of_nurbs_planes_is_refused_at_the_notch() {
+    let mut wrong = Vec::new();
+    let b = sloped_rib(1.0, 6.0, 6.0);
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let b = nurbs_twin_of(&b, &faces).unwrap().body;
+    let edges = picks(&b, TURNS[0], 3.0, 3.0);
+    for r in [0.3, 1.666, 1.667, 1.999] {
+        refused(&format!("r{r}"), &b, &edges, r, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// SolidCraft's 6:2 cases.

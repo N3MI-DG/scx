@@ -32,7 +32,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, SeamsHeld, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
@@ -372,9 +372,9 @@ fn a_root_round_that_goes_first_beside_a_far_rim_round_is_the_pin_s() {
 
 /// Row PF1972: with the boss's seam on the foot the root round is asked on (the seam at 200
 /// degrees, the foot in two edges), only one of the foot's two arcs is asked: scx refuses its
-/// end, the next arc of the same foot running on from it (`RollWhy::Chain`), as the pin
-/// refuses it (a vertex computation failure at h 1, the corner too large at
-/// h 2, pin ba1011fe0d).
+/// end, the next arc of the same foot running on from it: the concave chain's plan across the
+/// seam is not built on (`SeamsHeld::Concave`, row PF5830). The pin refuses it too (a vertex
+/// computation failure at h 1, the corner too large at h 2, pin ba1011fe0d).
 #[test]
 fn a_root_round_on_part_of_a_foot_split_by_the_seam_is_refused() {
     let doc = Document::default();
@@ -396,13 +396,15 @@ fn a_root_round_on_part_of_a_foot_split_by_the_seam_is_refused() {
         let InsertError::EndFaces { cause, .. } = &err else {
             panic!("h {h}: {err:?}");
         };
-        let chain = matches!(
+        let held = matches!(
             **cause,
             InsertError::Unrolled {
-                why: RollWhy::Chain,
+                why: RollWhy::AcrossSeams {
+                    held: SeamsHeld::Concave
+                },
                 ..
             }
         );
-        assert!(chain, "h {h}: {err:?}");
+        assert!(held, "h {h}: {err:?}");
     }
 }
