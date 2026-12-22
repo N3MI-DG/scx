@@ -146967,3 +146967,38 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   No wrong body was found that the untested foot had let through: 46 rounds (brackets 1 to 20 long, floors short of the foot
   and past it, the ribs), planes, each face and all as nets, both modes, promotion on and off, give the same answers with the
   foot tested less the width and less the reach; the union had refused the short floors by itself.
+## PF6266 slices 3 and 4, PF6111 as built (12-22): a set-back corner beside a NURBS face its flat edge lies on
+
+The pin refuses a set-back corner with a NURBS face it cannot read as a plane, so there is no route to port. Rule: the edge a
+set-back corner leaves on a face (its spring) keeps the shape it has beside a plane, the parabola `P, X, Q` of the two round
+ends and the meeting of their rails' tangents. Beside a net the corner is built where that parabola is proved to lie on
+the net, with the plane's normal along it; every other net is refused by name. No net is read as a plane: the proof is of
+the curve, so a net that is flat only along the edge passes, and nothing changes with geometry promotion off.
+
+- `setback/flat_on.rs`: the tangents meet in space with both handles strictly forward; one pcurve over the whole edge within the
+  body's tolerance (`spline_pcurve`, under Prove in either mode); then, over every span of the pcurve and of the net, a
+  Bernstein bound (rounding included) on the angle between the net's normal and the plane's, at most the tolerance over the edge's
+  size, and on the run staying forward. A piece not decided is halved, ten times at most, then refused `FlatUnproved`.
+- Refusals: `FlatOffFace` (off the net by more than the tolerance; a cylinder's twin is one), `FlatTurns` (on it, but its
+  normal turns), `FlatUnproved`. The insert names the face.
+- Slice 4, `fill.rs`: the fill's sides beside a net take the proved normal. Where the rails do not run along the round's path
+  the n-sided patch is used, as beside planes.
+- Two ridges crossing (`crossing_class`): each round's side of the faces is its own edge's, convex or concave, in the ring's
+  equations; a face's corner is read with the net's normal at the vertex; the clearance to a rounded far edge on a net is
+  measured to the hull of the edge and of the net over the rail's certified uv boxes, seen along the proved normal.
+- The insert fits a fill's edge on the NURBS face beside it within the body's tolerance and records the bound on the use.
+- A crossing of two rails is ahead of the vertex, behind it, or not told from either, from the pair's own two edges: known to
+  what the two miss the vertex by over the sine of their angle (the smaller of the edges' and of the balls' paths there), and
+  the solve's accuracy. One not told claims as far as it may lie; none is dropped.
+- A round crosses the rails on its two faces at two places, and its least setback is the farther. At the nearer one the ball's
+  other contact may lie past the end of that face's net, where a plane goes on: that crossing claims nothing, and is taken only
+  where the other, checked and with its contact on the face as trimmed, is farther by more than the tolerance. How far a
+  crossing not told from behind may lie holds the setback clear of it, but lets no other off. The turned boxes' twin 1e-4 degrees off: a rail crosses the sharp
+  edge beside it 2.87e-7 mm ahead (0.414 times the cosine of the angle, 6.9e-7), its other contact 0.29 mm past the net.
+- The rounding of a net's cells is counted from the controls they are cut out of, not from their own size. A rail's box that leaves
+  a net whose ends may meet is not placed on it, and the clearance is refused.
+- Results: the two rotated boxes' twins, rounds inside (r 1, also under Prove; r 0.5; the turn off by 1e-6, -2.96e-5 and
+  1e-4 either way), outside, and all 64 edges (r 1; r 0.87 off by -1e-4), have the planes' face counts and volumes within the
+  resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
+- Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
+  first; a setback asked at an Auto turn on nets is not honoured.

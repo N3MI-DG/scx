@@ -67,7 +67,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Proofs, Recorded};
@@ -91,6 +91,7 @@ pub(crate) use swept::swept_turn;
 use crate::mixed::MixedError;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
+use crate::setback::flat_on::normal_inside;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Overflow,
@@ -813,7 +814,7 @@ impl BlendOptions {
 /// sharp edge, is not swept where the setback can be honoured: the turn goes where the
 /// mitre's does with that setback, the setback fill (row `PF3149`, 07 §12 rule 4). Whether it
 /// can is decided here, before anything is built, by the fill's own hole
-/// ([`crate::setback::setback_hole`]: the tests that refuse the mitre's setback as too short,
+/// ([`crate::setback::closed_hole`]: the tests that refuse the mitre's setback as too short,
 /// too long or pinched). Where the hole is not laid out the turn is Auto's as without the
 /// setback (swept where that is built) and the setback is named, as at an asked swept turn
 /// (`NotHonoured::SetbackAtSweptTurn`, `crate::blend_with`); not a retry, nothing is built
@@ -840,8 +841,10 @@ fn asked_turn(
     };
     // perf: where a setback is asked at an Auto turn, its hole is laid out here and again by
     // the fill that takes it (row `PF3149`)
+    // on faces neither closed form takes the hole is solved, which no route is chosen by: the
+    // setback is not honoured at an Auto turn there (row `PF6266`)
     let honoured =
-        || set_back() && crate::setback::setback_hole(body, plan, asks, corner, opts).is_ok();
+        || set_back() && crate::setback::closed_hole(body, plan, asks, corner, opts).is_ok();
     let swept = match turn {
         TurnChoice::Mitre => false,
         TurnChoice::Auto => !honoured(),
@@ -1642,7 +1645,8 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
 /// The route of `corner` where it is the pin's convex N x N corner of both convexities whose
 /// patch is its n-sided one (row `PF5933`): every edge at the vertex blended, more than four,
 /// by ball rounds along lines between plane faces, rounds of both convexities, and no face's
-/// corner at the vertex concave: [`CornerRoute::ConvexNxN`]. The pin's
+/// corner at the vertex concave: [`CornerRoute::ConvexNxN`]. Two ridges crossing
+/// ([`crate::mixed::convex_nxn::crossing_class`]) take it on NURBS faces too, row `PF6266`. The pin's
 /// `SmFilletCorner::Create` makes every corner whose edges are all blended (three or more,
 /// not its 4 x 3) the concave N x N corner only where `find_concave_edgeuses` finds a face
 /// whose corner between two of them is concave (`check_face_complimentary_corner_concavity`,
@@ -1687,10 +1691,12 @@ pub(crate) fn mixed_convex_nxn(
     if faces.len() != blended.len() {
         return None;
     }
-    if faces.iter().any(|&f| {
+    // two ridges crossing on NURBS faces: set back on the faces themselves (row PF6266)
+    let nets = faces.iter().any(|&f| {
         body.face(f)
             .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
-    }) {
+    });
+    if nets && !crate::mixed::convex_nxn::crossing_class(body, plan, corner) {
         return Some(CornerRoute::ViaSetback {
             event: CornerEvent::Mixed,
             why: SetbackWhy::NotPlanar,
@@ -1699,21 +1705,30 @@ pub(crate) fn mixed_convex_nxn(
     }
     faces
         .iter()
-        .all(|&f| concave_plane_corner(body, f, v) == Some(false))
+        .all(|&f| concave_face_corner(body, f, v) == Some(false))
         .then_some(CornerRoute::ConvexNxN)
 }
 
-/// Whether plane `face`'s corner at `v` is concave as the pin's
+/// Whether `face`'s corner at `v` is concave as the pin's
 /// `check_face_complimentary_corner_concavity` reads it: the loop arriving at `v` and leaving
 /// it turns right by more than [`CONCAVITY_LIMIT_DEG`] about the face's normal (the angle's
 /// sine read in radians, as the pin compares it), as [`reflex_at`] reads the loop. `None` for
-/// a face that is no plane, or whose loop passes `v` other than once.
-fn concave_plane_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
+/// a face that is neither a plane nor a NURBS surface (its normal read at the loop's own
+/// parameter at `v`), or whose loop passes `v` other than once.
+fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
     let f = body.face(face)?;
-    let Surface::Plane(p) = f.surface() else {
-        return None;
+    // the normal at the vertex, at the end of the loop's use `u` arriving there
+    let normal = |u: &scx_brep::Use<'_>| match (f.surface(), u.geom()) {
+        (Surface::Plane(p), _) => Some(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),
+        (s @ Surface::Nurbs(_), UseGeom::Pcurve { curve, interval }) => {
+            let t = match u.sense() {
+                Sense::Forward => interval.max(),
+                Sense::Reversed => interval.min(),
+            };
+            normal_inside(s, curve.point(t))
+        }
+        _ => None,
     };
-    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
     let mut found = None;
     for u in f.uses().filter(|u| u.end().id() == v) {
         if found.is_some() {
@@ -1721,7 +1736,7 @@ fn concave_plane_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> 
         }
         let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
         let leave = crate::runout::leaving(body, u.next().edge().id(), v)?;
-        let turn = arrive.cross(leave).dot(n);
+        let turn = arrive.cross(leave).dot(normal(&u)?);
         found = Some(turn < -CONCAVITY_LIMIT_DEG.to_radians());
     }
     found
@@ -5893,7 +5908,8 @@ pub fn setbacks(
     // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
     // `least_setback` chooses
     if curved::general::takes(body, plan, corner) {
-        return curved::general::setbacks(body, plan, asks, corner, opts, budget, stop);
+        let ends = curved::general::ends(body, plan, asks, corner, opts, budget, stop)?;
+        return Ok(ends.into_iter().map(|e| e.set).collect());
     }
     closed_setbacks(body, plan, asks, corner, opts)
 }
@@ -6346,14 +6362,28 @@ pub(crate) fn room_and_cut(
 ///
 /// # Errors
 ///
-/// As [`least_setback`]'s closed form.
+/// As [`least_setback`]'s.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn unasked_least(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
     e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<f64, SetbackError> {
+    if curved::general::takes(body, plan, corner) {
+        let radius = ask_of(plan, asks, e)
+            .and_then(|a| a.size.radius())
+            .ok_or(SetbackError::NoSize { edge: e })?;
+        let least = curved::general::least(body, plan, asks, corner, budget, stop)?;
+        let k = corner.blended().iter().position(|&x| x == e);
+        let least = k
+            .and_then(|k| least.get(k).copied())
+            .ok_or(SetbackError::NoSize { edge: e })?;
+        return Ok(least + 0.25 * radius.mm());
+    }
     let c = clearing(body, plan, asks, corner.blended(), e, corner.vertex())?;
     Ok(c.least + 0.25 * c.rails.radius)
 }

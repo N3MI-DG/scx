@@ -312,6 +312,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
 - [`acute-cylinder-corner-set-back-refused`](#acute-cylinder-corner-set-back-refused): a setback of 3 at an acute corner beside a cylinder is refused though it fits.
+- [`cylinder-spring-lifted-by-an-edge-s-extension`](#cylinder-spring-lifted-by-an-edge-s-extension): a set-back corner's edge on a cylinder is lifted out of the way of a notch's edge that ends millimetres short of it (row PF6818).
 - [`cylinder-spring-follows-its-origin`](#cylinder-spring-follows-its-origin): a set-back corner beside a cylinder moves up to 0.31 mm with where the cylinder's origin lies along its axis (1000 mm away), the solid being the same; scx's does not (row PF6565).
 - [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 - [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
@@ -3935,6 +3936,17 @@ Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_cross
 - scx: ported as it was (the same bodies: 2335.398225063, 2335.530575222, 2335.479819578 and 2335.308553579), then changed (row PF6565, t2 1221zzYV): `h` is measured from the middle of the edge's two ends, so the body is one, 2335.399114857 to 1e-8, from every origin. On purpose it is no longer the pin's: 0.0009 mm^3 from the pin's answer from z = 0, and 0.0129 on the D prism (2256.125240); the edge moves by 0.0026 and 0.0029 mm there, and by up to 0.31 mm from the pin's at an origin 1000 mm away. solidcore itself gives scx's bodies where the cylinder's origin is put at that middle: 2335.399114857 from z = 8, and 2256.125239638 on the D prism from z = 6.625.
 
 Evidence: a probe of each kernel, 12-22; the formula alone gives the same 0.308256. Current pin.
+
+### `cylinder-spring-lifted-by-an-edge-s-extension`
+
+**A set-back corner's edge on a cylinder (the spring) is lifted out of the way of another edge's extension past its own ends.**
+- Input: the disc of radius 10, z 0 to 10, less `x > 4`, with a notch 0.16 wide and 0.45 deep cut in the cylinder from x 0.96, 1 or 6 high from the bottom; the three edges at (4, sqrt 84, 10) rounded 2.5, 3 and 2, a setback of 6 asked there.
+- Truth: the notch's uprights end at its roof, below the spring, so nothing is in the spring's way and it needs no lift.
+- solidcore (54472e42f5, traced): the first spring is found "not clear" of the two uprights, read from z -1234567 to 1234567 (from -7407402 to 7407402 at roof 6), and is lifted by 0.009558977: 2254.457644177 (roof 1) and 2254.104163209 (roof 6). With the notch at x -6 the first spring is kept.
+- Cause: `blend_corner/setback.rs` `spring_trims` cuts an edge's curve to the edge's interval only where `include_incident` is set; the first spring's test does not set it. The code is the same at 4ea5c83307.
+- scx: keeps the first spring, 0.0047 mm^3 apart.
+
+Evidence: a traced copy of the pin, 12-22.
 
 ### `acute-cylinder-corner-set-back-refused`
 
