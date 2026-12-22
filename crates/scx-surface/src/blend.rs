@@ -123,9 +123,8 @@ pub struct Support {
     /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
     /// roll-on piece's one.
     leads: Option<Arc<Vec<RolledOff>>>,
-    /// Whether the surface is the net of a face of a kind smooth by its type
-    /// ([`Support::smooth_by_kind`]).
-    smooth: bool,
+    /// Whether the surface is a blend's own net ([`Support::of_blend_net`]).
+    blend_net: bool,
 }
 
 /// Row `PF5145` (Brett's ruling D59): where a chamfer held from the edge rolls on past a smooth
@@ -172,7 +171,7 @@ impl Support {
             rail,
             analytic: None,
             leads: None,
-            smooth: false,
+            blend_net: false,
         }
     }
 
@@ -193,7 +192,7 @@ impl Support {
             rail,
             analytic: Some(analytic),
             leads: None,
-            smooth: false,
+            blend_net: false,
         }
     }
 
@@ -207,27 +206,34 @@ impl Support {
             rail,
             analytic: self.analytic.clone(),
             leads: self.leads.clone(),
-            smooth: self.smooth,
+            blend_net: self.blend_net,
         }
     }
 
-    /// The same support, its surface the net of a face whose kind is smooth by its type (a
-    /// round, a revolution, any face held by its definition): the face does not turn at the
-    /// net's knot lines, whatever their multiplicity (the pin's `may_kink`: only a stored
-    /// B-spline surface may). A round's net is a skin through its stations' sections, so
-    /// between them the full knot at a section's middle joins its two arcs up to the net's
-    /// fit, which [`scx_nurbs_surface::NurbsSurface::turns_across`] reads exactly and would
-    /// call a turn (row PF6129).
+    /// The same support, its surface a blend's own net standing for the blend's face
+    /// (`crate::Procedural::exact_net`): the face does not turn at a line of constant `v`,
+    /// the section's parameter (row PF6129).
+    ///
+    /// The net has one knot down `v`, and only where the section is two arcs: the arcs'
+    /// joint. Each station's row is one circle there, so the control points beside the joint
+    /// lie on the circle's tangent at it, `Q_1 + Q_3 = 2 h Q_2` with `h` the arcs' weight,
+    /// and so do the rows' derivatives, being this identity's own. Between two stations the
+    /// Hermite of each `Q_j` keeps it up to the fit, which is all that
+    /// [`scx_nurbs_surface::NurbsSurface::turns_across`], exact, reads there. A line of
+    /// constant `u` can be a true turn: the net is `C0` at a joint of the blend's own rail
+    /// across a fold of its wall, so those lines are still asked. The pin asks no line of a
+    /// blend's face at all (`may_kink`: only a stored B-spline).
     #[must_use]
-    pub fn smooth_by_kind(mut self) -> Self {
-        self.smooth = true;
+    pub fn of_blend_net(mut self) -> Self {
+        self.blend_net = true;
         self
     }
 
-    /// Whether the support was marked [`Support::smooth_by_kind`].
+    /// Whether the face may turn at the lines of constant `axis` parameter where its surface's
+    /// knots allow it: any but a blend's net's down its section ([`Support::of_blend_net`]).
     #[must_use]
-    pub const fn is_smooth_by_kind(&self) -> bool {
-        self.smooth
+    pub fn may_turn(&self, axis: ParamAxis) -> bool {
+        !(self.blend_net && axis == ParamAxis::V)
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link

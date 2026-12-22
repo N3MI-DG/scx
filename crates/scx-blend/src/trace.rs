@@ -5206,15 +5206,15 @@ fn run<R: Reach>(
         let mut surface = s.clone();
         // whether the support is the face's own surface (not a net put in its place)
         let mut own = true;
-        // whether the net put in its place is of a kind smooth by its type (row PF6129)
-        let mut smooth = false;
+        // whether the net put in its place is a blend's own (row PF6129)
+        let mut blend_net = false;
         // a rolled side's face beyond is often an earlier round, whose points are exactly its
         // net at the same `uv`: the station's proof and the leaves read the net
         if let Some((net, _)) = crate::geom::exact_net(s) {
             surface = net;
             on_round |= rolled.get(k).copied().unwrap_or(false);
             own = false;
-            smooth = true;
+            blend_net = true;
         }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
         // the support is a net of the exact section closing smoothly, proved within the
@@ -5319,8 +5319,8 @@ fn run<R: Reach>(
             }
             _ => Support::new(Arc::new(surface), side, placeholder(seed)?),
         };
-        let support = if smooth {
-            support.smooth_by_kind()
+        let support = if blend_net {
+            support.of_blend_net()
         } else {
             support
         };

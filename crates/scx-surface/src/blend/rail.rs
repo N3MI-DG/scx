@@ -1282,7 +1282,7 @@ impl Blend {
         let Some(support) = self
             .supports()
             .get(line.support)
-            .filter(|s| !s.is_smooth_by_kind())
+            .filter(|s| s.may_turn(line.axis))
         else {
             return Ok(None);
         };
