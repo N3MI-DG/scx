@@ -150,7 +150,9 @@ pub use error::{
     CollapseCause, EnclosureCause, ExtendCause, NetCause, NurbsSurfaceError, RestrictCause,
     WeightCause,
 };
-pub use extend_exact::{ExactContinuity, Growth, MAX_MIRROR_STEPS, SideExtension, SideRows};
+pub use extend_exact::{
+    ExactContinuity, Growth, MAX_MIRROR_STEPS, SideExtension, SideRows, square_to,
+};
 pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuity};
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;

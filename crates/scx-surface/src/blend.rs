@@ -72,6 +72,7 @@ pub use rail::{
     rail_curve_closed, span_lifted,
 };
 pub(crate) use section::order_of;
+pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};
 
 mod breaks;
 mod close;

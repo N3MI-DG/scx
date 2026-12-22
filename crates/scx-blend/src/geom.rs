@@ -94,6 +94,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::round_up;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -120,6 +121,7 @@ use crate::cone_join::Conic;
 use crate::corner::{CornerError, OpenEnd};
 use crate::plan::Seam;
 use crate::rib_march::{Miss, Touch};
+use crate::run_on::{self, Continued};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 
 /// Row `PF6113`: how many of the blend's tolerances apart a held chamfer's joint rib's foot
@@ -606,6 +608,10 @@ pub(crate) struct Grown {
     /// The rib was made on the face's own surface, read past its domain, not on that surface
     /// continued to `over` ([`scx_surface::extend`]).
     pub(crate) on_own: bool,
+    /// The net was run on for the rib between ends on the face ([`crate::run_on`], row
+    /// `PF6102`), not taken to a rail end past it (row `PT10c`): the face is then held to
+    /// [`crate::run_on::one_sheet`].
+    pub(crate) run_on: bool,
 }
 
 impl Grown {
@@ -623,7 +629,7 @@ impl Grown {
         } else if self.over == to {
             0.0
         } else {
-            from(self.over) + from(to)
+            round_up(from(self.over) + from(to))
         }
     }
 }
@@ -7004,6 +7010,7 @@ impl Ctx<'_> {
                 keep(ov, dv, pad.y_interval()),
             ),
             on_own: true,
+            run_on: false,
         });
         Rib { grown, ..rib }
     }
@@ -8671,14 +8678,23 @@ impl Ctx<'_> {
         // an end face the blend uncovers more of: the rib may stand past the face's old box
         // between rail ends that lie in it (row PF6102), so both the cut and the march run in
         // the box taken past it
+        // perf: PF6102: at a convex blend's curved end between concave side edges only, up to 24
+        // boxes of the end face and a cut over the wider box: a ball's four analytic ends cost
+        // 0.020 G more, 2.1 times the whole chamfer before (its nets were refused); where a net
+        // is run on, its extension and the proofs of it besides
         let wide = match at {
             Some(v) if self.uncovers(f, v, p, budget)? => {
-                self.uncovered_box((surface, re), face.surface(), raw, p, budget)?
+                let with = end.as_ref().and_then(|b| b.grown).map(|g| g.over);
+                self.uncovered_box((surface, re), (face.surface(), with), raw, p, budget)?
             }
             _ => None,
         };
+        let (wide, continued) = match wide {
+            Some((w, continued)) => (Some(w), continued),
+            None => (None, None),
+        };
         let end = match wide {
-            Some(w) => Some(widened(w, end)),
+            Some(w) => Some(widened(w, continued, end)),
             None => end,
         };
         // a face the cut runs past takes on its continued surface: an edge of it at the
@@ -8701,6 +8717,12 @@ impl Ctx<'_> {
             .as_ref()
             .filter(|b| b.off)
             .map(|b| (b.surface.clone(), b.grown));
+        // a net run on for the rib is marched on as it was run on, within `wide`
+        let ran = end
+            .as_ref()
+            .filter(|b| b.grown.is_some_and(|g| g.run_on))
+            .map(|b| (b.surface.clone(), b.grown));
+        let ran = ran.as_ref().map(|(s, g)| (s.as_ref(), *g));
         let net = matches!(surface, Surface::Nurbs(_));
         // a run-on past material it takes off within the zone (row PF4137): its rib runs from
         // the touch along the rail line to where the cut leaves it, then on the cut
@@ -8766,7 +8788,7 @@ impl Ctx<'_> {
                 found => return found,
             }
             if let Some(rib) =
-                self.marched_rib(surface, re, f, p, on, march, None, None, wide, budget)?
+                self.marched_rib(surface, re, f, p, on, march, ran, None, wide, budget)?
             {
                 return Ok(rib);
             }
@@ -8780,7 +8802,7 @@ impl Ctx<'_> {
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() && !touch =>
             {
-                self.marched_rib(surface, re, f, p, on, march, None, None, wide, budget)?
+                self.marched_rib(surface, re, f, p, on, march, ran, None, wide, budget)?
                     .ok_or(refused)
             }
             found => found,
@@ -9141,15 +9163,18 @@ impl Ctx<'_> {
         // as the certified cut over the same box ([`Self::cut_through`]) may. An end face the
         // blend uncovers more of is held to `wide`, its box taken past the old one
         // ([`Self::uncovered_box`], row PF6102).
-        let in_box =
-            if on == OnFace::Within && past.is_none() && matches!(surface, Surface::Nurbs(_)) {
-                let Some(b) = wide.or_else(|| face.uv_box()) else {
-                    return Ok(None);
-                };
-                Some(b)
-            } else {
-                None
+        let run_on = past.is_some_and(|(_, g)| g.is_some_and(|g| g.run_on));
+        let in_box = if on == OnFace::Within
+            && (past.is_none() || run_on)
+            && matches!(surface, Surface::Nurbs(_))
+        {
+            let Some(b) = wide.or_else(|| face.uv_box()) else {
+                return Ok(None);
             };
+            Some(b)
+        } else {
+            None
+        };
         let (fs, grown) = match past {
             Some((continued, grown)) => (continued.unwrap_or_else(|| face.surface()), grown),
             None => (face.surface(), None),
@@ -9596,6 +9621,7 @@ impl Ctx<'_> {
             grown: Some(Grown {
                 over: grown,
                 on_own: false,
+                run_on: false,
             }),
             off: far,
         }))
@@ -9648,23 +9674,28 @@ impl Ctx<'_> {
     /// box: the parameters of `fs` start at its whole bounded domain, one turn about `raw`, or
     /// (a cylinder's or cone's ruling, whose speed is constant) as far as the blend is from the
     /// feet of the rail ends `p`, and each side is brought in while the strip it gives up is
-    /// certified clear of the blend's box. It never passes a domain's side, a pole there
-    /// included, nor takes in a second turn: a net that ends short of the rib (a cone's twin
-    /// stops at its face's edge) is not run on for it, and a rib that runs over a pole is cut
-    /// there, no piece holding both
+    /// certified clear of the blend's box. A net that may end short of the rib (a cone's twin
+    /// stops at its face's edge) is run on past that side as far as its continuation is proved
+    /// regular ([`run_on::run_on`]), the whole held to one sheet where the face takes it. It never
+    /// passes a pole nor takes in a second turn:
+    /// a rib that runs over a pole is cut there, no piece holds both
     /// its ends, and the end is refused. `None` where a box or a foot is not read.
     fn uncovered_box(
         &self,
         (surface, re): (&Surface, &Extent2d),
-        fs: &Surface,
+        (fs, with): (&Surface, Option<Extent2d>),
         raw: Extent2d,
         p: [Point3; 2],
         budget: &mut Budget,
-    ) -> Result<Option<Extent2d>, GeomError> {
+    ) -> Result<Option<(Extent2d, Option<Continued>)>, GeomError> {
         let Some(blend) = surface.box_over(*re) else {
             return Ok(None);
         };
         let d = fs.domain();
+        let own = match fs {
+            Surface::Nurbs(n) => n.domain(),
+            _ => raw,
+        };
         let open = |d: &ParamDomain| !matches!(d, ParamDomain::Bounded(_)) && d.period().is_none();
         // along a cylinder's or cone's ruling, the only open parameter of a curved kind, a
         // point `s` away in space is at most `s` over the speed away in the parameter
@@ -9722,6 +9753,19 @@ impl Ctx<'_> {
             most(&d.u, raw.x_interval(), au),
             most(&d.v, raw.y_interval(), av),
         );
+        // a net run on past its own domain where the blend may leave it there
+        let on = match fs {
+            Surface::Nurbs(n) => run_on::run_on(n, with, blend, (p, self.tol), budget, self.stop)?,
+            _ => None,
+        };
+        let (fs, u, v) = match &on {
+            Some(c) => {
+                // along a direction the net repeats, the turn about `raw` still
+                let to = run_on::along(&c.surface, c.to, Extent2d::from_intervals(u, v));
+                (&c.surface, to.x_interval(), to.y_interval())
+            }
+            None => (fs, u, v),
+        };
         let mut sides = [u.min(), v.min(), u.max(), v.max()];
         // each side in by a half, a quarter, ... of the box: within 1/64 of its width
         for k in 0..4_usize {
@@ -9756,7 +9800,13 @@ impl Ctx<'_> {
             }
         }
         let [x0, y0, x1, y1] = sides;
-        Ok(Extent2d::from_bounds(x0, y0, x1, y1))
+        let Some(over) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+            return Ok(None);
+        };
+        // run on for nothing: the box stays in the net's own domain
+        let own = run_on::along(fs, own, over);
+        let stays = over.union(own) == own;
+        Ok(Some((over, on.filter(|_| !stays))))
     }
 
     /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
@@ -12547,19 +12597,31 @@ const TOUCH: f64 = 1e-5;
 /// feet on each ([`Ctx::rib_feet`]).
 type RibFeet = ([Option<Extent2d>; 2], [(Point3, [Point2; 2]); 2]);
 
-/// `end` with its cut traced over `over` too, a box within the end face's own domain
-/// ([`Ctx::uncovered_box`]): the surface is never run on for it.
-fn widened(over: Extent2d, end: Option<EndBox>) -> EndBox {
+/// `end` with its cut traced over `over` too ([`Ctx::uncovered_box`]), on the net `on` where the
+/// face's was run on for it, which the face takes with its rib ([`EndBox::grown`]). `on` holds
+/// the box a rail end already took the face to.
+fn widened(over: Extent2d, on: Option<Continued>, end: Option<EndBox>) -> EndBox {
+    let off = end.as_ref().is_some_and(|e| e.off);
+    let wide = end.as_ref().map_or(over, |e| e.over.union(over));
+    if let Some(on) = on {
+        return EndBox {
+            surface: Some(on.surface),
+            over: wide,
+            grown: Some(Grown {
+                over: on.to,
+                on_own: false,
+                run_on: true,
+            }),
+            off,
+        };
+    }
     match end {
-        Some(e) => EndBox {
-            over: e.over.union(over),
-            ..e
-        },
+        Some(e) => EndBox { over: wide, ..e },
         None => EndBox {
             surface: None,
             over,
             grown: None,
-            off: false,
+            off,
         },
     }
 }
@@ -12885,6 +12947,7 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::interval::round_up;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
@@ -14358,12 +14421,13 @@ mod tests {
                 let owed = Grown {
                     over,
                     on_own: false,
+                    run_on: false,
                 }
                 .owed(&own, to);
                 // the two continuations' own bounds, neither of them 0 or missing
                 let parts = [over, to].map(|b| scx_surface::extended_within(&own, b).unwrap());
                 assert!(parts.iter().all(|&p| p > 0.0), "{parts:?}");
-                assert_eq!(owed, parts[0] + parts[1]);
+                assert_eq!(owed, round_up(parts[0] + parts[1]));
                 let gap = made.point(at).distance(installed.point(at));
                 assert!(gap <= owed, "{at:?}: {gap:e} over {owed:e}");
                 assert_eq!(grown_box(over, had), None);

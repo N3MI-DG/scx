@@ -178,6 +178,7 @@ pub(super) fn on_neighbour(
         };
         let t = Tracer {
             sides: super::Sides::default(),
+            inward: [scx_num::vector2d::Vec2::default(); 2],
             body,
             edge: tracer.edge,
             faces,

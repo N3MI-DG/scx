@@ -22,9 +22,9 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetSurfaceError, offset_faces};
 use scx_planar::{Region, Segment};
-use scx_surface::{Plane, Surface};
+use scx_surface::{OffsetError as SurfaceOffsetError, Plane, RevolvedError, Surface};
 
 fn doc() -> Document {
     Document::default()
@@ -217,7 +217,7 @@ fn a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends()
         assert!(past.iter().all(|&n| n > 0), "d {d}: past the ends {past:?}");
         assert!(worst < zone, "d {d}: {worst:e} off the exact offset");
         let (got, want) = (vol(&done.body), exact_volume(d));
-        // the zone over the wall, whose area is under 12 pi
+        // tighter than the zone over the wall, whose area is about 20 pi: a regression's bar
         assert!((got - want).abs() < 1.2e-4, "d {d}: volume {got} vs {want}");
     }
 }
@@ -301,7 +301,8 @@ fn a_revolved_arcs_wall_turning_along_v_moves_the_same() {
         let r = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
         assert!(r.is_clean() && r.class == Class::Solid, "d {d}: {r:?}");
         let (got, want) = (vol(&done.body), exact(d));
-        // the zone over the wall, whose area is under 6 pi
+        // tighter than the zone over the wall, whose area is 9.8 pi at -0.50 and 13.1 pi at
+        // +0.25: a regression's bar
         assert!((got - want).abs() < 6e-5, "d {d}: volume {got} vs {want}");
     }
 }
@@ -312,18 +313,25 @@ fn a_revolved_arcs_wall_turning_along_v_moves_the_same() {
 fn a_moved_wall_whose_continuation_is_cut_short_is_refused() {
     let (b, wall) = body();
     let d = doc();
-    let said: Vec<String> = (0..64)
+    let causes: Vec<Option<OffsetError>> = (0..64)
         .map(|limit| {
             let settings = Settings::new().with_budget(limit);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
             let by = [(wall, Length::from_mm(-0.5))];
-            let made = offset_faces(&b, &by, Join::Extend, &mut cx);
-            format!("{:?}", made.map(|_| "built").unwrap_err())
+            offset_faces(&b, &by, Join::Extend, &mut cx).err()
         })
         .collect();
-    assert!(
-        said.iter().any(|e| e.contains("Revolved(Exhausted)")),
-        "{said:?}"
-    );
+    let continued = |e: &Option<OffsetError>| {
+        matches!(
+            e,
+            Some(OffsetError::Faces(OffsetFacesError::Face {
+                face,
+                cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Revolved(
+                    RevolvedError::Exhausted
+                )),
+            })) if *face == wall
+        )
+    };
+    assert!(causes.iter().any(continued), "{causes:?}");
 }

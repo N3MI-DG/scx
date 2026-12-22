@@ -77,7 +77,7 @@ mod valley;
 mod zeros;
 
 pub use implicit::Implicit;
-pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
+pub use loops::{Critical, CriticalKind, Loops, Plan, SURVEY_WORK, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{
@@ -1549,8 +1549,12 @@ fn settled(
             };
             survey.plans_with(&mut node, loops::Seeding::of(rule), budget, stop)
         };
-        if let Some(e) = ended {
-            return Err(e);
+        match ended {
+            // The judge ran on the survey's own share of the budget: whose limit ended it, the
+            // caller's or the survey's, is what the survey says.
+            Some(e @ SsiError::Budget(_)) => return Err(planned.err().unwrap_or(e)),
+            Some(e) => return Err(e),
+            None => {}
         }
         (planned?, Vec::new())
     };

@@ -192,6 +192,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Curves and surfaces**
 
+- [`geodesic-offset-over-tangent-joint`](#geodesic-offset-over-tangent-joint): a geodesic started on, or run across, a joint where a surface is tangent but its speed changes comes out a wrong length (3.54 or 7.07 for 5).
 - [`blend-extended-growth-over-interior-knots`](#blend-extended-growth-over-interior-knots): a blend continued past a foot claims a bound that the continued net breaks when the net has a knot inside its section.
 - [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
 - [`spline-degree-raise-unstable`](#spline-degree-raise-unstable): raising the degree of a spline with clustered knots gives a very different curve.
@@ -277,6 +278,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
 - [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
 - [`chamfer-under-a-narrowing-ledge-refused`](#chamfer-under-a-narrowing-ledge-refused): a chamfer along a ledge that thins to a point is refused, though it cuts only what is under the ledge.
+- [`round-never-rolls-down-past-its-foot`](#round-never-rolls-down-past-its-foot): a column's round beside an earlier round stops on a flat shelf, or is refused, where it should run on down to that round.
 - [`step-round-past-its-face-at-a-reflex-corner-refused`](#step-round-past-its-face-at-a-reflex-corner-refused): a round wider than the face it rolls on, meeting a smaller round at a reflex corner, is refused, though the body has a closed form.
 - [`fin-top-round-refused-at-seam-section`](#fin-top-round-refused-at-seam-section): a fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.
 - [`pin-extension-from-stored-extent`](#pin-extension-from-stored-extent): the feature executive refuses an extension distance of 0 or 0.001, though the distance only sizes its working extension.
@@ -366,6 +368,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`open-tube-shell-keeps-cap-wall-wrong`](#open-tube-shell-keeps-cap-wall-wrong): a torus-and-ball part shelled open at its bottom cap and its torus builds a valid body far too big for the one wall left.
 - [`round-into-boss-ends-not-mirror-alike`](#round-into-boss-ends-not-mirror-alike): a round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
+- [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
 
 ## Wrong solids
 
@@ -2740,6 +2743,10 @@ Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright
 - Evidence: `crates/scx-blend/tests/sc_smlib_ops_blend.rs` `a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge`.
 - Seen: 784a872481.
 
+### `round-never-rolls-down-past-its-foot`
+
+**A column's round beside an earlier round stops on a flat shelf, or is refused, where its face runs on past the edge's foot.** The part is a 20 mm cube, its top front edge rounded 9, with a 10 x 10 column standing at the front corner from z 10 to 30. The column's upright edge at (10, 10) is rounded `r`. The column's side face runs on below the cube's top down to the round of 9, so the ball rolls on down it. The truth is the corner region above the top less the same region in front of that round, by quadrature: 8648.498542 at r 9, 8605.174290 at r 10, the face's whole depth. solidcore ends the round flat on the cube's top up to r 9.9999, fails in its trim at 9.99995 and refuses from 9.99998 (measured from SolidCraft). Asked directly through solidcore-ops at pin 6fc7c8262c, on the same part made by its own union, it refuses 2, 5 and 9 with `NoRoom`; which of the two bodies' differences decides that was not looked for. scx rolls down through 10 inclusive and ends on the top only past 10, where the rail is off the face (row `PF6353`, `scx-blend/tests/runon_inclusive.rs`).
+
 ### `step-round-past-its-face-at-a-reflex-corner-refused`
 
 **A round wider than the face it rolls on, meeting a smaller round at a reflex corner, is refused, though the body has a closed form.** The part is the step of `mixed_setback.rs`, the profile (0,0) (30,0) (30,10) (15,10) (15,20) (0,20) swept 20. Its long convex edge at (30, 10) is rounded 12, past the 10 high face below it, and its upright edge at (15, 15) is rounded 1; the concave edge between them stays sharp. solidcore refuses it (`Vertex Computation Failure`, read for row PF933). It builds the same corner where the round fits, and it builds the sloped basin's uneven corner of two unequal rounds, one wider than its strip, by crossing the two sheets. scx crosses them here too and builds the closed form: the step less each round's strip, the long round's cut at the slab's floor, less their overlap in the reflex quadrant, `8533.937672787` (`step_past_truth`). A refusal by solidcore is not a bug where it does not claim the input. This one is listed because scx answers differently on purpose. Evidence: `crates/scx-blend/tests/unequal_turn.rs` (`a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form`); research 88, "area-blend-cases4 slice 1 as built". Current pin (not re-read at 303f928276).
@@ -3086,6 +3093,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (pin 6b3886e7c2, every upstream fix on, probe of `solidcore_ops::offset_faces`): in 59.780173447 (4 faces, valid), the Ruled value; out 97.737589012. Before #34216 it refused the move in as moving no face (its `on_target` drops the face onto the target's natural domain only).
 - solidcore moved in farther (pin 4ea5c83307, run 12-22): 56.367967 at -0.30, 49.766497 at -0.40, 43.469691 at -0.50, all valid, the Ruled closed forms; the Natural ones are 56.350849, 49.728441 and 43.400536.
 - scx (PF5863): the Natural value at -0.25, -0.30, -0.40 and -0.50, every point of the wall the distance off the parabola within the zone (it was off by 1.38e-5 at -0.30 and 7.69e-5 at -0.50, the fitted meridian continued past its fit); out to 6e-7 of the closed form. scx never refused it: the moved faces are known by construction.
+- A screw's flank the same (row `PF6863`, pin 6fc7c8262c, run 12-22): the section `(2,0)`, `(3,0)`, `(3,0.6)`, the parabola with control point `(2.5,1)` to `(2,1.2)`, turned once about the axis at pitch 2, that flank moved by -0.3. The pin's moved flank is within 8.5e-6 of the exact offset over the old range and 5.3e-3 off it past the old outer end (volume 8.694342 against 8.685808); with a straight flank, whose own continuation is its tangent, it is within 8.2e-6 everywhere. scx (PF6863): within the zone everywhere.
 - Why scx's is kept: it is the standing rule for every offset face (`scx-offset` `margin.rs`, "Where offsets part": only a neighbour offset too parts from the face, and only there is the continuation Ruled as the pin's, row PF2409, ruled 12-10/12-11); a face moved up to a neighbour that stays keeps its own shape, as if the curve had been drawn longer and trimmed. The difference is 1.7e-4 of the volume, a foot 0.0082 apart on the plane.
 - Evidence: scx-offset `tests/moved_face_extend.rs` `a_revolved_arcs_wall_moved_either_way_meets_the_planes_at_its_ends` and `a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends`; pin probe of `solidcore_ops::offset_faces` on the same plain values.
 - Seen: pin 6b3886e7c2.
@@ -5135,6 +5143,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: scx-surface `src/geodesic_offset.rs` (`fitted`); scx-local `tests/extend.rs` (`both_trimmed_tops_of_a_three_face_corner_meet`).
 - Seen: pin 5f720d856c (source, `fitted` and `gap_at_quarters`).
 
+### `geodesic-offset-over-tangent-joint`
+
+**solidcore's geodesic offset gives a wrong distance where the geodesic starts on, or crosses, a joint of the surface that is tangent but not even in speed: the parameter direction found on one side is kept on the other.**
+
+- Input: a rational quadratic sheet 8 wide, a flat strip from y = -10 to 0 run on by a quarter cylinder of radius 10 (weights 1, 1/sqrt 2, 1), whose speed at the joint is sqrt 2 of the strip's. The line across it at y = `s`, offset 5 to either side.
+- Truth (closed form): 5 along the strip is y = `s` - 5; 5 up the cylinder from the joint is (10 sin 0.5, 10 (1 - cos 0.5)) = (4.794255, 1.224174).
+- solidcore (pin 784a872481, fixes on, `curve::geodesic_offset`): from the joint (`s` = 0) into the strip y = -3.535534, a length of 5 / sqrt 2, stated within 2e-15. From `s` = -1e-9, across the joint, (6.496369, 2.397554), a length of 5 sqrt 2, stated within 1.8e-10. `NotConverged` at `s` = -1e-13 up and 1e-13 down.
+- Reach: a surface continued Tangent meets its continuation at such a joint, and an edge extended all along (#33017) is offset from it. Whether this is why the pin leaves some of those at their middle was not looked into.
+- scx (PF6493): 5 in every case. A foot within a tenth of the tolerance of a joint is put on it, and a geodesic's parameter direction is read on the piece it runs into, at its start and at each joint.
+- Row: PF6493. Evidence: scx-surface `tests/geodesic_offset.rs` (`an_offset_from_or_across_a_joint_is_the_distance`, `a_geodesic_from_a_joint_is_as_long_as_asked`).
+- Seen: pin 784a872481.
+
 ### `cone-union-taller-apex-status`
 
 **solidcore refuses the union of a cone with a coaxial cone on the same base a hair taller once their radii part past the resolution, and below that its answer depends on the operand order. scx builds the taller cone both ways.**
@@ -6529,3 +6549,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, through SolidCraft's `shell`, every fix on): both refused ("do not close into a solid"; "reaches half the width between two opposite faces"). With the end 0.5 further on it builds 15554 and 15812, the same rule's volumes. On SolidCraft's rounded plate (#32553, #32555) it builds the landing.
 - scx (PF5723): builds all four at those volumes, Full clean: `crates/scx-offset/tests/repin_c6_offset.rs` `a_cut_whose_end_lands_on_the_wall_behind_it_shells`.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `area-misses-fold-beside-a-rim`
+
+**The area of a flat spline face whose sheet runs a little past its own rim and back leaves the folded strip out, and no error says so.**
+- Input (`Body::area` and `Body::mass_properties` at 1e-8): a unit cube whose top is the square's net with its inside pushed over one rim, `x = t + a(s) t (1 - t)` across the rim, `a` the ramp 0, A, A, 0 along it (knots 0.1 and 0.9).
+- Truth (closed form): the strip past the rim counts twice. The body's area is 6.000014321 at A = 1.006, 6.000157120 at A = 1.02 (across `u`).
+- solidcore (6fc7c8262c, run on the bodies as STEP): 6.0 for A = 1.0005 to 1.02 across `u` and to 1.0085 across `v`, up to 1.6e-4 short; at A = 1.02 across `v` 2.6e-7 short. From A = 1.06 on it is right to 2e-8. Both rims of each direction alike. The volume is right.
+- Why: the normal turns over past the last node of the rule, where neither the rule nor the one it is judged by reads it.
+- scx (PF6861): the range is cut where the normal turns over; every area is within its stated error.
+- Evidence: scx-mass `tests/turned.rs`; research 88, "PF6861 as built".
+- Row: PF6861 (scx had the same fault). Seen: pin 6fc7c8262c.
