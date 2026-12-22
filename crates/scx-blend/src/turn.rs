@@ -2330,7 +2330,9 @@ pub(crate) fn crossing(
         gap = g;
     }
     // rails that cross at a shallow angle close slowly that way: on to where their tangents
-    // pass, while that brings the feet nearer
+    // pass, while that brings the feet nearer; where the tangents pass far beyond the crossing
+    // (rails almost side by side at `p`, bending into each other: a ball's two rim rounds by
+    // the size that uses up the edge between them, row PF6523), as far that way as does
     for _ in 0..16 {
         let (ta, _) = rail_foot(a, p, budget, stop)?;
         let (tb, _) = rail_foot(b, p, budget, stop)?;
@@ -2346,15 +2348,31 @@ pub(crate) fn crossing(
             (d.dot(u) * uw - d.dot(w) * uu) / det,
         );
         let (qa, qb) = (ja.point + u * k, jb.point + w * l);
-        let q = qa + (qb - qa) * 0.5;
-        let (ta, _) = rail_foot(a, q, budget, stop)?;
-        let (tb, _) = rail_foot(b, q, budget, stop)?;
-        let (pa, pb) = (a.curve.point(ta), b.curve.point(tb));
-        let g = (pa - pb).length();
-        if !(g < gap) {
-            break;
+        let step = qa + (qb - qa) * 0.5 - p;
+        let mut nearer = None;
+        let mut share = 1.0;
+        // perf: PF6523: up to 15 more pairs of feet each time round this loop than the full
+        // step alone; a step none of whose shares comes nearer ends it
+        for _ in 0..16 {
+            let q = p + step * share;
+            share *= 0.5;
+            let (ta, _) = rail_foot(a, q, budget, stop)?;
+            let (tb, _) = rail_foot(b, q, budget, stop)?;
+            let (pa, pb) = (a.curve.point(ta), b.curve.point(tb));
+            let g = (pa - pb).length();
+            if g < gap {
+                nearer = Some((pa + (pb - pa) * 0.5, g));
+                break;
+            }
+            // met to rounding: no shorter step is nearer
+            if gap <= EFF_ZERO {
+                break;
+            }
         }
-        (p, gap) = (pa + (pb - pa) * 0.5, g);
+        let Some(found) = nearer else {
+            break;
+        };
+        (p, gap) = found;
     }
     Ok((p, gap))
 }
