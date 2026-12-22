@@ -763,3 +763,61 @@ fn a_hole_that_grows_over_the_rim_rounds_seam_crosses_the_images_cut() {
         assert_eq!(class, Class::Solid, "seam at {turn}");
     }
 }
+
+/// Row PF5101: the rim round with the part cut off at `x = x0`, beside the axis. The round's face
+/// ends there on a curve in its own `uv` that meets the tube's end at the hole's side, so the
+/// boxes of its boundary pass that end; the cavity's round runs on from the tube's end itself,
+/// straight down the hole's moved side to its moved floor, and not from the box's. The volumes
+/// are the closed solid's, cut at `x0` and at `x0 + t`: over the ring at `rho` about the axis the
+/// part past the plane is an arc of `2 acos(x0 / rho)`.
+#[test]
+fn a_rim_round_cut_beside_its_axis_shells_straight_past_its_tube_end() {
+    const N: u32 = 2000;
+    let (a, r, x0) = (5.0_f64, 3.0_f64, 1.0_f64);
+    // what the hole (radius `a`, 3 deep) and its rim round (radius `r`) take off past `x0`
+    let hole = |a: f64, r: f64, x0: f64| {
+        let segment = a * a * scx_num::fmath::acos(x0 / a) - x0 * (a * a - x0 * x0).sqrt();
+        // over the round, by the angle on its quarter circle, `rho = a + r - r cos`
+        let mut sum = 0.0;
+        for i in 0..=N {
+            let w = match i {
+                0 | N => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            let (sin, cos) = scx_num::fmath::sin_cos(0.5 * PI * f64::from(i) / f64::from(N));
+            let rho = a + r - r * cos;
+            let depth = r * (1.0 - sin);
+            sum += w * depth * 2.0 * rho * scx_num::fmath::acos(x0 / rho) * r * sin;
+        }
+        3.0 * segment + sum * 0.5 * PI / f64::from(3 * N)
+    };
+    let frame = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl = with_cx(|cx| {
+        scx_make::cylinder(&frame, Length::from_mm(a), Length::from_mm(4.0), cx)
+            .unwrap()
+            .body
+    });
+    let cut =
+        |b: &Brep, c: &Brep| with_cx(|cx| boolean(b, c, BooleanOp::Subtract, cx).unwrap().body);
+    let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
+    let round = rounded(&cut(&plate, &cyl), &[Point3::new(-a, 0.0, 20.0)], r);
+    let part = cut(
+        &round,
+        &block([-21.0, -21.0, -1.0], [21.0 + x0, 42.0, 22.0]),
+    );
+    let outer = (20.0 - x0) * 40.0 * 20.0 - hole(a, r, x0);
+    close(vol(&part), outer, "the part");
+    for t in [0.5, 1.0, 1.4] {
+        let cavity = (20.0 - x0 - 2.0 * t) * (40.0 - 2.0 * t) * (20.0 - 2.0 * t)
+            - hole(a + t, r - t, x0 + t);
+        let shelled = with_cx(|cx| {
+            scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
+                .unwrap_or_else(|e| panic!("shelled {t}: {e:?}"))
+                .body
+        });
+        close(vol(&shelled), outer - cavity, &format!("shelled {t}"));
+        let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "shelled {t}");
+    }
+}
