@@ -83,8 +83,8 @@ pub fn stepped(b: &Brep, near: [f64; 3], far: [f64; 3]) {
     let at = |p: [f64; 3]| {
         let p = Point3::new(p[0], p[1], p[2]);
         let mut found = b.vertices().filter(|v| v.point().distance(p) < 1e-6);
-        let v = found.next().unwrap_or_else(|| panic!("no vertex at {p}"));
-        assert!(found.next().is_none(), "one vertex at {p}");
+        let v = found.next().unwrap_or_else(|| panic!("no vertex at {p:?}"));
+        assert!(found.next().is_none(), "one vertex at {p:?}");
         v
     };
     let (near, far) = (at(near), at(far));
@@ -123,7 +123,7 @@ pub fn stepped(b: &Brep, near: [f64; 3], far: [f64; 3]) {
         d.normalized().unwrap()
     };
     assert!(
-        leaves(&rest).dot(leaves(&shared[0])) < -1.0 + 1e-9,
+        leaves(&rest).dot(leaves(&shared[0]).as_vec()) < -1.0 + 1e-9,
         "one curve"
     );
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
