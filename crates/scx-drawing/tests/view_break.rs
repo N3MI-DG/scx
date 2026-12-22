@@ -608,6 +608,31 @@ fn a_line_that_crosses_a_break_line_at_a_shallow_angle_ends_there() {
     assert_eq!(whole, 2);
 }
 
+/// How short a step is on the model does not say what it shows on paper: 9e-10 mm across a
+/// break line at 1e8 to 1 is 0.09 mm, of which the 0.06 before the line are shown.
+#[test]
+fn a_step_short_on_the_model_is_cut_at_the_scale_it_is_drawn() {
+    let bands = [band(0.0, 1e-6, 2.0)];
+    let map = BreakMap::new(0.0, UnitVec2::Y, 1e8, &bands, 1000.0).unwrap();
+    let v = BrokenView::new(p(100.0, 50.0), map).unwrap();
+    let (a, b) = (p(0.0, -6e-10), p(0.0, 3e-10));
+    for ends in [[a, b], [b, a]] {
+        let [piece] = v.map().line(ends[0], ends[1]).unwrap()[..] else {
+            panic!("one piece")
+        };
+        close(piece[0].distance(piece[1]), 0.06);
+        assert!(piece.iter().all(|q| q.y < 1e-9), "{piece:?}");
+        // On the sheet, 0.09 mm across the line.
+        let across = ends.map(|q| p(100.0, 50.0 + q.y * 1e8));
+        let stroke = cut(&v, &[line(across[0], across[1])]);
+        let [Seg2::Line { a: from, b: to }] = stroke.runs[0][..] else {
+            panic!("{stroke:?}")
+        };
+        assert_eq!(stroke.runs.len(), 1);
+        close(from.distance(to), 0.06);
+    }
+}
+
 /// What a line shows is what the map shows of its points, but for those a roundoff from a break
 /// line: nothing removed is drawn, and nothing kept is left out.
 #[test]

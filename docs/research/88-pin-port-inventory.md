@@ -142561,7 +142561,7 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   goes in as its rational form: `Segment::conic` can take one whose three points are in line for an ellipse past its ends.
 - **Differs, scx right** (docs/12): `pin-break-leaves-a-speck`, `pin-break-shows-a-removed-stretch`, `pin-half-break-line`,
   `pin-aligned-turn-of-360`, `pin-snap-kind-by-roundoff`, `pin-dimension-side-by-roundoff`, `pin-outward-from-roundoff`.
-- Also: a line up to 1e-9 mm long is kept or removed whole, where the pin refuses it alone and keeps it in a stroke; a `lean` that
+- Also: a line that shows up to 2e-9 mm long on paper (never by its length on the model) is kept or removed whole, where the pin refuses it alone and keeps it in a stroke; a `lean` that
   is no number is refused; a line of a broken view that runs along a break line is one piece, where the pin's may be two end to end.
 - A crossing near a step's end is left out only where the stretch past it is a speck by its length along the step (1e-9 mm, or the roundoff
   of the paper's coordinates), an arc's likewise: at a shallow angle an end 3e-10 off a break line may be 20 mm from where it crosses.

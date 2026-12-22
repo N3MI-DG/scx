@@ -515,14 +515,14 @@ impl BreakMap {
 
     /// The most (mm in the view's plane) that may lie past a break line at a step's or a turn's
     /// end and still go with the rest of it, as the length the paper shows of it: no longer than
-    /// a step with no direction, or than the roundoff of the paper's coordinates.
+    /// 1e-9 mm, or than the roundoff of the paper's coordinates.
     fn speck(&self) -> f64 {
         self.tolerance.max(EPS) / self.factor
     }
 
     /// The step from `a` to `b` cut where it crosses a break line, each stretch kept or removed
-    /// by the side of every line its middle is on. A step too short to have a direction is one
-    /// stretch, and one on a break line for the whole of its length does not cross that line.
+    /// by the side of every line its middle is on. A step on a break line for the whole of its
+    /// length does not cross that line.
     ///
     /// A crossing leaves out what is past it at the step's end only where that is a speck, by its
     /// length along the step. How near the end is to the break line does not say: a step at a
@@ -539,7 +539,7 @@ impl BreakMap {
         // stretch's coordinates may all be a roundoff from the line.
         let crossing = |line: BreakLine| (line.at - origin) / step;
         let mut cuts = vec![0.0, 1.0];
-        if length > EPS && step != 0.0 {
+        if step != 0.0 {
             let crossed = self.lines().flatten().filter(|&line| !on(line));
             let crossed = crossed.map(crossing);
             cuts.extend(crossed.filter(|t| t.min(1.0 - t) * length > speck));
@@ -566,7 +566,8 @@ impl BreakMap {
     }
 
     /// The kept pieces of the line from `a` to `b` in the view's plane, in its order, as the
-    /// paper shows them. A line up to 1e-9 mm long is kept or removed whole, by its middle.
+    /// paper shows them. A line that shows up to 2e-9 mm long is kept or removed whole, by its
+    /// middle.
     ///
     /// # Errors
     ///
