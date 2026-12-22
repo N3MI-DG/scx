@@ -178,8 +178,9 @@ pub enum SkipReason {
     },
     /// Points at different heights: a sloped line, a 3-D spline or polyline.
     Sloped,
-    /// An entity of no length: an arc so short that its ends coincide (one of a whole turn is a
-    /// circle), a polyline of fewer than two vertices.
+    /// An entity of no length: an arc whose angles are written as one (within 1e-9 degrees) or
+    /// whose ends coincide (one of a whole turn is a circle), a polyline of fewer than two
+    /// vertices.
     Degenerate,
     /// A `POLYLINE` of curve-fit or spline-fit vertices (flags 2 and 4), a polygon mesh or a
     /// polyface mesh.

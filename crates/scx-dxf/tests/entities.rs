@@ -392,9 +392,8 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
     for (a0, a1) in [
         (0.0, 359.0),
         (359.999_999_999_9, 0.000_000_000_1),
-        (179.999_999_999_9, 180.000_000_000_1),
-        // 1e-11 degrees as written, where 0 to 360 rounded up ends as near its start.
-        (0.0, 1e-11),
+        (179.999_999_999, 180.000_000_001),
+        (0.0, 2e-9),
     ] {
         let d = ok(&arc(a0, a1, 4.0, 1.0));
         let s = &segs(&d, 0)[0];
@@ -413,23 +412,31 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
     }
 }
 
-/// Equal angles say nothing of a turn: a writer may have dropped one, or a trim have left no arc.
-/// The record comes back as skipped, never as a circle nobody drew.
+/// Two angles written as one, to a writer's rounding, are no arc. The record comes back as skipped,
+/// never as a circle nobody drew.
 #[test]
 fn an_arc_of_equal_angles_is_skipped_as_no_length() {
-    for angle in [0.0, 30.0, -90.0, 360.0, 390.0] {
+    for (a0, a1) in [
+        (0.0, 0.0),
+        (30.0, 30.0),
+        (390.0, 390.0),
+        (0.0, 1e-11),
+        (30.0, 30.0 - 1e-10),
+        // The pin's test has this one as an arc: 5e-12 long.
+        (179.999_999_999_9, 180.000_000_000_1),
+    ] {
         let d = ok(&ents(vec![
             t(0, "ARC"),
             t(8, "0"),
             r(10, 4.0),
             r(20, 2.0),
             r(40, 1.5),
-            r(50, angle),
-            r(51, angle),
+            r(50, a0),
+            r(51, a1),
         ]));
-        assert!(d.entities.is_empty(), "{angle}: {:?}", d.entities);
+        assert!(d.entities.is_empty(), "{a0} to {a1}: {:?}", d.entities);
         let reasons: Vec<_> = d.skipped.iter().map(|s| &s.reason).collect();
-        assert_eq!(reasons, [&SkipReason::Degenerate], "{angle}");
+        assert_eq!(reasons, [&SkipReason::Degenerate], "{a0} to {a1}");
     }
 }
 

@@ -143460,9 +143460,9 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 
 - `scx_dxf::read` skipped an `ARC` from 0 to 360 degrees as `Degenerate` (its ends meet). It is a circle now, by the
   rule of the 3-D placement (`start_and_sweep`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
-- Equal angles stay a `Degenerate` skip, as before and as in the 3-D placement. SolidCraft's two readers differ
-  there: the 3-D one draws the circle, the 2-D one gives an arc of no length (docs/12
-  `dxf-arc-of-equal-angles-two-ways`; which is meant is an open question, 12-22).
+- Angles written less than 1e-9 degrees apart are a `Degenerate` skip, as in the 3-D placement (Brett, 12-22). Before,
+  only an arc whose ends rounded to one point was. SolidCraft's two readers differ there: the 3-D one draws the
+  circle, the 2-D one an arc of no length (docs/12 `dxf-arc-of-equal-angles-two-ways`).
 - Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole
   turn as written, and now a positive case in every encoding (`whole_turn_cases`). An arc whose ends fall on one point
   (1.7e-9 long at 1e9) takes its place among the skips.
