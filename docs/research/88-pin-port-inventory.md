@@ -142603,6 +142603,12 @@ A chamfer held from the edge whose chord crosses one of its own faces' sections 
   the R 8 round at 9; Prove 2 to 5.5 % more. Past the break-out, refused before: 10.5 5.0 G to 10.9 G Sample.
 - Truths: a second section integrator, given with the pin's refusals in docs/12
   `rim-chamfer-past-the-wall-foot-refused`.
-- Not built: d 10 exactly (PF5548), the NURBS twin past the break-out, and R 8 where the foot crosses the round's
+- On NURBS faces (row PF6115) the same rim takes the same trim under Sample. The crease has no closed form for an
+  arc there and names the first face it reads (`RollWhy::NotPlane`), the wall or a link's other face as the edge's
+  uses are ordered; the route opened for neither, and now opens for a NURBS face of any link. The lab's twins at
+  9.8, 9.9, 10.2, 10.4, 10 pi / 3 and 10.5 build. Not built: a block met from the same three boxes in a
+  scx-blend test, holed then rounded, is refused at 9.8 under Sample too, by the trim (`RunsOff`, no sheet).
+  Why it differs from the lab's body is not known.
+- Not built: d 10 exactly (PF5548), and R 8 where the foot crosses the round's
   smooth seam onto the left face.
 - sampled: none new. retries: none.
