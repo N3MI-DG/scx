@@ -145013,8 +145013,9 @@ goes on refusing there.
   wall that still ends short of its neighbour leaves a gap the replacement refuses.
 - Drafted 5 degrees about its top the lens built right and had no volume until `PF6898`. Its corner lies 4.8e-13 short of
   x = 10. On one wall the two trims there end at u = 1 - 3.3e-16 and u = 1, the knot the section is continued from, and
-  1.6e-15 apart along v. With `|S_u|` = 28 mm that is 1e-14 mm on the body, about five floats at x = 10. Both trims are
-  recorded as within the resolution, whose zone is 1e-5 mm, so the join is far inside what the body claims.
+  1.6e-15 apart along v: 5.5e-15 mm on the body, three floats at x = 10. The two trims carry certified bounds of 1.7e-7 and
+  6.0e-7 mm from their edges and lie 6.8e-13 mm from the vertex, itself within the resolution, so the join is far inside
+  what the body claims.
 - Truth: the section `d` outside the outline has the area `A0 + P d + (pi / 2 + 2) d^2`; inside, an integral.
 - Tests: `sc_b24_draft.rs`, the lens about the bottom, middle and top, both ways, and half of it beside a kept flat.
 - Sampled: none. Retries: none. Slow-downs: one foot on each of the two faces per crease, and a longer net to fit.
