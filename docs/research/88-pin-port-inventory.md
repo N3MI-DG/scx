@@ -141818,11 +141818,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   edge 0 (PF6557); `seam_between` answers no at both, and both fail the same without this rule. The tests name them.
 - The block's mirror image, `x` in [-10, 0], less the same slab fails `Defect(Build)`, as before this change; the pin
   builds the block (PF6554, an ignored test).
-- Left (PF6288): nearer either wall than the zone both frames still refuse, located. A prototype (branch
-  area-pole-sphere-3-rims) keeps the rim's seam crossing as its own vertex and drops the pole whatever its height:
-  4 faces, 4 edges, 4 vertices, volume within 3e-8 in both frames; but the rim then passes the pole nearer than the
-  zone, and its pcurve there reads `TrimShape::Sharp`, or the writer refuses the loop. That is the pcurve writer's
-  and the check's reading of a circle by a pole (scx-brep, scx-check), not the Boolean's topology.
+- Nearer either wall than the zone: PF6288, below.
 - sampled: none. retries: none. slow-downs: two feet per overlap of a seam level with an axis-square plane face
   and at least the zone off it, and one box test per edge of the other side and of the seam's face only where the seam
   is between two walls. An edge nearer the plane (a box resting on another) is answered from its one exact height: asked with
@@ -142571,3 +142567,44 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 - Tests: scx-planar `conic_held.rs` (a line at eight weights, out and back, a triangle's area), `nurbs_segments.rs` (a straight span whose
   control is its joint: order, pick and cut, both ways round), `tidy.rs`, `recognition.rs`; scx-make `loft/free.rs`.
 - sampled: none. retries: none. slow-downs: one exact orientation test per conic, not measured.
+### PF6288 as built (12-22, area-pole-sphere-6)
+
+- Case: a ball (radius 10) less a strip whose walls are more than the reach apart, a pole within the zone of one of
+  them. In (Z, X) and (Y, Z) all such strips were refused (`PoleBetweenFaces`, or `LooseSpan` at the seam).
+- Pcurve: a circle 9.9e-6 beside the pole is within `NEAR` of the ball's meridian and was given the meridian's form,
+  which misses it by more than the tolerance; no other form was asked. `pcurve_standing` now bounds the circle less
+  the meridian over the whole interval (`beside_meridian`) and takes the chart's form up front where that bound is not
+  within the tolerance. The bound: the largest sample of `e + a cos t + b sin t` (the centres' offset; what the tilt
+  and the radii leave), plus `h^2 / 8` of its second derivative, `h` the widest spacing of the samples; `e`, `a`, `b`
+  are differences taken near the sphere's centre, and every rounding is added. Within it the meridian stands, refused
+  across a pole and ended on it, as before; the gap a use records is certified apart. Only a circle on a sphere is asked.
+- Boolean: a seam crossing within the resolution of a pole that stands between two walls is a place of its own
+  (`Contact::off_end`), not the pole. Read only for a ball's pole (`pole_of`) whose height off both walls is exact
+  and past half the zone, the walls more than the reach apart. Nearer than that, or off a tilted wall, it is still
+  refused at the pole.
+- A pole within the reach of one wall only is on that wall, as before. Its rim is the chart's form, or the near
+  meridian with its certified gap on the use, up to the wall's distance from the pole.
+- Limits in zones, volume within 1e-9 of the closed form; the pin (54472e42f5, fixes on) on the same strips:
+  | strip | scx, both frames | pin about z | pin about y |
+  |---|---|---|---|
+  | [-1, 1], [-1, 0.99], [-0.99, 1] | two caps | right | refused |
+  | [-0.99, 0.99], [-0.51, 0.51] | two caps | loses a cap | refused |
+  | [-0.5, 3], [-0.7, 3], [-0.99, 3] | two caps | right | refused |
+  | [-3, 0.5] | two caps | refused | refused |
+  | [0, 1.5], [0.2, 1.7] | two caps | right | invalid, 2.3e-5 off |
+  | [-1.7, -0.2] | two caps | refused | invalid, 2.6e-5 off |
+  | [0.7, 2.2] | two caps | refused | invalid, 2.3e-5 off |
+  | [-0.5, 100], [-100, 0.5] | two caps | right | right |
+  | [-0.3, 0.8], [-0.8, 0.3], [-0.5, 0.6] | refused at the pole | loses a cap | refused |
+- The full check passes [-1, 1], [0, 1.5], [-0.5, 100], [-100, 0.5], [-0.7, 3] and [-0.99, 3] in both frames, and
+  [-1, 0.99] about z. On the narrower ones it reads the caps as touching or undecided (PF6524, an ignored test).
+  Before, [-0.7, 3], [-0.99, 3] and [-100, 0.5] were built with a rim reading `TrimShape::Sharp`.
+- [0.7, 2.2] is built, as before, and its full check leaves the ball's face and the near wall undecided
+  (`FacesCross`, `Exhausted`, depth at most 9.4e-4): the same finding, the same depth, as before this change, which
+  removes the `TrimShape::Sharp` it had beside it.
+- Volume: every strip is within the error its integral states. [-100, 0.5] about z moved from 1.7e-8 to 3.0e-7 off
+  the closed form (of 4188.8), with 1.4e-5 stated; its rims are exact chart forms that record no gap, so that is the
+  integral near the pole, where the rim's angle turns fast. Where a rim is the near meridian (gaps 2.0e-6 to 9.9e-6)
+  the volume is at most 6.2e-8 off, with 9.0e-8 or more stated.
+- sampled: none. retries: none. slow-downs: a ball cut through its poles 2.845M to 2.877M instructions (+1.1%), a ball
+  less a corner +0.16%; blocks and drilled blocks within 0.3%. The strip at one zone about z 333M to 185M.
