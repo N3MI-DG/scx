@@ -200,9 +200,9 @@ fn within(b: &Brep) -> f64 {
 }
 
 /// `body` with its rim and outline rounded `r`, under `Prove` and `Sample`: a solid with
-/// nothing wrong, no ball rolled over the touch (no cylinder, no sphere), every asked edge with
+/// nothing wrong (`d` the flat's distance from the axis), no ball rolled over the touch (no cylinder, no sphere), every asked edge with
 /// a face of its own, and of the volume `expected`, to what the net allows ([`within`]).
-fn rounds_to(body: &Brep, edges: &[EdgeId], r: f64, expected: f64, what: &str) {
+fn rounds_to(body: &Brep, edges: &[EdgeId], [d, r]: [f64; 2], expected: f64, what: &str) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let made = round(body, edges.to_vec(), r, proofs)
             .unwrap_or_else(|e| panic!("{what} {proofs:?}: {e} {e:?}"));
@@ -212,12 +212,18 @@ fn rounds_to(body: &Brep, edges: &[EdgeId], r: f64, expected: f64, what: &str) {
             (v - expected).abs() <= most,
             "{what} {proofs:?}: {v} against {expected}, {most} allowed"
         );
-        // the rounds' contact with the cone is sampled in either mode, and the finished blend
-        // says so, whatever the later cuts took of the edges the first noted it on
+        // where the rounds run into each other, their contact with the cone is sampled in either
+        // mode, and the finished blend says so, whatever the later cuts took of the edges the
+        // first noted it on; apart, they are the blend's own, which cuts with no such contact
         let says = made.done.report.warnings.iter().any(
             |w| matches!(w.kind, WarningKind::Sampled { owed, .. } if owed == Owed::TangentContact),
         );
-        assert!(says, "{what} {proofs:?}: {:?}", made.done.report.warnings);
+        assert_eq!(
+            says,
+            run_into_each_other(d, r),
+            "{what} {proofs:?}: {:?}",
+            made.done.report.warnings
+        );
         let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full)).unwrap();
         assert!(
             report.list.is_empty(),
@@ -233,11 +239,26 @@ fn rounds_to(body: &Brep, edges: &[EdgeId], r: f64, expected: f64, what: &str) {
     }
 }
 
+/// Whether the rounds `r` of the rim and of the outline of the flat y = `d` meet. With the flat `x`
+/// outside the rim, `sqrt(5) x` of the cone lies between the two edges on its line nearest the
+/// flat, and the rounds' feet on it are `(sqrt(5) - 1) / 2` and `sqrt(5) - 2` radii from them. On
+/// the rim or inside it they meet at every size here.
+fn run_into_each_other(d: f64, r: f64) -> bool {
+    let (x, s) = (d - 50.0, 5.0_f64.sqrt());
+    x <= 0.0 || r * ((s - 1.0) / 2.0 + s - 2.0) > s * x
+}
+
 fn rounds_as_derived(r: usize) {
     let body = cone_with_a_flat_touching_its_rim();
     assert!((vol(&body) - BEFORE).abs() < 1e-3, "{}", vol(&body));
     let edges = chain(&body);
-    rounds_to(&body, &edges, r as f64, ROUNDED[r - 1], &format!("r {r}"));
+    rounds_to(
+        &body,
+        &edges,
+        [50.0, r as f64],
+        ROUNDED[r - 1],
+        &format!("r {r}"),
+    );
 }
 
 /// The edges of the cone with the top and with the flat y = `d`.
@@ -323,7 +344,7 @@ fn rounds_beside(d: f64) {
             }
             continue;
         }
-        rounds_to(&body, &edges, r, *expected, &format!("d {d} r {r}"));
+        rounds_to(&body, &edges, [d, r], *expected, &format!("d {d} r {r}"));
     }
 }
 
@@ -394,7 +415,7 @@ fn a_slot_across_the_outline_s_round_is_cut_by_it() {
     let body = op(&whole, &slot, BooleanOp::Subtract);
     let edges = rim_and_outline(&body, 50.0);
     assert!(edges.len() > 3, "{edges:?}");
-    rounds_to(&body, &edges, 5.0, expected, "slotted");
+    rounds_to(&body, &edges, [50.0, 5.0], expected, "slotted");
 }
 
 /// A round takes nothing of a feature that is neither an asked edge's own face nor at its ends: a
@@ -467,5 +488,5 @@ fn a_bar_in_the_corner_of_the_flat_and_the_top_stays() {
         BooleanOp::Union,
     );
     let edges = rim_and_outline(&body, 50.0);
-    rounds_to(&body, &edges, 5.0, vol(&body) - taken, "bar");
+    rounds_to(&body, &edges, [50.0, 5.0], vol(&body) - taken, "bar");
 }
