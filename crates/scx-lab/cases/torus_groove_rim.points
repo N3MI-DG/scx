@@ -409,7 +409,7 @@ point junction_round_1_1_roll_past
   expect ahead
 
 point junction_round_1_1_roll_past_nurbs
-  note NURBS twin of junction_round_1_1_roll_past: The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_1_roll_past: The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: the round cuts its sides as they are stored, NURBS faces (PF6827).
   row PF6362
   mode sample
   param blend none
@@ -426,8 +426,7 @@ point junction_round_1_1_roll_past_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_5_roll_past
@@ -451,7 +450,7 @@ point junction_round_1_5_roll_past
   expect ahead
 
 point junction_round_1_5_roll_past_nurbs
-  note NURBS twin of junction_round_1_5_roll_past: The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_5_roll_past: The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: the round cuts its sides as they are stored, NURBS faces (PF6827).
   row PF6362
   mode sample
   param blend none
@@ -468,8 +467,7 @@ point junction_round_1_5_roll_past_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point after_rim_round_0_5

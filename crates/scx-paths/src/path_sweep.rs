@@ -562,6 +562,16 @@ impl<'a> Carried<'a> {
         }
     }
 
+    /// Whether it holds a segment given as several pieces, which join into one wall.
+    fn is_split(self) -> bool {
+        match self {
+            Carried::Region(r) => core::iter::once(r.outer())
+                .chain(r.holes())
+                .any(|l| l.sources().is_split()),
+            Carried::Chain(c) => c.sources().is_split(),
+        }
+    }
+
     /// The farthest it reaches from its plane's origin.
     fn reach(self) -> f64 {
         match self {
@@ -594,7 +604,6 @@ fn swept(
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
     let doc = *cx.doc;
-    let mut joins = joins.to_vec();
     let segs = path.segs()?;
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
         return Err(PathSweepCause::Segments(segs.len()));
@@ -606,8 +615,6 @@ fn swept(
         // the pin's `profile_at_path_start` (scx_make::re_origin)
         (Some(s), Carried::Region(region)) => match scx_make::re_origin(region, plane, s, zone)? {
             Some(moved) => {
-                // the moved region is built from the loops as stored: the joins go with them
-                joins = scx_make::stored_joins(region, &joins);
                 region_start = moved;
                 (Carried::Region(&region_start.0), &region_start.1)
             }
@@ -669,7 +676,6 @@ fn swept(
             // a region beside the path stays where it lies here, as before PF3443
             match scx_make::carry_back(region, plane, &p, zone, scx_make::Beside::Stays)? {
                 Some(moved) => {
-                    joins = scx_make::stored_joins(region, &joins);
                     carried = moved;
                     (Carried::Region(&carried.0), &carried.1)
                 }
@@ -705,9 +711,7 @@ fn swept(
     };
     if let Some(p) = exact {
         let made = match profile {
-            Carried::Region(region) => {
-                scx_make::sweep_joined(region, &joins, plane, &p, frame, cx)?
-            }
+            Carried::Region(region) => scx_make::sweep_joined(region, joins, plane, &p, frame, cx)?,
             Carried::Chain(chain) => {
                 let joins = joins.first().map_or(&[][..], Vec::as_slice);
                 scx_make::sweep_open_joined(chain, joins, plane, &p, frame, cx)?
@@ -742,7 +746,6 @@ fn swept(
     let (profile, plane) = match (t0, profile) {
         (Some(t), Carried::Region(region)) => match scx_make::facing_on(region, plane, t)? {
             Some(f) => {
-                joins = scx_make::stored_joins(region, &joins);
                 faced_region = f;
                 (Carried::Region(&faced_region.0), &faced_region.1)
             }
@@ -762,8 +765,10 @@ fn swept(
     // first (PF2632), a chain's not (the pin's sheet sweep joins free-form pieces only).
     let merged;
     let (profile, kept) = match profile {
-        _ if frame.controlled() || !joins.iter().flatten().any(|&j| j) => (profile, Vec::new()),
-        Carried::Region(region) => match scx_make::merged_straight(region, &joins)? {
+        _ if frame.controlled() || !(profile.is_split() || joins.iter().flatten().any(|&j| j)) => {
+            (profile, Vec::new())
+        }
+        Carried::Region(region) => match scx_make::merged_straight(region, joins)? {
             Some(m) => {
                 merged = m;
                 (
@@ -771,7 +776,7 @@ fn swept(
                     scx_make::skin_runs(&merged.region, &merged.joins),
                 )
             }
-            None => (profile, scx_make::skin_runs(region, &joins)),
+            None => (profile, scx_make::skin_runs(region, joins)),
         },
         Carried::Chain(chain) => {
             let joins = joins.first().map_or(&[][..], Vec::as_slice);
