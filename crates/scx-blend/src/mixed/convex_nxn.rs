@@ -54,8 +54,8 @@ use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
 use super::{MixedError, Solved, run_faces, trim_to};
 use crate::corner::{
-    At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, ends_at, face_at, line_away,
-    closed_setbacks,
+    At, BlendOptions, CornerError, CornerFace, EdgeSetback, SidesFrom, closed_setbacks, ends_at,
+    face_at, line_away,
 };
 use crate::fill::{CornerFill, FillError};
 use crate::law_hole::{hole_fill, point_spring};

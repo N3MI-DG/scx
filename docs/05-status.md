@@ -1037,7 +1037,7 @@ place leaves that table in the change that does.
 
 ### `CrossingNewton`
 
-- Proof owed: an enclosure of the six crossing equations over the box of parameters between the vertex's feet and the crossing found (an interval Newton or Krawczyk test) proving one root in it and none nearer the vertex, and each foot classified against its face's trim.
+- Proof owed: an enclosure of the six crossing equations over the box of parameters between the vertex's feet and the crossing found (an interval Newton or Krawczyk test) proving one root in it and none nearer the vertex, with the evaluations' rounding enclosed.
 - Pin method: none (no pin twin)
 - Sites: 1: `scx-blend/src/corner/curved/general.rs (OWED)`
 - Cases: none
