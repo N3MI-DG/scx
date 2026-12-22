@@ -2317,17 +2317,19 @@ enum FitIn {
 /// one build. A ball that folds along an edge names the largest that does not, with everything
 /// else as asked. Where that ask also holds the rounds the ball rolls round, those shrink with
 /// it, and it folds again at the size named, naming a smaller one (every edge of a torus cut by
-/// a box: 1.5 names 1.325 beside uprights of 1.5, and 1.26 beside uprights of 1.325). Each such
-/// size is built in turn, at most [`REFOLDS`], and the first that builds is the one named. No
-/// size between two of them fits where the limit falls with the rounds rolled past: it is
-/// above the limit at the greater one.
+/// a box, half 16: 1.5 names 1.325 beside uprights of 1.5, and 1.325 names 1.265 beside uprights
+/// of 1.325). Two such answers give the rate the limit falls at, so the next size tried is where
+/// the two would meet, a thousandth under it ([`meeting`]), until one builds: that is the size
+/// named. It is shown to build. That it is the largest is not proved: it is where the limits read
+/// say the ask's own is. After [`REFOLDS`] builds, or where they meet at no size, none is named.
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
 // on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a
 // fit (PF3343), measured in its 88 section; a strip below the resolution and a grazing cap
 // reaching here as itself (PF3394: the bridged block's round 1e-5 under its bound 46.8M ->
 // 85.6M instructions, the pin 376.9M), measured in its 88 section. A ball folding round rounds
-// of its own ask (PF7081): up to `REFOLDS` blends that stop at the folding, then the one built.
+// of its own ask (PF7081): two to seven blends on the torus's corner, all but the last stopping
+// at the folding.
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2335,57 +2337,147 @@ fn fit_named_if_built(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
-    let Some(mut each) = at_named_fit(asks, &refused) else {
+    let Some(mut at) = NamedSize::of(asks, &refused) else {
         return refused;
     };
-    let mut named = refused.clone();
+    let mut size = at.fits;
     for _ in 0..REFOLDS {
+        let each = at.asks(asks, size);
         let again = match blend_given(body, &each, opts, cx) {
-            Ok(_) => return named,
+            Ok(_) => return at.name(refused, size),
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return e,
             Err(e) => e,
         };
-        let Some(next) = refolded(&mut named, &again)
-            .then(|| at_named_fit(&each, &again))
+        let Some(next) = refolds(&refused, &again)
+            .then(|| NamedSize::of(&each, &again))
             .flatten()
         else {
             break;
         };
-        each = next;
+        let Some(met) = meeting([at.asked, at.fits], [next.asked, next.fits]) else {
+            break;
+        };
+        // the sizes asked and named last; the refusal answered stays the first
+        at = NamedSize {
+            first: at.first,
+            ..next
+        };
+        size = met;
     }
     unnamed(refused)
 }
 
-/// The most sizes [`fit_named_if_built`] builds for one refusal. Each step leaves about a third
-/// of the way to the size that fits (row `PF7081`), and a fit is named a little under its own
-/// limit, which ends it.
+/// The most sizes [`fit_named_if_built`] builds for one refusal: on the torus's corner two to
+/// five up to a wall 1.3 thick, and seven at a limit of 0.1 (row `PF7081`).
 const REFOLDS: usize = 8;
 
-/// Whether `again`, the refusal at the size `named` names, is the same ask's ball folding once
-/// more, naming a size that fits: `named` then names that size.
-fn refolded(named: &mut InsertError, again: &InsertError) -> bool {
-    let (
+/// The share a size read off two limits ([`meeting`]) is taken under where they meet: the line
+/// through them is not the limit's own curve.
+const UNDER: f64 = 1e-3;
+
+/// Whether `again`, the refusal at a size under `refused`'s, is the same ask's ball folding once
+/// more.
+fn refolds(refused: &InsertError, again: &InsertError) -> bool {
+    let folds = |e: &InsertError| match e {
         InsertError::Plan(PlanError::Trace {
             ask,
-            cause: crate::TraceError::BallFolds { fits, .. },
-        }),
-        InsertError::Plan(PlanError::Trace {
-            ask: next_ask,
-            cause:
-                crate::TraceError::BallFolds {
-                    fits: next @ Some(_),
-                    ..
-                },
-        }),
-    ) = (named, again)
-    else {
-        return false;
+            cause: crate::TraceError::BallFolds { .. },
+        }) => Some(*ask),
+        _ => None,
     };
-    let same = ask == next_ask;
-    if same {
-        *fits = *next;
+    folds(refused).is_some() && folds(refused) == folds(again)
+}
+
+/// The size to try after an ask at `s0` was told that `f0` fits beside the rest, and at `s1`
+/// that `f1` does: where the line through the two meets the size asked, [`UNDER`] it, and no
+/// greater than `f1`, over which the ball is known to fold. `None` where the limit does not
+/// fall more slowly than the size, or they meet at no size.
+fn meeting([s0, f0]: [f64; 2], [s1, f1]: [f64; 2]) -> Option<f64> {
+    let rate = (f0 - f1) / (s0 - s1);
+    let met = ((f1 - rate * s1) / (1.0 - rate)).min(f1) * (1.0 - UNDER);
+    ((0.0..1.0).contains(&rate) && met.is_finite() && met > 0.0).then_some(met)
+}
+
+/// A refusal's size as the ask is given ([`at_named_fit`]).
+#[derive(Debug, Clone, Copy)]
+struct NamedSize {
+    /// The one ask it is a size of; `None` for every ask.
+    own: Option<usize>,
+    fit_in: FitIn,
+    /// The size asked.
+    asked: f64,
+    /// The size named, under it.
+    fits: f64,
+    /// The size first asked and the one first named ([`Self::name`]).
+    first: [f64; 2],
+}
+
+impl NamedSize {
+    /// The size `refused` names of `asks`; `None` where it names none under the size asked.
+    fn of(asks: &[BlendAsk], refused: &InsertError) -> Option<Self> {
+        // the ask's size and the size its fit is named in
+        let one = |s: &crate::Size| match s {
+            crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
+            crate::Size::ChordWidth(l) => Some((FitIn::ChordWidth, l.mm())),
+            crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((FitIn::Distance, l.mm())),
+            _ => None,
+        };
+        let own = match refused {
+            InsertError::Plan(PlanError::Trace { ask, .. }) => Some(*ask),
+            _ => None,
+        };
+        let (fit_in, asked) = match own {
+            Some(ask) => asks.get(ask).and_then(|a| one(&a.size)),
+            None => asks
+                .first()
+                .and_then(|a| one(&a.size))
+                .filter(|&first| asks.iter().all(|a| one(&a.size) == Some(first))),
+        }?;
+        let fits = named_fit(refused, fit_in, asked)?;
+        (fits.is_finite() && fits > 0.0 && fits < asked).then_some(Self {
+            own,
+            fit_in,
+            asked,
+            fits,
+            first: [asked, fits],
+        })
     }
-    same
+
+    /// `asks` with the ask it names, or every one, at `size`.
+    fn asks(&self, asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
+        let at = Length::from_mm(size);
+        asks.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if self.own.is_some_and(|ask| ask != i) {
+                    return a.clone();
+                }
+                BlendAsk {
+                    size: match self.fit_in {
+                        FitIn::Radius => crate::Size::Radius(at),
+                        FitIn::ChordWidth => crate::Size::ChordWidth(at),
+                        FitIn::Distance => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
+                    },
+                    ..a.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// `refused`, the first refusal, naming `size`: itself where that is the size it names, else
+    /// a ball folding, its radius read by the ratio of the size to the one first asked.
+    fn name(&self, mut refused: InsertError, size: f64) -> InsertError {
+        let [asked, named] = self.first;
+        if size != named
+            && let InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::BallFolds { radius, fits, .. },
+                ..
+            }) = &mut refused
+        {
+            *fits = Some(*radius * (size / asked));
+        }
+        refused
+    }
 }
 
 /// `asks` at the size `refused` names; `None` where it names none under the size asked.
@@ -2396,47 +2488,8 @@ fn refolded(named: &mut InsertError, again: &InsertError) -> bool {
 /// ball turns tighter). Any other refusal names one size of the whole request, so every ask is
 /// taken at it, and `None` where they have no one size.
 fn at_named_fit(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<BlendAsk>> {
-    // the ask's size and the size its fit is named in
-    let one = |s: &crate::Size| match s {
-        crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
-        crate::Size::ChordWidth(l) => Some((FitIn::ChordWidth, l.mm())),
-        crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((FitIn::Distance, l.mm())),
-        _ => None,
-    };
-    let own = match refused {
-        InsertError::Plan(PlanError::Trace { ask, .. }) => Some(*ask),
-        _ => None,
-    };
-    let (fit_in, asked) = match own {
-        Some(ask) => asks.get(ask).and_then(|a| one(&a.size)),
-        None => asks
-            .first()
-            .and_then(|a| one(&a.size))
-            .filter(|&first| asks.iter().all(|a| one(&a.size) == Some(first))),
-    }?;
-    let fits = named_fit(refused, fit_in, asked)?;
-    if !(fits.is_finite() && fits > 0.0 && fits < asked) {
-        return None;
-    }
-    let at = Length::from_mm(fits);
-    let each = asks
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            if own.is_some_and(|ask| ask != i) {
-                return a.clone();
-            }
-            BlendAsk {
-                size: match fit_in {
-                    FitIn::Radius => crate::Size::Radius(at),
-                    FitIn::ChordWidth => crate::Size::ChordWidth(at),
-                    FitIn::Distance => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
-                },
-                ..a.clone()
-            }
-        })
-        .collect();
-    Some(each)
+    let named = NamedSize::of(asks, refused)?;
+    Some(named.asks(asks, named.fits))
 }
 
 /// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`; one that
@@ -27695,6 +27748,20 @@ mod tests {
             };
             assert_eq!(rolled, Some(no_edges(2)));
         }
+    }
+
+    /// Row `PF7081`: two limits, read at 1.5 and at the first one, meet at the limit of an ask
+    /// that takes its uprights down with it, a thousandth under; not over the last one read, and
+    /// nowhere where the limit falls as fast as the size, or to nothing first.
+    #[test]
+    fn two_limits_meet_at_the_asks_own() {
+        use super::meeting;
+        // the limit 0.5 + s / 4 meets s at 2/3
+        let of = |s: f64| [s, 0.5 + 0.25 * s];
+        let met = meeting(of(1.5), of(0.875)).unwrap();
+        assert!((met - 0.999 * 2.0 / 3.0).abs() < 1e-12, "{met}");
+        assert_eq!(meeting([1.5, 1.0], [1.0, 0.5]), None);
+        assert_eq!(meeting([1.5, 0.4], [0.4, 0.05]), None);
     }
 
     /// Row `PF6158`: a pass over some of a request's asks names its refusal by its own list,

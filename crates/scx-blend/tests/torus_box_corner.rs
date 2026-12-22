@@ -287,7 +287,7 @@ fn largest_that_rolls(half: f64, k: f64) -> f64 {
 /// `25 - 16.5 sqrt(2)`, 1.665, on the corner's diagonal). No ball of 1.5 stands there: its centre needs
 /// `r (3 - sqrt(2)) <= 25 - sqrt(2) half`, 1.050 at 16.5. Before that row the rounds of the
 /// top ran through those of the bottom, a body with crossing loops. It is refused `BallFolds`,
-/// and the size named is the ask's own, the uprights taken down with the curves: within 2 % under
+/// and the size named is the ask's own, the uprights taken down with the curves: within 0.3 % under
 /// the largest that rolls beside uprights of its own size, and it builds, Full clean.
 #[test]
 fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
@@ -324,7 +324,7 @@ fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
         // with the uprights
         let truth = (0..60).fold(1.5, |r, _| largest_that_rolls(half, r));
         assert!(
-            fits <= truth && fits > 0.98 * truth,
+            fits <= truth && fits > 0.997 * truth,
             "{at}: {fits} against {truth}"
         );
         let built = blend(fits).unwrap_or_else(|e| panic!("{at}: {fits}: {e:?}"));
@@ -332,6 +332,37 @@ fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
         assert!(report.is_clean(), "{at}: {fits}: {report:?}");
         assert_eq!(report.class, Class::Solid, "{at}");
     }
+}
+
+/// Above a half of `(20 + 5 sqrt(3) / 2) / sqrt(2)`, 17.204, no one size rolls round the
+/// corner, however small (row `PF7081`): with uprights of the ball's own size `r` times the
+/// curvature of its centre's path tends to `sqrt(1 / 4 + (h / 2 z)^2)` as `r` falls to 0, `h` and
+/// `z` the sharp corner's place on the tube ([`largest_that_rolls`]). Refused, and no size named.
+#[test]
+fn a_corner_no_one_size_rolls_round_names_none() {
+    let b = body_of(17.5);
+    let (curves, uprights) = picks_of(17.5);
+    let mut edges = edges_at(&b, &curves);
+    edges.extend(edges_at(&b, &uprights));
+    let ask = scx_blend::BlendAsk {
+        edges,
+        size: scx_blend::Size::Radius(mm(0.25)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let refused = with_proofs(Proofs::Sample, |cx| {
+        scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
+                cause: scx_blend::TraceError::BallFolds { fits: None, .. },
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
 }
 
 /// Round a small upright the ball's centre turns tighter than the ball
