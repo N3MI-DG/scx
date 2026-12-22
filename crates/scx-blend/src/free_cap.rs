@@ -14,7 +14,7 @@
 //!
 //! **Ended on the side edges** (row `PF6385`). Where the supports' other edges at the vertex
 //! are lines leaning off that plane, each on the round's side, the rails run to those edges and
-//! the cap is on the plane the two lines span ([`side_line_plane`]). A square cap there stops
+//! the cap is on the plane the two lines span ([`side_lines`]). A square cap there stops
 //! short of an edge that leans out past the vertex and leaves a stub of the sharp corner beyond
 //! it, and is crossed by the end face where the edge leans in. A rail that crosses its line past
 //! the edge's end has no cap, and the end is refused as crowded.
@@ -135,6 +135,7 @@ pub(crate) fn free_cap(
     // edge: the pin closes the round on that face's surface (`finish_nx1_end`, its
     // `face_holds_edge` pick), which is the cut by both end faces, not a free cap (row FC10-1)
     // so too with faces between the two (row PF6777): the cut by that one face
+    // or by nothing (row PF6777)
     if c.hold().is_some() {
         return Ok(None);
     }
@@ -152,12 +153,16 @@ pub(crate) fn free_cap(
         return Ok(None);
     }
     // where the side edges are lines leaning off the square plane, the cap is on the plane
-    // through them (row PF6385), an end face's where one lies on it; else square to the edge
-    let on = side_line_plane(body, v, e, supports).map_or(corner::CapOn::Square, |n| {
-        flush_end_face(body, v, supports, n).map_or(corner::CapOn::Tangent(n), |face| {
-            corner::CapOn::End(EndPlane { face, out: n })
-        })
-    });
+    // through them (row PF6385), an end face's where one lies on it; square to the edge where
+    // neither leaves that plane on the round's side; else no plane closes the end (row PF6777)
+    let on = match side_lines(body, v, e, supports) {
+        SideLines::Square => corner::CapOn::Square,
+        SideLines::Leaning(n) => flush_end_face(body, v, supports, n)
+            .map_or(corner::CapOn::Tangent(n), |face| {
+                corner::CapOn::End(EndPlane { face, out: n })
+            }),
+        SideLines::Off { .. } => return Ok(None),
+    };
     Ok(corner::cap_by(body, plan, v, e, corner::Next::One, on).filter(|cap| proved(body, e, cap)))
 }
 
@@ -174,53 +179,90 @@ fn flush_end_face(body: &Brep, v: VertexId, supports: [FaceId; 2], n: Vec3) -> O
     beside.find(|&f| corner::flush_with(body, f, n))
 }
 
-/// The unit normal, out along the edge, of the plane a free cap lies on where both supports'
-/// other edges at `v` are lines the rails cross: the plane through `v` and the two crossings
-/// (row `PF6385`; the pin's free cap, whose sides are its rib and the two side edges, each
+/// Where the supports' own other edges at a round's end leave the plane square to the edge
+/// ([`side_lines`]).
+#[derive(Debug, Clone, Copy)]
+enum SideLines {
+    /// Nowhere the round reaches: the square plane closes the end.
+    Square,
+    /// Both are lines on the round's side, not both in that plane: they span the plane of this
+    /// unit normal, out along the edge.
+    Leaning(Vec3),
+    /// One leaves it on the round's side and no plane holds both; `both` whether both edges are
+    /// on that side.
+    Off { both: bool },
+}
+
+/// How the supports' other edges at `v` leave it, beside the round of `e` (rows `PF6385`,
+/// `PF6777`).
+///
+/// **Two lines** on the round's side: the plane through `v` and the two rails' crossings with
+/// them (the pin's free cap, whose sides are its rib and the two side edges, each
 /// rail ended on its side edge: `finish_nx1_end`, two cliffs neither end face holds). Each rail
 /// is a line along the straight edge `e` in a plane support, so its foot at the vertex's
 /// station is square to `e` in the support, and the line to the crossing and the side edge's
 /// own line are the same: the side edges' directions give the plane whatever the round's size.
-/// Side edges square to `e` give the plane square to it, `None` here. `None` where a support is
-/// no plane or has no one other edge at `v`, that edge is no line or leaves `v` away from the
-/// round, or the face across it is curved (a cylinder can hold both side edges, and the pin
-/// ends the round on it: `face_holds_edge`).
-pub(crate) fn side_line_plane(
-    body: &Brep,
-    v: VertexId,
-    e: EdgeId,
-    supports: [FaceId; 2],
-) -> Option<Vec3> {
+/// Side edges square to `e` give the plane square to it.
+///
+/// **An edge away from the round** (its support runs on past `v`, and the rail never reaches
+/// the edge) bounds nothing: the square plane closes the end where the other edge lies in it.
+///
+/// **A curve** on the round's side leaves the square plane: that plane meets the plane support
+/// in a line. The rail ends on the curve and no plane holds it and the other side, so a cap
+/// square to the edge would leave a stub of the sharp corner beyond it, or hang below the
+/// support's end. The pin builds no solid there; a curved end face that holds the other side
+/// edge is asked before ([`held_by`]).
+///
+/// A support with several other edges at `v` is not judged: the square plane, as before.
+fn side_lines(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> SideLines {
     let tol = body.resolution().approx().mm();
-    let out = -leaving(body, e, v)?;
-    let side = |s: FaceId| {
-        let mut on = body.vertex(v)?.edges().filter(|g| {
+    let Some(out) = leaving(body, e, v).map(|d| -d) else {
+        return SideLines::Square;
+    };
+    // a side edge's direction where it is on the round's side of the edge, with whether it is
+    // a line; `Ok(None)` for one that goes away
+    let side = |s: FaceId| -> Result<Option<(Vec3, bool)>, ()> {
+        let mut on = body.vertex(v).ok_or(())?.edges().filter(|g| {
             g.id() != e
                 && !matches!(g.shape(), EdgeShape::Collapsed)
                 && g.fins().any(|f| f.face == s)
         });
         let (Some(g), None) = (on.next(), on.next()) else {
-            return None;
+            return Err(());
         };
-        let flat = g.fins().all(|f| {
-            body.face(f.face)
-                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
-        });
-        (flat && is_line(g, tol))
-            .then(|| leaving(body, g.id(), v))
-            .flatten()
+        let d = leaving(body, g.id(), v).ok_or(())?;
+        let into = into_support(body, s, e, v).ok_or(())?;
+        Ok((d.dot(into) > ALONG).then(|| (d, is_line(g, tol))))
     };
-    let [a, b] = [side(supports[0])?, side(supports[1])?];
-    // each into its support, on the round's side of the edge
-    let round =
-        |x: Vec3, s: FaceId| corner::into_face(body, s, e, v).is_ok_and(|w| x.dot(w) > ALONG);
-    if !round(a, supports[0]) || !round(b, supports[1]) {
-        return None;
+    let (Ok(a), Ok(b)) = (side(supports[0]), side(supports[1])) else {
+        return SideLines::Square;
+    };
+    let square = |(d, line): (Vec3, bool)| line && d.dot(out).abs() <= corner::FLUSH;
+    match (a, b) {
+        (None, None) => SideLines::Square,
+        (Some(x), None) | (None, Some(x)) => {
+            if square(x) {
+                SideLines::Square
+            } else {
+                SideLines::Off { both: false }
+            }
+        }
+        (Some((a, true)), Some((b, true))) => {
+            let Some(n) = a.cross(b).normalized().map(scx_num::math::UnitVec3::as_vec) else {
+                return SideLines::Square;
+            };
+            let n = if n.dot(out) < 0.0 { -n } else { n };
+            if n.cross(out).length() <= corner::FLUSH {
+                // square to the edge already, to rounding
+                SideLines::Square
+            } else if n.dot(out) > ALONG {
+                SideLines::Leaning(n)
+            } else {
+                SideLines::Off { both: true }
+            }
+        }
+        (Some(_), Some(_)) => SideLines::Off { both: true },
     }
-    let n = a.cross(b).normalized()?.as_vec();
-    let n = if n.dot(out) < 0.0 { -n } else { n };
-    // square to the edge already, to rounding: the plane [`corner::CapOn::Square`] names
-    (n.dot(out) > ALONG && n.cross(out).length() > corner::FLUSH).then_some(n)
 }
 
 /// The unit direction into the plane support `s` from its line edge `e`, square to it: the
@@ -254,6 +296,10 @@ pub(crate) enum EndHold {
     Two,
     /// Faces stand between them, and the round is cut by the one surface (row `PF6777`).
     Crowded(Held),
+    /// Nothing closes it (row `PF6777`): no end face's surface holds the other's side edge and no
+    /// plane holds both, at least one a leaning curve ([`SideLines::Off`]). The pin builds no
+    /// solid there.
+    Nothing,
 }
 
 /// [`EndHold`] at the end `v` of the round of `e` (of bend `mine`), `others` the vertex's
@@ -291,11 +337,15 @@ pub(crate) fn end_hold(
         return Ok(None);
     };
     if others.len() == 3 {
-        return Ok(if cliffs {
-            holding_end_face(body, others, supports, budget, stop)?.map(|_| EndHold::Two)
-        } else {
-            None
-        });
+        if !cliffs {
+            return Ok(None);
+        }
+        return Ok(
+            match holding_end_face(body, others, supports, budget, stop)? {
+                Some(_) => Some(EndHold::Two),
+                None => unheld(body, (v, e), others, supports),
+            },
+        );
     }
     let Some(Crowd {
         ends,
@@ -308,7 +358,7 @@ pub(crate) fn end_hold(
     let first = match cliffs {
         [true, true] => match holding_end_face(body, others, supports, budget, stop)? {
             Some(face) => face == ends[0],
-            None => return Ok(None),
+            None => return Ok(unheld(body, (v, e), others, supports)),
         },
         [one, other] if one != other => one,
         _ => return Ok(None),
@@ -330,6 +380,33 @@ pub(crate) fn end_hold(
         on,
         meets: if far_cliff { far } else { on },
     })))
+}
+
+/// Whether one of the two end faces is curved.
+fn curved_end(body: &Brep, others: &[EdgeId], supports: [FaceId; 2]) -> bool {
+    corner::end_faces(body, others, supports).is_some_and(|(_, ends)| {
+        ends.into_iter().any(|f| {
+            body.face(f)
+                .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
+        })
+    })
+}
+
+/// [`EndHold::Nothing`] between two cliffs neither of whose end faces holds the other's side
+/// edge, one of them curved, where no plane holds both side edges either.
+fn unheld(
+    body: &Brep,
+    (v, e): (VertexId, EdgeId),
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+) -> Option<EndHold> {
+    (corner::plane_round(body, e)
+        && curved_end(body, others, supports)
+        && matches!(
+            side_lines(body, v, e, supports),
+            SideLines::Off { both: true }
+        ))
+    .then_some(EndHold::Nothing)
 }
 
 /// The sides of a round's end with faces between its two end faces, in the order of the

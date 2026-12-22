@@ -299,6 +299,9 @@ pub enum SetbackWhy {
     AskedSetback,
     /// Rounds of both convexities meet.
     MixedConvexity,
+    /// The round ends between two side edges that no end face and no plane hold together: both
+    /// lean off the plane square to the edge and at least one is a curve (row `PF6777`).
+    NoEndSurface,
     /// The end face does not cut both rails: the round's end needs a cap.
     CapNeedsFill,
     /// A round's size is not one radius: a chord width, or a law varying along the edge
@@ -335,6 +338,9 @@ impl fmt::Display for SetbackWhy {
             Self::Crowded => "the vertex has more edges than the closed form takes",
             Self::AskedSetback => "a setback was asked at the corner",
             Self::MixedConvexity => "rounds of both convexities meet",
+            Self::NoEndSurface => {
+                "no end face or plane holds both side edges the round ends between"
+            }
             Self::CapNeedsFill => "the end face does not cut both rails",
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",
@@ -1325,7 +1331,10 @@ fn auto_route(
             };
             // faces between two end faces, the end on one curved one's surface (row PF6777)
             let held = || matches!(corner.hold(), Some(crate::free_cap::EndHold::Crowded(_)));
-            if corner.others().len() == 2 || two || plane() || held() || free() {
+            // both side edges lean and one is a curve: nothing closes the end (row PF6777)
+            if corner.hold() == Some(crate::free_cap::EndHold::Nothing) {
+                via(event, SetbackWhy::NoEndSurface)
+            } else if corner.others().len() == 2 || two || plane() || held() || free() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
@@ -3581,7 +3590,7 @@ pub(crate) enum CapOn {
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
     /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
-    /// supports' side edges ([`crate::free_cap::side_line_plane`], row `PF6385`). A straight
+    /// supports' side edges (`side_lines` of [`crate::free_cap`], row `PF6385`). A straight
     /// edge's only.
     Tangent(Vec3),
 }
