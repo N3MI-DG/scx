@@ -819,6 +819,324 @@ fn a_drilled_hole_goes_on_through_a_letter() {
     }
 }
 
+/// A block's section, `x` to the right and `z` up, from (0, 0) along the floor to its right side and up to
+/// the end of its top; and the body 30 deep along y with its top face.
+fn sectioned(side: Vec<Segment>) -> (Brep, FaceId) {
+    let foot = Point2::new(0.0, 0.0);
+    let far = Point2::new(0.0, 10.0);
+    let mut c = vec![Segment::line(foot, side[0].start())];
+    let edge = side[side.len() - 1].end();
+    c.extend(side);
+    c.extend([Segment::line(edge, far), Segment::line(far, foot)]);
+    let region = Region::new(c, Vec::new(), doc().resolution()).unwrap();
+    let upright = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let deep = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    let body = with_cx(|cx| extrude(&region, &upright, deep, cx))
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| {
+            f.bounding_box()
+                .is_some_and(|b| b.min().z > 9.99 && b.min().x < 1e-3)
+        })
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// The lines through `c` in turn.
+fn lines(c: &[(f64, f64)]) -> Vec<Segment> {
+    c.windows(2)
+        .map(|w| Segment::line(Point2::new(w[0].0, w[0].1), Point2::new(w[1].0, w[1].1)))
+        .collect()
+}
+
+fn arc(centre: (f64, f64), from: (f64, f64), to: (f64, f64), sense: Sense) -> Segment {
+    let p = |c: (f64, f64)| Point2::new(c.0, c.1);
+    Segment::arc(p(centre), p(from), p(to), sense)
+}
+
+/// A letter 4 deep along y, from x = 34 to `end`, sunk by `depth` into the top at z = 10 of a block
+/// whose section past x = 38 is `side`. What it takes has the section it should: at each point of a grid
+/// the result is solid where the block was, less the letter's outline above its floor as far as `stop`
+/// (where the way down from the top ends) and above `under` (the next layer of the block). The volume
+/// taken is 4 times `area`. Nothing is cut below the floor.
+fn sinks(side: Vec<Segment>, end: f64, depth: f64, stop: f64, under: f64, area: f64) {
+    let (body, top) = sectioned(side);
+    let plane = frame(
+        [(34.0 + end) / 2.0, 15.0, 10.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let letter = rect(end - 34.0, 4.0);
+    let e = Emboss {
+        regions: std::slice::from_ref(&letter),
+        plane,
+        face: top,
+        at: plane.origin(),
+        depth: -depth,
+    };
+    let out = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+    let out = out.body.body();
+    assert!(
+        with_cx(|cx| check(out, cx, Scope::Full))
+            .unwrap()
+            .is_clean()
+    );
+    near(volume(&body) - volume(out), 4.0 * area, 1e-6);
+    // Off every line of the sections: they are at multiples of 0.05, or curved.
+    for i in 0..36 {
+        for k in 0..24 {
+            let (x, z) = (33.52 + 0.25 * f64::from(i), 5.02 + 0.25 * f64::from(k));
+            let q = p(x, 15.0, z);
+            let gone = x > 34.0 && x < end.min(stop) && z > (10.0 - depth).max(under);
+            assert_eq!(open_at(out, q), gone || open_at(&body, q), "{x} {z}");
+        }
+    }
+    // Just under the floor, and past the letter's end in y, the block is as it was.
+    for x in [34.5, 37.99, 38.01, 38.5, 39.5] {
+        for q in [p(x, 15.0, 10.0 - depth - 1e-3), p(x, 17.001, 9.99 - depth)] {
+            assert_eq!(open_at(out, q), open_at(&body, q), "{q:?}");
+        }
+    }
+}
+
+/// PF6779. Text sunk past an edge takes the material under its outline down to its depth, as far as the
+/// way from the top goes down: a chamfer, two in a row, a drafted side. It stops square at a ledge, at a
+/// groove's foot, and does not touch the groove's far side, nor a second rise under the letter.
+/// Before, the slab stood square to the top at its edge and left the chamfer as a sharp ridge.
+#[test]
+fn sunk_text_goes_down_past_the_edge_to_the_foot() {
+    let far = f64::INFINITY;
+    let low = f64::NEG_INFINITY;
+    let chamfer = |a: f64| lines(&[(38.0 + a, 0.0), (38.0 + a, 10.0 - a), (38.0, 10.0)]);
+    sinks(chamfer(2.0), 40.0, 2.0, far, low, 10.0);
+    sinks(chamfer(1.0), 40.0, 2.0, far, low, 9.5);
+    let two = || lines(&[(40.0, 0.0), (40.0, 7.5), (39.0, 9.5), (38.0, 10.0)]);
+    sinks(two(), 40.0, 2.0, far, low, 41.25 / 4.0);
+    sinks(two(), 40.0, 3.0, far, low, 65.0 / 4.0);
+    let t = 5.0_f64.to_radians().tan();
+    let draft = lines(&[(38.0 + 10.0 * t, 0.0), (38.0, 10.0)]);
+    sinks(draft, 40.0, 2.0, far, low, 8.0 + 2.0 * t);
+    // a ledge at z = 9
+    let ledge = || lines(&[(50.0, 0.0), (50.0, 9.0), (39.0, 9.0), (38.0, 10.0)]);
+    sinks(ledge(), 40.0, 2.0, 39.0, low, 9.5);
+    sinks(ledge(), 40.0, 0.5, far, low, 2.125);
+    // a groove with its foot at (40, 8)
+    let groove = [
+        (50.0, 0.0),
+        (50.0, 10.0),
+        (42.0, 10.0),
+        (40.0, 8.0),
+        (38.0, 10.0),
+    ];
+    for (end, depth, area) in [
+        (40.0, 2.0, 10.0),
+        (40.0, 3.0, 16.0),
+        (41.0, 3.0, 16.0),
+        (43.0, 3.0, 16.0),
+    ] {
+        sinks(lines(&groove), end, depth, 40.0, low, area);
+    }
+}
+
+/// Over a rounded edge the floor is flat, at the depth asked, out to the block's side. Main used to move
+/// the round down with the wall and cut 0.858 below the floor.
+#[test]
+fn text_sunk_over_a_rounded_edge_has_a_flat_floor() {
+    let round = || {
+        let mut c = lines(&[(39.0, 0.0), (39.0, 9.0)]);
+        c.push(arc((38.0, 9.0), (39.0, 9.0), (38.0, 10.0), Sense::Forward));
+        c
+    };
+    // under the round, down to `d` below the top: the integral of sqrt(2 u - u^2) from 0 to d
+    let half = 0.5_f64;
+    let first = FRAC_PI_2 / 2.0 - 0.5 * (half * (1.0 - half * half).sqrt() + half.asin());
+    for (depth, area) in [
+        (0.5, 2.0 + first),
+        (1.0, 4.0 + FRAC_PI_2 / 2.0),
+        (2.0, 9.0 + FRAC_PI_2 / 2.0),
+    ] {
+        sinks(round(), 40.0, depth, f64::INFINITY, f64::NEG_INFINITY, area);
+    }
+}
+
+/// A side that goes down and up again, a trough of radius 2.5 with its lowest line at (40, 9), in one face
+/// and in two: the text stops at that line. A round nose, whose side turns under at (40, 8): it is cut
+/// off with its lower half standing below the floor.
+#[test]
+fn sunk_text_stops_where_a_curved_side_turns() {
+    let up = [(50.0, 0.0), (50.0, 10.0), (42.0, 10.0)];
+    let c = (40.0, 11.5);
+    let whole = arc(c, (42.0, 10.0), (38.0, 10.0), Sense::Reversed);
+    let halves = [
+        arc(c, (42.0, 10.0), (40.0, 9.0), Sense::Reversed),
+        arc(c, (40.0, 9.0), (38.0, 10.0), Sense::Reversed),
+    ];
+    // under the trough, above z = 8, from x = 38 to 40
+    let area = 7.0 - (1.5 + 3.125 * 0.8_f64.asin());
+    for sides in [vec![whole], halves.to_vec()] {
+        for end in [40.0, 41.0] {
+            let mut side = lines(&up);
+            side.extend(sides.iter().copied());
+            sinks(side, end, 2.0, 40.0, f64::NEG_INFINITY, 8.0 + area);
+        }
+    }
+    let mut nose = lines(&[(38.0, 0.0), (38.0, 6.0)]);
+    nose.push(arc((38.0, 8.0), (38.0, 6.0), (38.0, 10.0), Sense::Forward));
+    let area = PI + 0.75_f64.sqrt() + PI / 3.0;
+    sinks(
+        nose,
+        41.0,
+        3.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        12.0 + area,
+    );
+}
+
+/// Text deeper than the plate it is on leaves the next layer of the block alone, with the letter on the
+/// plate and past its chamfered edge.
+#[test]
+fn sunk_text_leaves_the_layer_below() {
+    let plate = lines(&[
+        (45.0, 0.0),
+        (45.0, 8.5),
+        (20.0, 8.5),
+        (20.0, 9.0),
+        (39.0, 9.0),
+        (38.0, 10.0),
+    ]);
+    sinks(plate.clone(), 36.0, 2.0, f64::INFINITY, 8.75, 2.0);
+    sinks(plate, 41.0, 2.0, f64::INFINITY, 8.75, 4.5);
+}
+
+/// A side within the resolution of square over the letter's depth is square, and one just past it is cut
+/// to its own slope: either way the body is sound and the volume is the letter's on the top.
+#[test]
+fn a_side_as_good_as_square_is_square() {
+    let zone = doc().resolution().zone().mm();
+    for off in [0.4, 0.9, 1.1, 4.0] {
+        let side = lines(&[(38.0 + 5.0 * off * zone, 0.0), (38.0, 10.0)]);
+        let (body, top) = sectioned(side);
+        let plane = frame([37.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let got = added(&body, &rect(6.0, 4.0), plane, top, -2.0, Proofs::Sample);
+        assert!((got + 32.0).abs() < 8.0 * off * zone + 1e-6, "{off}: {got}");
+    }
+}
+
+/// A trough held as a spline: where it turns is not found, and the text over it is refused with the
+/// profile and a point of the face.
+#[test]
+fn sunk_text_is_refused_where_a_turn_is_not_found() {
+    let mut side = lines(&[(50.0, 0.0), (50.0, 10.0), (42.0, 10.0)]);
+    side.push(arc(
+        (40.0, 11.5),
+        (42.0, 10.0),
+        (38.0, 10.0),
+        Sense::Reversed,
+    ));
+    let (body, _) = sectioned(side);
+    let body = nurbs_twin(&body, &[]).unwrap().body;
+    let top = body
+        .faces()
+        .find(|f| {
+            f.bounding_box()
+                .is_some_and(|b| b.min().z > 9.99 && b.min().x < 1e-3)
+        })
+        .unwrap()
+        .id();
+    let letter = rect(6.0, 4.0);
+    let plane = frame([37.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let e = Emboss {
+        regions: std::slice::from_ref(&letter),
+        plane,
+        face: top,
+        at: plane.origin(),
+        depth: -2.0,
+    };
+    let got = cause(with_cx(|cx| emboss(&body, &e, cx)));
+    let EmbossCause::Turns {
+        profile: 1,
+        at: Some(at),
+        ..
+    } = got
+    else {
+        panic!("{got:?}");
+    };
+    assert!(at.x > 38.0 && at.x < 42.0 && at.z < 10.0, "{at:?}");
+}
+
+/// A countersunk hole under sunk text: the cone's side goes down into the hole, so the text takes the
+/// material under it too, and leaves the hole as it was.
+#[test]
+fn text_sunk_over_a_countersink_leaves_no_ridge() {
+    let (block, _) = slab();
+    let side = polygon(&[
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 9.0),
+        (2.0, 10.0),
+        (3.0, 11.0),
+        (0.0, 11.0),
+    ]);
+    let turned = frame([20.0, 15.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let sink = with_cx(|cx| revolve(&side, &turned, Turn::Full, cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&block, &sink, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 9.99))
+        .unwrap()
+        .id();
+    let plane = frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    // the cone's frustum between radius 2 and 1, 1 high, and the hole below it
+    let hole = PI * (4.0 + 2.0 + 1.0) / 3.0 + PI;
+    near(
+        added(&body, &rect(8.0, 6.0), plane, top, -2.0, Proofs::Sample),
+        -(96.0 - hole),
+        1e-6,
+    );
+}
+
+/// A slot 1 wide and 2 high through a rod's wall, its sides along one another and so not square to the
+/// round wall. Text sunk over it leaves the slot as it was, with no wedge along its sides.
+#[test]
+fn text_sunk_over_a_slot_in_a_round_wall_leaves_no_wedge() {
+    let cut = block(
+        &frame([10.0, 6.5, 9.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [30.0, 1.0, 2.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    for kind in [Round::Rod, Round::Halves] {
+        let body = with_cx(|cx| boolean(&round(kind, 30.0), &cut, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let plane = frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // the ring between radius 29 and 30 from y = `a` to `b`
+        let ring = |a: f64, b: f64| {
+            let under =
+                |r: f64, y: f64| 0.5 * (y * (r * r - y * y).sqrt() + r * r * (y / r).asin());
+            under(30.0, b) - under(30.0, a) - under(29.0, b) + under(29.0, a)
+        };
+        let want = 3.0 * ring(-10.0, 10.0) - 2.0 * ring(6.5, 7.5);
+        near(want, 59.154, 1e-3);
+        let got = added(&body, &rect(20.0, 3.0), plane, wall, -1.0, Proofs::Sample);
+        near(got, -want, 1e-6);
+    }
+}
+
 /// A wide hole that leans 60 degrees meets the top in an ellipse 16 long. The letter covers it, and the
 /// hole goes through its whole height wherever round the hole the rim's one vertex is: at its far end,
 /// its near end or beside it.
