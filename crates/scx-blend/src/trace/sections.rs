@@ -31,12 +31,13 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, FeetNear, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
 
-use super::neighbour::{side_across, smooth_neighbours};
+use super::neighbour::{led_across, side_across, smooth_neighbours};
 use super::{Run, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -455,16 +456,31 @@ impl Rolling<'_> {
             let at = inv.foot().at;
             let [u0, u1] = s.uv();
             let seeds = if first { [at, u1] } else { [u0, at] };
-            let kept = if first { b } else { a };
+            let (left, kept) = if first { (a, b) } else { (b, a) };
             let moved = Support::new(Arc::new(f.surface().clone()), side, placeholder(at)?);
-            let held = Support::new(
-                kept.shared().clone(),
-                kept.side(),
-                placeholder(pick(seeds, !first))?,
-            );
+            // row PF1992: a chamfer held from the edge measures over the face it leaves, and
+            // the side kept over the faces it was led over, as the runs' own pieces do
+            // (also where the run kept constant offsets between straight sections, which end
+            // at the seam: [`super::neighbour::Start::held`])
+            let size = self.run.held_at().map_or(self.blend.size(), |h| {
+                DefSize::Chords(h.distances.map(Length::from_mm))
+            });
+            let moved = if matches!(size, DefSize::Chords(_)) {
+                led_across(
+                    self.body,
+                    edge,
+                    left,
+                    (face, seam, onto),
+                    pick(s.uv(), first),
+                    moved,
+                )?
+            } else {
+                moved
+            };
+            let held = kept.with_rail(placeholder(pick(seeds, !first))?);
             let pair = if first { [moved, held] } else { [held, moved] };
             let own = &self.blend;
-            let Ok(blend) = Blend::new(pair, own.spine().clone(), own.size(), own.section()) else {
+            let Ok(blend) = Blend::new(pair, own.spine().clone(), size, own.section()) else {
                 continue;
             };
             budget.charge(1)?;

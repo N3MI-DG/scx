@@ -128,6 +128,40 @@ pub(super) struct Start<'r> {
     pub(super) section: Section,
 }
 
+/// `swapped`, the support on `onto` that a chamfer held from edge `e` reaches from `was` (on
+/// `face`) across their smooth `seam`, led over `face` and what `was` was led over in turn
+/// (rulings D59, D70 = B): its foot's distance runs from the spine's point over them to the
+/// seam and on. `at` is a `uv` of `was` near the seam. Bare where `onto` is one of the edge's
+/// own faces and `face` is not: the section is back on the face it starts on.
+///
+/// # Errors
+///
+/// Those of reading the seam's edge.
+pub(super) fn led_across(
+    body: &Brep,
+    e: scx_brep::EdgeId,
+    was: &Support,
+    (face, seam, onto): (FaceId, scx_brep::EdgeId, FaceId),
+    at: Point2,
+    swapped: Support,
+) -> Result<Support, TraceError> {
+    let own = crate::on_edge::faces_of(body, e);
+    if own.contains(&onto) && !own.contains(&face) {
+        return Ok(swapped);
+    }
+    let (curve, span) = crate::chain::curve_of(body, seam)?;
+    Ok(swapped.led_by(scx_surface::blend::RolledOff {
+        surface: was.shared().clone(),
+        seam: curve.clone(),
+        span,
+        fin: crate::chain::fin_sense(body, seam, face)?,
+        seed: at,
+        past: None,
+        vertex: None,
+        before: was.lead().map(|earlier| Arc::new(earlier.clone())),
+    }))
+}
+
 /// The run of `tracer`'s edge with slot `k`'s support swapped for a smooth neighbour's
 /// (the module docs); `None` where no neighbour starts on its face and marches.
 ///
@@ -180,17 +214,8 @@ pub(super) fn on_neighbour(
         // the piece's (chain_beside_a_window's slot face, 0.009 apart)
         let swapped = match (&size, tracer.blend.supports().get(k)) {
             (DefSize::Chords(_), Some(was)) => {
-                let (curve, span) = crate::chain::curve_of(body, seam)?;
-                swapped.led_by(scx_surface::blend::RolledOff {
-                    surface: was.shared().clone(),
-                    seam: curve.clone(),
-                    span,
-                    fin: crate::chain::fin_sense(body, seam, face)?,
-                    seed: start.seeds.get(k).copied().unwrap_or(seed),
-                    past: None,
-                    vertex: None,
-                    before: was.lead().map(|earlier| Arc::new(earlier.clone())),
-                })
+                let at = start.seeds.get(k).copied().unwrap_or(seed);
+                led_across(body, tracer.edge, was, (face, seam, n), at, swapped)?
             }
             _ => swapped,
         };

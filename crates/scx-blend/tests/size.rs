@@ -669,7 +669,7 @@ fn walked_feet(rim: Point3, along: Vec3, [plane, bar]: [f64; 2]) -> [Point3; 2] 
         let k2 = down(q + k1 * (0.5 * h));
         let k3 = down(q + k2 * (0.5 * h));
         let k4 = down(q + k3 * h);
-        q = q + (k1 + k2 * 2.0 + k3 * 2.0 + k4) * (h / 6.0);
+        q += (k1 + k2 * 2.0 + k3 * 2.0 + k4) * (h / 6.0);
     }
     [rim + inward * plane, q]
 }

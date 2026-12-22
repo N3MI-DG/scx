@@ -187,7 +187,8 @@ fn march_joined(
                 Support::standing_for(surface, s.side(), s.rail().clone(), Arc::new(a.clone()))
             }
             None => Support::new(surface, s.side(), s.rail().clone()),
-        };
+        }
+        .led_by_all(s.leads().to_vec());
         *slot = Some((axis, l));
     }
     let at_seam = unrolled.iter().any(Option::is_some);
