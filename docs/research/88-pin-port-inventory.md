@@ -144734,7 +144734,8 @@ Slow-downs: none.
   no bound, the piece is left as it is. The raising rounds by the distance from the origin.
 - Measured, volume against the case's analytic 13442.703130586538: errors of 1e-9 mm^3 under Prove and
   1.3e-6 mm^3 under Defer and Sample (the test allows the case's 1e-6 relative), contract kept.
-- slow-downs (op only, release, one reading each): the case under Prove 12.111 G to 12.174 G (+0.5%; the pin 18.07 G) for the
+- slow-downs (op only, release, one reading each; at 0ebcf7cb13 (25decb4b0c but for a lint line in a test) against 9df434e750, PF6438 as it stood under it;
+  the pin's figure is an earlier one, not taken again): the case under Prove 12.111 G to 12.174 G (+0.5%; the pin 18.07 G) for the
   knot search per read; the bound above is one more pass over the piece per joint. Sample 3.246 G (refused) to 3.702 G (built).
   25 fillet corpus calls: Prove 64.397 G to 64.474 G in all, at most +0.5% a call but for one of 14 M at +1.0%, within its
   readings' scatter; Sample 18.080 G to 18.545 G, nearly all of it the case that now builds.
@@ -144778,12 +144779,15 @@ Slow-downs: none.
   its domain already holds gives it back unchanged. An end between two run-ons steps where the next strip kinks, as a joint
   inside one call does; its homogeneous partials past the first are zero on both sides. As there, what a knot's removal moved the
   net by (1e-7) is not read: the answer chooses where to cut a fit and is no premise of a bound.
-- Costs (op only, instructions:u, release, one reading each; Sample main / branch / pin, then Prove). Thicken: the bent seam sheet
+- Costs (op only, instructions:u, release, one reading each; Sample main / branch / pin, then Prove; main ecf0ba157b, the branch at
+  9df434e750, before the point above, the pin 54472e42f5). Thicken: the bent seam sheet
   refused at 3.13 G / 41.0 G / 6.78 G, 99.3 / 93.7 / 23.9 G (the branch 6.1 and 3.9 times the pin: PF6873); 3-span loft in
   136.0 / 136.1 / 5.16 G, 136.1 / 136.1 / 24.2 G, and out 134.3 / 134.4 / 5.40 G, 134.4 / 134.3 / 24.5 G, as main (PF6873); a sphere
   patch 7.22 / 7.23 / 2.46 G, 7.31 / 7.31 / 3.89 G. The offset's fit alone at 1e-5, run on by 0.01: a wave 108204 M / 22 M / 15 M,
   10835 / 223 / 116 M; the loft 3084502 / 75 / 57 M, 15757 / 395 / 219 M; a dome 48533 / 14 / 11 M, 7485 / 112 / 58 M. With no
-  run-on 29 / 29 / 23 M, 175 / 175 / 69 M. Not measured again since the change of the point above.
+  run-on 29 / 29 / 23 M, 175 / 175 / 69 M. Taken again on the merged
+  code (PF6438 with the point above, another machine, one reading each; Sample, then Prove): the bent seam sheet 40.5 / 92.3 G, 3-span
+  loft in 134.4 / 134.5 G, out 132.9 / 132.7 G, the sphere patch 7.27 / 7.36 G. The offset's fits were not taken again.
 - Tests: `a_bent_seam_sheet_thickens_under_every_mode`, `a_narrow_ruled_run_on_steps_where_the_surface_bends_at_its_end`,
   `a_polynomial_run_on_has_no_step_at_its_old_end`, `a_long_ruled_run_on_steps_between_its_strips_where_its_weights_kink`
   (both ways of running on, both ends, both directions, degrees 1 to 3, polynomial and even-weight controls),
