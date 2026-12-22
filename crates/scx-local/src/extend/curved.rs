@@ -1215,11 +1215,10 @@ fn run_out(s: &Surface, dom: &Extent2d, face: FaceId, err: LocalError) -> LocalE
         LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::TooFar(_)))
     );
     let pole = match s.domain().v {
-        ParamDomain::Periodic { .. } => false,
         ParamDomain::Bounded(v) => dom.y_min() <= v.min() || dom.y_max() >= v.max(),
         ParamDomain::AtLeast { from, .. } => dom.y_min() <= from,
         ParamDomain::AtMost { to, .. } => dom.y_max() >= to,
-        _ => false,
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => false,
     };
     if far && !pole {
         ExtendRefusal::Laps(face).into()
