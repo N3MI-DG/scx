@@ -12,7 +12,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::super::{Blend, RailError, Section, Side, Size, Support};
 use crate::{Cylinder, Plane, Surface};
@@ -770,4 +771,257 @@ fn a_closing_piece_leaves_no_degenerate_inner_row_beside_its_end() {
     let d = net.net().domain();
     let [x, y, z] = net.net().point_over([0.0, d.y_interval().min()], ABOVE);
     assert!(Point3::new(x, y, z).distance(Point3::new(0.0, 0.0, tee.big)) <= 1e-9);
+}
+
+/// The wedge of [`a_wedge_closes_on_its_straight_rails`] on two bilinear patches, `(x, v, 0)`
+/// and `(x, 0, v)` with `x = 4 (u - a) / w` and `v` from 0 to 4: `u` clamped to `[a, a + w]`,
+/// an interior knot at each fraction of `at`.
+struct Strips {
+    a: f64,
+    w: f64,
+    at: Vec<f64>,
+}
+
+impl Strips {
+    fn u(&self, x: f64) -> f64 {
+        self.a + self.w * (x / 4.0)
+    }
+
+    fn x(&self, u: f64) -> f64 {
+        4.0 * (u - self.a) / self.w
+    }
+
+    fn feet(&self, x: f64) -> [Point2; 2] {
+        [Point2::new(self.u(x), 1.5); 2]
+    }
+
+    /// The widest gap the rounding of a closing piece between two of these feet can show,
+    /// where the offset points meet exactly. An interval operation moves each end out by
+    /// [`WIDEN`] of its value; `h` is that at the largest `u`, in mm along the edge. Of
+    /// `x = a + s (c1 + s c2)`, `c2 = a - 2m + b` is out by `3 h` (`2m`, twice `a`'s size,
+    /// by two), so `x(1/2)` by `2.5 h`, and the two rails' difference there by twice it,
+    /// `5 h`. The slope `c1 + 2 s c2` over `s` in `[0, 1]` is out by `7 h` (`c2`'s `3 h`, and
+    /// at most `h / 2` it truly holds, its middle control rounded), the difference by twice
+    /// it, over a half step either way: `7 h`. The rest is at the scale of the wedge in
+    /// space, as on [`a_wedge_closes_on_its_straight_rails`]'s planes: that test's limit.
+    fn rounding(&self) -> f64 {
+        let h = WIDEN * self.a.abs().max((self.a + self.w).abs()) * 4.0 / self.w;
+        1e-12 + 12.0 * h
+    }
+
+    fn blend(&self) -> Blend {
+        let rows: Vec<f64> = std::iter::once(0.0)
+            .chain(self.at.iter().copied())
+            .chain([4.0])
+            .map(|x| self.u(x))
+            .collect();
+        let mut knots = vec![rows[0]];
+        knots.extend(&rows);
+        knots.push(*rows.last().unwrap());
+        let strip = |lift: fn(f64, f64) -> [f64; 3]| {
+            let net: Vec<[f64; 3]> = rows
+                .iter()
+                .flat_map(|&u| [0.0, 4.0].map(|v| lift(self.x(u), v)))
+                .collect();
+            let ku = KnotVector::new(1, knots.clone()).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 4.0, 4.0]).unwrap();
+            let net = Net::new(rows.len(), 2, net).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+        };
+        let [floor, wall] = [strip(|x, v| [x, v, 0.0]), strip(|x, v| [x, 0.0, v])];
+        let [f, g] = self.feet(1.0);
+        let c = Point3::new(1.0, 1.5, 1.5);
+        let sides = [side_towards(&floor, f, c), side_towards(&wall, g, c)];
+        Blend::new(
+            [
+                Support::new(Arc::new(floor), sides[0], rail(f)),
+                Support::new(Arc::new(wall), sides[1], rail(g)),
+            ],
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+            Size::Constant(mm(1.5)),
+            Section::Circle,
+        )
+        .unwrap()
+    }
+}
+
+/// How far an interval operation moves its result's ends out, of their value
+/// ([`scx_num::interval::round_up`]).
+const WIDEN: f64 = 2.3e-16;
+
+/// The points of `s`'s feet at `x` on the floor and on the wall.
+fn stands(x: f64) -> [Point3; 2] {
+    [Point3::new(x, 1.5, 0.0), Point3::new(x, 0.0, 1.5)]
+}
+
+fn knot_at(s: &Strips, b: &Blend, x: f64) -> super::super::rail::RailKnot {
+    let at = b.station_from(x, s.feet(x)).unwrap();
+    b.rail_knot(&at, Approach::Above).unwrap()
+}
+
+/// Row PF6047 (review 1221zzTQ): the closing piece ends at the feet it is given, on every
+/// scale and place of the supports' parameters. The knot margin `1e-9 (1 + |k|)` is a length
+/// of the parameter: it holds the whole patch `1e-9` wide, a quarter of the one `4` wide at
+/// `1e9`, and the high end from `x = 3.5` of the one `5e-9` wide. Feet moved onto a line by
+/// it alone went up to 0.01 mm along the edge at a tolerance of 1e-5 with no gap to show.
+#[test]
+fn a_closing_piece_ends_at_the_feet_it_is_given() {
+    for (a, w, x) in [
+        (0.0, 4.0, 3.99),
+        (0.0, 1e-9, 3.99),
+        (0.0, 5e-9, 3.99),
+        (1e9, 4.0, 3.99),
+        (0.0, 5e-9, 3.5),
+    ] {
+        let s = Strips { a, w, at: vec![] };
+        let b = s.blend();
+        let end = s.feet(x);
+        let c = b
+            .tangent_close(&knot_at(&s, &b, 1.0), x, end, 1e-5)
+            .unwrap();
+        assert_eq!(c.to(), end, "{a} {w} {x}");
+        assert!(c.gap() <= s.rounding(), "{a} {w} {x}: {}", c.gap());
+        // and no foot of it is placed elsewhere
+        for (k, p) in stands(x).into_iter().enumerate() {
+            let placed = b.end_on_line(k, s.feet(1.0)[k], end[k], [p, p], 1e-5);
+            assert_eq!(placed, None, "{a} {w} {x}");
+        }
+    }
+}
+
+/// Row PF6047: a foot read a unit in the last place past the interior line it stands on is off
+/// the piece its run arrives on, and refused; placed on the line it closes, from either side
+/// and on each parameter scale, the feet's distance from the end reported.
+#[test]
+fn an_end_a_rounding_past_its_line_is_placed_on_it() {
+    for (a, w) in [
+        (0.0, 4.0),
+        (0.0, 1e-9),
+        (0.0, 5e-9),
+        (1e9, 4.0),
+        (-7.0, 4.0),
+    ] {
+        for from in [1.0, 3.0] {
+            let s = Strips {
+                a,
+                w,
+                at: vec![2.0],
+            };
+            let b = s.blend();
+            let line = s.u(2.0);
+            let past = if from < 2.0 {
+                line.next_up()
+            } else {
+                line.next_down()
+            };
+            let end = [Point2::new(past, 1.5); 2];
+            let k = knot_at(&s, &b, from);
+            assert!(
+                matches!(
+                    b.tangent_close(&k, 2.0, end, 1e-5),
+                    Err(RailError::KnotLine { .. })
+                ),
+                "{a} {w} {from}"
+            );
+            let placed = [0, 1].map(|i| {
+                let p = stands(2.0)[i];
+                b.end_on_line(i, s.feet(from)[i], end[i], [p, p], 1e-5)
+                    .unwrap()
+            });
+            // the foot's own point is the end: what is left is its enclosure's rounding, of a
+            // sum of positive terms, each out by at most 24 operations of `WIDEN`: six for
+            // each direction's basis function, two products, four sums, the middle's point
+            // off and on, the net's stored `x` (two) and the distance's own (two)
+            let rounding = 24.0 * WIDEN * stands(2.0)[0].distance(Point3::ORIGIN);
+            for on in &placed {
+                assert_eq!(on.foot, Point2::new(line, 1.5), "{a} {w} {from}");
+                assert!(on.off <= rounding, "{a} {w} {from}: {}", on.off);
+            }
+            let c = b
+                .tangent_close(&k, 2.0, placed.map(|on| on.foot), 1e-5)
+                .unwrap();
+            assert!(c.gap() <= s.rounding(), "{a} {w} {from}: {}", c.gap());
+        }
+    }
+}
+
+/// Row PF6047: the ends that are not placed. Each foot is by an interior line within the knot
+/// margin, or past it, and none names that line as the one its run arrives at.
+#[test]
+fn an_end_is_kept_where_no_one_line_is_its_own() {
+    let placed = |s: &Strips, from: f64, u: f64, end: Point3| {
+        let b = s.blend();
+        b.end_on_line(0, s.feet(from)[0], Point2::new(u, 1.5), [end, end], 1e-5)
+    };
+    let unit = |at: Vec<f64>| Strips { a: 0.0, w: 4.0, at };
+    let at = |x: f64| stands(x)[0];
+    let s = unit(vec![2.0]);
+    // short of the line, on the piece the run is on already: from below and from above
+    assert_eq!(placed(&s, 1.0, 2.0f64.next_down(), at(2.0)), None);
+    assert_eq!(placed(&s, 3.0, 2.0f64.next_up(), at(2.0)), None);
+    // well past it: the run crosses the line
+    assert_eq!(placed(&s, 1.0, 2.0 + 1e-6, at(2.0)), None);
+    // a rounding past the domain's end, where the end piece runs on, and it closes there
+    let over = 4.0f64.next_up();
+    assert_eq!(placed(&s, 3.0, over, at(4.0)), None);
+    let b = s.blend();
+    let end = [Point2::new(over, 1.5); 2];
+    let c = b
+        .tangent_close(&knot_at(&s, &b, 3.0), 4.0, end, 1e-5)
+        .unwrap();
+    assert_eq!(c.to(), end);
+
+    // within the margin and past the line, but away from it in space
+    let small = Strips {
+        a: 0.0,
+        w: 1e-9,
+        at: vec![2.0],
+    };
+    assert_eq!(placed(&small, 1.0, small.u(3.99), at(3.99)), None);
+    let far = Strips {
+        a: 1e9,
+        w: 4.0,
+        at: vec![3.5],
+    };
+    assert_eq!(placed(&far, 1.0, far.u(3.625), at(3.625)), None);
+
+    // a second line, or the domain's end, as near past the foot in parameter and in space
+    let twin = unit(vec![2.0, 2.0 + 2e-9]);
+    assert_eq!(placed(&twin, 1.0, 2.0f64.next_up(), at(2.0)), None);
+    // both crossed
+    assert_eq!(placed(&twin, 1.0, 2.0 + 2.5e-9, at(2.0)), None);
+    let last = unit(vec![4.0 - 2e-9]);
+    let u = last.u(4.0 - 2e-9).next_up();
+    assert_eq!(placed(&last, 1.0, u, at(4.0)), None);
+    // one as near in parameter and a millimetre off is no rival
+    let apart = Strips {
+        a: 0.0,
+        w: 1e-9,
+        at: vec![2.0, 3.0],
+    };
+    let on = placed(&apart, 1.0, apart.u(2.0).next_up(), at(2.0)).unwrap();
+    assert_eq!(on.foot.x, apart.u(2.0));
+}
+
+/// Row PF6047: what a placed foot is out by is its whole distance from the farther of the
+/// end's points, the coordinate that was not moved and the reading's error in it, and it is
+/// placed only below the allowance.
+#[test]
+fn a_placed_ends_distance_is_all_of_it() {
+    let s = Strips {
+        a: 0.0,
+        w: 4.0,
+        at: vec![2.0],
+    };
+    let b = s.blend();
+    let foot = Point2::new(2.0f64.next_up(), 1.5 + 6e-6);
+    let from = s.feet(1.0)[0];
+    let [p, _] = stands(2.0);
+    let q = Point3::new(2.0 + 8e-6, 1.5 + 6e-6, 0.0);
+    let on = b.end_on_line(0, from, foot, [p, p], 1e-5).unwrap();
+    assert_eq!(on.foot, Point2::new(2.0, foot.y));
+    assert!((on.off - 6e-6).abs() < 1e-14, "{}", on.off);
+    let on = b.end_on_line(0, from, foot, [p, q], 1e-5).unwrap();
+    assert!((on.off - 8e-6).abs() < 1e-14, "{}", on.off);
+    assert_eq!(b.end_on_line(0, from, foot, [p, q], 7e-6), None);
 }

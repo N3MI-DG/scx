@@ -10576,12 +10576,8 @@ impl<'a> Tracer<'a> {
         let Some((t_end, v)) = self.vanish_at(dir) else {
             return Ok(Closing::Unproved);
         };
-        let spine_end = self.blend.spine().point(t_end);
-        let p = match self.body.vertex(v).map(scx_brep::Vertex::point) {
-            Some(q) if !((q - spine_end).length() <= self.tol) => q,
-            _ => spine_end,
-        };
-        let Some(c) = self.closing_to(cur, t_end, p, budget, stop)? else {
+        let ends = self.end_points(t_end, v);
+        let Some(c) = self.closing_to(cur, t_end, ends, budget, stop)? else {
             return Ok(Closing::Unproved);
         };
         if let Some(open) = on_faces
@@ -10592,34 +10588,53 @@ impl<'a> Tracer<'a> {
         Ok(Closing::Closed(t_end, c))
     }
 
-    /// The closing piece from `cur` to the feet of `p` at the end's parameter `t_end`, each
-    /// foot on its knot's own turn ([`same_turn`]); `None` where a foot is not found or the
-    /// piece is not certified ([`Blend::tangent_close`]).
+    /// The points the vanishing end at the spine parameter `t_end` and the vertex `v` is meant
+    /// to be at: first the one its feet are read from ([`Self::closing`]), the spine's end
+    /// where it lies within the tolerance of the vertex, else the vertex; then the vertex.
+    fn end_points(&self, t_end: f64, v: VertexId) -> [Point3; 2] {
+        let spine_end = self.blend.spine().point(t_end);
+        match self.body.vertex(v).map(scx_brep::Vertex::point) {
+            Some(q) if !((q - spine_end).length() <= self.tol) => [q, q],
+            Some(q) => [spine_end, q],
+            None => [spine_end, spine_end],
+        }
+    }
+
+    /// The closing piece from `cur` to the feet of the end's points `ends`
+    /// ([`Self::end_points`]) at the end's parameter `t_end`, each foot on its knot's own turn
+    /// ([`Self::end_feet`]); `None` where a foot is not found or the piece is not certified
+    /// ([`Blend::tangent_close`]) within what the feet left of the tolerance.
     fn closing_to(
         &self,
         cur: &RailKnot,
         t_end: f64,
-        p: Point3,
+        ends: [Point3; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<TangentClose>, TraceError> {
-        let Some(end) = self.end_feet(cur, p, budget, stop)? else {
+        let Some((end, tol)) = self.end_feet(cur, ends, budget, stop)? else {
             return Ok(None);
         };
-        Ok(self.blend.tangent_close(cur, t_end, end, self.tol).ok())
+        Ok(self.blend.tangent_close(cur, t_end, end, tol).ok())
     }
 
-    /// The feet of the end point `p` on each support, each found from `cur`'s and taken on
-    /// its own turn ([`same_turn`]); `None` where a foot is not found.
+    /// The feet on each support of the end's first point ([`Self::end_points`]), each found
+    /// from `cur`'s and taken on its own turn ([`same_turn`]), with the tolerance left for the
+    /// closing piece; `None` where a foot is not found. A foot read a rounding past the knot
+    /// line the run arrives at is placed on it ([`Blend::end_on_line`], row PF6047), and how
+    /// far the placed foot stands from the end's points is taken off the tolerance, so that it
+    /// is spent once. With no foot placed the tolerance is whole.
     fn end_feet(
         &self,
         cur: &RailKnot,
-        p: Point3,
+        ends: [Point3; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<[Point2; 2]>, TraceError> {
+    ) -> Result<Option<([Point2; 2], f64)>, TraceError> {
+        let [p, _] = ends;
         let x = cur.x();
         let mut end = [Point2::ORIGIN; 2];
+        let mut off = 0.0_f64;
         for (k, (s, slot)) in self.blend.supports().iter().zip(&mut end).enumerate() {
             budget.charge(1)?;
             let seed = Point2::new(
@@ -10634,11 +10649,15 @@ impl<'a> Tracer<'a> {
                         s.surface().domain(),
                         self.unrolled.get(k).copied().flatten(),
                     );
+                    if let Some(on) = self.blend.end_on_line(k, seed, *slot, ends, self.tol) {
+                        *slot = on.foot;
+                        off = off.max(on.off);
+                    }
                 }
                 Err(_) => return Ok(None),
             }
         }
-        Ok(Some(end))
+        Ok(Some((end, self.tol - off)))
     }
 
     /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
@@ -10735,13 +10754,8 @@ impl<'a> Tracer<'a> {
         let Some((t_end, v)) = self.vanish_at(dir) else {
             return Ok(None);
         };
-        let spine_end = self.blend.spine().point(t_end);
-        let p = match self.body.vertex(v).map(scx_brep::Vertex::point) {
-            Some(q) if !((q - spine_end).length() <= self.tol) => q,
-            _ => spine_end,
-        };
         // the end's feet, as the closing piece from `k0` takes them
-        let Some(end) = self.end_feet(k0, p, budget, stop)? else {
+        let Some((end, tol)) = self.end_feet(k0, self.end_points(t_end, v), budget, stop)? else {
             return Ok(None);
         };
         let from = k0.near().uv;
@@ -10753,7 +10767,7 @@ impl<'a> Tracer<'a> {
             stop.check()?;
             let piece = if s >= whole {
                 self.blend
-                    .tangent_close(k0, t_end, end, self.tol)
+                    .tangent_close(k0, t_end, end, tol)
                     .ok()
                     .map(|c| (*k0, c))
             } else {
@@ -10770,7 +10784,7 @@ impl<'a> Tracer<'a> {
                 {
                     Ok(Ok(k)) if !self.folds(&k) => self
                         .blend
-                        .tangent_close(&k, t_end, end, self.tol)
+                        .tangent_close(&k, t_end, end, tol)
                         .ok()
                         .map(|c| (k, c)),
                     _ => None,

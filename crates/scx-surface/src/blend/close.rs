@@ -167,7 +167,11 @@ impl Blend {
     /// to hold its balls within `tol / 2` of tangent to both supports ([`TangentClose`], the
     /// module docs of research 80 `BL52c`). Each rail is the parabola from the knot's feet,
     /// leaving them along the knot's derivative of the feet ([`RailKnot::velocity`]), to the
-    /// end's (row PF5223).
+    /// end's (row PF5223). The end's feet are taken as they are given: `gap` bounds how far
+    /// apart the two offset points stand, not where along the edge the feet are, so a foot
+    /// moved here would not show in it (row PF6047). A foot read a rounding past the knot line
+    /// it stands on is placed by the caller, who knows the end's point
+    /// ([`Blend::end_on_line`]).
     ///
     /// # Errors
     ///

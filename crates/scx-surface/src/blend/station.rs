@@ -1234,7 +1234,7 @@ pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
 }
 
 /// The farthest any point of the enclosure `b` lies from `p`, rounded up.
-fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
+pub(super) fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
     let e = |i: Ivl, x: f64| {
         let d = i - Ivl::from(x);
         Ivl::from(d.mag())
