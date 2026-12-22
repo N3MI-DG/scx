@@ -8309,6 +8309,48 @@ fn sections(
                 })
         })
     });
+    // A corner of one of the two faces that the curve passes at more than the reach, its next
+    // cut either way being a true one on each of the corner's two edges ([`cuts_off_corner`]),
+    // is not on the curve: the curve cuts the corner off, and is one edge between the two
+    // crossings. Cut there too, each half ran to the corner and was read along the corner's
+    // edge, so the tip past the section stayed in the result (PF3718: a wedge's apex 2e-5 past
+    // the line where its top crosses the other body's end leaning 0.05, the crossings 2e-4
+    // either side; `FacesCross`). Within the reach the corner is where the curve is, and the cut
+    // stands; so it does wherever the crossings are not plainly that corner's.
+    // perf: one scan of the curve's cuts per oblique cut past the reach, and one of the two
+    // faces' uses where a cut lies either side of it.
+    oblique.retain(|&(t, i)| {
+        let Some(p) = merged(points, i) else {
+            return true;
+        };
+        if p.at.distance(c.curve.point(t)) <= reach + p.gap {
+            return true;
+        }
+        let others = || cuts.iter().chain(&widened).filter(|&&(_, j)| j != i);
+        let before = others()
+            .filter(|&&(u, _)| u <= t)
+            .max_by(|x, y| x.0.total_cmp(&y.0));
+        let after = others()
+            .filter(|&&(u, _)| u >= t)
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let (Some(&(u, j)), Some(&(w, k))) = (before, after) else {
+            return true;
+        };
+        let (Some(q), Some(r)) = (merged(points, j), merged(points, k)) else {
+            return true;
+        };
+        let on_curve = |q: &Point, u: f64| q.at.distance(c.curve.point(u)) <= reach;
+        let cut_off = u < t
+            && t < w
+            && on_curve(q, u)
+            && on_curve(r, w)
+            && of
+                .iter()
+                .zip(&p.on)
+                .zip(q.on.iter().zip(&r.on))
+                .any(|((o, corner), (q, r))| cuts_off_corner(o.face, corner, [q, r]));
+        !cut_off
+    });
     // Two points cut only obliquely at one place on the curve (their cuts within the reach of
     // each other along it) are one crossing, not two ends with nothing between them: the curve
     // ends there at the one nearest it (then the lower index), as the pin ends an interval at
@@ -10963,6 +11005,28 @@ fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
                 })
             })
         })
+}
+
+/// Whether a curve crossing at `before` and `after` cuts a corner of `face` off (PF3718): some
+/// use of the face ends at a vertex among `corner`, and of that use's edge and the next one's,
+/// two edges, one crossing is on the one and the other on the other. Two crossings of one edge
+/// cut a stretch of that edge off, not the corner; a crossing on an edge that bounds another
+/// corner at the vertex, on the other body, or on both edges at once says nothing of this one.
+pub(crate) fn cuts_off_corner(face: Face<'_>, corner: &[On], [before, after]: [&[On]; 2]) -> bool {
+    let on = |at: &[On], e: EdgeId| {
+        at.iter()
+            .any(|x| matches!(*x, On::Edge { edge, .. } if edge == e))
+    };
+    let only = |at: &[On], e: EdgeId, not: EdgeId| on(at, e) && !on(at, not);
+    face.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+        let v = u.end().id();
+        if !corner.iter().any(|x| matches!(*x, On::Vertex(w) if w == v)) {
+            return false;
+        }
+        let (e, f) = (u.edge().id(), u.next().edge().id());
+        e != f
+            && (only(before, e, f) && only(after, f, e) || only(before, f, e) && only(after, e, f))
+    })
 }
 
 /// Whether `p` and `q` are both on one edge of one side (PF3458).
