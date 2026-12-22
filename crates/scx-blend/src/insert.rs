@@ -3940,7 +3940,10 @@ fn blend_uncut(
             {
                 return Ok(made);
             }
-            Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?)
+            if let Some(made) = full_round_in_turns(body, asks, opts, cx)? {
+                return Ok(made);
+            }
+            Err(named_past_side(body, asks, refused, cx)?)
         }
         done => done,
     }
@@ -11374,6 +11377,97 @@ fn wall_judged(ask: &BlendAsk, wall_foot: WallFoot) -> Option<f64> {
     }
 }
 
+/// Whether the rail `past` runs off its face into `body`'s material: under the wall past the
+/// face's side edge, or no farther past that edge's end than the resolution, where the two are
+/// one place.
+fn into_corner(
+    body: &Brep,
+    past: &crate::crease::PastSide,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    use scx_bodyq::{BodyqError, PointClass};
+    if (past.at - past.far).length() <= cx.doc.resolution().zone().mm() {
+        return Ok(true);
+    }
+    match scx_bodyq::classify_point(body, past.at, budget, cx.stop) {
+        Ok(c) => Ok(matches!(c, PointClass::In(r)
+            if body.region(r).is_some_and(scx_brep::Region::is_solid))),
+        Err(BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(BodyqError::Exhausted { limit }) => Err(InsertError::Exhausted(Exhausted { limit })),
+        Err(cause) => Err(InsertError::Joint {
+            edge: past.edge,
+            across: past.across,
+            cause,
+        }),
+    }
+}
+
+/// The final refusal `refused` of a blend at an end that runs out, naming the size that fits
+/// (row PF4948, the pin's `size_reaching`, #30062): where the rail runs into the material past
+/// its face's side edge, the size at which it reaches that edge's far end, less the fit margin;
+/// else the largest whose rails stay on their faces. Read once the blend is refused, so it
+/// changes no route.
+fn named_past_side(
+    body: &Brep,
+    asks: &[BlendAsk],
+    refused: InsertError,
+    cx: &mut Cx<'_>,
+) -> Result<InsertError, InsertError> {
+    if !matches!(
+        refused,
+        InsertError::Corner {
+            kind: CornerKind::End(EndKind::RunsOut),
+            ..
+        }
+    ) {
+        return Ok(refused);
+    }
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let plan = match crate::plan::plan_under(
+        body,
+        asks,
+        tolerance,
+        &mut budget,
+        cx.stop,
+        cx.settings.proofs,
+    ) {
+        Ok(p) => p,
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(refused),
+    };
+    let mut least: Option<(f64, EdgeId, FitSite)> = None;
+    for past in crate::crease::past_sides(body, &plan, asks, &mut budget, cx)? {
+        let (Some(part), Some(ask), Some(e)) =
+            (past.reaches, asks.get(past.ask), body.edge(past.edge))
+        else {
+            continue;
+        };
+        if !into_corner(body, &past, &mut budget, cx)? {
+            continue;
+        }
+        let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(body, e);
+        let fits = part * ask.size.scale().mm() - margin;
+        if fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) {
+            let site = FitSite {
+                face: past.face,
+                at: Some(past.far),
+            };
+            least = Some((fits, past.edge, site));
+        }
+    }
+    if let Some((fits, edge, site)) = least {
+        return Ok(InsertError::TooLarge {
+            edge,
+            fits,
+            site: Some(site),
+        });
+    }
+    Ok(faces_fit(body, asks, cx, FitScope::All)?.unwrap_or(refused))
+}
+
 /// Whether a convex ask's rail leaving its face across a concave edge is judged into the
 /// material ([`into_material`]): every section but a chord (the pin's `RoundIntoMaterial`), and
 /// under [`WallFoot::Stop`] every chamfer too (row PF5612, [`wall_judged`]).
@@ -11452,6 +11546,46 @@ fn once(
     {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
+    }
+    // a chamfer whose rail runs off its face into the material past the far end of the side
+    // edge the asked edge runs into (row PF4948, the pin's #30062: a window whose inner corners
+    // are filled, its ceiling short of its sides), decided from the section before the corners
+    // are refused: cut at the creases, its end on the wall's plane carried on, and under
+    // [`WallFoot::Stop`] kept on the open side of the wall over the corner. A round's is
+    // refused, naming its size ([`named_past_side`])
+    // perf: PF4948: where an end that runs out has no route, its section and side edge read
+    if routes.iter().any(|(_, r)| {
+        matches!(
+            r,
+            CornerRoute::Unsupported {
+                event: CornerEvent::End(EndKind::RunsOut),
+                ..
+            }
+        )
+    }) {
+        let pasts = crate::crease::past_sides(body, plan, asks, budget, cx)?;
+        let chord = |p: &crate::crease::PastSide| {
+            asks.get(p.ask)
+                .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
+        };
+        let mut into = !pasts.is_empty() && pasts.iter().all(chord);
+        for p in &pasts {
+            into = into && into_corner(body, p, budget, cx)?;
+        }
+        // the walls it stops on; past a side edge's end by no more than the resolution there
+        // is nothing over the corner to keep
+        let zone = cx.doc.resolution().zone().mm();
+        let stops: Option<Vec<_>> = pasts
+            .iter()
+            .filter(|p| opts.wall_foot == WallFoot::Stop && (p.at - p.far).length() > zone)
+            .map(|p| p.stop.map(|w| (p.edge, w)))
+            .collect();
+        if into && let (Some(first), Some(stops)) = (pasts.first(), stops) {
+            let o = first.overflow;
+            let made = crate::crease::crease_stopped(body, plan, asks, o, &stops, budget, cx)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+            return Ok(made);
+        }
     }
     refuse_corners(body, plan, asks, opts, routes)?;
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the

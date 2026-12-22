@@ -1,12 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! Blends past the end of a face, against closed forms.
 //!
-//! - A window's edge blended deeper than the wall is thick (row `PF6539`). The window's sides
-//!   are walls the edge runs into: the blend is cut on their planes carried on up, whatever the
-//!   size, never run on past them (`narrow_end.rs`).
+//! - A window's edge chamfered past a sliver of wall across the window's inner corners, up to
+//!   the wall's thickness (row `PF4948`, the pin's `tests/tangent_rollover.rs`, #30062, from
+//!   SolidCraft #27668), on a flat wall and on a tube. The window's sides are walls the edge
+//!   runs into: the blend is cut on their planes carried on up, whatever the size, never run on
+//!   past them (row `PF6539`, `narrow_end.rs`).
 //! - An edge ending on a flat face shorter than the chamfer, which turns tangentially into a
-//!   curved wall. The chamfer runs on into that wall (row `PF4912`, the pin's `tests/blend.rs`,
+//!   curved wall: the chamfer runs on into that wall (row `PF4912`, the pin's `tests/blend.rs`,
 //!   #29664; `carry_on.rs`).
+//!
+//! The third of the family, the concave chamfer as wide as its floor (#31660), is
+//! `sc_d4_blend.rs`'s `a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -18,11 +23,11 @@ use scx_num::fmath;
 
 use crate::sc::{
     block, chamfer, chamfer_cut_under, common, cut, cylinder, edge_at, extrude_xy, polygon,
-    refused, sound, union, vol,
+    refused, round, sound, union, vol,
 };
 
-/// The wall's thickness, the depth its filled corners start at, and the window's ceiling in
-/// [`wall_with_window`].
+/// The wall's thickness, the depth at which the window's sides turn into the cuts across its
+/// inner corners, and the window's ceiling in [`wall_with_window`].
 const WALL: f64 = 3.0;
 const CORNER_CUT_AT: f64 = 2.6;
 const CEILING: f64 = 45.0;
@@ -30,8 +35,8 @@ const CEILING: f64 = 45.0;
 /// A wall 3 thick (x from 0 to 3, 60 along y, 60 tall) with a window through it from z = 15 to
 /// z = 45. In plan the window's sides are `|y| = 15 + m x` from the outer face in to x =
 /// `cut_at`, and from there it narrows by 1.05 per unit of x: with `cut_at` under the wall's
-/// thickness its inner corners stay filled. `cut_at` at the thickness is a window with whole
-/// corners.
+/// thickness its inner corners stay filled, and the ceiling is bounded there by the top edge of
+/// a small wall that hangs from it. `cut_at` at the thickness is a window with whole corners.
 fn wall_with_window(m: f64, cut_at: f64) -> Brep {
     let side = |x: f64| 15.0 + m * x;
     let mut half = vec![[-1.0, side(-1.0)]];
@@ -47,14 +52,141 @@ fn wall_with_window(m: f64, cut_at: f64) -> Brep {
     cut(&block([0.0, -30.0, 0.0], [WALL, 60.0, 60.0]), &window)
 }
 
-/// The pin's `a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits`, the
-/// window with whole corners: the chamfer's rail leaves the ceiling across the wall's far face,
-/// so it is refused, naming the thickness less the fit margin; before, it was run on past the
-/// window's sides and capped square where they end (159.12 taken at 3.2, where the wedge
-/// between the sides' planes holds 155.16). With filled corners it was run on alike (158.304 at
-/// 3.2) and is refused too; the pin's 2.99 there is row `PF4948`. At the thickness, with whole
-/// corners, it still builds: the wedge `x + (z - 45) < d` between `|y| < 15 + m x` is
-/// `15 d^2 + m d^3 / 3`.
+/// What an equal chamfer `d` of the window's outer top edge (x = 0, z = 45) takes: the wedge
+/// `x + (z - 45) < d` between the planes of the window's sides continued upwards,
+/// `|y| < 15 + m x`. Its section at x is `d - x` tall and `2 (15 + m x)` long, so it is
+/// `15 d^2 + m d^3 / 3`, whatever the window's inner corners are.
+fn window_chamfer_removed(m: f64, d: f64) -> f64 {
+    15.0 * d * d + m * d * d * d / 3.0
+}
+
+/// The chamfer `d` of the window's outer top edge builds: sound, the closed form's volume, and
+/// `faces` faces.
+fn assert_window_chamfer_builds(m: f64, cut_at: f64, d: f64, faces: usize) {
+    let what = format!("m {m} cut_at {cut_at} d {d}");
+    let b = wall_with_window(m, cut_at);
+    let done = chamfer_cut_under(&b, &[edge_at(&b, [0.0, 0.0, CEILING])], d)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    sound(&what, &done);
+    let (v, want) = (vol(&done), vol(&b) - window_chamfer_removed(m, d));
+    assert!(
+        (v - want).abs() < 1e-6,
+        "{what}: volume {v}, expected {want}"
+    );
+    assert_eq!(done.faces().len(), faces, "{what}: faces");
+}
+
+/// A chamfer past the filled corners that stops on the corners' walls carried up through the
+/// ceiling (the default [`scx_blend::WallFoot::Stop`]) leaves the material over them: between
+/// the window's side and the corner's cut, `(m + 1.05)(x - 2.6)` wide on each side and `d - x`
+/// tall, `(m + 1.05)(d - 2.6)^3 / 3` in all.
+#[test]
+fn a_window_chamfer_that_stops_on_its_filled_corners_leaves_the_material_over_them() {
+    for m in [0.2, 0.0, -0.2] {
+        for d in [2.61, 2.8, 2.95] {
+            let what = format!("m {m} d {d}");
+            let b = wall_with_window(m, CORNER_CUT_AT);
+            let done = chamfer(&b, &[edge_at(&b, [0.0, 0.0, CEILING])], d)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&what, &done);
+            let t = d - CORNER_CUT_AT;
+            let want = vol(&b) - window_chamfer_removed(m, d) + (m + 1.05) * t * t * t / 3.0;
+            let v = vol(&done);
+            assert!((v - want).abs() < 1e-6, "{what}: {v} against {want}");
+            assert_eq!(done.faces().len(), 13, "{what}: faces");
+        }
+    }
+}
+
+/// The size a refusal names, which must be the pin's to 1e-6.
+fn assert_names(what: &str, e: &InsertError, want: f64) {
+    match e {
+        InsertError::TooLarge { fits, .. } => {
+            assert!((fits - want).abs() < 1e-6, "{what}: {fits} against {want}");
+        }
+        e => panic!("{what}: {e:?}"),
+    }
+}
+
+/// The pin's `a_window_chamfer_that_stays_on_the_ceiling_builds`: up to the depth of the corner
+/// cuts, and with whole corners up to the wall's thickness, where the ceiling is gone.
+#[test]
+fn a_window_chamfer_that_stays_on_the_ceiling_builds() {
+    // the window in plan: 2 (15 + 0.2 x) over the thickness, less the two filled corners
+    let area = 91.8 - 2.0 * 0.5 * 0.4 * (1.25 * 0.4);
+    let v = vol(&wall_with_window(0.2, CORNER_CUT_AT));
+    assert!((v - (10800.0 - 30.0 * area)).abs() < 1e-8, "{v}");
+    for d in [2.0, 2.59, 2.600_01] {
+        assert_window_chamfer_builds(0.2, CORNER_CUT_AT, d, 13);
+    }
+    for d in [2.8, 2.95] {
+        assert_window_chamfer_builds(0.2, WALL, d, 11);
+    }
+    assert_window_chamfer_builds(0.2, WALL, WALL, 10);
+}
+
+/// The pin's `a_window_chamfer_past_its_filled_corners_builds_as_if_the_ceiling_went_on`: the
+/// rail reaches the small wall's top edge past the chamfered edge's end; the top of each filled
+/// corner is left as a flat shelf at the ceiling's height, two faces more.
+#[test]
+fn a_window_chamfer_past_its_filled_corners_builds_as_if_the_ceiling_went_on() {
+    for d in [2.61, 2.8, 2.95] {
+        assert_window_chamfer_builds(0.2, CORNER_CUT_AT, d, 15);
+    }
+}
+
+/// The pin's `a_window_chamfer_past_filled_corners_between_the_edge_s_ends_builds`: square
+/// sides, and sides that narrow with depth.
+#[test]
+fn a_window_chamfer_past_filled_corners_between_the_edge_s_ends_builds() {
+    for m in [0.0, -0.2] {
+        for d in [2.61, 2.8] {
+            assert_window_chamfer_builds(m, CORNER_CUT_AT, d, 15);
+        }
+    }
+}
+
+/// The pin's `a_window_round_past_its_filled_corners_names_the_radius_that_fits`: the round
+/// would meet the shelf tangentially, so it is refused, naming the corner cuts' depth less the
+/// fit margin.
+#[test]
+fn a_window_round_past_its_filled_corners_names_the_radius_that_fits() {
+    for m in [0.2, 0.0] {
+        for r in [2.61, 2.8, 2.95] {
+            let b = wall_with_window(m, CORNER_CUT_AT);
+            let e = refused(round(&b, &[edge_at(&b, [0.0, 0.0, CEILING])], r));
+            assert_names(&format!("m {m} r {r}"), &e, CORNER_CUT_AT - 0.01);
+        }
+    }
+}
+
+/// The pin's `a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits`: its
+/// rail leaves the ceiling across the wall's far face.
+#[test]
+fn a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits() {
+    for (m, cut_at, sizes, fits, faces) in [
+        (0.2, CORNER_CUT_AT, &[3.0, 3.2, 5.0][..], WALL - 0.01, 15),
+        (0.2, WALL, &[3.2, 5.0][..], WALL - 0.01, 11),
+        (0.0, CORNER_CUT_AT, &[3.2][..], CORNER_CUT_AT - 0.01, 13),
+    ] {
+        for &d in sizes {
+            let b = wall_with_window(m, cut_at);
+            let e = refused(chamfer_cut_under(
+                &b,
+                &[edge_at(&b, [0.0, 0.0, CEILING])],
+                d,
+            ));
+            assert_names(&format!("m {m} cut_at {cut_at} d {d}"), &e, fits);
+        }
+        assert_window_chamfer_builds(m, cut_at, fits, faces);
+    }
+}
+
+/// Row `PF6539`, stopping on the walls and cut under them alike: the chamfer's rail leaves the
+/// ceiling across the wall's far face, so it is refused, naming the thickness less the fit
+/// margin; before, it was run on past the window's sides and capped square where they end
+/// (159.12 taken at 3.2, where the wedge between the sides' planes holds 155.16). At the
+/// thickness, with whole corners, it still builds [`window_chamfer_removed`].
 #[test]
 fn a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides() {
     let m = 0.2;
@@ -64,10 +196,9 @@ fn a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides() {
         for d in [3.2, 5.0] {
             for blend in [chamfer, chamfer_cut_under] {
                 match refused(blend(&b, &e, d)) {
-                    InsertError::TooLarge { fits, .. } => assert!(
-                        cut_at < WALL || (fits - (WALL - 0.01)).abs() < 1e-6,
-                        "{d}: {fits}"
-                    ),
+                    InsertError::TooLarge { fits, .. } => {
+                        assert!((fits - (WALL - 0.01)).abs() < 1e-6, "{cut_at} {d}: {fits}");
+                    }
                     e => panic!("{cut_at} {d}: {e:?}"),
                 }
             }
@@ -77,7 +208,7 @@ fn a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides() {
     for d in [WALL - 0.01, WALL] {
         let done = chamfer(&b, &[edge_at(&b, [0.0, 0.0, CEILING])], d).unwrap();
         sound("whole corners", &done);
-        let want = vol(&b) - 15.0 * d * d - m * d * d * d / 3.0;
+        let want = vol(&b) - window_chamfer_removed(m, d);
         assert!(
             (vol(&done) - want).abs() < 1e-6,
             "{d}: {} against {want}",
@@ -102,6 +233,80 @@ fn a_window_chamfer_over_the_wall_s_top_takes_the_wedge_between_the_sides() {
             assert_eq!(done.faces().len(), 10, "m {m}: faces");
         }
     }
+}
+
+/// The tube's outer radius in [`tube_with_window`].
+const TUBE: f64 = 45.5;
+
+/// A tube (outer radius 45.5, wall 3, 180 tall) with a window cut by a box 30 wide and 150 tall
+/// from x = -50, `depth` long. At depth 10 the box's inner corners (-40, +-15) lie inside the
+/// wall, and the ceiling ends there at a sliver of the box's end plane 0.64 wide; at 11 the box
+/// passes through the wall.
+fn tube_with_window(depth: f64) -> Brep {
+    let up = [0.0, 0.0, 1.0];
+    let tube = cut(
+        &cylinder([0.0; 3], up, TUBE, 180.0),
+        &cylinder([0.0; 3], up, TUBE - WALL, 180.0),
+    );
+    cut(&tube, &block([-50.0, -15.0, 15.0], [depth, 30.0, 150.0]))
+}
+
+/// The size at which a blend of the tube window's outer top edge reaches the box's inner
+/// corners at depth 10: 2.77998.
+fn reaches_the_slivers() -> f64 {
+    TUBE - 1825.0_f64.sqrt()
+}
+
+/// What an equal chamfer `d` of the tube window's outer top edge takes: the wedge
+/// `rho > 45.5 - d + (z - 165)` between `|y| < 15`. At radius `rho` it is `rho - (45.5 - d)`
+/// tall over an arc `2 rho asin(15 / rho)` long; Simpson's rule over `rho`.
+fn tube_chamfer_removed(d: f64) -> f64 {
+    let lo = TUBE - d;
+    let f = |rho: f64| 2.0 * rho * fmath::asin(15.0 / rho) * (rho - lo);
+    let n = 2000_u32;
+    let h = d / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * f(lo + f64::from(i) * h))
+        .sum();
+    (f(lo) + inner + f(TUBE)) * h / 3.0
+}
+
+/// The pin's `a_tube_window_chamfer_past_its_slivers_builds_as_if_the_ceiling_went_on`.
+#[test]
+fn a_tube_window_chamfer_past_its_slivers_builds_as_if_the_ceiling_went_on() {
+    for (depth, d, faces) in [
+        (10.0, 2.5, 11),
+        (10.0, 2.7775, 11),
+        (10.0, 2.7805, 13),
+        (10.0, 2.8, 13),
+        (10.0, 2.9, 13),
+        (10.0, 2.99, 13),
+        (11.0, 2.9, 9),
+        (11.0, 2.99, 9),
+    ] {
+        let what = format!("depth {depth} d {d}");
+        let b = tube_with_window(depth);
+        let done = chamfer_cut_under(&b, &[edge_at(&b, [-TUBE, 0.0, 165.0])], d)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&what, &done);
+        let (took, want) = (vol(&b) - vol(&done), tube_chamfer_removed(d));
+        assert!((took - want).abs() < 1e-5, "{what}: {took} against {want}");
+        assert_eq!(done.faces().len(), faces, "{what}: faces");
+    }
+}
+
+/// The pin's `a_tube_window_blend_that_is_not_built_names_a_size_that_fits`.
+#[test]
+fn a_tube_window_blend_that_is_not_built_names_a_size_that_fits() {
+    let b = tube_with_window(10.0);
+    let e = [edge_at(&b, [-TUBE, 0.0, 165.0])];
+    let slivers = reaches_the_slivers() - 0.01;
+    assert_names("round 2.9", &refused(round(&b, &e, 2.9)), slivers);
+    assert_names(
+        "chamfer 3.2",
+        &refused(chamfer_cut_under(&b, &e, 3.2)),
+        WALL - 0.01,
+    );
 }
 
 /// Half a ring (radii 6 and 11, 12 high, x <= 0) with a 3 x 5 tab on its end (x 0..3, y 6..11),
