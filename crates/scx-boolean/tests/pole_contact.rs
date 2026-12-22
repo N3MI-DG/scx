@@ -11,6 +11,7 @@
     missing_docs,
     clippy::unwrap_used,
     clippy::panic,
+    clippy::indexing_slicing,
     clippy::disallowed_methods // the closed form; the tested paths use fmath
 )]
 
@@ -81,7 +82,7 @@ fn asked(name: &str, make: &dyn Fn(f64) -> [Brep; 2]) -> Vec<String> {
 }
 
 fn ids(b: &Brep) -> Vec<scx_brep::FaceId> {
-    b.faces().map(|f| f.id()).collect()
+    b.faces().map(scx_brep::Face::id).collect()
 }
 
 /// A block over height `z`, and one whose wall is at `x`, both reaching past the ball.
@@ -93,7 +94,7 @@ fn beside(x: f64) -> Brep {
     cuboid([x - 1.0, -BIG, -BIG], [x, BIG, BIG])
 }
 
-fn all_right(bad: Vec<String>) {
+fn all_right(bad: &[String]) {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -123,7 +124,7 @@ fn a_pole_the_trim_holds_touches() {
             }));
         }
     }
-    all_right(bad);
+    all_right(&bad);
 }
 
 /// A cone's apex under a plane is a point of the cone.
@@ -134,7 +135,7 @@ fn an_apex_touches() {
     let cone = cone(&f, radii, Length::from_mm(3.0), &Document::default())
         .unwrap()
         .body;
-    all_right(asked("apex", &|g| [cone.clone(), over(g)]));
+    all_right(&asked("apex", &|g| [cone.clone(), over(g)]));
 }
 
 /// The half and the quarter whose rim runs through the pole reach the wall there; those whose rim
@@ -152,7 +153,7 @@ fn a_pole_past_the_rim_is_no_point_of_the_face() {
             }
         }
     }
-    all_right(bad);
+    all_right(&bad);
 }
 
 /// The two caps either side of a strip two zones wide, whose middle holds the pole a zone from
