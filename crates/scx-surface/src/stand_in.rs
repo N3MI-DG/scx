@@ -1041,13 +1041,7 @@ mod tests {
     #[test]
     fn a_cones_claim_stops_short_of_its_apex() {
         let acc = Accuracy::new(Length::from_mm(5e-6)).unwrap();
-        let k = crate::Cone::new(
-            scx_num::frame::Frame::WORLD,
-            Length::from_mm(0.0),
-            0.5,
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap();
+        let k = Cone::new(Frame::WORLD, Length::from_mm(0.0), 0.5, Sense::Forward).unwrap();
         for (from, reaches) in [(0.0, true), (0.5, false)] {
             let part = Extent2d::from_bounds(0.0, from, 0.4, 5.0).unwrap();
             let n = Surface::Cone(k).to_nurbs(&part).unwrap();
@@ -1256,7 +1250,8 @@ mod tests {
     /// `e = 2^-52`, is within `e` of the plane `z = 1` and its normal `(-e, e u, v + e)` points up
     /// everywhere, but near the row `v = 0` it leans: at `v = 2^-42` the offset by 100 is 5.9e-5
     /// short of `z = 101`, twelve times the accuracy. Over the whole square nothing is proved, by
-    /// the bound or by the claim; short of the row the offset stands for its plane.
+    /// the bound or by the claim, and no offset surface is made; short of the row the offset stands
+    /// for its plane.
     #[test]
     fn an_offset_leaning_at_a_row_within_its_rounding_is_not_proved() {
         let e = f64::EPSILON;
@@ -1301,8 +1296,18 @@ mod tests {
         let clear = clear_of_poles(&base, &whole, false);
         assert!(clear.min().y > 0.0 && holds(&clear));
 
-        let off = moved(base.clone(), 100.0, whole);
-        let claim = of(&off, &whole).unwrap();
+        // no offset surface is made over the row itself: its normal has no bound there
+        let made = Offset::new(
+            base.clone(),
+            Length::from_mm(100.0),
+            whole,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(made.is_err());
+        let off = moved(base, 100.0, clear);
+        let claim = of(&off, &clear).unwrap();
         assert_eq!(claim.over(), clear);
         let again = |over| {
             StandIn::proved(
