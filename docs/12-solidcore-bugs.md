@@ -315,6 +315,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`band-pinched-to-points-kept-as-one-face`](#band-pinched-to-points-kept-as-one-face): a band between two rounds that pinches to nothing at four points is kept as one face, though its inside is four separate pieces.
 - [`notch-round-named-size-far-under-what-fits`](#notch-round-named-size-far-under-what-fits): a round too large for a notch's floor is refused naming a size ten times under the largest that builds.
 - [`groove-junction-round-refused-past-the-rim`](#groove-junction-round-refused-past-the-rim): the round where a ball sits in a ring groove is refused once its contact passes the groove's rim, though the ball can still roll on the rim.
+- [`groove-rim-and-junction-rounds-refused-where-they-meet`](#groove-rim-and-junction-rounds-refused-where-they-meet): a ring groove's rim round and the round where a ball sits in it are refused once their contacts meet on the wall, though the second can roll on the first.
 
 **Suspected**
 
@@ -3016,6 +3017,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `groove-rim-and-junction-rounds-refused-where-they-meet`
+
+**A ring groove's rim round and the round where a ball meets the groove's wall are refused once the two leave no wall between them, though the second ball can roll on over the first round.** A user who rounds both edges by 1 gets nothing, one after the other or together.
+
+- Input: the body of `groove-junction-round-refused-past-the-rim`; its upper rim rounded 1 and then the junction past 0.5, or both picked in one round past 0.6687369 (scx-lab `torus_groove_rim`, points `after_rim_round_*` and `with_rim_round_*`).
+- Truth: over each cube face's middle the second round's ball leaves the wall over the smooth edge of the first round, rolls on it and comes back. The first round keeps its shape and the second gives way, so the order matters: at 1, the rim first and then the junction is 6548.500836 mm3; in one round the junction goes first, as the concave round does at a mixed corner, and the body is 6549.563931 (quadratures outside either kernel).
+- solidcore: `TooLarge` both ways.
+- scx (PF6364): builds both. One after the other up to 29/22 (rim round 1), where the contact reaches the round's corners; together up to 35/34, where the junction's round reaches the rim's own edge; past either it is refused naming a size that builds.
+- Evidence: scx-blend `tests/groove_ball_junction.rs`. Row: PF6364. Seen: pin 4ea5c83307.
 
 ### `loft-swells-at-a-narrow-corner`
 

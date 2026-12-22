@@ -393,18 +393,21 @@ fn one_blends_picks_come_in_any_order() {
 }
 
 /// In one blend the junction's round may reach the rim's own edge, 35/34, and no farther: past
-/// it that size is named, and it builds.
+/// it that size is named, and it builds. Under a rim round of 2 the corner of that round comes
+/// first: its contact on the wall is `q = (69, 5 sqrt 40) / 7` in `(rho, z)`, `|q|^2 = 5761 /
+/// 49`, `q.n = 1 / 7`, so `r = 41 / 46`.
 #[test]
 fn one_blend_past_the_rim_itself_names_35_34() {
     let b = body();
     let keep = EdgeOverflow::KeepEdges;
-    let e = together(&b, 1.1, 1.1, keep, Proofs::Sample).unwrap_err();
-    let InsertError::TooLarge { fits, .. } = e else {
-        panic!("{e:?}");
-    };
-    let limit = 35.0 / 34.0;
-    assert!(fits < limit && limit - fits < 0.0101, "{fits}");
-    full_clean(&together(&b, fits, fits, keep, Proofs::Sample).unwrap());
+    for (l, r, limit) in [(1.0, 1.1, 35.0 / 34.0), (2.0, 1.0, 41.0 / 46.0)] {
+        let e = together(&b, l, r, keep, Proofs::Sample).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{l} {r}: {e:?}");
+        };
+        assert!(fits < limit && limit - fits < 0.0101, "{l} {r}: {fits}");
+        full_clean(&together(&b, l, fits, keep, Proofs::Sample).unwrap());
+    }
 }
 
 /// The lower rim's round is no bound of the upper junction's: the round of the sharp upper rim.
