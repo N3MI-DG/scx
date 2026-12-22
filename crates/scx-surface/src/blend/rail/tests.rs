@@ -530,6 +530,14 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
 /// joint of a round of radius 1 along `x` between the plane `y = 0` and the wall `z = -s |x|`,
 /// marched from `-0.01` to `0.01`.
 fn ridge_joint(s: f64) -> RailJoint {
+    let (b, line, from) = ridge_round(s);
+    b.rail_joint_sampled(line, &from, None, 0.01)
+        .unwrap()
+        .unwrap()
+}
+
+/// [`ridge_joint`]'s round, the wall's knot line, and the march's knot at `-0.01`.
+fn ridge_round(s: f64) -> (Blend, KnotLine, RailKnot) {
     let points = [(-2.0, -2.0 * s), (0.0, 0.0), (2.0, -2.0 * s)]
         .into_iter()
         .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
@@ -564,9 +572,33 @@ fn ridge_joint(s: f64) -> RailJoint {
         [Point2::new(t0, 0.4), Point2::new(t0, -1.0)],
         Approach::Above,
     );
-    b.rail_joint_sampled(line, &from, None, 0.01)
+    (b, line, from)
+}
+
+/// Row PF6129: a wall marked as a blend's own net is still asked whether it turns at a line of
+/// constant `u`, where such a net can be folded (its own rail crossed a fold of its wall): the
+/// joint across the ridge is found as on any B-spline wall. A line of constant `v`, the
+/// section's parameter, is not asked.
+#[test]
+fn a_blend_net_folded_along_its_run_is_still_joined_at_the_fold() {
+    let s = 1e-3;
+    let (b, line, from) = ridge_round(s);
+    let [wall, floor] = b.supports().clone();
+    let wall = wall.of_blend_net();
+    assert!(wall.may_turn(ParamAxis::U) && !wall.may_turn(ParamAxis::V));
+    assert!(floor.may_turn(ParamAxis::V));
+    let b = Blend::new(
+        [wall, floor],
+        b.spine().clone(),
+        b.size().clone(),
+        b.section(),
+    )
+    .unwrap();
+    let j = b
+        .rail_joint_sampled(line, &from, None, 0.01)
         .unwrap()
-        .unwrap()
+        .unwrap();
+    assert_eq!(j.t, ridge_joint(s).t);
 }
 
 /// Row PF5308: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = -s |x|`
