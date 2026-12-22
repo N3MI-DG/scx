@@ -142671,3 +142671,52 @@ Cost, instructions:u for one edge pick and one face pick (the spans rows: one ed
 On the wave main's picks were 0.18211 and 0.20227 off; the branch finds 0.18007 and 0.18014. `stop` is read before each piece is bounded; the scan of the spans' boxes before that (about 7M instructions for 5000) is charged at 32 spans a unit and not interrupted, as `may_reach`'s is.
 
 retries: none. sampled: none. slow-downs: the rows above 1.
+
+
+## PF6412 slice 1 as built (12-22): an extension up to a target is searched for from near it
+
+The pin's #32982 (54472e42f5), the search's half. Written against pin 784a872481, whose `up_to_target` started at
+`reach` and only halved; at 54472e42f5 the pin starts near the target too, so the two search alike. Before, the first
+strip tried was 50 body sizes long, and halved while it folded.
+- `scx_surface::ruled_strip::up_to_target(first, longest, attempt, classify)`: from `first`, doubled while the target is
+  missed (at `longest`: missed), shortened while too long (once to the length the refusal names, else halved), then
+  bisected. `Refused::{TooLong { largest }, Other, Ends}` replaces the fold predicate. `Ends` is scx's own: a stop, a
+  spent budget or a defect ends the search in the bisection too, where the pin takes every failure as too long.
+- `reach_to(from, Toward::{Plane, Box})` (pin `farthest_from_plane`, `farthest_from_box`, ops `measure::reach_to`) and
+  `first_length` (SolidCraft's: 1.25 times the reach, at least a tenth of the body's size, at most the longest).
+- `scx_surfacing::law::law_up_to` and `law_up_to_body` start there. A plane tool is measured to itself (the pin measures a
+  picked plane face by its body's bounds: farther, never nearer), a sheet tool or a target body by its bounds, a curved
+  surface tool (over its whole domain) starts at the longest, as before. `law_up_to` still tells a strip that fails
+  other than by folding as that failure (`Ends`), where the pin's bisection reads it as a fold.
+- Tests: the pin's eight search tests and `reach_to`'s, in scx-surface tests/ruled_strip.rs.
+- A trim refused for what it was given (another document, not a sheet, a pick on the cut) is told as `LawError::Trim`; it
+  was a miss, tried again at every length. The pin reads every `Invalid` as a miss.
+- One budget covers a whole extension: every length tried, the bisection, the rebuild past a body and the last sew
+  (`law::step`). The result's report is all of it. A step that fails spends too: the split, the trim, the imprint, the
+  stop, the stitch and the strip note what no report carries in the scratch (`Scratch::unreported`), and the extension
+  takes it into its own count, so nothing is counted twice. A budget that sufficed for one strip can now run out on a
+  search (`LawError::Exhausted`); the default is unlimited. The pin has no such count.
+- The stitch gives each edge a share of the budget left, so the least limit a result builds at can be more than the work
+  it reports. An edge pair left undecided because its share ran out says so (`Left::Undecided`'s `spent`,
+  `StitchReport::spent`), and the strip and the last sew are then `Exhausted`, not `NotSewn`; a real gap is `NotSewn`.
+- retries: the pin's own search, `Owed::PinRetry` (RD62) where more than one strip was built: now also after a miss.
+- slow-downs: a target missed, or met only in part, is tried at each doubling up to the longest (about 9 strips from a
+  tenth of the size, was 1); a target reached is cut from a strip a little longer than it needs. Medians of 41 runs on
+  one host, release, in ms (the pin through its kernel `extend_surface`, so with its body wrapping):
+
+  | case | before | now | pin 54472e42f5 |
+  |---|---|---|---|
+  | plane behind a straight edge (missed) | 0.12 | 0.84 | 4.7 |
+  | plane behind an arc (missed) | 0.29 | 2.36 | 12.5 |
+  | plane crossing part of the strip (missed) | 0.32 | 2.43 | 13.5 |
+  | plane near a straight edge (met) | 0.39 | 0.38 | 2.7 |
+  | plane near an arc, 30 degrees (met) | 31.3 | 27.2 | 6.7 |
+  | plane short of an arc's fold (met) | 34.7 | 27.6 | 8.6 |
+  | plane past an arc's fold (folds before) | 11.1 | 7.2 | 39.1 |
+  | body short of an arc's fold (met) | 466 | 357 | - |
+  | body past an arc's fold (folds before) | 426 | 289 | - |
+
+  Misses cost up to 8 times what they did and stay under the pin's. An arc's strip that is met costs 3 to 4 times the
+  pin's, before this change too: the cut, not the search.
+- A roll touching the strip's plane along a line stops the strip on that line, as the pin's does (area 170, both); one
+  0.001 clear of it is missed by both; sunk 1 into it, both stop at its first crossing.

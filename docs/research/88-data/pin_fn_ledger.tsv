@@ -35149,7 +35149,7 @@ solidcore_ops::ruled_strip::far_tolerance	solidcore-ops	ruled_strip.rs	27	3	ops	
 solidcore_ops::ruled_strip::strip_folds	solidcore-ops	ruled_strip.rs	34	3	ops	ported	scx_surface::ruled_strip::strip_folds	JUDGED	PF855	the kernel function it forwards to
 solidcore_ops::ruled_strip::strays	solidcore-ops	ruled_strip.rs	42	3	ops	ported	scx_surface::ruled_strip::strays	JUDGED	PF855	the kernel function it forwards to
 solidcore_ops::ruled_strip::cut_away	solidcore-ops	ruled_strip.rs	49	3	ops	ported	scx_surface::ruled_strip::cut_away	JUDGED	PF855	the kernel function it forwards to
-solidcore_ops::ruled_strip::up_to_target	solidcore-ops	ruled_strip.rs	108	72	ops	partial	scx_surface::ruled_strip::up_to_target	JUDGED	PF855	area-ops-5: whole, with Reach, FOLD_HALVINGS and FOLD_BISECTIONS; a failure in the bisection that folds does not name is passed on, where the pin took any failure as a fold; changed at pin 54472e42f5 (repin-c25): port of the old behaviour, #32982
+solidcore_ops::ruled_strip::up_to_target	solidcore-ops	ruled_strip.rs	108	72	ops	ported	scx_surface::ruled_strip::up_to_target	JUDGED	PF855	extend-target (PF6412, #32982): whole, the search of pin 54472e42f5: from a first length near the target, doubled while missed, shortened while too long (once to the length a refusal names), then bisected. Pin 784a872481 and before started at the longest strip and only halved. scx's own beside it: Refused::Ends (a stop, a spent budget, a defect) ends the search in the bisection too, where the pin takes every failure there as too long
 solidcore_ops::scan_align::to_pt	solidcore-ops	scan_align.rs	110	3	ops	replaced	typed vectors and frames	JUDGED	PF855	scx takes typed ids, enums and vectors, so the record-to-kernel conversion has no counterpart
 solidcore_ops::scan_align::to_vec	solidcore-ops	scan_align.rs	114	3	ops	replaced	typed vectors and frames	JUDGED	PF855	scx takes typed ids, enums and vectors, so the record-to-kernel conversion has no counterpart
 solidcore_ops::scan_align::from_vec	solidcore-ops	scan_align.rs	118	3	ops	replaced	typed vectors and frames	JUDGED	PF855	scx takes typed ids, enums and vectors, so the record-to-kernel conversion has no counterpart
@@ -43486,8 +43486,8 @@ solidcore::nurbs::srf_nurb::Surface::second_derivs_net_into	solidcore-kernel	nur
 solidcore::nurbs::srf_nurb::Surface::second_derivs_span	solidcore-kernel	nurbs/srf_nurb.rs	1483	180	nurbs-surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::nurbs::srf_rebuild::polynomial	solidcore-kernel	nurbs/srf_rebuild.rs	637	7	nurbs	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::nurbs::srf_rebuild::weights_one	solidcore-kernel	nurbs/srf_rebuild.rs	647	9	nurbs	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::query::api_queries::farthest_from_plane	solidcore-kernel	query/api_queries.rs	2426	25	bodyq	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::query::api_queries::farthest_from_box	solidcore-kernel	query/api_queries.rs	2463	36	bodyq	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore::query::api_queries::farthest_from_plane	solidcore-kernel	query/api_queries.rs	2426	25	bodyq	ported	scx_surface::ruled_strip::reach_to	JUDGED	PI-ledger	PF6412 (#32982): whole, its Toward::Plane arm
+solidcore::query::api_queries::farthest_from_box	solidcore-kernel	query/api_queries.rs	2463	36	bodyq	ported	scx_surface::ruled_strip::reach_to	JUDGED	PI-ledger	PF6412 (#32982): whole, its Toward::Box arm; a point in the box is 0 away
 solidcore::query::curve_surface_gap::trim_on_exact_end_row	solidcore-kernel	query/curve_surface_gap.rs	4643	31	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::surface::mid_joint::corner_count	solidcore-kernel	surface/mid_joint.rs	143	10	bodyq	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::surface::mid_joint::sides_along	solidcore-kernel	surface/mid_joint.rs	192	72	bodyq	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
@@ -43496,7 +43496,7 @@ solidcore::surface::mid_joint::crossed	solidcore-kernel	surface/mid_joint.rs	439
 solidcore::surface::procedural_blend::corner::SetbackFill::with_spring_lifts	solidcore-kernel	surface/procedural_blend/corner.rs	684	9	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::surface::procedural_blend::ProceduralBlend::net_if_answers	solidcore-kernel	surface/procedural_blend.rs	1710	3	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::surface::procedural_sweep::section_plane_is_square_to_axis	solidcore-kernel	surface/procedural_sweep.rs	84	4	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::surface::ruled_strip::doubled_length	solidcore-kernel	surface/ruled_strip.rs	126	3	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore::surface::ruled_strip::doubled_length	solidcore-kernel	surface/ruled_strip.rs	126	3	surface	ported	scx_surface::ruled_strip::doubled_length	JUDGED	PI-ledger	PF6412 (#32982): whole
 solidcore::surface::surface::p11::Surface::lift_curve_matching_parameterization_breaking_at	solidcore-kernel	surface/surface/p11.rs	2054	27	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::surface::surface::p2::Surface::first_partials_fast	solidcore-kernel	surface/surface/p2.rs	2803	56	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::surface::surface::p2::Surface::second_partials_fast_into	solidcore-kernel	surface/surface/p2.rs	2868	73	surface	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
@@ -43552,7 +43552,7 @@ solidcore::sweep::stations::check_spline	solidcore-sweep	sweep/stations.rs	1301	
 solidcore::sweep::stations::spline_at	solidcore-sweep	sweep/stations.rs	1388	87	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore_ops::blend::consume::blend_consuming_faces	solidcore-ops	blend/consume.rs	43	145	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore_ops::blend::ConcaveTrim::splitting	solidcore-ops	blend.rs	1394	4	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore_ops::measure::reach_to	solidcore-ops	measure.rs	897	11	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore_ops::measure::reach_to	solidcore-ops	measure.rs	897	11	ops	ported	scx_surface::ruled_strip::reach_to	JUDGED	PI-ledger	PF6412 (#32982): whole; a point that is not finite or a normal of no length is None, which starts the search at the longest strip
 solidcore_ops::mid_joint::sides_on_line	solidcore-ops	mid_joint.rs	196	12	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore_ops::mid_joint::sides_along	solidcore-ops	mid_joint.rs	227	15	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore_ops::prism::buffer_planar_path	solidcore-ops	prism.rs	67	18	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
