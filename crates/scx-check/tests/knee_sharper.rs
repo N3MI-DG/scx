@@ -195,18 +195,19 @@ fn too_sharp(b: &(Brep, EdgeId)) -> bool {
         .any(|x| matches!(x, Finding::CurveShape { edge, .. } if *edge == b.1))
 }
 
-/// Row `PF6383`, t2's short edge: over `|x| <= 0.04` the crossing `y = x^2 / 2` and the edge
-/// `y = 0.9 x^2`, 1.8 times as sharp, 6.4e-4 apart at most and recorded within 1e-3. The
-/// accuracy hides all of the bend from any bound on the whole edge's turning. The crossing's
-/// own curve in the edge's place is a true knee.
+/// Row `PF6383`, t2's short edge: over `|x| <= 0.04 s` the crossing `y = x^2 / (2 s)` and the
+/// edge `y = 0.9 x^2 / s`, 1.8 times as sharp, 6.4e-4 `s` apart at most and recorded within
+/// `1e-3 s`. The accuracy hides all of the bend from any bound on the whole edge's turning. The
+/// crossing's own curve in the edge's place is a true knee. At `s = 0.015` mm the two are
+/// 9.6e-6 mm apart, within the 1e-5 mm a body lets a trim stand off its edge.
 #[test]
 fn an_edge_too_short_to_show_its_sharper_turn_is_no_true_knee() {
-    let over = [-0.04, 0.04];
-    let own = sheet(1.0, 0.04, &[(vec![0.0, 0.0, 0.5], over)], 1e-3);
-    let got = knee(&own, 1.0).unwrap();
-    assert!((got - 1.0).abs() < 1e-12, "{got}");
-    let sharp = sheet(1.0, 0.04, &[(vec![0.0, 0.0, 0.9], over)], 1e-3);
-    assert_eq!(knee(&sharp, 1.0 / 1.8), None);
+    let s = 0.015;
+    let (half, acc) = (0.04 * s, 1e-3 * s);
+    let on = |c: f64| sheet(s, half, &[(vec![0.0, 0.0, c / s], [-half, half])], acc);
+    let got = knee(&on(0.5), s).unwrap();
+    assert!((got - s).abs() < 1e-12 * s, "{got}");
+    assert_eq!(knee(&on(0.9), s / 1.8), None);
 }
 
 /// Row `PF6383`, t2's bump: `0.4 x^2 (1 - (x / d)^2)^3` on `|x| <= d` added to a long parabola
