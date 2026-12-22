@@ -7276,6 +7276,7 @@ fn pairs<'o>(
                 BooleanRefusal::ThinnerThanResolution { faces: o.faces },
             ));
         }
+        assert!(o.spans.is_empty(), "PF6650 crease stretch kept");
         ix.owe_run(o.side, o.edge);
         beside.extend(o.spans);
     }
