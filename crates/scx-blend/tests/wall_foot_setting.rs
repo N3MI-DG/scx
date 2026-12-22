@@ -1252,3 +1252,55 @@ fn a_blend_stops_under_a_leaning_cylinder() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Row `PF7002`, t2's control: a post 6 square, 1.5 back from a block's edge, with an arm out over
+/// the edge whose end hangs down to 1 below the block's top or 1 above it, its underside 6 wide.
+/// The footprint's box, turned with the part, reaches 3 below that top. Stopped, a chamfer keeps the
+/// same prism under the post in every case.
+#[test]
+fn a_boss_whose_arm_hangs_below_its_support_is_read_alike_however_the_part_is_turned() {
+    let h = 0.5_f64.sqrt();
+    let mut wrong = Vec::new();
+    for hangs in [-1.0, 1.0] {
+        for d in [2.0_f64, 3.0] {
+            // the prism under the post, 6 long and past its side by `d - 1.5`, kept
+            let want = 20.0 * d * d - 3.0 * (d - 1.5) * (d - 1.5);
+            for (place, f) in [
+                ("square", frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])),
+                ("turned", frame([0.0; 3], [h, 0.0, h], [0.0, -1.0, 0.0])),
+            ] {
+                let [x, y, z]: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+                let at = |p: [f64; 3]| {
+                    let q = f.origin() + x * p[0] + y * p[1] + z * p[2];
+                    [q.x, q.y, q.z]
+                };
+                let base = extrude_in(&f, rect([0.0, 0.0], [40.0, 30.0]), vec![], 0.0, 10.0);
+                let side = frame(at([17.0, 0.0, 10.0]), [x.x, x.y, x.z], [y.x, y.y, y.z]);
+                let arm = polygon(&[
+                    [1.5, -3.0],
+                    [7.5, -3.0],
+                    [7.5, 8.0],
+                    [-9.0, 8.0],
+                    [-9.0, hangs],
+                    [-3.0, hangs],
+                    [-3.0, 4.0],
+                    [1.5, 4.0],
+                ]);
+                let body = union(&base, &extrude_in(&side, arm, vec![], 0.0, 6.0));
+                let e = edge_at(&body, at([2.0, 0.0, 10.0]));
+                let what = format!("chamfer {d}, the arm to {hangs}, {place}");
+                match chamfer(&body, &[e], d) {
+                    Err(why) => wrong.push(format!("{what}: {why:?}")),
+                    Ok(got) => {
+                        sound(&what, &got);
+                        let takes = vol(&body) - vol(&got);
+                        if (takes - want).abs() >= 1e-6 {
+                            wrong.push(format!("{what}: {takes} against {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
