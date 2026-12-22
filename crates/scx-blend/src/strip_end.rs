@@ -9,6 +9,7 @@
 //! piece with under half the length of the one after it is taken together with that: on a
 //! shorter one the poles would be too near each other for doubles to hold a direction.
 
+use scx_curve::apart_at_most;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -18,10 +19,12 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 /// keeps its place and direction, inside a piece too: the new piece runs no farther than there, and
 /// past it the curve is the old one, on beyond `over` where that ran on.
 ///
-/// `fit` is how far `c` may be from the curve it stands for. A cubic out by that much over a piece
-/// `h` of its parameter is out in its derivative by `18 fit / h` at most (Markov's bound for a cubic,
-/// `9 * 2 / h`): a turn to `way` past that is no error of the fit but the curve's own, and stays.
-/// `None` for one, and for a curve that is not a polynomial cubic.
+/// `fit` is how far `c` may be from the curve it stands for. An error that is itself a cubic of
+/// that size over a piece `h` of the parameter is out in its derivative by `18 fit / h` at most
+/// (Markov's bound, `9 * 2 / h`). The curve stood for is no cubic, so this is a scale and no proof:
+/// a greater turn to `way` is taken not to be the fit's and refused, and one within it is not
+/// shown to be the fit's. How far the curve moves is bounded apart, whatever the turn. `None` for
+/// a refused turn, and for a curve that is not a polynomial cubic.
 pub(crate) fn leaving(
     c: &NurbsCurve<3>,
     over: Extent1d,
@@ -88,27 +91,9 @@ pub(crate) fn leaving(
         points.extend(rest.points().iter().skip(1));
         NurbsCurve::new(KnotVector::new(3, knots).ok()?, points, None).ok()?
     };
-    // the joined curve itself against the old one, so the place the double knot gives at `to` and
-    // the far end are in it: one Bezier form per old piece up to `to`, then both on one net
-    let mut off = 0.0_f64;
-    let mut most = 0.0_f64;
-    let mut from = at;
-    let tail = (to < end).then_some(end);
-    for k in breaks.iter().take(n + 1).copied().chain(tail) {
-        let over = Extent1d::new(from, k)?;
-        let (new, old) = (curve.trimmed(over).ok()?, c.trimmed(over).ok()?);
-        if new.knots() != old.knots() || new.points().len() != old.points().len() {
-            return None;
-        }
-        // on one net the poles' distance bounds the curves'
-        for (p, q) in new.points().iter().zip(old.points()) {
-            off = off.max(Point3::from_array(*p).distance(Point3::from_array(*q)));
-            most = p.iter().chain(q).fold(most, |m, x| m.max(x.abs()));
-        }
-        from = k;
-    }
-    // the two cuts of a piece round each pole by a few last places
-    let off = off * (1.0 + 8.0 * f64::EPSILON) + 64.0 * f64::EPSILON * most;
+    // the joined curve itself against the old one, both as stored, so the place the double knot
+    // gives at `to`, the far end and the rounding of the cuts are in it
+    let off = apart_at_most(&curve, c, over)?;
     Some((curve, off))
 }
 
@@ -116,6 +101,7 @@ pub(crate) fn leaving(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use scx_testkit::nurbs::{Curve, Side};
 
     /// A smooth cubic on knots 0, 1, 2, 3, each inner one double.
     fn cubic() -> NurbsCurve<3> {
@@ -165,11 +151,11 @@ mod tests {
         }
     }
 
-    /// A turn of a milliradian is the curve's own where the fit is good to 1e-8, on a short curve
-    /// too, whose pole would move by less than the approximation tolerance; one the fit could
-    /// be out by is laid straight.
+    /// A turn of a milliradian is refused where the fit is good to 1e-8, on a short curve too,
+    /// whose pole would move by less than the approximation tolerance; one within the scale of
+    /// the fit's error is laid straight.
     #[test]
-    fn a_turn_past_what_the_fit_can_be_out_by_stays() {
+    fn a_turn_past_the_scale_of_the_fit_is_refused() {
         for size in [1.0, 1e-3] {
             let c = cubic();
             let points = c.points().iter().map(|p| p.map(|x| x * size)).collect();
@@ -232,6 +218,72 @@ mod tests {
                     let [p, q] = [&forward, &c].map(|x| x.point(t, Approach::Below).unwrap());
                     let far = Point3::from_array(p).distance(Point3::from_array(q));
                     assert!(far <= off, "{case}, {t}: {far} past {off}");
+                }
+            }
+        }
+    }
+
+    /// How far two curves are apart at `t`, by de Boor on their stored poles in rationals.
+    fn exactly_apart(a: &NurbsCurve<3>, b: &NurbsCurve<3>, t: f64, side: Side) -> f64 {
+        let [p, q] = [a, b].map(|c| {
+            let c = Curve::new(3, c.knots(), c.points(), None).unwrap();
+            c.point(t, side).unwrap().exact
+        });
+        let [x, y, z] = [0, 1, 2].map(|i| (&p[i] - &q[i]).to_f64());
+        Vec3::new(x, y, z).length()
+    }
+
+    /// Poles of 100 and a cut where the curve passes the origin: the cut's place is 1e-2 and
+    /// carries the rounding of the poles, not its own. The bound holds against the polynomials
+    /// themselves, at the start, along the piece, at the far end and in the tail past the joint,
+    /// run forward and back, and stays a few last places of the poles.
+    #[test]
+    fn the_bound_holds_where_a_cut_cancels() {
+        let line = |knots: Vec<f64>, x: &[f64]| {
+            let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+        };
+        let whole = line(
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            &[-100.0, 0.0, 100.0, 200.0],
+        );
+        // the same line in two pieces, joined at a quarter
+        let two = line(
+            vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 1.0, 1.0, 1.0, 1.0],
+            &[-100.0, -75.0, -50.0, 50.0, 125.0, 200.0],
+        );
+        let a = 1.0 / 3.0 - 34.0 * 2.0_f64.powi(-20);
+        let b = a + 1e-5;
+        // `whole` is 100 (3 t - 1), and `3 a - 1` is exact in one rounding
+        let start = 100.0 * 3.0_f64.mul_add(a, -1.0);
+        let (new, off) = leaving(
+            &whole,
+            Extent1d::new(a, b).unwrap(),
+            Vec3::new(1.0, 0.0, 0.0),
+            1e-7,
+        )
+        .unwrap();
+        let first = new.points().first().unwrap()[0];
+        assert!((first - start).abs() <= off, "{first} {start} {off}");
+        for i in -40..=40 {
+            let near = 1.0 / 3.0 + f64::from(i) * 2.0_f64.powi(-20);
+            for (c, from, end) in [
+                (&whole, near, near + 1e-5),
+                (&whole, 0.1, near),
+                (&two, 0.1, near),
+                (&two, 0.1, 0.9),
+            ] {
+                let back = c.reversed();
+                for (c, from, end, x) in [(c, from, end, 1.0), (&back, -end, -from, -1.0)] {
+                    let over = Extent1d::new(from, end).unwrap();
+                    let (new, off) = leaving(c, over, Vec3::new(x, 0.0, 0.0), 1e-7).unwrap();
+                    assert!(off < 1e-12, "{from} {end}: {off}");
+                    for k in 0..=8 {
+                        let t = (from + (end - from) * f64::from(k) / 8.0).min(end);
+                        let side = if k == 0 { Side::Above } else { Side::Below };
+                        let far = exactly_apart(&new, c, t, side);
+                        assert!(far <= off, "{from} {end}, {t}: {far} past {off}");
+                    }
                 }
             }
         }

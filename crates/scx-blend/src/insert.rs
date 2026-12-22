@@ -24526,7 +24526,8 @@ impl Insert<'_> {
     /// the check could not tell the joint from a turn. The curve's first piece is laid again in that
     /// direction ([`leaving`]), and how far that moves it is added to each use's bound. Nothing is
     /// done where either edge is not known for what it is, or its geometry is not so, and a turn
-    /// there stays; so does a turn past what the fit's own bound can account for; nor is a move past the approximation tolerance the section is fitted to made.
+    /// there stays; so does a turn past the scale of the fit's own error; nor is a move past the
+    /// approximation tolerance the section is fitted to made.
     fn leave_along(
         &mut self,
         rail: &TangentRail,
