@@ -5433,8 +5433,11 @@ fn held_to_net(
             *h = Some(h.map_or(Ivl::from(*x), |h| h.hull(Ivl::from(*x))));
             if let Some(e) = e {
                 let on = x.clamp(e.min(), e.max());
-                *b = b.max((Ivl::from(*x) - Ivl::from(on)).mag());
-                *x = on;
+                // a point on the net moves by nothing, not by an interval's rounding of 0
+                if on != *x {
+                    *b = b.max((Ivl::from(*x) - Ivl::from(on)).mag());
+                    *x = on;
+                }
             }
         }
     }
