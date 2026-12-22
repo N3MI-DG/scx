@@ -145965,11 +145965,16 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   keep the creases the path has.
 - The kinks rounded within the zone leave Sample's volume 1.6e-4 short (2e-8 of it), so the points allow 3e-4; the pin's
   4.3e-4 is past that.
+- Proof mode refused this helix `meets_itself`, on main too. The guard that keeps a leaning sweep's sections apart
+  (`scx_make` `sweep/clear.rs`) read every piece cut from a span in space with the whole span's turn of its normal, so
+  two parts 1.03 apart by the hard first span stayed open however finely they were cut. A piece now reads the start's
+  normal turned with the tangent, within `L^2 / 2` (`L` the most the span turns; derived in the module docs, "Planes
+  apart"), as a piece of a path in one plane already did.
 - PF2847's and PF2862's S-curve cases turn by far more than the limit and are cut as before.
 - Left: a twisted or scaled sweep along such a path never cuts (its stations go by the turn rule), so twist 0 and a tiny
   twist differ; a row is suggested.
-- Tests: `an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree` (both sides of the limit, a disc and a
-  free-form oval, both modes), the lab's `a_fitted_helix_is_cut_only_where_its_walls_crease`, points `helix_fitted` and twin
+- Tests: `an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree` (leans of 0.80 and 0.82 degrees either side of
+  the limit 0.8097, which the cubic quarter's own start curvature 0.19571 sets, a disc and a free-form oval, both modes), the lab's `a_fitted_helix_is_cut_only_where_its_walls_crease`, points `helix_fitted` and twin
   known -> truth.
 - sampled: the skin is `Owed::PathSkin` as before. retries: none new. slow-downs: a few more stations beside each
   uncut joint of an oblique skin (`// perf:` in `Walk::creased`), fewer walls; not measured.
