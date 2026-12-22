@@ -3280,14 +3280,16 @@ fn ef(
         hits.retain(|h| !matches!(h, CurveSurfaceHit::Overlap { .. }));
     }
     // PF6253: a rim of a wall that crosses the face's in two lines meets it on those lines: the
-    // intersector reads the dip between them, no deeper than the reach, as one touch.
+    // intersector reads the dip between them, no deeper than the reach, as one touch, or as a run
+    // along the face where the rim is parted there and this edge ends inside the dip.
     let touch = |h: &CurveSurfaceHit| {
         matches!(
             h,
-            CurveSurfaceHit::Point {
-                contact: HitContact::Tangent,
-                ..
-            }
+            CurveSurfaceHit::Overlap { .. }
+                | CurveSurfaceHit::Point {
+                    contact: HitContact::Tangent,
+                    ..
+                }
         )
     };
     if let (Curve::Circle(c), Surface::Cylinder(k)) = (curve, fc.surface())
