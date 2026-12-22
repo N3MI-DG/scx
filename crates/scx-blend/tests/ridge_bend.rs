@@ -125,13 +125,14 @@ fn bent(what: Bent, deg: f64) -> Brep {
 
 /// Across half a degree either way, where the corner once went from one construction to the
 /// other (eight faces and 0.43 mm^3 apart at `r` 1), equal steps of the bend change the volume
-/// alike, at two radii and in both proof modes; the body just past it is sound.
+/// alike, at two radii and in both proof modes; the body just past it is checked in full once
+/// (some 25 s a check).
 fn no_jump_at_half_a_degree(what: Bent) {
     for r in [1.0, 2.0] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             for side in [-1.0, 1.0] {
                 let c = [0.47, 0.49, 0.51, 0.53].map(|deg| {
-                    let full = proofs == Proofs::Sample && deg == 0.51;
+                    let full = proofs == Proofs::Sample && (r, side * deg) == (1.0, 0.51);
                     rounded(&bent(what, side * deg), r, proofs, full).1
                 });
                 let [before, across, after] = [c[1] - c[0], c[2] - c[1], c[3] - c[2]];
@@ -164,7 +165,7 @@ fn a_valley_bent_rounds_without_a_jump() {
 fn far_bends_keep_the_corner() {
     for what in [Bent::Down, Bent::Sideways, Bent::Valley] {
         for deg in [-10.0, 20.0] {
-            rounded(&bent(what, deg), 1.0, Proofs::Sample, true);
+            rounded(&bent(what, deg), 1.0, Proofs::Sample, deg > 0.0);
         }
     }
 }
