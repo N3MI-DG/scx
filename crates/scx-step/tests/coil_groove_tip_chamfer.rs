@@ -257,7 +257,6 @@ fn each_rim_alone_takes_the_one_station_chamfer() {
 /// of `d^2 sin(alpha) / 2` along it (coord derivation `rim_laws.py`, the drop's
 /// `alpha_check.py` geometry), half of PF5768's both-rim estimate.
 #[test]
-#[ignore = "PF1992: an open chain's chamfer keeps its one-station offsets until it is held from the edge"]
 fn each_rim_alone_takes_the_d59_removal() {
     let b = body();
     for (d, want) in [(0.3, 3.7564), (0.05, 0.10434)] {

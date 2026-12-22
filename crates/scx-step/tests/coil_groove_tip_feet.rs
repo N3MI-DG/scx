@@ -167,7 +167,6 @@ fn each_rims_chamfer_ends_its_feet_on_their_vertices() {
 /// in `coil_groove_tip_chamfer` (scx with its feet held along the faces at 0.2: 1.664302,
 /// 41.6075 d^2; the pin tapers the setback, docs/12 `coil-groove-rim-chamfer-tapered-setback`).
 #[test]
-#[ignore = "PF1992: a chamfer's distances are not held at every station on this base: at 0.2 it takes off 2.309, the held truth is 1.669"]
 fn each_rims_chamfer_takes_off_its_held_distances_volume() {
     let b = body();
     for d in [0.2, 0.05, 0.1, 0.3] {

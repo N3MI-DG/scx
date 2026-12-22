@@ -315,21 +315,24 @@ fn a_ridge_blend_passing_over_its_end_face_names_the_ball_that_ends_on_it() {
 /// The root of a boss leaning 20 degrees on a plate, its bottom disc lifting off the plate
 /// along a chord (edges 5 and 6, from the chord's one end to its other), chamfered a little:
 /// the rails run on past the chord's ends and meet the disc's rim, which leaves the root at a
-/// shallow angle. Both sizes build a solid of one face more. The volumes are scx's own, held
-/// so that a change is seen (row PF1992: the root of distances held along the faces is
-/// another volume, to be derived there).
+/// shallow angle. Both sizes build a solid of one face more. The volumes are derived from the
+/// plate, the cylinder and the disc alone (row PF1992): the plate's top cuts the cylinder in
+/// an ellipse, and past the plate and the cylinder each section square to it, `s` outwards,
+/// adds `1 + k s` over the region between the two feet's chord and the faces, each foot the
+/// distance along its face, as far as the disc's plane, the sections run on past the chord's
+/// ends until both feet are across it.
 #[test]
 fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
     let o = opened(
         "kernel_cases/fillets/cov-junction-boss-tilt-20-root-round.bodies.json.gz",
         "b12",
     );
-    for (d, volume_now) in [(0.05, 38_601.142_585_968_9), (0.1, 38_601.216_855_639_9)] {
+    for (d, truth) in [(0.05, 38_601.159_581_765), (0.1, 38_601.285_825_882)] {
         let b = blended(&o, &[5, 6], "chamfer", d).unwrap_or_else(|e| panic!("{d}: {e:?}"));
         assert!(solid(&b), "{d}");
         assert_eq!(b.faces().count(), 10, "{d}");
         let v = volume(&b);
-        assert!((v - volume_now).abs() < 1e-5, "{d}: {v:.12}");
+        assert!((v - truth).abs() < 1e-6, "{d}: {v:.12} for {truth}");
     }
 }
 
