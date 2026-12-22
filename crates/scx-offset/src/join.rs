@@ -1600,8 +1600,7 @@ pub(crate) fn gate_keeping_contacts(
 /// `refuse_unsound`). Chosen from the records before any pair is asked.
 ///
 /// Only a crossing found refuses. A pair the search cannot settle is no crossing and no proof
-/// of none: the body stands, owing [`Owed::CrossPairs`], as the check owes a pair it cannot
-/// settle. A plane face whose region the certified arithmetic cannot settle
+/// of none: the body stands, owing [`Owed::EditPairs`]. A plane face whose region the certified arithmetic cannot settle
 /// is left to the full check, as a face the planar read does not take is. The pairs `clear`
 /// are already proved not to cross, and [`crate::polygons::beside`] proves the ordinary pairs
 /// of plane faces from their corners.
@@ -1636,6 +1635,10 @@ pub(crate) fn gate_since(
 /// The search of the `pairs` of `body`, the stitched body of a move of `input`, on their own
 /// ([`crate::breakthrough::read`]): the first that crosses, or those proved not to. A pair
 /// [`prior_pairs`] decides is not asked and not returned.
+///
+/// A plane face the move brought to touch itself (a grown pocket's side on the moved side)
+/// refuses here, as the gate refuses it, and is not opened: two faces on one plane meet over an
+/// area and neither is past the other.
 pub(crate) fn pairs_cross(
     input: &Brep,
     body: &Brep,
@@ -1650,6 +1653,11 @@ pub(crate) fn pairs_cross(
         Finding::FacesCross { a, b, .. } => Some([*a, *b]),
         _ => None,
     }) {
+        for f in scx_check::faces_since(body, input) {
+            if let read @ Loops::Touch(_) = plane_loops_hold(body, f) {
+                loop_verdict(f, &read)?;
+            }
+        }
         return Ok(Read::Through(through));
     }
     for u in &open {
@@ -1668,7 +1676,7 @@ fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
         .any(|u| matches!(u, Undecided::FacesCross { .. }))
     {
         let mark = cx.scratch.owed_mark();
-        cx.scratch.owe(Owed::CrossPairs, None);
+        cx.scratch.owe(Owed::EditPairs, None);
         // The operation's own settle warns of the body's notes.
         let _ = note_owed(body, cx.scratch, mark);
     }
@@ -2819,7 +2827,7 @@ mod tests {
         let block = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
         let none = scx_brep::Changes::default();
         let mut made: Done<Offset> = Done::new(block.body, none, Report::empty(0));
-        let ids: Vec<FaceId> = made.body.faces().map(|f| f.id()).collect();
+        let ids: Vec<FaceId> = made.body.faces().map(Face::id).collect();
         let open = Undecided::FacesCross {
             a: ids[0],
             b: ids[1],
@@ -2840,7 +2848,7 @@ mod tests {
         assert!(made.report.warnings.iter().any(|w| matches!(
             w.kind,
             WarningKind::Sampled {
-                owed: Owed::CrossPairs
+                owed: Owed::EditPairs
             }
         )));
         let after: Vec<String> = made

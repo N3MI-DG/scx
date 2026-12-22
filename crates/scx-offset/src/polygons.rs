@@ -16,7 +16,7 @@ use scx_curve::Curve;
 use scx_num::Recorded;
 use scx_num::tol::zone_reach_3d;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_planar::Segment;
 
 use crate::thin::outward_plane;
@@ -26,15 +26,19 @@ use crate::thin::outward_plane;
 // It chooses only how the same answer is reached.
 const CORNERS: usize = 64;
 
+/// How far from a plane a corner of `body` is still on it, `reaching` points of the body as far
+/// out as any.
+fn reach_of(body: &Brep, reaching: impl Iterator<Item = Point3>) -> f64 {
+    let size = reaching
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    zone_reach_3d(body.resolution().zone(), size).mm()
+}
+
 /// How far from a plane a corner of `body` is still on it.
 pub(crate) fn reach(body: &Brep) -> f64 {
-    let size = body.bounding_box().map_or(0.0, |b| {
-        [b.min(), b.max()]
-            .iter()
-            .flat_map(|p| [p.x, p.y, p.z])
-            .fold(0.0, |m: f64, x| m.max(x.abs()))
-    });
-    zone_reach_3d(body.resolution().zone(), size).mm()
+    let ends = body.bounding_box().map(|b| [b.min(), b.max()]);
+    reach_of(body, ends.into_iter().flatten())
 }
 
 /// The corners of `face`, if it is on a plane and every edge of it is straight and held to the
@@ -44,7 +48,7 @@ fn corners(body: &Brep, face: Face<'_>) -> Option<Vec<(VertexId, Point3)>> {
     let held = |r: Option<&Recorded>| r.is_none_or(|r| r.acc.length().mm() <= zone);
     outward_plane(face)?;
     face.loops()
-        .flat_map(|l| l.uses())
+        .flat_map(scx_brep::Loop::uses)
         .map(|u| {
             let (e, v) = (u.edge(), u.start());
             let straight = matches!(
@@ -68,8 +72,10 @@ pub(crate) fn convex(body: &Brep) -> bool {
     if body.vertices().len() > CORNERS {
         return false;
     }
-    let reach = reach(body);
     let all: Vec<(VertexId, Point3)> = body.vertices().map(|v| (v.id(), v.point())).collect();
+    // perf: a body of straight edges reaches no farther than its corners. Its box would make
+    // every face's, which nothing here reads.
+    let reach = reach_of(body, all.iter().map(|&(_, p)| p));
     body.faces().all(|face| {
         let Some((at, n)) = outward_plane(face) else {
             return false;
@@ -78,7 +84,7 @@ pub(crate) fn convex(body: &Brep) -> bool {
             return false;
         };
         let once = |v: VertexId| own.iter().filter(|(o, _)| *o == v).count();
-        let parted = face.loops().flat_map(|l| l.uses()).all(|u| {
+        let parted = face.loops().flat_map(scx_brep::Loop::uses).all(|u| {
             let mut fins = u.edge().fins().map(|fin| fin.face);
             matches!((fins.next(), fins.next(), fins.next()), (Some(a), Some(b), None) if a != b)
         });
@@ -131,7 +137,7 @@ fn one_side(body: &Brep, of: Face<'_>, face: Face<'_>, reach: f64) -> bool {
     if front == behind {
         return false;
     }
-    let mut met = of.loops().flat_map(|l| l.uses());
+    let mut met = of.loops().flat_map(scx_brep::Loop::uses);
     match on.as_slice() {
         [] => true,
         [v] => met.any(|u| u.start().id() == *v),
@@ -190,6 +196,7 @@ mod tests {
     use scx_brep::op::{Cx, PlainCx};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
 
     use super::*;
 

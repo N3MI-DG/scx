@@ -832,9 +832,10 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
-    assert!(gate.charged() > 0);
     assert_eq!(report, &local.report.plus_work(prior + gate.charged()));
-    let mut tight = PlainCx::with_budget(only);
+    // One unit short of the local edit there is no body. Short only of the gate's search there
+    // is one, which owes the pairs left open.
+    let mut tight = PlainCx::with_budget(total - gate.charged() - 1);
     assert!(matches!(
         bare(&cut, &[id], request, &mut tight.cx(&doc)),
         Err(OffsetError::Exhausted)
@@ -871,7 +872,14 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let mut alone = PlainCx::new();
     let local = scx_local::move_faces(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
     assert!(crate::polygons::convex(&local.body));
+    // The routes that decline it first read the face.
+    let request = Request::Motion(by);
+    let mut scan = PlainCx::new();
+    let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
+    let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
+    let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
+    assert!(strip.is_none() && end.is_none() && recess.is_none());
     let mut edit = PlainCx::new();
-    move_faces(&cut, &[id], by, &mut edit.cx(&doc)).unwrap();
-    assert_eq!(edit.charged(), alone.charged());
+    let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
+    assert_eq!(made.report, local.report.plus_work(scan.charged()));
 }

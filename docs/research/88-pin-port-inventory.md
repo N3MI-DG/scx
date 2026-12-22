@@ -144299,3 +144299,45 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   `loft_seams_round_the_four_corner_seams_only` now holds the truth, not the pin's volume (scx-lab).
 - sampled: none new. retries: none. slow-downs: the extent's search, only on a pcurve whose enclosure is unbounded
   (its face was not meshed before).
+## PF6377 as built (12-22, area-offset-recess-5a): a move that breaks through a face behind it
+
+- Case: a block 21 x 23.5 x 20 less a ball that opens through a side wall, the edge beside it chamfered, the chamfer
+  face then moved in by a direct edit. The local edit keeps the topology it is given, so from the point where the moved
+  plane reaches the ball behind the wall (about -1.4194) to the rim it left the chamfer whole through the ball: a body
+  with `FacesCross` under Full. `offset_faces` refused there.
+- Route, the pin's order (`detect_breakthrough` on the built offset): the local edit is made; a level move into the
+  material is read for a moved face passing through a face it shared no edge with (`breakthrough::read`); then one of two
+  routes. A crossing is opened by winding number (`breakthrough::opened`, PF4854's route, the made body set aside).
+  Everything else goes to a gate on what the edit changed (`join::gate_since`, the pin's `refuse_unsound`), whose refusal
+  is final. No refusal starts another construction. `offset_faces` and the direct edit read by the same function.
+- Why the made body is read and not the input: whether the two faces cross depends on where the moved face ends, which
+  its neighbours, run to the new plane, decide. That is the local edit itself. No proof that no test of the input
+  could do it, only that it would work out the same trims.
+- Walls brought to touch (a grown pocket's side on the moved side) are refused as `WallsTouch`, as before, and not opened.
+- What the gate cannot settle is owed, not refused: the body stands with `Owed::EditPairs` and its typed warning, under
+  Prove too. That includes a pair left open because the caller's work limit ran out in the gate. The pin's gate samples.
+- Corners first (`polygons`): a face with straight edges lies in the hull of its corners. A convex solid of plane faces is
+  passed from its corners alone, and in any other body a pair with one face wholly on one side of the other's plane, and a
+  convex loop of lines, are passed without the search. Bodies and loops of up to 64 corners; it changes the cost only.
+- Sweep of six ball placements, chamfers 1 and 2.5, both modes, 2,228 edits, on the final code: the 16 that built a
+  body failing Full are clean at the truth and no other outcome changed. All 1,464 bodies built are within 2e-14 of
+  the truth. 764 are refused, all of them on main too; the pin was not asked those.
+- Cost, op only, instructions:u on one P-core, best of 3 (scx: dev profile, debug assertions off; pin: release, single
+  run, the first op of its process):
+
+| Case | main Sample | Sample | main Prove | Prove | pin |
+|---|---|---|---|---|---|
+| box, top +1 | 0.49M | 0.49M | 0.49M | 0.49M | 663M |
+| plain bevel -0.3 | 0.886M | 0.902M | 0.857M | 0.874M | 362M |
+| 16 holes, top +1 | 3.77M | 3.77M | 3.77M | 3.77M | 11,876M |
+| 16 holes, side +1 | 0.83M | 0.83M | 0.83M | 0.83M | 3,438M |
+| 16 holes, one bore -0.2 | 3.51M | 6.49M | 2.49M | 4.97M | 2,904M |
+| recess, short of it | 1.25M | 1.94M | 1.20M | 1.83M | 753M |
+| recess, breakthrough | 1.24M | 83.8M | 1.17M | 79.0M | 1,232M |
+| undercut slot, breakthrough | 1.18M | 79.3M | 1.12M | 74.8M | 565M |
+
+- Main's two breakthrough figures buy only the local edit; for the recess that is the body that fails Full.
+- Tests: `scx-offset/tests/recess_breakthrough.rs` (closed forms, both proofs), `polygons` and `direct` unit tests
+  (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work).
+- sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
+  recess 1.55x, the breakthroughs 68x of main; all below the pin).
