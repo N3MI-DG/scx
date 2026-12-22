@@ -5,7 +5,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, CornerEvent, EndKind, GeomError, InsertError, Overflow, SetbackWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, CornerEvent, EndKind, GeomError, InsertError, Overflow, SetbackWhy, Size, blend,
+};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, VertexId};

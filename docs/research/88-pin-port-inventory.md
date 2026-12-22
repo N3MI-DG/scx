@@ -146020,9 +146020,8 @@ goes on refusing there.
 - Cost: within 0.1 % on bodies built right before.
 - sampled: the crossing is the run-out's scan and bisection, recorded `Owed::RailEnd`; two crossings within one cell are not seen.
   retries: none.
-- sampled: the crossing is found by the run-out's scan and bisection, as the other run-out ends. retries: none.
 
-## PF6777 as built, slice 2 (12-22, area-lab-side-edges-2e): nothing closes a round between two leaning undersides, one an arc
+## PF6777 as built, slice 2 (12-22, area-lab-side-edges-2f): no end surface found for a round between two leaning undersides, one an arc
 
 - Case: two wings whose undersides both lean or curve away from the vertex, at least one an arc, other faces between them. No end face
   holds the other wing's edge and no plane holds both. Main carried the round on past the vertex (RD47) and hung up to 0.338 mm^3
@@ -146031,5 +146030,8 @@ goes on refusing there.
   neither) in place of `side_line_plane`; `EndHold::Nothing` is the plan's decision, made once with the other holds.
 - Not refused so: two end faces sharing an edge, which cut the round between them (row FC10-2, held to the truth within 1e-10), an end
   where a face between them crosses the round's own side, and a line beside a curved face (a cylinder can hold both side edges).
+- It says no surface was found, not that there is none: `unheld` reads an edge between the end faces by its direction at the vertex
+  alone. A column under the wings whose edge leaves straight down and then curves out under the round is a control, refused so too.
 - Beyond the pin, not built: a curved cap where nothing holds both side edges.
+- Census, 272 bodies, against slice 3 alone: 84 wrong become refused; no right body is lost. Cost: -0.3 to 0.0 %.
 - sampled: none. retries: none added; RD47 no longer runs after this refusal.
