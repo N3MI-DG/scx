@@ -682,7 +682,8 @@ fn open_pairs(
 /// (Prove, clean) and 4302.153948 (Sample) at turn 0, both refused at 45 degrees, and 1.45
 /// and 1.86 over the 10 mm box's truths. Sample's bodies are Full-clean. The check finds nothing
 /// wrong with Prove's, and leaves pairs of faces undecided (row `PF6275`), each the intersector's
-/// refusal between a side's junction round and the floor or an upright's round, as counted.
+/// refusal between a side's junction round and the floor or an upright's round, no more than
+/// counted.
 #[test]
 fn the_twins_with_promotion_disabled_round_to_the_truth() {
     let small = |turn: f64| Placed {
@@ -760,7 +761,13 @@ fn the_twins_with_promotion_disabled_round_to_the_truth() {
             };
             let known: BTreeMap<String, usize> =
                 known.iter().map(|&(k, n)| (k.to_string(), n)).collect();
-            assert_eq!(open, known, "{what}: {:?}", found.undecided);
+            // no other kind and no more of any; a later proof may clear them
+            assert!(
+                open.iter()
+                    .all(|(k, n)| known.get(k).is_some_and(|m| n <= m)),
+                "{what}: {open:?}, {:?}",
+                found.undecided
+            );
             let v = vol(&out);
             same_solid(v, truth, area);
             near(v, truth, NET, &what);
