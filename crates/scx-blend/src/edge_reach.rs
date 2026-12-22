@@ -4,20 +4,25 @@
 //! (row `PF6516`). [`crate::round_into_wall`] gives a wall's material back whole only where no
 //! picked edge stands in it, so "none does" is read here.
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_curve::circle_gap::distance_range;
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Segment, loop_winding};
 
+use crate::insert::InsertError;
+
 /// The most pieces one search reads before it takes what is left as reaching in. A search
 /// halves only the pieces across a boundary, some twenty times each; an edge running along a
 /// boundary its whole length would be halved down to the tolerance everywhere.
-const PIECES: u32 = 4096;
+pub(crate) const PIECES: u32 = 4096;
 
 /// An edge's curve in the coordinates of a frame.
 #[derive(Debug, Clone)]
@@ -46,6 +51,40 @@ pub(crate) enum Found {
     /// tolerance.
     At(f64),
 }
+
+/// A piece [`Framed::least`] has not cleared; the greatest is the next to read: of the lowest
+/// value, of equal ones the last made (the smallest).
+#[derive(Debug, Clone, Copy)]
+struct Left {
+    /// No counted point of the piece lies below it.
+    least: f64,
+    /// How many pieces were made before it.
+    made: u32,
+    at: [f64; 2],
+    /// Whether `least` is told as it stands, the piece not halved.
+    told: bool,
+}
+
+impl Ord for Left {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let by_least = self.least.total_cmp(&other.least).reverse();
+        by_least.then(self.made.cmp(&other.made))
+    }
+}
+
+impl PartialOrd for Left {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Left {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Left {}
 
 impl Framed {
     /// Edge `e` seen in `frame`; `None` for an edge with no curve, or not finite there.
@@ -85,17 +124,15 @@ impl Framed {
     ///
     /// # Errors
     ///
-    /// A spent budget.
+    /// A spent budget, or a stop: polled at every halving.
     pub(crate) fn least(
         &self,
         tol: f64,
         budget: &mut Budget,
+        stop: &Stop,
         read: impl Fn(&Self, [f64; 2], &Piece) -> Found,
-    ) -> Result<Option<f64>, Exhausted> {
-        // the pieces that may count, each with a value none of it lies below, and whether it
-        // is told
-        let mut left: Vec<([f64; 2], f64, bool)> = Vec::new();
-        let look = |at: [f64; 2]| {
+    ) -> Result<Option<f64>, InsertError> {
+        let look = |at: [f64; 2], made: u32| {
             let m = 0.5 * (at[0] + at[1]);
             let piece = Piece {
                 spans: [Vec3::X, Vec3::Y, Vec3::Z].map(|n| self.along(at, n)),
@@ -103,36 +140,34 @@ impl Framed {
             };
             let wide = piece.spans.iter().fold(0.0, |w: f64, s| w.max(s[1] - s[0]));
             let last = wide <= tol || !(at[0] < m && m < at[1]);
-            match read(self, at, &piece) {
-                Found::Clear => None,
-                Found::Above(v) => Some((at, v, last)),
-                Found::At(v) => Some((at, v, true)),
-            }
+            let (least, told) = match read(self, at, &piece) {
+                Found::Clear => return None,
+                Found::Above(v) => (v, last),
+                Found::At(v) => (v, true),
+            };
+            Some(Left {
+                least,
+                made,
+                at,
+                told,
+            })
         };
         budget.charge(1)?;
-        left.extend(look(self.over));
-        let mut read_so_far = 1;
-        loop {
-            // the lowest, of equal ones the last made (the smallest)
-            let lowest = left
-                .iter()
-                .enumerate()
-                .rev()
-                .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
-                .map(|(i, _)| i);
-            let Some(i) = lowest else {
-                return Ok(None);
-            };
-            let ([a, b], v, told) = left.swap_remove(i);
-            if told || read_so_far >= PIECES {
-                return Ok(Some(v));
+        let mut left: BinaryHeap<Left> = look(self.over, 0).into_iter().collect();
+        let mut made = 1;
+        while let Some(lowest) = left.pop() {
+            if lowest.told || made >= PIECES {
+                return Ok(Some(lowest.least));
             }
-            let m = 0.5 * (a + b);
+            stop.check().map_err(|_| InsertError::Stopped)?;
             budget.charge(2)?;
-            read_so_far += 2;
-            left.extend(look([a, m]));
-            left.extend(look([m, b]));
+            let [a, b] = lowest.at;
+            let m = 0.5 * (a + b);
+            left.extend(look([a, m], made));
+            left.extend(look([m, b], made + 1));
+            made += 2;
         }
+        Ok(None)
     }
 }
 
@@ -178,7 +213,7 @@ impl Over<'_> {
 ///
 /// # Errors
 ///
-/// A spent budget.
+/// A spent budget or a stop.
 pub(crate) fn lowest_over(
     body: &Brep,
     q: EdgeId,
@@ -186,11 +221,12 @@ pub(crate) fn lowest_over(
     over: Over<'_>,
     tol: f64,
     budget: &mut Budget,
-) -> Result<Option<f64>, Exhausted> {
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
     let Some(edge) = Framed::new(body, q, frame) else {
         return Ok(Some(0.0));
     };
-    edge.least(tol, budget, |_, _, p| {
+    edge.least(tol, budget, stop, |_, _, p| {
         let [x, y, z] = p.spans;
         if z[1] <= tol || over.clear_of([x, y], tol) {
             Found::Clear

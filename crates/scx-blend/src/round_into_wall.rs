@@ -67,12 +67,12 @@
 //! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
 //! cut into the segments of its spans.
 
-use scx_bodyq::{PointClass, closest_to_point};
+use scx_bodyq::{BodyqError, PointClass, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, RegionId, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -84,8 +84,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Segment, nurbs_segments};
 use scx_surface::Surface;
 
-use crate::carry_on::{Wedge, concave_edge, own, stopped, stops, wedge};
-use crate::edge_reach::{Found, Framed, Over, lowest_over};
+use crate::carry_on::{Wedge, concave_edge, failed, own, stopped, stops, wedge};
+use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_at, faces_of, op, prism, then};
@@ -214,18 +214,20 @@ impl Carried {
 
     /// Whether the edge `q` may lie in part in the wall's solid, as [`Carried::holds`] reads a
     /// point: `false` only where enclosures of the whole curve prove it does not, or it runs on
-    /// a face of the wall's own cone, so along the solid's side.
+    /// a face of a cone that nowhere departs from the wall's by more than `tol` ([`departs`]:
+    /// the wall's own face, or another piece of its cone), so along the solid's side.
     ///
     /// # Errors
     ///
-    /// A spent budget.
+    /// A spent budget or a stop.
     fn may_hold(
         &self,
         body: &Brep,
         q: EdgeId,
         tol: f64,
         budget: &mut Budget,
-    ) -> Result<bool, Exhausted> {
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
         let along_side = faces_of(body, q).into_iter().any(|f| {
             matches!(body.face(f).map(scx_brep::Face::surface), Some(Surface::Cone(cone))
                 if one_cone(self, &Self { cone: *cone, ..*self }, tol))
@@ -241,7 +243,7 @@ impl Carried {
             return Ok(true);
         };
         let back = frame.to_affine();
-        let found = edge.least(tol, budget, |edge, at, piece| {
+        let found = edge.least(tol, budget, stop, |edge, at, piece| {
             let h = piece.spans[2];
             if h[1] <= self.span[0] + tol || h[0] >= self.span[1] - tol {
                 return Found::Clear;
@@ -363,33 +365,34 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId, tol: f64) -> Option<Carrie
 ///
 /// # Errors
 ///
-/// A spent budget.
+/// A spent budget or a stop.
 fn lowest_pick<'a>(
     body: &Brep,
-    picks: impl Iterator<Item = &'a EdgeId>,
+    mut picks: impl Iterator<Item = &'a EdgeId>,
     frame: &Frame,
     over: Over<'_>,
     tolerance: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<f64>, InsertError> {
     let mut budget = cx.budget();
-    let mut lowest: Option<f64> = None;
-    for &q in picks {
-        let found = lowest_over(body, q, frame, over, tolerance, &mut budget)
-            .map_err(InsertError::Exhausted)?;
-        if let Some(h) = found {
-            lowest = Some(lowest.map_or(h, |l| l.min(h)));
-        }
-    }
+    let lowest = picks.try_fold(None, |lowest: Option<f64>, &q| {
+        let found = lowest_over(body, q, frame, over, tolerance, &mut budget, cx.stop)?;
+        Ok(match (lowest, found) {
+            (Some(l), Some(h)) => Some(l.min(h)),
+            (l, h) => l.or(h),
+        })
+    });
+    // what a stopped or spent search read is charged too
     cx.scratch.note_charged(budget.used());
-    Ok(lowest)
+    lowest
 }
 
-/// The least distance from the readings of the edges `run` to the picked edges `on_face`.
+/// The least distance from the readings of the edges `run` to the picked edges `on_face`; one
+/// that cannot be read is not near, so the run is not planned for it alone.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget, a stop or a defect.
 fn near_run(
     body: &Brep,
     run: &[EdgeId],
@@ -402,9 +405,7 @@ fn near_run(
             let Some(p) = edge_point(body, g, f64::from(i) / f64::from(SAMPLES)) else {
                 continue;
             };
-            if let Some(d) = nearest(body, on_face, p, cx)? {
-                near = near.min(d);
-            }
+            near = near.min(nearest(body, on_face, p, cx)?.least);
         }
     }
     Ok(near)
@@ -738,14 +739,14 @@ fn turning(body: &Brep, chain: &[(EdgeId, bool)], frame: &Frame) -> Option<f64> 
 
 /// Whether a picked edge runs on face `w` within reach of its foot `foot` (a wall blended
 /// itself there, a pocket's next side whose rim is picked too): a point of the foot within
-/// two sizes (a pick's band and a size to spare) of such a pick, the foot halved until each
-/// piece is proved farther, or is within a sixteenth of a size of a point that is (what that
-/// leaves unread is of the size to spare). A pick on the wall far from the foot (a riser's top
-/// edge over a step, t2's 1218zzCB) leaves it a wall.
+/// two sizes (a pick's band and a size to spare) of such a pick, or one not proved farther
+/// ([`within`]). A pick on the wall far from the foot (a riser's top edge over a step, t2's
+/// 1218zzCB) leaves it a wall. A foot or a pick that cannot be read is within reach: the wall
+/// is not given back over it.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget, a stop or a defect.
 fn blended(
     body: &Brep,
     w: FaceId,
@@ -764,29 +765,56 @@ fn blended(
     }
     let Some(EdgeShape::Curve { curve, interval }) = body.edge(foot).map(scx_brep::Edge::shape)
     else {
-        return Ok(false);
+        return Ok(true);
     };
-    let mut left = vec![[interval.min(), interval.max()]];
+    within(
+        curve,
+        [interval.min(), interval.max()],
+        2.0 * size,
+        size / 16.0,
+        |p| nearest(body, &on, p, cx),
+    )
+}
+
+/// Whether a point of `curve` over `over` may lie within `limit` of what `read` measures to:
+/// `false` only where every piece is proved farther, by its middle's distance less its reach
+/// from there. Halved until a middle is within `limit` or a piece reaches no more than
+/// `finest`; such a piece not proved farther, a member not read, and what is left after
+/// [`PIECES`] pieces are taken as within it.
+///
+/// # Errors
+///
+/// `read`'s.
+fn within(
+    curve: &Curve,
+    over: [f64; 2],
+    limit: f64,
+    finest: f64,
+    mut read: impl FnMut(Point3) -> Result<Near, InsertError>,
+) -> Result<bool, InsertError> {
+    let mut left = vec![over];
+    let mut made = 1;
     while let Some([a, b]) = left.pop() {
         let m = 0.5 * (a + b);
         let p = curve.point(m);
-        let Some(d) = nearest(body, &on, p, cx)? else {
-            continue;
-        };
-        if d <= 2.0 * size {
+        let near = read(p)?;
+        if near.unread || near.least <= limit {
             return Ok(true);
         }
-        // no point of the piece is nearer a pick than `d` less the piece's reach from `p`
         let held = curve.enclose_tight_over(a, b);
         let reach = [(held.x, p.x), (held.y, p.y), (held.z, p.z)]
             .iter()
             .map(|(i, c)| (i.hi - c).max(c - i.lo))
             .fold(0.0, scx_num::fmath::hypot);
-        if d - reach > 2.0 * size || reach <= size / 16.0 || !(a < m && m < b) {
+        if near.least - reach > limit {
             continue;
+        }
+        if reach <= finest || !(a < m && m < b) || made >= PIECES {
+            return Ok(true);
         }
         left.push([a, m]);
         left.push([m, b]);
+        made += 2;
     }
     Ok(false)
 }
@@ -1096,21 +1124,60 @@ fn leaning_solid(
     }
 }
 
-/// The least distance from `p` to the edges `picked`; `None` where none is read.
+/// How near a point some edges are ([`nearest`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Near {
+    /// The least distance read; infinite where none is.
+    least: f64,
+    /// Whether an edge's distance could not be read, so it may be nearer.
+    unread: bool,
+}
+
+/// The least distance from `p` to the edges `picked`, each read by itself: one that cannot be
+/// read hides no other.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
 fn nearest(
     body: &Brep,
     picked: &[EdgeId],
     p: Point3,
     cx: &mut Cx<'_>,
-) -> Result<Option<f64>, InsertError> {
-    let mut budget = cx.budget();
-    let found = closest_to_point(body, &[], picked, p, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    match found {
-        Ok(n) => Ok(n.map(|n| n.distance.mm())),
-        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(None),
+) -> Result<Near, InsertError> {
+    nearest_by(picked, cx, |e, cx| {
+        let mut budget = cx.budget();
+        let found = closest_to_point(body, &[], &[e], p, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        found.map(|n| n.map(|n| n.distance.mm()))
+    })
+}
+
+/// [`nearest`] by each edge's distance as `read` gives it.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn nearest_by(
+    picked: &[EdgeId],
+    cx: &mut Cx<'_>,
+    mut read: impl FnMut(EdgeId, &mut Cx<'_>) -> Result<Option<f64>, BodyqError>,
+) -> Result<Near, InsertError> {
+    let mut near = Near {
+        least: f64::INFINITY,
+        unread: false,
+    };
+    for &e in picked {
+        match read(e, cx) {
+            Ok(Some(d)) => near.least = near.least.min(d),
+            Ok(None) => near.unread = true,
+            Err(why) => {
+                failed(why, e, cx)?;
+                near.unread = true;
+            }
+        }
     }
+    Ok(near)
 }
 
 /// Each wall loop a convex blend of `size` on the edges `picked` runs into, as the columns
@@ -1255,17 +1322,15 @@ fn plan(
                     Segment::line(c3, lo),
                 ];
                 let mut budget = cx.budget();
-                let mut inside_pick = false;
+                let mut inside_pick = Ok(false);
                 for &q in picked {
-                    if c.may_hold(body, q, tolerance, &mut budget)
-                        .map_err(InsertError::Exhausted)?
-                    {
-                        inside_pick = true;
+                    inside_pick = c.may_hold(body, q, tolerance, &mut budget, cx.stop);
+                    if !matches!(inside_pick, Ok(false)) {
                         break;
                     }
                 }
                 cx.scratch.note_charged(budget.used());
-                if inside_pick {
+                if inside_pick? {
                     continue;
                 }
                 columns.push(WallColumn {
@@ -2236,24 +2301,39 @@ fn walls_of(body: &Brep, column: &WallColumn) -> Vec<FaceId> {
     walls
 }
 
-/// Whether two carried walls are one cone: the same axis line, sense of material and radius
-/// at the ends of `a`'s span, within `tol` (t2's 1218zzDN: a cone split into two faces, one
-/// under each pick, is one wall carried on).
-fn one_cone(a: &Carried, b: &Carried, tol: f64) -> bool {
+/// The most a point on the cone of `b`, at a height within `a`'s span, lies off the cone of `a`
+/// across `a`'s axis: the axes' offset and tilt and the radii's difference together.
+///
+/// Take the point at height `h` on `a`'s axis `x`, a distance `s` from it. `b`'s radius at the
+/// point is its distance from `b`'s axis. That distance is within `d(x) + s sin^2` of `s`, for
+/// `d(x)` the distance of `x` from `b`'s axis and `sin` the axes' angle's sine; that radius is
+/// within `s sin |k|` of `b`'s at `x`, for `b`'s slope `k`. So `s` is within `E + s K` of `a`'s
+/// radius, with `E` the sum of `d(x)` and the radii's difference at `x` (convex in `h`: greatest
+/// at an end of the span) and `K = sin (|k| + sin)`.
+fn departs(a: &Carried, b: &Carried) -> f64 {
     let ((oa, da), (ob, db)) = (a.axis(), b.axis());
-    // the axes' angle moving a point of `a`'s span by no more than `tol`
-    let far = a.span[0].abs().max(a.span[1].abs()).max(1.0);
-    if a.inside != b.inside || da.cross(db).length() > tol / far {
-        return false;
+    let tilt = da.cross(db).length();
+    let (mut ends, mut wide) = (0.0_f64, 0.0_f64);
+    for h in a.span {
+        let off = oa + da * h - ob;
+        let along = off.dot(db);
+        let radius = a.radius_at(h);
+        ends = ends.max((off - db * along).length() + (radius - b.radius_at(along)).abs());
+        wide = wide.max(radius.abs());
     }
-    let off = ob - oa;
-    if (off - da * off.dot(da)).length() > tol {
-        return false;
+    let turned = tilt * (b.cone.slope().abs() + tilt);
+    if turned < 1.0 {
+        ends + turned * (wide + ends) / (1.0 - turned)
+    } else {
+        f64::INFINITY
     }
-    a.span.iter().all(|&h| {
-        let at = oa + da * h;
-        (a.radius_at(h) - b.radius_at((at - ob).dot(db))).abs() <= tol
-    })
+}
+
+/// Whether `a` and `b` are one cone over `a`'s span, their material on one side of it: nowhere
+/// more than `tol` apart ([`departs`]; t2's 1218zzDN: a cone split into two faces, one under
+/// each pick, is one wall carried on).
+fn one_cone(a: &Carried, b: &Carried, tol: f64) -> bool {
+    a.inside == b.inside && departs(a, b) <= tol
 }
 
 /// Whether columns `a` and `b` carry on one wall: a wall face of both, or one cone.
@@ -2849,21 +2929,23 @@ pub(crate) fn blend_into_walls(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Gave, Over, Segment, faces_of, given, leaning_walls, lowest_over};
-    use scx_brep::{Brep, Document, Edge, EdgeId};
-    use scx_num::budget::Budget;
-    use scx_num::frame::Frame;
+    use super::{
+        BodyqError, Carried, Gave, InsertError, Near, Over, Segment, faces_of, given,
+        leaning_walls, lowest_over, lowest_pick, nearest_by, within,
+    };
+    use scx_bodyq::{BodyqDefect, BodyqUnsupported};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document, Edge, EdgeId, Entity};
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
 
-    /// t2's 1221zzZX: an edge from x = -170 to 150 at height 3 passes over a rectangle 10 wide
-    /// between two of 17 even readings (at -10 and 10). It stands over it; not over one beside
-    /// it, nor one it only touches the plane of.
-    #[test]
-    fn an_edge_crossing_a_narrow_box_between_readings_stands_over_it() {
-        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    /// A block with an edge along `y = 0` from x = -170 to 150 at height 3, and that edge.
+    fn long_edge() -> (Brep, EdgeId) {
         let corner = Frame::new(Point3::new(-170.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let size = [320.0, 20.0, 3.0].map(Length::from_mm);
         let body = made::block(&corner, size, &Document::default())
@@ -2877,6 +2959,16 @@ mod tests {
             })
             .map(Edge::id)
             .unwrap();
+        (body, long)
+    }
+
+    /// t2's 1221zzZX: [`long_edge`] passes over a rectangle 10 wide between two of 17 even
+    /// readings (at -10 and 10). It stands over it; not over one beside it, nor one it only
+    /// touches the plane of.
+    #[test]
+    fn an_edge_crossing_a_narrow_box_between_readings_stands_over_it() {
+        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let (body, long) = long_edge();
         let over = |z: f64, lo: [f64; 2], hi: [f64; 2]| {
             let [lo, hi] = [lo, hi].map(|p| Point2::new(p[0], p[1]));
             lowest_over(
@@ -2886,6 +2978,7 @@ mod tests {
                 Over::Box([lo, hi]),
                 1e-5,
                 &mut Budget::unlimited(),
+                &Stop::new(),
             )
             .unwrap()
             .is_some()
@@ -2894,6 +2987,139 @@ mod tests {
         assert!(!over(0.0, [-5.0, 1.0], [5.0, 5.0]));
         assert!(!over(3.0, [-5.0, -5.0], [5.0, 5.0]));
         assert!(!over(0.0, [160.0, -5.0], [170.0, 5.0]));
+    }
+
+    /// The search of [`long_edge`] over that rectangle ends at a stop, and at a spent budget
+    /// with what it read charged to the operation (t2's 1222eD).
+    #[test]
+    fn a_search_along_an_edge_ends_at_a_stop_and_charges_a_spent_one() {
+        let (body, long) = long_edge();
+        let doc = Document::default();
+        let search = |cx: &mut scx_brep::op::Cx<'_>| {
+            let [lo, hi] = [Point2::new(-5.0, -5.0), Point2::new(5.0, 5.0)];
+            let over = Over::Box([lo, hi]);
+            lowest_pick(&body, [long].iter(), &Frame::WORLD, over, 1e-5, cx)
+        };
+        assert!(search(&mut PlainCx::new().cx(&doc)).unwrap().is_some());
+        let stop = Stop::new();
+        stop.set();
+        let stopped = search(&mut PlainCx::new().cx_stopping(&doc, &stop));
+        assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+        let mut own = PlainCx::with_budget(5);
+        let spent = search(&mut own.cx(&doc));
+        assert!(matches!(spent, Err(InsertError::Exhausted(_))), "{spent:?}");
+        assert!(own.charged() >= 5, "{}", own.charged());
+    }
+
+    /// t2's 1222eD: a pick whose distance cannot be read hides no other and is itself taken as
+    /// near, a defect is the search's answer, in either order of the picks.
+    #[test]
+    fn a_pick_that_cannot_be_read_is_near_and_hides_no_other() {
+        let (body, a) = long_edge();
+        let b = body.edges().map(Edge::id).find(|e| *e != a).unwrap();
+        let foot = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let unread = Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+            at: Entity::Edge(a),
+        }));
+        for order in [[a, b], [b, a]] {
+            let mut read = |of_a: Result<Option<f64>, BodyqError>, of_b: f64| {
+                let near = nearest_by(
+                    &order,
+                    &mut cx,
+                    |e, _| {
+                        if e == a { of_a } else { Ok(Some(of_b)) }
+                    },
+                );
+                let reach = within(&foot, [0.0, 1.0], 2.0, 1.0 / 16.0, |_| near.clone());
+                (near, reach)
+            };
+            for of_a in [unread, Ok(None)] {
+                for of_b in [0.5, 50.0] {
+                    let (near, reach) = read(of_a, of_b);
+                    let told = Near {
+                        least: of_b,
+                        unread: true,
+                    };
+                    assert_eq!(near.unwrap(), told);
+                    assert!(reach.unwrap(), "{of_b}");
+                }
+            }
+            assert!(!read(Ok(Some(40.0)), 50.0).1.unwrap());
+            assert!(read(Ok(Some(40.0)), 0.5).1.unwrap());
+            let (near, _) = read(Err(BodyqError::Defect(BodyqDefect::Moved)), 0.5);
+            assert!(
+                matches!(near, Err(InsertError::RunOutDefect { edge, .. }) if edge == a),
+                "{near:?}"
+            );
+        }
+    }
+
+    /// t2's 1222eD: a pick `1.9999` off the foot at `x = 1/3` is within 2 of it over a span
+    /// `0.04` long. No middle of the pieces down to a reach of 1/16 (the nearest at 5/16, its
+    /// distance above 2) is within 2 of it, so the last piece is taken as possibly near. A pick
+    /// 2.2 off is proved farther.
+    #[test]
+    fn a_last_piece_not_proved_farther_is_taken_as_near() {
+        let foot = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let reach = |off: f64| {
+            let pick = Point3::new(1.0 / 3.0, off, 0.0);
+            within(&foot, [0.0, 1.0], 2.0, 1.0 / 16.0, |p| {
+                Ok(Near {
+                    least: p.distance(pick),
+                    unread: false,
+                })
+            })
+            .unwrap()
+        };
+        assert!(
+            Point3::new(5.0 / 16.0, 0.0, 0.0).distance(Point3::new(1.0 / 3.0, 1.9999, 0.0)) > 2.0
+        );
+        assert!(reach(1.9999));
+        assert!(!reach(2.2));
+    }
+
+    /// t2's 1222eD: inside a cone of radius 10 at height 0, one of its slope with its axis `off`
+    /// along x and its radius `less` smaller. At 0.75 of the tolerance each, a rim of the
+    /// second stands 1.5 off the first at its negative x, inside the wall's solid: a pick there
+    /// may lie in it. At 0.25 each, or on the wall's own cone, it runs along the wall's side.
+    #[test]
+    fn a_pick_on_a_cone_shifted_and_smaller_is_read_not_taken_as_the_walls() {
+        let tol = 1e-5;
+        let mm = Length::from_mm;
+        let slope = 0.25_f64;
+        let wall = Carried {
+            cone: scx_surface::Cone::new(
+                Frame::WORLD,
+                mm(10.0),
+                scx_num::fmath::atan(slope),
+                Sense::Forward,
+            )
+            .unwrap(),
+            inside: true,
+            span: [-5.0, 15.0],
+        };
+        let rims_held = |off: f64, less: f64| -> Vec<bool> {
+            let doc = Document::default();
+            let frame = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let radii = [mm(10.0 - less), mm(12.5 - less)];
+            let body = made::cone(&frame, radii, mm(10.0), &doc).unwrap().body;
+            let rims = body.edges().filter(|e| {
+                let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                a.distance(b) < 1e-9
+            });
+            rims.map(|e| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                wall.may_hold(&body, e.id(), tol, &mut budget, &stop)
+                    .unwrap()
+            })
+            .collect()
+        };
+        assert_eq!(rims_held(0.75 * tol, 0.75 * tol), [true, true]);
+        assert_eq!(rims_held(0.25 * tol, 0.25 * tol), [false, false]);
+        assert_eq!(rims_held(0.0, 0.0), [false, false]);
     }
 
     /// A run of three feet on planar walls, the third from `(10, 10)` to `end`: the walls of
