@@ -1788,7 +1788,7 @@ fn a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below() {
 #[test]
 fn a_side_moved_beside_a_rim_on_both_sides_of_it_builds_wherever_the_seam_lies() {
     let end = Frame::new(
-        Point3::new(21.2 + 0.45 * 20.0, -10.0, 8.0 - 20.0),
+        Point3::new(21.2 + 0.45 * 20.0, 30.0, 8.0 - 20.0),
         Vec3::new(1.0, 0.0, 0.45),
         Vec3::new(-0.45, 0.0, 1.0),
     )
