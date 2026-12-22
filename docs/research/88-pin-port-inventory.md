@@ -143417,3 +143417,22 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   A slab that is refused its move owes `PinRetry` and leaves the moved faces to answer, as its other steps do.
 - retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
   beside its edges' ends (`// perf:` at the site).
+
+
+## PF6719 as built (12-22): the sampled search starts on the faces' own sides
+
+Two equal ring tori (tube 0.05 or 0.1, the rounds of a ball 14.2 on two faces of a cube) whose windows both start at the
+points where the tubes touch answered no curve at all under Sample, and named nothing: the certified trace refused, and the
+search after it (`settled` with `search`) solved from the middles of the pairs only. The pin on the same pair, both of its
+intersectors and both orders, finds two curves, 0.390588 long at 0.05 and 0.789329 at 0.1.
+
+- `Survey::rim_starts`: the pin's start points on the extents' own sides (`find_boundary_start_points_under`), taken out of
+  `leaf_seeds`, now also seed the march of that search before any pair is solved from its middles, the pin's order.
+- A sampled arc that leaves a window where no start was found ends there, as the pin's trace ends where it leaves the domain.
+  Under Prove the survey has a seed at every crossing of a rim, and such a walk is refused as before.
+- A search that landed on a start and came back with no curve, node or touch is a refusal (`Unresolved`), not an empty answer.
+  One that landed on none stays an answer owing `Owed::InteriorStart`, which the Boolean records on the edges nearest the pair.
+  Refusing that too was tried and lost five sweeps that build right (`sweep_stadium`, `sweep_joined`, `sweep_any_curve`,
+  `sweep_on_its_edge`): there the pair truly has no curve but the one along its side.
+- At 0.05 the two curves are found, their ends beside the node within a stated 3.5e-5; at 0.1 the march stalls at its start and
+  the pair is refused. Tests: `scx-ssi/tests/ring_corner.rs`.
