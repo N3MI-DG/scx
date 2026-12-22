@@ -299,8 +299,9 @@ pub enum SetbackWhy {
     AskedSetback,
     /// Rounds of both convexities meet.
     MixedConvexity,
-    /// The round ends between two side edges that no end face and no plane hold together: both
-    /// lean off the plane square to the edge and at least one is a curve (row `PF6777`).
+    /// No end surface could be established for the two side edges the round ends between: both
+    /// lean off the plane square to the edge, at least one is a curve, and no end face's surface
+    /// was found to hold the other's (row `PF6777`). It does not prove that none exists.
     NoEndSurface,
     /// The end face does not cut both rails: the round's end needs a cap.
     CapNeedsFill,
@@ -338,9 +339,7 @@ impl fmt::Display for SetbackWhy {
             Self::Crowded => "the vertex has more edges than the closed form takes",
             Self::AskedSetback => "a setback was asked at the corner",
             Self::MixedConvexity => "rounds of both convexities meet",
-            Self::NoEndSurface => {
-                "no end face or plane holds both side edges the round ends between"
-            }
+            Self::NoEndSurface => "could not establish an end surface for these side edges",
             Self::CapNeedsFill => "the end face does not cut both rails",
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",

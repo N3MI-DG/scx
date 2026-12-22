@@ -393,6 +393,9 @@ pub(crate) fn end_hold(
 ///
 /// Not where an edge between the end faces runs out on the round's side of both supports: there
 /// the faces themselves cross the round's section and may close it.
+/// That is read from the edge's direction at `v` alone: one that leaves along a support and
+/// then curves under the round is not seen, so this says no surface was found, not that there
+/// is none.
 fn unheld(
     body: &Brep,
     (v, e): (VertexId, EdgeId),
