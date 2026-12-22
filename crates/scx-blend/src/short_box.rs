@@ -275,9 +275,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::{Stretch, clear_of, short_of, stretches};
-    use scx_curve::{Curve, Line};
+    use scx_curve::{Circle, Curve, Line};
     use scx_num::extent1d::Extent1d;
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -385,6 +386,88 @@ mod tests {
         assert_eq!(cut(far, far, far + 2.0 * step), Some(far + step));
         for base in [0.0, far, -far] {
             assert_eq!(cut(base, base + 1.0, base + 2.0), Some(base + 1.5));
+        }
+    }
+
+    /// Where a curve is at a parameter.
+    type At = fn(f64) -> [f64; 2];
+
+    /// [`flat`] with its origin at `o`.
+    fn flat_at(o: Point3) -> Frame {
+        Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()
+    }
+
+    /// t2's 1222hG: a line from the frame's origin, its foot from 0.000017 along it, crosses a run
+    /// that ends at 0.000018. At 2^37, where a coordinate's step is 2^-15, the foot's start written
+    /// in the part's coordinates is 0.0000305 from the origin, and the run passed for clear of it.
+    #[test]
+    fn a_foot_far_out_is_covered_where_it_is() {
+        let far = scx_num::fmath::powi(2.0, 37);
+        for base in [0.0, far, -far] {
+            let o = Point3::new(base, 0.0, 0.0);
+            let l = Curve::Line(Line::new(o, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+            let on = Extent1d::new(0.000_017, 2.0).unwrap();
+            let foot = stretches(&l, on, &flat_at(o)).unwrap();
+            let run = rect([-4.0, 0.000_018], [-2.0, 2.0]);
+            assert!(!clear_of(&run, &foot, TOL), "at {base}");
+            let region = rect([-4.0, 4.0], [-2.0, 2.0]);
+            let end = [Segment::line(
+                Point2::new(0.000_018, -1.0),
+                Point2::new(0.000_018, 1.0),
+            )];
+            let cut = short_of(&region, &end, &foot, Vec2::new(1.0, 0.0), TOL);
+            assert!(cut.is_none(), "at {base}: {cut:?}");
+            // and a run that ends well short of it is clear, or cut half way
+            let clear = rect([-4.0, -1.0], [-2.0, 2.0]);
+            assert!(clear_of(&clear, &foot, TOL), "at {base}");
+            let end = [Segment::line(
+                Point2::new(-1.0, -1.0),
+                Point2::new(-1.0, 1.0),
+            )];
+            let cut = short_of(&region, &end, &foot, Vec2::new(1.0, 0.0), TOL).unwrap();
+            let reach = cut.iter().map(|s| s.start().x).fold(-4.0, f64::max);
+            assert!((reach + 0.499_991_5).abs() < 1e-9, "at {base}: {reach}");
+        }
+    }
+
+    /// Each end of each stretch holds the curve's own point there: a circle's about its centre
+    /// (known without the centre's coordinates), and a net's far out, whose points are exact in
+    /// the part's coordinates and its places between them are not.
+    #[test]
+    fn a_curved_foot_far_out_is_covered_where_it_is() {
+        let far = scx_num::fmath::powi(2.0, 37);
+        for base in [0.0, far, -far] {
+            let o = Point3::new(base, base, 0.0);
+            let circle = Circle::new(flat_at(o), Length::from_mm(1.0), Sense::Forward).unwrap();
+            let net = NurbsCurve::<3>::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[base, base, 0.0], [base + 1.0, base + 3.0, 0.0]],
+                None,
+            )
+            .unwrap();
+            // over so short a range that the bend adds nothing to speak of
+            let end = 1e-3;
+            let feet: [(Curve, At); 2] = [
+                (Curve::Circle(circle), |t| {
+                    [scx_num::fmath::cos(t), scx_num::fmath::sin(t)]
+                }),
+                (Curve::Nurbs(std::sync::Arc::new(net)), |t| [t, 3.0 * t]),
+            ];
+            for (curve, at) in feet {
+                let on = Extent1d::new(0.0, end).unwrap();
+                let foot = stretches(&curve, on, &flat_at(o)).unwrap();
+                for (i, s) in foot.iter().enumerate() {
+                    for (k, p) in s.points.iter().enumerate() {
+                        let [x, y] = at(end * (i + k) as f64 / foot.len() as f64);
+                        let off = p.distance(Point2::new(x, y));
+                        assert!(
+                            off <= s.radius + 1e-14,
+                            "at {base}: {off} past {}",
+                            s.radius
+                        );
+                    }
+                }
+            }
         }
     }
 }

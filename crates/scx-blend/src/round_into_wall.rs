@@ -3078,7 +3078,7 @@ mod tests {
     fn a_search_along_an_edge_ends_at_a_stop_and_charges_a_spent_one() {
         let (body, long) = long_edge();
         let doc = Document::default();
-        let search = |cx: &mut scx_brep::op::Cx<'_>| {
+        let search = |cx: &mut Cx<'_>| {
             let [lo, hi] = [Point2::new(-5.0, -5.0), Point2::new(5.0, 5.0)];
             let over = Over::Box([lo, hi]);
             lowest_pick(&body, [long].iter(), &Frame::WORLD, over, 1e-5, cx)
