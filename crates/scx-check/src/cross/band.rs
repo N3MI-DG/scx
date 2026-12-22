@@ -359,16 +359,19 @@
 //! decides it, the dropped runs' asks beside the joint do not). Decided at each count from
 //! the pieces before anything is asked, never after a refusal.
 //!
-//! **Resting corners** (row `PF6737`: the hull of two circles). Two ruled panels along a rim that
-//! comes to rest at its end hold their corner's control point twice there, so both charts have
-//! a zero partial at the edge's end vertex and at no other point ([`super::corner::rests_at`],
-//! read exactly from the nets). Every count then proves every pair but those of the piece at
-//! that corner. The band is kept with that run dropped, as at a net's collapsed side, the finest
-//! count's; the run is left to the asks. Thrown away instead, the pair was asked whole, and
-//! the intersector's edge solves swept the joint's whole length box by box at the resolution:
-//! work that grows with the joint's length over the resolution, and that ended early only where
-//! a box at the corner happened to be refused, which rounding decides (an oloid in place ended
-//! in 17 s, the same one scaled by 25.4 or turned not in 30 minutes).
+//! **Resting corners** (row `PF6737`: the hull of two circles). A net that holds a corner's
+//! control point again beside it has a zero partial there ([`super::corner::rests_at`], read
+//! exactly from the net), and no count may prove the pieces at that corner. Where both faces
+//! rest so at an end of the edge, a band that only its end pieces fail is kept with that run
+//! dropped, as at a net's collapsed side, the finest count's; the run is left to the asks. The
+//! test says nothing of the rest of the edge: two patches `(u^2, v, 0)` and `(0, v, u^2)` rest
+//! along the whole of the edge they share. It only lets the failing-end search run, and every
+//! pair of the pieces kept is proved as anywhere else. On the oloid, whose panels rest at one
+//! corner, every count failed at the piece there alone. Thrown away instead, the pair was asked
+//! whole, and the intersector's edge solves swept the joint's whole length box by box at the
+//! resolution: work that grows with the joint's length over the resolution, and that ended early
+//! only where a box at the corner happened to be refused, which rounding decides (an oloid in
+//! place ended in 17 s, the same one scaled by 25.4 or turned not in 30 minutes).
 //!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
@@ -1767,8 +1770,8 @@ fn band_of(
                         let cusp =
                             || smooth && faces.iter().all(|f| super::corner::collapsed_at(*f, v));
                         // Both charts stand still there (row `PF6737`; module doc, "Resting
-                        // corners"): only the pieces at the corner fail, and the pair asked
-                        // whole sweeps the joint.
+                        // corners"): the pieces at the corner may fail at every count, and the
+                        // pair asked whole can sweep the joint.
                         let rests = || {
                             faces
                                 .iter()

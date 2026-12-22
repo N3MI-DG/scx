@@ -144283,7 +144283,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   whole. The intersector's edge solves then swept the joint box by box at the resolution, work that grows with the joint's length
   over the resolution. It ended early only where a box at the corner was refused, which rounding decides.
 - **Now:** at a corner whose control point both nets hold twice (`corner::rests_at`, exact, so the same wherever the body
-  lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks.
+  lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks. The test reads the
+  corner only: a pair may also rest along the whole shared edge, and the pieces kept are proved either way.
 - **A stop:** one pair of faces spends at most `PAIR_WORK` (2^24) units, whatever the check's budget. Past it the pair is
   `Why::Ceiling` (row PF6377; `Why::Exhausted` before it), its faces named, and the other pairs are checked.
 - Pin: none to compare; its check asks no pair of faces.
