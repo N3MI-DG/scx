@@ -147089,6 +147089,7 @@ sampled: none. retries: none. pin-shape: none.
   bodies, `an_order_wrong_by_an_estimated_lens_is_undecided` (the finish's two causes, the contract with and without the note, Full) and
   `a_note_from_another_edge_decides_no_order`; scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
 - sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.
+
 ## PF6645 as built (2026-12-22): a chamfer past a rod's end, in a thin lens
 
 Extends the one decision of "PF6253 as built, slice 1" (`scx_boolean::own_crossing::OwnCrossings`).

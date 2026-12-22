@@ -256,9 +256,13 @@ impl OwnCrossings {
         self.rims.get(&(side, e)).is_some_and(|x| x.contains(&f))
     }
 
-    /// Whether no seam is apart from any wall.
+    /// Whether nothing is apart: no seam or chamfer's edge from a wall, no corner, and no rim from
+    /// what is past the other wall's.
     pub(crate) fn is_empty(&self) -> bool {
         self.edges.is_empty()
+            && self.vertices.is_empty()
+            && self.rims.is_empty()
+            && self.tips.is_empty()
     }
 
     /// Whether the seam `e` of `side` is apart from one of `faces`, faces of the other side:
@@ -410,13 +414,28 @@ fn past<'a>(body: &'a Brep, e: Edge<'_>, f: FaceId) -> Vec<Face<'a>> {
         .collect()
 }
 
-/// The heights the face `g`, a cone or a round (a torus) about the axis of `own` to `slack`,
-/// takes along the unit vector `z` from `o`; `None` for any other.
-fn heights(g: Face<'_>, own: &Cylinder, (o, z): (Point3, Vec3), slack: f64) -> Option<[f64; 2]> {
-    let uv = g.uv_box()?;
+/// Whether the face `g`, a cone or a round (a torus) about the axis of `own` to `slack`, leaves
+/// the level `at` (a point on that axis's plane there, and the unit vector of the axis on the side
+/// it leaves to) for good: one end of its `v` range is at the level, no other `v` of it is, and its
+/// other end is more than `reach` past it.
+///
+/// Its points at the level are then one circle about the axis, the one its rim there lies on, or
+/// a part of it. A round that turns back to the level (half a tube's lip, whose outer and inner rims
+/// are both at it) meets it in a second circle, which that rim says nothing of.
+fn leaves_level(
+    g: Face<'_>,
+    own: &Cylinder,
+    (at, up): (Point3, Vec3),
+    reach: f64,
+    slack: f64,
+) -> bool {
+    let Some(uv) = g.uv_box() else {
+        return false;
+    };
     let (lo, hi) = (uv.min().y, uv.max().y);
-    let (frame, size, along) = match g.surface() {
-        Surface::Cone(c) => (c.frame(), c.radius().mm(), [lo, hi]),
+    // the heights in the surface's own frame: of both ends, and the lowest and highest
+    let (frame, size, ends, most) = match g.surface() {
+        Surface::Cone(c) => (c.frame(), c.radius().mm(), [lo, hi], [lo, hi]),
         Surface::Torus(t) => {
             let r = t.minor().mm();
             // whether the arc passes the angle `v`
@@ -424,17 +443,20 @@ fn heights(g: Face<'_>, own: &Cylinder, (o, z): (Point3, Vec3), slack: f64) -> O
             let [p, q] = [lo, hi].map(|v| r * fmath::sin(v));
             let least = if holds(-FRAC_PI_2) { -r } else { p.min(q) };
             let most = if holds(FRAC_PI_2) { r } else { p.max(q) };
-            (t.frame(), t.major().mm() + r, [least, most])
+            (t.frame(), t.major().mm() + r, [p, q], [least, most])
         }
-        _ => return None,
+        _ => return false,
     };
-    let (w, zg) = (frame.origin() - o, frame.z().as_vec());
-    if zg.cross(z).length() * size > slack || off(own, own.frame().origin(), frame.origin()) > slack
+    let (w, z) = (frame.origin() - at, frame.z().as_vec());
+    if z.cross(up).length() * size > slack || off(own, own.frame().origin(), frame.origin()) > slack
     {
-        return None;
+        return false;
     }
-    let [p, q] = along.map(|h| w.dot(z) + h * zg.dot(z));
-    Some([p.min(q), p.max(q)])
+    let past = |h: f64| w.dot(up) + h * z.dot(up);
+    let [p, q] = ends.map(past);
+    let [x, y] = most.map(past);
+    // the lowest of all is that end and nothing below it, so the other end is the only way back
+    p.min(q).abs() <= slack && x.min(y) >= p.min(q) && p.max(q) > reach
 }
 
 /// The faces of `body` on the cylinder `wall`, where each is a whole rectangle of its chart
@@ -711,13 +733,8 @@ impl<'a> Walls<'a> {
                     return None;
                 }
                 for g in &p.faces {
-                    let [low, high] = heights(*g, axis, (o, z), self.slack)?;
-                    let past = if up {
-                        low >= p.level - self.slack
-                    } else {
-                        high <= p.level + self.slack
-                    };
-                    if !past {
+                    let from = (o + z * p.level, if up { z } else { -z });
+                    if !leaves_level(*g, axis, from, self.reach, self.slack) {
                         return None;
                     }
                 }
