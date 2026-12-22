@@ -111,7 +111,7 @@ use scx_num::trig::Trig;
 use super::FitError;
 use super::along::{dot, least_squares_along, unit};
 use crate::deviation::{SpanDistance, distance_by_span, distance_floor};
-use crate::{Approach, KnotVector, MAX_DEGREE, NurbsCurve};
+use crate::{Approach, KnotVector, MAX_DEGREE, NurbsCurve, NurbsError};
 
 /// The most control points a fit may have: the search stops ([`Ended::Cap`]) rather than add
 /// a knot past it. The pin's `most`, as its caller passes it.
@@ -147,6 +147,14 @@ pub trait CurveFn<const D: usize> {
     /// The curve as a B-spline, when it is one, for FT1's Bezier-hull bound.
     fn as_nurbs(&self) -> Option<&NurbsCurve<D>> {
         None
+    }
+
+    /// The range each coordinate is known to keep to, where the fit must keep to it too: each
+    /// round's control points are held to it, and so is the whole fit (it lies in their hull).
+    /// The round is certified as held. The curve lies there, so what is held back is the fit's
+    /// own error, which falls as the spans are halved.
+    fn keeps_to(&self) -> [Option<Extent1d>; D] {
+        [None; D]
     }
 }
 
@@ -779,6 +787,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
         }
         let fit = least_squares_along(&knots, &data, &params, start, end)?;
         let curve = fit.spline.into_curve().map_err(FitError::from)?;
+        let curve = kept_to(curve, &source.keeps_to()).map_err(FitError::from)?;
         fits += 1;
         let points = curve.points();
         let held = |reach: Option<f64>, from: Option<&[f64; D]>, to: Option<&[f64; D]>, t| {
@@ -852,6 +861,35 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
             }
         }
     }
+}
+
+/// `curve` with its control points held to `ranges` ([`CurveFn::keeps_to`]); itself, bit for
+/// bit, where they lie there.
+fn kept_to<const D: usize>(
+    curve: NurbsCurve<D>,
+    ranges: &[Option<Extent1d>; D],
+) -> Result<NurbsCurve<D>, NurbsError> {
+    let out = |x: f64, r: &Option<Extent1d>| r.is_some_and(|r| x < r.min() || x > r.max());
+    if !curve
+        .points()
+        .iter()
+        .any(|p| p.iter().zip(ranges).any(|(&x, r)| out(x, r)))
+    {
+        return Ok(curve);
+    }
+    let mut points = curve.points().to_vec();
+    for p in &mut points {
+        for (x, r) in p.iter_mut().zip(ranges) {
+            if let Some(r) = r {
+                *x = x.clamp(r.min(), r.max());
+            }
+        }
+    }
+    NurbsCurve::new(
+        curve.knot_vector().clone(),
+        points,
+        curve.weights().map(<[f64]>::to_vec),
+    )
 }
 
 /// The breaks with the span `at` halved, and their samples; or why the search ends there
