@@ -279,7 +279,8 @@
 //! coordinates after the joint is taken out. Try the cylinder axis as well
 //! ([`apart_along_axis`]). A gap greater than the reach times the length
 //! of the axis vector proves the same separation. The projected hulls
-//! of a piece of the net are read only once for this pair.
+//! of a piece of the net are read only once for this pair. Beside a cone a net is tried
+//! against the planes through its axis at the ask's ends ([`apart_across_meridian`]).
 //!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
@@ -2456,6 +2457,13 @@ fn pair<'n, 'b: 'n>(
                     Ok(false) => {}
                     Err(h) => return halt(h, open, out),
                 }
+                // perf: the net's clipped hulls once more for each ask left between a net and
+                // a cone (row PF1992)
+                match apart_across_meridian([sa, sb], [ea, eb], reach, budget, stop) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(h) => return halt(h, open, out),
+                }
             }
             // The crease proof where it was not tried before the strips (above).
             if !creased {
@@ -3012,6 +3020,83 @@ fn apart_along_axis(
         range
     };
     Ok(range.is_some_and(|p| p.is_finite() && (p - wall).lo.max((wall - p).lo) > margin))
+}
+
+/// A cone and a net that meet smoothly along a ruling lie either side of the plane through it
+/// and the cone's axis: a chamfer's cone beside the piece its section carries on into (row
+/// PF1992). With the band between them cut out their boxes still overlap where the ruling runs
+/// across the axes, and the net touches the whole cone along the ruling's continuation, which
+/// the intersector cannot settle. So each end of the cone's `u` range is tried as a separating
+/// plane: over at most half a turn from it the cone lies on one side of the plane through the
+/// axis there, and the net is apart where its hulls lie more than `reach` on the other.
+/// The hulls are read as [`apart_along_axis`] reads them.
+fn apart_across_meridian(
+    [a, b]: [&Surface; 2],
+    [ea, eb]: [Extent2d; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let (n, c, s, t) = match (a, b) {
+        (Surface::Nurbs(n), Surface::Cone(c)) => (n, c, ea, eb),
+        (Surface::Cone(c), Surface::Nurbs(n)) => (n, c, eb, ea),
+        _ => return Ok(false),
+    };
+    let domain = n.domain();
+    if !domain.contains_point(s.min(), 0.)
+        || !domain.contains_point(s.max(), 0.)
+        || n.period(ParamAxis::U).is_some()
+        || n.period(ParamAxis::V).is_some()
+    {
+        return Ok(false);
+    }
+    // the nappe the frame's circle is on: past the apex the cone is on the other side
+    let radii = [t.y_min(), t.y_max()].map(|v| c.radius().mm() + c.slope() * v);
+    if !radii.iter().all(|r| r.is_finite() && *r >= 0.) {
+        return Ok(false);
+    }
+    let f = c.frame();
+    let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
+    // the unit radial direction at `u`, read on the wider end's circle, and the one a quarter
+    // turn on
+    let wide = if radii[0] >= radii[1] {
+        t.y_min()
+    } else {
+        t.y_max()
+    };
+    let at = |u: f64| {
+        let p = c.point(Point2::new(u, wide)) - f.origin();
+        let (cs, sn) = (p.dot(x), p.dot(y));
+        let l = fmath::hypot(cs, sn);
+        (l > 0.).then(|| (x * (cs / l) + y * (sn / l), y * (cs / l) - x * (sn / l)))
+    };
+    let (Some((r0, d0)), Some((r1, d1))) = (at(t.x_min()), at(t.x_max())) else {
+        return Ok(false);
+    };
+    // at most half a turn: the far end no further round than opposite the near one
+    if t.x_length() > 0.5 || r1.dot(d0) < 0. || r0.dot(d1) > 0. {
+        return Ok(false);
+    }
+    // rounding: a direction and a frame each unit and square to a few ulps, times the
+    // coordinates' size
+    let size = o.length()
+        + radii.iter().fold(0., |m: f64, r| m.max(*r))
+        + t.y_min().abs().max(t.y_max().abs());
+    let margin = reach + 64. * f64::EPSILON * size;
+    for (d, away) in [(d0, -1.), (d1, 1.)] {
+        let on = Ivl::from(o.x) * Ivl::from(d.x)
+            + Ivl::from(o.y) * Ivl::from(d.y)
+            + Ivl::from(o.z) * Ivl::from(d.z);
+        if let Some(p) = axial_range(n, s, d, budget, stop)? {
+            let q = p - on;
+            // the cone's side of the first end's plane is `d0`'s, of the last end's `-d1`'s
+            let gap = if away < 0. { -q.hi } else { q.lo };
+            if q.is_finite() && gap > margin {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Enclose every clipped patch, or decline the proof if any hull is missing.
@@ -6940,6 +7025,45 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// A piece of a cone's net beside another piece of the cone (row PF1992), their boxes
+    /// overlapping: apart across the plane through the axis at the cone's near end by more
+    /// than the reach and no further, from either side and in either order; not where the net
+    /// reaches that plane, nor beside more than half a turn of the cone.
+    #[test]
+    fn a_net_and_a_cone_part_across_a_plane_through_the_axis() {
+        use scx_num::frame::Sense;
+        let frame = Frame::new(
+            Point3::new(3., -2., 1.),
+            Vec3::new(1., 2., 2.),
+            Vec3::new(2., 1., -2.),
+        )
+        .unwrap_or_else(|| panic!("frame"));
+        let c = scx_surface::Cone::new(frame, Length::from_mm(5.), 0.7, Sense::Forward)
+            .unwrap_or_else(|_| panic!("cone"));
+        let cone = Surface::Cone(c);
+        let bx = |lo, hi| Extent2d::from_bounds(lo, 0., hi, 8.).unwrap_or_else(|| panic!("box"));
+        let net = Surface::Nurbs(Arc::new(
+            c.to_nurbs(&bx(0., 1.)).unwrap_or_else(|_| panic!("net")),
+        ));
+        let stop = Stop::new();
+        let apart = |a: &Surface, b: &Surface, x, y, reach| {
+            apart_across_meridian([a, b], [x, y], reach, &mut Budget::unlimited(), &stop)
+                .unwrap_or_else(|_| panic!("halt"))
+        };
+        // a hundredth of `u` apart: about 0.06 rad round the narrow end's circle of 5
+        for (n, k) in [
+            (bx(0.05, 0.29), bx(0.3, 0.6)),
+            (bx(0.61, 0.8), bx(0.3, 0.6)),
+        ] {
+            assert!(!boxes_apart(net.box_over(n), cone.box_over(k), 0.));
+            assert!(apart(&net, &cone, n, k, 1e-5));
+            assert!(apart(&cone, &net, k, n, 0.2));
+            assert!(!apart(&net, &cone, n, k, 0.4));
+        }
+        assert!(!apart(&net, &cone, bx(0.05, 0.3), bx(0.3, 0.6), 0.));
+        assert!(!apart(&net, &cone, bx(0.05, 0.19), bx(0.2, 0.9), 0.));
     }
 
     /// Row PF4980: the asks keep each piece's image and spent reading by its box's bits, so

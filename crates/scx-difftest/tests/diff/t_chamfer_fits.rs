@@ -321,3 +321,24 @@ fn a_ridge_blend_passing_over_its_end_face_names_the_ball_that_ends_on_it() {
         assert!((named - 0.656_67).abs() < 1e-5, "round {size}: {named}");
     }
 }
+
+/// The root of a boss leaning 20 degrees on a plate, its bottom disc lifting off the plate
+/// along a chord (edges 5 and 6, from the chord's one end to its other), chamfered a little:
+/// the rails run on past the chord's ends and meet the disc's rim, which leaves the root at a
+/// shallow angle. Both sizes build a solid of one face more. The volumes are scx's own, held
+/// so that a change is seen (row PF1992: the root of distances held along the faces is
+/// another volume, to be derived there).
+#[test]
+fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
+    let o = opened(
+        "kernel_cases/fillets/cov-junction-boss-tilt-20-root-round.bodies.json.gz",
+        "b12",
+    );
+    for (d, volume_now) in [(0.05, 38_601.142_585_968_9), (0.1, 38_601.216_855_639_9)] {
+        let b = blended(&o, &[5, 6], "chamfer", d).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert!(solid(&b), "{d}");
+        assert_eq!(b.faces().count(), 10, "{d}");
+        let v = volume(&b);
+        assert!((v - volume_now).abs() < 1e-5, "{d}: {v:.12}");
+    }
+}
