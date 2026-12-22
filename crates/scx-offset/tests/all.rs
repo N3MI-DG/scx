@@ -97,6 +97,7 @@ mod overhang;
 mod passes_with_ball;
 mod pf87_shells;
 mod pf88_named;
+mod pin_c16_shells;
 mod pin_fix_pf44;
 mod pin_fix_pf756;
 mod pin_fix_pf885;

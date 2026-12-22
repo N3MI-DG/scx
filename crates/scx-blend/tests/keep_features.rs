@@ -254,6 +254,21 @@ fn the_boss_in_the_band_is_kept() {
     assert_eq!(n, 9);
 }
 
+/// The pin's `the_boss_under_the_block_in_the_band_is_kept` (#33974, solidcore#3741): the boss
+/// in the band mirrored under the block, whose bottom face's plane normal may point into it.
+#[test]
+fn the_boss_under_the_block_in_the_band_is_kept() {
+    let body = with(&cylinder([20.0, 4.0, -5.0], UP, 2.0, 5.0), BooleanOp::Union);
+    let e = pick(&body, [20.0, 0.0, 0.0]);
+    let out = round(&body, vec![e], 8.0).unwrap().done.body;
+    sound(&out);
+    assert_near_closed_form(
+        volume_of(&out),
+        featured_rounded(true, 8.0) + column_under_footprint(),
+    );
+    assert_eq!(out.faces().count(), 9);
+}
+
 #[test]
 fn the_hole_in_the_band_is_kept() {
     let (v, n) = rounded(&cylinder_hole(), 8.0).unwrap();
