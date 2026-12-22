@@ -245,7 +245,7 @@ fn a_creased_edge_read_for_rounding_it_shows_its_sides() {
 
 /// A fold just past what the chamfer resolves, `ABOVE` (the bound at 0.3 is
 /// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, and the chamfer is
-/// refused at the corner on it, as a sharp side edge's is.
+/// refused at the joint beside it.
 #[test]
 fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
     const ABOVE: f64 = 4e-5;
@@ -255,9 +255,12 @@ fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.3))),
         section: Section::Chord,
     }];
-    // today's answer: the Join across the sharp side edge now finds the link whose rail crosses
-    // it (row PF6129; it was refused `JoinUncrossed`), and its section's end is at no rail's end,
-    // refused for its own row; this test holds that the fold past the bound is not read smooth
+    // today's answer: the Join across the sharp side edge finds the link whose rail crosses it
+    // (row PF6129; it was refused `JoinUncrossed`). The link round the arc then runs on 0.0125
+    // past its own end to that section, where its wall, the arc's cylinder run on, has curved
+    // back: its rail on the floor ends 0.0125^2 / (2 * 1.5) * (1.8 / 1.5) = 6.2e-5 off the
+    // other link's, more than the round's tolerance, and the rib between them is refused. This
+    // test holds that the fold past the bound is not read smooth
     let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
     assert!(matches!(err, InsertError::Rib { .. }), "{err:?}");
 }
