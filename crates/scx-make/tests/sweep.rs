@@ -8964,101 +8964,273 @@ fn a_bend_capped_at_one_end_turns_in_place_wherever_the_step_is_under_the_zone()
     }
 }
 
-/// The 6 x 6 square reaching `e` past the axis of a bend of `radius` turning `theta` between
-/// two stretches of 10, swept, and the truth: the near side's sector and the stretches, less the
-/// kite both stretches cover past the axis (sides `e` and `e tan(theta / 2)`),
-/// `6 (theta 6^2 / 2 + 20 (6 + e) - e^2 tan(theta / 2))`.
-fn square_between_stretches(
+/// `section` swept along two legs, `legs` long, and the bend of `radius` turning `theta` between
+/// them, toward the section's `+x`; its axis lies at `x = radius`.
+fn bend_between_legs(
+    section: &Region,
     radius: f64,
     theta: f64,
-    e: f64,
-) -> (Result<scx_make::Made<SweepFaces>, MakeError>, f64) {
-    let (a, b) = (radius - 6.0, radius + e);
-    let sq = polygon(&[[a, -3.0], [b, -3.0], [b, 3.0], [a, 3.0]]);
+    legs: [f64; 2],
+) -> Result<scx_make::Made<SweepFaces>, MakeError> {
     let (s, c) = fmath::sin_cos(theta);
-    let end = p3(radius - radius * c, 0.0, 10.0 + radius * s);
+    let foot = p3(0.0, 0.0, legs[0]);
+    let end = p3(radius - radius * c, 0.0, legs[0] + radius * s);
     let pieces = [
-        line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
+        line(Point3::ORIGIN, foot),
         Piece::Arc {
-            centre: p3(radius, 0.0, 10.0),
+            centre: p3(radius, 0.0, legs[0]),
             axis: unit(0.0, 1.0, 0.0),
-            start: p3(0.0, 0.0, 10.0),
+            start: foot,
             angle: theta,
         },
-        line(end, p3(end.x + 10.0 * s, 0.0, end.z + 10.0 * c)),
+        line(end, p3(end.x + legs[1] * s, 0.0, end.z + legs[1] * c)),
     ];
-    let made = sweep(
-        &region(&[sq]),
+    sweep(
+        section,
         &plain(),
         &path(&pieces),
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
-    );
-    let truth = 6.0 * (18.0 * theta + 20.0 * (6.0 + e) - e * e * fmath::tan(0.5 * theta));
-    (made, truth)
+    )
 }
 
-/// PF5372: past the axis of a bend between two stretches the stretches' walls stand
-/// `e (1 - cos theta)` apart at the bend's ends. Under the zone (1e-5) their union has no
-/// answer to the resolution: at radius 1000, 0.05 rad and `e = 3e-4` it was a body with two
-/// testkit violations, elsewhere a defect. Now every reach there is refused by one name, and
-/// from the zone on the body is the truth, clean, nothing removed.
+/// The volume swept round a bend of `theta` with legs of `legs` in all: the section's area over
+/// the legs, the sector of its part short of the axis (`near`, the integral of the distance to
+/// the axis), and the legs' overlap past the axis taken once (`far`, the same integral there).
+fn mitred_volume(area: f64, near: f64, far: f64, theta: f64, legs: f64) -> f64 {
+    area * legs + theta * near - 2.0 * fmath::tan(0.5 * theta) * far
+}
+
+/// `made`, a mitred bend: Full and testkit clean, nothing left out, of volume `truth`; what is
+/// wrong with it, if anything.
+fn mitred_fault(
+    made: Result<scx_make::Made<SweepFaces>, MakeError>,
+    truth: f64,
+    faces: usize,
+) -> Option<String> {
+    let m = match made {
+        Ok(m) => m,
+        Err(e) => return Some(format!("{e:?}")),
+    };
+    let full = scx_check::check(
+        &m.body,
+        &mut PlainCx::new().cx(&doc()),
+        scx_check::Scope::Full,
+    );
+    let clean = full.as_ref().is_ok_and(scx_check::Report::is_clean);
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    let volume = measure_to(&m.body, 1e-13).map(|v| v.volume);
+    let right = volume.as_ref().is_ok_and(|v| (v - truth).abs() <= 1e-9);
+    let n = m.body.faces().len();
+    (!(clean && bad.is_empty() && right && n == faces && m.body.removed().is_empty())).then(|| {
+        format!("clean {clean}, violations {bad:?}, volume {volume:?} vs {truth}, {n} faces")
+    })
+}
+
+/// Row `PF5371`: a profile reaching `e` past the axis of a bend between two straight legs. The
+/// legs cover what the bend sweeps past the axis, so they are mitred there: on the plane through
+/// the axis that halves the turn, over `e tan(theta / 2)`. A square from 6 short of the axis, and
+/// a pointed bar (rows `PF6903` and `PF6904`: a defect at a large radius, a cone not met at a
+/// small one), over radius, turn and reach. Every body is the truth (`mitred_volume`), clean, of
+/// the faces a user counts: the legs' and the bend's flat sides are one face each.
+///
+/// Before, the legs' walls were united where they run `e (1 - cos theta)` apart past the axis,
+/// which under the resolution was refused (row `PF5372`). Now only a mitre within the
+/// resolution, 1e-5 mm, is, by the same name, or the profile's edge turns in place there.
 #[test]
-fn a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name() {
-    for (radius, theta, near, clear) in [
-        (
-            1000.0,
-            0.05,
-            &[1.5e-4, 3e-4, 4.5e-4, 1e-3, 5e-3][..],
-            &[1e-2, 0.1][..],
-        ),
-        (
-            50.0,
-            0.05,
-            &[2e-5, 3e-4, 4.5e-4, 5e-3][..],
-            &[1e-2, 0.1][..],
-        ),
-        (
-            2.0,
-            0.2,
-            &[2e-5, 1e-4, 2e-4, 4.5e-4][..],
-            &[6e-4, 8e-4, 1e-2][..],
-        ),
-        (1000.0, 0.2, &[1.5e-4, 4.5e-4][..], &[6e-4, 1e-2][..]),
+fn a_bends_legs_are_mitred_past_its_axis() {
+    let reaches = [
+        1e-6, 1e-5, 2e-5, 4.5e-5, 1e-4, 2e-4, 4.5e-4, 1e-3, 1e-2, 0.1,
+    ];
+    let mut faults = Vec::new();
+    for (radius, theta) in [
+        (2.0, 0.05),
+        (50.0, 0.05),
+        (1000.0, 0.05),
+        (2.0, 0.2),
+        (1000.0, 0.2),
+        (2.0, 1.0),
+        (1000.0, 1.0),
+        (2.0, 2.0),
     ] {
-        for &e in near {
-            let what = format!("radius {radius}, theta {theta}, e = {e:e}");
-            let (made, _) = square_between_stretches(radius, theta, e);
-            let Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
-                piece,
-                reach,
-                apart,
-            })) = made
-            else {
-                panic!("{what}: {made:?}");
-            };
-            assert_eq!(piece, 1, "{what}");
-            assert!((reach - e).abs() < 1e-9, "{what}: {reach}");
-            let want = e * (1.0 - fmath::cos(theta));
-            assert!(
-                (apart - want).abs() < 1e-9 && apart <= 1e-5,
-                "{what}: {apart}"
-            );
-        }
-        for &e in clear {
-            let what = format!("radius {radius}, theta {theta}, e = {e:e}");
-            let (made, truth) = square_between_stretches(radius, theta, e);
-            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
-            assert_full(&m.body, &what);
-            let bad = violations(&m.body.edit(), Tolerance::default());
-            assert!(bad.is_empty(), "{what}: {bad:?}");
-            assert!(m.body.removed().is_empty(), "{what}");
-            let mass = measure_to(&m.body, 1e-13).unwrap();
-            assert!(
-                (mass.volume - truth).abs() <= 1e-9,
-                "{what}: {} vs {truth}",
-                mass.volume
-            );
+        let k = fmath::tan(0.5 * theta);
+        let beside = [0.9, 0.99, 1.01, 1.1].map(|f| f * 1e-5 / k);
+        for e in reaches.into_iter().chain(beside) {
+            let square = region(&[polygon(&[
+                [radius - 6.0, -3.0],
+                [radius + e, -3.0],
+                [radius + e, 3.0],
+                [radius - 6.0, 3.0],
+            ])]);
+            let pointed = region(&[polygon(&[
+                [radius - 6.0, -3.0],
+                [radius - 1.0, -3.0],
+                [radius + e, 0.0],
+                [radius - 1.0, 3.0],
+                [radius - 6.0, 3.0],
+            ])]);
+            let w = 6.0 / (1.0 + e);
+            for (name, section, area, near, far, faces) in [
+                ("square", &square, 6.0 * (6.0 + e), 108.0, 3.0 * e * e, 9),
+                (
+                    "pointed",
+                    &pointed,
+                    33.0 + 3.0 * e,
+                    105.0 + w * (0.5 * e + 1.0 / 3.0),
+                    w * e * e * e / 6.0,
+                    13,
+                ),
+            ] {
+                let what = format!("{name}, radius {radius}, theta {theta}, e {e:e}");
+                let made = bend_between_legs(section, radius, theta, [10.0, 10.0]);
+                if e.min(e * k) > 1e-5 {
+                    let truth = mitred_volume(area, near, far, theta, 20.0);
+                    if let Some(f) = mitred_fault(made, truth, faces) {
+                        faults.push(format!("{what}: {f}"));
+                    }
+                    continue;
+                }
+                match made {
+                    Ok(_) => {}
+                    Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
+                        piece: 1,
+                        reach,
+                        apart,
+                    })) if (reach - e).abs() < 1e-9 && (apart - e.min(e * k)).abs() < 1e-9 => {}
+                    Err(other) => faults.push(format!("{what}: {other:?}")),
+                }
+            }
         }
     }
+    assert!(
+        faults.is_empty(),
+        "{}:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+/// Row `PF5371`, the same rule on other sections and legs: a round bar, a hole short of the axis,
+/// legs of different lengths and legs hardly longer than the mitre.
+#[test]
+fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
+    let mut faults = Vec::new();
+    for (radius, theta, e) in [(8.0, 0.2, 1e-3), (2.0, 1.0, 1e-2), (1000.0, 0.05, 1.6e-2)] {
+        let k = fmath::tan(0.5 * theta);
+        // a round bar of radius 3, its far cap `e` high
+        let c = 3.0 - e;
+        let round = region(&[vec![Segment::circle(
+            Point2::new(radius - c, 0.0),
+            3.0,
+            Sense::Forward,
+        )]]);
+        let h = (9.0 - c * c).sqrt();
+        let far = 2.0 / 3.0 * h * h * h - c * (9.0 * fmath::atan2(h, c) - c * h);
+        let truth = mitred_volume(9.0 * PI, c * 9.0 * PI + far, far, theta, 20.0);
+        let made = bend_between_legs(&round, radius, theta, [10.0, 10.0]);
+        if let Some(f) = mitred_fault(made, truth, 5) {
+            faults.push(format!(
+                "round, radius {radius}, theta {theta}, e {e:e}: {f}"
+            ));
+        }
+        let outer = polygon(&[
+            [radius - 6.0, -3.0],
+            [radius + e, -3.0],
+            [radius + e, 3.0],
+            [radius - 6.0, 3.0],
+        ]);
+        // a square hole from 3 to `short` short of the axis, 2 high
+        for short in [1.0, 1e-3] {
+            let hole = polygon(&[
+                [radius - 3.0, -1.0],
+                [radius - 3.0, 1.0],
+                [radius - short, 1.0],
+                [radius - short, -1.0],
+            ]);
+            let area = 6.0 * (6.0 + e) - 2.0 * (3.0 - short);
+            let near = 108.0 - (9.0 - short * short);
+            let truth = mitred_volume(area, near, 3.0 * e * e, theta, 20.0);
+            let made =
+                bend_between_legs(&region(&[outer.clone(), hole]), radius, theta, [10.0, 10.0]);
+            // the hole's two sides square to the axis are one face each, the others three
+            if let Some(f) = mitred_fault(made, truth, 17) {
+                faults.push(format!(
+                    "hole {short} short, radius {radius}, theta {theta}, e {e:e}: {f}"
+                ));
+            }
+        }
+        let long = 1.01 * e * k + 2e-5;
+        for legs in [[10.0, 2.0], [long, 10.0], [long, long]] {
+            let made = bend_between_legs(&region(&[outer.clone()]), radius, theta, legs);
+            let truth = mitred_volume(
+                6.0 * (6.0 + e),
+                108.0,
+                3.0 * e * e,
+                theta,
+                legs[0] + legs[1],
+            );
+            if let Some(f) = mitred_fault(made, truth, 9) {
+                faults.push(format!(
+                    "legs {legs:?}, radius {radius}, theta {theta}, e {e:e}: {f}"
+                ));
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{}:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+/// Row `PF5371`: two bends turning opposite ways with one leg between, the square reaching `e`
+/// past both axes. The leg is parted between the two mitres; each bend adds its own sector and
+/// takes its own overlap once.
+#[test]
+fn a_leg_between_two_mitred_bends_is_parted_between_them() {
+    let (radius, theta, e) = (4.0, 0.2, 2e-3);
+    let (s, c) = fmath::sin_cos(theta);
+    let section = region(&[polygon(&[
+        [-radius - e, -3.0],
+        [radius + e, -3.0],
+        [radius + e, 3.0],
+        [-radius - e, 3.0],
+    ])]);
+    let a = p3(0.0, 0.0, 10.0);
+    let b = p3(radius - radius * c, 0.0, 10.0 + radius * s);
+    let d = p3(b.x + 5.0 * s, 0.0, b.z + 5.0 * c);
+    // the second bend's centre lies on the other side of the path
+    let other = p3(d.x - radius * c, 0.0, d.z + radius * s);
+    let end = p3(other.x + radius, 0.0, other.z);
+    let made = sweep(
+        &section,
+        &plain(),
+        &path(&[
+            line(Point3::ORIGIN, a),
+            Piece::Arc {
+                centre: p3(radius, 0.0, 10.0),
+                axis: unit(0.0, 1.0, 0.0),
+                start: a,
+                angle: theta,
+            },
+            line(b, d),
+            Piece::Arc {
+                centre: other,
+                axis: unit(0.0, -1.0, 0.0),
+                start: d,
+                angle: theta,
+            },
+            line(end, p3(end.x, 0.0, end.z + 10.0)),
+        ]),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let width = 2.0 * radius + e;
+    let area = 6.0 * (2.0 * (radius + e));
+    let (near, far) = (3.0 * width * width, 3.0 * e * e);
+    let truth = mitred_volume(area, 2.0 * near, 2.0 * far, theta, 25.0);
+    // the two caps, the two flat sides, and on each side of the path three legs and one bend
+    let fault = mitred_fault(made, truth, 12);
+    assert!(fault.is_none(), "{fault:?}");
 }

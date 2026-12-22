@@ -2451,13 +2451,13 @@ fn placed_hull(loops: &[Lp], place: &Place) -> Result<Vec<Point3>, MakeError> {
 /// counter-clockwise-first end from the centre, at angle `a0`) over `sweep`, the radius
 /// the mean of its ends' distances; `sense` the segment's.
 #[derive(Debug, Clone, Copy)]
-struct Arc2 {
-    centre: Point2,
-    radius: f64,
+pub(super) struct Arc2 {
+    pub(super) centre: Point2,
+    pub(super) radius: f64,
     from: (f64, f64),
-    a0: f64,
-    sweep: f64,
-    sense: Sense,
+    pub(super) a0: f64,
+    pub(super) sweep: f64,
+    pub(super) sense: Sense,
 }
 
 impl Arc2 {
@@ -2491,7 +2491,7 @@ impl Arc2 {
     }
 }
 
-fn arc2(s: &Segment) -> Option<Arc2> {
+pub(super) fn arc2(s: &Segment) -> Option<Arc2> {
     match *s {
         Segment::Arc {
             centre,
@@ -2529,7 +2529,7 @@ fn arc2(s: &Segment) -> Option<Arc2> {
 
 /// Whether the direction at angle `phi` lies strictly inside the counter-clockwise arc from
 /// angle `a0` over `sweep`.
-fn within(phi: f64, a0: f64, sweep: f64) -> bool {
+pub(super) fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     let off = (phi - a0).rem_euclid(TAU);
     off > 0.0 && off < sweep
 }
