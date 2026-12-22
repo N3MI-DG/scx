@@ -686,6 +686,12 @@ fn covering(face: scx_brep::Face<'_>, (across, high): Row, rails: &[EdgeId]) -> 
 /// How often a uv curve's range is halved before it counts as not proved ([`covering`]).
 const HALVINGS: u32 = 12;
 
+/// How often the piece next to an end is halved until the curve is seen to leave the row there
+/// ([`leaves`]). The enclosure of its change narrows with the piece, but from the width of the
+/// curve's last span down, which may be a small part of a traced section: at a round of 18 on the
+/// cone of row PF6586 it takes 14. Each step costs a few evaluations.
+const END_HALVINGS: u32 = 30;
+
 /// The coordinate `axis` of `c` over `t` and its change there, enclosed.
 fn coordinate(c: &Curve2, t: Extent1d, axis: usize) -> (Ivl, Ivl) {
     let jet = c.jet_over::<Ivl, 1>(Ivl::new(t.min(), t.max()), Approach::Above);
@@ -731,7 +737,7 @@ fn leaves(c: &Curve2, t: Extent1d, axis: usize, on: Ivl) -> bool {
     };
     // `half` with its end at `t`'s own end, `first` where that is its start
     let from_end = |mut half: Extent1d, first: bool| {
-        for _ in 0..HALVINGS {
+        for _ in 0..END_HALVINGS {
             if misses(c, half, axis, on, HALVINGS - 4) {
                 return true;
             }
