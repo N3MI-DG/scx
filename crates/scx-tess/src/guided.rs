@@ -273,7 +273,7 @@ fn point_index(face: FaceId, k: usize) -> Result<u32, TessError> {
 }
 
 /// How many even steps the straight `uv` piece from point `a` to point `b` of `s` is cut into
-/// for `grid` ([`grid::step`] over the piece as a line on `[0, 1]`).
+/// for `grid` ([`grid::step`] over the piece as a line).
 fn steps(grid: &Grid, s: &Points, a: u32, b: u32, face: FaceId) -> Result<u32, TessError> {
     let at = |k: u32| s.uv.get(k as usize).copied();
     let (Some(pa), Some(pb)) = (at(a), at(b)) else {
@@ -281,17 +281,17 @@ fn steps(grid: &Grid, s: &Points, a: u32, b: u32, face: FaceId) -> Result<u32, T
             face: face_index(face),
         }));
     };
-    let Ok(line) = Line2::new(pa, pb - pa) else {
+    let way = pb - pa;
+    // Over `[0, hi]` at a pace near one unit, exact as `hi` is a power of two: a chart may be
+    // narrower than the least velocity a line takes. Two equal points give 0, refused.
+    let hi = f64::from_bits(way.x.abs().max(way.y.abs()).to_bits() & 0x7ff0_0000_0000_0000);
+    let Ok(line) = Line2::new(pa, way / hi) else {
         return Err(TessError::Unsupported(TessUnsupported::GuideArrangement {
             face: face_index(face),
         }));
     };
-    let step = grid::step(grid, &Curve2::Line(line), 0.0, 1.0);
-    let needed = if step >= 1.0 {
-        1.0
-    } else {
-        (1.0 / step).ceil()
-    };
+    let step = grid::step(grid, &Curve2::Line(line), 0.0, hi);
+    let needed = if step >= hi { 1.0 } else { (hi / step).ceil() };
     if !(needed.is_finite() && needed <= MAX_STEPS) {
         return Err(TessError::Refused(TessRefusal::FaceTooFine {
             face: face_index(face),
@@ -404,6 +404,7 @@ impl Walk<'_, '_> {
     /// The point already at `p` but for rounding, the nearest within the slack.
     fn known(&mut self, p: Point2) -> Result<Option<u32>, TessError> {
         let [du, dv] = self.slack;
+        let scale = self.scale;
         let mut best: Option<(f64, u32)> = None;
         let seen = self.near.over(
             [p.x - du, p.y - dv],
@@ -411,8 +412,9 @@ impl Walk<'_, '_> {
             &self.s.uv,
             |k, q| {
                 let (x, y) = ((q.x - p.x).abs(), (q.y - p.y).abs());
-                if x <= du && y <= dv && best.is_none_or(|b| (x + y, k) < b) {
-                    best = Some((x + y, k));
+                let off = x * scale.0 + y * scale.1;
+                if x <= du && y <= dv && best.is_none_or(|b| (off, k) < b) {
+                    best = Some((off, k));
                 }
             },
         );
@@ -444,7 +446,7 @@ impl Walk<'_, '_> {
     /// its end.
     fn through(&mut self, at: u32, end: u32) -> Result<Option<(f64, u32)>, TessError> {
         let (a, b) = (self.uv(at)?, self.uv(end)?);
-        let slack = self.slack;
+        let (slack, scale) = (self.slack, self.scale);
         let [du, dv] = slack;
         let mut first: Option<(f64, u32)> = None;
         let seen = self.near.over(
@@ -454,8 +456,8 @@ impl Walk<'_, '_> {
             |k, p| {
                 if k != at
                     && k != end
-                    && let Some(f) = along(a, b, p, slack)
-                    && nearer(p, a, b)
+                    && let Some(f) = along(a, b, p, slack, scale)
+                    && nearer(p, a, b, scale)
                     && first.is_none_or(|x| (f, k) < x)
                 {
                     first = Some((f, k));
@@ -498,12 +500,21 @@ impl Walk<'_, '_> {
             self.charge(count)?;
             let mut best: Option<(f64, [u32; 2])> = None;
             let mut parallel = false;
+            let (lo, hi) = (
+                Point2::new(a.x.min(b.x), a.y.min(b.y)),
+                Point2::new(a.x.max(b.x), a.y.max(b.y)),
+            );
             for &[x, y] in self.s.segments.iter().chain(self.pieces.iter()) {
                 if x == at || x == end || y == at || y == end {
                     continue;
                 }
                 let (p, q) = (self.xy(x)?, self.xy(y)?);
-                if !crosses(a, b, p, q) {
+                // perf: most are wholly to one side, which needs no predicate.
+                let apart = (p.x < lo.x && q.x < lo.x)
+                    || (p.x > hi.x && q.x > hi.x)
+                    || (p.y < lo.y && q.y < lo.y)
+                    || (p.y > hi.y && q.y > hi.y);
+                if apart || !crosses(a, b, p, q) {
                     continue;
                 }
                 let (up, uq) = (self.uv(x)?, self.uv(y)?);
@@ -549,7 +560,7 @@ impl Walk<'_, '_> {
                 Some(k) => k,
                 None => self.add(point)?,
             };
-            if middle != at && middle != end && !nearer(self.uv(middle)?, ua, ub) {
+            if middle != at && middle != end && !nearer(self.uv(middle)?, ua, ub, self.scale) {
                 return Err(self.arrangement());
             }
             if middle != x && middle != y {
@@ -581,7 +592,7 @@ impl Walk<'_, '_> {
         // paths of 200 stations takes 14% more instructions in all than before paths were
         // split so; 60 paths over each other take 43% fewer).
         for &[x, y] in self.pieces.iter() {
-            if along(self.uv(x)?, self.uv(y)?, p, self.slack).is_some() {
+            if along(self.uv(x)?, self.uv(y)?, p, self.slack, self.scale).is_some() {
                 through.push([x.min(y), x.max(y)]);
             }
         }
@@ -712,19 +723,30 @@ fn chart_slack(net: &NurbsSurface<3>, ulps: f64, zone: f64) -> [f64; 2] {
     [within(u, jet.get(1, 0)), within(v, jet.get(0, 1))]
 }
 
-/// Whether `p` is nearer `b` than `a` is.
-fn nearer(p: Point2, a: Point2, b: Point2) -> bool {
-    let off = |q: Point2| (q.x - b.x) * (q.x - b.x) + (q.y - b.y) * (q.y - b.y);
+/// Whether `p` is nearer `b` than `a` is, in the scaled `uv`: a chart's own numbers may be so
+/// unlike along its two axes that a rounding on one is longer than all of the other.
+fn nearer(p: Point2, a: Point2, b: Point2, (su, sv): (f64, f64)) -> bool {
+    let off = |q: Point2| {
+        let (x, y) = ((q.x - b.x) * su, (q.y - b.y) * sv);
+        x * x + y * y
+    };
     off(p) < off(a)
 }
 
 /// How far along the piece `a b` the point `p` is, as a share of it strictly inside, where `p`
-/// is on it within `slack` on both axes.
-fn along(a: Point2, b: Point2, p: Point2, slack: [f64; 2]) -> Option<f64> {
+/// is on it within `slack` on both axes. The share is that of the nearest point in the scaled
+/// `uv`, as in [`nearer`].
+fn along(a: Point2, b: Point2, p: Point2, slack: [f64; 2], (su, sv): (f64, f64)) -> Option<f64> {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy);
+    let (wx, wy) = (dx * su * su, dy * sv * sv);
+    let (way, whole) = ((p.x - a.x) * wx + (p.y - a.y) * wy, dx * wx + dy * wy);
+    // perf: most pieces end before `p` or start after it, which needs no division.
+    if !(way > 0.0 && way < whole) {
+        return None;
+    }
+    let t = way / whole;
     let on = (a.x + t * dx - p.x).abs() <= slack[0] && (a.y + t * dy - p.y).abs() <= slack[1];
-    (t > 0.0 && t < 1.0 && on).then_some(t)
+    (t > 0.0 && on).then_some(t)
 }
 
 /// Whether the pieces `a b` and `p q` cross at a point inside both.
@@ -1340,6 +1362,40 @@ mod tests {
         assert!(crate::edge::insert_parameters(e, &mut plain, &[hi + 1.0], ZONE).is_err());
     }
 
+    /// The chart's `v` is 2^-37 wide, so a rounding of `u` is longer than all of it: a path some
+    /// roundings of `u` beside another still runs through its nodes, and one across both meets
+    /// them there.
+    #[test]
+    fn paths_a_rounding_apart_are_one_on_a_narrow_chart() {
+        let (body, top) = block(true);
+        let narrow = 8.0 / FAR;
+        let b = recharted(&body, top, [0.0, 1.0], [0.0, narrow]);
+        let on = |x: f64, y: f64| Point2::new(x, y * narrow);
+        let guide = |points: &[[f64; 2]]| DisplayGuide {
+            face: face_index(top),
+            points: points
+                .iter()
+                .map(|&[x, y]| DisplayGuidePoint::Surface(on(x, y)))
+                .collect(),
+        };
+        let p = b.face(top).unwrap().surface().point(on(0.35, 0.45));
+        let e = 48.0 * f64::EPSILON;
+        for off in [-e, e] {
+            let guides = [
+                guide(&[[0.35, 0.1], [0.35, 0.45], [0.35, 0.9]]),
+                guide(&[[0.35 + off, 0.2], [0.35 - off, 0.8]]),
+                guide(&[[0.1, 0.45], [0.6, 0.45]]),
+            ];
+            let g = run(&b, &guides).unwrap_or_else(|e| panic!("{off}: {e:?}"));
+            for guide in &g.guides {
+                assert!(guide.iter().any(|q| (*q - p).length() < 1e-12), "{off}");
+            }
+            let near = g.mesh.positions.iter();
+            let near = near.filter(|q| (**q - p).length() < 1e-9);
+            assert_eq!(near.count(), 1, "{off}");
+        }
+    }
+
     /// A path from a rim station some roundings beside the chart's own middle line, and paths
     /// across that line at its own points: every crossing is one node of both.
     #[test]
@@ -1589,7 +1645,7 @@ mod tests {
     }
 
     /// Many guides over each other: the work is charged, so a small budget ends it, and one
-    /// that suffices is not passed. All of them run through the same nodes.
+    /// that suffices does not. All of them run through the same nodes.
     #[test]
     fn guides_over_each_other_are_charged_and_share_their_nodes() {
         let (body, top) = block(true);
@@ -1633,7 +1689,6 @@ mod tests {
         for g in &got.guides {
             assert_eq!(most(g), first);
         }
-        eprintln!("12 guides over each other: {before} units plain, {all} with them");
         assert!(all > before);
         for limit in [before + 1, before + (all - before) / 2, all - 1] {
             let (r, used) = go(&guides, limit);
@@ -1641,7 +1696,8 @@ mod tests {
                 matches!(r, Err(TessError::Exhausted { .. })),
                 "{limit}: {r:?}"
             );
-            assert!(used <= limit, "{limit}: {used}");
+            // The charge that passes the limit is counted, and none after it.
+            assert!(limit < used && used <= all, "{limit}: {used} of {all}");
         }
         go(&guides, all).0.unwrap();
     }
