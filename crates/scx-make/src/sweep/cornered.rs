@@ -2617,7 +2617,7 @@ fn swept(
         // SolidCraft's `cornered` sweeps each run by `swept_run`); its leads are lines on
         // its tangents, so the bend is smooth to them
         let by_sides = match profile {
-            Profile::Region(r) => every && bent::takes(r, &frame, &route, zone, false)?,
+            Profile::Region(r) => every && bent::takes(r, &frame, &route, zone, (false, false))?,
             Profile::Chain(_) => false,
         };
         let mut boxes = Vec::with_capacity(2);
@@ -3302,7 +3302,9 @@ fn swept(
                 .unwrap_or(s)
         };
         let made = match profile {
-            Profile::Region(r) if by_sides => bent::plain(r, joins, &frame, &route, true, cx),
+            Profile::Region(r) if by_sides => {
+                bent::plain(r, joins, &frame, &route, (true, false), cx)
+            }
             _ => walls::built(profile, joins, &frame, &route, doc),
         }
         .map_err(|e| renamed(e, index))?;

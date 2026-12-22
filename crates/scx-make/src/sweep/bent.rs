@@ -161,7 +161,7 @@ fn reached(
     zone: f64,
     closed: bool,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
-    Ok(bends_reached(profile, plane, path, zone, closed)?.0)
+    Ok(bends_reached(profile, plane, path, zone, (closed, false))?.0)
 }
 
 /// The bends reached and, by piece, the length of the legs' mitre at each ([`bends_reached`]).
@@ -171,17 +171,24 @@ type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
 /// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is
 /// reached also where the walls' band would
 /// turn the profile's vertex in place (row `PF6903`: at a large radius the band is wider than the
-/// sweep's own faces can hold).
+/// sweep's own faces can hold). `mitred` is false for a smooth run
+/// of a path with corners (module `cornered`), which keeps its bends' sides: mitred, one such
+/// section came out with a gap within the zone recorded as closed over its whole area, for a
+/// reason not traced yet (row `PF5371`).
 fn bends_reached(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     zone: f64,
-    closed: bool,
+    (closed, mitred): (bool, bool),
 ) -> Result<Reached, MakeError> {
     let capped = super::walls::capped(path, closed, zone, lever(profile));
     let axes = axes(profile, plane, path, zone, &capped)?;
-    let mitres = mitred::mitres(profile, path, &axes, closed, zone);
+    let mitres = if mitred {
+        mitred::mitres(profile, path, &axes, closed, zone)
+    } else {
+        vec![None; axes.len()]
+    };
     let bends = axes
         .into_iter()
         .zip(&mitres)
@@ -305,7 +312,7 @@ pub(super) fn takes(
     plane: &Frame,
     path: &Path,
     zone: f64,
-    closed: bool,
+    (closed, mitred): (bool, bool),
 ) -> Result<bool, MakeError> {
     let pieces: Vec<(Piece, bool)> = path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
     if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
@@ -330,7 +337,7 @@ pub(super) fn takes(
     {
         return Ok(false);
     }
-    let bends = reached(profile, plane, path, zone, closed)?;
+    let (bends, _) = bends_reached(profile, plane, path, zone, (closed, mitred))?;
     refuse_slants_in_place(profile, plane, path, &bends, closed, zone)?;
     if bends.iter().all(Option::is_none) {
         return Ok(false);
@@ -1906,13 +1913,13 @@ pub(super) fn plain(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
-    buried: bool,
+    (buried, mitred): (bool, bool),
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
     let closed = path.is_closed(res);
-    let (bends, mut mitres) = bends_reached(profile, plane, path, zone, closed)?;
+    let (bends, mut mitres) = bends_reached(profile, plane, path, zone, (closed, mitred))?;
     // a bend the walls turn in place is no mitre's
     for (m, b) in mitres.iter_mut().zip(&bends) {
         *m = m.filter(|_| b.is_some());

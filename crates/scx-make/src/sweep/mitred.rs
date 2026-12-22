@@ -122,7 +122,7 @@ pub(super) fn mitres(
             line(after)?;
             let corners = corner || joints.get(after?)?.1;
             let t = angle.abs();
-            if past <= zone.max(pad) || corners || t >= core::f64::consts::PI || before == after {
+            if past - pad <= zone || corners || t >= core::f64::consts::PI || before == after {
                 return None;
             }
             let short = profile
