@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF2082` (the pin's #26813, `blend::touching_faces`): a flat that just touches a
-//! cone's top rim, rounded along the tangent chain of its outline and the rim.
+//! Row `PF6586` (SolidCraft #26813's body): a flat that just touches a cone's top rim, or passes
+//! a little inside or outside it, rounded along its outline and the rim.
 //!
 //! The cone has radius 100 at z 0 and 50 at z 100; the upright flat y = 50 touches the top
-//! rim at (0, 50, 100) only. The flat and the top share no edge, only that vertex, where the
-//! flat's outline (a hyperbola on y = 50) and the rim leave along one line. The rounded body
-//! is the body one rolling ball leaves: between the two balls that touch all three faces it
-//! is the cylinder of the ball rolling on the flat and the top alone.
+//! rim at (0, 50, 100) only, where the flat's outline (a hyperbola on y = 50) and the rim leave
+//! along one line. The two rounds run into each other and are each cut where they meet, in a
+//! sharp line, through the touch (decision D97). The pin rolls one ball over the touch and
+//! refuses both sides of it: docs/12 `pin-round-at-a-cone-rim-s-touch-rolled`.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,14 +15,13 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, InsertError, Size, TouchingError, blend};
+use scx_blend::{BlendAsk, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -118,31 +117,31 @@ fn cone_with_a_flat_touching_its_rim() -> Brep {
 /// the pin's 1 602 067.7916.
 const BEFORE: f64 = 1_602_067.791_6;
 
-/// The pin's volumes of the chain rounded at whole radii 1 to 20 (index r - 1), derived by
-/// hand as the opening of the convex body by the ball (the pin's `TOUCHING_FLAT_ROUNDED`,
-/// ops `tests/blend.rs`): the integrals over the hyperbola, the rim, the segment between the
-/// flat and the top and the two balls at its ends, by adaptive quadrature to 1e-4 mm^3.
+/// The volumes of the chain rounded at whole radii 1 to 20 (index r - 1): the body less what
+/// each round takes off made alone, integrated between the two rounds' surfaces by Gauss's rule
+/// over height and width. Radii 1 to 11 and 14 are also solidcore's own Booleans' on the two
+/// rounds made apart, to 1e-6 mm^3.
 const ROUNDED: [f64; 20] = [
-    1_602_037.276_0,
-    1_601_943.114_4,
-    1_601_782.635_0,
-    1_601_553.751_2,
-    1_601_254.641_1,
-    1_600_883.637_8,
-    1_600_439.173_0,
-    1_599_919.743_3,
-    1_599_323.885_6,
-    1_598_650.160_3,
-    1_597_897.137_0,
-    1_597_063.382_1,
-    1_596_147.448_9,
-    1_595_147.867_6,
-    1_594_063.135_9,
-    1_592_891.709_7,
-    1_591_631.994_5,
-    1_590_282.335_3,
-    1_588_841.007_0,
-    1_587_306.203_6,
+    1_602_038.865_470,
+    1_601_952.087_246,
+    1_601_807.310_106,
+    1_601_604.300_182,
+    1_601_342.766_550,
+    1_601_022.369_700,
+    1_600_642.724_462,
+    1_600_203.400_572,
+    1_599_703.921_927,
+    1_599_143.765_014,
+    1_598_522.356_686,
+    1_597_839.071_402,
+    1_597_093.227_974,
+    1_596_284.085_815,
+    1_595_410.840_686,
+    1_594_472.619_912,
+    1_593_468.477_004,
+    1_592_397.385_658,
+    1_591_258.233_036,
+    1_590_049.812_246,
 ];
 
 fn round(body: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<scx_blend::Blended, InsertError> {
@@ -154,84 +153,102 @@ fn round(body: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<scx_blend::Blended, 
     with_cx(|cx| blend(body, &[ask], cx))
 }
 
-/// The rounded body at radius `r`: a solid with nothing wrong, of six faces more than before
-/// (the two rounds along the flat's outline, the rim's round, the cylinder between the flat
-/// and the top and the two balls at its ends), the cylinder among the faces made, and of the
-/// volume derived by hand, to 2e-3 mm^3. The pin makes seven: its Boolean splits the rim at
-/// the touching point, so its rim's round is in two pieces; scx's rim is one closed edge
-/// (row `PF2209`), and its round one face. The check is of `scope`; a full check decides
-/// every crossing of the cone, but at the radii of `CONE_UNDECIDED` (row `PF2307`).
-fn rounds_as_derived(r: usize, scope: Scope) {
-    let body = cone_with_a_flat_touching_its_rim();
-    assert!((vol(&body) - BEFORE).abs() < 1e-3, "{}", vol(&body));
-    let faces = body.faces().len();
-    let edges = chain(&body);
-    let made = round(&body, edges, r as f64).unwrap_or_else(|e| panic!("r {r}: {e} {e:?}"));
+/// `body` with its rim and outline rounded `r`: a solid with nothing wrong, no ball rolled over
+/// the touch (no cylinder, no sphere), every asked edge with a face of its own, and of the
+/// volume `expected`, to 1e-3 mm^3 (the outline's round is a net within 5e-6 mm of the true one,
+/// over less than 200 mm by 10 mm).
+fn rounds_to(body: &Brep, edges: &[EdgeId], r: f64, expected: f64, what: &str) {
+    let made = round(body, edges.to_vec(), r).unwrap_or_else(|e| panic!("{what}: {e} {e:?}"));
     let out = &made.done.body;
-    let report = with_cx(|cx| scx_check::check(out, cx, scope)).unwrap();
-    assert!(report.list.is_empty(), "r {r}: {:?}", report.list);
-    if matches!(scope, Scope::Full) && !CONE_UNDECIDED.contains(&r) {
-        let cone = (out.faces())
-            .find(|f| matches!(f.surface(), Surface::Cone(_)))
-            .unwrap()
-            .id();
-        let on_cone: Vec<_> = (report.undecided.iter())
-            .filter(|u| match u {
-                Undecided::SsiRefused { a, b, .. } | Undecided::FacesCross { a, b, .. } => {
-                    *a == cone || *b == cone
-                }
-                _ => false,
-            })
-            .collect();
-        assert!(on_cone.is_empty(), "r {r}: {on_cone:?}");
+    let v = vol(out);
+    assert!(
+        (v - expected).abs() < 1e-3 * r.max(1.0),
+        "{what}: {v} against {expected}"
+    );
+    let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+    assert_eq!(report.class, Class::Solid, "{what}");
+    let rolled = |s: &Surface| matches!(s, Surface::Cylinder(_) | Surface::Sphere(_));
+    assert!(!out.faces().any(|f| rolled(f.surface())), "{what}");
+    for e in edges {
+        assert!(made.made.iter().any(|m| m.edge() == *e), "{what}: {e:?}");
     }
-    if matches!(scope, Scope::Full) && !SPHERE_UNDECIDED.contains(&r) {
-        let on_ball = |f: &scx_brep::FaceId| {
-            out.face(*f)
-                .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
-        };
-        let on_balls: Vec<_> = (report.undecided.iter())
-            .filter(|u| match u {
-                Undecided::SsiRefused { a, b, .. } | Undecided::FacesCross { a, b, .. } => {
-                    on_ball(a) || on_ball(b)
-                }
-                _ => false,
-            })
-            .collect();
-        assert!(on_balls.is_empty(), "r {r}: {on_balls:?}");
-    }
-    assert_eq!(report.class, Class::Solid, "r {r}");
-    assert_eq!(out.faces().len(), faces + 6, "r {r}");
-    let mut named: Vec<_> = made.made.iter().map(scx_blend::MadeFace::face).collect();
-    named.sort_unstable();
-    named.dedup();
-    assert_eq!(named.len(), 6, "r {r}: {:?}", made.made);
-    let (v, expected) = (vol(out), ROUNDED[r - 1]);
-    assert!((v - expected).abs() < 2e-3, "r {r}: {v} against {expected}");
 }
 
-/// The radii at which the full check leaves the cone's crossing of a round undecided (row
-/// `PF2307`). At 3 the tube along the cone's joint with the round drops end runs of 8.4 and
-/// 13.4 mm, the corner balls asked to reach that far stay open, and the uv box of the cone
-/// along the run goes unresolved. At 14 and 15 the ball held the runs but its hole, square
-/// about the foot, stopped short of them; the hole now grows toward the runs (row `PF2307`).
-const CONE_UNDECIDED: [usize; 1] = [3];
+fn rounds_as_derived(r: usize) {
+    let body = cone_with_a_flat_touching_its_rim();
+    assert!((vol(&body) - BEFORE).abs() < 1e-3, "{}", vol(&body));
+    let edges = chain(&body);
+    rounds_to(&body, &edges, r as f64, ROUNDED[r - 1], &format!("r {r}"));
+}
 
-/// The radii at which the full check leaves a ball's crossing of the rim's round undecided
-/// (row `PF2297`). Through 9 the round's tube along the ball's edge is never taken, so the
-/// pair is asked as it is and refused (the round is procedural); at 15 to 17 the tube drops
-/// its run at the pole, but an ask beside the ball's other vertex goes unresolved. At the
-/// other radii the corner ball at the pole, on the ball turned so the pole is on its
-/// equator, proves what the tube dropped.
-const SPHERE_UNDECIDED: [usize; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17];
+/// The edges of the cone with the top and with the flat y = `d`.
+fn rim_and_outline(body: &Brep, d: f64) -> Vec<EdgeId> {
+    let on = |f: scx_brep::FaceId| {
+        let Surface::Plane(p) = body.face(f).unwrap().surface() else {
+            return false;
+        };
+        let (o, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
+        (n.z.abs() > 0.5 && (o.z - 100.0).abs() < 1e-9)
+            || (n.y.abs() > 0.5 && (o.y - d).abs() < 1e-9)
+    };
+    let cone = |f: scx_brep::FaceId| matches!(body.face(f).unwrap().surface(), Surface::Cone(_));
+    body.edges()
+        .filter(|e| e.fins().any(|f| on(f.face)) && e.fins().any(|f| cone(f.face)))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
 
-/// Where a flat just touches a cone's top rim, the flat's outline and the rim, one tangent
-/// chain, round to the body one rolling ball leaves (the pin's
-/// `a_flat_touching_a_cone_s_rim_rounds_with_it_at_small_radii`).
+fn cone_cut_at(d: f64) -> Brep {
+    let cone = made::cone(
+        &Frame::WORLD,
+        [mm(100.0), mm(50.0)],
+        mm(100.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let beyond = block([-150.0, d, -10.0], [300.0, 200.0, 120.0]);
+    op(&cone, &beyond, BooleanOp::Subtract)
+}
+
+/// Half a millimetre either side of the touch: inside it the flat cuts a 14 mm edge off the top,
+/// not asked, which the rounds use up; outside it the outline turns 1 mm below the rim. The
+/// volumes, a size each, are the integral's and solidcore's Booleans' on the two rounds apart.
+#[test]
+fn a_flat_beside_a_cone_s_rim_rounds_with_it_on_both_sides_of_the_touch() {
+    for (d, expected) in [
+        (49.5, 1_595_947.324_257),
+        (50.0, 1_601_342.766_550),
+        (50.5, 1_606_677.580_648),
+    ] {
+        let body = cone_cut_at(d);
+        let edges = rim_and_outline(&body, d);
+        rounds_to(&body, &edges, 5.0, expected, &format!("d {d}"));
+    }
+}
+
+/// Another feature across the outline's round, away from where it meets the rim's: a slot 4 wide
+/// down the whole flat and cone at x 60 to 64. The rounds' own contact with the cone hides no
+/// crossing of the slot's walls: the body rounded with the slot in it is the rounded body slotted.
+#[test]
+fn a_slot_across_the_outline_s_round_is_cut_by_it() {
+    let slot = block([60.0, 0.0, -10.0], [4.0, 100.0, 120.0]);
+    let whole = cone_with_a_flat_touching_its_rim();
+    let edges = rim_and_outline(&whole, 50.0);
+    let rounded = round(&whole, edges, 5.0).unwrap().done.body;
+    let expected = vol(&op(&rounded, &slot, BooleanOp::Subtract));
+    let body = op(&whole, &slot, BooleanOp::Subtract);
+    let edges = rim_and_outline(&body, 50.0);
+    assert!(edges.len() > 3, "{edges:?}");
+    rounds_to(&body, &edges, 5.0, expected, "slotted");
+}
+
+/// Where a flat just touches a cone's top rim, at round 1 to 7.
 #[test]
 fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_small_radii() {
     for r in 1..=7 {
-        rounds_as_derived(r, Scope::Full);
+        rounds_as_derived(r);
     }
 }
 
@@ -239,33 +256,29 @@ fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_small_radii() {
 #[test]
 fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_middle_radii() {
     for r in 8..=14 {
-        rounds_as_derived(r, Scope::Full);
+        rounds_as_derived(r);
     }
 }
 
-/// As the small radii, radii 15 to 20. The full check at 16 to 19 took over a minute each
-/// while the corner balls at the cone's ends were open, with the cone's crossings of the
-/// rim's round undecided; with the balls proved it takes seconds (row `PF2297`).
+/// As the small radii, radii 15 to 20.
 #[test]
 fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_large_radii() {
     for r in 15..=20 {
-        rounds_as_derived(r, Scope::Full);
+        rounds_as_derived(r);
     }
 }
 
-/// The cut ahead of the rounds takes nothing but the wedge between the two faces. The body
-/// with a block beside it (x from 92, clear of the flat and the top by 0.1) and a bar from
-/// the block towards the touching point, from x = 95 back to x = 89, of section y 49 to 49.8,
-/// z 99 to 99.8: inside the corner the flat's plane and the top's plane make, outside the
-/// round of radius 5 between them. At radius 5 the cut runs to x = 91.6 (the flat's outline
-/// reaches 86.6, and a radius more), so the bar enters it through its end and nothing else.
-/// The round is refused, naming the corner (the pin's
-/// `a_flat_touching_a_cone_s_rim_is_refused_where_the_cut_would_take_other_material`).
+/// Nothing stands in for an edge between the flat and the top, so nothing is cut there: a block
+/// beside the body (x from 92, clear of the flat and the top by 0.1) and a bar from it towards the
+/// touching point, in the corner between the two planes, stay as they are, and the rounds take
+/// off what they take without them. The pin, whose cut runs along that corner, refuses this
+/// (`CornerUnsupported`).
 #[test]
-fn a_flat_touching_a_cone_s_rim_is_refused_where_the_cut_would_take_other_material() {
-    let body = cone_with_a_flat_touching_its_rim();
+fn a_bar_in_the_corner_of_the_flat_and_the_top_stays() {
+    let plain = cone_with_a_flat_touching_its_rim();
+    let taken = vol(&plain) - ROUNDED[4];
     let body = op(
-        &body,
+        &plain,
         &block([92.0, 0.0, 0.0], [48.0, 49.9, 99.9]),
         BooleanOp::Union,
     );
@@ -274,25 +287,6 @@ fn a_flat_touching_a_cone_s_rim_is_refused_where_the_cut_would_take_other_materi
         &block([89.0, 49.0, 99.0], [6.0, 0.8, 0.8]),
         BooleanOp::Union,
     );
-    let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
-    assert_eq!(report.class, Class::Solid);
-    let edges = chain(&body);
-    match round(&body, edges, 5.0) {
-        Err(e @ InsertError::Touching { .. }) => {
-            // The pin answers `Error::CornerUnsupported` here ("not supported yet"), so the
-            // refusal is `Unsupported`, not `Refused`: the count file's landing for the pin's
-            // case (PF2322).
-            assert_eq!(e.kind(), ErrorKind::Unsupported);
-            assert_eq!(e.name(), "blend_touching_faces");
-            let InsertError::Touching { at, cause, .. } = e else {
-                unreachable!()
-            };
-            assert_eq!(cause, TouchingError::OtherMaterial);
-            assert!(
-                at.x.abs() < 1e-6 && (at.y - 50.0).abs() < 1e-6 && (at.z - 100.0).abs() < 1e-6,
-                "{at:?}"
-            );
-        }
-        other => panic!("expected the corner refused, got {other:?}"),
-    }
+    let edges = rim_and_outline(&body, 50.0);
+    rounds_to(&body, &edges, 5.0, vol(&body) - taken, "bar");
 }
