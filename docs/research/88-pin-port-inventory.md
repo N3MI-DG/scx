@@ -141873,6 +141873,35 @@ or new external dependency; determinism by plain f64 and `fmath`.
   ignored), `size`.
 - sampled: none new. retries: none.
 
+## PF6516 as built (12-22, area-blend-gaps-3): a chamfer beside a wedge under an overhang
+
+- Case: a block's bottom edge with its side chamfered 1, an overhang on the side whose lower plane meets it along a
+  line leaving the edge at slope 0.005 or 0.05. The pin builds both since #34792; scx refused `IntoMaterial` and
+  `Corner(AtSmooth)`.
+- Port: `round_into_wall` carries a planar wall at any slope on along its own plane, as the pin's
+  `half_space_column`: the feet on such walls, with the square planar feet that close no loop, joined end to end
+  (`runs`); the column is the box above the face cut to the walls' half-spaces, their common part where every foot
+  is on the material side of the others, else their union; not planned where both occur, read at both ends of each foot
+  (the pin reads its middle, which a foot across a wall's plane passes).
+- Reached as before after a refusal into a wall, and new after a refusal at a smooth end, there only where the
+  foot of a planned leaning wall leaves a picked edge at the refused corner (the pin's `leaning_only` after its no-room
+  refusal, which takes any leaning wall). Where the build with the leaning walls gives nothing the refusal stands: the
+  pin's second try on the other columns alone is not ported, since a stop that fails is no leave to cut without it.
+- No picked edge stands in a box given back whole: read by enclosures of the whole edge (`edge_reach::lowest_over`), for
+  the leaning runs and the other columns alike; so is a pick in a carried cone's solid (`Carried::may_hold`), and a
+  wall's foot near a pick on it (`blended`) by halving the foot. Each was read at 17 points, which miss a crossing
+  between two of them. A search past 4096 pieces takes the edge as standing there, so the column is not built.
+  A pick over a leaning run more than two sizes off the face shortens the box below to two sizes short of it, as the
+  loops' boxes; the pin does not look for picks there.
+- Truth: the chamfer takes, for x in 0..40, the triangle of legs min(x t, 1) and, for x in 40..60, 1/2:
+  10.266667 (t 0.005) and 23.333333 (t 0.05), leaving 60105.870833 and 60002.916667, the pin's volumes.
+- Tests: scx-blend `chamfer_under_overhang` (the overhang; two leaning walls round a gap, their union; a pick on the
+  leaning wall; a second smooth end in either pick order), a foot across another wall's plane, and
+  `round_into_wall`'s drafted block clear of the round (the pin's test of the open runs' column).
+- Not changed: a boss whose whole foot is a loop inside the face is kept by `keep_features` first (PT202, PF5551),
+  its walls carried on along the face's normal, not along their own slope.
+- sampled: none new. retries: none new (the route itself is PF5313's).
+
 ## PF6345 as built (12-22, area-rational-box-1): a patch whose weights differ by a hundred is boxed by its control points
 
 - Case: the side faces of the PF6329 loft under the PF6128 prototype H (degree (2, 3), one Bezier patch each) at sag 4.12

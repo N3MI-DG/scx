@@ -3941,6 +3941,7 @@ fn blend_uncut(
                     asks,
                     opts,
                     crate::round_into_wall::Route::Chosen(reached),
+                    None,
                     cx,
                 )?;
                 return made.ok_or(refused);
@@ -3966,12 +3967,23 @@ fn blend_uncut(
             {
                 return made.map(|m| *m).ok_or(refused);
             }
-            if into_wall_refusal(&named)
+            // a refusal at a corner goes there too, only where the foot of a wall leaning over
+            // the face leaves the picked edge at that corner (the pin's no room there,
+            // `leaning_only`, #34792, row PF6516): it leaves at a small angle, a corner of sharp
+            // edges in scx
+            let into_wall = into_wall_refusal(&named);
+            let at_end = if into_wall {
+                None
+            } else {
+                smooth_end_refused(&refused)
+            };
+            if (into_wall || at_end.is_some())
                 && let Some(made) = crate::round_into_wall::blend_into_walls(
                     body,
                     asks,
                     opts,
                     crate::round_into_wall::Route::PinRetry,
+                    at_end,
                     cx,
                 )?
             {
@@ -4042,6 +4054,19 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
                 ..
             }
     )
+}
+
+/// The vertex of the blend's refusal `e` at an edge's end taken as running on smoothly into an
+/// edge not asked: a foot leaving the picked edge at a small angle (a wall leaning over the
+/// face, row PF6516). `None` for any other refusal.
+const fn smooth_end_refused(e: &InsertError) -> Option<VertexId> {
+    match e {
+        InsertError::Corner {
+            vertex,
+            kind: CornerKind::End(EndKind::AtSmooth { .. }),
+        } => Some(*vertex),
+        _ => None,
+    }
 }
 
 /// The contact a blend's refusal `e` judges, where it is the judgement of a chamfer's band
