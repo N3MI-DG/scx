@@ -1402,17 +1402,46 @@ fn fmt_own_workspaces(root: &Path) -> Result<String, String> {
     }
 }
 
-// Bound concurrency on small machines and let agents share a host.
-fn lint_jobs() -> usize {
+/// The most parts the formatting check splits into, and static checks that run at once.
+const LINT_JOBS: usize = 4;
+
+/// How many lint jobs run at once: `XTASK_JOBS`, at least 1 and at most [`LINT_JOBS`] or the
+/// CPUs there are, whichever is less; that same limit when it is unset or not a number.
+fn lint_jobs(asked: Option<&str>) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    std::env::var("XTASK_JOBS")
-        .ok()
-        .and_then(|n| n.parse::<usize>().ok())
-        .unwrap_or(cores)
-        .clamp(1, cores.min(4))
+    let most = cores.min(LINT_JOBS);
+    asked
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(most)
+        .clamp(1, most)
 }
 
-// Keep the exact package selection. Give the largest packages separate rustfmt processes.
+/// [`lint_jobs`] of this process's `XTASK_JOBS`.
+fn lint_width() -> usize {
+    lint_jobs(std::env::var("XTASK_JOBS").ok().as_deref())
+}
+
+/// Splits `packages` (source bytes, name) into at most `parts` lists of about equal size: the
+/// largest first, each to the smallest list so far. Every package lands in exactly one list.
+fn split_by_size(mut packages: Vec<(u64, String)>, parts: usize) -> Vec<Vec<String>> {
+    packages.sort_unstable();
+    let mut lists = vec![(0_u64, Vec::new()); parts.max(1)];
+    for (bytes, name) in packages.into_iter().rev() {
+        // By length too, so packages of no size still spread.
+        if let Some((size, list)) = lists.iter_mut().min_by_key(|(s, l)| (*s, l.len())) {
+            *size += bytes;
+            list.push(name);
+        }
+    }
+    lists
+        .into_iter()
+        .map(|(_, list)| list)
+        .filter(|list| !list.is_empty())
+        .collect()
+}
+
+/// `cargo fmt --check` over the workspace's own packages, in [`lint_width`] parts side by side.
+/// Named one by one: `--all` would take in solidcore too, a path dependency of the difftest crate.
 fn check_workspace_format(root: &Path) -> Result<(), String> {
     let mut packages = Vec::new();
     for member in workspace_members(root)? {
@@ -1428,23 +1457,62 @@ fn check_workspace_format(root: &Path) -> Result<(), String> {
             packages.push((bytes, name));
         }
     }
-    packages.sort_unstable();
-    let mut jobs = vec![(0_u64, vec!["fmt".to_string(), "--check".to_string()]); lint_jobs()];
-    for (bytes, name) in packages.into_iter().rev() {
-        let (size, args) = jobs
-            .iter_mut()
-            .min_by_key(|(size, _)| *size)
-            .ok_or_else(|| "no format workers".to_string())?;
-        *size += bytes;
-        args.extend(["-p".to_string(), name]);
+    let jobs = split_by_size(packages, lint_width())
+        .into_iter()
+        .map(|names| {
+            let mut args = vec!["fmt".to_string(), "--check".to_string()];
+            for name in names {
+                args.extend(["-p".to_string(), name]);
+            }
+            args
+        })
+        .collect();
+    cargo_parallel(root, jobs)
+}
+
+type Check = fn(&Path) -> Result<String, String>;
+
+/// Runs the named checks, `width` at a time, and prints their reports in the order given. Every
+/// check runs to its end; the error names each one that failed or panicked.
+fn run_checks(root: &Path, checks: &[(&str, Check)], width: usize) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let results: Vec<std::sync::OnceLock<Result<String, String>>> =
+        checks.iter().map(|_| std::sync::OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..width.clamp(1, checks.len().max(1)) {
+            // The main thread's stack size: the syntax scans recurse.
+            std::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let (Some((_, check)), Some(slot)) = (checks.get(i), results.get(i)) else {
+                            return;
+                        };
+                        // The panic's own message and place are already on stderr.
+                        let result = std::panic::catch_unwind(|| check(root))
+                            .unwrap_or_else(|_| Err("panicked".to_string()));
+                        slot.get_or_init(|| result);
+                    }
+                })
+                .map_err(|e| format!("lint worker: {e}"))?;
+        }
+        Ok::<_, String>(())
+    })?;
+    let mut failed = Vec::new();
+    for ((name, _), result) in checks.iter().zip(results) {
+        match result.into_inner() {
+            Some(Ok(report)) => println!("{report}"),
+            Some(Err(e)) => failed.push(format!("{name}: {e}")),
+            None => failed.push(format!("{name}: did not run")),
+        }
     }
-    cargo_parallel(
-        root,
-        jobs.into_iter()
-            .map(|(_, args)| args)
-            .filter(|args| args.len() > 2)
-            .collect(),
-    )
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
 }
 
 /// The static checks of `fast`: conflict markers, fmt, clippy with warnings denied, layers and
@@ -1480,55 +1548,22 @@ fn lint_static(root: &Path) -> Result<String, String> {
 
 /// The checks of `lint` that read files only (rustfmt reads the files outside the workspace).
 fn static_checks(root: &Path) -> Result<(), String> {
-    type Check = fn(&Path) -> Result<String, String>;
-    // Start the three independent syntax scans first. Collect in a stable order.
-    let checks: [Check; 12] = [
-        site_lint::check,
-        ledger::check,
-        located_lint::check,
-        fmt_own_workspaces,
-        sc_calls::check,
-        layers,
-        display_lint::check,
-        headers,
-        own_workspace_lints,
-        composed_reports,
-        value_lint::check,
-        test_programs::check,
+    // The three long syntax scans first, so none of them starts last.
+    let checks: [(&str, Check); 12] = [
+        ("sample sites", site_lint::check),
+        ("ledger", ledger::check),
+        ("located errors", located_lint::check),
+        ("fmt outside the workspace", fmt_own_workspaces),
+        ("solidcraft calls", sc_calls::check),
+        ("layers", layers),
+        ("display", display_lint::check),
+        ("headers", headers),
+        ("own workspaces' lints", own_workspace_lints),
+        ("composed reports", composed_reports),
+        ("values", value_lint::check),
+        ("test programs", test_programs::check),
     ];
-    let queue = std::sync::Mutex::new(checks.into_iter().enumerate());
-    let mut results = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..lint_jobs() {
-            let handle = std::thread::Builder::new()
-                .stack_size(8 * 1024 * 1024)
-                .spawn_scoped(scope, || {
-                    let mut out = Vec::new();
-                    loop {
-                        let job = queue.lock().map_err(|e| e.to_string())?.next();
-                        let Some((i, check)) = job else { break };
-                        out.push((i, check(root)));
-                    }
-                    Ok::<_, String>(out)
-                })
-                .map_err(|e| e.to_string())?;
-            handles.push(handle);
-        }
-        let mut out = Vec::new();
-        for handle in handles {
-            out.extend(
-                handle
-                    .join()
-                    .map_err(|_| "lint worker panicked".to_string())??,
-            );
-        }
-        Ok::<_, String>(out)
-    })?;
-    results.sort_by_key(|(i, _)| *i);
-    for (_, result) in results {
-        println!("{}", result?);
-    }
-    Ok(())
+    run_checks(root, &checks, lint_width())
 }
 
 /// The tier-1 tests of `fast`. `crates` names the crates to test (default every library and test
@@ -1848,6 +1883,55 @@ fn tests_cargo(root: &Path, libs: &[String], extras: bool) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lint_jobs_takes_the_variable_within_its_limits() {
+        let most = lint_jobs(None);
+        assert!((1..=LINT_JOBS).contains(&most));
+        assert_eq!(lint_jobs(Some("0")), 1);
+        assert_eq!(lint_jobs(Some("1")), 1);
+        assert_eq!(lint_jobs(Some("2")), most.min(2));
+        assert_eq!(lint_jobs(Some("999")), most);
+        for not_a_number in ["", "-1", "two"] {
+            assert_eq!(lint_jobs(Some(not_a_number)), most);
+        }
+    }
+
+    #[test]
+    fn format_parts_hold_every_package_once() {
+        let packages: Vec<(u64, String)> =
+            (0..11).map(|i| (i / 3 * 100, format!("p{i:02}"))).collect();
+        for parts in 0..=12 {
+            let lists = split_by_size(packages.clone(), parts);
+            assert_eq!(lists.len(), parts.clamp(1, 11));
+            assert!(lists.iter().all(|l| !l.is_empty()));
+            let mut names = lists.concat();
+            names.sort();
+            let want: Vec<String> = packages.iter().map(|(_, n)| n.clone()).collect();
+            assert_eq!(names, want, "{parts} parts");
+        }
+        assert!(split_by_size(Vec::new(), 4).is_empty());
+    }
+
+    #[test]
+    fn every_failed_check_is_named() {
+        let root = Path::new(".");
+        let checks: [(&str, Check); 5] = [
+            ("one", |_| Ok("fine".to_string())),
+            ("two", |_| Err("a bad line".to_string())),
+            ("three", |_| std::panic::resume_unwind(Box::new("boom"))),
+            ("four", |_| Ok("fine".to_string())),
+            ("five", |_| Err("another".to_string())),
+        ];
+        for width in [0, 1, 2, 9] {
+            assert_eq!(
+                run_checks(root, &checks, width),
+                Err("two: a bad line\nthree: panicked\nfive: another".to_string())
+            );
+            assert_eq!(run_checks(root, &checks[..1], width), Ok(()));
+        }
+        assert_eq!(run_checks(root, &[], 4), Ok(()));
+    }
+
     use super::*;
 
     #[test]
