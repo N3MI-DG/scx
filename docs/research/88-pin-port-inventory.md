@@ -143455,3 +143455,16 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
   `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
   near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
+
+## PF6160 as built (12-22): a wall drawn a turn past a closed net's domain
+
+`cross/side.rs` proves that a plane meets a net only beside a side of its domain, then asks whether the face's edges lie
+close enough to that side. A face on a net closed the other way may keep its pcurves whole periods from the domain; no
+pcurve met the strip, so an edge too far from the rim was passed over. A wall through a floor, 0.0073 deep where 0.005 is
+allowed, was clean with its loop a turn along and `FacesCross` in the domain. The strip is now met at every whole-period
+move of a pcurve (`Strip::meets`). The case the row names, a dip beside the cut of the closed direction itself, cannot
+give a false clean: the last row of the net is its first and must clear the plane, so the dip is within the reach of a
+line past the plane, no deeper than the allowance (module doc, "Closed directions").
+
+Tests: `faces_cross_periods.rs` (the crossing found, and a wall within its record clean, on four turns). Sampled: none.
+Retries: none.
