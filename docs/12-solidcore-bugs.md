@@ -341,6 +341,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`seam-angle-peak-missed`](#seam-angle-peak-missed): the largest angle across a seam may be too small.
 - [`spline-foot-lost-on-stacked-runs`](#spline-foot-lost-on-stacked-runs): a closest point on a spline surface with stacked parallel runs may be lost.
 - [`spline-fit-short-chord`](#spline-fit-short-chord): a spline fitted to points very close together may get all its inner parameters at zero.
+- [`extend-moves-on-at-a-crease`](#extend-moves-on-at-a-crease): two edges extended by one distance at a crease: one face is moved farther than asked, with no word.
 - [`extend-sliver-names-parameter`](#extend-sliver-names-parameter): a mirror extension refused for a sliver span names an extension parameter as the distance that works.
 - [`tee-union-volume-high`](#tee-union-volume-high): the union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.
 - [`bands-meet-between-stations`](#bands-meet-between-stations): the size named for rounds whose bands meet may be too large to build.
@@ -3105,6 +3106,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (pin 4ea5c83307): a valid body by its own check, the tip a vertex of its own held within its tolerance (1e-5) beside one of the two crossings. With the tip 5e-5 past the line it cuts it off, as scx does. At 2e-5 with the end leaning 0.1 it refuses (an intersection loop left open).
 - scx (PF3718): cuts the tip off at both, 9 vertices, Full clean, at the volume by hand; it builds the end leaning 0.1 too. Keeping the tip leaves two of its faces crossing there by scx's full check (`FacesCross`, 1.4e-5 to 7.6e-5), as scx's own answer did before.
 - Row: none (scx differs on purpose). Evidence: `crates/scx-boolean/tests/wedge_tip.rs`; research 88, "PF3718 as built". Seen: pin 4ea5c83307.
+
+### `extend-moves-on-at-a-crease`
+
+**solidcore moves one of two faces farther than the distance typed where two extended edges end at the crease between them, and does not say so.**
+
+- Input: two flat walls on a common upright edge from z = 0 to 40, one with its top at 30 degrees to that edge, the other level at 40; both tops extended by 10 (`trim_extend::corner::corner_distances`, reached by SolidCraft's extension of a sheet of several faces).
+- Truth: 10 past the slanted top the edge is met 10 / sin 30 = 20 higher, 10 past the level one 10 higher. Both faces cannot move 10 and end at one corner.
+- solidcore (pin 6fc7c8262c, read in the source): the face that falls short moves on until it meets the other's corner, up to four times the distance: the level wall moves 20. Steeper, it is refused.
+- scx (PF6811, Brett's D108): each face moves 10, the edge is shared to 50 and the slanted wall's side stands free from 50 to 60. `Measure::AtMiddle` keeps the pin's rule for saved designs.
+- Row: PF6811. Evidence: scx-local `tests/extend_step.rs` `a_top_at_30_degrees_to_the_crease_steps_beside_a_level_one`.
+- Seen: pin 6fc7c8262c.
 
 ## Suspected
 

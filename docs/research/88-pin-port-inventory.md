@@ -147428,3 +147428,21 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
 - A net that is one row moved but for its rounding (a lofted arch, turned in space or not) is even where the unevenness of the piece it is
   grown by comes to no more than the `1e-9 d` the distance is solved to (`scx_nurbs_surface::uneven_by`: linear in the errors of the
   control points and weights, no allowance of roundings). One predicate for the choice of route and for the refusal.
+
+## PF6811 as built (12-22): a step at a crease (D108)
+- Two picked edges of a bent sheet that end at the crease between their faces each move the distance asked. An edge at an angle `a`
+  to the crease carries it on by `d / sin a`, so the two lengths differ unless the angles are the same. All along
+  (`Measure::AllAlong`) the crease is shared to the shorter length, with one vertex there, and the rest of the longer face's side is an
+  edge of that face alone. No refusal, no warning. Two equal lengths keep the one corner.
+- Both routes: by walls (`Grow::vertex`, the seam followed on its own curve to either wall) and face by face
+  (`Grow::step`, each face grown alone, then its length of the seam shared or left). Each corner is judged on its own, so a middle face may be
+  the longer at one end and the shorter at the other, and a closed ring needs no round again. Order is by place along the seam's curve.
+- One vertex holds both ends where they are within the tolerance (two zones, the vertex's reach and the edge's) less what rounding can
+  hide, and it is the nearer one; past it the step is an edge longer than both reaches. No distance and no resolution is changed for it.
+- Face by face, two faces that do not carry the seam on along one curve are refused (`ExtendRefusal::Parts`).
+- The longer face is checked against the others once built (`crosses_nothing_now`), as a side running on free is.
+- The pin has the nearer face move on until it meets the farther's corner (`trim_extend::corner::corner_distances`), so a level wall beside
+  one whose top is at 30 degrees to the crease moves 20 for a typed 10 and nothing says so. That rule is kept, whole, under
+  `Measure::AtMiddle` only: designs saved with it replay as they were. Its refusals (`CornerSecondPick`, `CornerShallow`, `CornerStill`, `CornerUnmet`, `WallsDisagree`)
+  now come from there alone at a crease.
+- Not in this row: `SeveralUneven` and `UnevenInSheet` stay refused.
