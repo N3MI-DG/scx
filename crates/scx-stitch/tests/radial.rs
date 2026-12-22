@@ -122,11 +122,16 @@ fn a_blend_sheet_on_two_block_edges_joins_both_with_three_fins() {
 /// Row PF6831: a NURBS sheet leaves block A's edge down its front face, a thousandth of a radian
 /// into the block, and bends out of it (by 1/6 a millimetre): the lens between the two is
 /// 3e-6 thick, so the sheet lies outside by its bend. How that bend changes is an estimate, and
-/// the body and its check say so. Leaving outward it owes nothing.
+/// the body and its check say so. Leaving outward it owes nothing. Leaving along the face (row
+/// PF6972) its bend orders it as well, and the body says so; its check reads that pair its own way.
 #[test]
 fn a_sheet_ordered_by_an_estimated_lens_owes_its_proof() {
     let a = block(0.0, 0.0);
-    for (turn, owes) in [(1e-3, true), (-1e-3, false)] {
+    for (turn, owes, lists) in [
+        (1e-3, true, true),
+        (0.0, true, false),
+        (-1e-3, false, false),
+    ] {
         let s = strip(&[(10.0, 10.0), (10.0 - 3.0 * turn, 7.0), (13.0, 4.0)]);
         let got = run(&[&a, &s]).unwrap();
         let body = &got.done.body;
@@ -136,7 +141,7 @@ fn a_sheet_ordered_by_an_estimated_lens_owes_its_proof() {
         let doc = Document::default();
         let found = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
         let listed = (found.unchecked.iter()).any(|&(_, o)| o == Owed::LensBends);
-        assert_eq!(listed, owes, "{turn}: {:?}", found.unchecked);
+        assert_eq!(listed, lists, "{turn}: {:?}", found.unchecked);
         assert!(
             !(found.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. })),
             "{turn}: {:?}",

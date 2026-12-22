@@ -307,20 +307,22 @@ impl Draft {
             if let Some(m) = leaving.get(i + 1) {
                 let gap = m.angle - l.angle;
                 let spread = TIED + 2.0 * (l.kmax + m.kmax) * rho;
+                let pair = [l, m].map(|v| crate::radial_tie::Leave {
+                    bend: v.bend,
+                    kmax: v.kmax,
+                    quadric: v.quadric,
+                });
                 if gap <= spread {
+                    // perf: one closed form a tied pair among three or more fins (PF6972)
+                    if n > 2 {
+                        let tie = crate::radial_tie::spread_tied(gap + spread, pair, rho);
+                        owed = owed.or_else(|| tie.owed());
+                    }
                     continue;
                 }
                 if n > 2
                     && m.bend < l.bend
-                    && let Some(lens) = crate::radial_tie::lens_tied(
-                        gap + spread,
-                        [l, m].map(|v| crate::radial_tie::Leave {
-                            bend: v.bend,
-                            kmax: v.kmax,
-                            quadric: v.quadric,
-                        }),
-                        rho,
-                    )
+                    && let Some(lens) = crate::radial_tie::lens_tied(gap + spread, pair, rho)
                 {
                     owed = owed.or_else(|| lens.owed());
                     continue;

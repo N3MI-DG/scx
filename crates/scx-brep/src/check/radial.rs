@@ -229,24 +229,23 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
         // their two crossings, their bends ordering them against their directions, are
         // ordered by bend (a lens under the reach, [`crate::radial_tie`], PF3410): the
         // build's rule, and scx-check's, among three or more fins.
+        let pair = [a, &b].map(|v| crate::radial_tie::Leave {
+            bend: v.bend,
+            kmax: v.kmax,
+            quadric: v.quadric,
+        });
+        let (most, rho) = (theta.abs() + spread, a.rho.max(b.rho));
         let tied = (n > 2 && (b.bend - a.bend).signum() != theta.signum())
-            .then(|| {
-                crate::radial_tie::lens_tied(
-                    theta.abs() + spread,
-                    [a, &b].map(|v| crate::radial_tie::Leave {
-                        bend: v.bend,
-                        kmax: v.kmax,
-                        quadric: v.quadric,
-                    }),
-                    a.rho.max(b.rho),
-                )
-            })
+            .then(|| crate::radial_tie::lens_tied(most, pair, rho))
             .flatten();
         let lens = tied.is_some();
-        // within the spread the bends order them whatever the lens
-        if theta.abs() > spread {
-            owed = owed.or_else(|| tied.and_then(crate::radial_tie::Lens::owed));
-        }
+        // within the spread the bends order them whatever the lens (PF6972)
+        let rests = if theta.abs() > spread {
+            tied
+        } else {
+            (n > 2).then(|| crate::radial_tie::spread_tied(most, pair, rho))
+        };
+        owed = owed.or_else(|| rests.and_then(crate::radial_tie::Lens::owed));
         if theta.abs() > spread && !lens {
             let gap = if theta > 0.0 { theta } else { theta + TAU };
             lower += (gap - spread).max(0.0);
@@ -390,6 +389,15 @@ mod tests {
         let mut roll = leaves(&cyl, foot, Sense::Reversed, X, rho).unwrap();
         let (sin, cos) = fmath::sin_cos(1e-3);
         roll.d = Y * cos - Z * sin;
+        for (quadric, owed) in [(Some(0.0), None), (None, Some(Owed::LensBends))] {
+            roll.quadric = quadric;
+            let right = [Some(up), Some(roll), Some(down)];
+            assert_eq!(order(X, &right), Order::Right(owed));
+            let wrong = [Some(roll), Some(up), Some(down)];
+            assert_eq!(order(X, &wrong), Order::Wrong);
+        }
+        // Row PF6972: tangent to the plane, within the spread, the same bend orders it.
+        roll.d = Y;
         for (quadric, owed) in [(Some(0.0), None), (None, Some(Owed::LensBends))] {
             roll.quadric = quadric;
             let right = [Some(up), Some(roll), Some(down)];

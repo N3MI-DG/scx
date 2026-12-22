@@ -337,6 +337,20 @@ impl<'a> Edgewise<'a> {
             .find_map(|p| self.lens_theta(p).and_then(|(_, lens)| lens.owed()))
     }
 
+    /// The proof owed by the pairs within their spread among three or more fins, taken in the order
+    /// of their bends ([`scx_brep::radial_tie::spread_tied`], row PF6972): for a reader that does not
+    /// certify them otherwise.
+    // perf: one closed form a tied pair with more than two fins
+    pub(crate) fn spread_owed(&self) -> Option<Owed> {
+        if self.pairs.len() < 2 {
+            return None;
+        }
+        self.pairs.iter().filter(|p| p.tied()).find_map(|p| {
+            let pair = [self.legs.get(p.a)?.leave, self.legs.get(p.b)?.leave];
+            scx_brep::radial_tie::spread_tied(p.theta.abs() + p.spread, pair, self.reach).owed()
+        })
+    }
+
     /// Each consecutive pair's angle at `s`, read as the middle's are ([`Edgewise::new`]):
     /// from each face's leaving direction `sigma N x T` there. `None` where the curve has no
     /// tangent or a face no normal at `s`.
@@ -1492,7 +1506,8 @@ fn one(
         });
         return;
     }
-    // an order read by an estimated lens owes its proof under every mode (row PF6831)
+    // an order read by an estimated lens owes its proof under every mode (row PF6831); a pair
+    // within its spread was certified above by its faces' sections, or the edge left undecided
     out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
     // A tied pair's order, read past the band, holds along the whole line edge: its faces'
     // sections are the same at every point of it. The others are certified.

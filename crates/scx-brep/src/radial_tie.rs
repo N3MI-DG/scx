@@ -80,6 +80,11 @@
 //!
 //! A reader that takes such a tie records it.
 //!
+//! **Two faces within their spread** (row PF6972) are ordered by their bends too, where those part
+//! by more than the same allowance. The directions at the edge may still be apart by the gap read
+//! and the spread together, against the bends: that is a lens again, and the order is proved where
+//! it is one under the reach by bounds alone ([`spread_tied`]). Anywhere else it is an estimate.
+//!
 //! No constant beyond the readers' own: `rho` is the edge's reach, the bends and largest
 //! curvatures are the faces' own.
 
@@ -209,6 +214,14 @@ pub fn lens_tied(gap: f64, [x, y]: [Leave; 2], rho: f64) -> Option<Lens> {
             Lens::Estimated
         }
     })
+}
+
+/// What the order of two faces rests on that leave within their spread and are ordered by their
+/// bends, `gap` the most their directions may be apart (module docs, row PF6972). It decides no
+/// order: the caller has found the bends to part by more than its allowance.
+#[must_use]
+pub fn spread_tied(gap: f64, pair: [Leave; 2], rho: f64) -> Lens {
+    lens_tied(gap, pair, rho).unwrap_or(Lens::Estimated)
 }
 
 #[cfg(test)]

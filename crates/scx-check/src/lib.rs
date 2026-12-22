@@ -707,8 +707,9 @@ fn structure(
 
 /// The order of a radial edge (already in order at its middle) along the whole interval:
 /// each pair not tied at the middle (within its spread) certified clear of zero (see the
-/// crate doc). A pair ordered by an estimated lens is taken only where the body `noted` that it
-/// rests on one ([`Owed::LensBends`], row PF6831): the contract has no warning to give it in.
+/// crate doc). A pair ordered by an estimated lens, or within its spread by bends that are
+/// estimates (row PF6972), is taken only where the body `noted` that it rests on one
+/// ([`Owed::LensBends`], row PF6831): the contract has no warning to give it in.
 fn along(
     edge: Edge<'_>,
     zone: f64,
@@ -722,7 +723,7 @@ fn along(
             why: Why::Enclosure,
         });
     };
-    if let Some(owed) = w.lens_owed()
+    if let Some(owed) = w.lens_owed().or_else(|| w.spread_owed())
         && !noted.iter().any(|n| n.owes() == Some(owed))
     {
         return Err(ContractError::EdgeUndecided {

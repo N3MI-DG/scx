@@ -147022,3 +147022,18 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   scx-stitch `a_sheet_ordered_by_an_estimated_lens_owes_its_proof`.
 - sampled: `LensBends` (pending). retries: none. slow-downs: scx-check reads each untied pair's lens once more on an edge of three or more fins.
 - Pin route: none, the pin has no such rule.
+
+## PF6972 as built (2026-12-22): faces within their spread, ordered by an estimate, say so
+
+- Fault: faces round an edge of three or more fins that leave within their spread are ordered by their bends, with an allowance for the
+  bends' move that is an estimate off the quadrics. Nothing recorded it, so Prove rested on it.
+- Shown by a body: a NURBS sheet stitched to a block's edge, leaving along its front face and bending out of it (the third turn of
+  scx-stitch `a_sheet_ordered_by_an_estimated_lens_owes_its_proof`).
+- `scx_brep::radial_tie::spread_tied`: the order is proved where the gap read and the spread together make a lens under the reach by bounds
+  alone (PF6831), and owes `LensBends` anywhere else, on a quadric too. It decides no order, so none changes.
+- Recorded as PF6831 does: by `Draft::radial_order` (so `order_fins` and the Boolean's `sole_links`) and by the finish, at body level. The
+  contract takes such an order only from a body that notes it. Full decides such a pair by the faces' sections, or leaves it undecided, and
+  lists nothing new.
+- Tests: the one above, and scx-brep `an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof`.
+- sampled: `LensBends` (pending). retries: none. slow-downs: one closed form a tied pair on an edge of three or more fins, at the order, the
+  finish and the contract. Pin route: none, the pin has no such rule.
