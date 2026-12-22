@@ -822,6 +822,12 @@ fn packers_go_round_the_nearer_members() {
     stop.set();
     let got = plate.packers(&a, FAR, &[b], &mut Budget::unlimited(), &stop);
     assert_eq!(got, Err(PlateError::Stopped));
+    // With none nearer too: the plate's four sides are cut by the band's two and its two ends.
+    let got = plate.packers(&a, FAR, &[], &mut Budget::unlimited(), &stop);
+    assert_eq!(got, Err(PlateError::Stopped));
+    let whole = |n| plate.packers(&a, FAR, &[], &mut Budget::new(n), &Stop::new());
+    assert!(matches!(whole(15), Err(PlateError::Exhausted(_))));
+    assert_eq!(whole(16).unwrap().len(), 1);
     // A strip off the plate takes nothing from it.
     let off = strip(0.0, 5000.0, 100.0, Some(4000.0));
     assert_near(area(&packers(&plate, &a, &[off])), want + 10_000.0, 1e-6);
