@@ -142450,3 +142450,16 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
   against 0.48 where each is 0.9 of the reach, 36 at 0.3, 315 at 0.15, and at most 7.6 ms where all are much shorter than it
   (before the two closest ways were kept; not measured since). PF6589: a table over the short pieces used, the last and its sense, best and
   next way in each, would bound it; long runs are walked by recursion, as deep as they have pieces.
+## area-forms-conv-1 as built (12-22): PF6470, PF6471, PF6472, three SolidCraft Forms conversions
+
+No kernel change: scx already made these bodies, and SolidCraft's port read or rebuilt them its own way.
+
+- PF6470: SolidCraft kept its own pole atlas, which cuts a singular cell on the pin's diagonal and refused the
+  point-sized row that gives. `scx_make::nurbs_sheet_recharted` cuts such a cell through its corner (PF2551).
+  SolidCraft now calls it.
+- PF6471, PF6472: scx writes a pole as a collapsed edge, the pin's sheet drops the side. SolidCraft read a pole as an
+  unsewn edge of a quad cap, and asked it for a curve.
+- tests: `rechart::a_five_sided_face_takes_pole_charts_at_its_corners_and_sews` (the five-sided face of SolidCraft's
+  test, both proof modes: corners at the cubic B-spline's limit points, 25 faces, 31 vertices, 55 curves of which 20
+  open, 10 poles, Full clean).
+- sampled: none. retries: none. slow-downs: none (no kernel code).
