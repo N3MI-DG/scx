@@ -63,7 +63,7 @@ fn beside(body: &Brep, face: FaceId) -> BTreeSet<FaceId> {
 }
 
 /// The one distance of `asks` when every face is moved into the material by it.
-fn one_inward(asks: &[(FaceId, Length)]) -> Option<f64> {
+pub(crate) fn one_inward(asks: &[(FaceId, Length)]) -> Option<f64> {
     let d = asks.first()?.1.mm();
     (d.is_finite() && d < 0.0 && asks.iter().all(|&(_, x)| x.mm().to_bits() == d.to_bits()))
         .then_some(d)
@@ -91,7 +91,8 @@ fn sources(changes: &Changes, f: FaceId) -> Vec<FaceId> {
 
 /// Whether a moved face of `done`, the stitched body of the move `asks` of `body`, passes
 /// through a face that shared no edge with it (the pin's `detect_breakthrough`, its boxes and
-/// sampled crossings replaced by the gate's own search of those pairs).
+/// sampled crossings replaced by the gate's own search of those pairs). `since`: the pairs
+/// the move could have changed ([`scx_check::pairs_since`]), which the caller's gate reads too.
 ///
 /// # Errors
 ///
@@ -100,6 +101,7 @@ pub(crate) fn read<K>(
     body: &Brep,
     asks: &[(FaceId, Length)],
     done: &Done<K>,
+    since: &[(FaceId, FaceId)],
     cx: &mut Cx<'_>,
 ) -> Result<Read, OffsetError> {
     let clear = Read::Clear(BTreeSet::new());
@@ -125,8 +127,9 @@ pub(crate) fn read<K>(
             .any(|near| b.iter().any(|b| near.contains(b))),
         _ => false,
     };
-    let pairs: BTreeSet<(FaceId, FaceId)> = scx_check::pairs_since(&done.body, body)
-        .into_iter()
+    let pairs: BTreeSet<(FaceId, FaceId)> = since
+        .iter()
+        .copied()
         .filter(|(a, b)| (moved(a) || moved(b)) && !met(a, b) && !met(b, a))
         .collect();
     if pairs.is_empty() {

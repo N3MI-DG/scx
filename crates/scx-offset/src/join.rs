@@ -723,10 +723,13 @@ fn gated(
         // A hole grown out through a non-neighbour is the filled body less the grown hole (the
         // pin's breakthrough merge, #32905), read on the stitched body before its gate. A body
         // of planes alone is the planar route's below, chosen from the input.
-        let clear = if crate::planar::takes(body, asks) {
+        let clear = if crate::breakthrough::one_inward(asks).is_none()
+            || crate::planar::takes(body, asks)
+        {
             BTreeSet::new()
         } else {
-            match crate::breakthrough::read(body, asks, &done, cx)? {
+            let since = scx_check::pairs_since(&done.body, body);
+            match crate::breakthrough::read(body, asks, &done, &since, cx)? {
                 Read::Through(through) => {
                     return crate::breakthrough::opened(body, asks, through, cx)
                         .map(Gated::unpassed);
@@ -1590,7 +1593,8 @@ pub(crate) fn gate_keeping_contacts(
 
 /// [`gate_keeping_contacts`] on what an edit of `input` could have changed (row PF6377, a
 /// direct edit's local result): the loops of the faces it touched
-/// ([`scx_check::faces_since`]) and the pairs with one of them ([`scx_check::pairs_since`]).
+/// ([`scx_check::faces_since`]) and the pairs with one of them (`since`,
+/// [`scx_check::pairs_since`]).
 /// A face or a pair the edit left as it was is `input`'s own, so it crosses only if it
 /// crossed there, which this edit did not add (the pin's `failures_beyond` the input's,
 /// `refuse_unsound`). Chosen from the records before any pair is asked.
@@ -1599,11 +1603,13 @@ pub(crate) fn gate_keeping_contacts(
 /// of none: the body stands, owing [`Owed::CrossPairs`], as the check owes a pair it cannot
 /// settle. A plane face whose region the certified arithmetic cannot settle
 /// is left to the full check, as a face the planar read does not take is. The pairs `clear`
-/// are already proved not to cross.
+/// are already proved not to cross, and [`crate::polygons::beside`] proves the ordinary pairs
+/// of plane faces from their corners.
 // perf: PF6377: the searches of the touched pairs, which the local edit alone did not pay for.
 pub(crate) fn gate_since(
     input: &Brep,
     body: &mut Brep,
+    since: &[(FaceId, FaceId)],
     clear: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
@@ -1614,9 +1620,12 @@ pub(crate) fn gate_since(
         }
     }
     let met = prior_pairs(body, || Ok(()))?;
-    let pairs: BTreeSet<(FaceId, FaceId)> = scx_check::pairs_since(body, input)
-        .into_iter()
+    let reach = crate::polygons::reach(body);
+    let pairs: BTreeSet<(FaceId, FaceId)> = since
+        .iter()
+        .copied()
         .filter(|p| !met.contains(p) && !clear.contains(p))
+        .filter(|&(a, b)| !crate::polygons::beside(body, a, b, reach))
         .collect();
     let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
     faces_verdict(&crossing, &[])?;
@@ -2287,6 +2296,9 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     let segs = |mut loops: Vec<Vec<Segment>>| (loops.remove(0), loops);
     let (outer, holes) = segs(loops);
     let res = body.resolution();
+    if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
+        return Loops::Hold;
+    }
     let read = Region::new(outer, holes, res);
     if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
         return Loops::Hold;

@@ -588,12 +588,17 @@ fn construct(
     // cuts the recess behind it). A level move into the material is read for that first, as
     // the pin reads its stitched body, and opened by winding number where it does
     // (`crate::breakthrough`). What the edit changed is then gated (the pin's
-    // `refuse_unsound`), and the gate's refusal is final.
+    // `refuse_unsound`), and the gate's refusal is final. A convex solid of plane faces has
+    // nothing to read: its corners say so.
+    if crate::polygons::convex(&made.body) {
+        return Ok(include(made, prior));
+    }
     let edited = remaining.used();
+    let pairs = scx_check::pairs_since(&made.body, body);
     let mut clear = BTreeSet::new();
     if let Some(asks) = levels(body, faces, request) {
         match cx.metered(&mut remaining, |cx| {
-            crate::breakthrough::read(body, &asks, &made, cx)
+            crate::breakthrough::read(body, &asks, &made, &pairs, cx)
         })? {
             Read::Clear(pairs) => clear = pairs,
             Read::Through(through) => {
@@ -611,7 +616,7 @@ fn construct(
         }
     }
     cx.metered(&mut remaining, |cx| {
-        crate::join::gate_since(body, &mut made.body, &clear, cx)
+        crate::join::gate_since(body, &mut made.body, &pairs, &clear, cx)
     })?;
     let gate = remaining.used() - edited;
     Ok(include(made, prior + gate))
@@ -814,17 +819,19 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let mut local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
+    let pairs = scx_check::pairs_since(&local.body, &cut);
     let read = crate::breakthrough::read(
         &cut,
         &levels(&cut, &[id], request).unwrap(),
         &local,
+        &pairs,
         &mut gate.cx(&doc),
     )
     .unwrap();
     let Read::Clear(clear) = read else {
         panic!("the small move breaks through nothing");
     };
-    crate::join::gate_since(&cut, &mut local.body, &clear, &mut gate.cx(&doc)).unwrap();
+    crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
     assert!(gate.charged() > 0);
     assert_eq!(report, &local.report.plus_work(prior + gate.charged()));
     let mut tight = PlainCx::with_budget(only);
@@ -832,4 +839,39 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         bare(&cut, &[id], request, &mut tight.cx(&doc)),
         Err(OffsetError::Exhausted)
     ));
+}
+
+/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and no search of
+/// face pairs after it, as before the gate.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_plain_chamfer_moved_in_pays_for_no_gate() {
+    use scx_blend::{BlendAsk, Chamfer, Size};
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::frame::Frame;
+    use scx_surface::blend::Section;
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let size = [20.0, 20.0, 10.0].map(Length::from_mm);
+    let block = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+    let edge = block.edges().next().unwrap().id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+        section: Section::Chord,
+    };
+    let cut = scx_blend::blend(&block, &[ask], cx).unwrap().done.body;
+    let slant = |f: &scx_brep::Face<'_>| {
+        crate::thin::outward_plane(*f)
+            .is_some_and(|(_, n)| n.x.abs().max(n.y.abs()).max(n.z.abs()) < 0.9)
+    };
+    let id = cut.faces().find(slant).unwrap().id();
+    let by = Motion::Offset(Length::from_mm(-0.3));
+    let mut alone = PlainCx::new();
+    let local = scx_local::move_faces(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
+    assert!(crate::polygons::convex(&local.body));
+    let mut edit = PlainCx::new();
+    move_faces(&cut, &[id], by, &mut edit.cx(&doc)).unwrap();
+    assert_eq!(edit.charged(), alone.charged());
 }
