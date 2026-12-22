@@ -4090,6 +4090,53 @@ mod pole_tests {
         .unwrap()
     }
 
+    /// PF6281: whether the seam of a ball (radius 5) about y, in the half plane `x = 0`,
+    /// `z > 0` or `z < 0`, is read between the walls `x = -1e-5` and `x = 1e-5` of a block
+    /// `|y| <= by`, `|z| <= bz` (resolution 1e-5), asked of each wall.
+    fn seam_by_walls(by: f64, bz: f64) -> [bool; 2] {
+        let d = 1e-5;
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(d)).unwrap());
+        let at = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::Z).unwrap();
+        let a = sphere(&at, Length::from_mm(5.0), &doc).unwrap().body;
+        let at = Frame::new(Point3::new(-d, -by, -bz), Vec3::Z, Vec3::X).unwrap();
+        let size = [2.0 * d, 2.0 * by, 2.0 * bz].map(Length::from_mm);
+        let b = block(&at, size, &doc).unwrap().body;
+        let ops = Operands { a: &a, b: &b };
+        let seam = a
+            .edges()
+            .find(|e| matches!(e.shape(), scx_brep::EdgeShape::Curve { .. }))
+            .expect("the seam");
+        [-d, d].map(|x| {
+            let wall = b
+                .faces()
+                .find(|f| match f.surface() {
+                    Surface::Plane(p) => p.frame().z().x.abs() == 1.0 && p.frame().origin().x == x,
+                    _ => false,
+                })
+                .expect("a wall");
+            super::seam_between(
+                ops,
+                Side::A,
+                seam,
+                wall,
+                ops.coincidence(None, None),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        })
+    }
+
+    /// The seam is on neither wall only where both hold it all along: not where a wall ends
+    /// across it, whichever way, or inside the ball.
+    #[test]
+    fn a_seam_is_between_walls_only_where_neither_ends_by_it() {
+        assert_eq!(seam_by_walls(10.0, 10.0), [true, true]);
+        for (by, bz) in [(4.0, 10.0), (10.0, 4.0), (2.5, 2.5)] {
+            assert_eq!(seam_by_walls(by, bz), [false, false], "{by} x {bz}");
+        }
+    }
+
     /// PF6219: A's north pole against two walls of B, the block at `corner` of `size`, each
     /// the plane where coordinate `axis` (0 x, 1 y) is `at` (resolution 1e-5): whether it is
     /// read apart from each.

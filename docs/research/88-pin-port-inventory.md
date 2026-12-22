@@ -141807,6 +141807,11 @@ or new external dependency; determinism by plain f64 and `fmath`.
   Pin 784a872481 (fixes on): refuses it (status 1001), so this is beyond the pin and there is no pin route to
   port (docs/12 `pin-pole-strip-beside-refused`). An earlier reading that the pin builds it was a probe error: the
   probe's ball had its poles on the strip's own axis (+-X), where every section is a parallel and no pole is near.
+- Walls that end by the seam (review zzWX): a strip `|y|, |z| <= 5` is a cavity, built clean. `|y| <= 8`, `|z| <= 20`
+  fails `Defect(Seeds)` at the strip's face 1 (PF6556) and `|y| <= 20`, `|z| <= 8` `Defect(LooseSpan)` at the ball's
+  edge 0 (PF6557); `seam_between` answers no at both, and both fail the same without this rule. The tests name them.
+- The block's mirror image, `x` in [-10, 0], less the same slab fails `Defect(Build)`, as before this change; the pin
+  builds the block (PF6554, an ignored test).
 - Left (PF6288): nearer either wall than the zone both frames still refuse, located. A prototype (branch
   area-pole-sphere-3-rims) keeps the rim's seam crossing as its own vertex and drops the pole whatever its height:
   4 faces, 4 edges, 4 vertices, volume within 3e-8 in both frames; but the rim then passes the pole nearer than the
