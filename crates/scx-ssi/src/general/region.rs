@@ -11,6 +11,9 @@
 //!   within the tolerance, the normals are parallel within the tolerance over the two boxes'
 //!   diagonal, in radians, and the normal curvatures along the first surface's partials and
 //!   between them differ by no more than that. ([`Kind::Coincident`]'s own limit is 1e-4.)
+//!   Two patches that were NURBS as given are asked instead by a certified bound of their
+//!   distance over a piece beside the stretch ([`same_place`], row PF4990): two fits of one
+//!   wall may part in their normals by more than that angle.
 //! - **They lie on one side of it.** A stretch inside the other patch has the other on both
 //!   sides. One along the other's own side is the pin's test of the two binormals: patches that
 //!   only continue each other share nothing.
@@ -41,6 +44,7 @@ use super::field::periods;
 use super::loops::Side;
 use super::pieces::PiecePair;
 use super::rims::{Cut, Kind, Stretch, are_parallel, normal, ordered};
+use super::same_place;
 use crate::SsiError;
 
 /// The most Newton steps to a foot near a known one.
@@ -52,6 +56,9 @@ const READ_AT: [[f64; 2]; 5] = [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], 
 /// The fewest steps of a patch's lattice each way, and the steps to a knot span.
 const STEPS: usize = 8;
 const STEPS_PER_SPAN: usize = 2;
+
+/// The most halvings of the piece asked beside a stretch ([`beside_stretch`]).
+const HALVINGS: usize = 20;
 
 /// The stretches that bound a region two patches share.
 pub(super) struct Region<'s> {
@@ -76,6 +83,7 @@ impl<'s> Region<'s> {
         e: [&'s Extent2d; 2],
         stretches: &[Stretch],
         res: Resolution,
+        own: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, Cut> {
@@ -85,10 +93,10 @@ impl<'s> Region<'s> {
             return Ok(None);
         };
         let size = a.union(b).size().length();
-        let found: Vec<_> = stretches
-            .iter()
-            .map(|x| shared_at(s, e, x, tol, tol / size))
-            .collect();
+        let mut found = Vec::with_capacity(stretches.len());
+        for x in stretches {
+            found.push(shared_at(s, e, x, tol, tol / size, own, budget, stop)?);
+        }
         let at: Vec<_> = found.iter().copied().flatten().collect();
         if at.is_empty() {
             return Ok(None);
@@ -236,33 +244,77 @@ impl Lattice {
 }
 
 /// The middle of `x` on both patches, where they share a region beside it (module docs).
+/// `own`: both patches were NURBS as given (not closed forms' images), and are asked by the
+/// certified proof over a piece beside the stretch ([`same_place`], row PF4990) instead of the
+/// pin's shape test at its middle.
+#[allow(clippy::too_many_arguments)] // the pair, the stretch and the limits
 fn shared_at(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
     x: &Stretch,
     tol: f64,
     angle: f64,
-) -> Option<[Point2; 2]> {
+    own: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, Cut> {
     if x.kind != Kind::Coincident {
-        return None;
+        return Ok(None);
     }
     let (k, side) = x.on;
     let t = x.over.mid();
     let [pa, pb] = &x.pcurves;
-    let ([this, other], [_, other_e]) = (ordered(k, s), ordered(k, e));
+    let ([this, other], [this_e, other_e]) = (ordered(k, s), ordered(k, e));
     let [here, near] = ordered(k, [pa.point(t), pb.point(t)]);
     // The pcurve on the other patch may be a fit, so its point there is moved to the foot; on
     // a patch that closes on itself the pcurve may run a whole turn off its extent, so the
     // foot starts from the same place inside it.
     let near = into_extent(near, periods(other, other_e, tol), other_e);
-    let there = foot(other, other_e, near, this.point(here))?.uv;
+    let Some(there) = foot(other, other_e, near, this.point(here)).map(|f| f.uv) else {
+        return Ok(None);
+    };
     let uv = ordered(k, [here, there]);
-    if !one_shape(s, uv, tol, angle) {
-        return None;
+    let feet = |p: Point2, from: Point2| {
+        foot(other, other_e, from, this.point(p))
+            .filter(|f| !f.held)
+            .map(|f| f.uv)
+    };
+    let same = if own {
+        // Row PF4990, scx's own design: one certified decision, chosen from the kinds as
+        // given, over the piece beside the stretch that lies on both patches.
+        let Some(piece) = beside_stretch(this, this_e, side, here, there, &feet) else {
+            return Ok(None);
+        };
+        same_place::one_place([this, other], &piece, there, tol, &feet, budget, stop)?
+    } else {
+        one_shape(s, uv, tol, angle)
+    };
+    if !same {
+        return Ok(None);
     }
-    let into = inward(this, side, here)?;
+    Ok(same_side(this, other, other_e, side, here, there, tol).then_some(uv))
+}
+
+/// Whether the region beside the stretch at `here` (on `this`'s side `side`; `there` on
+/// `other`) lies on the stretch's side of every side of `other` the point is on: patches that
+/// only continue each other share nothing (the pin's test of the two binormals).
+fn same_side(
+    this: &Surface,
+    other: &Surface,
+    other_e: &Extent2d,
+    side: Side,
+    here: Point2,
+    there: Point2,
+    tol: f64,
+) -> bool {
+    let Some(into) = inward(this, side, here) else {
+        return false;
+    };
     let jet = other.jet::<1>(there, [Approach::Above; 2]);
-    let (du, dv) = (jet.get(1, 0)?.length(), jet.get(0, 1)?.length());
+    let (Some(du), Some(dv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+        return false;
+    };
+    let (du, dv) = (du.length(), dv.length());
     let sides = [
         (Side::ULow, (there.x - other_e.x_min()) * du),
         (Side::UHigh, (other_e.x_max() - there.x) * du),
@@ -271,7 +323,52 @@ fn shared_at(
     ];
     let mut on = sides.into_iter().filter(|&(_, off)| off <= tol);
     on.all(|(b, _)| inward(other, b, there).is_some_and(|d| into.dot(d) > 0.0))
-        .then_some(uv)
+}
+
+/// The piece of `this` beside its side `side` at `here` that is asked: a step of its lattice
+/// ([`Lattice`]) inward and a step each way along the side, inside `e`, drawn in towards
+/// `here` by halves while a corner has no foot inside `other` (where `other` ends first, its
+/// side supplies the end). `None` where none is left.
+fn beside_stretch(
+    this: &Surface,
+    e: &Extent2d,
+    side: Side,
+    here: Point2,
+    there: Point2,
+    feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
+) -> Option<Extent2d> {
+    let grid = Lattice::of(this, e)?;
+    let [m, n] = grid.n;
+    #[allow(clippy::cast_precision_loss)] // a few hundred steps
+    let (du, dv) = (e.x_length() / m as f64, e.y_length() / n as f64);
+    let (u, v) = match side {
+        Side::ULow => ([e.x_min(), e.x_min() + du], [here.y - dv, here.y + dv]),
+        Side::UHigh => ([e.x_max() - du, e.x_max()], [here.y - dv, here.y + dv]),
+        Side::VLow => ([here.x - du, here.x + du], [e.y_min(), e.y_min() + dv]),
+        Side::VHigh => ([here.x - du, here.x + du], [e.y_max() - dv, e.y_max()]),
+    };
+    let mut piece = Extent2d::from_bounds(u[0], v[0], u[1], v[1])?.intersect(*e)?;
+    // Halving: each corner moves half way to `here` (a fixed number of halvings, to a piece
+    // a millionth of the lattice step).
+    for _ in 0..HALVINGS {
+        let corners = [
+            Point2::new(piece.x_min(), piece.y_min()),
+            Point2::new(piece.x_min(), piece.y_max()),
+            Point2::new(piece.x_max(), piece.y_min()),
+            Point2::new(piece.x_max(), piece.y_max()),
+        ];
+        if corners.iter().all(|&c| feet(c, there).is_some()) {
+            return Some(piece);
+        }
+        let half = |x: f64, to: f64| to + 0.5 * (x - to);
+        piece = Extent2d::from_bounds(
+            half(piece.x_min(), here.x),
+            half(piece.y_min(), here.y),
+            half(piece.x_max(), here.x),
+            half(piece.y_max(), here.y),
+        )?;
+    }
+    None
 }
 
 /// `uv` moved by whole `periods` (each parameter's, where the patch closes across it) to the

@@ -335,6 +335,10 @@ struct Pair<'s> {
     swap: bool,
     /// The march's rule: the arm of `DecisionSite::MarchCert` the pair is asked under.
     rule: Rule,
+    /// Both surfaces were NURBS as given, before any closed form became its image: a region
+    /// they share is asked by the certified proof ([`Region::of`], row PF4990). Read from the
+    /// kinds given, so the same in either order.
+    own: bool,
 }
 
 impl<'s> Pair<'s> {
@@ -349,6 +353,7 @@ impl<'s> Pair<'s> {
         tol: f64,
         rule: Rule,
     ) -> Self {
+        let own = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
         let [a, b] =
             [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
         let swap = key(b, be) < key(a, ae);
@@ -361,6 +366,7 @@ impl<'s> Pair<'s> {
             tol,
             swap,
             rule,
+            own,
         }
     }
 }
@@ -460,7 +466,15 @@ impl Pair<'_> {
         let tol = self.tol;
         // Every stretch is left out of the search; those round a shared region are no curves.
         let beside = found.stretches.clone();
-        let region = Region::of(self.s, self.e, &found.stretches, self.res, budget, stop)?;
+        let region = Region::of(
+            self.s,
+            self.e,
+            &found.stretches,
+            self.res,
+            self.own,
+            budget,
+            stop,
+        )?;
         if let Some(r) = &region {
             found.stretches = r.others(found.stretches);
         }

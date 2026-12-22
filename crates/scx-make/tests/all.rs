@@ -121,6 +121,7 @@ mod profile_pinches;
 mod radial;
 mod rechart;
 mod record;
+mod refit_wall_notch;
 mod region_short_side;
 mod relations;
 mod revolve;

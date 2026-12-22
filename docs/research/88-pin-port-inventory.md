@@ -142564,3 +142564,29 @@ the curve's end. It is a hit only where that distance is proved at most the tole
 enclosures' upper bound, or, where the enclosures leave it open, by the two points in exact rational arithmetic
 (`nurbs_hits/exact_gap.rs`, a line or NURBS curve). Otherwise, or for a run with no such box, it is `Undecided` at that end;
 no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolean changed.
+
+own foot, by the Newton step the touches there already take. Nothing in scx-boolean changed.
+
+## PF4990 as built (2026-12-22)
+
+SolidCraft [43]: a notch cut into a spline sheet after the sheet is folded. The fold leaves the
+sheet's wall and the notch's piece of it as two NURBS fits of one wall, up to 8.8e-9 apart, whose
+normals part by about 2e-8. The shared region's shape test (the pin's `check_shape_match`) allows
+the tolerance over the patches' diagonal, 1.4e-8 at scx's resolution, so no region was found and the
+cut was refused as a wall thinner than the resolution. The pin passes because its tolerance there
+grows with the body's size.
+
+An scx design with no pin counterpart. Where both patches are NURBS as given, `region.rs::shared_at`
+asks `same_place::one_place` instead of the shape test: a certified bound of the distance from one
+patch to the other over a piece beside the stretch. Other pairs keep the shape test. One decision,
+chosen from the input kinds before any conversion, the same in either order and in Prove and Sample.
+
+- The piece is cut into a grid; each cell pairs its corners with their feet on the other patch by a
+  bilinear map `M`. The bound is the smaller of `|A - B o M|` and its part along `A`'s normal plus
+  Taylor's remainder for the step to the foot, all in rational Bernstein form with the rounding
+  carried outward. The pairing may so drift along the patches at no cost.
+- The normals' cones must keep one sense over every cell; a cone too wide, or a bound over the
+  limit, halves the grid (to 32 cells a side, each charged to the caller's budget). A grid point
+  whose foot is over the limit ends it at once.
+- Undecided reads as not one place, never as coincident. What is still sampled (the lattice walk,
+  the flat pieces' five sites, the rims' ranges) stays under `Owed::CoincidentPatches`.
