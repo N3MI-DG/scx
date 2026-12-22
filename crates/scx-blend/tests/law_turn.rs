@@ -19,6 +19,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -746,4 +747,67 @@ fn the_rolling_ball_takes_laws_ending_on_one_ball() {
             }
         }
     }
+}
+
+#[test]
+fn show_law_turns_on_twins() {
+    let mut shown = String::new();
+    for laws in [
+        [[1.0, 2.0], [1.0, 2.0]],
+        [[2.0, 1.0], [2.0, 1.0]],
+        [[1.0, 2.0], [2.0, 3.0]],
+        [[0.0, 2.0], [1.0, 2.0]],
+        [[0.0, 2.0], [2.0, 2.0]],
+        [[1.0, 2.0], [2.0, 2.0]],
+        [[1.0, 1.0], [2.0, 2.0]],
+    ] {
+        for round in [LawRound::RollingBall, LawRound::CrossSection] {
+            let mut on_planes = f64::NAN;
+            for twin in [false, true] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let mut body = block();
+                    if twin {
+                        body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+                    }
+                    let (v0, edges) = corner(&body);
+                    let asks: Vec<BlendAsk> = laws
+                        .iter()
+                        .zip(edges)
+                        .map(|(&l, e)| BlendAsk {
+                            edges: vec![e],
+                            size: sized(l, v0, round),
+                            section: Section::Circle,
+                        })
+                        .collect();
+                    let doc = Document::default();
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(true);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    shown += &format!("SHOW {laws:?} {round:?} twin={twin} {proofs:?}: ");
+                    match blend(&body, &asks, &mut cx) {
+                        Ok(b) => {
+                            let out = b.done.body;
+                            let got = removed(&body, &out);
+                            if !twin {
+                                on_planes = got;
+                            }
+                            shown += &format!(
+                                "faces {} removed {got:.9} off planes {:.2e} report {:?}\n",
+                                out.faces().count(),
+                                got - on_planes,
+                                {
+                                    let r = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+                                    (r.class, r.list, r.undecided)
+                                }
+                            );
+                        }
+                        Err(e) => shown += &format!("{} {e:?}\n", e.name()),
+                    }
+                }
+            }
+        }
+    }
+    panic!("\n{shown}");
 }

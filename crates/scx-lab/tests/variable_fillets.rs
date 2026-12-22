@@ -340,3 +340,55 @@ fn bad_laws_are_script_errors() {
         );
     }
 }
+
+#[test]
+fn show_loop_twins() {
+    let mut out = String::new();
+    for (shape, stations, r1, want) in [
+        ("loop_in", "two", 6.0, 78_439.563_369),
+        ("loop_in", "three", 4.0, 78_436.591_805),
+        ("loop_in", "two", 4.0, 78_062.183_070),
+        ("loop_out", "two", 6.0, 100_708.018_840),
+        ("loop_out", "three", 4.0, 100_711.053_310),
+    ] {
+        for law in ["linear", "smooth"] {
+            for nurbs in ["off", "on"] {
+                if law == "smooth" && (stations == "two" || nurbs == "off") {
+                    continue;
+                }
+                let case = load(
+                    CASE,
+                    &at(&[
+                        ("shape", text(shape)),
+                        ("loop_law", text("whole")),
+                        ("stations", text(stations)),
+                        ("law", text(law)),
+                        ("nurbs", text(nurbs)),
+                        ("r0", Value::Num(4.0)),
+                        ("r_mid", Value::Num(6.0)),
+                        ("r1", Value::Num(r1)),
+                    ]),
+                )
+                .unwrap_or_else(|e| unreachable!("{e}"));
+                for m in run(&case, &Mode::BOTH).modes {
+                    out += &format!(
+                        "SHOW {shape} {stations} {r1} {law} nurbs={nurbs} {:?}: rank {} not_made {:?} find {:?} und {} warn {:?} owed {:?} counts {:?} surf {:?} dv {:?} work {} unmet {:?}\n",
+                        m.mode,
+                        m.outcome.rank,
+                        m.not_made,
+                        m.findings,
+                        m.undecided,
+                        m.warnings,
+                        m.owed,
+                        m.counts,
+                        m.surfaces,
+                        m.volume.map(|(v, e)| (v - want, e)),
+                        m.work,
+                        m.unmet
+                    );
+                }
+            }
+        }
+    }
+    unreachable!("\n{out}");
+}
