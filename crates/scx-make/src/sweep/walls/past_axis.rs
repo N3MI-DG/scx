@@ -20,7 +20,7 @@ use super::{
     Accuracy, AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Basis, Build, Curve, Curve2,
     Defect, EdgeId, EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Point2,
     Point3, Recorded, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom,
-    Vec2, Vec3, Verdict, VertexId, Wall, fmath, gamma, rail_length, rail_width,
+    Vec2, Vec3, Verdict, VertexId, Wall, fmath, rail_length, rail_width,
 };
 use scx_num::cert::{Cert, Claim, Method, Reads};
 use scx_num::extent2d::Extent2d;

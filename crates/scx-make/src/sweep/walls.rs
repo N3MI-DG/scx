@@ -838,8 +838,6 @@ struct Plan {
     rim_gaps: BTreeMap<(usize, usize, usize), (f64, Surface)>,
     /// By piece: a bend whose legs are mitred past its axis ([`past_axis`]).
     mitres: Vec<Option<past_axis::Mitre>>,
-    /// The resolution, mm.
-    zone: f64,
     /// Whether the section is tilted from the path (an open chain, kc-make6 and kc-make7): its
     /// arcs' walls and rims on line pieces are their exact rational forms ([`oblique_wall`]),
     /// every wall on an arc piece the revolution of the segment's form ([`nurbs_rim`]).
@@ -1733,7 +1731,6 @@ impl Plan {
             removed,
             rim_gaps,
             mitres,
-            zone,
             oblique,
             crossing: sign,
             tangents: [t_start, t_end],

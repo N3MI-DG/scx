@@ -9249,7 +9249,7 @@ fn a_mitred_bends_records_hold_a_tall_walls_own_apex() {
         check(&what, &region(&[polygon(&points)]), way * 2.0, x);
     }
     // an arc of radius 3 from 2e-6 past the axis, about a centre on it and 1 short of it
-    for (centre, y) in [(2.0, 0.0), (1.0, 0.0), (2.0, tall), (1.0, tall)] {
+    for (centre, y) in [(2.0_f64, 0.0), (1.0, 0.0), (2.0, tall), (1.0, tall)] {
         let from = Point2::new(
             2.0 + 2e-6,
             y + f64::sqrt(9.0 - (2.0 + 2e-6 - centre).powi(2)),
