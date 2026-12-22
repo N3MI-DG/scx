@@ -142587,7 +142587,13 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   pin refuses those blends too); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
   building them, the sizes just below the trigger, R 14.2 round 0.15 to 0.194 and chamfer 0.08, by the corner solve
   (`CornerError::Apart`, gap 0.044 to 0.059), not by this route.
-- Not taken: rings all of whose sharp edges are picked (R at or under `10 sqrt 2`: Brett's open question, unchanged);
+- The touch, R = `10 sqrt 2` (Brett's D97: a sharp line, continuous from the smaller sizes): the circles of two faces
+  touch at the middle of each cube edge, four arcs meet at the vertex and no edge is there to pick. `touch` reads that
+  vertex (two arcs of this circle, two of one other plane face's, all against the ball, the part convex there) and the
+  circles go the same way (`Overflow::Touches`): 7712.815612454 at round 1, 7720.063541951 at 0.25, 20 faces, 12 sharp
+  lines. Before it, scx rolled the ball over each touch as the pin does (74 faces, 7700.942481508). One circle picked
+  alone there is rounded whole too. Above the touch every cube edge that is picked is rounded, as before.
+- Not taken: rounds of separate circles that run into each other below the touch (R under `10 sqrt 2`, row PF6453);
   NURBS twins (no circle or ball to read); walls not square to the plane; mixed picks.
 - Cost: op cost against the pin not measured. A plan with a pick that is not a plane and ball rim leaves on the faces
   alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
