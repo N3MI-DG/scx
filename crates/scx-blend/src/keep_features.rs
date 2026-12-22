@@ -2423,14 +2423,8 @@ fn with_boss(
 ///
 /// A spent budget or a stop.
 fn sides_clear(boss: &Brep, walls: &[FaceId], cx: &mut Cx<'_>) -> Result<Clear, InsertError> {
-    let lift = |e: scx_check::CheckError| match e {
-        scx_check::CheckError::Cancelled => InsertError::Stopped,
-        scx_check::CheckError::Exhausted { limit } => {
-            InsertError::Exhausted(scx_num::budget::Exhausted { limit })
-        }
-    };
     let of = |f: FaceId| walls.contains(&f);
-    let loops = scx_check::loops_cross(boss, cx).map_err(lift)?;
+    let loops = scx_check::loops_cross(boss, cx).map_err(crate::room::lift)?;
     let crossed = loops.list.iter().any(|f| match *f {
         Finding::LoopsCross { face, .. } | Finding::EdgesOverlap { face, .. } => of(face),
         _ => false,
@@ -2448,7 +2442,7 @@ fn sides_clear(boss: &Brep, walls: &[FaceId], cx: &mut Cx<'_>) -> Result<Clear, 
             .flat_map(|&a| walls.iter().map(move |&b| (a, b)))
             .filter(|(a, b)| a < b)
             .collect();
-        let met = scx_check::faces_cross_of(boss, &pairs, cx).map_err(lift)?;
+        let met = scx_check::faces_cross_of(boss, &pairs, cx).map_err(crate::room::lift)?;
         if !met.list.is_empty() {
             return Ok(Clear::Meet);
         }
