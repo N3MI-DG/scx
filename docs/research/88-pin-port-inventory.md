@@ -144946,3 +144946,30 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
 - A cut along one of the target's own joins makes no new edge and is no cut, as before.
 - `// perf:` a few feet a cut on every trim and split; a second stage 5 where a touch goes and a
   crossing stays.
+
+
+
+## PF6788 as built (2026-12-22): a rail's closed form on a sampled net records its gap
+
+- Fault: under Sample the four rails of a tee's round (post r 5, arm r 3, round 1) stood 1.23e-7 and 1.99e-7 off the cylinders, with 4e-16
+  to 1.1e-15 recorded. Every reader of a record but the volume trusts it.
+- Cause: `Ctx::on_support` states a gap of 0 for a rail with a closed form pcurve. That form is the row's projection on the support, held to
+  the approximation tolerance only: the net's row need not lie on it. On a sampled net the 0 was recorded as a rounding with the net's basis
+  (`Decided { SampledTrace }`), and `Insert::owe_between`, which measures a use with no record, passed it over. Nothing was measured, so it
+  was no sample taken for a proof.
+- Reach of the fault: every closed-form rail on a sampled net, under Prove too where the net is sampled there (`FarNetSpan`, `TraceAtSeam`,
+  `NetSpanFloor`). On an unsampled net `owe_between` measures the use, as before.
+- Fix: the two arms of the traced rail beside it. Sample: the largest gap at the stations and knot spans, times the pin's 1.1. Prove: enclosed
+  and certified. `Ctx::on_support_exact` stated the same 0 for an analytic rail whose form is only near it: it records a certified gap.
+- One basis a face: a net with no bound but a sampled distance (`NetSpanFloor`) made its face sampled only when a rail needed that distance.
+  Where that was the second rail, the first had already stated 0 as on a certified net. `Ctx::net_rails` settles the basis before either rail
+  is read: sampled if either has no closed form. Seen in the source; no body is known to have met it.
+- `FaceRail::bound` says it is read with `BlendFace::sampled`, and that 0 can mean "not measured". `enclosed` measures: its `reach` sets how
+  finely, and is no limit.
+- Tests: geom.rs `a_floor_net_s_closed_form_rail_records_its_gap_in_either_order` (the tee's net put on the floor by hand, each rail in turn
+  the one that needs the distance); `mass_pose.rs` `the_tee_round_s_rails_record_their_gaps_on_their_own_supports` (each use by its own
+  record and basis).
+- Test: scx-blend `mass_pose.rs` `a_rounded_body_s_edges_record_their_gaps` holds Sample's records to the gaps too (it exempted them).
+- sampled: `Ctx::closed_gap`, prove+sample, under the net's own basis. retries: none.
+- slow-downs: a closed-form rail on a sampled net costs one point pair a station and half knot span (Sample) or one gap search (Prove); an
+  analytic rail near its form one gap search. Not measured.

@@ -110,9 +110,9 @@ use scx_surface::blend::{
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
-    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Surface,
-    SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap, pcurve_of,
-    pcurve_of_projection, pcurve_through, spline_pcurve,
+    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Standing,
+    Surface, SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap,
+    pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through, spline_pcurve,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -577,11 +577,17 @@ impl FaceRail {
         self.closed_form
     }
 
-    /// A certified upper bound on the distance from the curve to the lift of the support's
-    /// pcurve at the same parameter: `0` for a closed form (one lifted again where the rail
-    /// was run on carries its certified gap over the new span, above 0), the traced rail's bound plus the
-    /// net's for a traced one on a net, the certified gap of a projection (row `EC2c`),
-    /// `None` where the net is not certified.
+    /// The distance from the curve to the lift of the support's pcurve at the same parameter,
+    /// to be read with [`BlendFace::sampled`]: where that is `None` a certified upper bound,
+    /// else an estimate that owes what the basis names (under Prove itself certified, on a net
+    /// that is not).
+    ///
+    /// `0` can mean "not measured": a closed form on a net that is not sampled states `0`, its
+    /// use's gap being the insert's to measure. Otherwise a closed form gives `0` where it is
+    /// on its curve to rounding, and its gap where it is only near it, on an analytic round or
+    /// a sampled net (row PF6788); one lifted again where the rail was run on, its certified
+    /// gap over the new span; a traced rail on a net, its bound plus the net's; a projection,
+    /// its certified gap (row `EC2c`). `None` where the net is not certified.
     #[must_use]
     pub const fn bound(&self) -> Option<f64> {
         self.bound
@@ -4947,6 +4953,15 @@ struct SharedNet {
     foot: Option<Arc<NurbsCurve<3>>>,
 }
 
+/// The rails of a face on a [`SharedNet`] ([`Ctx::net_rails`]).
+struct NetRails {
+    rails: [FaceRail; 2],
+    /// Each rail's `v` on the net (row PF6113: a joint section's foot at that `v` is on it).
+    rail_vs: Vec<f64>,
+    /// What both rails' bounds owe ([`BlendFace::sampled`]).
+    sampled: Option<Basis>,
+}
+
 /// The stations at a net's knots, solved once for both rails where a rail's pcurve is
 /// built on them ([`NetFeet::rail`], row PF2940).
 struct NetFeet {
@@ -5653,11 +5668,21 @@ impl Ctx<'_> {
         // a closed chamfer's support is the pin's net of its offset face (research 88
         // `PF960`): the rail's pcurve is read on the face's exact offset, not the net
         let k = self.run.faces().iter().position(|&f| f == face);
-        if let Some(swap) = k.and_then(|k| self.run.swapped().get(k).copied().flatten()) {
+        if let Some(swap) = self.swap(face) {
             return self.on_offset(s.rail(), face, curve, over, traced, swap);
         }
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
-            return Ok((pc, true, Some(0.0)));
+            // the closed form is the curve's projection, held to the approximation tolerance:
+            // the net's row need not lie on the support. On a sampled net the use is recorded
+            // from here, so its gap is read here (row PF6788); on any other the use goes
+            // unrecorded to the insert's look between the samples, which measures it
+            // (`Insert::owe_between`)
+            let gap = if sampled {
+                self.closed_gap(s.surface(), &pc, curve, over, traced, face, budget)?
+            } else {
+                0.0
+            };
+            return Ok((pc, true, Some(gap)));
         }
         // the pin's uv curve under a net (`FilletSection::build` with `replace_rails`): the
         // Hermite of the stations' feet on the net's own knots, so the pcurve and the net's
@@ -5725,6 +5750,47 @@ impl Ctx<'_> {
             Err(e) => Err(e),
         };
         self.placed(face, reach, got)
+    }
+
+    /// How far the net support standing in for `face` lies off it, where one does (a closed
+    /// chamfer's, research 88 `PF960`).
+    fn swap(&self, face: FaceId) -> Option<f64> {
+        let k = self.run.faces().iter().position(|&f| f == face)?;
+        self.run.swapped().get(k).copied().flatten()
+    }
+
+    /// Whether [`Self::on_support`] gives a net rail `curve` its closed form on `s`, so that
+    /// it needs no bound of the net's.
+    fn closes_on(&self, s: &Support, face: FaceId, curve: &Curve, over: Extent1d) -> bool {
+        self.swap(face).is_none() && pcurve_of(curve, s.surface(), over, self.res).is_ok()
+    }
+
+    /// The same-parameter gap of a closed form `pc` to a sampled net's row `curve` on `surface`,
+    /// by the two arms a traced rail's is read by ([`Self::on_support`]): an estimate under Sample
+    /// and Defer ([`sampled_gap`] with the pin's gain, recorded with the net's sampled basis);
+    /// measured under Prove, and where a station reads it past the reach ([`enclosed`]). The
+    /// gap is recorded, not judged: one past the reach is stated as it is.
+    // perf: one point pair per knot span half and even station of the rail; under Prove one
+    // certified gap search (row PF6788)
+    #[allow(clippy::too_many_arguments)]
+    fn closed_gap(
+        &self,
+        surface: &Surface,
+        pc: &Curve2,
+        curve: &Curve,
+        over: Extent1d,
+        traced: Option<f64>,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<f64, GeomError> {
+        let reach = traced.unwrap_or(0.0) + self.tol;
+        if !matches!(self.proofs, Proofs::Prove)
+            && let Some(gap) = sampled_gap(surface, pc, curve, over, reach)
+        {
+            return Ok(TOL_GAP_GAIN * gap);
+        }
+        enclosed(surface, pc, curve, over, reach, budget, self.stop)
+            .map_err(|e| self.off(face, reach, e))
     }
 
     /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
@@ -5850,16 +5916,21 @@ impl Ctx<'_> {
         reach: f64,
         got: Result<(Curve2, f64), Off>,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
-        match got {
-            Ok((pc, gap)) => Ok((pc, false, Some(gap))),
-            Err(Off::Gap(at_least)) => Err(GeomError::RailOff {
+        got.map(|(pc, gap)| (pc, false, Some(gap)))
+            .map_err(|e| self.off(face, reach, e))
+    }
+
+    /// The refusal of a rail on `face` whose gap was not proved within `reach`.
+    fn off(&self, face: FaceId, reach: f64, why: Off) -> GeomError {
+        match why {
+            Off::Gap(at_least) => GeomError::RailOff {
                 edge: self.edge(),
                 face,
                 reach,
                 at_least,
-            }),
-            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
-            Err(Off::Stopped) => Err(GeomError::Stopped),
+            },
+            Off::Exhausted(e) => GeomError::Exhausted(e),
+            Off::Stopped => GeomError::Stopped,
         }
     }
 
@@ -5879,8 +5950,19 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
-        if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
-            return Ok((pc, true, Some(0.0)));
+        if let Ok((pc, standing)) = pcurve_standing(curve, s.surface(), over, self.res) {
+            let gap = match standing {
+                Standing::Exact => 0.0,
+                // the form of a curve near this one, within the approximation tolerance
+                // perf: one certified gap search, only where the samples show a gap past
+                // rounding (row PF6788)
+                Standing::Near => {
+                    let reach = self.run.bound() + self.tol;
+                    enclosed(s.surface(), &pc, curve, over, reach, budget, self.stop)
+                        .map_err(|e| self.off(face, reach, e))?
+                }
+            };
+            return Ok((pc, true, Some(gap)));
         }
         // a still ball's circle inside a NURBS round's domain (row PF896): the iso curve the
         // run's own pcurve is
@@ -10182,33 +10264,19 @@ impl Ctx<'_> {
         })
     }
 
-    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
-    /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
-    /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
-    /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
-    /// where a member's run does, row PF1008).
-    #[allow(clippy::too_many_arguments)]
-    fn on_shared(
+    /// The two rails of a face on the shared net `n`, over `overs`, and the one basis both
+    /// their bounds are read under ([`BlendFace::sampled`]).
+    fn net_rails(
         &self,
         n: &SharedNet,
-        wide: Extent1d,
-        along: Extent1d,
         overs: [Extent1d; 2],
-        ends: [EndAt; 2],
-        group: Option<Extent1d>,
         budget: &mut Budget,
-    ) -> Result<BlendFace, GeomError> {
-        let e = self.edge();
-        let orient = GeomError::Orient { edge: e };
-        let (net_bound, floor, leader, proof) = (n.net_bound, n.floor, n.leader, n.proof);
-        let mut sampled = n.sampled;
-        let surface = n.surface.clone();
-        let grid = &n.grid;
+    ) -> Result<NetRails, GeomError> {
+        let orient = GeomError::Orient { edge: self.edge() };
+        let (surface, grid, leader) = (&n.surface, &n.grid, n.leader);
         let d = grid.domain();
         let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
-        let traced = net_bound.map(|b| b + self.run.bound());
-        let mut rails = Vec::with_capacity(2);
-        // each rail's `v` on the net (row PF6113: a joint section's foot at that `v` is on it)
+        let mut read = Vec::with_capacity(2);
         let mut rail_vs = Vec::with_capacity(2);
         let sides = self
             .blend
@@ -10276,7 +10344,30 @@ impl Ctx<'_> {
                     Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?;
                 (curve, copied, Curve2::Line(line))
             };
-            let (mut on_support, mut closed_form, mut bound) = self.on_support(
+            read.push((s, face, over, curve, copied, on_blend));
+        }
+        // the face's one basis is settled before either rail's gap is read: a net kept at the
+        // floor is sampled for both its rails if one of them needs its bound, whichever is
+        // read first. Settled at the second rail, the first's closed form had been stated 0 as
+        // on a certified net (row PF6788)
+        // perf: a closed form looked for twice a rail, only on a net kept at the floor
+        let (net_bound, sampled) = match (n.net_bound, n.floor) {
+            (None, Some(f))
+                if read
+                    .iter()
+                    .any(|(s, face, over, curve, ..)| !self.closes_on(s, *face, curve, *over)) =>
+            {
+                let at_floor = Basis::Sampled {
+                    owed: Owed::NetSpanFloor,
+                };
+                (Some(f), Some(at_floor))
+            }
+            _ => (n.net_bound, n.sampled),
+        };
+        let traced = net_bound.map(|b| b + self.run.bound());
+        let mut rails = Vec::with_capacity(2);
+        for (s, face, over, curve, copied, on_blend) in read {
+            let (on_support, closed_form, bound) = self.on_support(
                 s,
                 face,
                 &curve,
@@ -10286,18 +10377,6 @@ impl Ctx<'_> {
                 &mut feet,
                 budget,
             )?;
-            if bound.is_none()
-                && let Some(f) = floor
-            {
-                let at = Some(f + self.run.bound());
-                (on_support, closed_form, bound) =
-                    self.on_support(s, face, &curve, over, at, true, &mut feet, budget)?;
-                if bound.is_some() {
-                    sampled = Some(Basis::Sampled {
-                        owed: Owed::NetSpanFloor,
-                    });
-                }
-            }
             rails.push(FaceRail {
                 face,
                 curve,
@@ -10309,7 +10388,41 @@ impl Ctx<'_> {
                 pole: false,
             });
         }
-        let mut rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;
+        Ok(NetRails {
+            rails: rails.try_into().map_err(|_| orient)?,
+            rail_vs,
+            sampled,
+        })
+    }
+
+    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
+    /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
+    /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
+    /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
+    /// where a member's run does, row PF1008).
+    #[allow(clippy::too_many_arguments)]
+    fn on_shared(
+        &self,
+        n: &SharedNet,
+        wide: Extent1d,
+        along: Extent1d,
+        overs: [Extent1d; 2],
+        ends: [EndAt; 2],
+        group: Option<Extent1d>,
+        budget: &mut Budget,
+    ) -> Result<BlendFace, GeomError> {
+        let e = self.edge();
+        let orient = GeomError::Orient { edge: e };
+        let (leader, proof) = (n.leader, n.proof);
+        let surface = n.surface.clone();
+        let grid = &n.grid;
+        let d = grid.domain();
+        let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
+        let NetRails {
+            mut rails,
+            rail_vs,
+            sampled,
+        } = self.net_rails(n, overs, budget)?;
         // an end whose one face's surface cuts a rail before the other face is reached, as on
         // a round (row PF823, PF820's on a net): judged on the net's exact form, that rail
         // then ends there
@@ -10608,7 +10721,7 @@ impl Ctx<'_> {
         // the cuts past the run's own span lie on the net run on there (row PF1008): it is
         // bounded there too, or the face is not, as a net not certified where a face keeps it
         let mut rails = rails;
-        if sampled.is_none() && net_bound.is_some() && wide != along {
+        if sampled.is_none() && n.net_bound.is_some() && wide != along {
             let cut = cut_span(&ends, wide, self.tol, leader);
             let base = match &surface {
                 Surface::Procedural(p) => match p.definition() {
@@ -10873,6 +10986,8 @@ fn projected(
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface` over `over`
 /// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`: the gap of a rail
 /// whose net is sampled, past the reach its trace gave it (row PF5231), recorded as it is.
+/// `reach` sets how finely the gap is measured and is no limit on it: any finite bound is
+/// given, one above `reach` too, and only a gap that cannot be enclosed is an error.
 // perf: one certified gap search to a width of NEAR * reach, only where the rail's gap was
 // proved past its reach (row PF5231)
 fn enclosed(
@@ -10939,7 +11054,7 @@ const GAP_STATIONS: u32 = 64;
 
 /// The largest same-parameter distance between `pc` on `surface` and `curve`, read at
 /// [`GAP_STATIONS`] even stations over `over` and at the ends and centre of every knot span of
-/// either curve there (the pin's sampled check, research 80 `SE1j`, read at the stations of
+/// either curve there, though not at the knots of `surface` (the pin's sampled check, research 80 `SE1j`, read at the stations of
 /// its edge-face gap, [`knot_span_sample_params`]: row PF5231, where two traced Hermites
 /// bulge apart between nodes 3e-7 apart, their gap zero at the nodes); `None` past `reach` or
 /// where a station cannot be read, so the caller proves or refuses.
@@ -13908,6 +14023,131 @@ mod tests {
                 !turn_within(near, far, allowed, &mut budget).unwrap(),
                 "s = {s:e}"
             );
+        }
+    }
+
+    /// Row PF6788: a net kept at the bisection floor has one basis for both its rails. A post
+    /// of 5 and an arm of 3 crossing it, rounded 1, whose rails' closed forms stand 1.2e-7 and
+    /// 2.0e-7 off under Sample and near 1e-10 under Prove; one rail is read on its face's offset, which needs the net's bound, so the
+    /// face is sampled. The other's record holds its gap whether it is read first or second:
+    /// read first, it had been stated 0.
+    #[test]
+    fn a_floor_net_s_closed_form_rail_records_its_gap_in_either_order() {
+        use super::{Ctx, NetBy, NetFit};
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_num::cert::{Basis, Owed, Proofs};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let make = |at: Frame, r: f64, h: f64| {
+            scx_make::cylinder(&at, mm(r), mm(h), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let low = Point3::new(0.0, 0.0, -10.0);
+        let post = make(Frame::new(low, Vec3::Z, Vec3::X).unwrap(), 5.0, 20.0);
+        let arm = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+        let body = scx_boolean::boolean(
+            &post,
+            &make(arm, 3.0, 14.0),
+            scx_boolean::BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let q = Point3::new(4.0, 3.0, 0.0);
+        let edge = body
+            .edges()
+            .find(|e| {
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                (0..=64)
+                    .map(|i| interval.min() + interval.length() * f64::from(i) / 64.0)
+                    .any(|t| (curve.point(t) - q).length() < 0.2)
+            })
+            .unwrap()
+            .id();
+        let res = doc.resolution();
+        let tol = res.approx().mm();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = crate::BlendAsk {
+                edges: vec![edge],
+                size: crate::Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let plan = crate::plan::plan_under(&body, &[ask], mm(tol), &mut budget, &stop, proofs)
+                .unwrap();
+            let traced = &plan.chains()[0].trace().unwrap().runs()[0];
+            for bounded in 0..2_usize {
+                let mut swapped = [None; 2];
+                swapped[bounded] = Some(0.0);
+                let run = traced.clone().with_swapped(swapped);
+                let ts = run.spans().iter().flat_map(scx_surface::blend::RailSpan::t);
+                let (lo, hi) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+                    (a.min(t), b.max(t))
+                });
+                let along = Extent1d::new(lo, hi).unwrap();
+                let ctx = Ctx {
+                    body: &body,
+                    run: &run,
+                    busy: &[],
+                    crossed: [false; 2],
+                    mixed: [false; 2],
+                    fills: true,
+                    blend: run.blend(),
+                    tol,
+                    fit: NetFit::Exact,
+                    net: NetBy::Fit,
+                    proofs,
+                    res,
+                    stop: &stop,
+                };
+                let mut n = ctx
+                    .shared_net(along, along, along.mid(), &mut budget, &stop)
+                    .unwrap();
+                (n.net_bound, n.sampled, n.floor) = (None, None, Some(tol));
+                let got = ctx.net_rails(&n, [along; 2], &mut budget).unwrap();
+                let floor = Basis::Sampled {
+                    owed: Owed::NetSpanFloor,
+                };
+                assert_eq!(got.sampled, Some(floor), "{proofs:?}, {bounded}");
+                let rail = &got.rails[1 - bounded];
+                assert!(rail.closed_form(), "{proofs:?}, {bounded}");
+                let surface = body.face(rail.face()).unwrap().surface();
+                let far = (0..=997_u32)
+                    .map(|i| lo + (hi - lo) * f64::from(i) / 997.0)
+                    .map(|t| {
+                        let on = surface.point(rail.on_support().point(t));
+                        (on - rail.curve().point(t)).length()
+                    })
+                    .fold(0.0, f64::max);
+                let b = rail.bound().unwrap();
+                // a proved net is the finer: 1e-10 off, where rounding is under 1e-13
+                let shows = if matches!(proofs, Proofs::Prove) {
+                    1e-11
+                } else {
+                    1e-8
+                };
+                assert!(
+                    far > shows,
+                    "{proofs:?}, {bounded}: {far:e} off tests nothing"
+                );
+                assert!(
+                    far <= b,
+                    "{proofs:?}, {bounded}: {far:e} off, {b:e} recorded"
+                );
+                // no rail needs the net's bound: both closed forms, on a net not sampled
+                let run = traced.clone().with_swapped([None; 2]);
+                let free = Ctx { run: &run, ..ctx };
+                let got = free.net_rails(&n, [along; 2], &mut budget).unwrap();
+                assert_eq!(got.sampled, None);
+                assert_eq!(got.rails.map(|r| r.bound()), [Some(0.0); 2]);
+            }
         }
     }
 }
