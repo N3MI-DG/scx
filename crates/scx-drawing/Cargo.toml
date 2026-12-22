@@ -11,11 +11,9 @@ publish.workspace = true
 [dependencies]
 # The validated regions a line family is clipped to.
 scx-planar = { path = "../scx-planar" }
-# The loose strokes a dimension is laid over.
+# The loose strokes a dimension is laid over and the loose segments of a drawn stroke.
 scx-profile = { path = "../scx-profile" }
 scx-num = { path = "../scx-num" }
-# The loose segments of a drawn stroke.
-scx-profile = { path = "../scx-profile" }
 
 [lints]
 workspace = true
