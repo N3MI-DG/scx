@@ -26,7 +26,7 @@ use scx_num::cert::{Basis, Licence, Owed, Recorded, Unproved};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::two_point::{self, BetweenMiss, Row};
 use scx_surface::{Aim, GapError, Short, Surface, pcurve_edge_gap};
@@ -50,7 +50,10 @@ pub(super) fn pin_route(lic: &Licence<'_>) -> Result<Unproved<bool>, Infallible>
 /// given ends, the side point and the shared rails' crossing (the point both shared rails end
 /// at), by the pin's two-point intersection ([`scx_ssi::two_point::between_points`]), each
 /// end dropped onto both nets and kept as given, so the rib ends on the rails by construction;
-/// at the crossing both nets are tangent to the shared support (a tangent node).
+/// at the crossing both nets are tangent to the shared support (a tangent node). It sets off
+/// along `heading`, the branch's own way at the side point: a rib may leave the side point
+/// square to the chord between its ends, whose side of it is then no guide (the torus box's
+/// at 90.6 degrees).
 /// The rib, its pcurves and the samples' largest deviation; `None` where a foot is undecided
 /// or the trace does not land on the crossing. The search's refusal (the budget, the stop)
 /// rides in the value, refused by the caller.
@@ -59,30 +62,31 @@ pub(super) fn pin_route(lic: &Licence<'_>) -> Result<Unproved<bool>, Infallible>
 pub(super) fn mitre_between(
     lic: &Licence<'_>,
     n: &Nets<'_>,
-    [side, cross]: [Point3; 2],
+    ([side, cross], heading): ([Point3; 2], Vec3),
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<Result<Option<Retraced>, CornerError>>, Infallible> {
-    let feet = |q: Point3, budget: &mut Budget| -> Result<Option<[Point2; 2]>, CornerError> {
-        let mut uv = [Point2::new(0.0, 0.0); 2];
-        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            let Some(i) = crate::foot::on_surface(s.invert(q, None, Some(&d), budget, stop))?
-            else {
-                return Ok(None);
-            };
-            *slot = i.into_foot().at;
-        }
-        Ok(Some(uv))
-    };
-    let ends = match (feet(side, budget), feet(cross, budget)) {
+    let mut feet = |q: Point3| super::net_feet(n, q, budget, stop);
+    let ends = match (feet(side), feet(cross)) {
         (Ok(Some(a)), Ok(Some(b))) => [a, b],
         (Err(e), _) | (_, Err(e)) => return Ok(lic.unproved(Err(e))),
         _ => return Ok(lic.unproved(Ok(None))),
     };
     let [from, to] = ends;
     let traced = match two_point::between_points(
-        lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, true, tol, budget, stop,
+        lic,
+        n.s[0],
+        &n.d[0],
+        n.s[1],
+        &n.d[1],
+        from,
+        to,
+        true,
+        Some(heading),
+        tol,
+        budget,
+        stop,
     ) {
         Ok(t) => t,
         Err(BetweenMiss::Miss) => return Ok(lic.unproved(Ok(None))),
@@ -164,7 +168,7 @@ pub(super) fn two_point_mitre(
         // face: a tangent node of the two, whatever angle the nets' fits read there (row
         // PF5456)
         two_point::between_points(
-            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, true, tol, budget, stop,
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, true, None, tol, budget, stop,
         )
     } else {
         // else it ends where it reaches A's shared row, as the intersector's branch is cut
@@ -318,7 +322,7 @@ pub(super) fn side_cut(
         return Ok(lic.unproved(Err(CornerError::Shape)));
     };
     let traced = match two_point::between_points(
-        lic, blend, &be, side, &se, from, to, false, tol, budget, stop,
+        lic, blend, &be, side, &se, from, to, false, None, tol, budget, stop,
     ) {
         Ok(t) => t,
         Err(BetweenMiss::Miss) => return Ok(lic.unproved(Ok(None))),

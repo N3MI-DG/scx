@@ -2212,15 +2212,23 @@ fn traced_mitre(
             // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
             // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
             let tol = within.mm();
+            // the branch's way from the side point to the crossing
+            let ahead = if tc < tx {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let along = curve.jet::<1>(tx, ahead).d[0];
+            let heading = if tc < tx { -along } else { along };
             let mut decided = None;
             let got = n
                 .proofs
                 .fork_decision(
                     DecisionSite::MitreTrace,
                     budget,
-                    [side, c],
+                    ([side, c], heading),
                     |_, _| Ok::<_, core::convert::Infallible>(Ok(None)),
-                    |budget, lic, ends| sampled::mitre_between(lic, n, ends, tol, budget, stop),
+                    |budget, lic, ask| sampled::mitre_between(lic, n, ask, tol, budget, stop),
                 )
                 .unwrap_or_else(|never| match never {})
                 .settle_with(|mark| decided = Some(mark.site().basis()))?;
@@ -2365,19 +2373,31 @@ fn mitre_ends(
     if !(gap <= reach) {
         return Ok(None);
     }
-    let origin = Point2::new(0.0, 0.0);
-    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
-    for (q, uv) in &mut ends {
-        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
-            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
-            else {
-                return Ok(None);
-            };
-            *slot = i.into_foot().at;
-        }
+    let Some(at_x) = net_feet(n, n.x, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(at_c) = net_feet(n, c, budget, stop)? else {
+        return Ok(None);
+    };
+    Ok(Some((c, [(n.x, at_x), (c, at_c)])))
+}
+
+/// The feet of `q` on the two nets. `None` where one is undecided; any other failure is the
+/// step's refusal (row `PF1555`).
+fn net_feet(
+    n: &Nets<'_>,
+    q: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, CornerError> {
+    let mut uv = [Point2::new(0.0, 0.0); 2];
+    for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
+        let Some(i) = crate::foot::on_surface(s.invert(q, None, Some(&d), budget, stop))? else {
+            return Ok(None);
+        };
+        *slot = i.into_foot().at;
     }
-    Ok(Some((c, ends)))
+    Ok(Some(uv))
 }
 
 /// The pin's crossing X of the shared rails, with its feet on the two nets: the foot on the

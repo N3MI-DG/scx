@@ -1213,8 +1213,11 @@ pub fn between(
 /// step that holds passes it ([`Pair::lands`], [`on_span`]), so the curve runs from given point to given point
 /// (each the middle of its feet), its spans between on both surfaces to `tol`. `tangent`
 /// where the caller's geometry makes the surfaces tangent at `to` (a tangent node, landed on
-/// by the 3D tests alone: [`Surfaces::node_end`]). In the sampled arm of the decision site
-/// whose licence `lic` is; nothing is proved.
+/// by the 3D tests alone: [`Surfaces::node_end`]). `heading` is the way the curve leaves the
+/// start, where the caller has it (the pin's `direction`, whose sign alone is read); `None`
+/// takes the chord to the end, which points the other way along a curve that has turned more
+/// than a right angle off it at the start. In the sampled arm of the decision site whose
+/// licence `lic` is; nothing is proved.
 ///
 /// # Errors
 ///
@@ -1229,6 +1232,7 @@ pub fn between_points(
     from: [Point2; 2],
     to: [Point2; 2],
     tangent: bool,
+    heading: Option<Vec3>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1241,7 +1245,8 @@ pub fn between_points(
         end: End::Point { x, p, tangent },
         tol,
     };
-    trace_between(lic, &pair, from, p, budget, stop)
+    let toward = heading.map_or(p, |t| a.point(from[0]).midpoint(b.point(from[1])) + t);
+    trace_between(lic, &pair, from, toward, budget, stop)
 }
 
 /// [`trace`] of `pair` from `from` toward `toward`, written as a [`Between`].
@@ -1498,6 +1503,7 @@ mod tests {
                             from,
                             to,
                             false,
+                            None,
                             1e-5,
                             &mut Budget::unlimited(),
                             &Stop::new(),
@@ -1555,6 +1561,70 @@ mod tests {
         assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
     }
 
+    /// A curve that leaves its start more than a right angle off the chord to its end is
+    /// traced the way the caller heads it (the torus box's rib at vertex 7, whose start is
+    /// 90.6 degrees off): a floor and the upright wall over the parabola with control points
+    /// `(3, 0)`, `(6, 0)`, `(2.5, 4)`, which starts along `x` with its end behind it. Headed by
+    /// the chord the trace runs off the wall's end.
+    #[test]
+    fn a_trace_starts_the_way_it_is_headed() {
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let points = [[3.0, 0.0], [6.0, 0.0], [2.5, 4.0]]
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]])
+            .collect();
+        let net = Net::new(3, 2, points).unwrap();
+        let wall = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        let we = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let run = |heading: Option<Vec3>| {
+            Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MitreTrace,
+                    &mut (),
+                    (),
+                    |(), ()| Ok(Err(BetweenMiss::Miss)),
+                    |(), lic, ()| {
+                        Ok::<_, core::convert::Infallible>(
+                            match between_points(
+                                lic,
+                                &floor,
+                                &fe,
+                                &wall,
+                                &we,
+                                [Point2::new(3.0, 0.0), Point2::new(0.0, 0.0)],
+                                [Point2::new(2.5, 4.0), Point2::new(1.0, 0.0)],
+                                false,
+                                heading,
+                                1e-6,
+                                &mut Budget::unlimited(),
+                                &Stop::new(),
+                            ) {
+                                Ok(u) => u.map(Ok),
+                                Err(e) => lic.unproved(Err(e)),
+                            },
+                        )
+                    },
+                )
+                .unwrap_or_else(|never| match never {})
+                .settle_with(|_| ())
+        };
+        assert!(matches!(run(None), Err(BetweenMiss::Miss)));
+        let got = run(Some(Vec3::X)).unwrap();
+        let dom = got.curve.domain();
+        for i in 0..=100 {
+            let t = dom.min() + dom.length() * f64::from(i) / 100.0;
+            let p = got.curve.point(t, Approach::Above).unwrap();
+            let w = got.pcurves[1].point(t, Approach::Above).unwrap()[0];
+            let (x, y) = (3.0 + 6.0 * w - 6.5 * w * w, 4.0 * w * w);
+            let off = fmath::hypot(p[0] - x, p[1] - y).max(p[2].abs());
+            assert!(off <= 1e-5, "{i}: {p:?} {off:e}");
+        }
+        let end = got.curve.point(dom.max(), Approach::Below).unwrap();
+        assert!(fmath::hypot(end[0] - 2.5, end[1] - 4.0) <= 1e-9, "{end:?}");
+    }
+
     /// A trace that ends on a tangent node of the two surfaces ends along the branch their
     /// shapes give there, not along their normals' line (row PF6450, two round nets at the
     /// corner of a cube and ball): a floor and the saddle `z = (u - 5) v / 10` cross along the
@@ -1583,6 +1653,7 @@ mod tests {
                             [Point2::new(1.0, 0.0); 2],
                             [Point2::new(5.0, 0.0); 2],
                             true,
+                            None,
                             1e-6,
                             &mut Budget::unlimited(),
                             &Stop::new(),
