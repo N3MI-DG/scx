@@ -655,7 +655,7 @@ fn a_hole_rim_round_shells_the_same_wherever_its_seam_lies() {
 /// rim rounded 3 (all of its side), shelled closed at three walls: the closed form each time.
 fn rim_round_shells(turn: f64) {
     let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
-    let (sin, cos) = (2.0 * PI * turn).sin_cos();
+    let (sin, cos) = scx_num::fmath::sin_cos(2.0 * PI * turn);
     let x = Vec3::new(cos, sin, 0.0);
     let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, x).unwrap();
     let cyl = with_cx(|cx| {
