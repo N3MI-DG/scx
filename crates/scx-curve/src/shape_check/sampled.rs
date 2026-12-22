@@ -25,11 +25,14 @@
 //! `pass` passes over (a true knee) is read past to the next answer. The other tests are the
 //! certified ones of both modes.
 //!
-//! At a regular curve slowed to a stop (row `PF2421`: `C'' x C'''` zero there, so no growth
-//! stretch) the search's least is the rounding of its own reading beside the end. What the
-//! certified arm proves past the tolerance from the end out ([`ShapeCheck::limit_start`],
-//! [`ShapeCheck::cleared`]) is passed here too (row `PF6392`: the oloid's rims, on which the
-//! two arms differed).
+//! At a regular curve slowed to a stop the search's least is the rounding of its own reading
+//! beside the end. Where the stored control points themselves are such a stop
+//! ([`ShapeCheck::stops_straight`], decided exactly) an answer beside the end is passed over as
+//! far as the radius is proved past the tolerance, from the end itself out
+//! ([`ShapeCheck::proved_from_stop`]; row `PF6392`: the oloid's rims). Any other stop keeps its
+//! finding: the certified arm's reading of one that only rounds to a stop
+//! ([`ShapeCheck::limit_start`], row `PF2421`) passes a first piece it does not prove, and a
+//! real tight turn can lie inside it.
 //!
 //! Every answer is a sample: a least between guesses that no Brent search reaches is missed.
 //! The edge owes `Owed::SampledCurveMinimum`; a re-run under `Proofs::Prove` proves it.
@@ -166,8 +169,11 @@ pub(super) fn tests_12_14(
             if !tests.stops.get(end).copied().unwrap_or(false) {
                 continue;
             }
+            if check.stops_straight(end) {
+                *slot = check.proved_from_stop(end, tests.radius_tol, budget, stop)?;
+                continue;
+            }
             let Some((s, local)) = check.stretch(end, tests.radius_tol) else {
-                *slot = slowed(licence, check, end, tests.radius_tol, budget, stop)?;
                 continue;
             };
             // a tangent end's stretch is the pin's reading; a planar outline's is proved to hold
@@ -203,29 +209,6 @@ pub(super) fn tests_12_14(
         }
     }
     Ok(None)
-}
-
-/// How far from end `end` the radius of a regular curve slowed to a stop there is proved at
-/// least `tol`, as the certified arm reads it; `None` for any other end.
-fn slowed(
-    _: &Licence<'_>,
-    check: &ShapeCheck,
-    end: usize,
-    tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<f64>, PropertyError> {
-    let Some((from, local)) = check.limit_start(end, tol) else {
-        return Ok(None);
-    };
-    if check.ends.get(end) == Some(&EndSupport::BoundsPlane)
-        && !ShapeCheck::grows(&local, end, from, tol, budget, stop)?
-    {
-        return Ok(None);
-    }
-    let d = check.curve.domain();
-    let at = if end == 0 { d.min() } else { d.max() };
-    ShapeCheck::cleared(&local, end, from, (at, d.length()), tol, budget, stop).map(Some)
 }
 
 /// The pin's objective `(F, F')` of `which` at `t` (`CurvePropertyEfo`), read inside the piece
