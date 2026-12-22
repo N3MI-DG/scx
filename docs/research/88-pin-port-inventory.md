@@ -142565,7 +142565,7 @@ read as lines in space. No solidcore or new external dependency; trigonometry by
   quarter turns are exact and the halves of a circle meet exactly. A value that is not finite is `NoArc::BadValue`.
 - An `ARC`'s angles (`start_and_sweep`), read modulo 360 (docs/12 `dxf-arc-angles-not-modulo-a-turn`):
   - Written less than 1e-9 degrees apart they are one angle, to a writer's rounding, and the arc has no length:
-    `NoArc::Degenerate`, for the caller to name as skipped (Brett, 12-22, as AutoCAD does). The pin draws a circle.
+    `NoArc::SameAngle`, for the caller to name as skipped (Brett, 12-22, as AutoCAD does). The pin draws a circle.
   - Written apart but in one direction (0 to 360, 0 to 720, 360 to 0), to 3.6e-11 degrees (1e-13 of a turn, the pin's
     2-D allowance), they are a turn or more apart: the circle.
 - An arc just short of a turn (docs/12 `dxf-nearly-whole-arc-lost`, `dxf-nearly-whole-arc-off-its-centre`):
