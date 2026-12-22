@@ -641,13 +641,6 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
-    /// An equal chamfer whose edge ends on a flat face narrower than it that turns
-    /// tangentially into a curved wall, carried on past that face as its route (row `PF4912`,
-    /// [`crate::carry_on`]), where a step of the run-out gave nothing.
-    RunOut {
-        /// The first asked edge.
-        edge: EdgeId,
-    },
     /// Rounds whose chain passes a vertex at which its side wall has no height, built in turns
     /// in neither order, neither side refused as too large or for room alone (row `PF4911`,
     /// the pin's `pinched_wall_in_turns` and its `CornerUnsupported` there,
@@ -1133,7 +1126,6 @@ impl InsertError {
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
             | Self::Consumed { .. }
-            | Self::RunOut { .. }
             | Self::Ring { .. }
             | Self::Strip { .. }
             | Self::OneCurve { .. }
@@ -1236,7 +1228,6 @@ impl InsertError {
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
-            Self::RunOut { .. } => "blend_run_out",
             Self::NoHeight { .. } => "blend_no_height",
             Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
@@ -1378,11 +1369,6 @@ impl fmt::Display for InsertError {
                 f,
                 "a rail of the closed round at the tangent cliff lies within rounding of the \
                  tolerance from the cliff's plane, so neither its cut nor its region is taken"
-            ),
-            Self::RunOut { .. } => write!(
-                f,
-                "the chamfer runs on past the narrow flat face its edge ends on into the curved \
-                 wall beyond, and could not be cut there"
             ),
             Self::FaceClosesToPoint { .. } => write!(
                 f,
@@ -3798,10 +3784,19 @@ fn blend_uncut(
     // perf: PF4912: on an equal chamfer only, a read of the faces' kinds at its edges' ends;
     // where a curved face is beside one, the run-out's plan; where it applies, a prism and two
     // Booleans per edge instead of the blend
-    if let Some(made) =
-        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx)?
-    {
-        return Ok(made);
+    match crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx) {
+        Ok(Some(made)) => return Ok(made),
+        Ok(None) => {}
+        // the call's own limits and the kernel's faults, never a run-out not built
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::Exhausted | ErrorKind::Cancelled | ErrorKind::Defect
+            ) =>
+        {
+            return Err(e);
+        }
+        Err(_) => cx.scratch.owe(Owed::PinRetry, None),
     }
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
@@ -26055,9 +26050,7 @@ impl scx_brep::Located for InsertError {
             | Self::OneCurve { face }
             | Self::Loop { face }
             | Self::LoopSense { face } => face.loci(),
-            Self::Side { edge } | Self::RunOut { edge } | Self::TooSmall { edge, .. } => {
-                edge.loci()
-            }
+            Self::Side { edge } | Self::TooSmall { edge, .. } => edge.loci(),
             Self::RimRemoval { face, cause } | Self::FlatCorner { face, cause } => {
                 [face.loci(), cause.loci()].concat()
             }
@@ -26094,7 +26087,6 @@ impl InsertError {
             | Self::RimCone { edge, .. }
             | Self::Swallowed { edge, .. }
             | Self::Side { edge }
-            | Self::RunOut { edge }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::Crease { .. }
