@@ -5337,12 +5337,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `pin-round-at-the-arcs-touch-refused`
 
-**solidcore refuses to round a cube-and-ball solid's arcs where, or almost where, the arcs of neighbouring faces touch, at sizes scx builds to the closed form; at the touch itself it builds a round of 1.**
-- Input (row PF6403, case lab `box_sphere_cap`, centred): the cube `[-10, 10]^3` met with the ball of radius R about the origin. At R = 10 sqrt 2 the six faces' circles touch at the middles of the cube's edges (24 arcs, 14 faces, 12 vertices). Its 24 arcs rounded 0.25; and R 5e-7 above 10 sqrt 2, where 12 cube edges 0.0075 long are left, all 36 edges rounded 1.
-- Truth (Steiner's formula: the cube of half side 10 - s and the ball of radius R - s in common, grown by s; `crates/scx-lab/tests/ext.rs` `box_sphere_cap_at_the_touch_is_rounded_by_the_rolling_ball`): 7719.685182923 and 7700.942621552.
-- solidcore (pin 784a872481, every upstream fix on, `scx-lab-pin run`, Sample): refuses both, `NotSolidBecause` and `FaceClosesToPoint`; 5e-7 below the touch, round 1, `CornerUnsupported`. At R = 10 sqrt 2 round 1 it builds the true 7700.942481508.
-- scx: both at the truth to 1e-6, 74 faces.
-- Row: none (scx right). Seen: pin 784a872481.
+**solidcore refuses to round a cube-and-ball solid where, or almost where, the arcs of neighbouring faces touch, though a body exists; at the touch itself it builds a round of 1, but with the ball rolled over each touch where the rounds should meet in a sharp line.**
+- Input (row PF6403, case lab `box_sphere_cap`, centred): the cube `[-10, 10]^3` met with the ball of radius R about the origin. At R = 10 sqrt 2 the six faces' circles touch at the middles of the cube's edges (24 arcs, 14 faces, 12 vertices). (a) Its 24 arcs rounded 0.25. (b) The same rounded 1. (c) R 5e-7 above 10 sqrt 2, where 12 cube edges 0.0075 long are left, all 36 edges rounded 1.
+- Wanted at the touch, (a) and (b): the rounds cut where they meet, a sharp line, continuous from the smaller sizes (Brett's decision D97, 12-22): 7720.063541951 and 7712.815612454 (`crates/scx-lab/tests/ext.rs` `box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line`). Truth of (c), whose cube edges are picked and so rounded: 7700.942621552 by Steiner's formula (the cube of half side 10 - s and the ball of radius R - s in common, grown by s; `box_sphere_cap_with_every_edge_rounded_is_the_rolling_balls_body`).
+- solidcore (pin 784a872481, every upstream fix on, `scx-lab-pin run`, Sample): (a) refused, `NotSolidBecause`; (b) 7700.942481508, 74 faces, the rolling ball's body, 11.87 mm3 under the one wanted; (c) refused, `FaceClosesToPoint`. 5e-7 below the touch, round 1, `CornerUnsupported`.
+- scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) are wrong today as the pin's (b) is, the rolling ball's body: 7719.685182923 and 7700.942481508 (row PF6404).
+- Row: PF6404 for scx at the touch; none for (c), scx right. Seen: pin 784a872481.
 
 ### `pin-round-area-high-on-box-sphere-cap`
 

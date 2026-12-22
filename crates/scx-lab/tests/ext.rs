@@ -375,19 +375,11 @@ fn box_sphere_cap_small_ball_blends_have_their_closed_form() {
     }
 }
 
-/// `box_sphere_cap` at R = a sqrt 2 (row PF6403), where the faces' circles touch at the middles
-/// of the cube's edges: 14 faces, and rounded 1 the body a ball of radius 1 sweeps inside it,
-/// its centre anywhere in the cube of half side `b = 9` and the ball of radius `p = R - 1`.
-/// Those are two convex solids in common, `K`, so the volume is Steiner's
-/// `V + S s + M s^2 + 4/3 pi s^3`: `S` its area (the six planes and the sphere's part, `3 / p` of
-/// the sphere's cones' volume), `M` the sphere's part over `p` and half of each edge's length
-/// times its turn (12 cube edges, a quarter turn; the six circles' arcs, `acos(b / p)`).
-/// 7700.942481508, 74 faces: the 14, 24 tori, 12 cylinders and 24 ball corners. The same
-/// formula holds rounded 0.25 there (docs/12 `pin-round-at-the-arcs-touch-refused`), and with
-/// every edge rounded 5e-7 above the touch, where 12 cube edges 0.0075 long are picked too.
+/// `box_sphere_cap` unblended at R = a sqrt 2 (row PF6403), where the faces' circles touch at
+/// the middles of the cube's edges: the common body's volume and its 14 faces.
 #[test]
-fn box_sphere_cap_at_the_touch_is_rounded_by_the_rolling_ball() {
-    let (pi, touch) = (core::f64::consts::PI, 200.0_f64.sqrt());
+fn box_sphere_cap_unblended_at_the_touch_has_its_closed_form() {
+    let touch = 200.0_f64.sqrt();
     let (v, faces) = built(
         BOX_SPHERE_CAP,
         &[("R", Value::Num(touch)), ("blend", text("none"))],
@@ -395,35 +387,146 @@ fn box_sphere_cap_at_the_touch_is_rounded_by_the_rolling_ball() {
     let want = cube_and_ball(touch, [0.0; 3]);
     assert!((v - want).abs() <= 1e-6, "{v} {want}");
     assert_eq!(faces, 14);
+}
 
-    for (r, s, edges, known) in [
-        (touch, 1.0_f64, "arcs", 7_700.942_481_508),
-        (touch, 0.25, "arcs", 7_719.685_182_923),
-        (touch + 5e-7, 1.0, "all", 7_700.942_621_552),
+/// The body a ball of radius `s` sweeps inside `box_sphere_cap` centred, R at or above a sqrt 2:
+/// its centre anywhere in the cube of half side `b = a - s` and the ball of radius `p = R - s`.
+/// Those are two convex solids in common, `K`, so the volume is Steiner's
+/// `V + S s + M s^2 + 4/3 pi s^3`: `S` its area (the six planes and the sphere's part, `3 / p` of
+/// the sphere's cones' volume), `M` the sphere's part over `p` and half of each edge's length
+/// times its turn (12 cube edges, a quarter turn; the six circles' arcs, `acos(b / p)`).
+/// It is the round of every edge where the cube's edges are there to pick (R above a sqrt 2).
+/// Rounds with no picked edge between them do not make it ([`sharp_blend`]).
+fn rolling_ball_body(r: f64, s: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    let (b, p) = (10.0 - s, r - s);
+    // K is the case's own shape at another scale
+    let k = cube_and_ball(p * 10.0 / b, [0.0; 3]) * (b / 10.0) * (b / 10.0) * (b / 10.0);
+    let q = (p * p - b * b).sqrt();
+    let arcs = 2.0 * pi - 8.0 * fmath::acos(b / q);
+    let half = (q * q - b * b).sqrt();
+    // each face: the square's part inside its circle, a sector and two triangles a side
+    let plane = arcs * q * q / 2.0 + 4.0 * b * half;
+    let ball = (3.0 * k - 6.0 * b * plane) / p;
+    let bent =
+        ball / p + (12.0 * 2.0 * half * pi / 2.0 + 6.0 * q * arcs * fmath::acos(b / p)) / 2.0;
+    k + (6.0 * plane + ball) * s + bent * s * s + 4.0 / 3.0 * pi * s * s * s
+}
+
+/// `box_sphere_cap` with all 36 edges rounded 1 is the rolling ball's body, 74 faces: the 14,
+/// 24 tori, 12 cylinders and 24 ball corners. At the default R 15, and 5e-7 above the touch at
+/// a sqrt 2, where the 12 cube edges are 0.0075 long and picked all the same (the pin refuses
+/// there, docs/12 `pin-round-at-the-arcs-touch-refused`).
+#[test]
+fn box_sphere_cap_with_every_edge_rounded_is_the_rolling_balls_body() {
+    for (r, known) in [
+        (15.0, 7_867.611_780_766),
+        (200.0_f64.sqrt() + 5e-7, 7_700.942_621_552),
     ] {
-        let (b, p) = (10.0 - s, r - s);
-        // K is the case's own shape at another scale
-        let k = cube_and_ball(p * 10.0 / b, [0.0; 3]) * (b / 10.0) * (b / 10.0) * (b / 10.0);
-        let q = (p * p - b * b).sqrt();
-        let arcs = 2.0 * pi - 8.0 * fmath::acos(b / q);
-        let half = (q * q - b * b).sqrt();
-        // each face: the square's part inside its circle, a sector and two triangles a side
-        let plane = arcs * q * q / 2.0 + 4.0 * b * half;
-        let ball = (3.0 * k - 6.0 * b * plane) / p;
-        let bent =
-            ball / p + (12.0 * 2.0 * half * pi / 2.0 + 6.0 * q * arcs * fmath::acos(b / p)) / 2.0;
-        let want = k + (6.0 * plane + ball) * s + bent * s * s + 4.0 / 3.0 * pi * s * s * s;
-        assert!((want - known).abs() <= 1e-6, "R {r} s {s}: {want}");
+        let want = rolling_ball_body(r, 1.0);
+        assert!((want - known).abs() <= 1e-6, "R {r}: {want}");
         let (v, faces) = built(
             BOX_SPHERE_CAP,
-            &[
-                ("R", Value::Num(r)),
-                ("s", Value::Num(s)),
-                ("edges", text(edges)),
-            ],
+            &[("R", Value::Num(r)), ("edges", text("all"))],
         );
-        assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
-        assert_eq!(faces, 74, "R {r} s {s}");
+        assert!((v - want).abs() <= 1e-6, "R {r}: {v} {want}");
+        assert_eq!(faces, 74, "R {r}");
+    }
+}
+
+/// `box_sphere_cap` centred, its arcs blended by `s` and each blend cut where it meets the
+/// next: the body less all six rings, whether the rings stand apart, touch or cross.
+///
+/// The ring on `z = a` keeps `x^2 + y^2 <= f(z)^2`, `f` the blend's profile (as in
+/// [`box_sphere_cap_small_ball_blends_have_their_closed_form`]) from the height where it leaves
+/// the ball, and the ball's own `sqrt(R^2 - z^2)` below that. `f(h)^2 + h^2` never grows with
+/// `h`, so where `z >= |x|, |y|` the ring on `z` asks the most of the three, and two rings meet
+/// in the plane midway between their faces, a sharp line. The body is six alike wedges, each
+/// the integral over `z` of the square of half side `z` inside the circle of radius `f(z)`.
+fn sharp_blend(r: f64, s: f64, blend: &str) -> f64 {
+    let (a, pi) = (10.0_f64, core::f64::consts::PI);
+    let q = ((r - s) * (r - s) - (a - s) * (a - s)).sqrt();
+    let turn = fmath::acos(a / r) + s / r;
+    let (foot, far, low) = (
+        (r * r - a * a).sqrt() - s,
+        r * fmath::sin(turn),
+        r * fmath::cos(turn),
+    );
+    let from = if blend == "round" {
+        r * (a - s) / (r - s)
+    } else {
+        low
+    };
+    let f = |h: f64| {
+        if h <= from {
+            (r * r - h * h).sqrt()
+        } else if blend == "round" {
+            q + (s * s - (h - a + s) * (h - a + s)).max(0.0).sqrt()
+        } else {
+            foot + (a - h) * (far - foot) / (a - low)
+        }
+    };
+    let slice = |z: f64| {
+        let c = f(z);
+        if c * c >= 2.0 * z * z {
+            4.0 * z * z
+        } else if c <= z {
+            pi * c * c
+        } else {
+            pi * c * c - 4.0 * (c * c * fmath::acos(z / c) - z * (c * c - z * z).sqrt())
+        }
+    };
+    6.0 * (adaptive(&slice, 0.0, from, 1e-10) + adaptive(&slice, from, a, 1e-10))
+}
+
+/// Rounds that run into each other meet in a sharp line, each cut where it meets the next,
+/// continuous from the smaller sizes, and so at the exact touch R = a sqrt 2 too (Brett's
+/// decision D97, 12-22; row PF6404 owes it). [`sharp_blend`] is the volume check for that row:
+/// it gives the separated rings' body and the arcs' round and chamfer at R 15, which scx
+/// builds, and runs through the touch without a jump.
+///
+/// At the touch scx builds the rolling ball's body today, which is wrong. That it builds shows
+/// only that a body can be built there. Here it may give that body or the sharp one, nothing
+/// else; the points `touch_round` and `touch_round_0_25` hold today's as known failures.
+#[test]
+fn box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line() {
+    let touch = 200.0_f64.sqrt();
+    for (r, s, blend, known) in [
+        // apart, or some of each cube edge left: built today
+        (12.0, 1.0, "round", 6_381.343_797_796),
+        (14.0, 0.25, "round", 7_673.377_659_908),
+        (15.0, 1.0, "round", 7_895.887_371_890),
+        (15.0, 1.0, "chamfer", 7_838.941_131_178),
+        // run into each other: owed (points ball_14_round, ball_14_chamfer, corners_collide,
+        // chamfer_too_big)
+        (14.0, 1.0, "round", 7_665.846_737_604),
+        (14.0, 1.0, "chamfer", 7_559.811_157_221),
+        (14.2, 1.5, "round", 7_720.732_413_355),
+        (15.0, 2.0, "chamfer", 7_652.154_258_649),
+        // the touch
+        (touch, 1.0, "round", 7_712.815_612_454),
+        (touch, 0.25, "round", 7_720.063_541_951),
+    ] {
+        let want = sharp_blend(r, s, blend);
+        assert!((want - known).abs() <= 1e-6, "R {r} {blend} {s}: {want}");
+    }
+    for s in [1.0, 0.25] {
+        let want = sharp_blend(touch, s, "round");
+        for d in [-5e-7, 5e-7] {
+            let beside = sharp_blend(touch + d, s, "round");
+            assert!((beside - want).abs() <= 1e-3, "s {s}: {beside} {want}");
+        }
+        // for comparison only: what a ball rolled over each touch would leave
+        let rolled = rolling_ball_body(touch, s);
+        assert!(want - rolled > 0.3, "s {s}: {want} {rolled}");
+        let (v, _) = built(
+            BOX_SPHERE_CAP,
+            &[("R", Value::Num(touch)), ("s", Value::Num(s))],
+        );
+        assert!(
+            (v - want).abs() <= 1e-6 || (v - rolled).abs() <= 1e-6,
+            "s {s}: {v}, neither the sharp line's {want} nor today's known wrong {rolled}"
+        );
     }
 }
 

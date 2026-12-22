@@ -12,9 +12,11 @@
 //                  between them, 2 sqrt(R^2 - 2 a^2) long, shrink.
 //   R = a sqrt 2   a touch: the cube edges have shrunk to their middles, 12 vertices where two of
 //                  the faces' circles touch and four arcs meet: still 24 arcs and 14 faces, a proper
-//                  solid (it is convex) that both kernels build. A round here has the ball roll from
-//                  one cube face to the next over each touch: 12 cylinders and 24 ball corners
-//                  beside the 24 arcs' rounds, 74 faces, the same as with the cube's edges rounded.
+//                  solid (it is convex) that both kernels build. No cube edge is left to pick, so
+//                  the rounds of two faces are to meet in a sharp line, as they do below
+//                  (Blends that run into each other, below). Today's round here is wrong: both
+//                  kernels roll the ball from one cube face to the next over each touch, 12
+//                  cylinders and 24 ball corners too many, 74 faces (row PF6404).
 //   R < a sqrt 2   the triangles have merged: one sphere face with 6 whole circles, 7 faces, none of
 //                  the cube's own edges left (so `edges` all is the same as arcs). Down to R = a, where
 //                  the ball would only touch the faces.
@@ -37,14 +39,22 @@
 // overlaps, the sphere keeps 1 + C - N + P - T pieces (Alexander duality on the sphere; every
 // overlap of caps is one disc). 14 faces and 7 above are 6 + 8 and 6 + 1.
 //
+// Blends that run into each other with no picked edge between them meet in a sharp line, each cut
+// where it meets the next (Brett's decision D97 for rounds with every edge picked; an edge left
+// unpicked between them gives the same). So the shape is continuous in R and s through the touch
+// from the smaller sizes, and at the touch and below it `edges` all and arcs are one body. By
+// symmetry the line lies in the plane midway between the two cube faces, which gives the volume
+// for any R and s (tests/ext.rs). Just above the touch `edges` all is another shape: the cube
+// edges are there and picked, so they are rounded, however short.
+//
 // Expected after a blend: the face count only where it is derived, else a clean body.
 //   Centred, R > a sqrt 2, the arcs alone: 38 faces while some of each cube edge stays sharp, i.e.
 //   while the blend's edge line on a cube face has a radius above a: sqrt((R - s)^2 - (a - s)^2)
 //   rounded, sqrt(R^2 - a^2) - s chamfered. Past that the blends from the two ends of a cube edge
-//   use it up (R 14.2, round 1.5: row PF6404).
+//   use it up and are to meet in a sharp line (R 14.2, round 1.5: row PF6404).
 //   Centred, R < a sqrt 2: 6 whole rings, 13 faces, while the rings' edge lines on the ball stay
 //   apart: s up to 0.343 rounded and 0.143 chamfered at R 14; past that neighbouring rings cross
-//   (round 1 at R 14: both kernels refuse). Not expected as a count: a kernel may keep a ring in
+//   and are to meet in a sharp line (round 1 at R 14: both kernels refuse, row PF6404). Not expected as a count: a kernel may keep a ring in
 //   two where the ball's seam crosses its circle (scx has 14 faces, the pin 16, the same solid).
 //   Off centre: a clean body only. The arcs beside a cube edge left sharp are then at unequal
 //   distances from the ball's centre, so their two blends end at different points of the edge.

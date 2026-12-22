@@ -240,7 +240,7 @@ point ball_14_nurbs
   expect match
 
 point ball_14_round
-  note R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. The body a ball of radius 1 sweeps exists: 7658.471586 by Steiner's formula.
+  note R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
   row PF6404
   mode sample
   param R 14.0
@@ -256,7 +256,7 @@ point ball_14_round
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point ball_14_round_nurbs
-  note NURBS twin of ball_14_round: R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. The body a ball of radius 1 sweeps exists: 7658.471586 by Steiner's formula.
+  note NURBS twin of ball_14_round: R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
   row PF6404
   mode sample
   param R 14.0
@@ -302,7 +302,7 @@ point ball_14_round_0_25_nurbs
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point ball_14_chamfer
-  note R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse.
+  note R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse. Owed: the chamfers cut where they meet, 7559.811157 (tests/ext.rs).
   row PF6404
   mode sample
   param R 14.0
@@ -318,7 +318,7 @@ point ball_14_chamfer
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point ball_14_chamfer_nurbs
-  note NURBS twin of ball_14_chamfer: R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse.
+  note NURBS twin of ball_14_chamfer: R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse. Owed: the chamfers cut where they meet, 7559.811157 (tests/ext.rs).
   row PF6404
   mode sample
   param R 14.0
@@ -393,7 +393,8 @@ point touch_nurbs
   expect match
 
 point touch_round
-  note R = a sqrt 2, round 1: the ball rolls over each touch, 74 faces (Steiner's formula 7700.942481508, tests/ext.rs).
+  note R = a sqrt 2, round 1: a known wrong body, which both kernels build alike: they roll the ball over each touch (74 faces, 7700.942482). Owed: the rounds cut where they meet, a sharp line, as at the sizes below (decision D97), 7712.815612 (tests/ext.rs); a body that differs from the pin's here is judged by that, not by the pin.
+  row PF6404
   mode sample
   param R 14.142135623730951
   param blend round
@@ -404,10 +405,11 @@ point touch_round
   param y 0.0
   param z 0.0
   pin {"area":2153.8631684366715,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.9424815082275}
-  expect match
+  expect known
+  scx {"area":2153.8627272475014,"edges":168,"faces":74,"outcome":"warned","rank":3,"vertices":72,"volume":7700.942481508235}
 
 point touch_round_nurbs
-  note NURBS twin of touch_round: R = a sqrt 2, round 1: the ball rolls over each touch, 74 faces (Steiner's formula 7700.942481508, tests/ext.rs).
+  note NURBS twin of touch_round: R = a sqrt 2, round 1: a known wrong body, which both kernels build alike: they roll the ball over each touch (74 faces, 7700.942482). Owed: the rounds cut where they meet, a sharp line, as at the sizes below (decision D97), 7712.815612 (tests/ext.rs); a body that differs from the pin's here is judged by that, not by the pin.
   row PF6451
   mode sample
   param R 14.142135623730951
@@ -423,7 +425,41 @@ point touch_round_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
   twin scx PF6451 verdict right=analytic
   twin pin PF6451 verdict right=analytic
-  equivalence required the images are the same faces and both kernels build the solid from the analytic ones, so a refusal of the images is no answer
+  equivalence required the images are the same faces, so the round is one solid. That both kernels build something from the analytic faces shows only that a body can be built there, so a refusal is no answer; the body they build is itself wrong (touch_round, PF6404)
+
+point touch_round_0_25
+  note R = a sqrt 2, round 0.25: scx builds a known wrong body, the ball rolled over each touch (74 faces, 7719.685183); the pin refuses. Owed: the rounds cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs).
+  row PF6404
+  mode sample
+  param R 14.142135623730951
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 0.25
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":2183.3945776244313,"edges":168,"faces":74,"outcome":"warned","rank":3,"vertices":72,"volume":7719.6851829225525}
+
+point touch_round_0_25_nurbs
+  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: scx builds a known wrong body, the ball rolled over each touch (74 faces, 7719.685183); the pin refuses. Owed: the rounds cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs).
+  row PF6451
+  mode sample
+  param R 14.142135623730951
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 0.25
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
+  twin scx PF6451 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid. That scx builds something from the analytic faces shows only that a body can be built there; the body it builds is itself wrong (touch_round_0_25, PF6404)
 
 point ball_12
   note R 12: 6 whole circles (closed form 6383.716272).
@@ -1008,7 +1044,7 @@ point offset_xyz_far_round_nurbs
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point corners_collide
-  note Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse.
+  note Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse. Owed: the rounds cut where they meet, a sharp line, 7720.732413 (tests/ext.rs).
   row PF6404
   mode sample
   param R 14.2
@@ -1024,7 +1060,7 @@ point corners_collide
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point corners_collide_nurbs
-  note NURBS twin of corners_collide: Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse.
+  note NURBS twin of corners_collide: Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse. Owed: the rounds cut where they meet, a sharp line, 7720.732413 (tests/ext.rs).
   row PF6404
   mode sample
   param R 14.2
