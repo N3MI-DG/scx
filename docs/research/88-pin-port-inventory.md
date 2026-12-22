@@ -142981,3 +142981,20 @@ SolidCraft's `cad_geom::{mass, placed_copy, polyline}` at the pin 784a872481 ont
   -1).
 - sampled: none. retries: none. slow-downs: none expected (the same scan of the control points, at
   most twice); not measured.
+## PF6672 as built (2026-12-22): a free-form wall seen along it does not hide its own near rim
+
+SolidCraft's `a_break_cuts_an_oval_outline_with_or_without_a_cached_view`: an oval plate's top view drew both rims
+hidden, so a break found no solid outline. A ray along a wall that is an extrusion along the sight is judged in
+`scx_hlr::visibility::Work::along`: where no edge crosses it, at a point well up the ray. That point was inverted on the
+wall and its foot taken as the point itself. A NURBS wall stops at its rim, so its foot is the rim, in the domain, and
+the rim was hidden by the wall it bounds. The foot now counts only within `c` of the point: the coincidence distance
+the ray already uses (the curve's and the face's recorded accuracies, the resolution, the scene's rounding) and the gap
+of the net read. No new constant.
+
+- Kinds that reach `along`: a NURBS wall, or a procedural one read as its net, at once from a point on it; any
+  surface where the intersector finds the ray lying in it. A plane, cylinder or cone goes on along the ray, so its foot
+  is the point and the test changes nothing there.
+- tests: `scx-make/tests/drawn_stadium.rs`: the near rim of an oval, a stadium of cubics, a cylinder and a block, from
+  above and below; a wider plate, a plate of the same oval and the oval's own wall above a slot each hide it, from 10 to
+  a thousandth in front.
+- sampled: none. retries: none. slow-downs: none (one comparison; not measured).
