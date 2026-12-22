@@ -2081,6 +2081,22 @@ fn chord_corner(
         // pin's bevel N x N corner, `calc_fillet_int_2_fillets`): they meet on their sections
         // from each support's crossing ([`crate::turn::curved_apex`])
         CornerRoute::Built(event)
+    } else if corner.kind() == CornerKind::Turn
+        && !law
+        && blended.iter().all(|&e| is_arc(body, e))
+        && blended.iter().any(|&e| crease_takes(body, plan, e))
+        && crate::crease::crease_shaped(body, plan, body.resolution().approx().mm())
+    {
+        // a turn one of whose chords or chamfers the crease trim takes (row PF6244: a chamfer
+        // wider than its face's bridge to the rim, off that face, its neighbours leaving across
+        // the rim): the trim cuts the turned regions where they meet and builds the corner with
+        // them, as the pin's cliff overflow trims its sheets at the creases
+        // (`trim_at_creases`). No rail of the off chain reaches the vertex, so the turn's own
+        // tests below cannot read it. Only a turn of two arcs, whose regions the trim cuts on
+        // each other's walls, in a plan whose every edge the trim takes: anywhere else it is
+        // the corner that is not built, and the refusal names it (two cylinders' joint, the
+        // case lab's `two_cylinders`; the straight rims of its `slit_in_block`)
+        CornerRoute::Built(event)
     } else if event == CornerEvent::Setback
         || law
         || (corner.others().len() != sharp
@@ -3100,6 +3116,19 @@ fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
             Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
             Overflow::Unsettled { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => false,
         })
+}
+
+/// Whether `e` is an arc of a circle.
+fn is_arc(body: &Brep, e: EdgeId) -> bool {
+    body.edge(e).is_some_and(|e| {
+        matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    })
 }
 
 /// The planned chain holding `e`.
