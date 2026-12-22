@@ -144231,6 +144231,12 @@ measured from the cylinder's own origin, so one solid drawn two ways got two cor
   as before. On a bent front's straight edge the bound is 1.026 at any length, so nothing is cut there.
 - s 1.41, just under s* 1.412942, was refused as leaving the wedge: the normals were read over cells as wide as such a
   bound. A span whose wedge is not settled, with no turn proved, is halved at the least step too.
+- Errors (t2 1222fQ): the span kept answers only where a shorter one does not improve on it, where the step rounds to
+  nothing, or for a station or a span that is not proved there. A spent budget, a stop, a turn proved at the least step
+  and any other refusal come out as themselves; the first two also from a step past the edge's end, which read them as
+  the rails running out. A turn proved by a longer try is cut for as before (the rails or the edge may end short of it)
+  and is the answer where no shorter span settles the wedge. Tests `a_kept_span_does_not_answer_for_a_hard_error`,
+  `a_march_past_the_edges_end_passes_on_a_spent_budget` (every budget short of the march's own).
 - Results (Prove, slit cut under Prove; truths by `wrap_truth.py`): 1.2 69036.954404 (69036.95441), 1.41 69019.201662
   (69019.201669), 1.42 69018.243192 (69018.243199), 1.5 69010.152428 (69010.15243). Test
   `a_slit_torus_is_chamfered_at_option_f_under_prove`, the slit cut both ways.
