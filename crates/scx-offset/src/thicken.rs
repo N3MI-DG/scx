@@ -96,7 +96,7 @@ use crate::sheets::{certified_image, fitted_on as sheets_fitted_on, rail_image};
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, Parting, near_tangent_meet, parting, sampled_record, station_meet};
 use crate::surface::{Apex, clamped, fold_on, offset_with};
-use crate::sweep;
+use crate::sweep::{self, Sweeps};
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
 /// natural normals, which face one way), against it (`In`), or both.
@@ -530,27 +530,27 @@ fn thickened(
         // The bound site ThickenSweep (row PF4462): under Prove the sweep is proved one to one
         // (`Read::sweep`); under Defer and Sample it is owed, noted on the group's first face,
         // and each face's fold is tested by its layer's own offset (`Read::layer`), as the pin
-        // tests each face's offset as it is made.
+        // tests each face's offset as it is made. A sweep Prove leaves undecided is owed too
+        // (row PF6570), on the same face.
         // perf: under Prove the sweep was 73% of SolidCraft's thicken-3b1f3295fa38 (470G, the
         // pin 147G certified), docs/research/88 "PF4462 thicken as built".
+        let first = group.first().copied().map(Entity::Face);
         let swept = cx
             .fork_bound(
                 BoundSite::ThickenSweep,
                 &mut *budget,
-                |_, b| {
-                    Ok::<_, core::convert::Infallible>(Read::sweep(
-                        sheet_body,
-                        group,
-                        [lo, hi],
-                        ext,
-                        b,
-                        stop,
-                    ))
+                |cx, b| {
+                    let swept = Read::sweep(sheet_body, group, [lo, hi], ext, b, stop);
+                    Ok::<_, core::convert::Infallible>(swept.map(|found| {
+                        if found == Sweeps::Undecided {
+                            // the note the sampled arm makes: the proof was asked, not found
+                            let _ = cx.defer_at(Owed::ThickenSweep, first);
+                        }
+                    }))
                 },
                 |_, lic, _| crate::sampled::unswept(lic),
             )
             .unwrap_or_else(|never| match never {});
-        let first = group.first().copied().map(Entity::Face);
         let (swept, _stamp) = cx.settle_bound(swept, first);
         swept?;
     }
@@ -1533,8 +1533,9 @@ impl Read {
     }
 
     /// The faces of `group`, on one spline surface, do not meet themselves swept along their
-    /// up side over `span` (`crate::sweep`). Faces on other surfaces are checked against them
-    /// on the built solid (`gate`).
+    /// up side over `span` (`crate::sweep`): proved, or left undecided. A sweep found to meet
+    /// itself is the refusal. Faces on other surfaces are checked against them on the built
+    /// solid (`gate`).
     fn sweep(
         body: &Brep,
         group: &[FaceId],
@@ -1542,7 +1543,7 @@ impl Read {
         extended: Option<(f64, &[EdgeId])>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), OffsetError> {
+    ) -> Result<Sweeps, OffsetError> {
         let first = *group.first().ok_or_else(defect)?;
         let no_net = || sheet(SheetWhy::Net { face: first });
         let own = body.face(first).ok_or_else(defect)?.surface();
@@ -1600,8 +1601,9 @@ impl Read {
             }
         }
         let heights = [lo, hi].map(|h| h + moved);
-        if sweep::one_to_one(&swept, swept_over, closed, heights, budget, stop)? {
-            return Ok(());
+        let found = sweep::one_to_one(&swept, swept_over, closed, heights, budget, stop)?;
+        if found == Sweeps::OneToOne {
+            return Ok(found);
         }
         // The pin runs its fold test on each face's offset before anything is built
         // (`refuse_singular_or_folding_offset`, WR-718). Here the sweep comes first and the
@@ -1610,6 +1612,9 @@ impl Read {
         // leaves the fold to each layer's own offset, the same test over the same box, so
         // which refusal is made does not depend on the order.
         Self::folds(body, group, [lo, hi], budget, stop)?;
+        if found == Sweeps::Undecided {
+            return Ok(found);
+        }
         Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
                 faces: group.to_vec(),

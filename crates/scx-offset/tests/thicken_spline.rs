@@ -45,7 +45,7 @@ fn thick(sheet: &Brep, how: Thicken) -> Result<Brep, OffsetError> {
     thicken(sheet, how, Join::Extend, &mut cx).map(|d| d.body)
 }
 
-fn vol(b: &Brep) -> f64 {
+pub(crate) fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-9).unwrap(),
@@ -851,7 +851,12 @@ fn integral(surface: &Surface, cells: [u32; 2], f: impl Fn(Point2, Vec3) -> f64)
 /// The volume between `surface` and its offset by `t` along its normal, taken towards
 /// `inside`: the integral of `t - t^2 H + t^3 K / 3` over it, `H` and `K` its mean and Gauss
 /// curvatures.
-fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2]) -> f64 {
+pub(crate) fn layer_truth(
+    surface: &NurbsSurface<3>,
+    t: f64,
+    inside: Point3,
+    cells: [u32; 2],
+) -> f64 {
     let s = Surface::Nurbs(Arc::new(surface.clone()));
     integral(&s, cells, |uv, n| {
         let n = if n.dot(inside - s.point(uv)) > 0.0 {
