@@ -145853,8 +145853,9 @@ unplaced.
   general fill's five faces, below the cylinder to the point), half a post's side (lines and arcs, `pi r h`), each
   as made, moved and turned, on its NURBS twin, and the twin moved; every edge round the patch on a rim edge's own
   curve, the pieces covering its interval once, the check clean. Its face pairs are not asked of a matched patch or
-  of the twin moved: the full check leaves some of those undecided, on main too (a matched patch 1.6e-5 off a ball
-  it is near tangent to: `SsiRefused`; coplanar nets turned off the axes: `FacesCross`, lower bound zero). Not fixed here.
+  of the twin moved: the full check leaves some of those undecided, none found crossing (a matched patch
+  1.6e-5 off a ball it is near tangent to: `SsiRefused`, on main too; coplanar nets turned off the axes: `FacesCross`,
+  lower bound zero, not compared with main). Not fixed here.
 - `scx_tess::mesh_with_guides` takes a circle's angle along a chart's side as the straight side it is (the pin's side
   there is a line): the same test meshes the filled disc's five faces with guides from the rim.
   A guide's station on an edge read back through that angle rounds some units in the last place away from another
