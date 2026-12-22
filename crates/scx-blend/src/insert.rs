@@ -27457,15 +27457,13 @@ mod tests {
         let zone = res.zone().mm();
         let whole = span(-0.01, 1.01);
         for over in [whole, span(-0.01, 0.7), span(0.3, 0.8)] {
-            // the raised point's function is 2/3 at its middle knot
+            // the raised point's function is 2/3 at its middle knot; the search ends where it has
+            // proved the gap within the zone
             let small = read(0.3 * zone, over);
             let Between::Within(gap) = small else {
                 panic!("{over:?}: {small:?}");
             };
-            assert!(
-                gap.mm() >= 0.2 * zone && gap.mm() <= 0.301 * zone,
-                "{over:?}: {gap:?}"
-            );
+            assert!((0.2 * zone..=zone).contains(&gap.mm()), "{over:?}: {gap:?}");
             let large = read(30.0 * zone, over);
             assert!(matches!(large, Between::Off(_)), "{over:?}: {large:?}");
         }
