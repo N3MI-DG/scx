@@ -6,6 +6,7 @@
 //! period (PF2370).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
@@ -741,15 +742,15 @@ fn closed(
     faces: &[scx_brep::FaceId],
     turn: usize,
     doc: Document,
-) -> (usize, Result<super::Reach, crate::error::LocalError>) {
+) -> (usize, Result<super::Reach, LocalError>) {
     let res = doc.resolution();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut work = super::planning(
+    let mut work = planning(
         body,
         (res, res.xsect().mm()),
         &mut budget,
         &stop,
-        super::Distances::Automatic,
+        Distances::Automatic,
     );
     work.held = Held::of(body, faces);
     let gone: BTreeSet<_> = faces.iter().copied().collect();

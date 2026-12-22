@@ -996,11 +996,15 @@ fn delete_groups(
             .collect();
         let grown = BTreeMap::from([(gone.iter().copied().collect(), measured)]);
         let res = (body.resolution(), body.resolution().xsect().mm());
-        let mut spent = cx.budget();
-        let mut whole = planning(body, res, &mut spent, cx.stop, facing.1);
+        // On what the groups left of the caller's budget; they noted their own charge.
+        let before = budget.used();
+        let mut whole = planning(body, res, &mut budget, cx.stop, facing.1);
         let filled = BTreeSet::new();
-        spread::held_to(&mut whole, &grown, &filled, &gone, (&at, &changes))?;
+        let held = spread::held_to(&mut whole, &grown, &filled, &gone, (&at, &changes));
         work += whole.calls;
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        held?;
     }
     Ok((
         Done::new(
