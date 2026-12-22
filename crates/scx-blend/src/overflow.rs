@@ -441,6 +441,14 @@ pub enum RollWhy {
         /// The arc not asked.
         edge: EdgeId,
     },
+    /// Whether the blend along an arc of a circle uses up `edge`, the straight edge at the
+    /// arc's end, is not decided: what is left of it is within the error the body's own
+    /// surfaces leave of the resolution (row `PF6404`). Only at a size within that error of
+    /// the one that leaves a zone of the edge.
+    ReachUndecided {
+        /// The straight edge.
+        edge: EdgeId,
+    },
 }
 
 impl RollWhy {
@@ -552,6 +560,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "the blend runs on past the end of its arc into the next arc of the circle, \
                  which is not blended"
+            ),
+            Self::ReachUndecided { .. } => write!(
+                f,
+                "whether the blend uses up the straight edge at its arc's end is not decided: \
+                 what is left of the edge is too near the resolution"
             ),
             Self::OffFace { .. } => {
                 write!(
@@ -2886,6 +2899,7 @@ impl scx_brep::Located for RollWhy {
             Self::NotLine { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }
+            | Self::ReachUndecided { edge }
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),

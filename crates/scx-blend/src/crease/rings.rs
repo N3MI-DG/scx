@@ -19,9 +19,11 @@
 //! is not the pin's: its blend refuses each of these (`ContinuesInto`); its crease trim's
 //! mechanism is.
 //!
-//! **When.** Decided up front ([`rings`]) from each circle's own reach: the rail's radius on
-//! the plane against the signed distance from the axis to each wall the circle is cut by, on
-//! the body's own edges. Each circle is asked apart, so an off-centre ball needs no case of
+//! **When.** Decided up front ([`reach`]) from each circle's own reach: the rail's radius on
+//! the plane against the distance from the axis to each wall the circle is cut by, exactly on
+//! the ball, the planes and the asked size. An edge of which no more than one zone would be
+//! left counts as used up; a case the surfaces do not decide is refused by name
+//! ([`RollWhy::ReachUndecided`]). Each circle is asked apart, so an off-centre ball needs no case of
 //! its own: one circle may pass an edge that the other, cut by the first one's face, still
 //! reaches. No Boolean's failure chooses or changes the route, and no plan without a used-up
 //! unpicked edge comes here.
@@ -34,16 +36,27 @@
 //! there, in the air. Where `m <= d` it takes the edge. Any other face changed is refused by
 //! [`strayed`].
 //!
+//! **No pick is lost in silence.** Two circles' rounds can take the whole of a third's between
+//! them. The body is then the same law's, the third round adding nothing, and its arc is named
+//! in a warning ([`NotHonoured::TakenByRound`](scx_brep::op::NotHonoured::TakenByRound), as
+//! for any picked edge another round takes away): each arc is looked for on the faces of the
+//! result ([`arcs_beside`]).
+//!
 //! **Not taken here** (the plan goes on as before): a chain that is not one arc between a
 //! plane square to the arc's axis and a ball, a law or a size that differs round one circle,
 //! an edge between two arcs that is not one straight convex edge to a wall square to the
 //! plane, and a ball whose centre is past the wall. NURBS arcs or balls are not read as
 //! circles or balls.
 
+use crate::Chamfer;
+use scx_num::expansion::Expansion;
+use scx_surface::{Plane, Sphere};
+
 use super::{
     BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, Creased, Curve, Cx, EdgeId, EdgeShape,
-    FaceId, Flats, InsertError, Overflow, Plan, PlanError, Ready, RollWhy, Round, Section, Sense,
-    Size, Surface, Turned, Vec3, Wall, fmath, read, section, take, tools_of, turned_region, unit,
+    FaceId, Flats, InsertError, Ivl, Length, Overflow, Plan, PlanError, Point3, Ready, RollWhy,
+    Round, Section, Sense, Size, Surface, Turned, Vec3, Wall, fmath, read, section, take, tools_of,
+    turned_region, unit,
 };
 
 /// The edge between two arcs of a circle on its plane face.
@@ -82,8 +95,18 @@ struct Circle1 {
     round: Round,
     /// Which arc `round` was read at.
     read_at: usize,
+    rail: Rail1,
+}
+
+/// Where a circle's round meets its plane and its ball.
+#[derive(Debug, Clone, Copy)]
+struct Rail1 {
     /// The rail's radius on the plane.
-    rail: f64,
+    radius: f64,
+    /// The unit direction of the axis out of the part, at the plane.
+    up: Vec3,
+    /// How far below the plane the round's foot on the ball is.
+    depth: f64,
 }
 
 /// A run of picked arcs of one circle: the round, its regions' turn, and what it may change.
@@ -115,11 +138,23 @@ pub(crate) fn rings(
     let Some(circles) = circles(body, plan, asks, budget, cx)? else {
         return Ok(None);
     };
-    if !circles
-        .iter()
-        .flat_map(|c| c.gaps.iter().map(|g| used_up(g, c.rail, zone)))
-        .any(|x| x)
-    {
+    let mut met: Vec<(Reach, usize, EdgeId, Option<EdgeId>)> = Vec::new();
+    for c in &circles {
+        for (i, gap) in c.gaps.iter().enumerate() {
+            let (Some(a), Some(b)) = (c.arcs.get(i), c.arcs.get((i + 1) % c.arcs.len())) else {
+                continue;
+            };
+            let (Gap::Wall { edge, .. }, Some((chain, _))) = (*gap, a.picked.or(b.picked)) else {
+                continue;
+            };
+            let found = reach(body, asks, c, gap, [a, b], zone, tol);
+            if found != Reach::Leaves {
+                let beside = [a, b].into_iter().find(|x| x.picked.is_none());
+                met.push((found, chain, edge, beside.map(|x| x.edge)));
+            }
+        }
+    }
+    if met.is_empty() {
         return Ok(None);
     }
     for c in &circles {
@@ -128,31 +163,22 @@ pub(crate) fn rings(
         }
     }
     let mut first = None;
-    for c in &circles {
-        for (i, gap) in c.gaps.iter().enumerate() {
-            let (Some(a), Some(b)) = (c.arcs.get(i), c.arcs.get((i + 1) % c.arcs.len())) else {
-                continue;
-            };
-            let Some(chain) = a.picked.or(b.picked).map(|(chain, _)| chain) else {
-                continue;
-            };
-            let Gap::Wall { edge, .. } = *gap else {
-                continue;
-            };
-            if !used_up(gap, c.rail, zone) {
-                continue;
-            }
-            let overflow = Overflow::UsesUp { chain, edge };
-            // the round runs on into the next arc, which is not asked: refused there, never
-            // rounded unasked nor stopped at a place of our own
-            if let Some(x) = [a, b].into_iter().find(|x| x.picked.is_none()) {
-                return Err(InsertError::Unrolled {
-                    overflow: Box::new(overflow),
-                    why: RollWhy::RunsInto { edge: x.edge },
-                });
-            }
-            first = first.or(Some(overflow));
+    for (found, chain, edge, beside) in met {
+        let overflow = Overflow::UsesUp { chain, edge };
+        // the round runs on into the next arc, which is not asked: refused there, never
+        // rounded unasked nor stopped at a place of our own
+        let why = match (found, beside) {
+            (Reach::Undecided, _) => Some(RollWhy::ReachUndecided { edge }),
+            (_, Some(edge)) => Some(RollWhy::RunsInto { edge }),
+            (_, None) => None,
+        };
+        if let Some(why) = why {
+            return Err(InsertError::Unrolled {
+                overflow: Box::new(overflow),
+                why,
+            });
         }
+        first = first.or(Some(overflow));
     }
     let Some(overflow) = first else {
         return Ok(None);
@@ -206,16 +232,214 @@ pub(crate) fn rings(
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
-/// Whether a rail of radius `rail` on the plane leaves nothing of the gap's edge: it does not
-/// reach the wall, or leaves less of the edge than the part resolves (the touch, where the
-/// edge is a point). The regions give the one body on either side of the touch, so the side a
-/// rounding puts it on changes nothing but which route builds it.
-fn used_up(gap: &Gap, rail: f64, zone: f64) -> bool {
-    match *gap {
-        Gap::Split => false,
-        Gap::Wall { far, .. } => {
-            rail <= far || ((rail - far) * (rail + far)).max(0.0).sqrt() * 2.0 <= zone
+/// What a circle's round leaves of the straight edge between two of its arcs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// More of the edge than the part resolves: the round ends on it.
+    Leaves,
+    /// Nothing, or a piece no longer than the zone: one zone counts as used up, the edge there
+    /// being no longer than the part resolves.
+    UsesUp,
+    /// The surfaces and the size do not decide it.
+    Undecided,
+}
+
+/// Where the rail on the plane lies, from the asked size.
+enum Foot1 {
+    /// The foot of the point `off_plane` off the plane and `off_ball` inside the ball (a
+    /// rolling ball's centre, or a chamfer given by offsets).
+    Offsets { off_plane: f64, off_ball: f64 },
+    /// `back` from the circle, along the plane (a chamfer's distance).
+    Back(f64),
+    /// The section's own, within the tolerance it is read to (a chord's width, an angle from
+    /// the ball).
+    Read,
+}
+
+impl Foot1 {
+    fn of(size: &Size, plane: FaceId) -> Self {
+        match *size {
+            Size::Radius(r) => Self::Offsets {
+                off_plane: r.mm(),
+                off_ball: r.mm(),
+            },
+            Size::Chamfer(Chamfer::Equal(s)) => Self::Back(s.mm()),
+            Size::Chamfer(Chamfer::Distances {
+                first,
+                second,
+                along,
+            }) => Self::Back(if along == plane { first } else { second }.mm()),
+            Size::Chamfer(Chamfer::Offsets {
+                first,
+                second,
+                along,
+            }) => {
+                let (p, b) = if along == plane {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                Self::Offsets {
+                    off_plane: p.mm(),
+                    off_ball: b.mm(),
+                }
+            }
+            Size::Chamfer(Chamfer::DistanceAngle {
+                distance, along, ..
+            }) if along == plane => Self::Back(distance.mm()),
+            Size::Chamfer(_) | Size::ChordWidth(_) | Size::Law(_) => Self::Read,
         }
+    }
+}
+
+/// What the rounds of the picked arcs either side of `gap` leave of its edge. The arcs lie on
+/// one ball within the tolerance, not to the bit, and may be asked apart: each is judged on its
+/// own ball and size, and where they differ the gap is undecided.
+fn reach(
+    body: &Brep,
+    asks: &[BlendAsk],
+    c: &Circle1,
+    gap: &Gap,
+    arcs: [&Arc1; 2],
+    zone: f64,
+    tol: f64,
+) -> Reach {
+    let Gap::Wall { face, .. } = *gap else {
+        return Reach::Leaves;
+    };
+    let mut found = None;
+    for a in arcs {
+        let Some((_, ask)) = a.picked else {
+            continue;
+        };
+        let on = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+        let one = match (asks.get(ask), on(c.plane), on(a.ball), on(face)) {
+            (
+                Some(x),
+                Some(Surface::Plane(p)),
+                Some(Surface::Sphere(b)),
+                Some(Surface::Plane(w)),
+            ) => judged(Foot1::of(&x.size, c.plane), c.rail, (p, b, w), zone, tol),
+            _ => Reach::Undecided,
+        };
+        found = match found {
+            None => Some(one),
+            Some(x) if x == one => found,
+            Some(_) => Some(Reach::Undecided),
+        };
+    }
+    found.unwrap_or(Reach::Leaves)
+}
+
+/// [`reach`] for one arc of the rim of plane `p` on ball `b`, against wall `w`.
+///
+/// The edge left is a chord of the rail's circle, `2 sqrt(m^2 - d^2)` long for the rail's
+/// radius `m` and the wall's distance `d` from the axis, so it is at most the zone where
+/// `m^2 - d^2 - zone^2 / 4 <= 0`. With the ball's radius `R`, its centre `H` below the plane
+/// and `D` from the wall, `m^2` is `(R - b)^2 - (H - a)^2` at offsets `a` and `b`, and `m` is
+/// `sqrt(R^2 - H^2) - a` at `a` back along the plane, where one square removes the root. Both
+/// are signs of polynomials in the surfaces' own numbers, taken exactly: `m` and `d`
+/// themselves, rounded, cannot tell a chord of 13 zones from a touch at a half side of 10 m.
+///
+/// The planes' normals are units to rounding and the wall is square to the plane to 1e-9
+/// ([`wall`]). What that leaves open, the wall's lean over the heights the round reaches
+/// included, is an error of `H` and `D` bounded here; it is nothing where the normals are
+/// exact, and a sign it can change is undecided.
+fn judged(
+    foot: Foot1,
+    rail: Rail1,
+    (p, b, w): (&Plane, &Sphere, &Plane),
+    zone: f64,
+    tol: f64,
+) -> Reach {
+    let of = Expansion::of;
+    let dot = |a: Vec3, b: Vec3| {
+        of(a.x)
+            .mul(&of(b.x))
+            .add(&of(a.y).mul(&of(b.y)))
+            .add(&of(a.z).mul(&of(b.z)))
+    };
+    let magnitude = |x: Expansion| if x.sign() < 0 { x.neg() } else { x };
+    let twice = |x: &Expansion| x.add(x);
+    let square = |x: &Expansion| x.mul(x);
+    let centre = b.frame().origin();
+    // the signed distance of a plane from the ball's centre along its normal, and how far that
+    // normal is from a unit
+    let from = |n: Vec3, q: Point3| {
+        of(n.x)
+            .mul(&Expansion::difference(q.x, centre.x))
+            .add(&of(n.y).mul(&Expansion::difference(q.y, centre.y)))
+            .add(&of(n.z).mul(&Expansion::difference(q.z, centre.z)))
+    };
+    let unit_off = |n: Vec3| magnitude(dot(n, n).sub(&of(1.0)));
+    let (z, n): (Vec3, Vec3) = (p.frame().z().into(), w.frame().z().into());
+    let up = z.dot(rail.up) > 0.0;
+    let h = from(z, p.frame().origin());
+    let h = if up { h } else { h.neg() };
+    let d = magnitude(from(n, w.frame().origin()));
+    let lean = magnitude(dot(n, z));
+    // twice the first-order errors, for the terms of second order in numbers under 1e-9
+    let dh = twice(&magnitude(h.clone()).mul(&unit_off(z)));
+    let heights = magnitude(h.clone()).add(&of(rail.depth));
+    let dd = twice(
+        &d.mul(&unit_off(n).add(&square(&lean)))
+            .add(&lean.mul(&heights)),
+    );
+    let within =
+        |x: &Expansion, dx: &Expansion| twice(&magnitude(x.clone())).mul(dx).add(&square(dx));
+    let r = of(b.radius().mm());
+    let most = square(&d).add(&square(&of(zone)).mul(&of(0.25)));
+    let most_off = within(&d, &dd);
+    let rail2 = square(&r).sub(&square(&h));
+    // the closed form stands for the section's own foot, which is read to `tol`
+    let agrees = |m: f64| (m - rail.radius).abs() <= tol;
+    let root = |x: &Expansion| x.enclosure().mid().max(0.0).sqrt();
+    let signs = |low: Expansion, high: Expansion| {
+        if high.sign() <= 0 {
+            Reach::UsesUp
+        } else if low.sign() > 0 {
+            Reach::Leaves
+        } else {
+            Reach::Undecided
+        }
+    };
+    let read = || {
+        let (m, dm) = (of(rail.radius), of(tol));
+        let (over, off) = (square(&m).sub(&most), within(&m, &dm).add(&most_off));
+        signs(over.sub(&off), over.add(&off))
+    };
+    match foot {
+        Foot1::Offsets {
+            off_plane,
+            off_ball,
+        } => {
+            let up = h.sub(&of(off_plane));
+            let m2 = square(&r.sub(&of(off_ball))).sub(&square(&up));
+            if !agrees(root(&m2)) {
+                return read();
+            }
+            let (over, off) = (m2.sub(&most), within(&up, &dh).add(&most_off));
+            signs(over.sub(&off), over.add(&off))
+        }
+        Foot1::Back(back) => {
+            if !agrees(root(&rail2) - back) {
+                return read();
+            }
+            // sqrt(rail2) <= back + sqrt(most), squared twice
+            let back = of(back);
+            let k = rail2.sub(&square(&back)).sub(&most);
+            let k_off = within(&h, &dh).add(&most_off);
+            let four = square(&twice(&back));
+            let (q, q_off) = (four.mul(&most), four.mul(&most_off));
+            let sign = |k: Expansion, q: Expansion| {
+                if k.sign() <= 0 { k } else { square(&k).sub(&q) }
+            };
+            signs(
+                sign(k.sub(&k_off), q.add(&q_off)),
+                sign(k.add(&k_off), q.sub(&q_off)),
+            )
+        }
+        Foot1::Read => read(),
     }
 }
 
@@ -427,7 +651,11 @@ fn circle(
         gaps,
         round,
         read_at: 0,
-        rail,
+        rail: Rail1 {
+            radius: rail,
+            up: if down < 0.0 { t.axis } else { -t.axis },
+            depth: down.abs(),
+        },
     }))
 }
 
@@ -560,6 +788,107 @@ fn wall(
     }))
 }
 
+/// The arcs of round `r` that its face `face` in `out` runs beside: those whose turn about the
+/// axis the face shares, by more than `zone` in from the arc's ends. Read on the face's edges:
+/// in every plane through the axis that meets the face, the face's section ends on them. A
+/// round left whole runs beside every arc; at the size that leaves one point of each straight
+/// edge the round narrows to nothing there, and each of its faces runs beside one arc. An arc
+/// beside no face of the result was taken away whole by the other rounds.
+pub(super) fn arcs_beside(
+    body: &Brep,
+    out: &Brep,
+    r: &Round,
+    face: FaceId,
+    zone: Length,
+    budget: &mut Budget,
+) -> Result<Vec<EdgeId>, InsertError> {
+    let (Some(t), Some(face)) = (r.turned, out.face(face)) else {
+        return Ok(Vec::new());
+    };
+    let edges: Vec<EdgeId> = face
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+        .collect();
+    let mut found = Vec::new();
+    for (_, arc, _) in &r.arcs {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(*arc).map(scx_brep::Edge::shape)
+        else {
+            continue;
+        };
+        let Some(x) = unit(curve.point(interval.mid()) - t.centre) else {
+            continue;
+        };
+        let sector = Sector {
+            centre: t.centre,
+            x,
+            y: t.axis.cross(x),
+            half: interval.length() * 0.5,
+        };
+        for e in &edges {
+            let Some(EdgeShape::Curve { curve, interval }) =
+                out.edge(*e).map(scx_brep::Edge::shape)
+            else {
+                continue;
+            };
+            if sector.entered(curve, [interval.min(), interval.max()], zone.mm(), budget)? {
+                found.push(*arc);
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The turn of an arc about its axis: `half` either side of the direction `x`.
+struct Sector {
+    centre: Point3,
+    x: Vec3,
+    y: Vec3,
+    half: f64,
+}
+
+impl Sector {
+    /// The angle of `p` from the middle, and its distance from the axis.
+    fn at(&self, p: Point3) -> (f64, f64) {
+        let v = p - self.centre;
+        let (a, b) = (v.dot(self.x), v.dot(self.y));
+        (fmath::atan2(b, a).abs(), a.hypot(b))
+    }
+
+    /// Whether `curve` over `over` comes more than `zone` into the sector: a point of it there,
+    /// or none, by its enclosures halved down to the zone.
+    fn entered(
+        &self,
+        curve: &Curve,
+        over: [f64; 2],
+        zone: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let mut left = vec![over];
+        while let Some([a, b]) = left.pop() {
+            budget.charge(1)?;
+            let mid = a + (b - a) * 0.5;
+            let (angle, out) = self.at(curve.point(mid));
+            if (self.half - angle) * out > zone {
+                return Ok(true);
+            }
+            let p = curve.enclose_over(a, b);
+            let side = |v: Ivl| (v.mid(), (v.hi - v.lo) * 0.5);
+            let [(x, dx), (y, dy), (z, dz)] = [p.x, p.y, p.z].map(side);
+            let reach = Vec3::new(dx, dy, dz).length();
+            let (angle, out) = self.at(Point3::new(x, y, z));
+            // no direction from the axis turns the box further than this from its middle's
+            let clear =
+                out > reach && (angle - fmath::asin(reach / out) - self.half) * out >= -zone;
+            if clear || reach <= zone || !(a < mid && mid < b) {
+                continue;
+            }
+            left.extend([[a, mid], [mid, b]]);
+        }
+        Ok(false)
+    }
+}
+
 /// The runs of picked arcs of a circle, each one round: the whole circle where every arc is
 /// picked, else each stretch between arcs that are not, turned from the one wall's direction
 /// to the other's. `None` where a run ends at no wall.
@@ -654,4 +983,114 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
         out.push(RunOf { round, walls });
     }
     Some(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::frame::Frame;
+
+    fn plane(at: Point3, n: Vec3) -> Plane {
+        let x = if n.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+        Plane::new(Frame::new(at, n, x).unwrap())
+    }
+
+    /// The verdict for a ball `r` about the origin on the cube of half side `a`, the wall's
+    /// normal leaning by `lean`.
+    fn at(r: f64, a: f64, foot: Foot1, lean: f64) -> Reach {
+        let radius = match foot {
+            Foot1::Offsets {
+                off_plane: p,
+                off_ball: b,
+            } => ((r - b).powi(2) - (a - p).powi(2)).sqrt(),
+            Foot1::Back(s) => (r * r - a * a).sqrt() - s,
+            Foot1::Read => a,
+        };
+        let rail = Rail1 {
+            radius,
+            up: Vec3::Z,
+            depth: 0.25 * a,
+        };
+        let top = plane(Point3::new(0.0, 0.0, a), Vec3::Z);
+        let wall = plane(Point3::new(a, 0.0, 0.0), Vec3::new(1.0, 0.0, lean));
+        let ball = Sphere::new(
+            Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap();
+        judged(foot, rail, (&top, &ball, &wall), 1e-5, 1e-5)
+    }
+
+    fn round(s: f64) -> Foot1 {
+        Foot1::Offsets {
+            off_plane: s,
+            off_ball: s,
+        }
+    }
+
+    /// At R 15 on half side 10 a round `s` leaves a chord of `2 sqrt(25 - 10 s)`: one zone,
+    /// 1e-5, at `2.5 - 2.5e-12`. A chamfer at R 14.5 leaves `2 sqrt((10.5 - s)^2 - 100)`: one
+    /// zone at `0.5 - 1.25e-12`.
+    #[test]
+    fn one_zone_left_counts_as_used_up_and_no_more() {
+        for (s, want) in [
+            (2.499, Reach::Leaves),
+            (2.5 - 3e-12, Reach::Leaves),
+            (2.5 - 2e-12, Reach::UsesUp),
+            (2.5, Reach::UsesUp),
+            (2.501, Reach::UsesUp),
+        ] {
+            assert_eq!(at(15.0, 10.0, round(s), 0.0), want, "round {s}");
+        }
+        for (s, want) in [
+            (0.499, Reach::Leaves),
+            (0.5 - 1.5e-12, Reach::Leaves),
+            (0.5 - 1e-12, Reach::UsesUp),
+            (0.5, Reach::UsesUp),
+            (0.501, Reach::UsesUp),
+        ] {
+            assert_eq!(at(14.5, 10.0, Foot1::Back(s), 0.0), want, "chamfer {s}");
+        }
+    }
+
+    /// A thousand times larger the double below the touch leaves 1.35e-4 (13 zones) of the
+    /// edge, where the rail's radius itself rounds to the wall's distance.
+    #[test]
+    fn the_double_below_the_touch_leaves_an_edge_on_a_large_part() {
+        let s = 2_500.0_f64.next_down();
+        let m = ((15_000.0 - s).powi(2) - (10_000.0 - s).powi(2)).sqrt();
+        assert!((m - 10_000.0).abs() <= 2e-12);
+        for (foot, want) in [
+            (round(s), Reach::Leaves),
+            (round(2_500.0), Reach::UsesUp),
+            (round(2_500.0_f64.next_up()), Reach::UsesUp),
+        ] {
+            assert_eq!(at(15_000.0, 10_000.0, foot, 0.0), want);
+        }
+        for (s, want) in [
+            (500.0_f64.next_down(), Reach::Leaves),
+            (500.0, Reach::UsesUp),
+            (500.0_f64.next_up(), Reach::UsesUp),
+        ] {
+            assert_eq!(at(14_500.0, 10_000.0, Foot1::Back(s), 0.0), want, "{s}");
+        }
+    }
+
+    /// A wall leaning by 5e-10 moves by about 6e-9 over the heights the round reaches: at the
+    /// touch that decides nothing, a micron of the size away it does not matter. A foot known
+    /// only to the tolerance is undecided within it.
+    #[test]
+    fn a_lean_that_can_change_the_answer_leaves_it_undecided() {
+        for (s, want) in [
+            (2.499, Reach::Leaves),
+            (2.5, Reach::Undecided),
+            (2.501, Reach::UsesUp),
+        ] {
+            assert_eq!(at(15.0, 10.0, round(s), 5e-10), want, "round {s}");
+        }
+        assert_eq!(at(14.5, 10.0, Foot1::Back(0.5), 5e-10), Reach::Undecided);
+        assert_eq!(at(15.0, 10.0, Foot1::Read, 0.0), Reach::Undecided);
+    }
 }

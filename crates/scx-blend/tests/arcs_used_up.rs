@@ -10,10 +10,12 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, Origin};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
@@ -161,6 +163,54 @@ fn listed(b: &Brep) -> String {
     out
 }
 
+/// The faces made are `pieces`: 6 whole rounds each beside its circle's 4 arcs, or 24 pieces
+/// each beside one. Either way 24 pairs of a face and an arc, the same in the faces made and
+/// in the changes, every arc of `edges` in as many as its circle has whole faces: one. An arc
+/// a piece names has the middle of one of the piece's rails within the size `s`.
+fn associated(got: &Blended, b: &Brep, edges: &[EdgeId], pieces: usize, s: f64) {
+    let out = &got.done.body;
+    let made: BTreeSet<_> = got.made.iter().map(|m| (m.face(), m.edge())).collect();
+    let told: BTreeSet<_> = got
+        .done
+        .changes
+        .faces
+        .created
+        .iter()
+        .flat_map(|(f, os)| {
+            os.iter()
+                .filter_map(|o| match o {
+                    Origin::Edge(e) => Some((*f, *e)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(got.made.len(), 24, "size {s}");
+    assert_eq!(made, told, "size {s}");
+    let faces: BTreeSet<_> = made.iter().map(|x| x.0).collect();
+    let arcs: BTreeSet<_> = made.iter().map(|x| x.1).collect();
+    assert_eq!(faces.len(), pieces, "size {s}");
+    assert_eq!(arcs, edges.iter().copied().collect(), "size {s}");
+    if pieces == 6 {
+        return;
+    }
+    let mid = |b: &Brep, e: EdgeId| match b.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+        EdgeShape::Collapsed => None,
+    };
+    for (f, e) in made {
+        let arc = mid(b, e).unwrap();
+        let near = out
+            .face(f)
+            .unwrap()
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .filter_map(|e| mid(out, e))
+            .any(|p| (p - arc).length() <= s);
+        assert!(near, "size {s}: {f:?} is not beside {e:?}");
+    }
+}
+
 /// Each case is (R, size, faces, truth): the 6 planes, the 6 circles' rounds and the ball's 8
 /// triangles where they are left, 20 or 12.
 fn past_the_edges(ask: Ask, cases: &[(f64, f64, usize, f64)]) {
@@ -173,6 +223,7 @@ fn past_the_edges(ask: Ask, cases: &[(f64, f64, usize, f64)]) {
         holds(&got, truth, WITHIN, &edges, &format!("R {r} s {s}"));
         let out = &got.done.body;
         assert_eq!(out.faces().count(), faces, "R {r} s {s}:\n{}", listed(out));
+        associated(&got, &b, &edges, if faces == 38 { 24 } else { 6 }, s);
     }
 }
 
@@ -236,6 +287,70 @@ fn the_picks_order_and_asks_change_nothing() {
     for m in &got.made {
         assert_eq!(m.ask(), usize::from(c.contains(&m.edge())));
     }
+}
+
+/// The same at the size that leaves a point of each edge, where each arc has a face of its
+/// own: one circle's arcs in two asks, in the picks' reverse order.
+#[test]
+fn at_the_touch_each_arcs_face_answers_its_own_ask() {
+    let b = capped(14.5, [0.0; 3]);
+    let edges = all_of(&b);
+    let back = edges.iter().rev().copied();
+    let (one, two): (Vec<_>, Vec<_>) = back.enumerate().partition(|(i, _)| i % 2 == 0);
+    let [one, two] = [one, two].map(|v| v.into_iter().map(|x| x.1).collect::<Vec<_>>());
+    let split = arcs(&b).iter().any(|x| {
+        let of = |v: &[EdgeId]| arcs(&b).iter().any(|y| y.1 == x.1 && v.contains(&y.0));
+        of(&one) && of(&two)
+    });
+    assert!(split, "a circle has arcs in both asks");
+    let asks = [chamfer(one, 0.5), chamfer(two.clone(), 0.5)];
+    let got = built(&b, &asks, Proofs::Sample).unwrap();
+    holds(
+        &got,
+        7_791.675_083_226,
+        WITHIN,
+        &edges,
+        "two asks at the touch",
+    );
+    associated(&got, &b, &edges, 24, 0.5);
+    for m in &got.made {
+        assert_eq!(m.ask(), usize::from(two.contains(&m.edge())));
+    }
+}
+
+/// Three rounds at each corner of the ball, those of the x and y circles (9) taking the whole
+/// of the z circles' (0.5): the body is the four large rounds' alone (truth: one integral in
+/// polar coordinates about an axis, no point of a z round left inside the others), and each of
+/// the 8 z arcs is named as taken, never left out in silence.
+#[test]
+fn a_round_the_two_others_take_whole_is_named() {
+    let b = capped(14.2, [0.0; 3]);
+    let (z, xy): (Vec<_>, Vec<_>) = arcs(&b).into_iter().partition(|x| x.1[2] != 0);
+    let [z, xy] = [z, xy].map(|v| v.into_iter().map(|x| x.0).collect::<Vec<_>>());
+    assert_eq!((z.len(), xy.len()), (8, 16));
+    let asks = [round(xy.clone(), 9.0), round(z.clone(), 0.5)];
+    let got = built(&b, &asks, Proofs::Sample).unwrap();
+    holds(&got, 7_048.962_717_497, WITHIN, &xy, "z taken");
+    assert!(got.made.iter().all(|m| xy.contains(&m.edge())));
+    let named: BTreeSet<EdgeId> = got
+        .done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (
+                Entity::Edge(e),
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::TakenByRound { by: Some(by) },
+                },
+            ) => {
+                assert!(xy.contains(&by));
+                Some(e)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, z.into_iter().collect());
 }
 
 /// One face's four arcs: its circle rounded alone, cut by the four walls (truth: the cube and

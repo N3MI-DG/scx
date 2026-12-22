@@ -142560,21 +142560,29 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   where the edge was, as the edge was sharp and not picked.
 - Route: `crease/rings.rs` `rings`, entered from `once` before any corner is judged. It reads each picked circle from its
   plane face's loop (arcs, and the walls between them), takes the section the crease trim reads (`section`), and compares
-  the rail's radius with the signed distance to each wall, circle by circle. Where an edge is used up, the body is taken
+  the rail's radius with the distance to each wall, circle by circle. Where an edge is used up, the body is taken
   less one `turned_region` a run of picked arcs (the whole turn where every arc is picked, else from wall to wall) by
   the crease trim's `take`. A plan with no used-up unpicked edge is answered as before; no Boolean's failure picks
   the route.
+- The comparison (`reach`) is the sign of `m^2 - d^2 - zone^2 / 4`, exact on the ball, the two planes and the size: an
+  edge of which at most one zone would be left counts as used up. At a half side of 10 m the double below the touch
+  leaves 1.35e-4, 13 zones, where `m` rounds to `d`. Normals off a unit, and a wall's lean over the heights the round
+  reaches, are bounded; a sign they can change is refused by name (`RollWhy::ReachUndecided`). A chord's width, or an
+  angle measured from the ball, has its rail only to the tolerance it is read to.
+- A picked arc whose round the others take whole (R 14.2, x and y circles 9, z circles 0.5: 7048.962717497, the four
+  large rounds' own integral) is built and named, `NotHonoured::TakenByRound`, as any picked edge another round takes.
 - A round that would run on into an arc not picked is refused there: `Overflow::UsesUp { edge }` with
   `RollWhy::RunsInto { edge }`, naming the arc.
 - The size at which the ball's triangles vanish is no limit (R 15 chamfer 2, past 1.713719).
-- Each picked arc has its `MadeFace` and is an origin of its circle's round face.
+- Each picked arc has a `MadeFace`, and is an origin, of the faces of its circle's round that share its turn about the
+  axis (`arcs_beside`): the whole round's one face for all four arcs, or its own piece.
 - CI, Sample and Prove alike, no Full findings: R 14.2 round 1, 1.5, 2, 4, 4.3 and chamfer 0.1 to 2.4; R 14.5 round 1.15
   to 2 and chamfer 0.5, 0.6; R 15 round 2.5, 3 and chamfer 1.2, 1.7, 2. Brett's setting 7720.732413355 (chamfer
   7512.910551862), R 15 chamfer 2 7652.154258649, each its integral. 20 faces: 6 planes, 6 rounds, 8 triangles, or 12
   once the triangles are gone. An earlier probe's 21st face was its own tool's (the ball capped at +x alone has its
   round in two faces); this route turns each circle once.
 - Where the edge is one point (R 15 round 2.5, R 14.5 chamfer 0.5) each circle's round is four faces (38 in all), and
-  each arc's `MadeFace` names all four, not its own (open).
+  each arc names its own alone, in the made faces and in the changes (24 pairs).
 - Still refused: R 14.2 round 0.2 to 0.75 (tested 0.2, 0.25, 0.3, 0.5, 0.75; `SsiPair` torus and torus, row PF6453; the
   pin refuses those blends too); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
   building them, the sizes just below the trigger, R 14.2 round 0.15 to 0.194 and chamfer 0.08, by the corner solve
