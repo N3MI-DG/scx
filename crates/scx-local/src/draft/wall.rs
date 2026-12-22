@@ -41,7 +41,7 @@ use scx_curve::{Curve, Line};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::extend_by::{Continuation, Reach};
 use scx_nurbs::proportion::CurveEnd;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -189,7 +189,7 @@ pub(super) fn past_creases(
                 let n = n.as_vec() * side;
                 (n - p * n.dot(p)).normalized()
             })
-            .map(|n| n.as_vec()))
+            .map(UnitVec3::as_vec))
     };
     for &f in faces {
         let Some(face) = body.face(f) else { continue };
