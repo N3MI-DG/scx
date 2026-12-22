@@ -53,7 +53,11 @@ fn the_bore_rims_chamfer_holds_its_size_at_every_station() {
 /// it, un-ignore the test above and take the points' new answers.
 #[test]
 fn the_bore_rims_chamfer_keeps_todays_volume_until_pf1992() {
-    for (corner, size, today) in [(15.0, 0.5, 6.253_822), (10.0, 1.0, 4.558_606)] {
+    for (corner, size, today) in [
+        (15.0, 0.25, 1.436_135),
+        (15.0, 0.5, 6.253_822),
+        (10.0, 1.0, 4.558_606),
+    ] {
         let got = removed(corner, size);
         assert!(
             got.is_some_and(|r| (r - today).abs() < 1e-3),

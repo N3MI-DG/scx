@@ -384,7 +384,7 @@ point rim_chamfer_0_5
   scx {"area":10403.779363426394,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513958646}
 
 point rim_chamfer_0_5_nurbs
-  note NURBS twin of rim_chamfer_0_5: The bore's rim chamfered 0.5: scx removes 6.253822 where the truth is 1.521704 (the pin 1.526278). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  note NURBS twin of rim_chamfer_0_5: the bore's rim chamfered 0.5. Here the pin refuses (BlendFailed). With nurbs off scx removes 6.253822 and the pin 1.526278, where the truth is 1.521704. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   row PF6697
   mode sample
   param corner round
@@ -426,7 +426,7 @@ point rim_chamfer_1
   scx {"area":10398.85341651446,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71366.20855566587}
 
 point rim_chamfer_1_nurbs
-  note NURBS twin of rim_chamfer_1: The bore's rim chamfered 1: scx removes 27.070406 where the truth is 6.388563, volume 71386.890398; the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
+  note NURBS twin of rim_chamfer_1: the bore's rim chamfered 1. Here scx refuses (blend_too_large) and so does the pin (TooLarge). With nurbs off scx removes 27.070406 where the truth is 6.388563, volume 71386.890398, and the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
   row PF6697
   mode sample
   param corner round
