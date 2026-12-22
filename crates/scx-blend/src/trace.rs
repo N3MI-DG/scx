@@ -9696,18 +9696,25 @@ fn seam_at_turn(
 }
 
 /// Whether seam `x` leaves the turn's vertex `v` between the run-ons past `v` of its two edges
-/// `pair` (row `PF6352`): leaning back from each by more than the zone over the blend's `size`
-/// ([`leans_toward`]'s measure, its sign turned). Each rail runs on past `v` to the turn's
-/// mitre where they cross, so the seam between the run-ons is crossed by one of them. A
-/// tangent that cannot be read lies between nothing.
+/// `pair` (row `PF6352`): inside the wedge of the two directions opposite the edges', off either
+/// by more than the zone over the blend's `size` ([`leans_toward`]'s measure). Each rail runs on
+/// past `v` to the turn's mitre where they cross, so the seam between the run-ons is crossed by
+/// one of them. Two edges running on from one another (a rim a seam's vertex splits) have no
+/// wedge, wherever the seam leaves, and a tangent that cannot be read lies between nothing.
 fn between_run_ons(body: &Brep, x: EdgeId, pair: [EdgeId; 2], v: VertexId, size: f64) -> bool {
-    let Some(seam) = crate::runout::leaving(body, x, v) else {
+    let on = |e: EdgeId| crate::runout::leaving(body, e, v);
+    let (Some(seam), [Some(a), Some(b)]) = (on(x), pair.map(on)) else {
         return false;
     };
     let zone = body.resolution().zone().mm();
-    pair.iter().all(|&b| {
-        crate::runout::leaving(body, b, v).is_some_and(|back| seam.dot(back) * size < -zone)
-    })
+    // the run-ons -a and -b turn one to the other about `up`, by the sine that is its length
+    let up = a.cross(b);
+    let Some(axis) = up.normalized().map(Vec3::from) else {
+        return false;
+    };
+    up.length() * size > zone
+        && (-a).cross(seam).dot(axis) * size > zone
+        && seam.cross(-b).dot(axis) * size > zone
 }
 
 /// Whether the closed edge `e` runs once round the NURBS face `f` across its own cut (an edge
