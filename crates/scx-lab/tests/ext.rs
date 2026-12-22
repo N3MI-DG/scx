@@ -486,7 +486,7 @@ fn sharp_blend(r: f64, s: f64, blend: &str) -> f64 {
 ///
 /// At the touch and at R 14.1422 just above it scx builds that body:
 /// 20 faces, the 14 and a round for each circle (scx-blend's `arcs_used_up` holds the 12 sharp lines themselves). The rolling
-/// ball's body is no answer there. Round 0.25 at the touch, R 14 and scattered sizes within a few
+/// ball's body is no answer there. R 14, round 0.25 at R 14.1422 and scattered sizes within a few
 /// nanometres above the touch (`arcs_used_up`, ignored test) are owed still (row PF6453).
 #[test]
 fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
@@ -519,11 +519,11 @@ fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
         // for comparison only: what a ball rolled over each touch would leave
         let rolled = rolling_ball_body(touch, s);
         assert!(want - rolled > 0.3, "s {s}: {want} {rolled}");
-        // the Boolean refuses the smaller rounds' crossing (row PF6453, point touch_round_0_25)
-        if s < 1.0 {
-            continue;
-        }
         for r in [touch, 14.1422] {
+            // the Boolean refuses the smaller round's crossing there (row PF6453)
+            if s < 1.0 && r > touch {
+                continue;
+            }
             let want = sharp_blend(r, s, "round");
             let (v, faces) = built(
                 BOX_SPHERE_CAP,

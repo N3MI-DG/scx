@@ -652,13 +652,41 @@ fn rounds_at_the_touch_meet_in_a_sharp_line() {
     meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
 }
 
-/// Until the Boolean crosses them (row PF6453) the small rounds are refused at the touch, naming
-/// the vertex, never the ball rolled over it.
+/// The small rounds under Sample: two tori nearly side by side, whose crossing the Boolean finds
+/// by its sampled search. Truths integrated apart from any body: six alike wedges, each the
+/// square of half side `z` inside the circle of the round's radius there.
 #[test]
-fn small_rounds_at_the_touch_are_refused_there() {
+fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(
+        round,
+        &[
+            (touch(), 0.25, 20, 7_720.063_541_951),
+            (touch(), 0.5, 20, 7_718.615_190_696),
+        ],
+    );
     let b = capped(touch(), [0.0; 3]);
-    for s in [0.25, 0.5] {
-        match built(&b, &[round(all_of(&b), s)], Proofs::Sample) {
+    let got = built(&b, &[round(all_of(&b), 0.25)], Proofs::Sample).unwrap();
+    meet_in_sharp_lines(&got, &b, 9.983_973_979_342, 0.659_388_540_345);
+    // the Full check under Sample too (`holds` asks it under Prove)
+    let full = under(Proofs::Sample, |cx| {
+        scx_check::check(&got.done.body, cx, Scope::Full).unwrap()
+    });
+    assert_eq!(full.class, Class::Solid);
+    assert!(full.list.is_empty(), "{:?}", full.list);
+}
+
+/// Where the Boolean does not cross the two tori (row PF6453: small rounds under Prove, some
+/// under Sample too) the round is refused, naming the vertex, never the ball rolled over it.
+#[test]
+fn a_touch_not_crossed_is_refused_there() {
+    let b = capped(touch(), [0.0; 3]);
+    for (s, proofs) in [
+        (0.25, Proofs::Prove),
+        (0.5, Proofs::Prove),
+        (0.75, Proofs::Prove),
+        (0.75, Proofs::Sample),
+    ] {
+        match built(&b, &[round(all_of(&b), s)], proofs) {
             Err(InsertError::Unrolled { overflow, why }) => {
                 let Overflow::Touches { vertex: at, .. } = *overflow else {
                     panic!("round {s}: {overflow:?}")
@@ -666,20 +694,10 @@ fn small_rounds_at_the_touch_are_refused_there() {
                 assert_eq!(why, RollWhy::TouchUncut { vertex: at });
                 assert_eq!(b.vertex(at).unwrap().edges().count(), 4);
             }
-            other => panic!("round {s}: {other:?}"),
+            Err(e) => panic!("round {s} {proofs:?}: {e}"),
+            Ok(got) => panic!("round {s} {proofs:?}: built, {}", vol(&got.done.body)),
         }
     }
-}
-
-/// Two tori nearly side by side, whose crossing the Boolean refuses (as it does the rounds 0.2 to
-/// 0.75 at R 14.2): [`small_rounds_at_the_touch_are_refused_there`] until it does.
-#[test]
-#[ignore = "PF6453: the Boolean refuses the crossing of the two rounds' tori"]
-fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
-    past_the_edges(round, &[(touch(), 0.25, 20, 7_720.063_541_951)]);
-    let b = capped(touch(), [0.0; 3]);
-    let got = built(&b, &[round(all_of(&b), 0.25)], Proofs::Sample).unwrap();
-    meet_in_sharp_lines(&got, &b, 9.983_973_979_342, 0.659_388_540_345);
 }
 
 #[test]

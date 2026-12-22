@@ -144283,18 +144283,19 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Where the edge is one point (R 15 round 2.5, R 14.5 chamfer 0.5) each circle's round is four faces (38 in all), and
   each arc names its own alone, in the made faces and in the changes (24 pairs).
 - Still refused: R 14.2 round 0.2 to 0.75 (tested 0.2, 0.25, 0.3, 0.5, 0.75; `SsiPair` torus and torus, row PF6453; the
-  pin refuses those blends too); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
+  pin refuses those blends too), but for 0.3 under Sample, which builds since `PF6719` (7737.049942839); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
   building them, the sizes just below the trigger, R 14.2 round 0.15 to 0.194 and chamfer 0.08, by the corner solve
   (`CornerError::Apart`, gap 0.044 to 0.059), not by this route.
 - The touch, R = `10 sqrt 2` (Brett's D97: a sharp line, continuous from the smaller sizes): the circles of two faces
   touch at the middle of each cube edge, four arcs meet at the vertex and no edge is there to pick. `touch` reads that
   vertex (two arcs of this circle, two of one other plane face's, all against the ball, the part convex there) and the
   circles go the same way (`Overflow::Touches`): 7712.815612454 at round 1, 7689.102472068 at 2, 20 faces, 12 sharp
-  lines. `touching_faces` no longer rolls the ball there (`rims_touch`). Rounds 0.25 and 0.5 at the touch are refused by the
-  Boolean (row PF6453) where scx built the rolled body before. Before it, scx rolled the ball over each touch as the pin does (74 faces, 7700.942481508). One circle picked
+  lines. `touching_faces` no longer rolls the ball there (`rims_touch`). Rounds 0.25 and 0.5 at the
+  touch build so under Sample (7720.063541951, 7718.615190696), whose search `PF6719` changed; under Prove, and 0.1 and
+  0.75 under both, the Boolean refuses them (row PF6453) where scx built the rolled body before. Before it, scx rolled the ball over each touch as the pin does (74 faces, 7700.942481508). One circle picked
   alone there is rounded whole too. Above the touch every cube edge that is picked is rounded, as before.
 - Not taken: rounds of separate circles that run into each other below the touch (R under `10 sqrt 2`, row PF6453);
-  NURBS twins (no circle or ball to read); walls not square to the plane; mixed picks.
+  NURBS twins (no circle or ball to read, row PF6451); walls not square to the plane; mixed picks.
 - Cost: op cost against the pin not measured. A plan with a pick that is not a plane and ball rim leaves on the faces
   alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
 - Tests: scx-blend `arcs_used_up` (one ignored: the sizes just below the trigger), scx-lab-pin `ext`, the lab points
