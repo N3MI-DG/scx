@@ -23,16 +23,18 @@
 //! face, edge or vertex is added to the body.
 
 use core::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::{Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::predicates::orient2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{About, NurbsSurface};
 use scx_surface::Surface;
 
 use crate::curved::{Lines, Points, split_chains};
@@ -59,9 +61,14 @@ const PARALLEL_ULPS: f64 = 64.0;
 /// The most steps one guide piece is cut into: as many as an edge may have segments in a
 /// mesh's `u32` indices ([`crate::edge`]'s `MAX_SEGMENTS`).
 const MAX_STEPS: f64 = (u32::MAX / 4) as f64;
-/// How far, in units of the last place of the chart's size, an arc side's end may be from its
-/// corner: the map's sum, product and tangent, each correct to a few.
+/// How far, in units of the last place of the chart's larger end along the axis, an arc side's
+/// end may be from its corner: the map's sum, product and tangent, each correct to a few.
 const ARC_ULPS: f64 = 16.0;
+/// How far, in the same units, two points of a chart may be and be one place of it: a rim
+/// station read through a circle's angle (a tangent and its inverse) beside the chart's value.
+const CHART_ULPS: f64 = 64.0;
+/// The most cells a side a face's points are filed in ([`Near`]).
+const MAX_CELLS: usize = 512;
 
 /// A station resolved against the body.
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +79,8 @@ enum Station {
         at: f64,
         /// The edge's interval, its start vertex at the first.
         ends: [f64; 2],
+        /// [`crate::edge::station_slack`]: the sample within it is the station's.
+        slack: f64,
     },
 }
 
@@ -98,7 +107,11 @@ impl FaceGuides {
     /// ([`grid::step`]: refinement adds no point on a constraint, so a longer side would never
     /// pass), and each step a constraint given twice, a slit, so it bounds nothing. A step
     /// crossing a constraint splits both at their intersection, the pin's: the nearest along
-    /// the step first. One unit of `budget` per step-against-constraint test.
+    /// the step first. A point there already but for rounding, moved by no more than the
+    /// resolution's zone, is that point ([`chart_slack`]); none already there moves.
+    ///
+    /// One unit of `budget` per step-against-constraint test, point or cell looked at
+    /// ([`Near`]), and piece or constraint read for a split, `stop` asked with each charge.
     pub(crate) fn place(
         &self,
         mesh: &Mesh,
@@ -107,6 +120,7 @@ impl FaceGuides {
         s: &mut Points,
         grid: &Grid,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<(), TessError> {
         let id = face.id();
         let lost = || {
@@ -115,32 +129,25 @@ impl FaceGuides {
             })
         };
         let surface = face.surface();
-        let slack = chart_slack(surface);
+        let Surface::Nurbs(net) = surface else {
+            return Err(lost());
+        };
+        let slack = chart_slack(net, CHART_ULPS, grid.zone);
+        budget.charge(s.uv.len() as u64)?;
+        let mut near = Near::new(net, &s.uv);
+        // The boundary's points by their mesh node, the first of each.
+        let mut nodes: HashMap<u32, usize> = HashMap::new();
+        for (k, node) in s.mesh.iter().enumerate() {
+            if let Some(node) = node {
+                nodes.entry(*node).or_insert(k);
+            }
+        }
         let mut chains: Vec<Vec<u32>> = Vec::with_capacity(self.paths.len());
         let mut pieces: Vec<[u32; 2]> = Vec::new();
         let mut work = 0usize;
         for (_, stations) in &self.paths {
             chains.push(Vec::with_capacity(stations.len()));
             for station in stations {
-                let known = s.uv.len();
-                let local = match *station {
-                    Station::Uv(uv) => {
-                        if let Some(k) = nearest(&s.uv, uv, slack) {
-                            k
-                        } else {
-                            s.push(uv, surface.point(uv), None, false);
-                            known
-                        }
-                    }
-                    Station::Edge { edge, at, ends } => {
-                        let node = node_of(mesh, lines, edge, at, ends).ok_or_else(lost)?;
-                        s.mesh
-                            .iter()
-                            .position(|m| *m == Some(node))
-                            .ok_or_else(lost)?
-                    }
-                };
-                let end = point_index(id, local)?;
                 let from = chains.last().and_then(|c| c.last()).copied();
                 let mut w = Walk {
                     s: &mut *s,
@@ -150,12 +157,18 @@ impl FaceGuides {
                     slack,
                     face: id,
                     surface,
+                    near: &mut near,
                     work: &mut work,
                     budget: &mut *budget,
+                    stop,
                 };
-                if local == known {
-                    w.rest(end)?;
-                }
+                let end = match *station {
+                    Station::Uv(uv) => w.place(uv)?,
+                    Station::Edge { .. } => {
+                        let node = node_of(mesh, lines, station).ok_or_else(lost)?;
+                        point_index(id, *nodes.get(&node).ok_or_else(lost)?)?
+                    }
+                };
                 if let Some(from) = from {
                     let steps = steps(grid, w.s, from, end, id)?;
                     w.steps(from, end, steps)?;
@@ -290,21 +303,34 @@ fn steps(grid: &Grid, s: &Points, a: u32, b: u32, face: FaceId) -> Result<u32, T
     Ok(needed as u32)
 }
 
-/// The wireframe node of `edge` at its parameter `at`: a vertex at an end of its interval
-/// `ends`, else the sample there.
-fn node_of(mesh: &Mesh, lines: &Lines<'_>, edge: EdgeId, at: f64, ends: [f64; 2]) -> Option<u32> {
+/// The wireframe node of an edge station: the sample nearest its parameter, within its slack
+/// ([`crate::edge::insert_parameters`] left one there), a vertex at an end of the interval.
+fn node_of(mesh: &Mesh, lines: &Lines<'_>, station: &Station) -> Option<u32> {
+    let Station::Edge {
+        edge,
+        at,
+        ends: [lo, hi],
+        slack,
+    } = *station
+    else {
+        return None;
+    };
     let li = lines.line_of.get(edge.index()).copied()?;
     let line = mesh.edges.get(li)?;
-    let [lo, hi] = ends;
-    if at == lo {
-        line.points.first().copied()
-    } else if at == hi {
-        line.points.last().copied()
+    let inner = lines.params.get(li)?;
+    let k = inner.partition_point(|p| *p < at);
+    // The samples either side of it: point `k` of the line is inner sample `k - 1`.
+    let before = k
+        .checked_sub(1)
+        .and_then(|i| inner.get(i))
+        .map_or(lo, |p| *p);
+    let after = inner.get(k).copied().unwrap_or(hi);
+    let (off, k) = if at - before < after - at {
+        (at - before, k)
     } else {
-        let inner = lines.params.get(li)?;
-        let k = inner.binary_search_by(|p| p.total_cmp(&at)).ok()?;
-        line.points.get(k + 1).copied()
-    }
+        (after - at, k + 1)
+    };
+    line.points.get(k).copied().filter(|_| off <= slack)
 }
 
 /// The points of `s` exactly on the piece from `a` to `b` in the triangulation's last `xy`,
@@ -337,8 +363,10 @@ struct Walk<'w, 's> {
     slack: [f64; 2],
     face: FaceId,
     surface: &'s Surface,
+    near: &'w mut Near,
     work: &'w mut usize,
     budget: &'w mut Budget,
+    stop: &'w Stop,
 }
 
 impl Walk<'_, '_> {
@@ -367,6 +395,77 @@ impl Walk<'_, '_> {
         Ok(Point2::new(p.x * self.scale.0, p.y * self.scale.1))
     }
 
+    /// Charges `n` units for a scan, and asks the stop.
+    fn charge(&mut self, n: usize) -> Result<(), TessError> {
+        self.stop.check()?;
+        Ok(self.budget.charge(n as u64)?)
+    }
+
+    /// The point already at `p` but for rounding, the nearest within the slack.
+    fn known(&mut self, p: Point2) -> Result<Option<u32>, TessError> {
+        let [du, dv] = self.slack;
+        let mut best: Option<(f64, u32)> = None;
+        let seen = self.near.over(
+            [p.x - du, p.y - dv],
+            [p.x + du, p.y + dv],
+            &self.s.uv,
+            |k, q| {
+                let (x, y) = ((q.x - p.x).abs(), (q.y - p.y).abs());
+                if x <= du && y <= dv && best.is_none_or(|b| (x + y, k) < b) {
+                    best = Some((x + y, k));
+                }
+            },
+        );
+        self.charge(seen)?;
+        Ok(best.map(|(_, k)| k))
+    }
+
+    /// Adds the point at `p`.
+    fn add(&mut self, p: Point2) -> Result<u32, TessError> {
+        let k = point_index(self.face, self.s.uv.len())?;
+        self.s.push(p, self.surface.point(p), None, false);
+        self.near.file(k, p);
+        Ok(k)
+    }
+
+    /// The point at `p`: the one already there but for rounding, else a new one, every path
+    /// through it split at it.
+    fn place(&mut self, p: Point2) -> Result<u32, TessError> {
+        if let Some(k) = self.known(p)? {
+            return Ok(k);
+        }
+        let k = self.add(p)?;
+        self.rest(k)?;
+        Ok(k)
+    }
+
+    /// The first point inside the piece from `at` to `end` that is on it but for rounding,
+    /// with its share of the way: one nearer the end than `at` is, so a walk always gains on
+    /// its end.
+    fn through(&mut self, at: u32, end: u32) -> Result<Option<(f64, u32)>, TessError> {
+        let (a, b) = (self.uv(at)?, self.uv(end)?);
+        let slack = self.slack;
+        let [du, dv] = slack;
+        let mut first: Option<(f64, u32)> = None;
+        let seen = self.near.over(
+            [a.x.min(b.x) - du, a.y.min(b.y) - dv],
+            [a.x.max(b.x) + du, a.y.max(b.y) + dv],
+            &self.s.uv,
+            |k, p| {
+                if k != at
+                    && k != end
+                    && let Some(f) = along(a, b, p, slack)
+                    && nearer(p, a, b)
+                    && first.is_none_or(|x| (f, k) < x)
+                {
+                    first = Some((f, k));
+                }
+            },
+        );
+        self.charge(seen)?;
+        Ok(first)
+    }
+
     /// Lays the piece from point `from` to point `end` of the last chain as `n` even steps
     /// in `uv`, each through [`Walk::walk`].
     fn steps(&mut self, from: u32, end: u32, n: u32) -> Result<(), TessError> {
@@ -375,14 +474,7 @@ impl Walk<'_, '_> {
         for k in 1..n {
             let f = f64::from(k) / f64::from(n);
             let p = Point2::new(ua.x + (ub.x - ua.x) * f, ua.y + (ub.y - ua.y) * f);
-            let next = if let Some(i) = nearest(&self.s.uv, p, self.slack) {
-                point_index(self.face, i)?
-            } else {
-                let i = point_index(self.face, self.s.uv.len())?;
-                self.s.push(p, self.surface.point(p), None, false);
-                self.rest(i)?;
-                i
-            };
+            let next = self.place(p)?;
             self.walk(at, next)?;
             at = next;
         }
@@ -403,8 +495,9 @@ impl Walk<'_, '_> {
             if *self.work > MAX_WORK {
                 return Err(self.arrangement());
             }
-            self.budget.charge(count as u64)?;
+            self.charge(count)?;
             let mut best: Option<(f64, [u32; 2])> = None;
+            let mut parallel = false;
             for &[x, y] in self.s.segments.iter().chain(self.pieces.iter()) {
                 if x == at || x == end || y == at || y == end {
                     continue;
@@ -414,31 +507,28 @@ impl Walk<'_, '_> {
                     continue;
                 }
                 let (up, uq) = (self.uv(x)?, self.uv(y)?);
-                let fraction = crossing(ua, ub, up, uq).ok_or_else(|| self.arrangement())?;
+                let Some(fraction) = crossing(ua, ub, up, uq) else {
+                    parallel = true;
+                    continue;
+                };
                 if best.is_none_or(|(f, _)| fraction < f) {
                     best = Some((fraction, [x, y]));
                 }
             }
             // A point already on the piece but for rounding (a station of another path) is on
             // it: the piece runs through it, the nearest first.
-            let mut through: Option<(f64, u32)> = None;
-            for (k, &p) in (0_u32..).zip(&self.s.uv) {
-                if k == at || k == end {
-                    continue;
-                }
-                if let Some(f) = along(ua, ub, p, self.slack)
-                    && through.is_none_or(|(g, _)| f < g)
-                {
-                    through = Some((f, k));
-                }
-            }
-            if let Some((f, k)) = through
+            if let Some((f, k)) = self.through(at, end)?
                 && best.is_none_or(|(g, _)| f <= g)
             {
                 self.pieces.push([at, k]);
                 self.chain_push(k)?;
                 at = k;
                 continue;
+            }
+            // One laid along this piece but for rounding ends on it, and was met above; the
+            // others are not placed.
+            if parallel {
+                return Err(self.arrangement());
             }
             let Some((fraction, [x, y])) = best else {
                 self.pieces.push([at, end]);
@@ -455,16 +545,15 @@ impl Walk<'_, '_> {
             // A path that starts at a rim's station read through a circle's angle runs some
             // units in the last place beside one drawn at the chart's own value: where the
             // crossing is a point already there but for that, it is that point.
-            let known = nearest(&self.s.uv, point, self.slack);
-            let middle = if let Some(k) = known {
-                point_index(self.face, k)?
-            } else {
-                let m = point_index(self.face, self.s.uv.len())?;
-                self.s.push(point, self.surface.point(point), None, false);
-                m
+            let middle = match self.known(point)? {
+                Some(k) => k,
+                None => self.add(point)?,
             };
+            if middle != at && middle != end && !nearer(self.uv(middle)?, ua, ub) {
+                return Err(self.arrangement());
+            }
             if middle != x && middle != y {
-                self.split([x, y], middle);
+                self.split([x, y], middle)?;
             }
             // The constraint now ends here, so each turn leaves one fewer to cross.
             if middle == at {
@@ -482,17 +571,24 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Splits the paths' pieces that run through the new point `m` but for rounding at it.
+    /// Splits the paths' pieces that run through the new point `m` but for rounding at it,
+    /// each once however many paths share it.
     fn rest(&mut self, m: u32) -> Result<(), TessError> {
+        self.charge(self.pieces.len())?;
         let p = self.uv(m)?;
         let mut through = Vec::new();
+        // perf: one pass of the pieces a new point, beside the walk's own (a guided mesh of 20
+        // paths of 200 stations takes 14% more instructions in all than before paths were
+        // split so; 60 paths over each other take 43% fewer).
         for &[x, y] in self.pieces.iter() {
             if along(self.uv(x)?, self.uv(y)?, p, self.slack).is_some() {
-                through.push([x, y]);
+                through.push([x.min(y), x.max(y)]);
             }
         }
+        through.sort_unstable();
+        through.dedup();
         for piece in through {
-            self.split(piece, m);
+            self.split(piece, m)?;
         }
         Ok(())
     }
@@ -504,7 +600,9 @@ impl Walk<'_, '_> {
     }
 
     /// Splits every constraint and every chain's piece `[x, y]` (either way round) at `m`.
-    fn split(&mut self, [x, y]: [u32; 2], m: u32) {
+    fn split(&mut self, [x, y]: [u32; 2], m: u32) -> Result<(), TessError> {
+        // A chain holds one point more than it has pieces.
+        self.charge(self.s.segments.len() + 2 * self.pieces.len() + self.chains.len())?;
         for list in [&mut self.s.segments, &mut *self.pieces] {
             let mut added = Vec::new();
             for seg in list.iter_mut() {
@@ -517,18 +615,107 @@ impl Walk<'_, '_> {
             list.extend(added);
         }
         split_chains(self.chains, [x, y], m);
+        Ok(())
     }
 }
 
-/// How near two points of a chart are one place of it but for rounding, by axis: some tens of
-/// units in the last place of its larger end.
-fn chart_slack(surface: &Surface) -> [f64; 2] {
-    let Surface::Nurbs(net) = surface else {
+/// A face's points filed by cell of its chart, for the few near a place or a piece.
+struct Near {
+    lo: [f64; 2],
+    span: [f64; 2],
+    /// Cells a side.
+    side: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl Near {
+    /// `uv` filed in about a cell a point.
+    fn new(net: &NurbsSurface<3>, uv: &[Point2]) -> Self {
+        let d = net.domain();
+        let side = uv.len().isqrt().clamp(1, MAX_CELLS);
+        let mut out = Self {
+            lo: [d.x_min(), d.y_min()],
+            span: [d.x_max() - d.x_min(), d.y_max() - d.y_min()],
+            side,
+            cells: vec![Vec::new(); side * side],
+        };
+        for (k, &p) in (0_u32..).zip(uv) {
+            out.file(k, p);
+        }
+        out
+    }
+
+    /// The cell along `axis` that holds `x`: never falling as `x` rises (each step rounds to
+    /// nearest), so the cells of a range's ends and those between hold every point in it.
+    fn cell(&self, axis: usize, x: f64) -> usize {
+        let (Some(lo), Some(span)) = (self.lo.get(axis), self.span.get(axis)) else {
+            return 0;
+        };
+        let at = (x - lo) / span * self.side as f64;
+        // Saturates: below the first cell is the first, and `min` holds the last.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let k = at as usize;
+        k.min(self.side - 1)
+    }
+
+    fn file(&mut self, k: u32, p: Point2) {
+        let at = self.cell(1, p.y) * self.side + self.cell(0, p.x);
+        if let Some(cell) = self.cells.get_mut(at) {
+            cell.push(k);
+        }
+    }
+
+    /// Hands `each` every point of `uv` in the box `lo` to `hi`, and some about it. How many
+    /// points and cells that read.
+    fn over(
+        &self,
+        [u0, v0]: [f64; 2],
+        [u1, v1]: [f64; 2],
+        uv: &[Point2],
+        mut each: impl FnMut(u32, Point2),
+    ) -> usize {
+        let mut seen = 0;
+        let (i0, i1) = (self.cell(0, u0), self.cell(0, u1));
+        for j in self.cell(1, v0)..=self.cell(1, v1) {
+            let row = self.cells.get(j * self.side + i0..=j * self.side + i1);
+            for cell in row.unwrap_or_default() {
+                seen += 1 + cell.len();
+                for &k in cell {
+                    if let Some(&p) = uv.get(k as usize) {
+                        each(k, p);
+                    }
+                }
+            }
+        }
+        seen
+    }
+}
+
+/// How near two points of a chart are one place of it but for rounding, by axis: within `ulps`
+/// units in the last place of the axis's larger end, and no more than half of `zone` apart on
+/// the surface along it, by the largest first partial anywhere on the chart. So a point taken
+/// for another is a rounding away in the chart and within `zone` of it in space, along the
+/// whole way between them. A chart far from its origin, where a rounding is a real length,
+/// takes only equal points; so does one whose partials have no bound.
+fn chart_slack(net: &NurbsSurface<3>, ulps: f64, zone: f64) -> [f64; 2] {
+    let d = net.domain();
+    let ranges = [[d.x_min(), d.x_max()], [d.y_min(), d.y_max()]];
+    let whole = ranges.map(|[lo, hi]| Ivl::new(lo, hi));
+    let Ok(jet) = net.partials_over::<1>(whole, 0, About::Middle) else {
         return [0.0; 2];
     };
-    let d = net.domain();
-    [[d.x_min(), d.x_max()], [d.y_min(), d.y_max()]]
-        .map(|[lo, hi]| 64.0 * f64::EPSILON * lo.abs().max(hi.abs()))
+    let within = |[lo, hi]: [f64; 2], partial: Option<[Ivl; 3]>| {
+        let speed = partial.map_or(f64::INFINITY, grid::norm);
+        crate::edge::rounding(lo, hi, ulps, speed, 0.5 * zone)
+    };
+    let [u, v] = ranges;
+    [within(u, jet.get(1, 0)), within(v, jet.get(0, 1))]
+}
+
+/// Whether `p` is nearer `b` than `a` is.
+fn nearer(p: Point2, a: Point2, b: Point2) -> bool {
+    let off = |q: Point2| (q.x - b.x) * (q.x - b.x) + (q.y - b.y) * (q.y - b.y);
+    off(p) < off(a)
 }
 
 /// How far along the piece `a b` the point `p` is, as a share of it strictly inside, where `p`
@@ -538,17 +725,6 @@ fn along(a: Point2, b: Point2, p: Point2, slack: [f64; 2]) -> Option<f64> {
     let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy);
     let on = (a.x + t * dx - p.x).abs() <= slack[0] && (a.y + t * dy - p.y).abs() <= slack[1];
     (t > 0.0 && t < 1.0 && on).then_some(t)
-}
-
-/// The point of `uv` nearest `p`, within `slack` of it on both axes.
-fn nearest(uv: &[Point2], p: Point2, slack: [f64; 2]) -> Option<usize> {
-    let off = |q: &Point2| [(q.x - p.x).abs(), (q.y - p.y).abs()];
-    uv.iter()
-        .enumerate()
-        .map(|(k, q)| (k, off(q)))
-        .filter(|(_, [dx, dy])| *dx <= slack[0] && *dy <= slack[1])
-        .min_by(|(_, a), (_, b)| (a[0] + a[1]).total_cmp(&(b[0] + b[1])))
-        .map(|(k, _)| k)
 }
 
 /// Whether the pieces `a b` and `p q` cross at a point inside both.
@@ -577,7 +753,7 @@ fn crossing(a: Point2, b: Point2, p: Point2, q: Point2) -> Option<f64> {
 /// `face`'s chart, `[[u0, u1], [v0, v1]]`: the whole domain of a NURBS surface, bounded by one
 /// loop of four straight pcurves each from a corner of it to the next (the pin's
 /// `rectangle`), so a station off the boundary is inside and one on it is an edge's.
-fn rectangle(face: Face<'_>) -> Result<[[f64; 2]; 2], TessError> {
+fn rectangle(face: Face<'_>, zone: f64) -> Result<[[f64; 2]; 2], TessError> {
     let fault = |fault| {
         TessError::Unsupported(TessUnsupported::GuidedChart {
             face: face_index(face.id()),
@@ -610,6 +786,7 @@ fn rectangle(face: Face<'_>) -> Result<[[f64; 2]; 2], TessError> {
         Point2::new(u1, v1),
         Point2::new(u0, v1),
     ];
+    let mut arc = None;
     let mut used = Vec::with_capacity(4);
     let mut previous = None;
     let mut first = None;
@@ -628,15 +805,15 @@ fn rectangle(face: Face<'_>) -> Result<[[f64; 2]; 2], TessError> {
         let (a, b) = (curve.point(a), curve.point(b));
         // The arc map reaches a corner by its tangent, some units in the last place off; the
         // other sides are the corners' own numbers.
-        let slack = if matches!(curve, Curve2::AngleLine(_)) {
-            ARC_ULPS * f64::EPSILON * [u0, u1, v0, v1].iter().fold(0.0, |m, x| x.abs().max(m))
+        let [du, dv] = if matches!(curve, Curve2::AngleLine(_)) {
+            *arc.get_or_insert_with(|| chart_slack(net, ARC_ULPS, zone))
         } else {
-            0.0
+            [0.0; 2]
         };
         let corner = |p: Point2| {
             corners
                 .iter()
-                .position(|c| (c.x - p.x).abs() <= slack && (c.y - p.y).abs() <= slack)
+                .position(|c| (c.x - p.x).abs() <= du && (c.y - p.y).abs() <= dv)
                 .ok_or_else(|| fault(ChartFault::NotCorner))
         };
         let (ia, ib) = (corner(a)?, corner(b)?);
@@ -676,7 +853,8 @@ fn straight(curve: &Curve2) -> bool {
 /// edge stations made samples of their edges, and each face's paths constraints of its
 /// triangulation, refined to the grid's proved bound as any other triangles are.
 ///
-/// One unit of `budget` per piece-against-constraint test beside [`crate::plan`]'s charges.
+/// Beside [`crate::plan`]'s charges, `budget` pays a unit for each piece-against-constraint
+/// test and each point, cell and piece the placement reads.
 ///
 /// # Errors
 ///
@@ -721,11 +899,13 @@ pub fn mesh_with_guides(
     if let Some(k) = guides.iter().position(|g| g.points.len() < 2) {
         return Err(refuse(Some(k), GuideFault::Short));
     }
+    let zone = spec.resolution().zone().mm();
     let mut charts = BTreeMap::new();
     for face in body.faces() {
-        charts.insert(face.id(), rectangle(face)?);
+        charts.insert(face.id(), rectangle(face, zone)?);
     }
     let mut stations: Vec<Vec<f64>> = vec![Vec::new(); body.edge_slots()];
+    let mut slacks: BTreeMap<EdgeId, f64> = BTreeMap::new();
     let mut by_face: BTreeMap<FaceId, Vec<(usize, Vec<Station>)>> = BTreeMap::new();
     for (k, guide) in guides.iter().enumerate() {
         let (Some(face), Some(&[[u0, u1], [v0, v1]])) = (
@@ -758,31 +938,29 @@ pub fn mesh_with_guides(
                         1 => {}
                         _ => return Err(refuse(Some(k), GuideFault::Ambiguous)),
                     }
-                    let ends = body.edge(edge_id(edge)).and_then(|e| match e.shape() {
-                        EdgeShape::Curve { interval, .. } => Some([interval.min(), interval.max()]),
+                    let shape = body.edge(edge_id(edge)).and_then(|e| match e.shape() {
+                        EdgeShape::Curve { curve, interval } => {
+                            Some((curve, [interval.min(), interval.max()]))
+                        }
                         EdgeShape::Collapsed => None,
                     });
-                    let Some([lo, hi]) = ends.filter(|_| parameter.is_finite()) else {
+                    let Some((curve, [lo, hi])) = shape.filter(|_| parameter.is_finite()) else {
                         return Err(refuse(Some(k), GuideFault::Edge));
                     };
                     if parameter < lo || parameter > hi {
                         return Err(refuse(Some(k), GuideFault::Edge));
                     }
-                    // A station found from a point of the chart rounds to another of the same
-                    // place, or to the edge's end: one node, not two with no side between.
-                    let one = crate::edge::station_slack(lo, hi);
-                    let mut at = parameter;
+                    // Stations a rounding apart are made one sample as they are inserted.
                     if let Some(list) = stations.get_mut(edge.index()) {
-                        let known = [lo, hi].into_iter().chain(list.iter().copied());
-                        match known.min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs())) {
-                            Some(near) if (near - at).abs() <= one => at = near,
-                            _ => list.push(at),
-                        }
+                        list.push(parameter);
                     }
                     Station::Edge {
                         edge: edge_id(edge),
-                        at,
+                        at: parameter,
                         ends: [lo, hi],
+                        slack: *slacks
+                            .entry(edge_id(edge))
+                            .or_insert_with(|| crate::edge::station_slack(curve, lo, hi, zone)),
                     }
                 }
             });
@@ -841,10 +1019,12 @@ mod tests {
     use std::sync::Arc;
 
     use scx_brep::{Document, Edge};
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::Vec3;
-    use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, ParamAxis};
     use scx_testkit::bodies::{Kind, generate};
     use scx_testkit::mesh as oracle;
 
@@ -854,6 +1034,10 @@ mod tests {
     const KNOTS: [f64; 7] = [0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0];
     const BUMP: [f64; 4] = [0.0, 1.0, 0.6, 0.0];
     const H: f64 = 0.4;
+    /// The default resolution's zone, mm.
+    const ZONE: f64 = 1e-6;
+    /// 2^40: a unit in the last place there is 1/4096.
+    const FAR: f64 = 1_099_511_627_776.0;
 
     fn greville(lo: f64, hi: f64) -> Vec<f64> {
         (0..KNOTS.len() - 3)
@@ -1142,7 +1326,7 @@ mod tests {
             crate::sample_edge(e, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let before = plain.params().to_vec();
         let t = lo + 0.123 * (hi - lo);
-        crate::edge::insert_parameters(e, &mut plain, &[t, lo, hi, t]).unwrap();
+        crate::edge::insert_parameters(e, &mut plain, &[t, lo, hi, t], ZONE).unwrap();
         assert_eq!(
             plain.params().len(),
             before.len() + usize::from(!before.contains(&t))
@@ -1153,7 +1337,7 @@ mod tests {
             panic!("a curve");
         };
         assert_eq!(plain.points()[k], curve.point(t));
-        assert!(crate::edge::insert_parameters(e, &mut plain, &[hi + 1.0]).is_err());
+        assert!(crate::edge::insert_parameters(e, &mut plain, &[hi + 1.0], ZONE).is_err());
     }
 
     /// A path from a rim station some roundings beside the chart's own middle line, and paths
@@ -1228,10 +1412,272 @@ mod tests {
 
         let spec = spec();
         let mut s = crate::sample_edge(e, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        crate::edge::insert_parameters(e, &mut s, &[t]).unwrap();
-        let before = s.params().len();
-        crate::edge::insert_parameters(e, &mut s, &[t + 8.0 * ulp]).unwrap();
-        assert_eq!(s.params().len(), before);
-        assert!(s.params().contains(&(t + 8.0 * ulp)));
+        crate::edge::insert_parameters(e, &mut s, &[t], ZONE).unwrap();
+        let before = s.params().to_vec();
+        crate::edge::insert_parameters(e, &mut s, &[t + 8.0 * ulp], ZONE).unwrap();
+        // The sample already there stays as it is: the edge's counts were proved with it.
+        assert_eq!(s.params(), before);
+        assert!(before.contains(&t));
+    }
+
+    /// `body` with `top`'s chart over `[u0, u1] x [v0, v1]` in place of the unit square, the
+    /// surface's points the same.
+    fn recharted(body: &Brep, top: FaceId, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Brep {
+        let to = |p: Point2| Point2::new(u0 + p.x * (u1 - u0), v0 + p.y * (v1 - v0));
+        let mut d = body.edit();
+        let ends: BTreeMap<EdgeId, [f64; 2]> = rim(body, top)
+            .into_iter()
+            .map(|(e, ends)| (e.id(), ends))
+            .collect();
+        d.edit_face(top, |rec| {
+            let Surface::Nurbs(net) = &rec.surface else {
+                panic!("a net");
+            };
+            let knots = |axis, lo: f64, hi: f64| {
+                let k = net.knot_vector(axis);
+                let moved = k.knots().iter().map(|t| lo + t * (hi - lo)).collect();
+                KnotVector::new(k.degree(), moved).unwrap()
+            };
+            let moved = NurbsSurface::new(
+                knots(ParamAxis::U, u0, u1),
+                knots(ParamAxis::V, v0, v1),
+                net.points().clone(),
+                None,
+            );
+            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("a pcurve");
+                };
+                let [lo, hi] = ends[&u.edge];
+                let line = [lo, hi].map(|t| to(curve.point(t)));
+                u.geom = UseGeom::Pcurve {
+                    curve: straight_over([lo, hi], line),
+                    interval: *interval,
+                };
+                u.bound = None;
+            }
+            rec.surface = Surface::Nurbs(Arc::new(moved.unwrap()));
+        })
+        .unwrap();
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// The straight pcurve from `a` to `b` over `[lo, hi]`, exact at both ends.
+    fn straight_over([lo, hi]: [f64; 2], [a, b]: [Point2; 2]) -> Curve2 {
+        let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let line = NurbsCurve::new(knots, vec![[a.x, a.y], [b.x, b.y]], None).unwrap();
+        Curve2::Nurbs(Arc::new(line))
+    }
+
+    /// Far from the origin a rounding of a chart is a real length: stations 1/1024 of the chart
+    /// apart stay two nodes, as on the unit square, however the other axis is scaled.
+    #[test]
+    fn a_translated_or_scaled_chart_keeps_its_stations_apart() {
+        let (body, top) = block(true);
+        // As far as this body can go: a rounding of its pcurves there is still within 1e-5.
+        let far = FAR / 8.0;
+        let unit = [0.0, 1.0];
+        let gap = 1.0 / 1024.0;
+        // Each path turns at two stations `gap` apart, in `u` and then in `v`.
+        let paths = [
+            [[0.25, 0.25], [0.25 + gap, 0.25], [0.75, 0.375]],
+            [[0.25, 0.75], [0.25, 0.75 - gap], [0.75, 0.625]],
+        ];
+        for (u, v) in [
+            (unit, unit),
+            ([far, far + 1.0], unit),
+            (unit, [far, far + 1.0]),
+            ([far, far + 1.0], [0.0, far]),
+            ([0.0, far], unit),
+            (unit, [0.0, 1.0 / far]),
+        ] {
+            // The chart's inner knots round there, so its surface is read afresh.
+            let b = recharted(&body, top, u, v);
+            let surface = b.face(top).unwrap().surface();
+            let on =
+                |[x, y]: [f64; 2]| Point2::new(u[0] + x * (u[1] - u[0]), v[0] + y * (v[1] - v[0]));
+            let guides: Vec<DisplayGuide> = paths
+                .iter()
+                .map(|path| DisplayGuide {
+                    face: face_index(top),
+                    points: path.map(|p| DisplayGuidePoint::Surface(on(p))).to_vec(),
+                })
+                .collect();
+            let g = run(&b, &guides).unwrap_or_else(|e| panic!("{u:?} {v:?}: {e:?}"));
+            for (guide, path) in g.guides.iter().zip(&paths) {
+                let mut from = 0;
+                for &[x, y] in path {
+                    let want = surface.point(on([x, y]));
+                    let at = guide[from..]
+                        .iter()
+                        .position(|p| (*p - want).length() < 1e-9)
+                        .unwrap_or_else(|| panic!("{u:?} {v:?}: no node at {x}, {y}"));
+                    from += at + 1;
+                }
+            }
+            for (_, bound) in &g.mesh.chord_bound {
+                assert!(bound.mm() <= 0.005 * (1.0 + 1e-9), "{u:?} {v:?}: {bound:?}");
+            }
+        }
+    }
+
+    /// An edge whose parameter runs over `[2^40, 2^40 + 1]`: a station 1/32 along it is there,
+    /// not at the vertex, and two of them 1/128 apart are two samples.
+    #[test]
+    fn an_edge_far_along_its_parameter_keeps_its_stations_apart() {
+        let (body, top) = block(true);
+        let (e, [lo, hi]) = rim(&body, top)[0];
+        let id = e.id();
+        let far = FAR;
+        let EdgeShape::Curve { curve, .. } = e.shape() else {
+            panic!("a curve");
+        };
+        let [a, b] = [lo, hi].map(|t| curve.point(t));
+        let mut d = body.edit();
+        let over = Extent1d::new(far, far + 1.0).unwrap();
+        let knots = KnotVector::new(1, vec![far, far, far + 1.0, far + 1.0]).unwrap();
+        let line = NurbsCurve::new(knots, vec![[a.x, a.y, a.z], [b.x, b.y, b.z]], None).unwrap();
+        let line = Curve::Nurbs(Arc::new(line));
+        d.edge_mut(id).unwrap().shape = EdgeShape::Curve {
+            curve: line.clone(),
+            interval: over,
+        };
+        for face in e.uses().map(|u| u.face().id()) {
+            d.edit_face(face, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                    let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                        panic!("a pcurve");
+                    };
+                    if u.edge == id {
+                        u.geom = UseGeom::Pcurve {
+                            curve: straight_over(
+                                [far, far + 1.0],
+                                [lo, hi].map(|t| curve.point(t)),
+                            ),
+                            interval: over,
+                        };
+                        u.bound = None;
+                    }
+                }
+            })
+            .unwrap();
+        }
+        let body = d
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let shares = [1.0 / 32.0, 0.5, 0.5 + 1.0 / 128.0];
+        let guides = shares.map(|f| DisplayGuide {
+            face: face_index(top),
+            points: vec![
+                DisplayGuidePoint::Edge {
+                    edge: crate::edge_index(id),
+                    parameter: far + f,
+                },
+                DisplayGuidePoint::Surface(Point2::new(0.5, 0.5)),
+            ],
+        });
+        let g = run(&body, &guides).unwrap();
+        for (guide, f) in g.guides.iter().zip(shares) {
+            assert_eq!(guide[0], line.point(far + f));
+            assert!((guide[0] - a.lerp(b, f)).length() < 1e-12, "{f}");
+        }
+    }
+
+    /// Many guides over each other: the work is charged, so a small budget ends it, and one
+    /// that suffices is not passed. All of them run through the same nodes.
+    #[test]
+    fn guides_over_each_other_are_charged_and_share_their_nodes() {
+        let (body, top) = block(true);
+        let guides: Vec<DisplayGuide> = (0..12)
+            .map(|k| {
+                let mut points = vec![
+                    DisplayGuidePoint::Surface(Point2::new(0.125, 0.25)),
+                    DisplayGuidePoint::Surface(Point2::new(0.875, 0.25)),
+                ];
+                if k % 3 == 0 {
+                    // A station of its own on the line the others are already laid along.
+                    let x = 0.125 + 0.75 * (f64::from(k) + 1.0) / 16.0;
+                    points.insert(1, DisplayGuidePoint::Surface(Point2::new(x, 0.25)));
+                }
+                if k % 2 == 1 {
+                    points.reverse();
+                }
+                DisplayGuide {
+                    face: face_index(top),
+                    points,
+                }
+            })
+            .collect();
+        let go = |guides: &[DisplayGuide], limit: u64| {
+            let mut budget = Budget::new(limit);
+            let got = mesh_with_guides(&body, &spec(), guides, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let (plain, before) = go(&[], u64::MAX);
+        plain.unwrap();
+        let (got, all) = go(&guides, u64::MAX);
+        let got = got.unwrap();
+        let most = |g: &Vec<Point3>| {
+            let mut g = g.clone();
+            if g[0].x > g[g.len() - 1].x {
+                g.reverse();
+            }
+            g
+        };
+        let first = most(&got.guides[0]);
+        for g in &got.guides {
+            assert_eq!(most(g), first);
+        }
+        eprintln!("12 guides over each other: {before} units plain, {all} with them");
+        assert!(all > before);
+        for limit in [before + 1, before + (all - before) / 2, all - 1] {
+            let (r, used) = go(&guides, limit);
+            assert!(
+                matches!(r, Err(TessError::Exhausted { .. })),
+                "{limit}: {r:?}"
+            );
+            assert!(used <= limit, "{limit}: {used}");
+        }
+        go(&guides, all).0.unwrap();
+    }
+
+    /// Every charge of the placement asks the stop.
+    #[test]
+    fn a_stop_ends_the_placement() {
+        let (body, top) = block(true);
+        let surface = body.face(top).unwrap().surface();
+        let Surface::Nurbs(net) = surface else {
+            panic!("a net");
+        };
+        let mut s = Points::default();
+        let stop = Stop::new();
+        let mut w = Walk {
+            near: &mut Near::new(net, &[]),
+            s: &mut s,
+            pieces: &mut Vec::new(),
+            chains: &mut vec![Vec::new()],
+            scale: (1.0, 1.0),
+            slack: chart_slack(net, CHART_ULPS, ZONE),
+            face: top,
+            surface,
+            work: &mut 0,
+            budget: &mut Budget::unlimited(),
+            stop: &stop,
+        };
+        let a = w.place(Point2::new(0.25, 0.5)).unwrap();
+        let b = w.place(Point2::new(0.75, 0.5)).unwrap();
+        w.steps(a, b, 4).unwrap();
+        stop.set();
+        let ended = TessError::from(scx_num::budget::Stopped);
+        assert_eq!(w.steps(b, a, 4), Err(ended));
+        assert_eq!(w.walk(b, a), Err(ended));
+        assert_eq!(w.rest(a), Err(ended));
+        assert_eq!(w.split([a, b], a), Err(ended));
+        assert_eq!(w.known(Point2::new(0.5, 0.5)), Err(ended));
     }
 }

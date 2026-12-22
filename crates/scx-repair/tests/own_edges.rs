@@ -29,7 +29,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, RegionId, ShellRecord};
-use scx_check::Scope;
+use scx_check::{Scope, Undecided};
 use scx_curve::Curve;
 use scx_make::{G1_ANGLE, Tangency};
 use scx_mass::RelAccuracy;
@@ -274,7 +274,14 @@ fn twin(c: &Case, d: &Document) -> Case {
 /// under its id on its own curve, the edges round the patch on those curves alone and covering
 /// each rim edge's interval once, every use's recorded distance and every raise within the zone
 /// (a matched fill's within that fill's tolerance), and the check clean.
-fn filled(name: &str, c: &Case, g: Continuity, through: &[Point3], d: &Document) -> Patched {
+fn filled(
+    (shape, at): (&str, Placed),
+    c: &Case,
+    g: Continuity,
+    through: &[Point3],
+    d: &Document,
+) -> Patched {
+    let name = &format!("{shape}, {at:?}, {g:?}");
     let p = with_cx(d, |cx| patch_loop(&c.open, &c.rim, g, through, 0.0, cx))
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     let b = &p.done.body;
@@ -322,27 +329,57 @@ fn filled(name: &str, c: &Case, g: Continuity, through: &[Point3], d: &Document)
     for r in &p.done.report.raised {
         assert!(r.after.length().mm() <= within, "{name}: {r:?}");
     }
-    // The full check's face pairs are left undecided, never found crossing, where a matched
-    // patch leaves a curved face within its tolerance of tangent (some placements, and up to
-    // a minute each), and where a flat ring and the plane round it are nets turned off the
-    // axes. The areas and volumes below hold those; every other test is asked.
-    let pairs = p.holes[0].matched.is_none() && name != "twin moved";
-    let scope = if pairs { Scope::Full } else { Scope::Feature };
-    let findings = with_cx(d, |cx| scx_check::check(b, cx, scope)).unwrap();
-    assert!(findings.is_clean(), "{name}: {findings:?}");
+    // The full check, its face pairs with it. Every pair it cannot decide is one of
+    // [`UNDECIDED`]'s: no pair found crossing, and none undecided anywhere else.
+    let findings = with_cx(d, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(findings.list.is_empty(), "{name}: {findings:?}");
+    let known = UNDECIDED
+        .iter()
+        .filter(|(of, by, order, _)| (*of, *by, *order) == (shape, at, g))
+        .flat_map(|(_, _, _, pairs)| *pairs)
+        .collect::<Vec<_>>();
+    for u in &findings.undecided {
+        let (Undecided::SsiRefused { a, b, .. } | Undecided::FacesCross { a, b, .. }) = u else {
+            panic!("{name}: {u:?}");
+        };
+        let pair = [a, b].map(|f| f.index());
+        assert!(known.contains(&&pair), "{name}: {u:?}");
+    }
     p
 }
 
-/// `c`, moved, on its NURBS twin, and that moved, each with its name.
-fn all(c: Case, d: &Document) -> Vec<(&'static str, Case)> {
-    let t = twin(&c, d);
-    let (m, tm) = (moved(&c, d), moved(&t, d));
-    vec![
-        ("as made", c),
-        ("moved", m),
-        ("twin", t),
-        ("twin moved", tm),
-    ]
+/// How a shape stands: as made, moved, on its NURBS twin, and that moved. Each is its own test:
+/// the full check of one can take a minute (PF6799).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placed {
+    Made,
+    Moved,
+    Twin,
+    TwinMoved,
+}
+
+/// A shape filled, and the pairs of faces the full check cannot decide there.
+type Open = (&'static str, Placed, Continuity, &'static [[usize; 2]]);
+
+/// The face pairs the full check leaves undecided on these bodies, every one the same (cause,
+/// place and work) on the main before the rims were kept, cb69f90c48 (PF6799): a pair here may come to be decided, no other may
+/// come to be undecided.
+const UNDECIDED: &[Open] = &[
+    // The ball and the patch matched to it: 1.6e-5 off it at the rim and near tangent there.
+    ("ball", Placed::Made, Continuity::G1, &[[1, 9]]),
+    ("ball", Placed::Twin, Continuity::G1, &[[1, 9]]),
+    ("ball", Placed::TwinMoved, Continuity::G1, &[[1, 9]]),
+];
+
+impl Placed {
+    fn of(self, c: Case, d: &Document) -> Case {
+        match self {
+            Self::Made => c,
+            Self::Moved => moved(&c, d),
+            Self::Twin => twin(&c, d),
+            Self::TwinMoved => moved(&twin(&c, d), d),
+        }
+    }
 }
 
 /// The whole square again: the rim is held within the zone, so the area to its length times
@@ -352,27 +389,27 @@ fn flat(name: &str, p: &Patched) {
     assert!((got - 1600.0).abs() <= 16.0 * PI * ZONE, "{name}: {got}");
 }
 
-#[test]
-fn a_disc_missing_from_a_plane_is_filled_flat_on_its_circle() {
+/// A disc missing from a plane is filled flat on its circle.
+fn disc(at: Placed) {
     let d = doc();
-    for (name, c) in all(holed_plane(&d), &d) {
-        let p = filled(name, &c, Continuity::G1, &[], &d);
-        assert_eq!(p.holes[0].fill, Fill::Matched, "{name}");
-        flat(name, &p);
-        // Through the disc's centre it is the general fill's ring, the circle in quarters.
-        let EdgeShape::Curve { curve, interval } = c.open.edge(c.rim[0]).unwrap().shape() else {
-            panic!("{name}");
-        };
-        let [a, b] = [0.0, 0.5].map(|f| curve.point(interval.min() + interval.length() * f));
-        let p = filled(name, &c, Continuity::G0, &[a.lerp(b, 0.5)], &d);
-        assert_eq!(
-            (p.holes[0].fill, p.holes[0].faces.len()),
-            (Fill::Iso, 5),
-            "{name}"
-        );
-        flat(name, &p);
-        guided(name, &c, &p, &d);
-    }
+    let name = &format!("disc, {at:?}");
+    let c = at.of(holed_plane(&d), &d);
+    let p = filled(("disc", at), &c, Continuity::G1, &[], &d);
+    assert_eq!(p.holes[0].fill, Fill::Matched, "{name}");
+    flat(name, &p);
+    // Through the disc's centre it is the general fill's ring, the circle in quarters.
+    let EdgeShape::Curve { curve, interval } = c.open.edge(c.rim[0]).unwrap().shape() else {
+        panic!("{name}");
+    };
+    let [a, b] = [0.0, 0.5].map(|f| curve.point(interval.min() + interval.length() * f));
+    let p = filled(("disc", at), &c, Continuity::G0, &[a.lerp(b, 0.5)], &d);
+    assert_eq!(
+        (p.holes[0].fill, p.holes[0].faces.len()),
+        (Fill::Iso, 5),
+        "{name}"
+    );
+    flat(name, &p);
+    guided(name, &c, &p, &d);
 }
 
 /// The patch's faces alone, meshed with a guide from each piece of the rim to the middle of its
@@ -416,65 +453,132 @@ fn guided(name: &str, c: &Case, p: &Patched, d: &Document) {
     assert_eq!(firsts, starts, "{name}");
 }
 
-#[test]
-fn a_cut_ball_s_round_rim_stays_its_circle() {
+/// A cut ball's round rim stays its circle.
+fn ball(at: Placed) {
     let d = doc();
     // Below z = 6: pi (z r^2 - z^3 / 3) from -10 to 6. The cone tangent to the ball along the
     // rim has its tip at z = 100 / 6.
     let low = PI * (1600.0 - (216.0 + 1000.0) / 3.0);
     let cone = low + PI * 64.0 * (100.0 / 6.0 - 6.0) / 3.0;
-    let mut first = None;
-    for (name, c) in all(cut_ball(&d), &d) {
-        let p = filled(name, &c, Continuity::G1, &[], &d);
-        let h = &p.holes[0];
-        assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{name}");
-        for j in &h.joins {
-            let angle = match j.tangency {
-                Tangency::Within { angle } => angle,
-                Tangency::Unproven { sampled } => sampled,
-            };
-            assert!(angle <= G1_ANGLE, "{name}: {j:?}");
-        }
-        let v = volume(&p.done.body);
-        assert!(low < v && v < cone, "{name}: {v}");
-        // However the body stands or is written, the patch leaves the rim within `G1_ANGLE` of
-        // the ball: two of them part by at most twice that over the rim's radius.
-        let f = *first.get_or_insert(v);
-        assert!(
-            (v - f).abs() <= 2.0 * G1_ANGLE * 8.0 * PI * 64.0,
-            "{name}: {v}, {f}"
-        );
-
-        // Through a point 4 over the rim's centre at G0 it is the general fill's ring, the
-        // circle in quarters, inside the cylinder that tall on the rim.
-        let EdgeShape::Curve { curve, .. } = c.open.edge(c.rim[0]).unwrap().shape() else {
-            panic!("{name}");
-        };
-        let middle = match curve {
-            Curve::Circle(k) => k.frame().origin(),
-            Curve::Nurbs(n) => {
-                let over = n.domain();
-                curve.point(over.min()).lerp(curve.point(over.mid()), 0.5)
+    let made = cut_ball(&d);
+    let first = with_cx(&d, |cx| {
+        patch_loop(&made.open, &made.rim, Continuity::G1, &[], 0.0, cx)
+    });
+    let first = volume(&first.unwrap().done.body);
+    let name = &format!("ball, {at:?}");
+    let c = at.of(made, &d);
+    let p = filled(("ball", at), &c, Continuity::G1, &[], &d);
+    let h = &p.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{name}");
+    for j in &h.joins {
+        // Proved on the ball's twin. On the ball itself the proof gives up and the angle is
+        // measured, 2.5e-5 and 3.1e-5 rad, as on the main before the rims were kept.
+        let ok = match j.tangency {
+            Tangency::Within { angle } => angle <= G1_ANGLE,
+            Tangency::Unproven { sampled } => {
+                matches!(at, Placed::Made | Placed::Moved) && sampled <= 1e-4
             }
-            k => panic!("{name}: {k:?}"),
         };
-        let up = (middle - c.centre).normalized().unwrap();
-        let p = filled(name, &c, Continuity::G0, &[middle + up * 4.0], &d);
-        let h = &p.holes[0];
-        assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 5), "{name}");
-        let v = volume(&p.done.body);
-        assert!(low < v && v < low + PI * 64.0 * 4.0, "{name}: {v}");
+        assert!(ok, "{name}: {j:?}");
     }
+    let v = volume(&p.done.body);
+    assert!(low < v && v < cone, "{name}: {v}");
+    // However the body stands or is written, the patch leaves the rim within `G1_ANGLE` of
+    // the ball: two of them part by at most twice that over the rim's radius.
+    assert!(
+        (v - first).abs() <= 2.0 * G1_ANGLE * 8.0 * PI * 64.0,
+        "{name}: {v}, {first}"
+    );
+
+    // Through a point 4 over the rim's centre at G0 it is the general fill's ring, the
+    // circle in quarters, inside the cylinder that tall on the rim.
+    let EdgeShape::Curve { curve, .. } = c.open.edge(c.rim[0]).unwrap().shape() else {
+        panic!("{name}");
+    };
+    let middle = match curve {
+        Curve::Circle(k) => k.frame().origin(),
+        Curve::Nurbs(n) => {
+            let over = n.domain();
+            curve.point(over.min()).lerp(curve.point(over.mid()), 0.5)
+        }
+        k => panic!("{name}: {k:?}"),
+    };
+    let up = (middle - c.centre).normalized().unwrap();
+    let p = filled(("ball", at), &c, Continuity::G0, &[middle + up * 4.0], &d);
+    let h = &p.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 5), "{name}");
+    let v = volume(&p.done.body);
+    assert!(low < v && v < low + PI * 64.0 * 4.0, "{name}: {v}");
+}
+
+/// A rim of lines and arcs is filled on them.
+fn post(at: Placed) {
+    let d = doc();
+    let want = PI * 5.0 * 20.0;
+    let name = &format!("post, {at:?}");
+    let c = at.of(half_post(&d), &d);
+    let p = filled(("post", at), &c, Continuity::G0, &[], &d);
+    assert_eq!(p.holes[0].fill, Fill::Coons, "{name}");
+    let got = area(&p.done.body);
+    assert!((got - want).abs() <= 1e-9 * want, "{name}: {got}");
 }
 
 #[test]
-fn a_rim_of_lines_and_arcs_is_filled_on_them() {
-    let d = doc();
-    let want = PI * 5.0 * 20.0;
-    for (name, c) in all(half_post(&d), &d) {
-        let p = filled(name, &c, Continuity::G0, &[], &d);
-        assert_eq!(p.holes[0].fill, Fill::Coons, "{name}");
-        let got = area(&p.done.body);
-        assert!((got - want).abs() <= 1e-9 * want, "{name}: {got}");
-    }
+fn a_disc_missing_from_a_plane_is_filled_flat_on_its_circle_as_made() {
+    disc(Placed::Made);
+}
+
+#[test]
+fn a_disc_missing_from_a_plane_is_filled_flat_on_its_circle_moved() {
+    disc(Placed::Moved);
+}
+
+#[test]
+fn a_disc_missing_from_a_plane_is_filled_flat_on_its_circle_on_its_twin() {
+    disc(Placed::Twin);
+}
+
+#[test]
+fn a_disc_missing_from_a_plane_is_filled_flat_on_its_circle_on_its_twin_moved() {
+    disc(Placed::TwinMoved);
+}
+
+#[test]
+fn a_cut_ball_s_round_rim_stays_its_circle_as_made() {
+    ball(Placed::Made);
+}
+
+#[test]
+fn a_cut_ball_s_round_rim_stays_its_circle_moved() {
+    ball(Placed::Moved);
+}
+
+#[test]
+fn a_cut_ball_s_round_rim_stays_its_circle_on_its_twin() {
+    ball(Placed::Twin);
+}
+
+#[test]
+fn a_cut_ball_s_round_rim_stays_its_circle_on_its_twin_moved() {
+    ball(Placed::TwinMoved);
+}
+
+#[test]
+fn a_rim_of_lines_and_arcs_is_filled_on_them_as_made() {
+    post(Placed::Made);
+}
+
+#[test]
+fn a_rim_of_lines_and_arcs_is_filled_on_them_moved() {
+    post(Placed::Moved);
+}
+
+#[test]
+fn a_rim_of_lines_and_arcs_is_filled_on_them_on_its_twin() {
+    post(Placed::Twin);
+}
+
+#[test]
+fn a_rim_of_lines_and_arcs_is_filled_on_them_on_its_twin_moved() {
+    post(Placed::TwinMoved);
 }

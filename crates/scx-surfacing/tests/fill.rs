@@ -199,6 +199,17 @@ fn worst(joins: &[scx_repair::Join]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// Every one of `joins` proved within [`G1_ANGLE`]: a sampled angle is not a proof.
+fn proved(joins: &[scx_repair::Join]) {
+    assert!(!joins.is_empty());
+    for j in joins {
+        assert!(
+            matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
+            "{j:?}"
+        );
+    }
+}
+
 /// The ball corner's hole through scx-repair's `patch_loop` at each order it fills.
 #[test]
 fn the_ball_corner_at_g0_g1_and_g2() {
@@ -1280,9 +1291,9 @@ fn a_cylinder_end_crowned_is_the_pins_ring_crowned() {
             "{g:?} {crown}: {v} vs {volume}"
         );
         // The wall is held as uncrowned: the crown keeps the rows the sides hold.
-        // Measured, and proved within G1 (the proof stops at the first bound that shows it).
+        // Measured, and every edge proved (the proof stops at the first bound under G1's).
         assert!(wall <= 1e-3, "{g:?} {crown}: {wall}");
-        assert!(worst(&hole.joins) <= G1_ANGLE, "{g:?} {crown}");
+        proved(&hole.joins);
         let kink = worst(&hole.inner);
         assert!(kink > G1_ANGLE, "{g:?} {crown}: {kink}");
         assert!(

@@ -2433,6 +2433,7 @@ fn join_in(
             let (pcurve, gap) = rim::pcurve_on((r.edge, &curve, on), &side, uv, res, budget, stop)
                 .map_err(|off| match off {
                     rim::Off::Stopped => Fail::Error(RepairError::Cancelled),
+                    rim::Off::Exhausted => Fail::Error(RepairError::Exhausted { item: 0, work: 0 }),
                     rim::Off::Pcurve(cause) => pcurve_fail(stop, &edges, cause),
                 })?;
             if !at_most(gap, s.within) {

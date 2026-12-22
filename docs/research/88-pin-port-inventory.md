@@ -145852,16 +145852,28 @@ unplaced.
   (G1, a matched fill, its volume between the cut ball's and the tangent cone's; and at G0 through a point, the
   general fill's five faces, below the cylinder to the point), half a post's side (lines and arcs, `pi r h`), each
   as made, moved and turned, on its NURBS twin, and the twin moved; every edge round the patch on a rim edge's own
-  curve, the pieces covering its interval once, the check clean. Its face pairs are not asked of a matched patch or
-  of the twin moved: the full check leaves some of those undecided, none found crossing (a matched patch
-  1.6e-5 off a ball it is near tangent to: `SsiRefused`, on main too; coplanar nets turned off the axes: `FacesCross`,
-  lower bound zero, not compared with main). Not fixed here.
+  curve, the pieces covering its interval once, the full check with no finding, each placement a test. The check
+  leaves one pair undecided, the ball and the patch matched to it (1.6e-5 off it and near tangent), in three
+  placements at G1: `SsiRefused`, on cb69f90c48 the same cause, place and work (586 718 units as made, 2 483 658 on its
+  twin, 2 946 190 moved), listed by name in `UNDECIDED` (PF6799); any other undecided pair fails the test.
+- the crowned ring's outer joins were `Unproven` before (1.8e-4 rad sampled) and are now proved `Within`, which the
+  test asks. A crowned box or triangle top's stay `Unproven`, as before (up to pi/2 sampled).
+- the disc's NURBS twin, moved, filled at G0 through a point (the plane is face 5, the ring's faces 7 to 11): cb69f90c48
+  has no such body, its fill refused there (`NeedsFit`, a pcurve of the neighbour it wrote again). On that base this
+  change left (5, 7), (5, 8), (5, 9) and (5, 10) undecided, `FacesCross` with lower bound 0 and upper bounds 1.0e-6,
+  3.5, 1.0e-6 and 1.0e-6 mm; on the main of 12-22 (ecf0ba157b) every pair of it is decided, none crossing.
 - `scx_tess::mesh_with_guides` takes a circle's angle along a chart's side as the straight side it is (the pin's side
   there is a line): the same test meshes the filled disc's five faces with guides from the rim.
   A guide's station on an edge read back through that angle rounds some units in the last place away from another
-  station, a sample or the edge's end at the same place: those are one node (`edge::station_slack`,
-  `edge_stations_a_rounding_apart_are_one_node`, and a path runs through any point on it but for that rounding
-  (`paths_a_rounding_apart_cross_at_one_node`).
+  station, a sample or the edge's end at the same place: those are one node. Two parameters are one only within some
+  units in the last place and within the zone in space, by the largest first partial (`edge::station_slack`,
+  `guided::chart_slack`, each axis its own), so on a chart or an edge far from its origin only equal ones are. No
+  sample or point already there moves. A path runs through any point on it but for that rounding.
+  A face's points are filed by cell; every scan is charged and asks the stop; pieces over each other are split once.
+- cost of a guided mesh (instructions, release, a bump of 1 mm at chord 0.005, main then this; the pin not measured, it
+  has no harness for a body of nets): a grid of 10 paths 1.008e8, 1.011e8; of 40, 3.42e8, 3.57e8; at chord 0.0002, 10
+  paths 5.24e8, 4.48e8, 40 paths 2.29e9, 2.33e9; 60 paths over each other 4.99e8, 2.84e8; 20 paths of 200 stations
+  1.90e9, 2.17e9. No guides: 7.7e7 both. Budget units about double, the scans charged: 8.3e6 to 1.6e7 on the last.
 - cost (instructions, `patch_edges_report` at G1, before and after): box top 1.31e8, 1.25e8; two-edge side 1.49e8,
   1.42e8; triangle 2.50e8, 2.42e8; cylinder end 4.12e9, 1.64e9 (the pin 1.42e9).
 - sampled: none new. retries: none.
