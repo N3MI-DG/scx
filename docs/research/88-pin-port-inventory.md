@@ -143000,3 +143000,16 @@ of the net read. No new constant.
   above and below; a wider plate, a plate of the same oval and the oval's own wall above a slot each hide it, from 10 to
   a thousandth in front.
 - sampled: none. retries: none. slow-downs: none (one comparison; not measured).
+
+## PF6160 as built (12-22): a wall drawn a turn past a closed net's domain
+
+`cross/side.rs` proves that a plane meets a net only beside a side of its domain, then asks whether the face's edges lie
+close enough to that side. A face on a net closed the other way may keep its pcurves whole periods from the domain; no
+pcurve met the strip, so an edge too far from the rim was passed over. A wall through a floor, 0.0073 deep where 0.005 is
+allowed, was clean with its loop a turn along and `FacesCross` in the domain. The strip is now met at every whole-period
+move of a pcurve (`Strip::meets`). The case the row names, a dip beside the cut of the closed direction itself, cannot
+give a false clean: the last row of the net is its first and must clear the plane, so the dip is within the reach of a
+line past the plane, no deeper than the allowance (module doc, "Closed directions").
+
+Tests: `faces_cross_periods.rs` (the crossing found, and a wall within its record clean, on four turns). Sampled: none.
+Retries: none.
