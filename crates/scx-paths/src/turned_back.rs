@@ -32,7 +32,8 @@
 //! outline higher within than at both its ends (or lower). At every height just under its top
 //! it has two points, one either side of the top; the points of the section between them lie
 //! in the box about `Q`. Let every offset in that box cross the section at the path's start
-//! forwards and the section at a tight place backwards. Then the strip those points sweep
+//! forwards and the section at a tight place backwards (`Q` is narrowed round its top until
+//! they do or cannot). Then the strip those points sweep
 //! between the two sections keeps its sense at the one and turns it at the other. Were the two
 //! tracks and the strip's two ends one simple closed curve, the strip would cover its inside
 //! with one sense, so they are not: a track meets the other, or itself, or an end. The ends
@@ -643,30 +644,83 @@ impl Walls {
         let turns_back = |w: [Ivl; 2]| {
             start.iter().all(|p| speed(w, p).lo > 0.0) && tight.iter().all(|p| speed(w, p).hi < 0.0)
         };
-        (0..self.sides.len()).any(|side| {
-            (0..OUTLINE_STEPS).any(|k| {
-                let height = |j: u32| self.held(self.step(side, j)?).map(|h| h.y);
-                // three steps either way: the steps next to an extreme between two of them tie
-                let (Some(from), Some(mid), Some(to)) = (height(k), height(k + 3), height(k + 6))
+        // whether the outline's height is more half way over the stretch than at its ends, or less
+        let peaks = |side: usize, [a, b]: [f64; 2]| {
+            let height = |x: f64| self.held(self.place(side, x)?).map(|h| h.y);
+            let (Some(from), Some(mid), Some(to)) = (height(a), height(0.5 * (a + b)), height(b))
+            else {
+                return false;
+            };
+            mid.lo > from.hi.max(to.hi) || mid.hi < from.lo.min(to.lo)
+        };
+        let shown = |side: usize, mut over: [f64; 2]| {
+            for _ in 0..MOST_HALVINGS {
+                let Some(w) = self.stretch(side, over) else {
+                    return false;
+                };
+                if turns_back(w) {
+                    return true;
+                }
+                if tight.iter().any(|p| speed(w, p).lo > 0.0) {
+                    return false;
+                }
+                // the half of it round the same extreme: five of them, so that one has it well
+                // inside its middle
+                let [a, b] = over;
+                let (eighth, half) = (0.125 * (b - a), 0.5 * (b - a));
+                let Some(next) = (0..=4_u32)
+                    .map(|j| a + f64::from(j) * eighth)
+                    .map(|a| [a, a + half])
+                    .find(|&w| peaks(side, w))
                 else {
                     return false;
                 };
-                let peak = mid.lo > from.hi.max(to.hi) || mid.hi < from.lo.min(to.lo);
-                let mut over: Option<[Ivl; 2]> = None;
-                for j in k..=k + 6 {
-                    let Some([x, y]) = self
-                        .step(side, j)
-                        .and_then(|c| self.held(c))
-                        .map(|h| h.w)
-                        .filter(|_| peak)
-                    else {
-                        return false;
-                    };
-                    over = Some(over.map_or([x, y], |[a, b]| [a.hull(x), b.hull(y)]));
-                }
-                over.is_some_and(turns_back)
+                over = next;
+            }
+            false
+        };
+        // stretches of six steps, one from every step: an extreme lies well inside one
+        let steps = f64::from(OUTLINE_STEPS);
+        (0..self.sides.len()).any(|side| {
+            (0..OUTLINE_STEPS).any(|k| {
+                let over = [f64::from(k) / steps, f64::from(k + 6) / steps];
+                peaks(side, over) && shown(side, over)
             })
         })
+    }
+
+    /// The point of the outline at `x` along `side`, as its loop runs, as a part of the whole
+    /// side; past 1 on the side that follows.
+    fn place(&self, side: usize, x: f64) -> Option<Cell> {
+        let s = self.sides.get(side)?;
+        if x > 1.0 {
+            return self.place(s.next, x - 1.0);
+        }
+        let x = if s.ahead { x } else { 1.0 - x };
+        let at = (s.lo + (s.hi - s.lo) * x).clamp(s.lo, s.hi);
+        Some(Cell {
+            side,
+            lo: at,
+            hi: at,
+        })
+    }
+
+    /// The offsets of the outline from `a` to `b` along `side`, as [`Self::place`] reads them.
+    fn stretch(&self, side: usize, [a, b]: [f64; 2]) -> Option<[Ivl; 2]> {
+        let within = |a: f64, b: f64, side: usize| {
+            let (p, q) = (self.place(side, a)?, self.place(side, b)?);
+            let (lo, hi) = (p.lo.min(q.lo), p.hi.max(q.hi));
+            self.held(Cell { side, lo, hi }).map(|h| h.w)
+        };
+        let next = self.sides.get(side)?.next;
+        if a >= 1.0 {
+            return self.stretch(next, [a - 1.0, b - 1.0]);
+        }
+        if b <= 1.0 {
+            return within(a, b, side);
+        }
+        let ([x, y], [u, v]) = (within(a, 1.0, side)?, within(0.0, b - 1.0, next)?);
+        Some([x.hull(u), y.hull(v)])
     }
 
     /// The `k`-th of the [`OUTLINE_STEPS`] equal steps along `side`, as its loop runs, and past
