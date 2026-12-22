@@ -463,9 +463,10 @@ impl Rolling<'_> {
             // the side kept over the faces it was led over, as the runs' own pieces do
             // (also where the run kept constant offsets between straight sections, which end
             // at the seam: [`super::neighbour::Start::held`])
-            let size = self.run.held_at().map_or(self.blend.size(), |h| {
-                DefSize::Chords(h.distances.map(Length::from_mm))
-            });
+            let size = self.run.held_at().map_or_else(
+                || self.blend.size(),
+                |h| DefSize::Chords(h.distances.map(Length::from_mm)),
+            );
             let moved = if matches!(size, DefSize::Chords(_)) {
                 led_across(
                     self.body,
