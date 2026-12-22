@@ -431,6 +431,81 @@ fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
     }
 }
 
+/// The edges along an arc rounded (PF7090): each runs on a circle about the bend's axis, so its
+/// round is a torus and the body a turned section, V = th times the integral of |x - rp| over the
+/// section with a plain fillet in each corner. The tip past the axis (rp 9) counts on its far
+/// side as well; the tip on it (rp 10) sweeps no edge.
+#[test]
+fn rounds_along_an_arc_are_tori_about_its_axis() {
+    let s = star(10.0, 2.0, 6.0);
+    // each corner of the first quarter: its two circles, whether the ball is inside them or
+    // outside (-1, 1), and whether its round takes material or adds it (-1, 1)
+    let (up, down, disc) = (
+        ([0.0, -s.c], s.big),
+        ([0.0, s.c], s.big),
+        ([0.0, 0.0], s.rc),
+    );
+    let corners = [
+        ([s.t, 0.0], up, down, -1.0, -1.0),
+        ([s.yi, -s.xi], up, disc, 1.0, 1.0),
+        ([s.yi, s.xi], down, disc, 1.0, 1.0),
+        ([s.sg, s.sg], ([-s.c, 0.0], s.big), up, -1.0, 1.0),
+    ];
+    // each corner's signed area and its centroid's x, at its four quarter turns
+    let mut pieces = Vec::new();
+    for (q, a, b, ball, sign) in corners {
+        let near = |(c, r): Circ| ((c[0], c[1]), r + ball * 0.2);
+        let m = meet(near(a), near(b), q);
+        let (pa, pb) = (foot(m, a), foot(m, b));
+        let mut ring = arc(a, q, pa, 2000);
+        ring.extend(arc((m, 0.2), pa, pb, 2000));
+        ring.extend(arc(b, pb, q, 2000));
+        let (mut area, mut mx, mut my) = (0.0, 0.0, 0.0);
+        for (p, n) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let w = p[0] * n[1] - n[0] * p[1];
+            area += 0.5 * w;
+            mx += w * (p[0] + n[0]) / 6.0;
+            my += w * (p[1] + n[1]) / 6.0;
+        }
+        let (x, y) = (mx / area, my / area);
+        pieces.extend([x, -y, -x, y].map(|x| (sign * area.abs(), x)));
+    }
+    for (rp, edges) in [
+        (9.0, "tips"),
+        (9.0, "along"),
+        (10.0, "along"),
+        (12.0, "along"),
+    ] {
+        let point = |edges: &str| {
+            at(&[
+                ("edges", text(edges)),
+                ("path", text("arc")),
+                ("rp", num(rp)),
+            ])
+        };
+        let plain = volume(&sample(&point("none")));
+        // on the axis the tip itself (x 9.7) sweeps no edge
+        let added: f64 = pieces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| edges == "along" || *i < 4)
+            .filter(|(_, (_, x))| rp != 10.0 || *x < 9.4)
+            .map(|(_, (a, x))| a * (x - rp).abs())
+            .sum();
+        let want = plain + 0.5 * PI * added;
+        let m = sample(&point(edges));
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-4,
+            "rp {rp} {edges}: {v} against {want}: {m:?}"
+        );
+        assert!(
+            m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+            "rp {rp} {edges}: {m:?}"
+        );
+    }
+}
+
 // ---- the rounds along a straight twisted path (screw-invariant slices) ----
 //
 // The swept body is screw-invariant: its slice at height z is the section turned k z (k the

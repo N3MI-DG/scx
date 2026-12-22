@@ -148459,3 +148459,19 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   | cones as NURBS | 114 / 111 / 121 | 3.6 / 38.3 / 33.7 | not run |
 - slow-downs: two stored cones a gap apart cost 3.1 times the rounds, which read them 1.7e-3 and 2.9e-5 too far.
 - sampled: `joint` in the SeededNearest arm, prove+sample. A low place no seed or span's middle leads to is missed. retries: none.
+
+## area-lab-star-arc-1 as built (12-22): PF7090 the case lab names a sweep's edges from its construction
+
+The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test of each edge's middle against the path.
+
+- Why every `edges` value failed: an arc sweep whose section reaches the bend's axis has edges of no length, where a wall closes
+  on the axis. The old test asked each for its middle and refused the whole selection (`lab_swept_unread`).
+- A cap is a face lying in the start or end section's plane; the edge between a cap and a wall is that cap's. The edge between the
+  two caps, which the bend's axis cuts, is neither's. At a half turn one plane holds both caps: the start's has a profile corner.
+- An edge along the path is followed from its corner in the start section, where the frame puts it, over the walls' creases to
+  the end cap. `near_path` reads the corner's distance in the profile as drawn; `at_corner` replaces `ends_at` and takes any path.
+- A ring edge at a crease of the walls (a fitted helix) was `along` before; no corner sweeps it, and it is no longer taken.
+- A corner on the axis sweeps no edge. `lab_swept_corner_gone`: none of the corners asked for does; `lab_swept_no_corner`: the
+  profile has none there.
+- The report names why a pin body does not open in scx: the cause's own name and the record entity.
+- Rounds on the cap edges of the arc sweep are refused by the kernel: PF7124, not changed here.
