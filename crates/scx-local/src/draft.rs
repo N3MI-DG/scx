@@ -704,12 +704,14 @@ struct Each {
 
 /// Each of `faces` with its new surface under the draft `draft` ([`Made`], to `depth`), and
 /// the faces that have none, each decided once from the face and the draft alone; caller
-/// errors and faces not handled yet are refused at once.
+/// errors and faces not handled yet are refused at once. `past` is how far each drafted wall is
+/// continued past its creases ([`wall::past_creases`]).
 fn made_each(
     body: &Brep,
     faces: &[FaceId],
     draft: &Pull,
     depth: Depth,
+    past: &BTreeMap<FaceId, wall::Past>,
 ) -> Result<Each, LocalError> {
     let mut seen = BTreeSet::new();
     let mut with = Vec::with_capacity(faces.len());
@@ -775,9 +777,10 @@ fn made_each(
             }
             Surface::Nurbs(n) => {
                 let res = body.resolution();
+                let past = past.get(&f).map_or(&[][..], Vec::as_slice);
                 let wall = match depth {
                     Depth::Made => {
-                        wall::wall_draft(n, out, draft, f, res).map(|(s, mv, lean, fit)| {
+                        wall::wall_draft(n, out, draft, f, past, res).map(|(s, mv, lean, fit)| {
                             leans.insert(f, lean);
                             if let Some(fit) = fit {
                                 fits.insert(f, fit);
@@ -785,7 +788,7 @@ fn made_each(
                             Some((s, mv))
                         })
                     }
-                    Depth::Read => wall::wall_checked(n, out, draft, f, res).map(|_| None),
+                    Depth::Read => wall::wall_checked(n, out, draft, f, past, res).map(|_| None),
                 };
                 match wall {
                     Ok(m) => Ok(Ok(m)),
@@ -825,7 +828,13 @@ fn picked(
     depth: Depth,
     cx: &mut Cx<'_>,
 ) -> Result<(Each, Vec<Warning>), LocalError> {
-    let mut each = made_each(body, faces, draft, depth)?;
+    // Only a wall that is made is continued: what it adds is straight and never folds, so
+    // whether the face drafts does not depend on it.
+    let past = match depth {
+        Depth::Made => wall::past_creases(body, faces, draft, cx)?,
+        Depth::Read => BTreeMap::new(),
+    };
+    let mut each = made_each(body, faces, draft, depth, &past)?;
     let not = core::mem::take(&mut each.not);
     let mut warnings = straightened(&each.made.1, draft.angle);
     let Some(&(_, first, _)) = not.first() else {
@@ -899,7 +908,8 @@ fn straightened(moves: &[(FaceId, Move)], angle: f64) -> Vec<Warning> {
 
 /// The new surface of each of `faces` under the draft [`draft_faces`] makes with the same
 /// arguments, in the order asked: what each drafted face moves onto, before the body is
-/// closed around them.
+/// closed around them. A drafted wall is given over the face's own section, not continued past
+/// its creases as [`draft_faces`] continues it to meet the faces beside it.
 ///
 /// # Errors
 ///
@@ -927,7 +937,7 @@ pub fn draft_surfaces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let each = made_each(body, faces, &draft, Depth::Made)?;
+    let each = made_each(body, faces, &draft, Depth::Made, &BTreeMap::new())?;
     match each.not.first() {
         Some(&(_, refusal, _)) => Err(refusal.into()),
         None => Ok(each.made.0),

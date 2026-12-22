@@ -1194,18 +1194,27 @@ fn a_draft_on_every_wall_of_a_tangent_conic_outline_changes_the_volume_by_its_se
     assert_eq!((solid_shells(&d), d.faces().len()), (1, 6));
 }
 
-/// SolidCraft #33787 (#7794, repin-c22): two drafted net walls crossing at sharp corners, as
-/// the tip of a glyph's tail: the parabolas from (-10, 0) to (10, 0) with apexes (0, 10) and
-/// (0, -10), extruded 3 and drafted 5 degrees about mid height. The section at height z is
-/// the outline offset by d = -t (z - 1.5), of area A0 + P d + c d^2: the smooth pieces turn
-/// pi between them (adding pi d^2 / 2) and each corner turns pi / 2 (adding d^2 tan(pi / 4)),
-/// so c = pi / 2 + 2. Over the height, the second-order target is 3 A0 + 9 c t^2 / 4 =
-/// 400.06149660803635, A0 = 2 (2 / 3) 100; the moving corners on the curved walls add higher
-/// orders, about 4e-7 here. The `5e-3` is SolidCraft's regression allowance. scx gives
-/// 400.05291 (row `PF6187`).
+/// How far a drafted wall's net may stand from the wall it is fitted to, a tenth of the zone,
+/// over the two walls of a lens `20` long and `3` high (`46 x 3 = 138 mm2`, less than 140), mm3.
+const LENS_FIT: f64 = 1.0e-6 * 140.0;
+
+/// SolidCraft #33787 (#7794, repin-c22), row `PF6187`: two drafted net walls crossing at sharp
+/// corners, as the tip of a glyph's tail: the parabolas from (-10, 0) to (10, 0) with apexes
+/// (0, 10) and (0, -10), extruded 3 and drafted 5 degrees about the bottom, the middle or the
+/// top, either way. The section `d` out from the outline has the area A(d):
+///
+/// - `d >= 0`: `A0 + P d + (pi / 2 + 2) d^2`, exact: the two smooth pieces turn `pi / 2` each,
+///   and each square corner is filled by the walls run straight on along their end tangents,
+///   a square of side `d`. `A0 = 400 / 3`, `P = 20 (sqrt 2 + asinh 1)`.
+/// - `d < 0`: four times the area under the moved parabola `(x + d x / (10 h),
+///   5 - x^2 / 20 + d / h)`, `h = sqrt(1 + x^2 / 100)`, from the axis to where it meets `y = 0`,
+///   by Simpson's rule.
+///
+/// The volumes are A(d) integrated over the height (a script apart from scx). Before the walls
+/// were continued past their corners each corner was cut off flat where the walls lean out:
+/// 6 faces, and 400.05291 for the first.
 #[test]
-#[ignore = "PF6187: the drafted lens of two crossing net walls is 8.6e-3 short of its closed form"]
-fn a_draft_on_two_conic_walls_crossing_at_corners_changes_the_volume_by_its_second_order_term() {
+fn a_draft_on_two_conic_walls_crossing_at_corners_runs_them_on_to_their_crossing() {
     let outline = vec![
         parabola([-10.0, 0.0], [0.0, 10.0], [10.0, 0.0]),
         parabola([10.0, 0.0], [0.0, -10.0], [-10.0, 0.0]),
@@ -1213,15 +1222,50 @@ fn a_draft_on_two_conic_walls_crossing_at_corners_changes_the_volume_by_its_seco
     let part = extrude_xy(outline, 0.0, 3.0);
     let area = 400.0 / 3.0;
     assert!(rel(vol(&part), 3.0 * area) < 1e-9, "{}", vol(&part));
-    let d = drafted(
-        "lens",
-        &part,
-        &[[0.0, 5.0, 1.5], [0.0, -5.0, 1.5]],
-        &level(1.5),
-        5.0 * DEG,
-    );
-    let t = fmath::tan(5.0 * DEG);
-    let want = 3.0 * area + 2.25 * (0.5 * PI + 2.0) * t * t;
-    assert!((vol(&d) - want).abs() < 5e-3, "{} vs {want}", vol(&d));
-    assert_eq!((solid_shells(&d), d.faces().len()), (1, 4));
+    for (z, degrees, want) in [
+        (1.5, 5.0, 400.061_516_772_383),
+        (1.5, -5.0, 400.061_516_772_383),
+        (0.0, 5.0, 382.170_905_484_261),
+        (3.0, 5.0, 418.321_393_085_834),
+        (0.0, -5.0, 418.321_393_085_834),
+        (3.0, -5.0, 382.170_905_484_261),
+    ] {
+        let case = format!("lens about {z} by {degrees}");
+        let picks = [[0.0, 5.0, 1.5], [0.0, -5.0, 1.5]];
+        let d = drafted(&case, &part, &picks, &level(z), degrees * DEG);
+        assert_eq!((solid_shells(&d), d.faces().len()), (1, 4), "{case}");
+        assert!(
+            (vol(&d) - want).abs() < LENS_FIT,
+            "{case}: {} vs {want}",
+            vol(&d)
+        );
+    }
+}
+
+/// One of the lens's walls beside a flat face that stays (row `PF6187`): the lens cut along its
+/// chord `y = 0`, only the curved wall drafted. Its sections are half the lens's, whose two
+/// walls cross on that plane by symmetry, so the volumes are half of
+/// [`a_draft_on_two_conic_walls_crossing_at_corners_runs_them_on_to_their_crossing`]'s.
+#[test]
+fn a_draft_on_a_conic_wall_beside_a_kept_flat_runs_it_on_to_the_flat() {
+    let outline = vec![
+        parabola([-10.0, 0.0], [0.0, 10.0], [10.0, 0.0]),
+        Segment::line(p2(10.0, 0.0), p2(-10.0, 0.0)),
+    ];
+    let part = extrude_xy(outline, 0.0, 3.0);
+    for (z, want) in [
+        (1.5, 400.061_516_772_383),
+        (0.0, 382.170_905_484_261),
+        (3.0, 418.321_393_085_834),
+    ] {
+        let case = format!("half lens about {z}");
+        let d = drafted(&case, &part, &[[0.0, 5.0, 1.5]], &level(z), 5.0 * DEG);
+        assert_eq!((solid_shells(&d), d.faces().len()), (1, 4), "{case}");
+        assert!(
+            (vol(&d) - 0.5 * want).abs() < 0.5 * LENS_FIT,
+            "{case}: {} vs {}",
+            vol(&d),
+            0.5 * want
+        );
+    }
 }

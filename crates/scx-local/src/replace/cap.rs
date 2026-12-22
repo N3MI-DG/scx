@@ -37,7 +37,8 @@
 //!    largest of those proved gaps: a corner is a side's end, so it is on the plane within
 //!    that bound too.
 //!
-//! Anything else leaves the gap refused as before.
+//! Anything else leaves the gap refused as before, and so does a vertex of three edges whose
+//! faces all cross: those meet in a point, and a gap there is a surface ending short.
 
 use std::collections::BTreeMap;
 
@@ -186,6 +187,12 @@ impl Work<'_, '_> {
                 _ => return Ok(None),
             };
             runs.insert(id, (curve, running, far));
+        }
+        // Three faces that cross pairwise along their edges have one point there once their
+        // surfaces reach it: a gap between them is a surface that ends short, never a corner to
+        // bevel (row `PF6187`: a drafted lens's two walls cut off flat below their crossing).
+        if runs.len() == 3 && runs.values().all(|(_, running, _)| !running) {
+            return Ok(None);
         }
         // The passages of the faces' loops through the vertex.
         let mut passages: Vec<Passage> = Vec::new();
