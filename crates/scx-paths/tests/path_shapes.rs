@@ -446,6 +446,113 @@ fn a_long_paths_last_link_is_as_long_as_the_others() {
     );
 }
 
+/// The line `y` = const from `(0, y)` to `(end, y)`, by its length.
+fn beside(y: f64, end: f64) -> impl Fn(f64) -> Option<Point3> {
+    move |d: f64| (0.0..=end).contains(&d).then(|| p(d, y, 0.0))
+}
+
+/// 8192 links of 1/1024 are 8 long, every start exact. On a path of 8191.25/1024 the last has a
+/// quarter of its length, and is refused however far to the side the path lies: a coordinate
+/// square to the path does not shorten a link. On one of 8 all fit.
+#[test]
+fn a_path_far_to_the_side_gives_no_link_away() {
+    let step = 1.0 / 1024.0;
+    let up = |_: f64| Some(Vec3::new(0.0, 1.0, 0.0));
+    for y in [0.0, 5.0e8] {
+        let open = |end, count, turned_about| ChordRun {
+            end: Some(end),
+            turned_about,
+            ..run(step, count)
+        };
+        let short = 8191.25 / 1024.0;
+        assert_eq!(
+            chord_copies(beside(y, short), along_x(), &open(short, 8193, None)),
+            Err(ChordStepError::PastEnd),
+            "{y}"
+        );
+        let copies = chord_copies(beside(y, 8.0), along_x(), &open(8.0, 8193, None)).unwrap();
+        for (i, c) in copies.iter().enumerate() {
+            assert_eq!(c.station, step * (i + 1) as f64, "{y}");
+        }
+        // The last copy looks ahead to a whole link and to nothing shorter: past it the path's
+        // own direction is up, a quarter turn from the first link.
+        for (end, turn) in [(short, FRAC_PI_2), (8.0, 0.0)] {
+            let run = open(end, 8192, Some(UnitVec3::Z));
+            let copies = chord_copies(beside(y, end), up, &run).unwrap();
+            assert_eq!(copies.last().map(|c| c.turn), Some(turn), "{y} {end}");
+        }
+    }
+}
+
+/// Turned and moved paths filled by their links to the last bits, and the same paths short by a
+/// hundred-thousandth of a link: the first fit, the others do not, wherever the path lies.
+#[test]
+fn a_turned_path_far_off_is_filled_by_whole_links_alone() {
+    let (step, links) = (0.7_f64, 200_usize);
+    let end = step * links as f64;
+    for off in [0.0, 1.0e4, 1.0e6] {
+        // (2, 3, 6) / 7 is a unit vector
+        let path = |d: f64| {
+            let at = |o: f64, t: f64| o + d * t / 7.0;
+            Some(p(at(off, 2.0), at(-off, 3.0), at(off, 6.0)))
+        };
+        let lay = |end: f64| {
+            let open = ChordRun {
+                end: Some(end),
+                turned_about: None,
+                ..run(step, links + 1)
+            };
+            chord_copies(path, along_x(), &open)
+        };
+        let copies = lay(end).unwrap();
+        let last = |i: usize| path(copies[i].station).unwrap();
+        let link = last(links - 1).distance(last(links - 2));
+        assert!((link - step).abs() <= 1e-6 * step, "{off}: {link}");
+        assert_eq!(
+            lay(end - 1e-5 * step),
+            Err(ChordStepError::PastEnd),
+            "{off}"
+        );
+    }
+}
+
+/// At 1e9 along X the doubles are 2^-23 apart, so a link of 0.001 comes out up to 1.2e-7 too long
+/// and 8000 of them use up a third of a link. The last is not made to pay for that.
+#[test]
+fn links_too_fine_for_their_place_are_refused_not_shortened() {
+    let end = 8.0;
+    let path = |d: f64| Some(p(1.0e9 + d, 0.0, 0.0));
+    let open = ChordRun {
+        end: Some(end),
+        turned_about: None,
+        ..run(0.001, 8001)
+    };
+    assert_eq!(
+        chord_copies(path, along_x(), &open),
+        Err(ChordStepError::PastEnd)
+    );
+}
+
+/// A path that jumps on by a ten-millionth of a link at its second start has not drifted: nothing
+/// of the jump is taken off the last link, which that much is missing from.
+#[test]
+fn a_jump_in_the_path_is_not_spent_on_the_last_link() {
+    let jump = 1e-7;
+    let path = |d: f64| Some(p(if d < 1.0 { d } else { d + jump }, 0.0, 0.0));
+    let end = 3.0 - jump;
+    let open = ChordRun {
+        end: Some(end),
+        turned_about: None,
+        ..run(1.0, 4)
+    };
+    let short = |d: f64| path(d).filter(|_| d <= end);
+    // stations 0, 1 and 2, and 1 - 1e-7 left
+    assert_eq!(
+        chord_copies(short, along_x(), &open),
+        Err(ChordStepError::PastEnd)
+    );
+}
+
 /// `next_station` moves no start: one past the end by the last bit is refused, where
 /// `chord_copies` starts its original at the end.
 #[test]

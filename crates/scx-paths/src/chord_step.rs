@@ -37,6 +37,12 @@ pub const BISECTIONS: usize = 64;
 /// growing as they are found.
 const MAX_PREALLOCATED: usize = 4096;
 
+/// The largest share of the step the last spacing of an open path may fall short by, and the most
+/// that what is not known of it may come to. A choice, not a rounding bound: a link short by a
+/// millionth is a whole link to anyone laying a chain. Stations a last bit too far each use it up
+/// after some 90 000 steps along a straight path from its start.
+const WHOLE_STEP: f64 = 1e-6;
+
 /// Why [`chord_copies`] found no copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -106,8 +112,9 @@ fn point_at(point: &impl Fn(f64) -> Option<Point3>, d: f64) -> Result<Point3, Ch
 /// least `step` further on; from there the path is probed every `step / `[`PROBES_PER_STEP`] up
 /// to the first probe that far away, then bisected. `end` is the furthest an open path's points
 /// go and its last probe: `point` is never asked past it. An end nearer than `step` is the station
-/// only when rounding alone can account for what is missing: that of `s`, of `end` and of the
-/// distance between their points. An `s` past `end`, by however little, is refused.
+/// only when rounding alone can account for what is missing (that of `s`, of `end` and of the
+/// distance between their points), and only while that rounding is no material part of the step
+/// (a millionth of it). An `s` past `end`, by however little, is refused.
 ///
 /// A path that comes `step` away and back within one probe is stepped over: the probes are the
 /// pin's sampling, not a proof that the station is the first.
@@ -126,11 +133,13 @@ pub fn next_station(
     Ok(next_rounded(point, Station::given(s), step, end)?.at)
 }
 
-/// A station, and the most rounding can have moved it by.
+/// A station, and how far past the one meant it may lie.
 #[derive(Debug, Clone, Copy)]
 struct Station {
     at: f64,
-    rounding: f64,
+    /// What the stations before it have drifted on by, each by what its own spacing came out
+    /// over the step: a reading, not a sum of worst cases.
+    drift: f64,
 }
 
 impl Station {
@@ -138,21 +147,43 @@ impl Station {
     fn given(at: f64) -> Self {
         Self {
             at,
-            rounding: UNIT * at.abs(),
+            drift: UNIT * at.abs(),
         }
     }
 }
 
-/// The most rounding can move the distance between the points `a` and `b`, about `step` apart.
-/// Each coordinate is a double nearest the path's own; the differences, squares, sums and root
-/// of [`Point3::distance`] then move it by a share of at most 3.5 [`UNIT`], taken as 4.
-fn distance_rounding(a: Point3, b: Point3, step: f64) -> f64 {
-    let size = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
-    UNIT * size(a) + UNIT * size(b) + 4.0 * UNIT * step
+/// The most the rounding of the points `a` and `b` can move the distance between them, `apart`
+/// and above zero: each coordinate is a double nearest the path's own. Along the line between
+/// them that counts whole; square to it only by its square over twice the distance, so a path far
+/// off to one side is measured as finely as one at the origin.
+fn points_rounding(a: Point3, b: Point3, apart: f64) -> f64 {
+    let d = b - a;
+    [(a.x, b.x, d.x), (a.y, b.y, d.y), (a.z, b.z, d.z)]
+        .into_iter()
+        .map(|(p, q, along)| {
+            let off = UNIT * p.abs() + UNIT * q.abs();
+            (along / apart).abs() * off + off / apart * off * 0.5
+        })
+        .sum()
 }
 
-/// [`next_station`] from a start that carries rounding of its own. The station found carries that
-/// on, with the last halving's width and the rounding of the distance it was found by.
+/// What one spacing's own arithmetic is off by: at most 3.5 [`UNIT`] of the step for the
+/// differences, squares, sums and root of [`Point3::distance`], and one for the step, the double
+/// nearest the one meant; taken as 5. It is a share of the step, wherever the path lies.
+fn step_rounding(step: f64) -> f64 {
+    5.0 * UNIT * step
+}
+
+/// [`next_station`] from a start that carries the drift of those before it.
+///
+/// On a straight path the spacings add up to the way from the first point to the last, so the
+/// rounding of a point between two spacings makes one longer and the other as much shorter, and
+/// does not add up from copy to copy. What does is how far each spacing came out over the step (a
+/// station is the first double far enough on) and its arithmetic. So the station found carries on
+/// the first as read, never more than its own rounding can explain, and a share of the step for
+/// the second. The rounding of points and of the end counts once, in the spacing that meets the
+/// end. On a bend a little of the points' rounding is left over at each copy; it is not counted,
+/// so such a fit may be refused.
 fn next_rounded(
     point: &impl Fn(f64) -> Option<Point3>,
     from: Station,
@@ -172,19 +203,26 @@ fn next_rounded(
     let probe = step / PROBES_PER_STEP as f64;
     let (mut lo, mut hi) = (s, up_to_end(s + step));
     let mut tries = 0;
-    let rounding = loop {
+    loop {
         let there = point_at(point, hi)?;
         let reached = there.distance(at);
-        let rounding = from.rounding + distance_rounding(at, there, step);
         if reached >= step {
-            break rounding;
+            break;
         }
         // An open path's points stop at its end, so none past it is any further away.
         if let Some(end) = end
             && hi >= end
         {
             let last = Station::given(end);
-            return if hi > s && step - reached <= rounding + last.rounding {
+            let (short, whole) = (step - reached, WHOLE_STEP * step);
+            // (first, so that the points below are apart)
+            if short > whole {
+                return Err(ChordStepError::PastEnd);
+            }
+            let unsure =
+                from.drift + last.drift + points_rounding(at, there, reached) + step_rounding(step);
+            // Past `whole` nobody can say whether the last spacing is one, however near it reads.
+            return if short <= unsure && unsure <= whole {
                 Ok(last)
             } else {
                 Err(ChordStepError::PastEnd)
@@ -196,7 +234,7 @@ fn next_rounded(
         if tries > MAX_REACH_STEPS * PROBES_PER_STEP {
             return Err(ChordStepError::TooTight);
         }
-    };
+    }
     for _ in 0..BISECTIONS {
         let mid = lo.midpoint(hi);
         if away(mid)? < step {
@@ -205,10 +243,14 @@ fn next_rounded(
             hi = mid;
         }
     }
+    let there = point_at(point, hi)?;
+    let reached = there.distance(at);
+    // Two doubles side by side are at most twice the unit roundoff apart. A path that jumps
+    // further than that and its points' rounding does so itself: none of it is drift.
+    let explained = 2.0 * UNIT * hi.abs() + points_rounding(at, there, reached);
     Ok(Station {
         at: hi,
-        // two doubles side by side are at most twice the unit roundoff apart
-        rounding: rounding + 2.0 * UNIT * hi.abs(),
+        drift: from.drift + (reached - step).min(explained) + step_rounding(step),
     })
 }
 
@@ -232,7 +274,8 @@ fn start_allowance(end: f64) -> f64 {
 /// The original's start is held to the path: one past the end by no more than the pin's allowance
 /// (`1e-5` of the end and `1e-6`) is moved back to the end. [`next_station`] moves no start, and
 /// refuses any past the end. Neither shortens a spacing: the last copy may start at an end nearer
-/// than the step only by what rounding can have gathered over the copies before it.
+/// than the step only by what the copies before it were read to have drifted on by and the rounding
+/// of that one spacing, and only while the two are at most a millionth of the step.
 ///
 /// # Errors
 ///
