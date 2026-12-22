@@ -146540,6 +146540,7 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
 - Proved, not sampled: each side of the lune lies in one half-plane through the axis, within the build's allowance, by the control
   points of its edges over their intervals; both poles and that side lie on the flat's own plane, within the allowance less the rounding;
   angles grow with `u` by construction on a ball and a revolution, and on a net by the turn of its middle parallel, each eighth of it in
-  a hull clear of the axis. Where one is not proved the lune is not settled, and stands as written.
+  a hull clear of the axis. A net's end row taken as a pole from samples (`Owed::SplinePoleSampled`) settles nothing
+  (`a_lune_to_a_pole_known_from_samples_is_not_settled`). Where one is not proved the lune is not settled, and stands as written.
 - sampled: none.
-  retries: none. slow-downs: none measured. Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.
+  retries: none. slow-downs: +0.15 % on right files (400 half vases in one file: 128.31 G to 128.50 G instructions). Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.

@@ -10247,16 +10247,23 @@ enum VaseWall {
     Net,
     /// The net turned the other way about, its natural normal inward.
     NetBack,
+    /// The net with one corner of its low end row [`OPEN`] off the pole: the row lies within the
+    /// reader's `1.1e-8` of a pole and its control points do not, so only samples say it is one.
+    NetOpen,
     /// A ball of radius 10, its poles at the profile's ends.
     Ball,
 }
+
+/// How far off the pole the corner of [`VaseWall::NetOpen`] is (mm): its arc comes 0.41 of that
+/// off, in its middle.
+const OPEN: f64 = 2e-8;
 
 impl VaseWall {
     /// The volume of the vase per radian of its width: half the integral of the profile's
     /// `r^2 dz`, for the spline 2700 / 7 and for the ball `2 / 3 r^3`.
     fn per_radian(self) -> f64 {
         match self {
-            Self::Turned | Self::Net | Self::NetBack => 2700.0 / 7.0,
+            Self::Turned | Self::Net | Self::NetBack | Self::NetOpen => 2700.0 / 7.0,
             Self::Ball => 2000.0 / 3.0,
         }
     }
@@ -10283,7 +10290,7 @@ impl VaseWall {
                 let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
                 w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"))
             }
-            Self::Net | Self::NetBack => {
+            Self::Net | Self::NetBack | Self::NetOpen => {
                 let start = 0.5 * (width + TAU);
                 let c = real(core::f64::consts::FRAC_1_SQRT_2);
                 let (mut rows, mut weights) = (Vec::new(), Vec::new());
@@ -10297,7 +10304,11 @@ impl VaseWall {
                     };
                     let row: Vec<u64> = [(0.0, -10.0), (10.0, -10.0), (10.0, 10.0), (0.0, 10.0)]
                         .iter()
-                        .map(|&(r, h)| w.pt([r * reach * cos, r * reach * sin, h]))
+                        .map(|&(r, h)| {
+                            let off = self == Self::NetOpen && k == 1 && r == 0.0 && h < 0.0;
+                            let r = if off { OPEN } else { r * reach };
+                            w.pt([r * cos, r * sin, h])
+                        })
                         .collect();
                     rows.push(format!("({})", list(&row)));
                     let x = if corner { c.as_str() } else { "1." };
@@ -10445,6 +10456,19 @@ fn a_spline_between_two_poles_turned_past_half_a_turn_keeps_its_width() {
 fn a_half_vase_between_two_poles_checks_clean() {
     for width in [1.2, 4.7] {
         full_clean(&vase_built(width, VaseFault::None).unwrap());
+    }
+}
+
+/// #34147: so do the files put right: the pin's tests ask it of each.
+#[test]
+#[ignore = "PF6039 scx-check leaves the pole meeting undecided"]
+fn a_half_vase_between_two_poles_put_right_checks_clean() {
+    for wall in VASE_WALLS {
+        for width in [1.2, 3.0, 4.7] {
+            for fault in [VaseFault::Loop, VaseFault::Sense, VaseFault::Loops] {
+                full_clean(&vase_built_on(wall, width, fault).unwrap());
+            }
+        }
     }
 }
 
@@ -10666,6 +10690,33 @@ fn a_lune_of_a_sheet_against_a_right_flat_is_the_narrower_and_says_so() {
         let got = ball_sheet_width(&s, 2.0);
         assert!((got - width).abs() < 1e-7, "{width} closed: {got}");
         assert_eq!((turned(&s), narrower(&s)), (1, None), "{:?}", s.notes);
+    }
+}
+
+/// Row PF6038: where a net's end row is a pole by samples alone nothing is turned on it: each
+/// file reads as its loop is written, the rest of the turn where that is wrong, and no choice is
+/// noted. The exact net beside it is put right.
+#[test]
+fn a_lune_to_a_pole_known_from_samples_is_not_settled() {
+    for (width, fault, want) in [
+        (1.2, VaseFault::None, 1.2),
+        (4.7, VaseFault::None, 4.7),
+        (1.2, VaseFault::Loop, TAU - 1.2),
+        (1.2, VaseFault::Sense, TAU - 1.2),
+    ] {
+        let case = format!("{width} {fault:?}");
+        let s = vase_built_on(VaseWall::NetOpen, width, fault)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        let volume = VaseWall::NetOpen.per_radian() * want;
+        assert!(
+            (vol(&s) - volume).abs() < 1e-7 * volume,
+            "{case}: {} for {volume}",
+            vol(&s)
+        );
+        assert_eq!(narrower(&s), None, "{case}: {:?}", s.notes);
+        let exact = vase_built_on(VaseWall::Net, width, fault).unwrap();
+        let volume = VaseWall::Net.per_radian() * width;
+        assert!((vol(&exact) - volume).abs() < 1e-7 * volume, "{case}");
     }
 }
 

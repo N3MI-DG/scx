@@ -43,7 +43,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use super::{poles, revolution};
+use super::{pole_owed, poles, revolution};
 use crate::ShellRole;
 use crate::assemble::{Assembler, reversed};
 use crate::import::Note;
@@ -299,12 +299,17 @@ impl Assembler<'_> {
 
     /// The loop of face `fi` that passes both poles of its surface once each, runs no edge
     /// twice (one that does has a seam) and is proved to run each way in one half-plane through
-    /// the axis ([`half_plane`]); `None` where it has none.
+    /// the axis ([`half_plane`]); `None` where it has none, or where a pole is not certified.
     fn lune(&self, fi: usize) -> Option<Lune> {
         let f = self.faces.get(fi)?;
         let [low, high] = poles(&f.surface)[..] else {
             return None;
         };
+        // An end row of a net taken as a pole from samples may leave it between them: nothing
+        // is turned on that.
+        if pole_owed(&f.surface).is_some() {
+            return None;
+        }
         let (low, high) = if low.v < high.v {
             (low, high)
         } else {
