@@ -142325,3 +142325,30 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
   `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.
+## PF5095 as built (12-22, area-catchup-988-6-mesh): flat and curved faces of an export mesh each meshed their own way
+
+- Port of the pin's `PlanarFaces`, `CurvedFaces`, `FaceModes` and `mesh_with_planar` (#24520, #25950, #30363;
+  `solidcore-tess` `spec.rs`, `mesher/mod.rs`) as `TessSpec::with_faces`. The default shapes both kinds, as before.
+  - `PlanarFaces::Compact`: a face on a plane is its boundary's triangulation alone, with no size and no shaping, and an
+    edge between two such faces takes no edge length. A flat face that is a spline counts as curved.
+  - `CurvedFaces::Chord`: held to the chord and the sizes asked, never shaped.
+  - A size field still grades every edge, as in the pin.
+- A pole of a face to the chord alone is fanned from a quarter turn a side, divided only where a side sags past the
+  chord (the pin's `ring_angle`): `TessSpec::pole_angle`. Such a sphere is laid in staggered rows like a shaped one.
+  Laid on the unshaped mesh's division lines, with no fan, the sphere below took 3152 triangles, more than shaped.
+- With no smallest angle asked nothing changes: no fan, the same lattice, the same mesh.
+- Triangles, and instructions of one mesh, scx / pin (release, same host; each body as its test makes it):
+
+  | body | shaped | flat compact | curved to the chord | both |
+  |---|---|---|---|---|
+  | box 20 x 10 x 5 | 20, 0.5M / 108, 4.7M | 12, 0.2M / 12, 0.7M | 20, 0.5M / 108, 4.7M | 12, 0.2M / 12, 0.7M |
+  | plate with a hole | 2498, 207M / 3778, 470M | 1924, 135M / 2474, 325M | 846, 74M / 3118, 261M | 272, 2.1M / 1868, 95M |
+  | bent sheet, r 600 | 2810, 225M / 4392, 666M | 728, 45M / 698, 58M | 1624, 82M / 1922, 286M | 132, 0.8M / 608, 31M |
+  | plate and ball, r 20 | 11922, 1264M / 17222, 5191M | 11626, 1251M / 15992, 5117M | 10436, 150M / 14786, 1354M | 10140, 135M / 13556, 1279M |
+  | sphere, r 10 | 2596, 135M / 3168, 445M | 2596, 135M / 3168, 445M | 2104, 30M / 3130, 304M | 2104, 30M / 3130, 304M |
+
+- Tests: scx-boolean `sc_b28_tess.rs`, the pin's six (`a_box_with_compact_planar_faces_...`, `a_compact_disc_...`,
+  `a_flat_spline_face_...`, `compact_planar_faces_beside_a_shaped_ball_...`, `curved_faces_to_the_chord_alone_...`,
+  `a_sphere_s_pole_rings_...`) and one of scx's own (both kinds unshaped is the unshaped mesh, on a body with no pole).
+- sampled: none. retries: none. slow-downs: the default modes give main's meshes' triangle counts at 0.01 to 0.05 % more
+  instructions on the curved bodies above (sheet 225.26M to 225.38M), the box the same.
