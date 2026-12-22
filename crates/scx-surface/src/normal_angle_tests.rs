@@ -388,3 +388,44 @@ fn a_normal_is_proved_off_a_cusp_and_not_over_it() {
     assert!(!proved(uv(0.0, 0.0, 1.0, 1.0), &mut |_| false));
     assert!(proved(uv(0.0, 0.0, 1.0, 1.0), &mut |r| r.min().x >= 0.3));
 }
+
+/// [`Surface::normal_side_over`] is the closed form's side: the paraboloid's normals, up to
+/// `atan(2 a sqrt 2)` from `+z`, are within a quarter turn of it at any `a`, and either side of
+/// one of `+x`; the half cylinder's reach a quarter turn from `+y` exactly, which is not
+/// within one, and over its middle half (45 degrees either way) are. It takes no more pieces
+/// than it needs: one for the shallow paraboloid, which [`Surface::normal_angle_over`] cuts
+/// down to its fine angle.
+#[test]
+fn a_side_is_told_without_the_fine_cut() {
+    let side = |s: &Surface, r: Extent2d, d: Vec3| {
+        s.normal_side_over(r, d, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    };
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let whole = uv(0.0, 0.0, 1.0, 1.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for a in [0.25, 1.0, 4.0] {
+        let s = net(&paraboloid(a), 2, 2, &knots, &knots);
+        assert_eq!(side(&s, whole, z), Some(true), "{a}");
+        assert_eq!(side(&s, whole, -z), Some(false), "{a}");
+        assert_eq!(side(&s, whole, x), None, "{a}");
+    }
+    let uk = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+    let vk = [0.0, 0.0, 1.0, 1.0];
+    let s = net(&half_cylinder(), 2, 1, &uk, &vk);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    assert_eq!(side(&s, whole, y), None);
+    assert_eq!(side(&s, uv(0.25, 0.0, 0.75, 1.0), y), Some(true));
+    assert_eq!(side(&s, whole, Vec3::new(0.0, 0.0, 0.0)), None);
+
+    let s = net(&paraboloid(0.25), 2, 2, &knots, &knots);
+    let mut few = Budget::unlimited();
+    s.normal_side_over(whole, z, &mut few, &Stop::new())
+        .unwrap();
+    let mut many = Budget::unlimited();
+    s.normal_angle_over(whole, z, &mut |_| false, &mut many, &Stop::new())
+        .unwrap();
+    assert_eq!(few.used(), 1);
+    assert!(many.used() > 16, "{}", many.used());
+}
