@@ -1686,6 +1686,51 @@ impl Blend {
         station::solve_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
+    /// The station at `t` on the branch of stations `span` was traced along (row `PF6410`).
+    /// The span holds the traced feet's parameters at `t` in a box about its cubic
+    /// ([`RailSpan::deviation`]). Krawczyk's test at `t`, on a box about the solved station
+    /// grown to hold that one, proves one root in it, so the station's root and the traced
+    /// feet are one. `None` where `t` is outside the span, the station is not proved, or no
+    /// box of one root holds both: there another root may be the traced one, and a seed at
+    /// the cubic does not tell which was found. No stronger than the span's own bound: a span
+    /// traced by samples gives a sampled box.
+    #[must_use]
+    pub fn station_on(&self, t: f64, span: &RailSpan) -> Option<Station> {
+        let [lo, hi] = span.t;
+        if !(lo < hi && lo <= t && t <= hi) {
+            return None;
+        }
+        let s = (t - lo) / (hi - lo);
+        let r = 1.0 - s;
+        let weights = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
+        let [p, q] = span.controls.map(|c| {
+            c.iter()
+                .zip(weights)
+                .fold([0.0; 2], |[u, v], (c, w)| [u + w * c.x, v + w * c.y])
+        });
+        let stored = [p[0], p[1], q[0], q[1]];
+        let st = station::solve_from(self, t, stored).ok()?;
+        let y = station_x(&st);
+        // the traced feet's box, wider by the cubic's rounding here
+        let traced: [Ivl; 4] = core::array::from_fn(|i| {
+            let (c, d) = (at4(stored, i), at4(span.deviation, i));
+            let d = d + 16.0 * f64::EPSILON * (1.0 + c.abs());
+            Ivl::new(c - d, c + d)
+        });
+        let radius: [f64; 4] = core::array::from_fn(|i| {
+            let (c, b) = (at4(y, i), at4i(traced, i));
+            sweep((b.lo - c).abs().max((b.hi - c).abs()), c)
+        });
+        let region = station::over_box(self, Ivl::from(t), y, radius)?.region;
+        let holds = |b: [Ivl; 4]| {
+            (0..4).all(|i| {
+                let (r, b) = (at4i(region, i), at4i(b, i));
+                r.lo <= b.lo && b.hi <= r.hi
+            })
+        };
+        (holds(traced) && holds(st.proved())).then_some(st)
+    }
+
     /// The feet and the centre of [`Self::station_from`] without its proof (about a fifth of
     /// its cost): the same Newton's root, so the same values wherever that answers. A root
     /// that did not settle shows in its residual.

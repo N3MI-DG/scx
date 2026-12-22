@@ -911,16 +911,17 @@ impl Run {
         held
     }
 
-    /// A certified upper bound on how far `p`, the point of rail `j` at spine parameter `t`,
-    /// stands from the exact foot there (row `PF6410`): its distance from the foot of the
-    /// station solved at `t`, and that station's own bound. [`Run::bound_held`] answers for
-    /// every `t` of a span at once, and may stand far above the rail's error at any one of
-    /// them. `None` where the station is not proved.
+    /// An upper bound on how far `p`, the point of rail `j` at spine parameter `t`, stands
+    /// from the traced foot there (row `PF6410`): its distance from the foot of the station
+    /// solved at `t`, and that station's own bound. [`Run::bound_held`] answers for every `t`
+    /// of a span at once, and may stand far above the rail's error at any one of them. `None`
+    /// where the station is not proved to be the traced branch's ([`Blend::station_on`]).
     pub(crate) fn bound_solved(&self, j: usize, t: f64, p: Point3) -> Option<f64> {
-        let station = self
-            .blend
-            .station_from(t, crate::leave::seed(&self.spans, t))
-            .ok()?;
+        let span = self.spans.iter().find(|s| {
+            let [lo, hi] = s.t();
+            lo <= t && t <= hi
+        })?;
+        let station = self.blend.station_on(t, span)?;
         let foot = station.feet().get(j).copied()?;
         // rounded up: the sum is widened by its own rounding
         let off = ((p - foot).length() + station.bound()) * (1.0 + 4.0 * f64::EPSILON);

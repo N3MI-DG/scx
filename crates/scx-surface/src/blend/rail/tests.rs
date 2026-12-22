@@ -1670,3 +1670,79 @@ fn a_stations_lines_are_all_checked_for_two_feet_before_a_pick_is_dropped() {
     let got = super::choose_picks(&cand, x0, &read).unwrap();
     assert_eq!((got.first, got.inside), (0, vec![true, true]));
 }
+
+/// A ball of radius 1/4 on the plane `z = 0` and beside the cylinder of radius 1 lying on it
+/// along `x`: it fits on either side, its centre at `y = 1` or `y = -1`, so the station's
+/// system has two roots at every `t`.
+fn beside_a_log() -> Blend {
+    let log = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), UP).unwrap();
+    blend(
+        [
+            plane(Point3::ORIGIN, UP, Vec3::new(1.0, 0.0, 0.0)),
+            Surface::Cylinder(Cylinder::new(log, mm(1.0), Sense::Forward).unwrap()),
+        ],
+        Curve::Line(
+            scx_curve::Line::new(Point3::new(0.0, 1.0, 0.25), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ),
+        0.25,
+    )
+}
+
+/// The feet at `t` with the ball at `y = side`: the log's angle is from `+z` toward `-y`, its
+/// foot at height `1 - 0.6`.
+fn beside(t: f64, side: f64) -> [f64; 4] {
+    let half = scx_num::fmath::acos(-0.6);
+    let around = if side > 0.0 {
+        core::f64::consts::TAU - half
+    } else {
+        half
+    };
+    [t, side, around, t]
+}
+
+/// The span over `[0, 1]` stored `off` beside the feet at `y = side`, their parameters within
+/// `deviation` of it.
+fn stored(side: f64, off: f64, deviation: [f64; 4]) -> RailSpan {
+    let third = |k: f64| beside(k / 3.0, side).map(|x| x + off);
+    let ks = [0.0, 1.0, 2.0, 3.0].map(third);
+    let whole = scx_num::extent2d::Extent2d::from_corners(
+        Point2::new(-10.0, -10.0),
+        Point2::new(10.0, 10.0),
+    )
+    .unwrap();
+    RailSpan {
+        t: [0.0, 1.0],
+        controls: [
+            ks.map(|x| Point2::new(x[0], x[1])),
+            ks.map(|x| Point2::new(x[2], x[3])),
+        ],
+        cells: [whole; 2],
+        deviation,
+        bound: [1.0; 2],
+    }
+}
+
+/// PF6410: a station is the traced branch's only where one root lies in a box holding both.
+/// Each side's span gives its own side's station; a span whose feet may be on either side gives
+/// none, though Newton finds a root from its cubic all the same.
+#[test]
+fn a_station_is_given_only_on_the_branch_its_span_was_traced_on() {
+    let b = beside_a_log();
+    for side in [1.0, -1.0] {
+        for t in [0.25, 0.5, 0.8] {
+            let near = stored(side, 1e-3, [2e-3; 4]);
+            let st = b.station_on(t, &near).unwrap();
+            let [p, q] = st.uv();
+            let want = beside(t, side);
+            for (got, want) in [p.x, p.y, q.x, q.y].into_iter().zip(want) {
+                assert!((got - want).abs() < 1e-12, "{side} {t}: {got} {want}");
+            }
+            let either = stored(side, 1e-3, [2e-3, 2.1, 2.0, 2e-3]);
+            assert!(b.station_on(t, &either).is_none(), "{side} {t}");
+            let seed = beside(t, side);
+            let seed = [Point2::new(seed[0], seed[1]), Point2::new(seed[2], seed[3])];
+            assert!(b.station_from(t, seed).is_ok(), "{side} {t}");
+        }
+        assert!(b.station_on(1.5, &stored(side, 0.0, [1e-3; 4])).is_none());
+    }
+}
