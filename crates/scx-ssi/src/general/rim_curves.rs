@@ -90,14 +90,16 @@ pub(super) fn trace(
     let tol = coincident(res, acc[0], acc[1]).mm();
     let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
-    let found = match found {
-        Found::Read(found) => found,
-        Found::Unread => pair.rims(budget, stop)?,
+    let built = match found {
+        Found::Apart(found) => pair.answer_beside(found, None, budget, stop),
+        Found::Read(Some(found)) => pair.answer(found, budget, stop),
+        Found::Read(None) => return Ok(None),
+        Found::Unread => match pair.rims(budget, stop)? {
+            Some(found) => pair.answer(found, budget, stop),
+            None => return Ok(None),
+        },
     };
-    let Some(found) = found else {
-        return Ok(None);
-    };
-    match pair.answer(found, budget, stop) {
+    match built {
         Ok((t, owed)) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
         Err(Cut::Undecided) => Ok(None),
         Err(Cut::End(e)) => Err(e),
@@ -156,6 +158,8 @@ pub(super) struct Sides {
 enum Found {
     Unread,
     Read(Option<Rims>),
+    /// Searched, and decided to bound no region the patches share ([`Region::of`]).
+    Apart(Rims),
 }
 
 impl Sides {
@@ -164,6 +168,19 @@ impl Sides {
         Self {
             images: [(a, ae), (b, be)].map(|(s, e)| image(s, e)),
             found: Found::Unread,
+        }
+    }
+
+    /// What was `built` of the images, as an answer of the pair; `at` where that was left
+    /// undecided.
+    fn read(self, built: Result<(Traced, Owed), Cut>, at: Point3) -> Result<Reading, SsiError> {
+        match built {
+            Ok((t, owed)) => Ok(Ok((
+                widened(t, self.images.map(|i| i.map(|(_, d)| d))),
+                owed,
+            ))),
+            Err(Cut::Undecided) => Ok(Err(at)),
+            Err(Cut::End(e)) => Err(e),
         }
     }
 }
@@ -222,31 +239,43 @@ pub(super) fn rim_stretch(
     // ([`may_share`]), for patches that are NURBS as given, whose region is proved
     // ([`Region::of`]); a closed form's image keeps the search first, which answers pairs of
     // spheres that the sides' answer leaves unresolved.
+    //
+    // The decision comes first and the building after it, each once: a region found is built
+    // from, or the pair is refused at the region's own point, since the survey has no answer
+    // for it; a pair decided to have none is answered from its rim stretch, or goes to the
+    // survey with that decision kept for [`trace`].
     // perf: such a pair's sides are read here rather than after the survey, and are not read
     // again; one with no region (a side touching along the other to second order) pays them
     // before a survey that might have answered without.
-    let mut read = None;
     if pair.own && may_share(pair.s, pair.e, tol) {
-        let found = pair.rims(budget, stop)?;
-        read = Some(match found {
-            None => None,
-            Some(found) => match pair.shared(&found, budget, stop) {
-                Ok(Some((t, owed))) => {
-                    let delta = sides.images.map(|i| i.map(|(_, d)| d));
-                    return Ok(Ok(Ok((widened(t, delta), owed))));
-                }
-                Ok(None) => Some(found),
+        let Some(found) = pair.rims(budget, stop)? else {
+            sides.found = Found::Read(None);
+            return Ok(Err(sides));
+        };
+        let region = match pair.region(&found, budget, stop) {
+            Ok(region) => region,
+            Err(Cut::Undecided) => {
                 // The sides give no answer: known here, so not asked again after the survey.
-                Err(Cut::Undecided) => pair.touching(&found).is_some().then_some(found),
-                Err(Cut::End(e)) => return Err(e),
-            },
-        });
+                let at = pair.touching(&found);
+                sides.found = Found::Read(None);
+                return Ok(match at {
+                    Some(at) => Ok(Err(at)),
+                    None => Err(sides),
+                });
+            }
+            Err(Cut::End(e)) => return Err(e),
+        };
+        let at = region
+            .as_ref()
+            .map_or_else(|| pair.touching(&found), |r| Some(r.witness()));
+        let Some(at) = at else {
+            sides.found = Found::Apart(found);
+            return Ok(Err(sides));
+        };
+        let built = pair.answer_beside(found, region, budget, stop);
+        return Ok(Ok(sides.read(built, at)?));
     }
-    let on = if read.is_some() {
-        ALL_SIDES
-    } else if let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? {
-        on
-    } else {
+    let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? else {
         return Ok(Err(sides));
     };
     // Only the sides `sides_touch` leaves in may hold a rim stretch with a touch (a side left
@@ -258,10 +287,7 @@ pub(super) fn rim_stretch(
     // (row PF3007: run along a shared rim whose normals the cones cannot part, as a G1 or G2
     // join's, such pairs pay the search and then the survey as on main; a G2 round's rim on
     // its face about 2x main in pf1793, the slanted rods about 1.3x).
-    let some = match read {
-        Some(found) => found,
-        None => pair.rims_on(on, budget, stop)?,
-    };
+    let some = pair.rims_on(on, budget, stop)?;
     if some.as_ref().and_then(|f| pair.touching(f)).is_none() {
         if on == ALL_SIDES {
             sides.found = Found::Read(some);
@@ -280,11 +306,8 @@ pub(super) fn rim_stretch(
     let Some(found) = found else {
         return Ok(Ok(Err(at)));
     };
-    Ok(Ok(match pair.answer(found, budget, stop) {
-        Ok((t, owed)) => Ok((widened(t, sides.images.map(|i| i.map(|(_, d)| d))), owed)),
-        Err(Cut::Undecided) => Err(at),
-        Err(Cut::End(e)) => return Err(e),
-    }))
+    let built = pair.answer(found, budget, stop);
+    Ok(Ok(sides.read(built, at)?))
 }
 
 /// A closed-form surface over `e` as its exact NURBS image in the same uv
@@ -510,24 +533,10 @@ impl Pair<'_> {
         )
     }
 
+    /// The answer from the sides `found`, the region beside them decided here.
     fn answer(&self, found: Rims, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
         let region = self.region(&found, budget, stop)?;
         self.answer_beside(found, region, budget, stop)
-    }
-
-    /// The answer where the patches share a region beside `found`'s stretches, `None` where
-    /// they share none.
-    fn shared(
-        &self,
-        found: &Rims,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<(Traced, Owed)>, Cut> {
-        let Some(region) = self.region(found, budget, stop)? else {
-            return Ok(None);
-        };
-        self.answer_beside(found.clone(), Some(region), budget, stop)
-            .map(Some)
     }
 
     /// The answer from the sides `found` and the `region` read beside them.

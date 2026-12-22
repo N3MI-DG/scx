@@ -72,6 +72,8 @@ pub(super) struct Region<'s> {
     stretches: Vec<bool>,
     /// The middle of each of those, on both patches.
     pub(super) at: Vec<[Point2; 2]>,
+    /// The first of those, on the first patch.
+    witness: Point3,
 }
 
 impl<'s> Region<'s> {
@@ -101,15 +103,16 @@ impl<'s> Region<'s> {
             found.push(shared_at(s, e, x, tol, tol / size, own, budget, stop)?);
         }
         let at: Vec<_> = found.iter().copied().flatten().collect();
-        if at.is_empty() {
+        let Some(&[first, _]) = at.first() else {
             return Ok(None);
-        }
+        };
         let region = Self {
             s,
             e,
             tol: res.zone().mm(),
             stretches: found.iter().map(Option::is_some).collect(),
             at,
+            witness: sa.point(first),
         };
         if region.is_bounded(budget, stop)? {
             Ok(Some(region))
@@ -156,6 +159,12 @@ impl<'s> Region<'s> {
             }
         }
         Ok(true)
+    }
+
+    /// A point the patches share, on a side that bounds the region: where a pair known to share
+    /// one is refused when its answer cannot be built.
+    pub(super) const fn witness(&self) -> Point3 {
+        self.witness
     }
 
     /// Those of `stretches`, the ones given, that do not bound the region: curves of their own.
