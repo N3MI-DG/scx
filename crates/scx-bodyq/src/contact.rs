@@ -952,6 +952,29 @@ fn apart_along(ra: Ivl, rb: Ivl, n: Vec3) -> f64 {
     g / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND)
 }
 
+/// How far apart `a` and `b` are proved square to either of them at its middle: along a cell's
+/// normal there, and along the line between the boxes' middles less its part along a piece's
+/// tangent. Two parts beside each other across a narrow gap, but not face to face, overlap along
+/// the line between their middles, which runs mostly along them; square to them each one's range
+/// closes in second order. Zero where neither has such a direction.
+fn square_gap(a: &Part<'_>, b: &Part<'_>) -> f64 {
+    let d = b.bx().mid() - a.bx().mid();
+    let square = |p: &Part<'_>| match p {
+        Part::Node(_) => None,
+        Part::Cell(c) => c.face.surface().normal(c.uv.mid(), [Approach::Above; 2]),
+        Part::Piece(e) => {
+            let (c, t0, t1) = e.span?;
+            let [t] = c.jet::<1>(0.5 * (t0 + t1), Approach::Above).d;
+            let t = t.normalized()?.as_vec();
+            (d - t * d.dot(t)).normalized()
+        }
+    };
+    [a, b]
+        .into_iter()
+        .filter_map(|p| along_gap(a, b, square(p)?.as_vec()))
+        .fold(0.0, f64::max)
+}
+
 /// The line through the nearest pair found so far (the pin's `axis` of `pair_lower`), and how
 /// far each face reaches along it ([`face_reach`]), worked out once a face while the pair
 /// stands.
@@ -1728,6 +1751,8 @@ fn search<'a>(
     let mut seq = 0_u64;
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
     let mut aside = [false, false];
+    // the pairs the search starts from
+    let started = (tops_a.len() * tops_b.len()) as u64;
     let mut push = |heap: &mut BinaryHeap<Pair<'a>>,
                     aside: &mut [bool; 2],
                     pa: Part<'a>,
@@ -1741,7 +1766,9 @@ fn search<'a>(
         if lo >= best.upper {
             return;
         }
-        if lo <= enough {
+        // (a pair of cells cut from others is asked whatever its boxes say: the edges a part is
+        // set aside for find a crossing that cells only close on, two balls' by their seams)
+        if lo <= enough || seq >= started {
             for (i, (p, q)) in [(&pa, &pb), (&pb, &pa)].into_iter().enumerate() {
                 if let Part::Cell(c) = p
                     && no_inner_least(c, &q.bx())
@@ -1752,10 +1779,17 @@ fn search<'a>(
                     return;
                 }
             }
+        }
+        if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
             if lo < best.upper {
                 let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
                 lo = lo.max(along.unwrap_or(0.0));
+            }
+            // perf: at most two normals and four ranges, only for a pair no other bound parts.
+            // Walls a gap `g` apart part in cells of size `sqrt(g r)`, not `g`
+            if lo <= telling {
+                lo = lo.max(square_gap(&pa, &pb));
             }
         }
         heap.push(Pair {
