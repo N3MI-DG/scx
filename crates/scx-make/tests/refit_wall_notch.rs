@@ -266,10 +266,26 @@ fn a_notch_a_tenth_of_a_micron_under_the_wall_leaves_the_skin() {
 /// less the notch's: the subdivision keeps the wall.
 #[test]
 fn a_notch_across_a_seam_of_the_refit_wall_is_cut() {
+    cut_across_seams(&[WIDTH / 2.0, WIDTH - 1e-2]);
+}
+
+/// The same with the seam where the general search halved the shared region without end
+/// (PF6628): the notch's top bends about the wall by `3e-8 s (1 - s) (1 - 2 s)`, whose slope
+/// is zero along the line `s = 0.2113`, `0.1057` from the notch's start, and a seam just before
+/// it leaves that line of critical points at the piece's side. `0.1` took 10 s and `0.105`
+/// gave no answer in 60 s; the shared region is now asked for before the search.
+#[test]
+fn a_seam_beside_a_line_of_critical_points_is_cut() {
+    cut_across_seams(&[0.1, 0.105]);
+}
+
+/// Cuts the notch from the sheet whose wall has a seam at each of `seams` from the notch's
+/// start in turn, in both modes: Full clean, the uncut sheet's volume less the notch's.
+fn cut_across_seams(seams: &[f64]) {
     let y = notch_heights(MOVE, 0.0);
     let b = notch(y);
     let whole = 2.0 * HALF * mean(ARCH);
-    for along in [WIDTH / 2.0, WIDTH - 1e-2] {
+    for &along in seams {
         let a = sheet_with(&[T0 + along / (2.0 * HALF)]);
         assert_eq!(a.faces().len(), 7, "the wall is two faces");
         assert!(
