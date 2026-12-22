@@ -1802,21 +1802,11 @@ impl Grow<'_, '_> {
         let ahead = vel.dot(out) >= 0.0;
         // Back is against `out`: below `t` where `k` runs out, above it otherwise.
         if let Some(per) = k.domain().period() {
-            if ahead {
-                while tf >= t {
-                    tf -= per;
-                }
-                while tf < t - per {
-                    tf += per;
-                }
+            tf = if ahead {
+                from_on(tf, t - per, per)
             } else {
-                while tf <= t {
-                    tf += per;
-                }
-                while tf > t + per {
-                    tf -= per;
-                }
-            }
+                past(tf, t, per)
+            };
         }
         let Some(ce) = Extent1d::new(t.min(tf), t.max(tf)) else {
             return Ok(None);
@@ -2002,15 +1992,7 @@ impl Grow<'_, '_> {
             if self.mating.is_some() {
                 let eps = param_tol(old, interval, tol);
                 let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-                let into = |mut t: f64| {
-                    while t < interval.min() - eps {
-                        t += per;
-                    }
-                    while t >= interval.min() + per - eps {
-                        t -= per;
-                    }
-                    t
-                };
+                let into = |t: f64| from_on(t, interval.min() - eps, per);
                 let (a, b) = (into(t0), into(t1));
                 let inside = |t: f64| t <= interval.max() + eps;
                 if inside(a) && inside(b) && b > a {
@@ -2047,17 +2029,11 @@ impl Grow<'_, '_> {
         let t1 = match curve.domain().period() {
             Some(per) if closed => t0 + per,
             Some(per) => {
-                let mut t1 = curve
+                let t1 = curve
                     .invert_within(p1, None, self.work.budget, self.work.stop)?
                     .foot()
                     .at;
-                while t1 <= t0 {
-                    t1 += per;
-                }
-                while t1 > t0 + per {
-                    t1 -= per;
-                }
-                t1
+                past(t1, t0, per)
             }
             None => {
                 curve
@@ -2084,7 +2060,9 @@ impl Grow<'_, '_> {
     }
 
     /// The range of edge `e`'s old periodic curve (period `per`) from beside `p0` to beside `p1`,
-    /// both outward of its old range `was` or at its ends; a full turn or more is refused.
+    /// both outward of its old range `was` or at its ends; a full turn or more is refused, and
+    /// an edge whose range lies so many turns from zero that its parameter cannot hold a step of
+    /// the tolerance there is not taken ([`ExtendUnsupported::Curve`]).
     fn grown_round(
         &mut self,
         e: EdgeId,
@@ -2094,19 +2072,12 @@ impl Grow<'_, '_> {
         [p0, p1]: [Point3; 2],
     ) -> Result<Extent1d, LocalError> {
         let eps = param_tol(old, was, self.work.tol);
-        let (mut t0, mut t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-        while t0 > was.min() + eps {
-            t0 -= per;
+        if !holds_step(was, eps) {
+            return Err(ExtendUnsupported::Curve(e).into());
         }
-        while t0 + per <= was.min() + eps {
-            t0 += per;
-        }
-        while t1 < was.max() - eps {
-            t1 += per;
-        }
-        while t1 - per >= was.max() - eps {
-            t1 -= per;
-        }
+        let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
+        let t0 = past(t0, was.min() + eps - per, per);
+        let t1 = from_on(t1, was.max() - eps, per);
         if t1 - t0 >= per - eps {
             return Err(ExtendRefusal::Wraps(e).into());
         }
@@ -2115,6 +2086,24 @@ impl Grow<'_, '_> {
             _ => Err(ExtendRefusal::Flips(e).into()),
         }
     }
+}
+
+/// `t` moved by whole periods `per` into `[from, from + per)`, in one step however far off it
+/// is; `t` itself, bit for bit, where it lies there.
+fn from_on(t: f64, from: f64, per: f64) -> f64 {
+    t - per * ((t - from) / per).floor()
+}
+
+/// `t` moved by whole periods `per` into `(from, from + per]`, as [`from_on`].
+fn past(t: f64, from: f64, per: f64) -> f64 {
+    t - per * (((t - from) / per).ceil() - 1.0)
+}
+
+/// Whether the parameters at both ends of `over` tell a step of `eps` apart.
+fn holds_step(over: &Extent1d, eps: f64) -> bool {
+    [over.min(), over.max()]
+        .iter()
+        .all(|t| t + eps > *t && t - eps < *t)
 }
 
 /// `tol` as a step of `curve`'s parameter at the start of `over`.
@@ -3954,6 +3943,25 @@ mod tests {
     use scx_ssi::analytic::{Contact, IntersectionCurve};
 
     use super::*;
+
+    /// Row `PF6607`: a parameter any number of turns off is brought back in one step (turn by
+    /// turn, 1e17 less a period of 1 is 1e17 again), one in place is left bit for bit, and a
+    /// range out there no longer holds a small step.
+    #[test]
+    fn a_parameter_many_turns_off_is_brought_back_in_one_step() {
+        for t in [0.25, 1.25, -7.75, 3.0e9 + 0.25, -3.0e9 + 0.25] {
+            assert_eq!(from_on(t, 0.0, 1.0), 0.25);
+            assert_eq!(past(t, 0.0, 1.0), 0.25);
+        }
+        assert_eq!((from_on(2.0, 1.0, 1.0), past(2.0, 1.0, 1.0)), (1.0, 2.0));
+        assert_eq!(from_on(0.1 + 0.2, 0.0, 1.0), 0.1 + 0.2);
+        for t in [1.0e17, -1.0e17, 1.0e300] {
+            assert!((0.0..1.0).contains(&from_on(t, 0.0, 1.0)), "{t}");
+        }
+        let at = |t: f64| Extent1d::new(t, t + 64.0).unwrap();
+        assert!(holds_step(&at(0.0), 1e-7) && holds_step(&at(-1.0e6), 1e-7));
+        assert!(!holds_step(&at(1.0e17), 1e-7) && !holds_step(&at(-1.0e17), 1e-7));
+    }
 
     /// Row `PF1492`: the mate takes the section piece nearest the edge's middle by the piece
     /// itself. A line piece far along its line (10 to 20) whose line runs through the middle

@@ -708,6 +708,92 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
     }
 }
 
+/// A sphere's octant and a quarter cone from its apex, both sides that meet at the pole or the
+/// apex picked: each turns out by `d` across its middle and the point they meet in stays. The
+/// parallel between them grows at both ends. The areas are the closed forms over the new turn.
+#[test]
+fn two_picked_edges_meeting_at_a_pole_or_an_apex_turn_apart() {
+    let grown = |b: &Brep, picks: [[f64; 3]; 2], d: f64, want: f64, tip: [f64; 3]| {
+        let picks = picks.map(|p| edge_through(b, p));
+        let out = run(b, &picks, d, Continuation::Natural)
+            .unwrap_or_else(|err| panic!("{d}: {err}"))
+            .body;
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
+        assert_eq!(counts(&out), counts(b), "{d}");
+        assert!(has_vertex(&out, tip), "{d}");
+        assert_eq!(class(&out), Class::Sheet);
+    };
+    let q = PI / 2.0;
+    let r = 4.0;
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let b = patch(&sphere, [0.0, q], [0.0, q]);
+    let (c, s) = (r * fmath::cos(0.7), r * fmath::sin(0.7));
+    for d in [1.0, 4.0] {
+        let want = (q + 2.0 * d / (r * fmath::cos(PI / 4.0))) * r * r;
+        grown(&b, [[c, 0.0, s], [0.0, c, s]], d, want, [0.0, 0.0, r]);
+    }
+    let a = PI / 6.0;
+    let k = fmath::tan(a);
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, q], [-10.0 / k, 0.0]);
+    for d in [2.0, 10.0] {
+        let want = (q + 2.0 * d / 5.0) / 2.0 * 100.0 / fmath::sin(a);
+        let at = [[4.0, 0.0, -6.0 / k], [0.0, 4.0, -6.0 / k]];
+        grown(&b, at, d, want, [0.0, 0.0, -10.0 / k]);
+    }
+}
+
+/// Quarter patches of a cone and a sphere that lie across the seam of their parallels'
+/// parameter, on either side of the surface, each ruling or meridian turned in turn: the
+/// parallels, one run with its curve and one against it, grow over the seam by the turn.
+#[test]
+fn a_parallel_across_its_seam_grows_its_own_way_round() {
+    let q = PI / 2.0;
+    let a = PI / 6.0;
+    let k = fmath::tan(a);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, sense).unwrap());
+        let ball = Surface::Sphere(Sphere::new(plain(), mm(4.0), sense).unwrap());
+        for lon in [-q / 2.0, 0.0, 3.5 * q] {
+            for (end, d) in [(0.0, 3.0), (q, 3.0), (0.0, 20.0), (q, 20.0)] {
+                let what = format!("{sense:?} {lon} {end} {d}");
+                let turned = |ring: f64, z: f64, by: f64| {
+                    let at = lon + end + if end == 0.0 { -by } else { by };
+                    [ring * fmath::cos(at), ring * fmath::sin(at), z]
+                };
+                let check = |b: &Brep, ring: f64, z: f64, by: f64, want: f64| {
+                    let e = edge_through(b, turned(ring, z, 0.0));
+                    let out = natural(b, e, d);
+                    let got = total_area(&out);
+                    assert!(rel(got, want) < 1e-12, "{what}: {got} {want}");
+                    edge_through(&out, turned(ring, z, by));
+                    assert_eq!(counts(&out), counts(b), "{what}");
+                    assert_eq!(class(&out), Class::Sheet, "{what}");
+                };
+                let rad = |v: f64| 10.0 + k * v;
+                let by = d / rad(5.0);
+                let want = (q + by) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
+                let b = patch(&cone, [lon, lon + q], [0.0, 10.0]);
+                check(&b, rad(4.0), 4.0, by, want);
+                let by = 0.5 * d / (4.0 * fmath::cos(PI / 6.0));
+                let b = patch(&ball, [lon, lon + q], [0.0, PI / 3.0]);
+                let want = (q + by) * 16.0 * fmath::sin(PI / 3.0);
+                let e = edge_through(
+                    &b,
+                    turned(4.0 * fmath::cos(0.4), 4.0 * fmath::sin(0.4), 0.0),
+                );
+                let out = natural(&b, e, 0.5 * d);
+                assert!(rel(total_area(&out), want) < 1e-12, "{what}: sphere");
+                edge_through(
+                    &out,
+                    turned(4.0 * fmath::cos(0.4), 4.0 * fmath::sin(0.4), by),
+                );
+            }
+        }
+    }
+}
+
 /// A steep meridian and a flat cone's ruling turned nearly half a turn point back against
 /// where they ran, and still run from the same end: the areas are the closed forms above.
 #[test]
