@@ -98,13 +98,18 @@ fn translates(rows: &[Vec<H>]) -> bool {
             && row.iter().zip(first).all(|(&hij, &h0j)| {
                 let (wij, w0j) = (hij[3], h0j[3]);
                 cross_diff(wij, w00, wi0, w0j).sign() == 0
-                    && (0..3).all(|k| {
-                        let moved =
-                            product4(hij[k], w0j, wi0, w00).sub(&product4(h0j[k], wij, wi0, w00));
-                        let by =
-                            product4(hi0[k], wij, w0j, w00).sub(&product4(h00[k], wij, w0j, wi0));
-                        moved.sub(&by).sign() == 0
-                    })
+                    && hij
+                        .into_iter()
+                        .zip(h0j)
+                        .zip(hi0.into_iter().zip(h00))
+                        .take(3)
+                        .all(|((pij, p0j), (pi0, p00))| {
+                            let moved =
+                                product4(pij, w0j, wi0, w00).sub(&product4(p0j, wij, wi0, w00));
+                            let by =
+                                product4(pi0, wij, w0j, w00).sub(&product4(p00, wij, w0j, wi0));
+                            moved.sub(&by).sign() == 0
+                        })
             })
     })
 }
@@ -136,7 +141,8 @@ fn square_to_their_translation(rows: &[Vec<H>]) -> bool {
 
 /// The point of `h` less that of `h0`, times both weights, exactly (the pin's `from_first`).
 fn from(h0: H, h: H) -> [Expansion; 3] {
-    [0, 1, 2].map(|k| cross_diff(h0[3], h[k], h[3], h0[k]))
+    let ([x0, y0, z0, w0], [x, y, z, w]) = (h0, h);
+    [(x, x0), (y, y0), (z, z0)].map(|(a, a0)| cross_diff(w0, a, w, a0))
 }
 
 #[cfg(test)]

@@ -33,20 +33,21 @@
 //!   plane square to the axis where the tube's tangent is steep (`|cos w| ≥ 1/√2`), else the
 //!   coaxial cylinder through it, so the wall always crosses the meridians at 45° or more.
 //!
-//! - a ruling of a cone or a meridian of a torus or sphere: the curve turned about the axis so that
-//!   the length across at the edge's middle, along the parallel there, is `by` (the pin's
-//!   `one_face`, which extends the surface's box by `extended_by_distance`, measured at the
-//!   side's middle); its wall the plane through the axis and the new curve.
+//! - a ruling of a cone or a meridian of a torus or sphere, on a face of a sheet of several: the
+//!   curve turned about the axis so that the length across at the edge's middle, along the
+//!   parallel there, is `by` (the pin's side extension, measured at the side's middle); its wall
+//!   the plane through the axis and the new curve. No curve at one distance from it is of its
+//!   kind, so on a sheet of that one face it moves to its geodesic offset instead ([`curved`]).
 //!
 //! Each but the offset is exact, and each but the last two is the curve at a constant
-//! geodesic distance from the edge (the surface's symmetry carries one to the other); a
-//! cone's ruling and a torus's or sphere's meridian have none, and move as the pin's box
-//! does. A circle
+//! geodesic distance from the edge (the surface's symmetry carries one to the other). A circle
 //! off a cone's or torus's axis has no closed-form curve at a distance and is unsupported,
 //! as are NURBS faces of several faces, holes or picked edges.
 //!
 //! A sheet of **one NURBS face** that is its surface's whole box, one edge picked along a
-//! side of it, grows as the pin's `one_face` / `surface_grown` grows it: the
+//! side of it past which one step of the surface is one distance all along
+//! ([`scx_surface::distance_is_uniform`]: its rows across are one row moved square to itself),
+//! grows as the pin's `one_face` / `surface_grown` grows it: the
 //! surface continued past that side by [`scx_surface::extend_by_distance`] (the length across
 //! the side's middle is `by`, to `1e-9 by`), the picked edge moved to the new side and the
 //! edges along the two sides beside it run on along their iso curves. The box sides are read
@@ -54,8 +55,9 @@
 //! Tangent and Curvature are the pin's mirror constructions, which start at the net's end:
 //! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, more than one
 //! picked edge is not grown. A one-face NURBS sheet trimmed within its surface (holes, not its
-//! surface's whole box, or the edge along no one side of it) grows its trim within the
-//! surface instead, the surface continued past the sides of its box the new trim crosses
+//! surface's whole box, or the edge along no one side of it), and one whose rows across the side
+//! differ (a loft's end: solidcore#33017), grows its trim within the
+//! surface instead, every point of the new edge the distance from the old one, the surface continued past the sides of its box the new trim crosses
 //! (the pin's `extend_trim_on_surface`, [`curved`]).
 //!
 //! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
