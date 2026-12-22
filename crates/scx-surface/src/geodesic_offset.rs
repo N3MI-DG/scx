@@ -776,9 +776,6 @@ pub fn spans_period(side: Extent1d, period: f64) -> bool {
 /// direction there, and the length it ran where it stopped at a side of the box.
 type Ran = (Point2, (f64, f64), Option<f64>);
 
-/// A geodesic's end and its parameter direction there ([`Shoot::integrate`]).
-type Reached = (Point2, (f64, f64));
-
 /// A state's step: `None` where one of its stages lies outside the box.
 type Stepped = Result<Option<[f64; 4]>, GeodesicOffsetError>;
 
@@ -1113,28 +1110,22 @@ impl Shoot<'_> {
 
     /// The end of the geodesic of length `distance` from state `start` in `steps` steps of the
     /// classical Runge-Kutta rule, more where the parameter lines bend ([`BENDS`]), and its
-    /// parameter direction there. `None` where these steps leave the box within two of them of
-    /// the end: what a count is off by is far less than a step of it, so the geodesic may still
-    /// stay, near where a net's parameter runs out (at 0.9999 of the way 16 steps end past it),
-    /// and more steps tell. Refused where they leave with more than that to go.
+    /// parameter direction there; refused where it leaves the box.
     fn integrate(
         &self,
         start: [f64; 4],
         steps: usize,
-    ) -> Result<Option<Reached>, GeodesicOffsetError> {
+    ) -> Result<(Point2, (f64, f64)), GeodesicOffsetError> {
         let (end, along, stopped) = self.integrate_over(start, steps, self.distance)?;
-        #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
-        let step = self.distance / steps as f64;
-        match stopped {
-            None => Ok(Some((end, along))),
-            Some(ran) if self.distance - ran <= 2.0 * step => Ok(None),
-            Some(_) => Err(GeodesicOffsetError::LeavesSurface),
+        if stopped.is_some() {
+            return Err(GeodesicOffsetError::LeavesSurface);
         }
+        Ok((end, along))
     }
 
     /// [`Shoot::integrate`] for a geodesic of length `distance`, stopped where it leaves the
-    /// box across a side that is not a periodic seam: its end there (an offset's geodesic, at
-    /// the last state before the step that leaves), its direction, and the length it ran where it stopped there (`None` where it
+    /// box across a side that is not a periodic seam (a geodesic from a point only): its end
+    /// there, its direction, and the length it ran where it stopped there (`None` where it
     /// ran all of `distance`). The length run is added up step by step (the pin's
     /// `Shoot::integrate_over`).
     fn integrate_over(
@@ -1144,7 +1135,6 @@ impl Shoot<'_> {
         distance: f64,
     ) -> Result<Ran, GeodesicOffsetError> {
         let leaves = || GeodesicOffsetError::LeavesSurface;
-        let short = |[u, v, a, b]: [f64; 4], ran: f64| (Point2::new(u, v), (a, b), Some(ran));
         #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
         let h = distance / steps as f64;
         // A step across a break (where the surface's second derivatives jump, as at a
@@ -1182,7 +1172,7 @@ impl Shoot<'_> {
             // the box's side, or a break before it
             let (next, out) = match self.step(s, k1, hh)? {
                 Some(next) => (next, false),
-                None if !self.stops_at_sides() => return Ok(short(s, ran)),
+                None if !self.stops_at_sides() => return Err(leaves()),
                 None => {
                     let [u, v, a, b] = s;
                     let mut next = [u + hh * a, v + hh * b, a, b];
@@ -1205,13 +1195,7 @@ impl Shoot<'_> {
                 // where the step meets the break: Newton's rule on the parameter along the
                 // geodesic, its rate the state's own (du/ds, dv/ds)
                 let mut cut = (f * hh).min(left);
-                let Some(mut part) = self.step(s, k1, cut)? else {
-                    return if self.stops_at_sides() {
-                        Err(leaves())
-                    } else {
-                        Ok(short(s, ran))
-                    };
-                };
+                let mut part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 for _ in 0..NEWTON_CUTS {
                     let (Some(x), Some(rate)) = (part.get(axis), part.get(axis + 2)) else {
                         break;
@@ -1247,11 +1231,11 @@ impl Shoot<'_> {
             return Err(GeodesicOffsetError::NotSettled);
         }
         let [u, v, a, b] = s;
-        match self.inside(Point2::new(u, v)) {
-            Some(end) => Ok((end, (a, b), None)),
-            None if self.stops_at_sides() => Err(leaves()),
-            None => Ok(short(s, ran)),
-        }
+        Ok((
+            self.inside(Point2::new(u, v)).ok_or_else(leaves)?,
+            (a, b),
+            None,
+        ))
     }
 
     /// [`Shoot::integrate_over`]'s result for a geodesic stopped at state `s` on a side of
@@ -1411,20 +1395,14 @@ impl Shoot<'_> {
     ) -> Result<(Point3, Vec3), GeodesicOffsetError> {
         let start = self.leaving_along(foot, d, w)?;
         let mut steps = FIRST_STEPS;
-        let mut last = match self.integrate(start, steps)? {
-            Some((end, _)) => Some(self.derivs(end, (0.0, 0.0))?.p),
-            None => None,
-        };
+        let mut last = self.derivs(self.integrate(start, steps)?.0, (0.0, 0.0))?.p;
         while steps < MAX_STEPS {
             steps *= 2;
-            let Some((end, (a, b))) = self.integrate(start, steps)? else {
-                last = None;
-                continue;
-            };
+            let (end, (a, b)) = self.integrate(start, steps)?;
             // read on the pieces the geodesic arrives from
             let d = self.derivs(end, (-a, -b))?;
             let next = d.p;
-            if last.is_some_and(|last| next.distance(last) <= self.settle) {
+            if next.distance(last) <= self.settle {
                 let n: Vec3 =
                     d.su.cross(d.sv)
                         .normalized()
@@ -1440,13 +1418,9 @@ impl Shoot<'_> {
                 .into();
                 return Ok((next, carried));
             }
-            last = Some(next);
+            last = next;
         }
-        Err(if last.is_some() {
-            GeodesicOffsetError::NotSettled
-        } else {
-            GeodesicOffsetError::LeavesSurface
-        })
+        Err(GeodesicOffsetError::NotSettled)
     }
 }
 

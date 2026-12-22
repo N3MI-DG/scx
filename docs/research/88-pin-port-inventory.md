@@ -147375,7 +147375,7 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):
   `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
-  stations, to the geodesics' tolerance: less than it by more than that builds, tested at 0.999 of it (0.9999 is refused, so the last ten-thousandth is not all reached). It is measured, as the geodesics are. Where the moved edge has
+  stations, to the geodesics' tolerance: less than it by more than that builds, tested at 0.999 of it. From 0.9997 on it is refused as `TooFar`, with no distance named (PF6935: the box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, and the settled geodesics of the offset leave it by 1e-7 to 2e-5 mm). It is measured, as the geodesics are. Where the moved edge has
   room and an edge beside it runs out before it is carried on to meet it, `ExtendRefusal::NeighbourEnds` names that edge
   and no distance.
   **The limit belongs to the parametrisation, not to the shape:** a conic's parameter reaches its infinity where its
