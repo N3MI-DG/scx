@@ -765,7 +765,7 @@ impl Draft {
             }
             (Some(w), _) => {
                 return Err(at(&format!(
-                    "expect {w}: match, ahead, known, truth V tol T bug SLUG or refused NAME bug SLUG"
+                    "expect {w}: match, ahead, known or truth V tol T bug SLUG, or refused NAME bug SLUG"
                 )));
             }
             (None, _) => return Err(at("no expect line")),
