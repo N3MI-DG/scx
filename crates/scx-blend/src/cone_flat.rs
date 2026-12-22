@@ -88,9 +88,9 @@ struct Rim {
     ask: usize,
 }
 
-/// A flat that cuts the cone, its outline there asked.
+/// A flat that cuts the cone, its outline there asked: all the faces on one plane, which another
+/// feature may have cut apart.
 struct Flat {
-    face: FaceId,
     /// Its unit normal out of the body and its distance from [`Rim::centre`] along it.
     out: Vec3,
     far: f64,
@@ -180,7 +180,7 @@ fn plan(
     // each other face of the asked edges, with the edges and their ask
     let mut beside: Vec<(FaceId, Vec<EdgeId>, usize)> = Vec::new();
     for (k, a) in asks.iter().enumerate() {
-        if !matches!((&a.size, a.section), (Size::Radius(r), Section::Circle) if r.mm() > 0.0 && r.is_finite())
+        if !matches!((&a.size, a.section), (Size::Radius(r), Section::Circle) if r.mm() > 0.0 && r.mm().is_finite())
         {
             return Ok(None);
         }
@@ -277,14 +277,21 @@ fn plan(
                 return Ok(None);
             }
         } else {
-            flats.push(Flat {
-                face,
-                out,
-                far: (at - origin).dot(out),
-                edges,
-                round,
-                ask,
-            });
+            let far = (at - origin).dot(out);
+            let one = |f: &&mut Flat| {
+                (f.out - out).length() * cone.radius().mm() <= zone && (f.far - far).abs() <= zone
+            };
+            match flats.iter_mut().find(one) {
+                Some(f) if f.ask == ask => f.edges.extend(edges),
+                Some(_) => return Ok(None),
+                None => flats.push(Flat {
+                    out,
+                    far,
+                    edges,
+                    round,
+                    ask,
+                }),
+            }
         }
     }
     let Some(rim) = rim else {
@@ -528,17 +535,16 @@ pub(crate) fn first(
     let Some((rim, flats)) = planned.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
-    // the regions, the rim's first, each with the edges it rounds, its ask and the faces it
-    // may change: its own two and those its edges end on
-    let mut regions = vec![(rim_region(&rim, 0, cx)?, &rim.edges, rim.ask, rim.top)];
+    // the regions, the rim's first, each with the edges it rounds and its ask
+    let mut regions = vec![(rim_region(&rim, 0, cx)?, &rim.edges, rim.ask)];
     for (k, f) in flats.iter().enumerate() {
         let region = outline_region(body, &rim, f, k + 1, cx)?;
-        regions.push((region, &f.0.edges, f.0.ask, f.0.face));
+        regions.push((region, &f.0.edges, f.0.ask));
     }
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
     let mut work = budget.used();
-    for (chain, (region, edges, _, face)) in regions.iter().enumerate() {
+    for (chain, (region, edges, _)) in regions.iter().enumerate() {
         let facts = contacts(&region.body, region.round, &at, cx)?;
         let cut =
             boolean_given(&at, &region.body, BooleanOp::Subtract, &facts, cx).map_err(|e| {
@@ -560,7 +566,7 @@ pub(crate) fn first(
         };
         // of the region's faces only its round is left on the body, and the body's faces it
         // changed are the edges' own and those they end on
-        if let Some(face) = strayed(body, &rim, edges, *face, &next) {
+        if let Some(face) = strayed(body, &rim, edges, &next) {
             return Err(InsertError::Unrolled {
                 overflow: Box::new(Overflow::Crosses {
                     chain,
@@ -576,7 +582,7 @@ pub(crate) fn first(
     }
     let changes = changes.unwrap_or_default();
     let mut made = Vec::new();
-    for (chain, (region, edges, ask, _)) in regions.iter().enumerate() {
+    for (chain, (region, edges, ask)) in regions.iter().enumerate() {
         for &edge in *edges {
             let mut any = false;
             for (face, os) in &changes.faces.created {
@@ -640,13 +646,7 @@ fn runs_beside(body: &Brep, at: &Brep, edge: EdgeId, face: FaceId) -> bool {
 
 /// A face of `body` that `changes` changed though it is neither a face of `edges` nor one at
 /// their ends, or the cone where a region left a face of its own beside its round.
-fn strayed(
-    body: &Brep,
-    rim: &Rim,
-    edges: &[EdgeId],
-    own: FaceId,
-    changes: &Changes,
-) -> Option<FaceId> {
+fn strayed(body: &Brep, rim: &Rim, edges: &[EdgeId], changes: &Changes) -> Option<FaceId> {
     if changes
         .faces
         .created
@@ -655,7 +655,7 @@ fn strayed(
     {
         return Some(rim.wall);
     }
-    let mut may = vec![rim.wall, rim.top, own];
+    let mut may = vec![rim.wall, rim.top];
     for e in edges.iter().chain(&rim.edges) {
         let Some(edge) = body.edge(*e) else { continue };
         for v in [edge.start(), edge.end()] {
