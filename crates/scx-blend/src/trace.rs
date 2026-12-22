@@ -1775,7 +1775,11 @@ fn trace_links(
     };
     // the joints joined across a sharp side edge: the first link, its end there, the second,
     // its end there, and the vertex
+    // (the link whose rail crosses the side edge first, [`second_crosses`])
     let mut cuts: Vec<(usize, usize, usize, usize, VertexId)> = Vec::new();
+    // per link, the ends traced again past their joint to the section the link across ends on
+    // (row PF6129)
+    let mut run_past = vec![[false; 2]; runs.len()];
     for k in 0..pairs {
         let next = (k + 1) % n;
         let (Some(a), Some(b), Some(la), Some(lb)) =
@@ -1804,7 +1808,23 @@ fn trace_links(
         // edges differ by the side faces' angle on their other faces: the Join is the first
         // link's section, and the second's rails end where they cross its plane
         if chain.across_at(v) {
-            cuts.push((k, ea, next, eb, v));
+            // row PF6129: where the second link's rail is the one that crosses the side edge
+            // short of the joint, the section is the second's there, and the first link runs
+            // on past the joint to it
+            if second_crosses(body, (a, ea), (b, eb), v)? {
+                // perf: a second trace of the first link, only at such a joint
+                if let (Some((_, _, _, _, on, _)), Some(slot), Some(past)) = (
+                    asked.get(k),
+                    again.get_mut(k),
+                    run_past.get_mut(k).and_then(|p| p.get_mut(ea)),
+                ) {
+                    slot.get_or_insert(*on);
+                    *past = true;
+                }
+                cuts.push((next, eb, k, ea, v));
+            } else {
+                cuts.push((k, ea, next, eb, v));
+            }
             continue;
         }
         let mut moved = None;
@@ -1990,15 +2010,17 @@ fn trace_links(
             }
         }
     }
-    for ((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr) in runs
+    for (((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr), past) in runs
         .iter_mut()
         .zip(again)
         .zip(asked)
         .zip(spined)
         .zip(crossed)
+        .zip(run_past)
     {
         if let Some(on) = on {
-            let across = across_of_edge(r.edge(), joins);
+            let [a0, a1] = across_of_edge(r.edge(), joins);
+            let across = [a0 || past[0], a1 || past[1]];
             // the route its first trace chose stands (row PF3165): the moved ends were read
             // on that run's spine
             let ask = LinkAsk {
@@ -2047,6 +2069,7 @@ fn trace_links(
             }
             continue;
         }
+        // `first` is the link whose rail crosses the side edge (row PF6129)
         let frame = join_plane(body, runs.get(first), fe, v)?;
         // the pin's `make_join_topology`: on the side with the side edge between the links,
         // the Join section ends where the first link's rail crosses that edge
@@ -2193,6 +2216,37 @@ fn leans_toward(body: &Brep, x: EdgeId, b: EdgeId, v: VertexId, size: f64) -> bo
         return false;
     };
     seam.dot(across) * size > body.resolution().zone().mm()
+}
+
+/// Row PF6129: whether, at the joint `v` across a sharp side edge, the rail that crosses the
+/// side edge short of the joint is the second link's, not the first's: the side edge leans
+/// over the second link's own run, and its rail stands past the first link's plane through
+/// the vertex into that run by more than the tolerance it was traced to. The first link ends
+/// at its vertex, short of the crossing, and the plane through the vertex cuts no part of the
+/// second link's run. The pin's `make_join_topology` has one vertex on the side edge where
+/// the ball touches it (`SM_FV_RAIL_X_EDGEUSE`), whichever link's run that is in: both links
+/// end on the section there. Not where the links' cones meet on their common conic
+/// ([`cones_plane`]).
+///
+/// # Errors
+///
+/// As [`join_plane`] and [`curve_of`].
+fn second_crosses(
+    body: &Brep,
+    (a, ea): (&Run, usize),
+    (b, eb): (&Run, usize),
+    v: VertexId,
+) -> Result<bool, TraceError> {
+    let frame = join_plane(body, Some(a), ea, v)?;
+    if a.side_crossing(ea, frame).is_some() {
+        return Ok(false);
+    }
+    let Some(t) = b.side_crossing(eb, frame) else {
+        return Ok(false);
+    };
+    // short of the second link's own vertex, not past it where its run went on
+    let (_, [lo, hi]) = curve_of(body, b.edge())?;
+    Ok(lo < t && t < hi && cones_plane(body, Some(a), ea, Some(b), eb, v).is_none())
 }
 
 /// The plane of the Join section at `v` (row `PF1613`, the pin's
