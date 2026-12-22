@@ -148376,8 +148376,22 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
 - #34991. `loft_rails_to_point` takes `sections`, one or more, where it took one. Without rails, a loft through sections on to a point was built
   already, and refused where the point is not past the last one (`ApexNotAhead`); the pin's cases for it pass unchanged.
 - Not ported: `loft_row_params`, the pin's spacing of the sections by the mean of their walls' starts. scx keeps the chord lengths its plain
-  lofts have. They give the pin's cones and pyramids, and a cut in a drawn curve moves nothing either. Off a common cone the two may space the
-  sections differently, so the walls between them may differ from the pin's; that was not measured.
+  lofts have. On one cone or pyramid the two agree, and a cut in a drawn curve moves neither. Elsewhere, both run (release, pin 6fc7c8262c with
+  the app's fixes; volumes in mm3):
+
+  | sections, then the point | truth | pin | scx |
+  |---|---|---|---|
+  | squares of a dome of radius 30 at z 0, 24; 30 | 72000 | 103500, 73.5 wide on a base 60 wide | 67895, 60 wide |
+  | the same dome at z 0, 15, 26; 30 | 72000 | 64490, up to 5.0 off it | 71860, up to 0.94 off it, at the tip |
+  | squares of half side 15, 10 at z 0, 20; 30 | none | 17775, 31.25 wide on a base 30 wide | 16126, 30 wide |
+  | circles of a ball of radius 30 at z 0, 24; 30, each whole | 56549 | 55149 | 54225 |
+  | the same circles, each in two halves | 56549 | 81289 | the same body as whole |
+  | squares of half side 10, 6, the second 12 aside at z 8; (20, 0, 30) | none | 2887.536 | 2887.575, walls 0.004 apart |
+  | squares of half side 20, 6 at z 0, 2; 40 | none | 274851, walls through its axis, out to 58.8 | refused, `BackThroughEnd` |
+
+  So the pin's rule is not ported: docs/12 `loft-to-point-spaced-by-centres`. The app gives the pin a full circle as one piece, whose one start
+  is a point of its rim, so its circles are spaced by chords of the wall after all.
+
 - #36339, the pin's own loft (three slanted sections in space along three straight rails; 2126.425 before the pin's change, 3/4 of two triangles
   = 2123.2416 after): scx has always built the second. It skins the sections first and adds a station only where a rail is not held, and that
   skin holds these rails, so no station is warped. `three_rails_to_one_point_through_slanted_sections_give_flat_walls` pins it in three orders.

@@ -44068,7 +44068,7 @@ solidcore::sweep::bounds::derived	solidcore-sweep	sweep/bounds.rs	649	13	make	un
 solidcore::sweep::bounds::Net2::of	solidcore-sweep	sweep/bounds.rs	667	35	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore::sweep::bounds::Net2::over	solidcore-sweep	sweep/bounds.rs	706	26	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore::sweep::bounds::above_chord	solidcore-sweep	sweep/bounds.rs	739	5	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
-solidcore::sweep::loft_sections::loft_row_params	solidcore-sweep	sweep/loft_sections.rs	170	38	make	replaced	scx_make::loft::slab::skinned	JUDGED	PI-ledger	PF6992 (#34991): scx keeps its plain lofts' chord lengths for a loft to a point; the pin's cases pass on them
+solidcore::sweep::loft_sections::loft_row_params	solidcore-sweep	sweep/loft_sections.rs	170	38	make	replaced	scx_make::loft::slab::skinned	JUDGED	PI-ledger	PF6992 (#34991): scx keeps its plain lofts' chord lengths for a loft to a point; measured, they keep nearer the shape the sections came from (docs/12 loft-to-point-spaced-by-centres)
 solidcore::sweep::skin_flat_walls::flat_walls_one_by_one	solidcore-sweep	sweep/skin_flat_walls.rs	101	16	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore::sweep::skin_flat_walls::wall_plane	solidcore-sweep	sweep/skin_flat_walls.rs	120	6	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore::sweep::skin_flat_walls::replace_wall	solidcore-sweep	sweep/skin_flat_walls.rs	129	6	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
@@ -44163,7 +44163,7 @@ solidcore_ops::surface_cvs::relief::cut	solidcore-ops	surface_cvs/relief.rs	230	
 solidcore_ops::surface_cvs::relief::cut_out	solidcore-ops	surface_cvs/relief.rs	275	20	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_ops::surface_cvs::relief::raise	solidcore-ops	surface_cvs/relief.rs	305	54	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_ops::surface_cvs::Edit::in_loop_order	solidcore-ops	surface_cvs.rs	1105	6	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
-solidcore_ops::sweep::loft_row_params	solidcore-ops	sweep.rs	3537	16	ops	replaced	scx_make::loft::slab::skinned	JUDGED	PI-ledger	PF6992 (#34991): scx keeps its plain lofts' chord lengths for a loft to a point; the pin's cases pass on them
+solidcore_ops::sweep::loft_row_params	solidcore-ops	sweep.rs	3537	16	ops	replaced	scx_make::loft::slab::skinned	JUDGED	PI-ledger	PF6992 (#34991): scx keeps its plain lofts' chord lengths for a loft to a point; measured, they keep nearer the shape the sections came from (docs/12 loft-to-point-spaced-by-centres)
 solidcore_ops::swept_volume::swept_from_cut	solidcore-ops	swept_volume.rs	87	37	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_ops::swept_volume::sweep_curve	solidcore-ops	swept_volume.rs	296	14	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_ops::swept_volume::cut_at_traced	solidcore-ops	swept_volume.rs	350	55	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)

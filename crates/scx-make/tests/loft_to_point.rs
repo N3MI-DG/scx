@@ -571,3 +571,30 @@ fn a_cut_in_a_drawn_curve_does_not_move_the_loft_to_a_point() {
     assert_near(b.area, a.area, 1e-9, "area");
     assert!(a.centroid().unwrap().distance(b.centroid().unwrap()) < 1e-7);
 }
+
+/// Sections up a dome loft into about that dome, however they are drawn. The dome of radius 30
+/// whose level cuts are squares of half side `sqrt(900 - z^2)` holds `4 (2/3) 30^3 = 72000`; the
+/// loft through its cuts at 0, 15 and 26 is within half a percent of it. One through circles of
+/// a ball is the same drawn whole or in two halves. The pin spaces the sections by their centres'
+/// distances: 64490 for the squares, and 55149 or 81289 for the circles, whole or in halves.
+#[test]
+fn sections_up_a_dome_loft_into_it_however_they_are_drawn() {
+    let r = |z: f64| (900.0 - z * z).sqrt();
+    let squares = [0.0, 15.0, 26.0].map(|z| Section::new(level(z), square(r(z))));
+    let v = measure(&to_point_valid(&squares, [0.0, 0.0, 30.0]).body).volume;
+    assert_near(v, 72000.0, 5e-3, "the dome of squares");
+
+    let halves = |r: f64| {
+        let (a, b) = (Point2::new(r, 0.0), Point2::new(-r, 0.0));
+        let o = Point2::new(0.0, 0.0);
+        vec![
+            Segment::arc(o, a, b, Sense::Forward),
+            Segment::arc(o, b, a, Sense::Forward),
+        ]
+    };
+    let whole = [0.0, 24.0].map(|z| Section::new(level(z), disk(r(z))));
+    let cut = [0.0, 24.0].map(|z| Section::new(level(z), halves(r(z))));
+    let [a, b] = [whole, cut].map(|s| measure(&to_point_valid(&s, [0.0, 0.0, 30.0]).body).volume);
+    assert_near(b, a, 1e-9, "circles whole and in halves");
+    assert!(a < PI * 900.0 * 30.0, "inside the cylinder round them: {a}");
+}

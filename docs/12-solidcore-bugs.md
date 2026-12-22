@@ -91,6 +91,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 - [`loft-wall-of-no-area-on-a-shared-side`](#loft-wall-of-no-area-on-a-shared-side): a loft between sections that share a side, or part of one, fails outright or builds a face of no area that its own check fails.
 - [`loft-folds-back-on-its-cap`](#loft-folds-back-on-its-cap): a loft whose section starts inside the first section's plane, or of three sections of which two share a side, is built with its wall on its own cap or on itself; its own check fails it.
+- [`loft-to-point-spaced-by-centres`](#loft-to-point-spaced-by-centres): a loft through sections to a point bulges far outside its sections or dents between them, and the same circles give another body when each is drawn in two halves.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
@@ -1469,6 +1470,18 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore: builds both; the bodies' volumes are the same as scx built before, and its check (SMLib's) reports them invalid.
 - scx: refused by name before any body is made, `LoftRefusal::BackOnCap` for (a) and `LoftRefusal::SectionsMeet` for (b) (`sc_b13::loft`, row `PF3287`). A sweep asked for with its folds keeps them at the bends it marks (`Loft::with_folds`). It built both too until then, and its Full check failed them (`FacesCross`, `EdgesOverlap`; `CurveShape`).
 - Seen: current pin.
+
+### `loft-to-point-spaced-by-centres`
+
+**A loft through sections to a point is spaced by the distances between the sections' centres, whatever their sizes: its walls bulge outside the sections or dent between them, and the same circles drawn in halves give another body.**
+
+- Input: sections in level planes about the z axis, to the point (0, 0, 30): (a) squares of half side 30 and 18 at z 0 and 24; (b) half sides 30, `sqrt(675)` and `sqrt(224)` at z 0, 15 and 26; (c) circles of radius 30 and 18 at z 0 and 24, each whole or in two halves; (d) squares of half side 20 and 6 at z 0 and 2, the point at z 40.
+- Truth: a loft has no one right wall between its sections. The squares of (a) and (b) are cuts of one dome of 72000, the circles of a half ball of 56549, and how a circle is cut into arcs is no part of its shape.
+- solidcore (pin 6fc7c8262c, the app's fixes on; `loft_row_params` then `loft_to_point_through`, #34991): (a) 103500, 73.5 wide on a base 60 wide, up to 8.5 off the dome; (b) 64490, dented 5.0 below it; (c) 55149 whole and 81289 in halves; (d) 274851, its walls through the axis and out to 58.8 on the other side. Its check passes all of them.
+- Cause: the rule places a section at the mean of its walls' starts. Centres miss how far a wall goes in or out between two sections: over a wide step inward the wall gets a short parameter step and overshoots. A circle given whole has one start, on its rim, so there the rule measures along the wall.
+- scx (PF6992): chord lengths of the walls, as in its other lofts: (a) 67895, 60 wide, up to 3.5 off the dome, at the tip; (b) 71860, up to 0.94 off; (c) 54225 both ways; (d) refused, `LoftRefusal::BackThroughEnd`. On one cone or pyramid both rules give it exactly.
+- Evidence: scx-make `tests/loft_to_point.rs` `sections_up_a_dome_loft_into_it_however_they_are_drawn`; research 88 "PF6992 as built".
+- Row: none (scx right; (d) is refused). Seen: pin 6fc7c8262c.
 
 ### `pins-beside-block-union-turned-frame-wrong`
 
