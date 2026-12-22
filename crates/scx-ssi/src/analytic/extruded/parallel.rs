@@ -137,7 +137,8 @@ pub(super) fn parallel(
                     // crossing, where the edges of either face meet the other, not at the
                     // extreme height beside it (PF5027: a spline wall leaving the plane's
                     // side at a tangent, the plane 5e-10 inside it, crosses it 7e-5 on).
-                    if let Some(t) = crossed(&curve, &height, [e.min(), e.max()]) {
+                    // Crossed more than once, or not proved once, the general method's.
+                    if let Some(t) = crossed(sweep, (n, p0), &height, [e.min(), e.max()])? {
                         sols.push(t);
                         continue;
                     }
@@ -305,22 +306,38 @@ pub(super) fn parallel(
     })
 }
 
-/// Where the generator crosses the plane between `a` and `b`, found by bisection: `None`
-/// unless its heights there have opposite signs, each past the rounding of the points.
-fn crossed(curve: &Curve, height: &impl Fn(f64) -> f64, [a, b]: [f64; 2]) -> Option<f64> {
-    let clear = |t: f64| {
-        let size = curve.point(t).to_vec().max_dimension();
-        Some(height(t)).filter(|h| h.abs() > rounding_of_copies(size).mm())
+/// Where the generator of `sweep` crosses the plane `(n, p0)` between `a` and `b`, found by
+/// bisection: `Some(None)` unless its heights there have opposite signs, each past the
+/// rounding of the points. `None` where they have and the crossing is not proved the only
+/// one ([`crosses_at_most_once`]): any odd number has the same signs at the ends.
+fn crossed(
+    sweep: &Sweep<'_>,
+    (n, p0): (Vec3, Point3),
+    height: &impl Fn(f64) -> f64,
+    [a, b]: [f64; 2],
+) -> Option<Option<f64>> {
+    let c = sweep.generator;
+    let size = c
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let clear = |t: f64| Some(height(t)).filter(|h| h.abs() > rounding_of_copies(size).mm());
+    let (Some(ha), Some(hb)) = (clear(a), clear(b)) else {
+        return Some(None);
     };
-    let above = clear(a)? > 0.0;
-    if (clear(b)? > 0.0) == above {
+    let above = ha > 0.0;
+    if (hb > 0.0) == above {
+        return Some(None);
+    }
+    if !crosses_at_most_once(sweep, n, p0, [a, b]) {
         return None;
     }
     let (mut lo, mut hi) = (a, b);
     loop {
         let m = 0.5 * (lo + hi);
         if m <= lo || m >= hi {
-            return Some(m);
+            return Some(Some(m));
         }
         if (height(m) > 0.0) == above {
             lo = m;
@@ -328,6 +345,49 @@ fn crossed(curve: &Curve, height: &impl Fn(f64) -> f64, [a, b]: [f64; 2]) -> Opt
             hi = m;
         }
     }
+}
+
+/// Whether `sweep`'s generator is proved to cross the plane `(n, p0)` at most once over the
+/// spans that meet `[a, b]`: with positive weights a B-spline has no more zeros than its
+/// control points' heights, in order, have changes of sign (variation diminishing). A height
+/// within its rounding may have either sign, and is taken as the one that changes most.
+fn crosses_at_most_once(sweep: &Sweep<'_>, n: Vec3, p0: Point3, [a, b]: [f64; 2]) -> bool {
+    let c = sweep.generator;
+    let (p, knots) = (c.degree(), c.knots());
+    // the most changes so far with the last height below, and above; none before the first
+    let mut most: Option<[Option<usize>; 2]> = None;
+    for (i, q) in c.points().iter().enumerate() {
+        let (Some(&lo), Some(&hi)) = (knots.get(i), knots.get(i + p + 1)) else {
+            return false;
+        };
+        if hi <= a || lo >= b {
+            continue;
+        }
+        if let Some(w) = c.weights().and_then(|w| w.get(i))
+            && !(*w > 0.0 && w.is_finite())
+        {
+            return false;
+        }
+        let q = Point3::new(q[0], q[1], q[2]);
+        let slack = REL_SLACK * ((q - p0).length() + q.to_vec().length() + p0.to_vec().length());
+        let h = n.dot(q - p0);
+        if h.is_nan() {
+            return false;
+        }
+        let [below, over] = most.unwrap_or([Some(0), Some(0)]);
+        let first = most.is_none();
+        let step = |same: Option<usize>, other: Option<usize>| {
+            if first {
+                return Some(0);
+            }
+            same.max(other.map(|k| k + 1))
+        };
+        most = Some([
+            (h <= slack).then(|| step(below, over)).flatten(),
+            (h >= -slack).then(|| step(over, below)).flatten(),
+        ]);
+    }
+    most.is_some_and(|m| m.into_iter().flatten().max().is_some_and(|k| k <= 1))
 }
 
 /// The points `sols` (in increasing order), each place once: of consecutive points within

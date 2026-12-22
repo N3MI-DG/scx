@@ -22,6 +22,7 @@ use core::convert::Infallible;
 use scx_algo::krawczyk::{Invert, Linearised, krawczyk_region, newton};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -35,6 +36,8 @@ pub struct NetCrossing {
     pub t: f64,
     /// The net's parameters: the middle of the proved box's `(u, v)` sides.
     pub uv: Point2,
+    /// The proved box's `(u, v)` sides, which hold the crossing's parameters.
+    pub uv_box: Extent2d,
     /// The curve's point at `t` (the net's foot may lie past the net's domain, on its end
     /// pieces continued, where the crossing is outside the face).
     pub point: Point3,
@@ -121,9 +124,11 @@ pub fn net_crossing(
         .sqrt()
         .next_up();
     if off <= crate::nurbs_invert::GAP_REL * diagonal(net) {
+        let uv_box = Extent2d::from_bounds(uv.x, uv.y, uv.x, uv.y)?;
         return (t >= interval.min() && t <= interval.max()).then_some(NetCrossing {
             t,
             uv,
+            uv_box,
             point: start,
             bound: off,
         });
@@ -152,9 +157,11 @@ pub fn net_crossing(
     let bound = 1.75 * (ts.hi - ts.lo) * mag(&minus);
     let t = ts.mid().clamp(interval.min(), interval.max());
     let point = curve.point(t);
+    let uv_box = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
     (bound.is_finite() && point.is_finite()).then(|| NetCrossing {
         t,
         uv: Point2::new(u.mid(), v.mid()),
+        uv_box,
         point,
         bound: bound.next_up(),
     })

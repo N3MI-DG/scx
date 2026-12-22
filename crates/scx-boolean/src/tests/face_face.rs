@@ -982,3 +982,50 @@ fn a_line_crosses_a_wall_once_beside_the_end_it_is_flat_at() {
         }
     }
 }
+
+/// PF5027: whether a root past a net's side is on the net is decided at the reach by an
+/// enclosed distance. The parabola over `[0, 4]` of the test above, whose mirrored root is
+/// 6.3e-5 from the wall's end: a reach a millionth over that distance has the wall pass there
+/// (two crossings), one a millionth under does not (one), and at the distance itself, inside
+/// what the crossing and the foot are known to, neither is said and the touch stands.
+#[test]
+fn a_root_at_the_reach_from_a_nets_side_is_left_undecided() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let row = [[0.0, 0.0], [2.0, 0.0], [4.0, 4.0]];
+    let points = row
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 6.0]])
+        .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(std::sync::Arc::new(net));
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    // the root (-x, 1e-9) from the wall's end at the origin
+    let away = 4e-9_f64.sqrt().hypot(1e-9);
+    let dip = |reach: f64| {
+        net_line_crossings(
+            &line,
+            Extent1d::new(-1.0, 1.0).unwrap(),
+            &wall,
+            1e-5,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (over, at, under) = (
+        dip(away * (1.0 + 1e-6)),
+        dip(away),
+        dip(away * (1.0 - 1e-6)),
+    );
+    assert!(matches!(over, Some(LineDip::Two(_))), "{over:?}");
+    assert!(at.is_none(), "{at:?}");
+    assert!(matches!(under, Some(LineDip::One(_))), "{under:?}");
+}

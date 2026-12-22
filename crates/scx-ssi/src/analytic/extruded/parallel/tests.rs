@@ -678,3 +678,36 @@ fn a_wall_flat_at_its_end_is_crossed_where_it_meets_the_plane() {
         }
     }
 }
+
+/// A wall that weaves through the plane inside its tolerance (PF5027): `y = (x - a)(x - 2a)
+/// (x - 3a)` over `[0, 1]`, `a = 1e-3`, swept along `z`, against `y = 0`. Its ends stand on
+/// opposite sides, as a single crossing's do, but it crosses three times, 1e-3 apart and
+/// within 1e-8 of the plane between: no one directrix stands for them, so the pair is the
+/// general method's.
+#[test]
+fn a_wall_crossing_the_plane_three_times_inside_its_tolerance_is_no_single_crossing() {
+    let a = 1e-3;
+    // the cubic's coefficients in x, then its Bezier heights
+    let k = [-6.0 * a * a * a, 11.0 * a * a, -6.0 * a, 1.0];
+    let y = [
+        k[0],
+        k[0] + k[1] / 3.0,
+        k[0] + (2.0 * k[1] + k[2]) / 3.0,
+        k[0] + k[1] + k[2] + k[3],
+    ];
+    let c = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, y[0], 0.0],
+            [1.0 / 3.0, y[1], 0.0],
+            [2.0 / 3.0, y[2], 0.0],
+            [1.0, y[3], 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
+    let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
+    assert!(general(&got), "{got:?}");
+}

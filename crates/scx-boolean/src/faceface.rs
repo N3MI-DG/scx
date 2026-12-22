@@ -10255,7 +10255,8 @@ impl LineDip {
 /// roots of that quadratic, each start's `uv` the foot's moved by the line's tangential
 /// step. The starts only seed the solve; each answer is the proved root. `None` where `s`
 /// is no NURBS surface, the quadratic has no two real roots, either solve does not prove
-/// its root, or the two are one place.
+/// its root, the two are one place, or whether a root is on the net is not decided at the
+/// reach ([`crossing_on_net`]): the touch then stands as it was read.
 // perf: one certified foot, one jet and normal curvature, and two Newton + Krawczyk solves
 // per tangent hit of a line on a NURBS face; one more foot per root past the net's sides.
 pub(crate) fn net_line_crossings(
@@ -10319,14 +10320,7 @@ pub(crate) fn net_line_crossings(
         }
     };
     let xs = taus.map(|tau| (solve(tau), past(tau)));
-    let domain = s.domain();
-    let mut on_net = |x: &scx_surface::NetCrossing| -> Result<bool, scx_surface::SurfaceError> {
-        if domain.u.holds(x.uv.x) && domain.v.holds(x.uv.y) {
-            return Ok(true);
-        }
-        let foot = s.invert(x.point, None, None, budget, stop)?.into_foot();
-        Ok(foot.distance <= reach)
-    };
+    let mut on_net = |x: &scx_surface::NetCrossing| crossing_on_net(x, s, reach, budget, stop);
     match xs {
         [(Some(x), _), (Some(y), _)] => {
             let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
@@ -10335,18 +10329,67 @@ pub(crate) fn net_line_crossings(
                 return Ok(None);
             }
             Ok(match [on_net(&x)?, on_net(&y)?] {
-                [true, true] => Some(LineDip::Two([x, y])),
-                [true, false] => Some(LineDip::One(x)),
-                [false, true] => Some(LineDip::One(y)),
-                [false, false] => None,
+                [Some(true), Some(true)] => Some(LineDip::Two([x, y])),
+                [Some(true), Some(false)] => Some(LineDip::One(x)),
+                [Some(false), Some(true)] => Some(LineDip::One(y)),
+                [Some(false), Some(false)] | [None, _] | [_, None] => None,
             })
         }
         [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
             let apart = x.point.distance(l.point(end)) - x.bound;
-            Ok((apart > reach && on_net(&x)?).then_some(LineDip::Past { crossing: x, end }))
+            Ok((apart > reach && on_net(&x)? == Some(true))
+                .then_some(LineDip::Past { crossing: x, end }))
         }
         _ => Ok(None),
     }
+}
+
+/// Whether the net `s`, which ends at its sides, passes within `reach` of the crossing `x`
+/// ([`scx_surface::net_crossing`] solves on its end pieces continued past them). The proved
+/// box inside the net's domain is on it. Any other is decided by the crossing's distance to
+/// the net, enclosed: from above by the net's own point at the certified foot, from below by
+/// the foot less the gap its search certified, each widened by how far the crossing may lie
+/// from `x.point`. `None` where the two stand either side of `reach`, or `s` is no NURBS
+/// surface.
+fn crossing_on_net(
+    x: &scx_surface::NetCrossing,
+    s: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, scx_surface::SurfaceError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    let (have, root) = (net.domain(), x.uv_box);
+    if have.x_min() <= root.x_min()
+        && root.x_max() <= have.x_max()
+        && have.y_min() <= root.y_min()
+        && root.y_max() <= have.y_max()
+    {
+        return Ok(Some(true));
+    }
+    let Some((foot, gap)) = s.invert_gapped(x.point, None, None, budget, stop)? else {
+        return Ok(None);
+    };
+    let foot = foot.into_foot();
+    let p = x.point;
+    let at = [foot.at.x, foot.at.y].map(Ivl::from);
+    // the net's point less the crossing's, in intervals
+    let Ok(jet) = net.partials_over::<1>(at, 0, scx_nurbs_surface::About::Point([p.x, p.y, p.z]))
+    else {
+        return Ok(None);
+    };
+    let [dx, dy, dz] = jet.point();
+    let upper = (Vec3::new(dx, dy, dz).norm() + Ivl::from(x.bound)).hi;
+    let lower = (Ivl::from(foot.distance) - Ivl::from(gap) - Ivl::from(x.bound)).lo;
+    Ok(if upper <= reach {
+        Some(true)
+    } else if lower > reach {
+        Some(false)
+    } else {
+        None
+    })
 }
 
 /// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's
