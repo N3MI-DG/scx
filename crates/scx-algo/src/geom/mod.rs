@@ -38,7 +38,8 @@
 //! pin's `geom::polyline` and `geom::segment_band`, #23588). [`paper_line`] measures runs of
 //! points on a drawing (SolidCraft's `cad_geom::vec_geom`). [`flat_face`] (a flat face's
 //! outline, flush on another or carried onto a plane) and [`plane_gap`] (a shape's distance from
-//! an endless plane) are SolidCraft's `cad_geom::plane_geom` (PF5069).
+//! an endless plane) are SolidCraft's `cad_geom::plane_geom` (PF5069), and [`loop_flatten`] (nearly
+//! flat measured loops put onto their planes) its `cad_geom::loop_flatten` (PF5074).
 
 pub mod align_321;
 pub mod ball;
@@ -49,6 +50,7 @@ pub mod fit;
 pub mod flat_face;
 pub mod footprint;
 pub mod line;
+pub mod loop_flatten;
 pub mod paper_line;
 pub mod plane;
 pub mod plane_gap;

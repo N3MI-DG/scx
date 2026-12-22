@@ -202,6 +202,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`g2-fill-bulges-past-planes`](#g2-fill-bulges-past-planes): a G2 corner patch on a convex box corner, set back 11 to 15 at r 5, reaches up to 1.3e-3 past the box's planes inside its trim.
 - [`loft-share-creases-simple-knots`](#loft-share-creases-simple-knots): a loft through smooth spline sections whose knots nearly agree moves them to a shared mean, leaving triple knots where the skin creases between the sections.
 - [`end-tangent-at-interior-knot`](#end-tangent-at-interior-knot): an edge that is one span of a polyline curve reads its neighbour span's tangent at one end, so a round on it is taken to run on tangentially at a sharp corner and is refused as `ContinuesInto`.
+- [`loop-flatten-negative-zero`](#loop-flatten-negative-zero): nearly flat measured loops that share a corner come apart, or a loop is left open, where one of them writes a coordinate as -0.
+- [`circles-cross-near-centres`](#circles-cross-near-centres): two circles of nearly one radius with near centres are said to cross up to half the centres' distance off.
 
 **Solver, boxes and queries**
 
@@ -2136,6 +2138,25 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: reads each end from its own side (`scx_blend::runout::leaving`, `Approach::Above` at the start and `Below` at the end), so it finds no run-on there. It refuses the case on its own route (Unrolled; building it is beyond the pin). The misread is not ported (coordinator ruling 12-15, PF4490). Building the round is row PF4522 (X).
 - Evidence: research 88, "PF4490 as built (area-nurbs-crease-1)".
 - Seen: pin 22ba5d37ce.
+
+### `loop-flatten-negative-zero`
+
+**`flatten_closed_loops` knows a corner by the bits of its coordinates, so a corner written with -0 in one loop and 0 in another is two corners: loops that shared it come apart, and a loop whose closing point alone is written so is left open.**
+- Input: (1) the floor `(0,0,0) (10,0,0) (10,10,0) (0,10,0.1)` and the wall `(10,-0,-0) (10,10,-0) (10,10,5) (10,-0,5)`, closed, tolerance 0.5. (2) The loop `(0,0,0) (10,0,0) (10,5,0.4) (0,5,0)` closed by `(-0,0,0)`.
+- Truth: -0 equals 0, so the floor and the wall share an edge and the loop is closed (the function itself tests that by `==`). The flattened loops must share the edge and stay closed, as with 0 in each place.
+- solidcore (54472e42f5, `cad-geom` `loop_flatten.rs::key`): (1) both counted flat, the shared edge 0.025 apart (the floor's end at z = -0.0250, the wall's left at 0); (2) counted flat, its first point moved 0.1 and its last left at the origin. With 0 in each place the edge is shared and the loop closed (the module compiled alone and run, 12-22).
+- scx (PF5074): a corner is known by its coordinates' values: both cases give what they give with 0.
+- Evidence: scx-algo `loop_flatten::a_corner_at_minus_zero_is_the_corner_at_zero`.
+- Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `circles-cross-near-centres`
+
+**`circles_cross` loses the square of the centres' distance when the centres are far nearer than the radii, so the crossing comes out beside its place, and in another place when the circles are given the other way round.**
+- Input: radii 8192 about (0, 0) and (l, 0), l = 2^-14, slack 1e-9, near (l/2, 8192).
+- Truth: circles of one radius cross halfway between their centres: x = l/2 = 0.000030517578125, y = 8192 to the last bit.
+- solidcore (784a872481, `cad-geom` `loop_corner.rs::circles_cross`): x = 0, and x = l = 0.00006103515625 with the circles the other way round (the function compiled alone and run, 12-22). `(l - r)(l + r)` rounds to `-r^2`, and adding `r^2` leaves nothing. That form is right for a small circle beside a far larger one, which it was written for.
+- scx (PF5074): that form where the centres are at least the smaller radius apart, `l^2 + (rs - rl)(rs + rl)` where they are nearer: x = l/2 exactly, both ways round.
+- Evidence: scx-planar `loop_corner::circles_of_one_radius_cross_halfway_between_near_centres`, `loop_offset::a_nearly_round_lens_keeps_its_corners_halfway_between_its_centres`.
 
 ## Solver, boxes and queries
 
