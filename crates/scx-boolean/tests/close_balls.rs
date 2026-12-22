@@ -694,7 +694,8 @@ fn balls_a_little_apart_under_sample_read_the_circles_gaps_at_samples() {
 /// Two balls sunk into each other by the resolution, or a little more, a seam or a pole of either in
 /// the lens or away from it (PF6889). The balls cross in a circle of radius 7e-3, and nothing of
 /// one lies on the other between: the seam read as lying there gave the lens an edge of four fins,
-/// and the pole was refused. The pin was not asked.
+/// and the pole was refused. Two poles facing each other exactly the resolution apart are two corners of
+/// the lens the Full check finds that near; everything else it leaves clean above that depth.
 #[test]
 fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
@@ -754,7 +755,17 @@ fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
                         bad.push(format!("{tag}: {got} against {}", want(op, d)));
                     }
                     let full = scx_check::check(&done, &mut cx, scx_check::Scope::Full).unwrap();
-                    if !full.list.is_empty() || (depth > 1e-5 && !full.is_clean()) {
+                    // both poles on the line of centres, exactly the resolution apart
+                    let poles = full.list.iter().all(|f| {
+                        matches!(f, scx_check::Finding::VerticesWithinCoincidence { a, b, .. }
+                        if [*a, *b].iter().all(|v| {
+                            let at = done.vertex(*v).unwrap().point();
+                            at.y.hypot(at.z) < 1e-12 && (at.x - R).abs() < 1.1e-5
+                        }))
+                    });
+                    let tie = depth == 1e-5 && (i, j) == (3, 3) && op == BooleanOp::Intersect;
+                    if !(full.list.is_empty() || tie && poles) || (depth > 1e-5 && !full.is_clean())
+                    {
                         bad.push(format!("{tag}: {full:?}").chars().take(300).collect());
                     }
                 }
