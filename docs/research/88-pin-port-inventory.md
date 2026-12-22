@@ -145985,7 +145985,11 @@ goes on refusing there.
   A closed edge has one vertex at both ends and may lose a sliver at each: two records (`tests/end_cuts.rs`: a chord
   tool with its corner on the seam of a cylinder's rim). Every crossing a record covers still names the pieces that
   hold it, and still holds a shortened piece beside it (PF3794) from a second record.
-- perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
+- On main 12f7190640 the slit at 1.41 builds without this rule too (69019.201601 cut under Prove), by something main took
+  in after 379ac7d859; which change was not traced. The dimple rounded 2 under Prove is still refused there without it.
+- perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more. Operation
+  only, release, 1e6 instructions, main / this row / the pin: the slit's cut 214.7 / 214.7 / 251.9 under Prove and
+  230.1 / 230.1 under Sample; its rims chamfered 1.41 in Sample 30503 / 30512 / 33540 (cut under Prove).
 - Open, not this row's (PF6901): at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under
   Sample, truth 69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`,
   `Unresolved`, two face pairs), so the test asserts 1.41 only. Of the sizes tried past s* (1.412942), 1.413, 1.414,
