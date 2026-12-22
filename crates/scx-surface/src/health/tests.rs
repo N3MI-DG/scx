@@ -271,6 +271,31 @@ fn collapsed_interior_row_that_pinches_the_surface_is_flagged() {
     );
 }
 
+/// A quadratic Bezier in u whose first two rows are points and whose third is not: `S - S(0)`
+/// is `2 u (1 - u) T + u^2 Q(v)`, a point at u = 0 only, so the two rows are one pole of the
+/// side (PF3286). With a simple knot after the span two rows that are not points act beside it
+/// and could cancel, so the row keeps its flag there.
+#[test]
+fn rows_of_a_higher_order_pole_on_a_side_are_no_pinch() {
+    let net = |i: usize, j: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (i as f64, j as f64);
+        if i < 2 {
+            [x, 0.0, 0.0]
+        } else {
+            [x, y, 1.0 - y]
+        }
+    };
+    let h = nurbs_health(&surface(clamped(2, &[]), clamped(1, &[]), net));
+    assert!(h.is_healthy(), "{h:?}");
+    let simple = nurbs_health(&surface(clamped(2, &[0.5]), clamped(1, &[]), net));
+    let row = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    assert_eq!(simple.flaws, vec![row]);
+}
+
 #[test]
 fn point_and_curve_are_flagged() {
     let point = surface(clamped(1, &[]), clamped(1, &[]), |_, _| [3.0, 4.0, 5.0]);
