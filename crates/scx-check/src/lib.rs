@@ -825,10 +825,12 @@ pub(crate) fn parting(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<f6
 /// their edge to be a smooth joint ([`Fold::Apart`]): about 6 degrees.
 pub(crate) const SMOOTH: f64 = 0.1;
 
-/// Whether the faces `pair` leave `edge` as a crease at either of its ends: apart, and not
-/// within [`SMOOTH`] of a straight angle. An edge [`fold`] reads as a smooth joint at its middle
-/// and this as a crease at an end is near tangent there only, not a joint along which the faces
-/// part at second order (a crease's turn cut off as an edge of its own, row `PF6383`).
+/// Whether the faces `pair` leave `edge` as a crease at either of its ends: apart, and short of
+/// a straight angle by over [`SMOOTH`], both past what the two directions may be off
+/// ([`Leaving::spread`]). An end that cannot be read shows nothing. One crease disproves a joint
+/// smooth all along, and no more: an edge [`fold`] reads as smooth at its middle may be tangent
+/// up to any place short of that end (a crease's turn cut off as an edge of its own is near
+/// tangent at its middle alone, row `PF6383`; a spline may peel away on its last span).
 pub(crate) fn creased_at_an_end(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> bool {
     let EdgeShape::Curve { interval: on, .. } = edge.shape() else {
         return false;
@@ -841,7 +843,8 @@ pub(crate) fn creased_at_an_end(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) ->
             return false;
         };
         let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d)).abs();
-        theta > TIED && theta < core::f64::consts::PI - SMOOTH
+        let off = a.spread + b.spread;
+        theta - off > TIED && theta + off < core::f64::consts::PI - SMOOTH
     })
 }
 
