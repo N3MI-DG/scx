@@ -1707,7 +1707,70 @@ impl Blend {
     /// As [`Blend::station_in`].
     pub fn station_from(&self, t: f64, seed: [Point2; 2]) -> Result<Station, StationError> {
         let [p, q] = seed;
-        station::solve_from(self, t, [p.x, p.y, q.x, q.y])
+        let got = station::solve_from(self, t, [p.x, p.y, q.x, q.y]);
+        if let Err(e) = &got {
+            self.ch24h(t, seed, e);
+        }
+        got
+    }
+
+    fn ch24h(&self, t: f64, seed: [Point2; 2], e: &StationError) {
+        if self.supports.iter().all(|s| s.leads().len() < 1) {
+            return;
+        }
+        let c = self.spine().jet::<1>(t, Approach::Above).point;
+        eprintln!("CH24H t {t} spine {c:?} size {:?} err {e:?}", self.size());
+        for (k, s) in self.supports.iter().enumerate() {
+            let n = seed.get(k).copied().unwrap_or(Point2::ORIGIN);
+            let near = s.surface().jet::<0>(n, [Approach::Above; 2]).get(0, 0);
+            eprintln!(
+                "CH24H  s{k} on {} seed {near:?}",
+                &format!("{:?}", s.surface())
+                    .chars()
+                    .take(70)
+                    .collect::<String>()
+            );
+            for l in s.leads() {
+                let mut at = Some(l);
+                let mut line = String::new();
+                while let Some(x) = at {
+                    let [a, b] = x.span.map(|q| x.seam.point(q));
+                    line += &format!(
+                        " <- {} seam {a:?} {b:?} past {:?} vertex {:?} holds {}",
+                        format!("{:?}", x.surface)
+                            .chars()
+                            .take(40)
+                            .collect::<String>(),
+                        x.past,
+                        x.vertex,
+                        x.holds(t)
+                    );
+                    at = x.before.as_deref();
+                }
+                eprintln!("CH24H    lead{line}");
+            }
+        }
+        let drop = |keep: usize| {
+            let mut b = self.clone();
+            for s in &mut b.supports {
+                let l: Vec<super::RolledOff> = s
+                    .leads()
+                    .iter()
+                    .take(if keep == 1 { 1 } else { usize::MAX })
+                    .map(|l| super::RolledOff {
+                        before: if keep == 0 { None } else { l.before.clone() },
+                        past: if keep == 1 { None } else { l.past },
+                        ..l.clone()
+                    })
+                    .collect();
+                *s = s.clone().led_only_by(l);
+            }
+            b
+        };
+        for (what, keep) in [("no before", 0), ("first only", 1)] {
+            let r = drop(keep).feet_from(t, seed);
+            eprintln!("CH24H    {what}: {:?}", r.map(|n| (n.feet, n.residual)));
+        }
     }
 
     /// The seed a march's station at `t` is solved from after the knot `cur`: the rails'
