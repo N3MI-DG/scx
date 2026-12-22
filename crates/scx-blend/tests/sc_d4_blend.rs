@@ -26,8 +26,11 @@ use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_local::blend::{FilletChain, Recognised, identify, remove};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
+use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -1151,6 +1154,70 @@ fn a_concave_chamfer_as_wide_as_its_floor_ends_flush_with_the_outer_wall() {
         vol(&done)
     );
     sound("equal 1.2", &done);
+}
+
+/// Row PF5114: the slot's inner wall bowed 0.1 onto its floor, a parabola's extrusion. The floor
+/// still has the outer cylinder alone about it, but the section of its curved foot is no
+/// straight edge's, so the reading of a chamfer over a whole floor misses and the routes after
+/// it answer: the chamfer 0.5 that leaves a strip of the floor builds as any other, and one
+/// past the floor's far point is refused.
+#[test]
+fn a_slot_floor_with_a_curved_foot_leaves_the_chamfer_to_the_other_routes() {
+    // the foot (5 + 0.1 (1 - (y / 8)^2), y), and the unit normal onto the floor there
+    let foot = |y: f64| [5.0 + 0.1 * (1.0 - y * y / 64.0), y];
+    let c = |y: f64| 0.2 * y / 64.0; // -dx/dy
+    let mut outline = crate::sc::polygon(&[[5.0, -8.0], [7.0, -8.0], [7.0, 8.0], [5.0, 8.0]]);
+    // the parabola of controls (5, 8), (5.2, 0), (5, -8), as a cubic
+    let [p, a, b, q] = [
+        [5.0, 8.0],
+        [15.4 / 3.0, 8.0 / 3.0],
+        [15.4 / 3.0, -8.0 / 3.0],
+        [5.0, -8.0],
+    ]
+    .map(|[x, y]| Point2::new(x, y));
+    *outline.last_mut().unwrap() = Segment::cubic(p, a, b, q);
+    let tube = revolve_in(
+        &frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        crate::sc::polygon(&[[3.0, 0.0], [6.0, 0.0], [6.0, -10.0], [3.0, -10.0]]),
+    );
+    let b = cut(
+        &tube,
+        &crate::sc::extrude_xy(outline, Vec::new(), -4.0, 1.0),
+    );
+    let e = edge_at(&b, [5.1, 0.0, -4.0]);
+    let size = 0.5;
+    let done = chamfer(&b, &[e], size).unwrap();
+    sound("curved foot", &done);
+    // the fill stands `size - t` tall at `t` off the foot, up to the circle: over the foot's
+    // length s, `(size - t)(1 + k t) dt ds`, k the foot's curvature
+    let n = 400_000_u32;
+    let h = 16.0 / f64::from(n);
+    let want: f64 = (0..n)
+        .map(|i| {
+            let y = -8.0 + (f64::from(i) + 0.5) * h;
+            let ([px, py], m) = (foot(y), c(y));
+            let speed = (1.0 + m * m).sqrt();
+            let (nx, ny) = (1.0 / speed, m / speed);
+            let (along, room) = (px * nx + py * ny, 36.0 - px * px - py * py);
+            if room <= 0.0 {
+                return 0.0;
+            }
+            let t = ((along * along + room).sqrt() - along).min(size);
+            let k = 0.2 / 64.0 / (speed * speed * speed);
+            let fill = size * t + (k * size - 1.0) * t * t / 2.0 - k * t * t * t / 3.0;
+            fill * speed * h
+        })
+        .sum();
+    let added = vol(&done) - vol(&b);
+    assert!((added - want).abs() < 1e-5, "{added} against {want}");
+    assert_eq!(done.faces().len(), b.faces().len() + 1);
+    // refused for its size: no kernel fault, stop or spent budget
+    let past = chamfer(&b, &[e], 1.2).map(|d| vol(&d)).unwrap_err();
+    let kind = past.kind();
+    assert!(
+        matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported),
+        "{kind:?}: {past}"
+    );
 }
 
 /// Row PF5114: the feet of two such slots, on opposite sides of the tube, chamfered in one
