@@ -11,6 +11,7 @@ use std::sync::Arc;
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::math::Affine;
@@ -1594,6 +1595,82 @@ fn a_folds_onset_does_not_hang_on_the_scans_stations() {
     }
     let clear = law_round(&[2.0, 3.0, 3.0, 2.0]);
     assert_eq!(clear.balls_fold(run(0.0, 20.0), &stop).unwrap(), None);
+}
+
+/// The rolling ball of the Bernstein radius law `values` over half the turn of the top rim of
+/// a cylinder of radius 10 and height 10, the ball inside: the wall as `wall` gives it.
+fn rim_law_round(wall: Surface, values: &[f64]) -> Blend {
+    use core::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let top = Point3::new(0.0, 0.0, 10.0);
+    let law = Law::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        values,
+        0.0,
+        1.0 / PI,
+    )
+    .unwrap();
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(plane(top, z)),
+                Side::Back,
+                Curve2::Circle(Circle2::new(Frame2::WORLD, mm(8.0), Sense::Forward).unwrap()),
+            ),
+            Support::new(
+                Arc::new(wall),
+                Side::Back,
+                Curve2::Line(Line2::new(Point2::new(0.0, 8.0), Vec2::new(10.0, 0.0)).unwrap()),
+            ),
+        ],
+        Curve::Circle(Circle::new(frame(top, z), mm(10.0), Sense::Forward).unwrap()),
+        Size::Law(law),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Truth row (PF6407): a round whose balls do not fold is clear on a wall given as its NURBS
+/// twin, whose knot line lies across the run (inside a span, at a span's end, and at the run's
+/// own end), as it is on the cylinder; and a law that folds folds at the same radius on both.
+#[test]
+fn a_walls_knot_line_is_not_a_fold() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let cylinder = Surface::Cylinder(
+        Cylinder::new(
+            frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+            mm(10.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let over = Extent2d::from_bounds(0.0, 0.0, 10.0 * PI, 10.0).unwrap();
+    let twin = Surface::Nurbs(Arc::new(cylinder.to_nurbs(&over).unwrap()));
+    let stop = Stop::new();
+    for law in [vec![2.0, 3.0], vec![1.0, 5.0], vec![2.0, 3.0, 3.0, 2.0]] {
+        for along in [
+            run(0.0, PI),
+            run(0.0, FRAC_PI_2),
+            run(FRAC_PI_2, PI),
+            run(0.3, 2.9),
+        ] {
+            for wall in [&cylinder, &twin] {
+                let b = rim_law_round(wall.clone(), &law);
+                let got = b.balls_fold(along, &stop).unwrap();
+                assert_eq!(got, None, "{law:?} over {along:?}");
+            }
+        }
+    }
+    let steep = [2.0, 2.0, 45.0, 3.0];
+    let [on_cylinder, on_twin] = [&cylinder, &twin].map(|wall| {
+        let b = rim_law_round(wall.clone(), &steep);
+        b.balls_fold(run(0.0, PI), &stop).unwrap().unwrap()
+    });
+    assert!(
+        (on_cylinder - on_twin).abs() <= 1e-9 * on_cylinder,
+        "{on_cylinder} vs {on_twin}"
+    );
 }
 
 /// The round where a post's cavity (radius 10 about `z`) meets its ceiling `z = 10`, rounded

@@ -118,6 +118,7 @@ use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
 };
 use crate::Surface;
+use crate::health::creased_at;
 
 mod coarse;
 mod definition;
@@ -837,11 +838,15 @@ impl Blend {
     ///   first fold lies between the span's start (every span before it is proved) and the
     ///   middle, and its onset is solved there; a dip between two of the scan's stations is
     ///   found so. A building round never reaches the floor, so it reads no middle.
+    /// - A span whose feet meet a knot line of a NURBS support is proved on every piece they
+    ///   may stand on ([`progress_across`], row PF6407): the seam between two quarters of a
+    ///   wall is not a fold.
     ///
     /// `None` where every span is proved. `Some(radius)` at the fold's onset, or, for a span
     /// still unproved at the floor, the radius at its middle (undecided, refused). Decided from
     /// the law and supports before any net. A fold is [`BALLS_FOLD_BASIS`] (owed
-    /// [`Owed::BallsFold`]); `None` is certified.
+    /// [`Owed::BallsFold`]); `None` is certified, save that the wall is taken as smooth across a
+    /// knot line it crosses as [`creased_at`] reads it (sampled).
     ///
     /// # Errors
     ///
@@ -873,7 +878,9 @@ impl Blend {
             .collect();
         while let Some((a, b, depth)) = stack.pop() {
             stop.check()?;
-            if progress_over(self, a, b, &seeds).is_some_and(|lo| lo > 0.0) {
+            let least =
+                progress_over(self, a, b, &seeds).or_else(|| progress_across(self, a, b, &seeds));
+            if least.is_some_and(|lo| lo > 0.0) {
                 continue;
             }
             let mid = 0.5 * (a + b);
@@ -1280,7 +1287,125 @@ fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
     let x = station_x(&sm);
     let ts = Ivl::new(a, b);
     let ov = station::over(blend, ts, Approach::Above, x)?;
-    let sol = station_solved(blend, ts, Approach::Above, x, &ov, 3)?;
+    progress_on(blend, ts, x, OFF_LINES, &ov)
+}
+
+/// [`progress_over`] where the feet meet interior knot lines of their NURBS supports over the
+/// span (row PF6407: a half-cylinder's wall as its NURBS twin has a knot line down its
+/// middle, where no box about a station lies in one piece however short the span).
+///
+/// Each piece is a polynomial read on past the line ([`station::homes_on`]). The span is
+/// proved on the piece its middle station stands on, over the whole span; where that piece's
+/// feet pass a line, on the piece beyond it too, over the whole span, and so on. Every
+/// station of the span then stands on a piece proved, whatever the parameter the line is
+/// crossed at: the feet leave a piece only where they stand on the line, where the two pieces
+/// are one surface, and the box the next piece's root is alone in holds them there
+/// ([`breaks::within`]). A foot no further past a line than [`station::on_knot`] stands on it
+/// (the pin's margin), so a run that ends on a line is not judged by the piece past its end.
+///
+/// `None` where no line is met, one coordinate meets two, a support creases across one
+/// ([`creased_at`]: the ball rolls on the crease there, on neither piece), or a piece's feet
+/// are not proved.
+fn progress_across(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
+    let mid = 0.5 * (a + b);
+    let x = station_x(&seeds.station(blend, mid).ok()?);
+    let ends = [a, b].map(|t| seeds.station(blend, t).ok().map(|s| station_x(&s)));
+    let [Some(xa), Some(xb)] = ends else {
+        return None;
+    };
+    let mut first = OFF_LINES;
+    for (s, (support, sides)) in blend.supports().iter().zip(&mut first).enumerate() {
+        let Surface::Nurbs(n) = support.surface() else {
+            continue;
+        };
+        for ((c, axis), side) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .enumerate()
+            .zip(sides)
+        {
+            let q = 2 * s + c;
+            let at = |x: &[f64; 4]| x.get(q).copied();
+            let (p0, p1, pm) = (at(&xa)?, at(&xb)?, at(&x)?);
+            let (lo, hi) = (p0.min(p1).min(pm), p0.max(p1).max(pm));
+            let kv = n.knot_vector(axis);
+            let dom = kv.domain();
+            let mut met = kv
+                .breakpoints()
+                .map(|(k, _)| k)
+                .filter(|&k| dom.min() < k && k < dom.max())
+                .filter(|&k| {
+                    let near = station::on_knot(k);
+                    lo - near <= k && k <= hi + near
+                });
+            let Some(k) = met.next() else {
+                continue;
+            };
+            if met.next().is_some() || creased_at(n, axis, k) {
+                return None;
+            }
+            let from = if pm < k {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            *side = Some((from, k));
+        }
+    }
+    if !on_a_line(first) {
+        return None;
+    }
+    let ts = Ivl::new(a, b);
+    let boxed = |lines: Lines| -> Option<([f64; 4], Over)> {
+        let x = station::point_root_on(blend, mid, Approach::Above, x, lines)?;
+        let ov = station::over_met_on(blend, ts, Approach::Above, x, lines).ok()?;
+        Some((x, ov))
+    };
+    let (x0, ov0) = boxed(first)?;
+    let mut pieces = vec![(first, x0, ov0)];
+    let mut least = f64::INFINITY;
+    let mut next = 0;
+    // at most one piece per choice of side, sixteen
+    while let Some((lines, x, ov)) = pieces.get(next) {
+        least = least.min(progress_on(blend, ts, *x, *lines, ov)?);
+        let (lines, root) = (*lines, ov.root);
+        next += 1;
+        for (q, foot) in root.iter().enumerate() {
+            let mut beyond = lines;
+            let Some(Some((side, k))) = beyond.get_mut(q / 2).and_then(|l| l.get_mut(q % 2)) else {
+                continue;
+            };
+            let k = *k;
+            let near = station::on_knot(k);
+            let (past, other) = match *side {
+                Approach::Below => (foot.hi > k + near, Approach::Above),
+                Approach::Above => (foot.lo < k - near, Approach::Below),
+            };
+            if !past {
+                continue;
+            }
+            *side = other;
+            if !pieces.iter().any(|(l, ..)| *l == beyond) {
+                let (x, ov) = boxed(beyond)?;
+                pieces.push((beyond, x, ov));
+            }
+            let (.., o) = pieces.iter().find(|(l, ..)| *l == beyond)?;
+            // the feet where the line is crossed
+            let mut on = root;
+            if let Some(foot) = on.get_mut(q) {
+                *foot = Ivl::from(k);
+            }
+            if !breaks::within(on, o.region) {
+                return None;
+            }
+        }
+    }
+    least.is_finite().then_some(least)
+}
+
+/// The bound of [`progress_over`] from the feet's box `ov` over `ts` about `x`, the feet on
+/// `lines` read on their sides.
+fn progress_on(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines, ov: &Over) -> Option<f64> {
+    let sol = station_solved_on(blend, ts, Approach::Above, x, lines, ov, 3)?;
     let feet = &sol.feet;
     let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
     let (c, cp) = (at(feet.c, 0), at(feet.c, 1));
