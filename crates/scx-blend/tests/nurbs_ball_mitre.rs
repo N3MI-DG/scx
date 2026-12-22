@@ -65,7 +65,7 @@ fn the_nurbs_ball_s_mitres_lie_midway_between_the_cube_s_faces() {
     let corner = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
     let cube = block(&corner, [mm(20.0); 3], cx).unwrap().body;
     let ball = sphere(&Frame::WORLD, mm(14.5), cx).unwrap().body;
-    let body = boolean(&cube, &ball, BooleanOp::Intersection, cx)
+    let body = boolean(&cube, &ball, BooleanOp::Intersect, cx)
         .unwrap()
         .body;
     // the arcs read on the analytic body; the twin keeps every id
