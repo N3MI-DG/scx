@@ -738,6 +738,26 @@ pub(crate) fn revolved(
     }
 }
 
+/// A net read as a revolution, continued along its meridian for its offset to be made of, with
+/// the margins left for the offset itself ([`scx_surface::continued_along_meridian`], row
+/// PF5863); `None` for any other net, and for one whose continuation is refused.
+///
+/// # Errors
+///
+/// The stop, as [`OffsetSurfaceError::Stopped`].
+pub(crate) fn continued(
+    n: &Arc<scx_nurbs_surface::NurbsSurface<3>>,
+    d: Length,
+    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
+    match scx_surface::continued_along_meridian(n, fb, margins, d.mm(), budget, stop) {
+        Ok(made) => Ok(made),
+        Err(e) => from_revolved(e, d.mm()).map_or(Ok(None), Err),
+    }
+}
+
 /// A screw sweep's offset as the screw of its offset generator, on the source's stations and
 /// `uv` (`scx_surface::offset_screwed`, the pin's `ScrewOffsetSection`, row PF3907): a
 /// procedural screw sweep as it is, a NURBS net where it reads as one (the gap between the net
