@@ -41,6 +41,7 @@ use scx_surface::{
     read_as,
 };
 
+use crate::ball_ring::{Ring, seam_dip};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
@@ -1924,6 +1925,14 @@ fn vv(ops: Operands<'_>, touched: &Touched, va: VertexId, vb: VertexId) -> Optio
     }
     let (p, q) = (ops.a.vertex(va)?, ops.b.vertex(vb)?);
     let reach = ops.coincidence(recorded(p.accuracy()), recorded(q.accuracy()));
+    // PF6889: the poles of two balls either side of a lens they cross round are two places.
+    // perf: a read of both vertices' faces only where both are a ball's poles.
+    if let (Some((k, x)), Some((s, y))) = (pole_of(ops.a, va), pole_of(ops.b, vb))
+        && Ring::of(k, s, reach, rounding_of_copies(ops.size()).mm())
+            .is_some_and(|ring| ring.from(x) > reach && ring.from(y) > reach)
+    {
+        return None;
+    }
     let d = p.point().distance(q.point());
     // PF605 step 1: two ends of a run, apart across it (not along it), read its verdict,
     // within the rounding of copies
@@ -2444,7 +2453,8 @@ fn pole_apart(
         return Ok(false);
     }
     if let Surface::Sphere(s) = other.surface()
-        && balls_cross_away(k, s, p, reach)
+        && Ring::of(k, s, reach, rounding_of_copies(ops.size()).mm())
+            .is_some_and(|ring| ring.from(p) > reach)
     {
         return Ok(true);
     }
@@ -2506,31 +2516,6 @@ fn pole_apart(
     };
     let q = c + *dir * r;
     near_face(other, side.other(), q, reach, budget, stop)
-}
-
-/// Whether the balls `k` and `s` cross in one circle farther than `reach` from the point `p` of `k`,
-/// their lens (or the crescent one leaves of the other) no thinner than `reach` to the rounding of
-/// their places: one thinner is a touch, and `p` in it a point of that. The two spheres meet on that
-/// circle alone, so `p` is on `k` and not on `s`, however near: at the middle of a lens exactly the
-/// resolution deep a pole stands that far from the other ball, its normal the ball's own, where the
-/// reading by tilt and bend ([`pole_apart`]) proves nothing (PF6889).
-fn balls_cross_away(k: &Sphere, s: &Sphere, p: Point3, reach: f64) -> bool {
-    let (c, o) = (k.frame().origin(), s.frame().origin());
-    let (r, q, d) = (k.radius().mm(), s.radius().mm(), c.distance(o));
-    let Some(axis) = (o - c).normalized() else {
-        return false;
-    };
-    let slack = rounding_of_copies(size_of(&[p, c, o])).mm();
-    if (r + q - d).min(d - (r - q).abs()) < reach - slack {
-        return false;
-    }
-    // the circle: `x` along the axis from `k`'s centre, its radius `y`
-    let x = (d * d + (r - q) * (r + q)) / (2.0 * d);
-    let y = ((r - x) * (r + x)).max(0.0).sqrt();
-    let w = p - c;
-    let along = w.dot(*axis);
-    let square = (w - *axis * along).length();
-    fmath::hypot(along - x, square - y) > reach + slack
 }
 
 /// The sphere `v` is a pole of, and its point: a collapsed edge ends there and every face
@@ -3160,6 +3145,35 @@ fn ef(
         })
     };
     let (mut hits, ranged) = read(&over, budget)?;
+    // PF6889: a seam of a ball crosses another ball where the two balls' one circle does, twice,
+    // though it dips no deeper between than the reach (a lens exactly the resolution deep), where
+    // the intersector gives the dip as one touch.
+    if let (Curve::Circle(c), Surface::Sphere(s)) = (curve, &*surface)
+        && let [CurveSurfaceHit::Point { t, .. }] = hits[..]
+        && let Some(dip) = seam_dip(
+            ops.of(side),
+            ed,
+            c,
+            s,
+            t,
+            (reach, rounding_of_copies(ops.size()).mm()),
+        )
+    {
+        let inside = |t: &f64| interval.contains_value(*t, 0.0);
+        hits = dip
+            .into_iter()
+            .filter(inside)
+            .map(|t| {
+                let point = curve.point(t);
+                CurveSurfaceHit::Point {
+                    t,
+                    uv: s.invert(point, Some(&over)).foot().at,
+                    point,
+                    contact: scx_surface::Contact::Crossing,
+                }
+            })
+            .collect();
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow

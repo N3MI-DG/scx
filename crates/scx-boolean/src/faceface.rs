@@ -72,10 +72,10 @@ use scx_ssi::general::{
     Taken, Traced, refit_keeping,
 };
 use scx_surface::{
-    Aim, Closed, GapError, Short, Sphere, Surface, SurfaceKind, curve_surface_gap, one_period,
-    read_as,
+    Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
 };
 
+use crate::ball_ring::arc_in_ball;
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
 use crate::coplanar_circles;
@@ -10218,12 +10218,16 @@ fn spread_end(
 /// inside a tilted hole between crossings 1.79e-2 apart, beside which the hole's section with
 /// the wall's top runs; lying on the hole, it left the hole's loops off its face). Such a
 /// stretch is no span at any reading. An arc bent away from the ball is inside a sphere as a line
-/// is ([`arc_inside_ball`]). Anything else is `false`, and the stretch is read as before.
+/// is ([`crate::ball_ring::arc_in_ball`]). Anything else is `false`, and the stretch is read as before.
 // perf: one closed-form root pair per line edge read against a sphere or a cylinder, and one
 // interval distance for a cylinder; nothing for other kinds.
 fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> bool {
     if let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) {
-        return arc_inside_ball(c, t, k, reach);
+        // each end between the two crossings, or within the reach of one
+        return arc_in_ball(c, k, t.mid(), reach).is_some_and(|dip| {
+            let slack = reach / c.radius().mm();
+            dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
+        });
     }
     let Curve::Line(l) = e else {
         return false;
@@ -10252,44 +10256,6 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     };
     let mid = (0.5 * (lo.mid() + hi.mid())).clamp(t.min(), t.max());
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
-}
-
-/// [`inside_between_crossings`] for the stretch `t` of the circle `e` and the sphere `s`: the
-/// circle's plane cuts the ball in a disk, the two circles cross at two places farther apart
-/// than `reach`, and their centres are on opposite sides of the chord between those, so between
-/// them the arc is at least as deep in the ball as the chord. (Centres on one side: two circles
-/// within the reach of each other all round may cross twice too, and there the arc does lie on
-/// the ball.) Two balls sunk 1e-5 into each other cross in a circle of radius 7.1e-3, and a seam
-/// of one is nowhere past 1e-5 inside the other between its crossings of that circle (PF6889:
-/// read as lying there, it gave the lens an edge of four fins).
-fn arc_inside_ball(e: &scx_curve::Circle, t: Extent1d, s: &Sphere, reach: f64) -> bool {
-    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
-    let (f, r, k) = (e.frame(), e.radius().mm(), s.radius().mm());
-    let to = s.frame().origin() - f.origin();
-    let w = s.frame().origin().map(Ivl::from) - f.origin().map(Ivl::from);
-    let n = f.z().as_vec().map(Ivl::from);
-    let up = dot(n, w) / dot(n, n);
-    let flat = w - n.map(|x| x * up);
-    let d = dot(flat, flat).sqrt();
-    let (ri, ki) = (Ivl::from(r), Ivl::from(k));
-    if !d.is_positive() {
-        return false;
-    }
-    // how far the chord is from the circle's centre, towards the disk's
-    let near = (dot(w, w) + ri * ri - ki * ki) / (d * Ivl::from(2.0));
-    let half = ri * ri - near * near;
-    if !(near.is_positive() && (d - near).is_positive() && half.is_positive())
-        || half.sqrt().lo * 2.0 <= reach
-    {
-        return false;
-    }
-    let mid = fmath::atan2(
-        to.dot(f.y().as_vec()) * e.sense().sign(),
-        to.dot(f.x().as_vec()),
-    );
-    let mid = t.mid() + (mid - t.mid() + PI).rem_euclid(TAU) - PI;
-    let span = fmath::atan2(half.sqrt().mid(), near.mid()) + reach / r;
-    mid - span <= t.min() && t.max() <= mid + span
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
