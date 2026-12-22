@@ -926,7 +926,8 @@ pub fn pcurve_standing(
 /// than its longer end; so `|f|` is at most its largest value at `ts` plus that, with the
 /// widest `h`. Every step is rounded, the meridian is written at rounded angles, and
 /// [`sphere_meridian`] may move it by [`pole_rounding`] to end on a pole: all of that is
-/// added. The gap a use records is certified apart from this
+/// added. Where that rounding is itself more than half of `tol`, twice it takes `tol`'s place.
+/// The gap a use records is certified apart from this
 /// ([`pcurve_edge_gap`](crate::pcurve_edge_gap)); here only the form is chosen.
 fn beside_meridian(curve: &Curve, surface: &Surface, ts: &[f64; SAMPLES], tol: f64) -> bool {
     let (Curve::Circle(c), Surface::Sphere(s)) = (curve, surface) else {
@@ -958,10 +959,13 @@ fn beside_meridian(curve: &Curve, surface: &Surface, ts: &[f64; SAMPLES], tol: f
     let unit = gamma(32);
     let ab = unit * (rho + r);
     let bend = fmath::hypot(a.length() + ab, b.length() + ab);
-    let written = r * (unit * (far + TAU) + pole_rounding(c));
+    let moved = r * pole_rounding(c);
+    let written = r * (unit * (far + TAU)) + moved;
     let most = (at + 2.0 * ab + h * h / 8.0 * bend) * (1.0 + unit) + written;
-    // NaN proves nothing: the chart's.
-    most.is_nan() || most > tol
+    // So far out that the coordinates themselves round by more than `tol`, no circle is told
+    // from the meridian any closer than that: a sphere's own seam is still its meridian. NaN
+    // proves nothing: the chart's.
+    most.is_nan() || most > tol.max(2.0 * moved)
 }
 
 /// The direction, square to the axis, of the plane through the axis that circle `c` lies in
@@ -4399,8 +4403,31 @@ mod tests {
                 }
                 // A true meridian is one down to the rounding, never below it.
                 assert!(!beside(0.0, 0.0, sense, 1e-8), "{o:?}");
-                assert!(beside(0.0, 0.0, sense, 0.0), "{o:?}");
+                // Away from the origin the coordinates' own rounding takes its place.
+                assert_eq!(beside(0.0, 0.0, sense, 0.0), o == Point3::ORIGIN, "{o:?}");
             }
+        }
+        // A sphere whose coordinates round by more than the tolerance: its own seam is still
+        // its meridian (`scx-lab`'s spheres at 2^511).
+        for d in [1e10, 1e12, fmath::powi(2.0, 511)] {
+            let o = Point3::new(d, 0.0, 0.0);
+            let sphere = Sphere::new(
+                Frame::new(o, Vec3::Z, Vec3::Y).unwrap(),
+                mm(r),
+                Sense::Forward,
+            );
+            let c = Circle::new(
+                Frame::new(o, Vec3::X, -Vec3::Z).unwrap(),
+                mm(r),
+                Sense::Forward,
+            );
+            let beside = beside_meridian(
+                &Curve::Circle(c.unwrap()),
+                &Surface::Sphere(sphere.unwrap()),
+                &samples(span(0.0, PI)),
+                0.5 * zone,
+            );
+            assert!(!beside, "{d:e}");
         }
     }
 
