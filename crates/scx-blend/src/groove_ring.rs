@@ -181,6 +181,13 @@ struct RimPiece {
     ends: [VertexId; 2],
 }
 
+/// The ball's contact on the rim's round over a run: its edges, each with its face, and the
+/// pieces of the edges between two of those faces no face uses any more.
+struct Crests {
+    arcs: Vec<(Arc1, FaceId)>,
+    joints: Vec<EdgeId>,
+}
+
 /// What the ball turns on where the wall has run out.
 enum On {
     /// The sharp rim at this flat face.
@@ -927,7 +934,10 @@ impl Work<'_, '_, '_> {
             let mut uses = Vec::new();
             let mut on = On::Rim(run.flat.face);
             if run.flat.lead > 0.0 {
-                let (crests, ends) = self.onto_rounds(run, net, first)?;
+                let Crests {
+                    arcs: crests,
+                    joints: ends,
+                } = self.onto_rounds(run, net, first)?;
                 joints.extend(ends);
                 for (a, _) in &crests {
                     let along = line(
@@ -1299,7 +1309,7 @@ impl Work<'_, '_, '_> {
         run: &Run,
         net: &RimNet,
         first: EdgeId,
-    ) -> Result<(Vec<(Arc1, FaceId)>, Vec<EdgeId>), InsertError> {
+    ) -> Result<Crests, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
         let crest = Curve::Nurbs(Arc::clone(&net.crest));
@@ -1339,7 +1349,7 @@ impl Work<'_, '_, '_> {
             self.replace(face, &gone, &arc)?;
             out.push((arc, face));
         }
-        Ok((out, joints))
+        Ok(Crests { arcs: out, joints })
     }
 
     /// Cuts the edge `joint` between two faces of the rim's round where `crest` crosses it: the
