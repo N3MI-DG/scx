@@ -2484,8 +2484,9 @@ fn a_side_is_uniform_where_one_step_makes_one_distance_on_every_row() {
         let e = extend_by_distance(s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap();
         length_at(&e.extended.surface, v, 1.0, e.to.max().x)
     };
-    let uniform =
-        |s: &Surface| distance_is_uniform(s, dom, Boundary::UMax, ContinueAs::Natural).unwrap();
+    let uniform = |s: &Surface| {
+        distance_is_uniform(s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap()
+    };
     let s = parabola();
     assert!(uniform(&s));
     for v in [0.1, 0.25, 0.5, 0.75, 0.9] {
@@ -2512,7 +2513,7 @@ fn distance_is_uniform_on_every_kind_and_side() {
             for side in SIDES {
                 for how in EVERY_WAY {
                     assert_eq!(
-                        distance_is_uniform(s, dom, side, how).unwrap(),
+                        distance_is_uniform(s, dom, side, 0.5, how).unwrap(),
                         want(side, how),
                         "{what} {side:?} {how:?}"
                     );
@@ -2622,7 +2623,7 @@ fn distance_is_uniform_on_every_kind_and_side() {
         let on = far(Vec3::new(0.0, 0.0, 0.1), x);
         let how = ContinueAs::Natural;
         assert!(
-            distance_is_uniform(&on, unit, Boundary::VMax, how).unwrap(),
+            distance_is_uniform(&on, unit, Boundary::VMax, 0.5, how).unwrap(),
             "a right cylinder at {x}"
         );
     }
@@ -2639,4 +2640,59 @@ fn distance_is_uniform_on_every_kind_and_side() {
         [[0.0, 1.0, 0.0], [0.5, 1.0, 0.25], [1.0, 1.0, 0.5]],
     );
     says("offset twist", &moved(twisted), unit, &none);
+}
+
+/// Row `PF6493`, reviews 1222lA and 1222mR: a generator is taken for a meridian by what it turns
+/// round the axis over the stretch it is run on by, measured against the parallel there.
+///
+/// The line from (0.01, 0.005, 0) to (1e8, 0, 1e6) turned about z stands off the plane through
+/// its far end and the axis by 5e-11 of its length, but by 27 degrees off the meridian where it
+/// starts: a step of 1 there is 0.894 square to the small parallel. The line from (0.01, 0, 0) is
+/// a meridian at both ends, in any placement of the pair that rounds little beside the radius.
+/// The parabola (10, 1e-6 t^2, t) leaves its meridian plane as it goes: 1e-4 past t = 0 by 1e-14,
+/// 1 past it by 1e-6.
+#[test]
+fn a_generator_is_a_meridian_by_the_parallel_it_leaves_and_as_far_as_it_is_run_on() {
+    let turned = |c: &Curve, over: f64, x: f64| {
+        let over = Extent1d::new(0.0, over).unwrap();
+        let r = Revolution::new(c, over, Point3::new(x, 0.0, 0.0), Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    let ruled = |y: f64, x: f64| {
+        let (a, b) = (
+            Point3::new(x + 0.01, y, 0.0),
+            Point3::new(x + 1e8, 0.0, 1e6),
+        );
+        let line = Curve::from(Line::new(a, b - a).unwrap());
+        (turned(&line, (b - a).length(), x), (b - a).length())
+    };
+    let even = |s: &Surface, top: f64, side: Boundary, d: f64| {
+        distance_is_uniform(s, boxed(0.0, 0.0, 1.0, top), side, d, ContinueAs::Natural).unwrap()
+    };
+    for d in [1e-3, 1.0, 100.0] {
+        let (skew, top) = ruled(0.005, 0.0);
+        assert!(
+            !even(&skew, top, Boundary::VMin, d),
+            "{d} past the small end"
+        );
+        // at the great end the parallel's own turn is 5e-3 / 1e8 off the line
+        assert!(
+            even(&skew, top, Boundary::VMax, d),
+            "{d} past the great end"
+        );
+    }
+    for x in [0.0, 16.0] {
+        let (on, top) = ruled(0.0, x);
+        assert!(even(&on, top, Boundary::VMin, 1e-3), "a meridian at {x}");
+        assert!(even(&on, top, Boundary::VMax, 1.0), "a meridian at {x}");
+        // its first point is 0.01 from the axis
+        assert!(!even(&on, top, Boundary::VMin, 1.0), "past the axis at {x}");
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[10.0, 0.0, 0.0], [10.0, 0.0, 0.5], [10.0, 1e-6, 1.0]];
+    let bent = Curve::from(NurbsCurve::new(knots, points, None).unwrap());
+    let s = turned(&bent, 1.0, 0.0);
+    assert!(even(&s, 1.0, Boundary::VMin, 1e-4));
+    assert!(!even(&s, 1.0, Boundary::VMin, 1.0));
+    assert!(!even(&s, 1.0, Boundary::VMax, 1e-4));
 }

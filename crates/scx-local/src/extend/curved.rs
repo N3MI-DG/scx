@@ -139,22 +139,23 @@ pub(super) fn takes_curved_trim(
 }
 
 /// Whether `sheet`, one face grown past its one picked edge by its surface's extension, is
-/// asked a distance one step of that extension does not make all along the edge
+/// asked a distance `d` one step of that extension does not make all along the edge
 /// ([`uneven`]), chosen up front from the geometry: it takes this route first, so that every
 /// point of the new edge is the distance from the old one ([`Grow::all_along`]).
 pub(super) fn steps_unevenly(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
     band: f64,
+    d: f64,
     how: Continuation,
 ) -> Result<bool, LocalError> {
     match one_of_each(sheet, picked) {
-        Some((f, e)) if !trims_within(f, e, band) => uneven(f, e, band, how),
+        Some((f, e)) if !trims_within(f, e, band) => uneven(f, e, band, d, how),
         _ => Ok(false),
     }
 }
 
-/// Whether growing face `f`'s surface past its edge `e` by one step would not make one distance
+/// Whether growing face `f`'s surface past its edge `e` by one step would not make `d` one distance
 /// all along the edge (the pin's `one_face` over `Surface::distance_is_uniform`): a cone's
 /// ruling or a torus's or sphere's meridian, turned round an axis its points are not all as far
 /// from; and an edge along a side of a NURBS or procedural face's box whose rows across it
@@ -164,6 +165,7 @@ fn uneven(
     f: scx_brep::Face<'_>,
     e: EdgeId,
     band: f64,
+    d: f64,
     how: Continuation,
 ) -> Result<bool, LocalError> {
     let s = f.surface();
@@ -204,7 +206,13 @@ fn uneven(
     let (Some(side), None) = (sides.next(), sides.next()) else {
         return Ok(false);
     };
-    Ok(!scx_surface::distance_is_uniform(s, dom, side, how.into())?)
+    Ok(!scx_surface::distance_is_uniform(
+        s,
+        dom,
+        side,
+        d,
+        how.into(),
+    )?)
 }
 
 /// Whether face `f` grows its trim within its surface past its edge `e`: on a cylinder, cone,

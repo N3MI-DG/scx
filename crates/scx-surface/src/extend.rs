@@ -38,6 +38,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 
@@ -886,18 +887,68 @@ pub fn extend_by_distance_at(
         ),
     };
     let high = matches!(side, Boundary::UMax | Boundary::VMax);
+    // The first bracket is `at`'s own width across: a joined surface's whole span can reach
+    // past where its end piece's continuation stays defined (a rational end's weight).
+    let width = match across {
+        ParamAxis::U => at.x_interval().length(),
+        ParamAxis::V => at.y_interval().length(),
+    };
+    let RunOn { param, bound, .. } = run_on(
+        &row,
+        across,
+        span,
+        high,
+        width,
+        [distance, ACROSS_STOP * distance],
+    )?;
+    let grown = if high {
+        Extent1d::new(span.min(), param)
+    } else {
+        Extent1d::new(param, span.max())
+    }
+    .ok_or(SurfaceError::NotReached { distance })?;
+    let to = match across {
+        ParamAxis::U => Extent2d::from_intervals(grown, dom.y_interval()),
+        ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown),
+    };
+    Ok(ByDistance {
+        extended: extend(surface, to)?,
+        to,
+        bound,
+        extension: None,
+        source: 0.0,
+        retried: None,
+    })
+}
+
+/// A row across a side run on past it by a distance ([`run_on`]).
+struct RunOn {
+    /// The row continued as itself, at least to [`Self::param`].
+    longer: NurbsCurve<3>,
+    /// Where it has run the distance.
+    param: f64,
+    /// A bound on how far along the row that may lie from the exact place.
+    bound: f64,
+}
+
+/// The `row` across a side (along `axis`) continued as itself past the high or low end of
+/// `span` until it has run `distance` from there, to `accuracy`. `width`: the first trial's
+/// parameter length, doubled until the row is long enough.
+fn run_on(
+    row: &NurbsCurve<3>,
+    axis: ParamAxis,
+    span: Extent1d,
+    high: bool,
+    width: f64,
+    [distance, accuracy]: [f64; 2],
+) -> Result<RunOn> {
     let (b, along) = if high {
         (span.max(), distance)
     } else {
         (span.min(), -distance)
     };
     let have = row.domain();
-    // The first bracket is `at`'s own width across: a joined surface's whole span can reach
-    // past where its end piece's continuation stays defined (a rational end's weight).
-    let mut e = match across {
-        ParamAxis::U => at.x_interval().length(),
-        ParamAxis::V => at.y_interval().length(),
-    };
+    let mut e = width;
     for _ in 0..BRACKET_TRIES {
         let reach = if high {
             Extent1d::new(have.min(), (b + e).max(have.max()))
@@ -907,32 +958,16 @@ pub fn extend_by_distance_at(
         .ok_or(SurfaceError::NotReached { distance })?;
         let longer = row
             .extended(reach)
-            .map_err(|cause| NurbsSurfaceError::Edit {
-                axis: across,
-                cause,
-            })?;
+            .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
         match longer
-            .parameter_at_length(b, along, ACROSS_STOP * distance)
+            .parameter_at_length(b, along, accuracy)
             .map_err(SurfaceError::Across)?
         {
             AtLength::Reached { param, bound } => {
-                let grown = if high {
-                    Extent1d::new(span.min(), param)
-                } else {
-                    Extent1d::new(param, span.max())
-                }
-                .ok_or(SurfaceError::NotReached { distance })?;
-                let to = match across {
-                    ParamAxis::U => Extent2d::from_intervals(grown, dom.y_interval()),
-                    ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown),
-                };
-                return Ok(ByDistance {
-                    extended: extend(surface, to)?,
-                    to,
+                return Ok(RunOn {
+                    longer,
+                    param,
                     bound,
-                    extension: None,
-                    source: 0.0,
-                    retried: None,
                 });
             }
             AtLength::PastEnd { .. } => e *= 2.0,

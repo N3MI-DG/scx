@@ -1316,7 +1316,7 @@ impl Revolution {
     }
 
     /// The part of `w` square to the axis.
-    fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
+    pub(crate) fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
         let z = self.axis.as_vec().map(T::lift);
         w - z * w.dot(z)
     }

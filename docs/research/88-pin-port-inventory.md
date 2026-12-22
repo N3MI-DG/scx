@@ -147388,10 +147388,12 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
 - Every Runge-Kutta step tried is one unit of the operation's budget, those of a count that did not settle and of a cut
   that is thrown away included; so is each halving of the pcurve fit's starting spans. The foot's search was all a
   geodesic paid before.
-- A revolution's generator is on a meridian plane where its control points are within 1e-10 of the generator's own size of
-  one and each leg of its polygon leans out of it by less than 1e-8, read from the axis. The pin's slack is 1e-10 of
-  `1 + size` from the origin, so far out it takes a skew ruling for a meridian. Unsure is no: the geodesics then find the
-  same edge.
+- A revolution's generator is taken for a meridian over the stretch it is run on by, against the parallel it leaves:
+  what it turns round the axis there, at most `V + Y d / X` (`V` the way its control points go off the half-plane through its
+  point on the parallel, `Y` the farthest, `X` the least distance out, `d` the distance), is within the `1e-9 d` the
+  distance is solved to. The pin's slack is 1e-10 of `1 + size`, the size read from the origin, for the whole generator:
+  far out, or at a small parallel, it takes a ruling skew to the axis for a meridian. Unsure is no: the geodesics then
+  find the same edge.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
