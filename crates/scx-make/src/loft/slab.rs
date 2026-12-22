@@ -71,7 +71,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 const PARALLEL_PLANES: f64 = 1e-4 * core::f64::consts::PI / 180.0;
 
 /// How often an interval or a curve is halved before the search is given up.
-const HALVINGS: usize = 40;
+pub(super) const HALVINGS: usize = 40;
 
 /// The fewest sections the heights are tried for: two have the parameters 0 and 1 either way.
 const FEWEST: usize = 3;

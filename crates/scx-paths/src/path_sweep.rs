@@ -2245,10 +2245,16 @@ impl<'a> Walk<'a> {
         }
         let spent = |e| MakeError::Loft(LoftError::Exhausted(e));
         // each marked piece's stretch of the path, by arc length, and its profile's reach
+        let mut starts = Vec::with_capacity(self.lengths.len());
+        let mut run_on = 0.0;
+        for l in &self.lengths {
+            starts.push(run_on);
+            run_on += l;
+        }
         let marked: Vec<([f64; 2], f64)> = folds
             .iter()
             .map(|f| {
-                let from: f64 = self.lengths.iter().take(f.piece).sum();
+                let from = starts.get(f.piece).copied().unwrap_or(run_on);
                 let on = self.lengths.get(f.piece).copied().unwrap_or(0.0);
                 ([from / self.total, (from + on) / self.total], f.reach)
             })

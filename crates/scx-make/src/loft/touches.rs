@@ -74,10 +74,11 @@ fn stationary(high: &[f64], [a, b]: [f64; 2]) -> impl Iterator<Item = f64> {
     [a, b].into_iter().chain(inner)
 }
 
-/// Parameters of `row` that hold every place it may come within `zone` of `plane` (a point of
-/// it beside the row, and its unit normal), for the caller to judge the points at: of each span
-/// not wholly farther than that, its ends, the crossings and the places the height is
-/// stationary; of a span that lies on the plane the ends and the middle. Where the roots of
+/// Candidates only: parameters of `row` at which it may come within `zone` of `plane` (a point of
+/// it beside the row, and its unit normal), for the caller to judge the points at. Of each span
+/// not wholly farther than that they are its ends, the zeros of the height's numerator (the
+/// crossings) and the zeros of that numerator's derivative, which on a rational span need not be
+/// where the height itself is stationary, so a near approach there may be missed; of a span that lies on the plane the ends and the middle. Where the roots of
 /// either are not all isolated, the ends of each piece left undecided stand for those it holds,
 /// and the middles between places are read too.
 pub(super) fn meets(row: &Meets, plane: (Point3, Vec3), zone: f64) -> Vec<f64> {
