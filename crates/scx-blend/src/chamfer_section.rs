@@ -1167,7 +1167,7 @@ pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> b
         return false;
     };
     let scx_brep::EdgeShape::Curve {
-        curve: scx_curve::Curve::Circle(c),
+        curve: Curve::Circle(c),
         ..
     } = edge.shape()
     else {

@@ -467,11 +467,7 @@ mod tests {
             assert_eq!(read(&past, &[(a, &[])]), Some([0.0; 3]), "up {up}");
             // the last link's past its far end, its own parameter 1 at 10.5 against the spine
             let far = [lead(5.0, Some((1.0, false)))];
-            let (map, want) = if up {
-                (b, 5.0)
-            } else {
-                ((-9.0, 4.0, 2.0), 5.0)
-            };
+            let map = if up { b } else { (-9.0, 4.0, 2.0) };
             let got = read(&[], &[(a, &[]), (map, &far)]);
             assert_eq!(got, Some([0.0, 0.0, 5.0]), "up {up}");
         }
