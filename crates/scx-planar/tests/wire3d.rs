@@ -12,15 +12,16 @@
     clippy::disallowed_methods
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::wire3d::{
-    CornerRefusal, Plane3, PlaneLine, Wire3, arc_from_3_points, fillet_corner,
+    Arc3, CornerRefusal, Plane3, PlaneLine, Wire3, arc_from_3_points, fillet_corner,
     find_planar_3d_profiles, round_corner,
 };
 
@@ -875,4 +876,52 @@ fn a_skew_corner_is_rounded_in_its_plane_and_the_corner_is_judged_before_the_rad
             CornerRefusal::BadRadius
         );
     }
+}
+
+/// An arc about +z through z = 2, seen from either side of its plane and in planes it is not in.
+#[test]
+fn an_arc_lies_in_its_own_plane_and_no_other() {
+    let arc = Arc3 {
+        centre: p3(3.0, 4.0, 2.0),
+        normal: Vec3::new(0.0, 0.0, 1.0),
+        radius: 1.0,
+        start: p3(4.0, 4.0, 2.0),
+        end: p3(3.0, 5.0, 2.0),
+    };
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let at = |arc: Arc3, z: f64, n: Vec3| arc.sense_in_plane(p3(9.0, -7.0, z), n, 1e-5, 1e-9);
+    assert_eq!(at(arc, 2.0, up), Some(Sense::Forward));
+    assert_eq!(at(arc, 2.0, -up), Some(Sense::Reversed));
+    assert_eq!(at(arc, 2.001, up), None);
+    assert_eq!(at(arc, 2.0, Vec3::new(1.0, 0.0, 0.0)), None);
+    let tilted = Vec3::new(0.0, 1e-6, 1.0);
+    let leaning = Arc3 {
+        normal: tilted.normalized().unwrap().into(),
+        ..arc
+    };
+    assert_eq!(at(leaning, 2.0, up), None);
+    for radius in [1e-6, f64::NAN, f64::INFINITY] {
+        assert_eq!(at(Arc3 { radius, ..arc }, 2.0, up), None);
+    }
+    let flat = Arc3 {
+        normal: Vec3::new(0.0, 0.0, 0.0),
+        ..arc
+    };
+    assert_eq!(at(flat, 2.0, up), None);
+}
+
+/// Samples span an arc when each end is within the tolerance of the arc's own, in its order.
+#[test]
+fn samples_span_an_arc_by_both_ends() {
+    let arc = arc_from_3_points(
+        p3(1.0, 0.0, 0.0),
+        p3(FRAC_PI_4.cos(), FRAC_PI_4.sin(), 0.0),
+        p3(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let (s, e) = (arc.start, arc.end);
+    assert!(arc.spans(s, e, 1e-5) && arc.spans(p3(1.0, 5e-6, 0.0), e, 1e-5));
+    assert!(!arc.spans(p3(1.0, 2e-5, 0.0), e, 1e-5));
+    assert!(!arc.spans(s, p3(0.0, 1.0, 1e-3), 1e-5));
+    assert!(!arc.spans(e, s, 1e-5));
 }

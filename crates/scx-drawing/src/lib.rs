@@ -3,6 +3,8 @@
 //! centre marks, on `scx-planar`'s validated regions.
 //!
 //! - [`dash_phase`]: a dash pattern carried on along the consecutive pieces of one path;
+//! - [`in_line`]: the straight strokes in line with an extension line or a leader, which it is
+//!   drawn past (SolidCraft's `cad_geom::in_line`);
 //! - [`line_family`]: families of parallel dashed lines clipped to a polygon or circular
 //!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23);
 //! - [`paper_gaps`]: a paper stroke cut around crossings and boxes, extended past its ends and
@@ -12,5 +14,6 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod dash_phase;
+pub mod in_line;
 pub mod line_family;
 pub mod paper_gaps;

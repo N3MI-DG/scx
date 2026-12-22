@@ -62,6 +62,7 @@ mod arc_conversion;
 mod boolean;
 mod bounds;
 pub mod bridge;
+mod buffer;
 pub mod cell_grid;
 mod cert;
 pub mod circle_points;
@@ -81,6 +82,7 @@ mod general;
 mod join;
 pub mod line_split;
 pub mod loop_corner;
+pub mod loop_lines;
 mod loop_offset;
 mod loose;
 mod nurbs_segments;
@@ -126,6 +128,7 @@ pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
     segment_control_box_dist2, supporting_circle,
 };
+pub use buffer::{BufferError, buffer};
 pub use clearance::{APART_BUDGET, Inradius, MAX_APART_REGIONS, regions_apart};
 pub use collapse::{is_short, without_short};
 pub use cross::{

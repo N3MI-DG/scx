@@ -246,9 +246,29 @@ lines to read. They are judgement, not measurement.
 | S13 as built (PF5079, 12-22) | `scx_mesh::{box_front, FlatCap, triangles_apart, rectangle_clears_box, view_stays_down, stable_winding}` | research 88 "PF5079 as built" | | |
 | rows | `constraint` (`PF4954`), `ellipse_distance` (`PF4952`), `emboss_patch` + emboss `cylinder` fns (`PF4953`), `symmetry`/`cage_symmetry` (`PF4951`), `numbered`, `blend_groups`, `surf`, `forms` | as §3 | | already rows or replaced: check, then list sites |
 | P2 | the port's own app-geometry sites: 420 keys not on main (adapter `crates/kernel` 261) | scx helpers, grouped by adapter file (`build.rs` 24, `body.rs` 14, `surface_kind.rs` 11, `meshbody.rs` 11, `sew.rs` 10...) | | inventory first, as its own row |
+| P2 inventory (PF5080, 12-22) | of the adapter's 439 keys not on main, 238 are the pin's own adapter or kernel functions under the same file name, 61 the pin's newer `cad-geom` modules, 140 the port's own or matched by name only (§6.1) | `107-data/adapter-sites-f040bb59a7.tsv` | | |
+| P2 part 1 as built (PF5080, 12-22) | `buffer`, `junction`, `in_line`, `loop_lines`, `arc_plane` in `scx_planar`, `scx_profile`, `scx_sheetmetal`, `scx_drawing` | research 88 "PF5080 as built" | ~890 | 6: §6.1 |
 
 Each slice is about one to three builder sessions; S1, S3 and S7 are the largest. S2, S5 and S11
 are check-and-port slices.
+
+### 6.1 P2, measured (PF5080, 12-22)
+
+The port's `xtask/app-geometry.txt` at f040bb59a7 against main's at 54472e42f5: 1,915 keys are not on main, 439 of them in
+`crates/kernel` (§1 counted 420 and 261 at r988-integ). `107-data/adapter-sites-f040bb59a7.tsv` lists the 439, each matched
+to a pin function by name and file name. The match is by name: it was not checked that the bodies agree.
+
+| kind | keys | what it is |
+|---|---:|---|
+| `pin-adapter` | 218 | the same file and function in SolidCraft's own kernel crates (nearly all `crates/kernel-solidcore`): main's adapter code under another path, not a copy the port added |
+| `solidcore` | 20 | a solidcore function of that name and file: the ledger's row says where it went |
+| `cad-geom` | 61 | a module `cad-geom` gained since 22d4cd3e4c, or grew: the port's copy waits for its scx home |
+| `name-only` | 105 | the name occurs in the pin, in another file |
+| `port-only` | 35 | no function of that name in the pin |
+
+The `cad-geom` copies, by module: `strip` 22, `arc_fit` 9 (S4), `cage_profile` 10, `dimension_snap` 5 (S9), `junction` 5,
+`affine` 4 (S7), `mesh_radius` 2, `arc_plane`, `buffer`, `in_line`, `raster` 1 each. Left for P2 after part 1: `strip` and
+`mesh_radius`, `raster` (`scx_mesh`), `cage_profile` (`scx_forms`).
 
 ## 7. Repins after the move
 
