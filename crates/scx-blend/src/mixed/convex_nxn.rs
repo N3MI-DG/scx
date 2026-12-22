@@ -40,7 +40,6 @@ use scx_curve::{Curve, Curve2, Line2};
 use scx_make::{Neighbour, PatchError, PatchSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
-use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -692,11 +691,10 @@ fn lifted(arc: &[[f64; 4]], z: Vec3, lift: &[f64; 4]) -> Option<Crv> {
 
 /// Whether `corner` (already the convex N x N corner of more than four ball rounds along
 /// lines between planes, no face's corner concave: [`crate::corner::mixed_convex_nxn`]) is
-/// the crossing of two continuing convex ridges (row `PF5994`): eight rounds, in the faces'
-/// loop about the vertex convex and concave in turn, each convex round's edge running on
-/// straight through the vertex as the convex round opposite it (the two ridges' halves),
-/// the four concave rounds along the edges where the ridges' faces meet. Work: the loop and
-/// four dot products.
+/// the crossing of two convex ridges over four valleys (row `PF5994`): eight rounds, in the
+/// faces' loop about the vertex convex and concave in turn. Only the rounds' own kinds and
+/// order are asked, not the angle between a ridge's two halves: no dimension of the body turns
+/// one class into the other while its rounds stay as they are (row `PF6121`). Work: the loop.
 fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let v = corner.vertex();
     let blended = corner.blended();
@@ -718,16 +716,14 @@ fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         return false;
     };
     let edge_at = |k: usize| order.get(k % 8).and_then(|&(i, _)| blended.get(i).copied());
-    let mut dirs = Vec::with_capacity(8);
     let mut convex = Vec::with_capacity(8);
     for k in 0..8 {
         let Some(e) = edge_at(k) else {
             return false;
         };
-        let (Some((a, _)), Some(bend)) = (line_away(body, e, v), bend_of(plan, e)) else {
+        let Some(bend) = bend_of(plan, e) else {
             return false;
         };
-        dirs.push(a);
         convex.push(bend == Bend::Convex);
     }
     let first = convex.first().copied().unwrap_or(false);
@@ -735,12 +731,6 @@ fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         .iter()
         .enumerate()
         .all(|(k, &c)| c == (first == (k % 2 == 0)))
-        && (0..8).filter(|k| convex.get(*k) == Some(&true)).all(|k| {
-            match (dirs.get(k), dirs.get((k + 4) % 8)) {
-                (Some(&a), Some(&b)) => (a + b).length() <= PARALLEL_ANGLE_RAD,
-                _ => false,
-            }
-        })
 }
 
 /// Whether `corner` is set back by this route, past its rails' crossings: the crossing class
@@ -1095,9 +1085,9 @@ fn clear_on_face(
 
 /// The convex N x N corner of more than four rounds filled: the pin's n-sided patch
 /// ([`hole_fill`]) over one of two holes, chosen for the whole corner from its edges before
-/// anything is built ([`crossing_class`]). Where two convex ridges each run straight on
-/// through the vertex, the crossing class's setback hole past the rails' crossings
-/// ([`crossing_hole`], row `PF5994`): eight arcs and eight parabola springs, sixteen sides.
+/// anything is built ([`crossing_class`]). Where eight rounds are convex and concave in turn,
+/// two ridges crossing over four valleys, the crossing class's setback hole past the rails'
+/// crossings ([`crossing_hole`], row `PF5994`): eight arcs and eight parabola springs, sixteen sides.
 /// Anywhere else the rounds' ribs at the crossings ([`hole`], rows `PF5933`, `PF6121`). Both
 /// go straight to the metered tangent fill (the setback fill's graph route needs a
 /// certificate axis of one sign the mixed corner has not, `planar_fill/certify.rs`).
