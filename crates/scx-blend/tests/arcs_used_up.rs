@@ -388,42 +388,25 @@ fn one_faces_arcs_alone_round_the_whole_circle() {
     }
 }
 
-/// One of those four arcs split twice near its middle, the piece between 1.8 zones long, all
-/// picked: the same body, a face made beside every piece in the faces made and in the changes,
+/// One of those four arcs split twice near its middle, the piece between 1.8, 2.2 or 3 zones
+/// long, all picked: the same body, a face made beside every piece in the faces made and in the changes,
 /// and no piece named as taken by a round, there being one round.
 #[test]
-fn a_piece_of_an_arc_shorter_than_two_zones_is_rounded_with_it() {
-    let whole = capped(14.2, [0.0; 3]);
-    let first = arcs(&whole)
-        .into_iter()
-        .find(|x| x.1 == [0, 0, 1])
-        .unwrap()
-        .0;
-    let EdgeShape::Curve {
-        curve: Curve::Circle(c),
-        interval,
-    } = whole.edge(first).unwrap().shape()
-    else {
-        panic!("the arc is no circle's");
-    };
-    let half = 0.9 * whole.resolution().zone().mm() / c.radius().mm();
-    let mut draft = whole.edit();
-    let (_, rest) = draft.split_edge(first, interval.mid() - half).unwrap();
-    draft.split_edge(rest, interval.mid() + half).unwrap();
-    let b = draft.finish(&Document::default()).unwrap().0;
-    let top: Vec<EdgeId> = arcs(&b)
-        .into_iter()
-        .filter(|x| x.1 == [0, 0, 1])
-        .map(|x| x.0)
-        .collect();
-    assert_eq!(top.len(), 6);
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+fn a_piece_of_an_arc_a_few_zones_long_is_rounded_with_it() {
+    for (zones, proofs) in [
+        (1.8, Proofs::Prove),
+        (1.8, Proofs::Sample),
+        (2.2, Proofs::Sample),
+        (3.0, Proofs::Sample),
+    ] {
+        let (b, top) = split_about_a_middle(zones);
         for (ask, truth) in [
             (round as Ask, 7_734.647_599_868),
             (chamfer as Ask, 7_692.621_240_578),
         ] {
+            let what = format!("{zones} zones, {proofs:?}");
             let got = built(&b, &[ask(top.clone(), 1.5)], proofs).unwrap();
-            holds(&got, truth, WITHIN, &top, "a short piece");
+            holds(&got, truth, WITHIN, &top, &what);
             for e in &top {
                 let told = got
                     .done
@@ -432,7 +415,7 @@ fn a_piece_of_an_arc_shorter_than_two_zones_is_rounded_with_it() {
                     .created
                     .iter()
                     .any(|(_, os)| os.contains(Origin::Edge(*e)));
-                assert!(told, "{proofs:?}: {e:?} is in no change");
+                assert!(told, "{what}: {e:?} is in no change");
             }
             let named: Vec<_> = got
                 .done
@@ -441,9 +424,35 @@ fn a_piece_of_an_arc_shorter_than_two_zones_is_rounded_with_it() {
                 .iter()
                 .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
                 .collect();
-            assert!(named.is_empty(), "{proofs:?}: {named:?}");
+            assert!(named.is_empty(), "{what}: {named:?}");
         }
     }
+}
+
+/// The 14.2 body with one arc of its top circle split at `zones / 2` either side of the
+/// middle, and that circle's six arcs.
+fn split_about_a_middle(zones: f64) -> (Brep, Vec<EdgeId>) {
+    let top = |b: &Brep| -> Vec<EdgeId> {
+        let all = arcs(b).into_iter();
+        all.filter(|x| x.1 == [0, 0, 1]).map(|x| x.0).collect()
+    };
+    let whole = capped(14.2, [0.0; 3]);
+    let first = top(&whole)[0];
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        interval,
+    } = whole.edge(first).unwrap().shape()
+    else {
+        panic!("the arc is no circle's");
+    };
+    let half = 0.5 * zones * whole.resolution().zone().mm() / c.radius().mm();
+    let mut draft = whole.edit();
+    let (_, rest) = draft.split_edge(first, interval.mid() - half).unwrap();
+    draft.split_edge(rest, interval.mid() + half).unwrap();
+    let b = draft.finish(&Document::default()).unwrap().0;
+    let six = top(&b);
+    assert_eq!(six.len(), 6);
+    (b, six)
 }
 
 /// An arc left out where the round would run on into it: refused, naming that arc.

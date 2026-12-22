@@ -144265,9 +144265,13 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - The size at which the ball's triangles vanish is no limit (R 15 chamfer 2, past 1.713719).
 - Each picked arc has a `MadeFace`, and is an origin, of the faces of its circle's round that share its turn about the
   axis (`arcs_beside`): the whole round's one face for all four arcs, or its own piece. A face runs beside an arc where
-  an edge of it comes a zone in from the arc's end; on an arc under two zones long, which has no such point, 7/8 of the
-  way to its middle, which a face running beside the arc from end to end passes and one that ends where the arc does
-  not. The bisection always decides, so an arc is never named as taken because the test could not say.
+  a point of one of its edges reaches the middle of the arc's turn (an edge's end there included), or lies more than one
+  zone into the turn, measured along the circle through that point. It is asked of points, so an edge cut in pieces
+  answers as it does whole; an arc no face answers for is the one named as taken, by the same question. A piece of an
+  edge is ruled out by its enclosures, the change of its distance from the axis included, else halved. The halving does
+  not always decide: an edge whose deepest point is a zone in to the last digits (64 roundings of the coordinates) stays
+  open, and the blend is then refused by name (`RollWhy::BesideUndecided`), never the arc named as taken. What may be
+  named as taken is a rest that goes no more than a zone into the turn and stops short of its middle.
 - CI, Sample and Prove alike, no Full findings: R 14.2 round 1, 1.5, 2, 4, 4.3 and chamfer 0.1 to 2.4; R 14.5 round 1.15
   to 2 and chamfer 0.5, 0.6; R 15 round 2.5, 3 and chamfer 1.2, 1.7, 2. Brett's setting 7720.732413355 (chamfer
   7512.910551862), R 15 chamfer 2 7652.154258649, each its integral. 20 faces: 6 planes, 6 rounds, 8 triangles, or 12

@@ -2379,7 +2379,12 @@ fn take(
             if round_faces.contains(face) && os.contains(Origin::Edge(r.edge)) {
                 let kept = os.iter().copied().filter(|o| *o != Origin::Edge(r.edge));
                 let along = rings::arcs_beside(body, &at, r, *face, zone, budget)?;
-                *os = Origins::new(kept.chain(along.into_iter().map(Origin::Edge)).collect());
+                // never named as taken, nor left without its face, because rounding hid it
+                if let Some(edge) = along.undecided {
+                    return Err(refuse(RollWhy::BesideUndecided { edge }));
+                }
+                let along = along.beside.into_iter().map(Origin::Edge);
+                *os = Origins::new(kept.chain(along).collect());
             }
         }
     }

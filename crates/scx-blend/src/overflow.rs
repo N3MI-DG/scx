@@ -500,6 +500,12 @@ pub enum RollWhy {
         /// The straight edge.
         edge: EdgeId,
     },
+    /// Whether a face of the round of a circle is made along its arc `edge` is not decided: the
+    /// face goes one zone into the arc's turn, to the last digits (row `PF6404`).
+    BesideUndecided {
+        /// The arc.
+        edge: EdgeId,
+    },
     /// The round's ball is larger than the circle its centre runs along, so its tube crosses its
     /// own axis (a spindle torus), whose turned region is not built (row `PF6404`).
     PastAxis {
@@ -671,6 +677,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "whether the blend uses up the straight edge at its arc's end is not decided: \
                  what is left of the edge is too near the resolution"
+            ),
+            Self::BesideUndecided { .. } => write!(
+                f,
+                "whether a face of the blend is made along this arc is not decided: \
+                 it reaches one resolution into the arc's turn, to the last digits"
             ),
             Self::OffFace { .. } => {
                 write!(
@@ -3011,6 +3022,7 @@ impl scx_brep::Located for RollWhy {
             | Self::RunsInto { edge }
             | Self::PastAxis { edge }
             | Self::ReachUndecided { edge }
+            | Self::BesideUndecided { edge }
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),
