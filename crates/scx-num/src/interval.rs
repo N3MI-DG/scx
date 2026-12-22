@@ -24,6 +24,8 @@
 
 use core::ops::{Add, Div, Mul, Sub};
 
+use crate::eft::two_prod;
+
 /// `std::min(a, b)`: `(b < a) ? b : a` (a NaN `a` is kept).
 #[inline]
 pub fn cmin(a: f64, b: f64) -> f64 {
@@ -72,76 +74,84 @@ const WIDEN_TINY: f64 = 9.0e-293;
 /// expression itself.
 ///
 /// Those two roundings are done in floating point scaled into the normal range
-/// ([`widening_scaled`]), which inlines to a few operations; the integer form
-/// ([`widening_tiny`]) is kept for the rare product the scaled one cannot round alone.
+/// ([`widening_scaled`]), which inlines to a few operations.
 #[inline]
 fn widening(x: f64) -> f64 {
     let a = x.abs();
     if a > 0.0 && a < WIDEN_TINY {
-        if let Some(w) = widening_scaled(a) {
-            return w;
-        }
-        if let Some(w) = widening_tiny(a) {
-            return w;
-        }
+        widening_scaled(a)
+    } else {
+        a * WIDEN_REL + WIDEN_ABS
     }
-    a * WIDEN_REL + WIDEN_ABS
+}
+
+/// `2^n` for a normal power, exactly.
+const fn pow2(n: i64) -> f64 {
+    #[allow(clippy::cast_sign_loss)] // 1023 + n is a biased exponent, above 0
+    f64::from_bits(((1023 + n) as u64) << 52)
 }
 
 /// `2^600`, exact.
-const TWO_600: f64 = f64::from_bits((1023 + 600) << 52);
-/// `2^-474`, exact.
-const TWO_M474: f64 = f64::from_bits((1023 - 474) << 52);
-/// `2^-600`, exact.
-const TWO_M600: f64 = f64::from_bits((1023 - 600) << 52);
+const TWO_600: f64 = pow2(600);
 /// [`WIDEN_REL`] `2^474`, exact (a power-of-two scaling of a normal number).
-const WIDEN_REL_S: f64 = WIDEN_REL * f64::from_bits((1023 + 474) << 52);
+const WIDEN_REL_S: f64 = WIDEN_REL * pow2(474);
 /// [`WIDEN_ABS`] `2^600`, exact.
 const WIDEN_ABS_S: f64 = WIDEN_ABS * TWO_600;
 /// `2^52`: adding it rounds a number in `[0, 2^52)` to an integer, ties to even.
-const TWO_52: f64 = f64::from_bits((1023 + 52) << 52);
+const TWO_52: f64 = pow2(52);
+
+/// The exact `x y` rounded to an integer, ties to even, where `p` is its rounded product scaled
+/// by a power of two to under `2^52` and `x y` the product before that scaling. Every
+/// half-integer under `2^52` is a double, so rounding the exact product to `p` never passes one:
+/// the two round alike unless `p` is itself a half-integer, and the sign of the product's error
+/// ([`two_prod`]) then says which side of it the exact one lies.
+#[inline]
+fn integer_of(p: f64, x: f64, y: f64) -> f64 {
+    let n = (p + TWO_52) - TWO_52;
+    if (p - n).abs() == 0.5 {
+        tie_of(p, n, x, y)
+    } else {
+        n
+    }
+}
+
+/// [`integer_of`] for a half-integer `p`, `n` its even neighbour.
+#[cold]
+#[inline(never)]
+fn tie_of(p: f64, n: f64, x: f64, y: f64) -> f64 {
+    let (_, e) = two_prod(x, y);
+    if e > 0.0 {
+        p + 0.5
+    } else if e < 0.0 {
+        p - 0.5
+    } else {
+        n
+    }
+}
 
 /// [`widening`] for a positive `a` under [`WIDEN_TINY`], in floating point scaled by
-/// `2^1074` and `2^600` so that nothing is subnormal; `None` where the product lands on a
-/// half-integer of the subnormal grid, which this form cannot round alone. That is rare
-/// where the ends are hot (0.06-0.3% of the tiny ends in the slowest tests) and common only
-/// near [`WIDEN_TINY`], where the product's own grid is half a unit.
+/// `2^1074` and `2^600` so that nothing is subnormal.
 ///
-/// Bit for bit the expression where it answers:
+/// Bit for bit the expression:
 /// - `p = (a 2^600) (WIDEN_REL 2^474)` is `a WIDEN_REL` in units of `2^-1074`, rounded to 53
 ///   bits: both scalings are exact (`a 2^600 >= 2^-474`, normal), and the product is normal
 ///   and under `WIDEN_TINY WIDEN_REL 2^1074 = 4.2e15 < 2^52`.
-/// - `n = (p + 2^52) - 2^52` is `p` rounded to an integer, ties to even. Rounding is monotone
-///   and every half-integer under `2^52` is a double, so the exact product and `p` round to
-///   the same integer unless `p` is a half-integer: that case is refused. `n` is then the
-///   subnormal product `a * WIDEN_REL` in units of `2^-1074`.
+/// - [`integer_of`] it is then the subnormal product `a * WIDEN_REL` in units of `2^-1074`.
 /// - `(WIDEN_ABS 2^600 + n 2^-474) 2^-600` is that product plus `WIDEN_ABS`, rounded once:
 ///   the sum scaled by `2^600` with both terms normal or 0 (rounding commutes with a power-
 ///   of-two scaling while nothing is subnormal), scaled back exactly (the sum is normal).
 #[inline]
-fn widening_scaled(a: f64) -> Option<f64> {
-    let p = (a * TWO_600) * WIDEN_REL_S;
-    let n = (p + TWO_52) - TWO_52;
-    if (p - n).abs() == 0.5 {
-        return None;
-    }
-    Some((WIDEN_ABS_S + n * TWO_M474) * TWO_M600)
-}
-
-/// The integer significand and the exponent of a positive finite `x`:
-/// `x = m 2^(e - 1075)` (a subnormal `x` has no hidden bit and `e = 1`).
-fn significand_exponent(x: f64) -> (u64, u64) {
-    let bits = x.to_bits();
-    let e = (bits >> 52) & 0x7ff;
-    let f = bits & ((1 << 52) - 1);
-    if e == 0 { (f, 1) } else { (f | (1 << 52), e) }
+fn widening_scaled(a: f64) -> f64 {
+    let x = a * TWO_600;
+    let n = integer_of(x * WIDEN_REL_S, x, WIDEN_REL_S);
+    (WIDEN_ABS_S + n * pow2(-474)) * pow2(-600)
 }
 
 /// `a * b`, bit for bit (not the fork's, which writes the product). Where the product is
 /// subnormal, an Intel core takes a microcode assist (41 ns against 2 ns; a G^n
 /// certificate meets one wherever an end about 1e-300 from 0 meets a number under about
-/// 2e-8): there it is the product of the significands in integers, rounded once to the
-/// subnormal grid `2^-1074` (ties to even). Every other product is the floating one.
+/// 2e-8): there it is the product of the factors scaled into the normal range, rounded once
+/// to the subnormal grid `2^-1074` (ties to even). Every other product is the floating one.
 #[inline]
 fn product(a: f64, b: f64) -> f64 {
     let (ba, bb) = (a.to_bits(), b.to_bits());
@@ -156,69 +166,23 @@ fn product(a: f64, b: f64) -> f64 {
     product_subnormal(a, b).unwrap_or(a * b)
 }
 
-/// [`product`] in integers, for normal `a`, `b` with `969 < ea + eb < 1024`; `None` where
-/// the product is not under the normal range after all.
+/// [`product`] where it may be subnormal, for normal `a`, `b` with `969 < ea + eb < 1024`;
+/// `None` where it is not under the normal range after all. Both factors are under 1 and at
+/// least `2^-1022`: scaled by `2^300` their product is at least `2^-476`, so it, its error and
+/// the grid (now `2^-474`) are normal numbers.
 #[cold]
 #[inline(never)]
 fn product_subnormal(a: f64, b: f64) -> Option<f64> {
-    let (ma, ea) = significand_exponent(a.abs());
-    let (mb, eb) = significand_exponent(b.abs());
-    // |a b| = ma mb 2^(ea + eb - 2150): in units of 2^-1074, ma mb 2^(ea + eb - 1076)
-    let sh = 1076_u64.checked_sub(ea + eb)?;
-    if !(1..128).contains(&sh) {
-        return None;
-    }
-    let p = u128::from(ma) * u128::from(mb);
-    if (p >> sh) >= 1 << 52 {
+    let (x, y) = (a.abs() * pow2(300), b.abs() * pow2(300));
+    let units = (x * y) * pow2(474);
+    if units >= TWO_52 {
         return None; // normal
     }
-    let n = u64::try_from(shift_rounded(p, sh, |q| q & 1 == 1)).ok()?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // an integer from 0 to 2^52, the last the least normal number's own bits
+    let n = integer_of(units, x, y) as u64;
     let sign = (a.to_bits() ^ b.to_bits()) & (1 << 63);
     Some(f64::from_bits(sign | n))
-}
-
-/// `q >> sh` rounded to nearest, a tie to the side `odd` does not call odd.
-fn shift_rounded(q: u128, sh: u64, odd: impl Fn(u128) -> bool) -> u128 {
-    let lo = q >> sh;
-    let rest = q & ((1 << sh) - 1);
-    let half = 1 << (sh - 1);
-    if rest > half || (rest == half && odd(lo)) {
-        lo + 1
-    } else {
-        lo
-    }
-}
-
-/// [`widening`] for a positive finite `a` under [`WIDEN_TINY`], in integers; `None` where the
-/// exponents leave the cases worked out (never for these constants). Reached only where
-/// [`widening_scaled`] refuses a tie.
-#[cold]
-#[inline(never)]
-fn widening_tiny(a: f64) -> Option<f64> {
-    let (ma, ea) = significand_exponent(a);
-    let (mc, ec) = significand_exponent(WIDEN_REL);
-    let (mf, ef) = significand_exponent(WIDEN_ABS);
-    // a * WIDEN_REL = ma mc 2^(ea + ec - 2150), in units of the subnormal grid 2^-1074:
-    // ma mc 2^(ea + ec - 1076), rounded once (ties to even)
-    let sh = 1076_u64.checked_sub(ea + ec)?;
-    if !(1..128).contains(&sh) {
-        return None;
-    }
-    let n = shift_rounded(u128::from(ma) * u128::from(mc), sh, |q| q & 1 == 1);
-    // t = n 2^-1074; WIDEN_ABS = mf 2^(ef - 1075), its grid 2^(ef - 1075): t is n 2^(1 - ef)
-    // of those, and the sum mf + that is rounded to an integer (ties to an even
-    // significand), staying in WIDEN_ABS's binade
-    let sh2 = ef.checked_sub(1)?;
-    if !(1..64).contains(&sh2) {
-        return None;
-    }
-    let mf = u128::from(mf);
-    if (n >> sh2) + mf >= 1 << 53 {
-        return None;
-    }
-    let k = shift_rounded(n, sh2, |q| (mf + q) & 1 == 1);
-    let k = u64::try_from(k).ok()?;
-    Some(f64::from_bits(WIDEN_ABS.to_bits() + k))
 }
 
 /// `sm_Ivl`: the closed interval `[lo, hi]`.
@@ -281,6 +245,21 @@ impl Ivl {
             crate::vector3d::sqrt(cmax(self.lo, 0.0)),
             crate::vector3d::sqrt(self.hi),
         )
+    }
+
+    /// The squares of its numbers, none below 0: where it holds 0 the least is 0 itself, which
+    /// `self * self`, blind to the two factors being one, would put below. Not finite: the whole
+    /// line.
+    #[must_use]
+    #[inline]
+    pub fn square(self) -> Self {
+        if !self.is_finite() {
+            return Self::whole();
+        }
+        let (least, most) = (self.mig(), self.mag());
+        let s = Self::checked(product(least, least), product(most, most));
+        // (`f64::max`: a least square past the largest double leaves a NaN there, and 0 bounds it)
+        Self::new(s.lo.max(0.0), s.hi)
     }
 
     /// `sm_Mag`: the largest magnitude in it.
@@ -869,28 +848,20 @@ mod tests {
     /// show: the doubles nearest each product `m + 1/2` (the first rounding's ties) and each
     /// product `(2k + 1) 2^24` (the second's, a half of 1e-300's grid), eight either side.
     #[test]
-    fn the_scaled_widening_is_the_integer_one_bit_for_bit() {
+    fn the_scaled_widening_is_the_expression_bit_for_bit() {
         let expr = |x: f64| x * WIDEN_REL + WIDEN_ABS;
-        let mut refused = 0_usize;
+        let mut ties = 0_usize;
         let mut check = |a: f64| {
             if !(a > 0.0 && a < WIDEN_TINY) {
                 return;
             }
             let e = expr(a);
-            let t = widening_tiny(a).expect("the integer form answers every tiny end");
-            assert_eq!(
-                t.to_bits(),
-                e.to_bits(),
-                "{a:e}: integer {t:e} against {e:e}"
-            );
+            let s = widening_scaled(a);
+            assert_eq!(s.to_bits(), e.to_bits(), "{a:e}: {s:e} against {e:e}");
             assert_eq!(widening(a).to_bits(), e.to_bits(), "{a:e}");
-            if let Some(s) = widening_scaled(a) {
-                assert_eq!(s.to_bits(), e.to_bits(), "{a:e}: {s:e} against {e:e}");
-            } else {
-                // only a half-integer product, exactly as rounded to 53 bits
-                let p = (a * TWO_600) * WIDEN_REL_S;
-                assert_eq!(p.fract(), 0.5, "{a:e} refused off a tie");
-                refused += 1;
+            // a half-integer product, as rounded to 53 bits
+            if ((a * TWO_600) * WIDEN_REL_S).fract() == 0.5 {
+                ties += 1;
             }
         };
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -914,7 +885,7 @@ mod tests {
         }
         // the doubles nearest a product `target` (in units of 2^-1074), eight either side
         let around = |target: f64, check: &mut dyn FnMut(f64)| {
-            let a = (target / WIDEN_REL_S) * TWO_M600;
+            let a = (target / WIDEN_REL_S) * pow2(-600);
             let b = a.to_bits();
             for d in 0..=16 {
                 check(f64::from_bits((b + d).saturating_sub(8)));
@@ -945,8 +916,7 @@ mod tests {
                 around(t, &mut check);
             }
         }
-        // the ties were met, so the integer form's part was checked too
-        assert!(refused > 0);
+        assert!(ties > 0, "no product met a tie");
     }
 
     #[test]
@@ -1011,6 +981,24 @@ mod tests {
         assert_eq!(f64::MAX.next_up(), f64::INFINITY);
     }
 
+    /// A square is tight across 0, where the product of an interval with itself is not, and
+    /// encloses its ends' squares; what is undefined stays unbounded.
+    #[test]
+    fn a_square_is_never_below_zero() {
+        let s = Ivl::new(-4.0, 2.0).square();
+        assert!(s.lo == 0.0 && s.hi >= 16.0 && s.hi < 16.0 + 1e-14);
+        for x in [Ivl::new(2.0, 3.0), Ivl::new(-3.0, -2.0)] {
+            let s = x.square();
+            assert!(s.lo <= 4.0 && s.lo > 4.0 - 1e-14 && s.hi >= 9.0 && s.hi < 9.0 + 1e-14);
+        }
+        // past the largest double there is no upper end, and the lower one still bounds it
+        let far = Ivl::new(1.4e154, 1.0e200).square();
+        assert_eq!(far, Ivl::new(0.0, f64::INFINITY));
+        for x in [Ivl::new(1.0, f64::NAN), Ivl::new(2.0, 1.0), Ivl::whole()] {
+            assert_eq!(x.square(), Ivl::whole());
+        }
+    }
+
     #[test]
     fn sqrt_mag_mid_hull() {
         let r = Ivl::new(-1.0, 4.0).sqrt();
@@ -1069,9 +1057,13 @@ mod tests {
         assert_eq!(reach.add_ulp(reach), whole);
     }
 
-    /// `2^n` for a normal power.
-    fn pow2(n: i64) -> f64 {
-        f64::from_bits(((1023 + n) as u64) << 52)
+    /// The integer significand and the exponent of a positive finite `x`:
+    /// `x = m 2^(e - 1075)` (a subnormal `x` has no hidden bit and `e = 1`).
+    fn significand_exponent(x: f64) -> (u64, u64) {
+        let bits = x.to_bits();
+        let e = (bits >> 52) & 0x7ff;
+        let f = bits & ((1 << 52) - 1);
+        if e == 0 { (f, 1) } else { (f | (1 << 52), e) }
     }
 
     // The two tests below are SolidCraft's `solidcore/crates/solidcore/src/rounded.rs`

@@ -98,6 +98,7 @@
 
 use crate::error::{Invalid, NumError, Result};
 use crate::extent1d::{Extent1d, Hull1d};
+use crate::interval::Ivl;
 use crate::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, PI, Point3, Vec3};
 use crate::vector3d::{Axis, UnitVec3, asin, sqrt};
 
@@ -913,6 +914,39 @@ impl Extent3d {
         self.ray_entry(origin, dir, tolerance).is_some()
     }
 
+    /// (not upstream) Whether the forward ray `origin + t * dir` (`t >= 0`) can reach this box as
+    /// it stands, no margin added: each slab's crossing is rounded one ulp outward
+    /// ([`Ivl::sub_ulp`], [`Ivl::div_ulp`]), so `false` is a proof that the ray misses, and a ray
+    /// that misses by more than those roundings is refused, however small the box. It is what a
+    /// test of a small triangle asks first, whose own signs cancel far from it; to cull
+    /// boxes over a loose shape take [`Extent3d::meets_ray`].
+    ///
+    /// `true` where `origin` or `dir` is not finite.
+    #[must_use]
+    pub fn can_meet_ray(&self, origin: Point3, dir: Vec3) -> bool {
+        let (mut t_lo, mut t_hi) = (0.0_f64, f64::INFINITY);
+        for (oo, dd, min, max) in [
+            (origin.x, dir.x, self.min.x, self.max.x),
+            (origin.y, dir.y, self.min.y, self.max.y),
+            (origin.z, dir.z, self.min.z, self.max.z),
+        ] {
+            if dd == 0.0 {
+                if oo < min || oo > max {
+                    return false;
+                }
+                continue;
+            }
+            // (the whole line for a number that is not finite)
+            let t = Ivl::new(min, max).sub_ulp(oo.into()).div_ulp(dd.into());
+            t_lo = t_lo.max(t.lo);
+            t_hi = t_hi.min(t.hi);
+            if t_lo > t_hi {
+                return false;
+            }
+        }
+        true
+    }
+
     /// (not upstream) Where the forward ray `origin + t * dir` (`t >= 0`) first enters this box
     /// inflated as [`Extent3d::meets_ray`] inflates it: its distance from `origin` along the
     /// ray (`t |dir|`, a length in the box's units whatever the length of `dir`), `0` when
@@ -1187,6 +1221,28 @@ mod tests {
         assert!(!b.meets_ray(p(25.0, 5.0, 50.0), v(0.0, 0.0, -1.0), 1e-6));
         // Non-finite inputs return true conservatively (a box cannot hold one).
         assert!(b.meets_ray(p(f64::NAN, 5.0, 50.0), v(0.0, 0.0, -1.0), 1e-6));
+    }
+
+    /// The box of an almost-point triangle keeps a ray through it and refuses one beside it, which
+    /// the padded test keeps (the pin's `ray_meets_triangle_bounds` test); a ray through a corner
+    /// slantwise, where no slab is crossed exactly, is kept.
+    #[test]
+    fn can_meet_ray_keeps_tiny_crossings_and_refuses_near_misses() {
+        let b = bx(0.0, 0.0, 1.0, 1e-12, 1e-12, 1.0);
+        let up = v(0.0, 0.0, 1.0);
+        assert!(b.can_meet_ray(p(1e-13, 1e-13, 0.0), up));
+        assert!(!b.can_meet_ray(p(1e-11, 1e-13, 0.0), up));
+        assert!(b.meets_ray(p(1e-11, 1e-13, 0.0), up, 0.0));
+        // behind the ray
+        assert!(!b.can_meet_ray(p(1e-13, 1e-13, 2.0), up));
+        // on the box
+        assert!(b.can_meet_ray(p(1e-12, 0.0, 1.0), up));
+        let slant = v(0.1, 0.3, 0.7);
+        assert!(b.can_meet_ray(p(0.0, 0.0, 1.0) - slant * 3.0, slant));
+        assert!(!b.can_meet_ray(p(0.0, 1e-9, 1.0) - slant * 3.0, slant));
+        assert!(b.can_meet_ray(p(f64::NAN, 0.0, 0.0), up));
+        assert!(b.can_meet_ray(p(0.0, 0.0, 0.0), v(f64::INFINITY, 0.0, 1.0)));
+        assert!(b.can_meet_ray(p(0.0, 0.0, 0.0), v(0.0, f64::NAN, 1.0)));
     }
 
     /// The entry is the distance along the ray to the padded box (the pad here is 1e-4, the

@@ -571,7 +571,9 @@ impl Mul<UnitVec3> for f64 {
     }
 }
 
-/// `x^2`, enclosed with a nonnegative lower bound.
+/// `x^2`, enclosed with a nonnegative lower bound. Not [`Ivl::square`], though both enclose:
+/// this one keeps a finite lower end where the upper one is infinite, which that one gives up as
+/// the whole line, and solidcore's recorded norms (difftest `v_ops`) hold it to its bits.
 fn square(x: Ivl) -> Ivl {
     let s = x * x;
     Ivl::new(s.lo.max(0.0), s.hi)
@@ -580,6 +582,13 @@ fn square(x: Ivl) -> Ivl {
 /// Enclosures: each component an [`Ivl`] holding the true value. (Formerly
 /// `interval_vector`'s free functions over `[Ivl; 3]`, the same operations in the same order.)
 impl Vec3<Ivl> {
+    /// `|self|^2`, each component squared over its own interval ([`Ivl::square`]).
+    #[must_use]
+    pub fn norm_squared(self) -> Ivl {
+        let s = self.x.square() + self.y.square() + self.z.square();
+        Ivl::new(s.lo.max(0.0), s.hi)
+    }
+
     /// `|self|`, enclosed with nonnegative squared components.
     #[must_use]
     pub fn norm(self) -> Ivl {

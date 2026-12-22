@@ -141834,3 +141834,50 @@ SolidCraft's `cad_geom::arc_fit` at the pin 784a872481, whole, as `scx_paths::ar
   pin test of the module.
 - sampled: none. retries: none (a stretch no pieces follow is halved, the pin's subdivision).
   slow-downs: none.
+
+
+## PF5071 as built (12-22): cad-geom slice S5, `interval` with `rounded` and `box3` (research 107)
+
+SolidCraft's `cad_geom::interval` at the pin 784a872481. scx already held its arithmetic
+(`scx_num::interval::Ivl`); what was left:
+
+- **Rounding near zero** (the pin's 183babe244e, #32467: no integer arithmetic). Neither side's values
+  move: both are the floating expressions bit for bit. On 82 million calls near 1e-300, one core
+  (instructions / cycles a call, loop included): the subnormal product 152 / 62 in integers (scx
+  before), 134 / 54 in the pin's scaled doubles and 109 / 50 as built; the widening 97 / 37 in the
+  pin's form and 54 / 28 in scx's, before and as built. So the product takes the pin's method, and the
+  widening keeps scx's, its ties now decided by the product's error (`two_prod`) and not by a second,
+  integer form, which is gone.
+- `Ivl::square` (tight across 0) and `Vec3<Ivl>::norm_squared`. `norm` keeps its own
+  squares. Checked in exact arithmetic on 136,203 triples of ordered intervals (ends from 0 and
+  5e-324 to the largest double and infinity): both forms enclose every one, and they differ only
+  where an end is infinite or a square passes the largest double. With an infinite upper end the old
+  form keeps a finite lower one, so it is the tighter there, and difftest `v_ops` records its bits.
+- `Extent3d::can_meet_ray`: the pin's `ray_bounds` and `ray_meets_triangle_bounds`, a certified slab test
+  with no margin. `meets_ray` pads by 1e-4 at least, so it cannot stand in for it: the app asks it
+  before a triangle's signed volumes, which cancel far from a tiny triangle.
+- Replaced by what scx had: the pin's second interval, `Interval` (`Ivl`'s `*_ulp` operations);
+  `box3` (`Vec3<Ivl>`); `gamma`, `UNIT` (`scx_num::certified`); `next_up`, `next_down` (`f64`'s own).
+- Left: `tan_certified` (row PF4931).
+- Behaviour difference: `Ivl::div_ulp` gives exactly 1 for `[x, x] / [x, x]`; the pin widens it.
+- tests: scx-num `can_meet_ray_keeps_tiny_crossings_and_refuses_near_misses`,
+  `a_square_is_never_below_zero`; the two tie tests and the dense one hold the new rounding to the
+  expression.
+- sampled: none. retries: none. slow-downs: none.
+
+### solidcore #3598: a profile's end a hair past the revolve axis (12-22, measured, no scx change)
+
+A disc (radius 3), an ellipse (200 by 100) and a cubic, each with a curve's end `past` mm over the
+axis, at a full and a half turn. SolidCraft's adapter moves such an end onto the axis first
+(`loop_ends_onto_line`, reach 1e-4).
+
+| past | scx `revolve`, as drawn | scx after `loop_ends_onto_line` | SolidCraft at the pin | the pin's solidcore, as drawn |
+|---|---|---|---|---|
+| 0 | builds | builds | builds | builds |
+| 1e-8 to 9e-6 | builds | builds | builds | full turn refused but for the ellipse at 1e-8; half turn builds but for the disc at 9e-6 |
+| 1.1e-5 to 9e-5 | `CrossesAxis` | builds | builds | full turn refused; half turn: only the spline at 1.1e-5 |
+| 1.5e-4 | `CrossesAxis` | `CrossesAxis` | refused, crosses the axis | refused or fails |
+
+`revolve_joined` gives what `revolve` gives. After the move the volumes are the pin's to about 1e-15
+relative. scx takes an overrun up to its own resolution, 1e-5, as a profile on the axis; to move an end
+further is to edit the caller's geometry, so the 1e-4 snap stays in the adapter.

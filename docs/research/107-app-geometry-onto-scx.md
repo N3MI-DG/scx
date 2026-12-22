@@ -230,6 +230,7 @@ lines to read. They are judgement, not measurement.
 | S4 first part as built (PF5070, 12-22): all but `arc_fit` | `scx_paths::{PathSeg::of_sketch, SpaceBezier::flat, runs_square_to, chord_copies, next_station, LeanWall, turn_share, slid_off}`; `scx_drawing::dash_phase` (a module of its own: `line_family` is the hatch) | research 88 "PF5070 as built (first part)" | | |
 | S4 second part as built (PF5070, 12-22): `arc_fit` | `scx_paths::{arc_leaving, biarc, corner_setback, fit_arcs}` | research 88 "PF5070 as built (second part)" | | |
 | S5 | `interval` (+`rounded`, `box3`): check main's 183babe244e (rounding near zero) against `scx_num::interval`; ray bounds onto `Extent3d` | `scx_num` | ~500 | 8: feature-shaft-spline 7, geom `mesh.rs` |
+| S5 as built (PF5071, 12-22) | `scx_num::interval` (near-zero product, `Ivl::square`), `Vec3<Ivl>::norm_squared`, `Extent3d::can_meet_ray` | research 88 "PF5071 as built" | | |
 | S6 | `chain` + `tangent_chain` + weld `run` maths | `scx_algo::geom::chain`, `scx_weld::run` | ~550 | 3 + 1: doc `construct.rs`, feature-weld |
 | S7 | the vocabulary: `affine`, `vec_geom`, `vector`, `rigid`, `planar`, `aabb2`/`box2`, `values`, `det` (six functions into fmath) | `scx_num` | ~1,200 | det 774, values 222, aabb2 104, vec_geom 101, rigid 23, box2 19, vector 9, affine 4 |
 | S8 | `loop_corner`, `loop_flatten`, `rolling_circle`, `cylinder`, `circle_points` (three points) | `scx_planar`, `scx_algo::geom`, `scx_surface`, `scx_curve` | ~1,300 | 1 + 1 + 1 + 3 + 3 |
