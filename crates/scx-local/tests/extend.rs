@@ -1840,6 +1840,44 @@ fn an_offset_quarter_cylinder_grows_the_distance_all_along() {
     }
 }
 
+/// The ruled sheet between the line from (0, 0, 0) to (10, 0, 0) and the one from (0, 8, 0) to
+/// (10, 8, 4), offset 2: its rows across the side at y = 8 differ, so that edge is moved the
+/// distance all along it across the offset surface, in every continuation (row `PF6493`).
+/// Truth: each point of the new edge lies the distance from the old one.
+#[test]
+fn an_uneven_offset_face_grows_the_distance_all_along() {
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 8.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 8.0, 4.0],
+    ];
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let o =
+        scx_surface::Offset::new(net.into(), mm(2.0), bx, 1e-9, &mut budget, &Stop::new()).unwrap();
+    let s: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let b = procedural_sheet(&s, bx);
+    let at = s.point(Point2::new(0.5, 1.0));
+    let e = edge_through(&b, [at.x, at.y, at.z]);
+    let old = along(&b, e, 4000);
+    for how in HOWS {
+        let what = format!("{how:?}");
+        let out = run(&b, &[e], 3.0, how).unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        let far = far_edge(&out.body, |p| p.y > 9.5, 40);
+        is_the_distance(&far, &old, 3.0, &what);
+        assert_eq!(class(&out.body), Class::Sheet, "{what}");
+    }
+}
+
 /// PF1883 / test gap (ledger-surface-4): a one-face blend sheet grows by its definition
 /// (`mirror::blend_by_distance`): the round of radius 2 between `z = 0` and `y = 0` over spine
 /// run `[0, 4]`, its end `x = 4` grown 1.5 Naturally, is the quarter cylinder over `[0, 5.5]`:
