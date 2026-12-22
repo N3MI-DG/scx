@@ -604,6 +604,16 @@ impl Blend {
             .map_or(&self.supports, |u| &u.supports)
     }
 
+    /// This blend on its whole supports ([`Blend::whole_supports`]).
+    #[must_use]
+    pub fn whole(&self) -> Self {
+        Self {
+            supports: self.whole_supports().clone(),
+            uncut: None,
+            ..self.clone()
+        }
+    }
+
     /// The spine: the link's own curve, run on past a joint along the next link's where the
     /// chain's spines are joined ([`Spine`], row `PF2406`).
     #[must_use]

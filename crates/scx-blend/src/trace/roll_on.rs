@@ -1171,7 +1171,7 @@ fn march_piece(
         &blend,
         (faces, rolled),
         &spans,
-        rails,
+        (rails, [leg.clear; 2]),
         &tracer,
         budget,
         stop,

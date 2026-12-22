@@ -4078,6 +4078,9 @@ struct Leg {
     /// beyond; here the roll-on past that exit does ([`roll_on`]). The leg is handed over to
     /// it, not run out: its other rail ends as one the march carried to its end.
     handed: bool,
+    /// Row PF6216: the spine's stretch from the leg's first knot whose knots, the first one
+    /// aside, [`Tracer::chords_clear`] read.
+    clear: [f64; 2],
 }
 
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
@@ -8030,6 +8033,7 @@ fn march_run<R: Reach>(
                     exit_past_end: false,
                     valleys: Vec::new(),
                     handed: false,
+                    clear: [close.t()[1]; 2],
                 };
                 let i = usize::from(d < 0.0);
                 let (limit, join, plain) = (
@@ -8107,7 +8111,8 @@ fn march_run<R: Reach>(
     .map_err(|cause| TraceError::Blend { cause })?;
     // beside the edge itself no foot has rolled off a face ([`held_past_end`])
     let feet_on = (reading.faces, [None; 2]);
-    chord_clear(&blend, feet_on, &spans, rails, tracer, budget, stop)?;
+    let read = [bwd.clear, fwd.clear];
+    chord_clear(&blend, feet_on, &spans, (rails, read), tracer, budget, stop)?;
     let exact = blend.exact();
     Ok(R::ran(Run {
         edge: e,
@@ -8158,8 +8163,9 @@ fn march_run<R: Reach>(
 
 /// Row `PF6641`: that the chord of a chamfer held from the edge ([`DefSize::Chords`]) is clear of
 /// both faces' sections short of its feet ([`chord_clear_at`]), at every knot of `spans` where
-/// both rails run (`rails`) beside the edge itself. A run past the edge's end is not asked:
-/// what the body keeps of it lies beside the next link, whose own run is asked there.
+/// both rails run (`rails`) beside the edge itself, but for those its marches read as they went
+/// (`read`, [`Leg::clear`]). A run past the edge's end is not asked: what the body keeps of it
+/// lies beside the next link, whose own run is asked there.
 ///
 /// perf: two sections read once more at each knot (ten points each), beside the dozen or more
 /// Newton reads there.
@@ -8171,7 +8177,7 @@ fn chord_clear(
     blend: &Blend,
     feet_on: ([FaceId; 2], [Option<FaceId>; 2]),
     spans: &[RailSpan],
-    rails: [[f64; 2]; 2],
+    (rails, read): ([[f64; 2]; 2], [[f64; 2]; 2]),
     tracer: &Tracer<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -8192,7 +8198,8 @@ fn chord_clear(
         (s.t()[1], [p, q])
     });
     for (t, uv) in starts.chain(end) {
-        if t < lo || t > hi {
+        let done = |&[from, to]: &[f64; 2]| t != from && (t - from) * (to - t) >= 0.0;
+        if t < lo || t > hi || read.iter().any(done) {
             continue;
         }
         chord_clear_at(
@@ -11161,6 +11168,49 @@ impl<'a> Tracer<'a> {
                 .is_some_and(|l| l.past.is_none())
     }
 
+    /// The blend a march reads its chords on ([`Tracer::chords_clear`]): the whole supports.
+    /// `None` where it reads none: no chord can meet its faces ([`Blend::held_along`]), or this
+    /// is a roll-on piece, whose chords its caller reads, which knows the face rolled off.
+    fn chords_read(&self) -> Option<Blend> {
+        (self.blend.held_along() && !(0..2).any(|j| self.led_off(j))).then(|| self.blend.whole())
+    }
+
+    /// Row `PF6216`: [`chord_clear_at`] at the start of each span of `leg` from the one at `read`
+    /// on, beside the edge itself; `leg.clear` and `read` move on past them. Called while both
+    /// rails are proved on their faces, so that no later exit cuts the leg back before a knot
+    /// read here. A span's end is not read: a valley's change-over may still move it.
+    ///
+    /// The march asks as it goes, not once it has ended: past a section whose chord is not clear
+    /// there is no chamfer to follow, and its sections may close on a point the march only creeps
+    /// to. [`chord_clear`] reads the knots left.
+    fn chords_clear(
+        &self,
+        whole: &Blend,
+        leg: &mut Leg,
+        read: &mut usize,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), TraceError> {
+        for span in leg.spans.get(*read..).unwrap_or_default() {
+            let [t0, t1] = span.t();
+            let [[p0, .., p1], [q0, .., q1]] = span.controls();
+            let (t, uv) = if dir > 0.0 {
+                (t0, [p0, q0])
+            } else {
+                (t1, [p1, q1])
+            };
+            if self.inside_edge(t) {
+                // beside the edge itself no foot has rolled off a face
+                let feet_on = (self.faces, [None; 2]);
+                chord_clear_at(whole, self.edge, feet_on, (t, uv), self.tol, budget, stop)?;
+                leg.clear = [leg.clear[0], t];
+            }
+            *read += 1;
+        }
+        Ok(())
+    }
+
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces, or until a rail measured over the face it rolled off leaves its face
     /// ([`Tracer::led_off`]). The valleys' change-overs it passes are its leg's
@@ -11198,7 +11248,11 @@ impl<'a> Tracer<'a> {
             exit_past_end: false,
             valleys: Vec::new(),
             handed: false,
+            clear: [k0.t(); 2],
         };
+        // row `PF6216`: the blend the chords are read on and the spans whose starts are read
+        let chords = self.chords_read();
+        let mut read = 1;
         // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
         let mut creeps = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
@@ -11214,6 +11268,12 @@ impl<'a> Tracer<'a> {
         let mut at_bound: Option<ExtensionLimit> = None;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
+            if let Some(whole) = &chords
+                && open == [true; 2]
+                && held.iter().all(Option::is_none)
+            {
+                self.chords_clear(whole, &mut leg, &mut read, dir, budget, stop)?;
+            }
             // past a knot of the spine the next piece's derivatives (the trace the caller
             // samples too, its difference read on that side: row PF4411; the pin's other
             // sampled traces step across as they did)
@@ -15991,6 +16051,7 @@ mod tests {
             exit_past_end: false,
             valleys: Vec::new(),
             handed: false,
+            clear: [0.0; 2],
         };
         let refused = || TraceError::Stalled {
             edge: e,
