@@ -16,7 +16,9 @@
 
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, SideRows, square_to};
 
 use super::{ContinueAs, form_box, run_on};
@@ -90,14 +92,41 @@ pub fn distance_is_uniform(
 /// stretch run on that comes to at most `V + Y distance / X`: `V` the way `y` goes in all, `Y` its
 /// largest value and `X` the least `x`, each read on the stretch's control points (positive
 /// weights: a coordinate goes no further than its control points' do). So a small parallel's own
-/// direction is what the lean is measured by, not a plane chosen for the whole generator. An
-/// answer the coordinates' rounding hides, or a stretch that comes to the axis, is no.
+/// direction is what the lean is measured by, not a plane chosen for the whole generator.
+///
+/// The generator is put in the coordinates out, off and along the axis before it is run on and
+/// cut ([`Revolution::generator_in`]), so what it leans is not lost beside where it stands, and
+/// what rounding can still hide of each is charged ([`hidden`]): an answer it hides, or a stretch
+/// that comes to the axis, is no.
 fn on_meridian(r: &Revolution, dom: Extent2d, side: Boundary, distance: f64) -> bool {
-    let Some(c) = r.generator_nurbs() else {
-        return false;
-    };
     let high = side == Boundary::VMax;
     let v = dom.y_interval();
+    let from = if high { v.max() } else { v.min() };
+    // any direction square to the axis serves the proof: the one through the rim is the closest
+    let axis = r.axis().as_vec();
+    let world = [Vec3::X, Vec3::Y, Vec3::Z];
+    let Some((plain, _)) = r.generator_in(world, world) else {
+        return false;
+    };
+    let Ok(rim) = plain.point(from, Approach::Above) else {
+        return false;
+    };
+    let Some(out) = r.radial(Vec3::from_array(rim)).normalized() else {
+        return false;
+    };
+    let out = out.as_vec();
+    let across = r.axis().cross(out);
+    // each coordinate of a cross product or a projection by the products it is a sum of
+    let (a, o) = (axis.to_array().map(f64::abs), out.to_array().map(f64::abs));
+    let round = Vec3::new(
+        a[1] * o[2] + a[2] * o[1],
+        a[2] * o[0] + a[0] * o[2],
+        a[0] * o[1] + a[1] * o[0],
+    );
+    let whole = Vec3::new(1.0, 1.0, 1.0);
+    let Some((c, size)) = r.generator_in([out, across, axis], [whole, round, whole]) else {
+        return false;
+    };
     // at least the distance: a longer stretch can only turn more, and to a hundredth is read
     // where the coordinates' rounding would hide a finer place
     let ask = [1.01 * distance, 0.01 * distance];
@@ -105,46 +134,83 @@ fn on_meridian(r: &Revolution, dom: Extent2d, side: Boundary, distance: f64) -> 
     let Ok(run) = run_on(&c, ParamAxis::V, v, high, v.length(), ask) else {
         return false;
     };
-    let from = if high { v.max() } else { v.min() };
     let Some(Ok(piece)) = Extent1d::new(from.min(run.param), from.max(run.param))
         .map(|stretch| run.longer.trimmed(stretch))
     else {
         return false;
     };
-    if piece
-        .weights()
-        .is_some_and(|w| w.iter().any(|&x| x.is_nan() || x <= 0.0))
-    {
+    let Some(slack) = hidden(&c, &run.longer, &piece, size) else {
         return false;
-    }
-    let radial: Vec<Vec3> = piece
-        .points()
-        .iter()
-        .map(|&p| r.radial(Point3::from_array(p) - r.origin()))
-        .collect();
+    };
     // a stretch whose points round together shows no lean, and is not the distance
     let read: f64 = piece
         .points()
         .iter()
         .zip(piece.points().iter().skip(1))
-        .map(|(&a, &b)| (Point3::from_array(b) - Point3::from_array(a)).length())
+        .map(|(&a, &b)| Point3::from_array(b).distance(Point3::from_array(a)))
         .sum();
     if read < distance {
         return false;
     }
-    let rim = if high { radial.first() } else { radial.last() };
-    let Some(out) = rim.and_then(|q| q.normalized()) else {
-        return false;
-    };
-    let out = out.as_vec();
-    let across = r.axis().cross(out);
-    let off: Vec<f64> = radial.iter().map(|q| q.dot(across)).collect();
-    let goes: f64 = off
+    let goes: f64 = piece
+        .points()
         .iter()
-        .zip(off.iter().skip(1))
-        .map(|(a, b)| (b - a).abs())
+        .zip(piece.points().iter().skip(1))
+        .map(|(a, b)| (b[1] - a[1]).abs() + 2.0 * slack[1])
         .sum();
-    let most = off.iter().fold(0.0_f64, |m, y| m.max(y.abs()));
-    let least = radial.iter().fold(f64::INFINITY, |m, q| m.min(q.dot(out)));
+    let most = piece
+        .points()
+        .iter()
+        .fold(0.0_f64, |m, p| m.max(p[1].abs()))
+        + slack[1];
+    let least = piece
+        .points()
+        .iter()
+        .fold(f64::INFINITY, |m, p| m.min(p[0]))
+        - slack[0];
     least > 0.0 && goes * least + most * distance <= super::ACROSS_STOP * distance * least
+}
+
+/// How far rounding can have moved each coordinate of the control points of `piece`, cut from
+/// `longer`, `c` run on: `size` bounds what `c`'s control points were formed from. Each step is a
+/// weighted mean of the last one's points in one coordinate (a coordinate that is 0 throughout
+/// stays 0), taken past the end of a span at most as far as the longer curve's last span is long
+/// beside `c`'s, and divided by a weight. `None` where a weight is not positive.
+fn hidden(
+    c: &NurbsCurve<3>,
+    longer: &NurbsCurve<3>,
+    piece: &NurbsCurve<3>,
+    size: [f64; 3],
+) -> Option<[f64; 3]> {
+    let weights = || {
+        [c, longer, piece]
+            .into_iter()
+            .filter_map(NurbsCurve::weights)
+    };
+    let (light, heavy) = weights()
+        .flatten()
+        .fold((1.0_f64, 1.0_f64), |(l, h), &w| (l.min(w), h.max(w)));
+    if !(light > 0.0 && heavy.is_finite()) {
+        return None;
+    }
+    let shortest = |n: &NurbsCurve<3>| {
+        n.knots()
+            .iter()
+            .zip(n.knots().iter().skip(1))
+            .map(|(a, b)| b - a)
+            .filter(|&w| w > 0.0)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (was, now) = (c.domain(), longer.domain());
+    let past = (was.min() - now.min()).max(now.max() - was.max()).max(0.0);
+    let degree = c.degree() as f64;
+    let grows = fmath::powf(1.0 + 2.0 * past / shortest(c), degree) * heavy / light;
+    let units = 16.0 * (degree + 1.0) * f64::EPSILON * grows;
+    let mut most = size;
+    for p in longer.points().iter().chain(piece.points()) {
+        for (m, x) in most.iter_mut().zip(p) {
+            *m = m.max(x.abs());
+        }
+    }
+    Some(most.map(|m| m * units))
 }

@@ -1198,6 +1198,68 @@ impl Revolution {
         self.profile.nurbs()
     }
 
+    /// The generator over its range in the coordinates `f . (p - origin)`, one for each `f` of
+    /// `frame`: read off the definition's own point and directions (a NURBS one's control points),
+    /// so a lean too small to show in the coordinates of its points, far from the world's origin,
+    /// is kept. With it, for each coordinate, the largest sum of absolute values any of its
+    /// control points was formed from, `f` read as `sizes`: a sum of products each at most that
+    /// large, which rounding moves by a few units in its last place and not at all where it is 0.
+    /// `None` for a screw's section, which no revolution has, or data that is not finite.
+    pub(crate) fn generator_in(
+        &self,
+        frame: [Vec3; 3],
+        sizes: [Vec3; 3],
+    ) -> Option<(NurbsCurve<3>, [f64; 3])> {
+        let to = |v: Vec3| Vec3::from_array(frame.map(|f| v.dot(f)));
+        let size = |v: Vec3| {
+            let v = v.to_array().map(f64::abs);
+            sizes.map(|f| {
+                let f = f.to_array();
+                v[0] * f[0] + v[1] * f[1] + v[2] * f[2]
+            })
+        };
+        let place = |p: Point3| Point3::from_array(to(p - self.origin).to_array());
+        let sum = |a: [f64; 3], b: [f64; 3], k: f64| [0, 1, 2].map(|i| a[i] + k * b[i]);
+        let (local, most) = match self.profile.generator() {
+            Generator::Line { origin, direction } => {
+                let t = self.range().min().abs().max(self.range().max().abs());
+                (
+                    Generator::Line {
+                        origin: place(origin),
+                        direction: to(direction),
+                    },
+                    sum(size(origin - self.origin), size(direction), t),
+                )
+            }
+            Generator::Conic { origin, a, b } => (
+                Generator::Conic {
+                    origin: place(origin),
+                    a: to(a),
+                    b: to(b),
+                },
+                sum(sum(size(origin - self.origin), size(a), 1.0), size(b), 1.0),
+            ),
+            Generator::Nurbs(n) => {
+                let points: Vec<Point3> =
+                    n.points().iter().map(|&p| Point3::from_array(p)).collect();
+                let most = points.iter().fold([0.0_f64; 3], |m, &p| {
+                    let s = size(p - self.origin);
+                    [0, 1, 2].map(|i| m[i].max(s[i]))
+                });
+                let c = NurbsCurve::new(
+                    KnotVector::new(n.degree(), n.knots().to_vec()).ok()?,
+                    points.into_iter().map(|p| place(p).to_array()).collect(),
+                    n.weights().map(<[f64]>::to_vec),
+                )
+                .ok()?;
+                return Some((c, most));
+            }
+            Generator::Meridian { .. } => return None,
+        };
+        let c = Profile::of_generator(&local, self.range()).ok()?.nurbs()?;
+        Some((c, most))
+    }
+
     /// The unit radial direction `g` of the half-plane of the axis that holds the NURBS
     /// curve `c` (the generator, or a piece of it): every control point within `slack` of
     /// that half-plane (off it across, or behind the axis) and every weight positive, so the

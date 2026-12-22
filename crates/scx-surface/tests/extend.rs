@@ -2691,6 +2691,20 @@ fn a_generator_is_a_meridian_by_the_parallel_it_leaves_and_as_far_as_it_is_run_o
         // its first point is 0.01 from the axis
         assert!(!even(&on, 1.0, Boundary::VMin, 1.0), "past the axis at {x}");
     }
+    // review 1222pB: from (x, 1, 0) a line leaves along (6e-5, 0, 1), beside the axis at x: all
+    // its lean is along the parallel, 1.8e-9 of the distance, and is lost in the points' own
+    // coordinates at x = 2^30, where a step of 2^-10 moves x by a quarter of what they can show
+    let near = |x: f64, dx: f64| {
+        let line = Line::new(Point3::new(x, 1.0, 0.0), Vec3::new(dx, 0.0, 1.0)).unwrap();
+        turned(&Curve::from(line), 1.0, x)
+    };
+    for x in [0.0, 2f64.powi(30)] {
+        for side in [Boundary::VMin, Boundary::VMax] {
+            let d = 2f64.powi(-10);
+            assert!(!even(&near(x, 6e-5), 1.0, side, d), "a lean at {x}");
+            assert!(even(&near(x, 0.0), 1.0, side, d), "no lean at {x}");
+        }
+    }
     let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let points = vec![[10.0, 0.0, 0.0], [10.0, 0.0, 0.5], [10.0, 1e-6, 1.0]];
     let bent = Curve::from(NurbsCurve::new(knots, points, None).unwrap());
