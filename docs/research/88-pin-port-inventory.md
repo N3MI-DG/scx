@@ -143418,9 +143418,6 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
 - retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
   beside its edges' ends (`// perf:` at the site).
 
-## PF6623 as built (2026-12-22, area-sheet-tee-1): sheets that meet along one edge are one body
-
-
 ## PF6623 as built (2026-12-22, area-sheet-tee-1 and -2): sheets that meet along one edge are one body
 
 - **Case.** SolidCraft's T of three sheets (100 x 40 either side of `y = 0` at `z = 2`, 100 x 22 standing on `y = 0`) was
