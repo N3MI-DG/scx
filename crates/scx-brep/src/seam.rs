@@ -3032,6 +3032,24 @@ mod tests {
         assert!(!clear(0.0));
     }
 
+    /// A circle's arc is on the half-plane only where its highest point over the interval is
+    /// proved there, however large the angles: over this one ulp the sine at the ends is
+    /// -0.194 and 0.721 with both cosines positive, so the arc passes `cos t = 1`, where it
+    /// stands 1.01e-5 off a half-plane it is asked to keep within 1e-5 of.
+    #[test]
+    fn an_arc_past_its_highest_point_at_a_large_angle_is_off_the_half_plane() {
+        let y = 1.01e-5_f64;
+        let x = Vec3::new((1.0 - y * y).sqrt(), y, 0.0);
+        let own = Frame::from_axes(Point3::ORIGIN, x, x.cross(Vec3::Z)).unwrap();
+        assert!((own.y().as_vec() - Vec3::Z).length() < 1e-15, "{own:?}");
+        let c = Circle::new(own, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (from, to) = (4_999_999_999_999_562.0, 4_999_999_999_999_563.0);
+        let ((s0, c0), (s1, c1)) = (fmath::sin_cos(from), fmath::sin_cos(to));
+        assert!(s0 < 0.0 && s1 > 0.0 && c0 > 0.0 && c1 > 0.0);
+        let over = Extent1d::new(from, to).unwrap();
+        assert!(!on_half_plane(&c.into(), over, &frame(), 1e-5));
+    }
+
     /// A circle about the axis covers its own angles, widened by the reach's angle.
     #[test]
     fn circle_about_the_axis_covers_its_arc() {
