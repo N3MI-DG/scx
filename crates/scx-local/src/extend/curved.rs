@@ -371,8 +371,8 @@ impl Grow<'_, '_> {
     /// ([`Grow::sides_crossed`]), and those sides continued as `how` says that far: Natural
     /// keeps the probe's trim (the surface past the sides crossed is the probe's), Tangent and
     /// Curvature grow it again on the continuation continued on as itself (where only the
-    /// geodesics that find the corners run). A trim still crossing a side of the continuation
-    /// is [`ExtendRefusal::TooFar`].
+    /// geodesics that find the corners run), any side it crosses there continued too. A trim
+    /// still crossing a side of the continuation is [`ExtendRefusal::TooFar`].
     pub(super) fn curved_trim(
         &mut self,
         picked: &BTreeSet<EdgeId>,
@@ -451,24 +451,42 @@ impl Grow<'_, '_> {
             let (probe, probe_dom) =
                 self.grown(&s, whole, &SIDES, Continuation::Natural, (face, e))?;
             let trial = self.trimmed(&probe, &probe_dom, &o, proofs)?;
-            let crossed = self.sides_crossed(&s, whole, &trial.fresh)?;
+            let mut crossed = self.sides_crossed(&probe, probe_dom, whole, &trial.fresh)?;
             if crossed.is_empty() {
                 // within the box the continued surface is the face's own, bit for bit
                 (None, trial)
             } else {
                 // each side crossed continued as asked as far as the probe's
-                let (on, on_dom) = self.grown(&s, whole, &crossed, how, (face, e))?;
-                let trim = if how == Continuation::Natural {
+                let (on, on_dom, trim) = if how == Continuation::Natural {
                     // continued as itself, the surface past the sides crossed is the probe's
-                    trial
+                    let (on, on_dom) = self.grown(&s, whole, &crossed, how, (face, e))?;
+                    (on, on_dom, trial)
                 } else {
-                    // the geodesics the corners are found on run on past it: there the
-                    // surface continued on as itself (the face does not reach it)
-                    let (work, work_dom) =
-                        self.grown(&on, on_dom, &SIDES, Continuation::Natural, (face, e))?;
-                    self.trimmed(&work, &work_dom, &o, proofs)?
+                    // The trim differs on the continuation asked for, and may cross a side the
+                    // probe's did not: that side is continued too, so at most four rounds.
+                    // perf: a trim more per round after the first.
+                    loop {
+                        let (on, on_dom) = self.grown(&s, whole, &crossed, how, (face, e))?;
+                        // the geodesics the corners are found on run on past it: there the
+                        // surface continued on as itself (the face does not reach it)
+                        let (work, work_dom) =
+                            self.grown(&on, on_dom, &SIDES, Continuation::Natural, (face, e))?;
+                        let trim = self.trimmed(&work, &work_dom, &o, proofs)?;
+                        let held = crossed.len();
+                        for side in self.sides_crossed(&work, work_dom, on_dom, &trim.fresh)? {
+                            if !crossed.contains(&side) {
+                                crossed.push(side);
+                            }
+                        }
+                        if crossed.len() == held {
+                            break (on, on_dom, trim);
+                        }
+                    }
                 };
-                if !self.sides_crossed(&on, on_dom, &trim.fresh)?.is_empty() {
+                if !self
+                    .sides_crossed(&on, on_dom, on_dom, &trim.fresh)?
+                    .is_empty()
+                {
                     // the grown trim runs past the surface's continuation
                     return Err(ExtendRefusal::TooFar(e).into());
                 }
@@ -672,9 +690,12 @@ impl Grow<'_, '_> {
         Ok((x.surface, x.to))
     }
 
-    /// The sides of `s`'s box `whole` that the points of `curves` pass (the pin's
-    /// `sides_crossed`), each curve read at [`SAMPLES`] even steps, its ends included: a
-    /// point's foot on `s` over the box past a side by more than the tolerance (in that side's
+    /// The sides of the box `whole` that the points of `curves`, on `s` over `over`, pass (the
+    /// pin's `sides_crossed`, which reads the points on the surface not yet continued: one out
+    /// past a corner of the box has its foot at the corner there, and how far it lies past the
+    /// second side is lost where the carried neighbour leaves that side by its curvature only,
+    /// as an uneven offset's does), each curve read at [`SAMPLES`] even steps, its ends
+    /// included: a point's foot on `s` over the box past a side by more than the tolerance (in that side's
     /// parameter), or on the side with the point more than the tolerance out across it (along
     /// the surface's derivative across the side, outward). Distances across a side are
     /// measured square to the side: along the part of the derivative across it square to the
@@ -683,16 +704,17 @@ impl Grow<'_, '_> {
     fn sides_crossed(
         &mut self,
         s: &Surface,
+        over: Extent2d,
         whole: Extent2d,
         curves: &[(Curve, Extent1d)],
     ) -> Result<Vec<Boundary>, LocalError> {
         let tol = self.work.tol;
         let mut crossed: Vec<Boundary> = Vec::new();
-        for (c, over) in curves {
+        for (c, ivl) in curves {
             for i in 0..=SAMPLES {
-                let p = c.point(over.evaluate(f64::from(i) / f64::from(SAMPLES)));
+                let p = c.point(ivl.evaluate(f64::from(i) / f64::from(SAMPLES)));
                 let uv = s
-                    .invert(p, None, Some(&whole), self.work.budget, self.work.stop)?
+                    .invert(p, None, Some(&over), self.work.budget, self.work.stop)?
                     .foot()
                     .at;
                 for side in sides_past(s, whole, uv, p, tol) {

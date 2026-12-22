@@ -777,7 +777,13 @@ impl Shoot<'_> {
         if dx == 0.0 || !(dx.is_finite() && far.is_finite()) {
             return Ok(None);
         }
-        let (lo, hi) = if dx > 0.0 { (x0, far) } else { (far, x0) };
+        // A break at the far end itself counts, and `breaks_of` gives only those strictly
+        // inside: a stage that lands on a break exactly is read on the piece it comes from.
+        let (lo, hi) = if dx > 0.0 {
+            (x0, far.next_up())
+        } else {
+            (far.next_down(), x0)
+        };
         let mut breaks = breaks_of(self.surface, axis, lo, hi).ok_or(GeodesicOffsetError::Winds)?;
         let (side, period) = match axis {
             ParamAxis::U => (self.domain.x_interval(), self.periods.0),
