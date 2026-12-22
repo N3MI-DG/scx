@@ -73,7 +73,8 @@
 //! moved down past the round ([`scx_local::move_faces`]), of `B ∩ D` the piece the boss stands
 //! on. So no crease is left at the foot, and free walls follow the rule of those that run off
 //! the part (row `PF6516`). Where the walls meet each other before the round closes them
-//! (a cone's apex in the cut), the boss is refused, [`KeepError::SidesDoNotClose`]. The pin
+//! (a cone's apex in the cut), the boss is refused, [`KeepError::SidesDoNotClose`], and where they are
+//! not proved to keep clear of each other, [`KeepError::SidesNotTold`]. The pin
 //! goes on straight down here for walls leaning up to its angular tolerance, and along the
 //! walls where the round's contact line runs into the foot, so its result jumps between the
 //! two as the round grows; its own source calls the first a stand-in. A concave round and a
