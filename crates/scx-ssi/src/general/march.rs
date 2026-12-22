@@ -393,11 +393,12 @@ impl Marched {
 enum Way {
     /// Along this sign of `n_A x n_B`.
     In(f64),
-    /// Neither: the curve enters one extent and leaves another within the coincidence, so
-    /// the seed is its one point within both (a grazed corner).
+    /// Neither: the curve enters one extent and leaves another within the coincidence, the
+    /// whole way from edge to edge, so the seed is its one point within both (a grazed corner).
     Corner,
-    /// Both: the curve runs on past the coincidence either way before any edge it leaves by, so
-    /// the seed is inside an arc, not at its end.
+    /// Both: the curve runs on past the coincidence either way before any edge it leaves by, or
+    /// is longer than that between two edges it is nearer to, so the seed is inside an arc, not at
+    /// its end.
     Inside,
     /// Neither can be told: the seed is on an edge the curve runs along there.
     Along,
@@ -2052,14 +2053,19 @@ impl March<'_, '_> {
     /// grazed corner: its two ends are one seed (`Seed::same_as`). Where the curve runs on that
     /// far both ways the seed is no end ([`Way::Inside`], row PF6573).
     ///
+    /// That the seed is within the coincidence of each end does not put the ends within it of each
+    /// other: a corner is grazed only where the ways to both together are no longer. Else the
+    /// seed is between two ends that are two points, and the walks go to both.
+    ///
     /// The depth over the speed at the seed only proposes which edges are that near: a patch may
     /// run faster in its parameter toward the edge than at the seed. An edge ends a side only
     /// where the way to it is proved within the coincidence ([`Self::leaves_within`]). Where it
     /// is not, the side counts as running on, and the seed is walked that way as well.
     fn inward(&self, st: &State, at: Point3) -> Result<Way, SsiError> {
         let fr = frame(st).ok_or_else(|| stalled(at, 0.0))?;
-        // Whether the curve leaves the extents within the coincidence along each sign.
-        let (mut plus, mut minus) = (false, false);
+        // How far at most the curve goes along each sign before it leaves the extents, where that
+        // is proved within the coincidence.
+        let (mut plus, mut minus): (Option<f64>, Option<f64>) = (None, None);
         let [va, vb] = fr.vel;
         for (k, v) in [(0, va), (1, vb)] {
             let sd = self.side(k);
@@ -2088,21 +2094,26 @@ impl March<'_, '_> {
                     }
                     return Ok(Way::Along);
                 }
-                let ends = if c > 0.0 { &mut minus } else { &mut plus };
-                *ends = *ends || self.leaves_within(st, &fr, (k, axis), low, depth / c.abs());
+                let least = if c > 0.0 { &mut minus } else { &mut plus };
+                let way = self.leaves_within(st, &fr, (k, axis), low, depth / c.abs());
+                *least = match (*least, way) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
             }
         }
         Ok(match (plus, minus) {
-            (false, true) => Way::In(1.0),
-            (true, false) => Way::In(-1.0),
-            (true, true) => Way::Corner,
-            (false, false) => Way::Inside,
+            (None, Some(_)) => Way::In(1.0),
+            (Some(_), None) => Way::In(-1.0),
+            (Some(a), Some(b)) if up(a + b) <= self.tol => Way::Corner,
+            (Some(_), Some(_)) | (None, None) => Way::Inside,
         })
     }
 
-    /// Whether the curve through `st` is proved to leave the extents within the coincidence, on
-    /// its way to surface `k`'s edge across `axis` (low or high), which the speed at `st` puts
-    /// `run` along it. On the edge, or past it, there is no way left to go.
+    /// The most the curve through `st` goes before it leaves the extents, on its way to surface
+    /// `k`'s edge across `axis` (low or high), which the speed at `st` puts `run` along it: `None`
+    /// where it is not proved to within the coincidence. On the edge, or past it, there is no way
+    /// left to go.
     ///
     /// The proof takes a length `l` of twice `run`, at most the coincidence, and the uv box of
     /// what the curve may pass in it, cut at the extents. Along the curve the parameters go as
@@ -2122,12 +2133,12 @@ impl March<'_, '_> {
         (k, axis): (usize, usize),
         low: bool,
         run: f64,
-    ) -> bool {
+    ) -> Option<f64> {
         if run <= 0.0 {
-            return true;
+            return Some(0.0);
         }
         if run.partial_cmp(&self.tol) != Some(core::cmp::Ordering::Less) {
-            return false;
+            return None;
         }
         let l = (2.0 * run).min(self.tol);
         // The box, each side cut at the extent and the one across the edge from it to `st`.
@@ -2146,19 +2157,17 @@ impl March<'_, '_> {
                     }
                 } else if sd.seam.get(ax).copied().unwrap_or(false) && (x - r < lo || x + r > hi) {
                     // The curve goes on across a seam: no side to cut at.
-                    return false;
+                    return None;
                 } else {
                     Ivl::new((x - r).max(lo).min(x), (x + r).min(hi).max(x))
                 };
             }
         }
-        let Some((rates, speed)) = self.rates_over(bx) else {
-            return false;
-        };
+        let (rates, speed) = self.rates_over(bx)?;
         // No parameter leaves the box in `l` but across the edge or out of the extents.
         let speed_least = speed.lo;
         if speed_least.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-            return false;
+            return None;
         }
         for (j, (b, w)) in bx.iter().zip(&rates).enumerate() {
             let sd = self.side(j);
@@ -2172,20 +2181,18 @@ impl March<'_, '_> {
                 if !holds(x - iv(i.lo), i.lo <= sd.lo(ax))
                     || !holds(iv(i.hi) - x, i.hi >= sd.hi(ax))
                 {
-                    return false;
+                    return None;
                 }
             }
         }
-        let Some(&w) = rates.get(k).and_then(|r| r.get(axis)) else {
-            return false;
-        };
+        let w = rates.get(k)?.get(axis)?;
         let depth = bx
             .get(k)
             .and_then(|b| b.get(axis))
             .map_or(f64::INFINITY, |i| (iv(i.hi) - iv(i.lo)).hi);
         // The rates' common sign is the walk's, which the seed's own velocity gave.
         let way = up(up(depth * speed.hi) / w.mig());
-        way <= l
+        (way <= l).then_some(way)
     }
 
     /// The uv rates of the curve on each surface over the box `bx`, `(S_u, S_v)` parts of
