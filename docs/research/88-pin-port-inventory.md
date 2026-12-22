@@ -145043,3 +145043,47 @@ end. Past that end the cubic runs on into the crescent, and the two are one piec
 runs into the far piece and the walls part by 1.56e-4 there, so it is no touch and stays traced and
 refused (row PF6725). At 1e-4 inside the cone it is unfinished
 (row PF6787).
+
+## PF6943 as built (12-22): a crossing that did not exist
+
+**The case.** A flat trapezium held as a net, and a wall leaving it along a shared edge,
+`(10u, -t, t + t^2)`. They share the edge only. Turned 0.7 about (1, 2, 3) with the wall the lower face
+id, the full check found a crossing 0.066 to 0.19 deep, in Sample and in Prove, at a point 0.048 off
+the wall's traced image.
+
+**The strip.** The tube's pieces along the shared edge do not leave a gap, as the row first said: they
+overlap. Each piece encloses its stretch rounded outward, so two neighbours overlap at their shared cut
+by 8e-16 in `u`, and the sweep that makes the boxes disjoint laid that overlap as a box of its own,
+which was asked of the intersector. In `tube::merged` the later run now starts where the one before ends.
+
+**The false bound.** `Implicit::planar` takes a net's patch for its plane where its control points lie in
+one. The strip's do, being a planar curve, but in the plane `x = 9.531` across the wall. The field path
+traced that plane against the sheet and certified the line within 6.5e-7 of the faces' intersection; it
+lies up to 0.068 off the wall. A patch is now planar only where every normal is proved within 45
+degrees of the plane's, on one side of it, from enclosures of the surface's own partials
+(`implicit::leans_under`). The patch then lies over the plane with no fold, and a point of the plane under
+it is within the fit's slack of it.
+
+**Who else reaches it.** The boolean asks over each face's whole uv box. A plane more than 45 degrees off
+a patch fits it within `1e-11` of its length only where the patch is narrower than about `3e-11` of its
+length: a face at least `1e-5` wide would be over 300 m long. The check's cut boxes are not so held.
+
+**The witness.** `Pair::piece` scored a branch's middle by its distance inside both trims and only widened
+the upper end by its distance from the surfaces. A middle farther than `allowed + claim` from either
+surface now proves nothing; its piece is set aside and holds the pair open (`Why::Enclosure`) unless
+another piece proves a crossing.
+
+**Why 45 degrees.** Where a point of the plane has its nearest point of the patch inside the patch, the
+step between them is along the patch's normal there. That step's part along the plane's normal is the
+patch's height over the plane, at most the fit's slack `s`. So the point lies within `s / cos a` of the
+patch, `a` the greatest angle between their normals: `1.42 s` at 45 degrees, no bound at 90, where the
+wall's strip stood. Any limit under 90 would be sound; at 45 the planar reading costs the patch less than
+half its slack again.
+
+**The same fault elsewhere (PF6938).** The NURBS twin of `torus_box_corner`'s `uprights` had two such
+crossings, the torus against two of the rounds: strips 2e-16 to 6e-16 wide in `u`, branches 3.05 mm off the
+torus certified within 3.4e-11. The twin is now clean at the same volume, 7596.117233065567.
+
+**PF6120.** The half disc drafted 1.5e-10 degrees on the tilted frame had a crossing of the cone and its top
+cap, which meet in the rim alone. It had no witness on both faces; the pair is now undecided. The row stays
+open for that.
