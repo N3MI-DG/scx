@@ -23,6 +23,8 @@ use super::{
     Vec2, Vec3, Verdict, VertexId, Wall, fmath, gamma, rail_length, rail_width,
 };
 use scx_num::cert::{Cert, Claim, Method, Reads};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 
 /// An end of a [`Bit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +42,11 @@ pub(super) struct Bit {
     circle: Option<Arc2>,
     far: bool,
     tips: [Tip; 2],
-    /// How far each end's vertex stands off the end, where the two were made one.
-    off: [f64; 2],
+    /// Which ends were made one with a vertex past them.
+    joined: [bool; 2],
+    /// How far such a vertex stands at most off what is written to end there, and the bit's
+    /// edge off the wall it turns ([`Bent::stands_off`]).
+    off: f64,
 }
 
 /// Bits short of the axis that turn as one wall: one, or a circle's two about its start.
@@ -49,8 +54,9 @@ pub(super) struct Bit {
 pub(super) struct Sector {
     bits: Vec<usize>,
     circle: Option<Arc2>,
-    segment: Segment,
     surface: Surface,
+    /// A cone's or a revolution's `v` at the segment's start and end.
+    v: Option<[f64; 2]>,
 }
 
 /// An outer segment cut at a bend's axis.
@@ -89,12 +95,13 @@ impl Mitre {
     pub(super) fn stand_off(&self) -> BTreeMap<usize, f64> {
         let mut out = BTreeMap::new();
         for b in self.cut.values().flat_map(|c| &c.bits) {
-            for (tip, &off) in b.tips.iter().zip(&b.off) {
+            for (tip, joined) in b.tips.iter().zip(b.joined) {
                 if let Tip::Vertex(j) = *tip
-                    && off > 0.0
+                    && joined
+                    && b.off > 0.0
                 {
                     let at = out.entry(j).or_insert(0.0_f64);
-                    *at = at.max(off);
+                    *at = at.max(b.off);
                 }
             }
         }
@@ -225,7 +232,8 @@ impl Bent {
     }
 
     /// The outer loop's items cut at the axis: `items` with their circles, `meets` by vertex
-    /// ([`Bent::meets`]), `at` naming an item; the `holes`' segments, `None` for a joined run's.
+    /// ([`Bent::meets`]), `at` naming an item; the `holes`' segments, `None` for a joined run's,
+    /// and the bend's two `sections`.
     ///
     /// # Errors
     ///
@@ -234,7 +242,7 @@ impl Bent {
     pub(super) fn cut(
         &self,
         items: &[(Segment, Option<Arc2>, bool)],
-        holes: &[Vec<Option<Segment>>],
+        (holes, sections): (&[Vec<Option<Segment>>], [Place; 2]),
         meets: &[bool],
         at: impl Fn(usize) -> super::SegmentRef,
     ) -> Result<Mitre, MakeError> {
@@ -323,7 +331,8 @@ impl Bent {
                     circle: part,
                     far,
                     tips: [from, to],
-                    off: [0.0; 2],
+                    joined: [false; 2],
+                    off: 0.0,
                 });
             }
             let point = |t: Tip, q: Point2| match t {
@@ -352,12 +361,10 @@ impl Bent {
                 }
                 bits.remove(k);
                 let k = if last { bits.len() - 1 } else { 0 };
-                // with the rounding of the points it is between, at their size
-                let off = p.distance(q) + self.pad;
                 if let Some(b) = bits.get_mut(k) {
-                    let ([t0, t1], [o0, o1]) = (&mut b.tips, &mut b.off);
-                    let (t, o) = if last { (t1, o1) } else { (t0, o0) };
-                    (*t, *o) = (tip, off);
+                    let ([t0, t1], [j0, j1]) = (&mut b.tips, &mut b.joined);
+                    let (t, j) = if last { (t1, j1) } else { (t0, j0) };
+                    (*t, *j) = (tip, true);
                 }
             }
             if bits.iter().all(|b| b.far) {
@@ -367,6 +374,34 @@ impl Bent {
                 continue;
             }
             let sectors = self.sectors(&bits, matches!(s, Segment::Circle { .. }), at(i))?;
+            for (j, b) in bits.iter_mut().enumerate() {
+                if b.joined.contains(&true) {
+                    let wall = sectors.iter().find(|s| s.bits.contains(&j));
+                    let tip = |t: Tip, section: &Place, q: Point2| match t {
+                        Tip::Vertex(j) if on(j) => Some(place.point(q)),
+                        Tip::Vertex(_) => Some(section.point(q)),
+                        Tip::Axis(a) => out.axis.get(a).copied(),
+                    };
+                    // a vertex's own place in the profile, not the cut's
+                    let own = |t: Tip, q: Point2| match t {
+                        Tip::Vertex(j) => items.get(j).map_or(q, |(s, ..)| s.start()),
+                        Tip::Axis(_) => q,
+                    };
+                    let ends = [
+                        (b.tips[0], own(b.tips[0], b.segment.start())),
+                        (b.tips[1], own(b.tips[1], b.segment.end())),
+                    ];
+                    let mut at = Vec::with_capacity(2);
+                    for section in &sections {
+                        let [a, z] = ends.map(|(t, q)| tip(t, section, q));
+                        at.push((
+                            *section,
+                            a.zip(z).ok_or(MakeError::Defect(Defect::Interval))?,
+                        ));
+                    }
+                    b.off = self.stands_off(b, wall, (&place, &at))?;
+                }
+            }
             out.cut.insert(i, CutItem { bits, sectors });
         }
         // no two of the bend's points on its axis are one place
@@ -399,6 +434,96 @@ impl Bent {
             }
         }
         Ok(out)
+    }
+
+    /// An upper bound on how far a vertex made one with a cut's end stands off everything written
+    /// to end there, and the edge between a bit's vertices off the wall it turns (`wall`, for a
+    /// bit short of the axis): `at` the bend's sections with the bit's vertices there.
+    ///
+    /// Each point is the one the body holds, a curve's end or the wall's at the use's own
+    /// parameters, enclosed in interval arithmetic: the wall's apex is rebuilt from its frame and
+    /// slope, so along a tall profile it stands off the cut's point on the axis by the rounding of
+    /// the height. A straight edge and the wall's line it lies along are run at one rate, each
+    /// affine, so they are farthest apart at an end.
+    fn stands_off(
+        &self,
+        bit: &Bit,
+        wall: Option<&Sector>,
+        (mitre, at): (&Place, &[(Place, (Point3, Point3))]),
+    ) -> Result<f64, MakeError> {
+        let defect = || MakeError::Defect(Defect::Interval);
+        let turn = match self.run {
+            Run::Arc { angle, .. } => Arcs::turn(1.0).parameter(angle),
+            Run::Line => return Err(defect()),
+        };
+        let ivl = |p: Point3| p.map(Ivl::from);
+        let mut most = 0.0_f64;
+        let mut apart = |a: Point3<Ivl>, b: Point3<Ivl>| {
+            let d = b - a;
+            let gap = (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
+            // (a gap that is not a number is no bound)
+            most = if gap.is_finite() {
+                most.max(gap)
+            } else {
+                f64::NAN
+            };
+        };
+        for ((section, (from, to)), u) in at.iter().zip([0.0, turn]) {
+            let ends = [*from, *to];
+            if let Some(g) = &bit.circle {
+                let place = if bit.far { mitre } else { section };
+                let (curve, along) = super::arc_curve(place, g, None)?;
+                let mut stops = [along.min(), along.max()];
+                if g.sense == Sense::Reversed {
+                    stops.reverse();
+                }
+                for ((t, p), joined) in stops.into_iter().zip(ends).zip(bit.joined) {
+                    if joined {
+                        apart(ivl(p), curve.enclose_over(t, t));
+                    }
+                }
+            } else if !bit.far {
+                let line = Curve::Line(scx_curve::Line::new(ends[0], ends[1] - ends[0])?);
+                let v = wall.and_then(|w| w.v).ok_or_else(defect)?;
+                for ((t, v), p) in [0.0, 1.0].into_iter().zip(v).zip(ends) {
+                    let edge = line.enclose_over(t, t);
+                    apart(ivl(p), edge);
+                    let surface = &wall.ok_or_else(defect)?.surface;
+                    apart(edge, over(surface, (u, u), v).ok_or_else(defect)?);
+                }
+            }
+            // the pole the wall closes to there
+            if let Some(w) = wall {
+                for (i, (p, joined)) in ends.into_iter().zip(bit.joined).enumerate() {
+                    let pole = match (&w.surface, w.v) {
+                        (_, Some(v)) => {
+                            let v = *v.get(i).ok_or_else(defect)?;
+                            over(&w.surface, (turn.min(0.0), turn.max(0.0)), v)
+                                .ok_or_else(defect)?
+                        }
+                        (Surface::Sphere(s), None) => {
+                            let near = s.poles().map(|q| q.v);
+                            let dist = |v: f64| s.point(Point2::new(0.0, v)).distance(p);
+                            let v = if dist(near[0]) <= dist(near[1]) {
+                                near[0]
+                            } else {
+                                near[1]
+                            };
+                            over(&w.surface, (turn.min(0.0), turn.max(0.0)), v)
+                                .ok_or_else(defect)?
+                        }
+                        _ => return Err(defect()),
+                    };
+                    if joined {
+                        apart(ivl(p), pole);
+                    }
+                }
+            }
+        }
+        if most.is_nan() {
+            return Err(defect());
+        }
+        Ok(most)
     }
 
     /// The walls the bits short of the axis turn.
@@ -439,10 +564,11 @@ impl Bent {
                 };
                 let ends = [a.segment.start(), b.segment.end()];
                 let surface;
+                let mut v = None;
                 let circle = a
                     .circle
                     .map(|g| Arc2::between(g.centre, ends, g.sense, Some(g.radius)));
-                let segment = if let Some(g) = circle {
+                if let Some(g) = circle {
                     let centre = self.start.point(g.centre) - foot;
                     let sphere = centre.dot(u).abs() <= self.pad;
                     surface = if sphere {
@@ -456,17 +582,12 @@ impl Bent {
                     } else {
                         let spindle = Spindle::of(&self.start, &g)?
                             .ok_or(MakeError::Unsupported(Unsupported::SpindleTorus { at }))?;
+                        let d = spindle.generator.domain();
+                        v = Some([d.max(), d.min()]);
                         super::revolution(spindle.generator, foot, axis)?
                     };
-                    Segment::Arc {
-                        centre: g.centre,
-                        start: ends[0],
-                        end: ends[1],
-                        sense: g.sense,
-                    }
                 } else {
-                    let foot = [a.segment.start(), a.segment.end()]
-                        .map(|q| self.past(q).0.abs() <= self.pad);
+                    let on = ends.map(|q| self.past(q).0.abs() <= self.pad);
                     surface = super::wall(
                         self.run,
                         (&self.start, false, true),
@@ -478,30 +599,52 @@ impl Bent {
                             None,
                             Turning::InPlace {
                                 piece: self.piece,
-                                foot,
-                                ends: foot,
+                                foot: on,
+                                ends: on,
                             },
                         ),
                         at,
                         self.zone,
                     )?;
-                    a.segment
-                };
+                    if let Surface::Cone(c) = &surface {
+                        let apex = c.pole().v;
+                        let o = c.frame().origin();
+                        v = Some(ends.map(|q| {
+                            let p = self.start.point(q);
+                            let w = p - foot;
+                            if (w - axis * w.dot(axis)).length() <= self.zone {
+                                apex
+                            } else {
+                                (p - o).dot(axis)
+                            }
+                        }));
+                    }
+                }
                 Ok(Sector {
                     bits: group,
                     circle,
-                    segment,
                     surface,
+                    v,
                 })
             })
             .collect()
     }
 }
 
-/// `off` as the reach of an edge or its use, proved: the two run apart along a line, or stand
-/// apart at one end alone, by no more than that.
+/// The wall `surface` over a stretch of its turn at one `v`, enclosed.
+fn over(surface: &Surface, (u0, u1): (f64, f64), v: f64) -> Option<Point3<Ivl>> {
+    let b = surface.box_over(Extent2d::from_bounds(u0, v, u1, v)?)?;
+    let (lo, hi) = (b.min(), b.max());
+    Some(Point3::new(
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    ))
+}
+
+/// `off` ([`Bent::stands_off`]) as the reach of an edge or its use.
 fn reach_of(off: f64) -> Option<Recorded> {
-    let bound = Length::from_mm(off * (1.0 + gamma(16)));
+    let bound = Length::from_mm(off);
     (off > 0.0).then_some(())?;
     Some(Recorded {
         acc: Accuracy::new(bound)?,
@@ -595,7 +738,7 @@ impl Build<'_, '_> {
         }
         let place = if bit.far { mitre } else { place };
         let ends = [self.tip(k, p, bit.tips[0])?, self.tip(k, p, bit.tips[1])?];
-        let reach = reach_of(bit.off[0].max(bit.off[1]));
+        let reach = reach_of(bit.off);
         let e = match (&bit.circle, reach) {
             (None, None) => self.asm.line(ends[0], ends[1])?,
             (None, reach) => {
@@ -850,7 +993,8 @@ impl Build<'_, '_> {
         };
         let (start, end) = (side(self, a.tips[0])?, side(self, b.tips[1])?);
         let sides = self.outer_sides()?;
-        let off = [a.off[0], b.off[1]];
+        let off = [(&a, a.joined[0]), (&b, b.joined[1])]
+            .map(|(bit, joined)| if joined { bit.off } else { 0.0 });
         let by_hand = matches!(s.surface, Surface::Procedural(_))
             || (matches!(s.surface, Surface::Cone(_)) && off != [0.0; 2]);
         if !by_hand {
@@ -867,10 +1011,7 @@ impl Build<'_, '_> {
             push(&mut uses, start, Sense::Reversed);
             return self.asm.face_between(s.surface.clone(), &[uses], sides);
         }
-        let Some(Run::Arc {
-            foot, axis, angle, ..
-        }) = self.plan.runs.get(p).copied()
-        else {
+        let Some(Run::Arc { angle, .. }) = self.plan.runs.get(p).copied() else {
             return Err(MakeError::Defect(Defect::Interval));
         };
         let (_, place) = self.section(p)?;
@@ -882,26 +1023,7 @@ impl Build<'_, '_> {
             Some(g) => Spindle::of(&place, g)?.map(|sp| (sp, *g)),
             None => None,
         };
-        // the wall's `v` at the segment's start and end
-        let v = match (&spindle, &s.surface) {
-            (Some((sp, _)), _) => {
-                let d = sp.generator.domain();
-                [d.max(), d.min()]
-            }
-            (None, Surface::Cone(c)) => {
-                let apex = c.pole().v;
-                let o = c.frame().origin();
-                [s.segment.start(), s.segment.end()].map(|q| {
-                    let w = place.point(q) - foot;
-                    if (w - axis * w.dot(axis)).length() <= self.plan.zone {
-                        apex
-                    } else {
-                        (place.point(q) - o).dot(axis)
-                    }
-                })
-            }
-            _ => return Err(MakeError::Defect(Defect::Interval)),
-        };
+        let v = s.v.ok_or(MakeError::Defect(Defect::Interval))?;
         let unit = interval(0.0, 1.0)?;
         let with = |mut u: EdgeUse, off: f64| {
             u.bound = reach_of(off).map(Arc::new);
@@ -937,11 +1059,8 @@ impl Build<'_, '_> {
             } else {
                 sense.reversed()
             };
-            let off = if bit.circle.is_some() {
-                0.0
-            } else {
-                bit.off[0].max(bit.off[1])
-            };
+            // (an arc's is its circle on the wall, whole)
+            let off = if bit.circle.is_some() { 0.0 } else { bit.off };
             Ok::<_, MakeError>(with(
                 EdgeUse::new(
                     e,

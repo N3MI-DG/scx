@@ -22,7 +22,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom};
 use scx_curve::Curve;
 use scx_make::{
     LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
@@ -9145,6 +9145,132 @@ fn a_bends_legs_are_mitred_past_its_axis() {
         faults.len(),
         faults.join("\n")
     );
+}
+
+/// What `body`'s records of reach on its uses, edges and vertices do not cover: for each use that
+/// records one, how far the wall's points at the ends of its pcurve stand from the edge's own ends
+/// and from the vertices there; and how many such uses there are.
+fn records_short(body: &Brep) -> (Vec<String>, usize) {
+    let (mut out, mut read) = (Vec::new(), 0);
+    let uses = body.faces().flat_map(|f| f.loops().flat_map(|l| l.uses()));
+    for u in uses.collect::<Vec<_>>() {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        let (own, edge) = (u.bound(), u.edge().accuracy());
+        if own.is_none() && edge.is_none() {
+            continue;
+        }
+        read += 1;
+        let ends = [u.edge().start(), u.edge().end()];
+        for (t, i) in [(interval.min(), 0), (interval.max(), 1)] {
+            let lifted = u.face().surface().point(curve.point(t));
+            let vertex = ends[i];
+            let mut held = vec![
+                ("use", own, vertex.point()),
+                ("vertex", vertex.accuracy(), vertex.point()),
+            ];
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                let at = curve.point(if i == 0 {
+                    interval.min()
+                } else {
+                    interval.max()
+                });
+                held.extend([("use", own, at), ("edge", edge, at)]);
+            }
+            for (what, reach, p) in held {
+                let Some(reach) = reach.map(|r| r.acc.length().mm()) else {
+                    continue;
+                };
+                let off = p.distance(lifted);
+                if off > reach {
+                    out.push(format!(
+                        "{what} {:?} records {reach:e}, stands {off:e} off",
+                        u.edge().id()
+                    ));
+                }
+            }
+        }
+    }
+    (out, read)
+}
+
+/// Row `PF5371`: where a mitred bend makes a cut one vertex with the profile's own, the records on
+/// that vertex, the edge to it and the edge's and the pole's use on the turned wall hold how far
+/// the stored curves and the stored wall end from it. The wall is a cone rebuilt from its wide end
+/// and its slope: along a profile 100001 tall its apex is found 1.5e-11 beside the cut's point on
+/// the axis (the first case: 5.820838850923e-6 along it, where the line crosses at
+/// 5.820824298669e-6), which the profile's distances from the path do not tell. The same turned
+/// the other way, upside down, moved along x and up; and an arc's end, whose wall is a sphere or a
+/// spindle torus's piece.
+#[test]
+fn a_mitred_bends_records_hold_a_tall_walls_own_apex() {
+    let e = f64::powi(2.0, -34);
+    let tall = 100_001.0;
+    let mut faults = Vec::new();
+    let mut check = |what: &str, section: &Region, radius: f64, x: f64| match bend_between_legs_at(
+        section,
+        radius,
+        1.0,
+        [10.0, 10.0],
+        x,
+    ) {
+        Err(e) => faults.push(format!("{what}: {e:?}")),
+        Ok(m) => {
+            let (short, read) = records_short(&m.body);
+            if read == 0 {
+                faults.push(format!("{what}: nothing recorded"));
+            }
+            faults.extend(short.iter().map(|s| format!("{what}: {s}")));
+            let full = scx_check::check(
+                &m.body,
+                &mut PlainCx::new().cx(&doc()),
+                scx_check::Scope::Full,
+            );
+            if !full.is_ok_and(|f| f.list.is_empty()) {
+                faults.push(format!("{what}: not clean"));
+            }
+        }
+    };
+    for (way, up, y, x) in [
+        (1.0, 1.0, 0.0, 0.0),
+        (-1.0, 1.0, 0.0, 0.0),
+        (1.0, -1.0, 0.0, 0.0),
+        (1.0, 1.0, 0.0, 2000.0),
+        (1.0, 1.0, 77_777.7, 0.0),
+        (-1.0, -1.0, -33_333.3, 2000.0),
+    ] {
+        let mut points = [[-4.0, 0.0], [2.0 + e, 0.0], [1.0, tall], [-4.0, tall]]
+            .map(|[a, b]| [way * a, up * b + y]);
+        if way * up < 0.0 {
+            points.reverse();
+        }
+        let what = format!("line, {way} {up}, {y} up, x {x}");
+        check(&what, &region(&[polygon(&points)]), way * 2.0, x);
+    }
+    // an arc of radius 3 from 2e-6 past the axis, about a centre on it and 1 short of it
+    for (centre, y) in [(2.0, 0.0), (1.0, 0.0), (2.0, tall), (1.0, tall)] {
+        let from = Point2::new(
+            2.0 + 2e-6,
+            y + f64::sqrt(9.0 - (2.0 + 2e-6 - centre).powi(2)),
+        );
+        let to = Point2::new(centre - 3.0, y);
+        let foot = Point2::new(centre - 3.0, y - 5.0);
+        let below = Point2::new(2.0 + 2e-6, y - 5.0);
+        let section = Region::new(
+            vec![
+                Segment::arc(Point2::new(centre, y), from, to, Sense::Forward),
+                Segment::line(to, foot),
+                Segment::line(foot, below),
+                Segment::line(below, from),
+            ],
+            Vec::new(),
+            doc().resolution(),
+        )
+        .unwrap();
+        check(&format!("arc about {centre}, {y} up"), &section, 2.0, 0.0);
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 /// Row `PF5371`, the same rule on other sections and legs: a round bar, a hole short of the axis,

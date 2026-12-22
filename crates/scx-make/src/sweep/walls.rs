@@ -1614,9 +1614,13 @@ impl Plan {
                 .enumerate()
                 .map(|(i, s)| (*s, arc2(s), lp.form(i).is_some()))
                 .collect();
+            let ends = [p, (p + 1) % count].map(|k| sections.get(k).copied());
+            let [Some(before), Some(after)] = ends else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
             let mitre = bent.cut(
                 &items,
-                &holes,
+                (&holes, [before, after]),
                 on_axis.get(p).map_or(&[], Vec::as_slice),
                 |i| lp.at(i),
             )?;
