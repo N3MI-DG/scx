@@ -250,3 +250,194 @@ fn a_rational_surface_with_its_weights_scaled_is_no_distance_from_itself() {
     let d = q.distance(&r).unwrap();
     assert!(d < 1e-10, "{d}");
 }
+
+/// `s` moved by `by` along x.
+fn moved_x(s: &S, by: f64) -> S {
+    let net = s.points().map(|&[x, y, z]| [x + by, y, z]);
+    NurbsSurface::new(
+        s.knot_vector(ParamAxis::U).clone(),
+        s.knot_vector(ParamAxis::V).clone(),
+        net,
+        s.weights().cloned(),
+    )
+    .unwrap()
+}
+
+/// A quarter cylinder of radius `rho`, 2 high, and the polynomial surface on its own points: a
+/// parabola carried up. Halfway round the circle is at `rho (1/√2, 1/√2)` and the parabola at
+/// `rho (3/4, 3/4)`, `(3√2/4 - 1) rho` apart.
+fn arc_and_parabola(rho: f64) -> (S, S, f64) {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts: Vec<[f64; 3]> = [[rho, 0.0], [rho, rho], [0.0, rho]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 2.0]])
+        .collect();
+    let net = Net::new(3, 2, pts).unwrap();
+    let weights = Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap();
+    let arc = NurbsSurface::new(ku.clone(), kv.clone(), net.clone(), Some(weights)).unwrap();
+    let parabola = NurbsSurface::new(ku, kv, net, None).unwrap();
+    (
+        arc,
+        parabola,
+        (0.75 * core::f64::consts::SQRT_2 - 1.0) * rho,
+    )
+}
+
+/// The pin's `a_quarter_cylinder_is_bounded_from_its_parabola_and_refined_towards_the_gap`
+/// (#34756): refined to the deepest the bound is within a tenth of the largest sampled gap; a
+/// `want` between that and the whole patch's bound is reached; and no bound is under the gap.
+#[test]
+fn a_quarter_cylinder_is_bounded_from_its_parabola_and_refined_towards_the_gap() {
+    let (arc, parabola, halfway) = arc_and_parabola(10.0);
+    let seen = sampled(&arc, &parabola);
+    assert!(seen >= halfway - 1e-12, "{seen} {halfway}");
+    let whole = arc.distance(&parabola).unwrap();
+    let refined = arc.distance_within(&parabola, 0.0).unwrap();
+    for d in [whole, refined] {
+        assert!(d >= seen && d >= halfway, "{d} {seen} {halfway}");
+    }
+    assert!(refined < whole, "{refined} {whole}");
+    assert!(refined <= 1.1 * seen, "{refined} {seen}");
+    let want = 0.5 * (refined + whole);
+    let reached = arc.distance_within(&parabola, want).unwrap();
+    assert!(refined <= reached && reached <= want, "{reached} {want}");
+    let back = parabola.distance_within(&arc, 0.0).unwrap();
+    assert!(back >= halfway && back <= 1.1 * seen, "{back}");
+}
+
+/// The pin's `a_rational_surface_of_equal_weights_is_no_distance_from_its_net` and
+/// `a_far_surface_carries_no_rounding_of_its_place` (#34756): weights all 2 are the unweighted
+/// net, to the rounding of its size, at the origin and `1e9` from it.
+#[test]
+fn a_rational_surface_of_equal_weights_is_no_distance_from_its_net() {
+    let s = hill();
+    let r = surface(hill_points(), Some(vec![2.0; 20]), 1.0);
+    for by in [0.0, 1e9] {
+        for want in [0.0, f64::INFINITY] {
+            let d = moved_x(&r, by)
+                .distance_within(&moved_x(&s, by), want)
+                .unwrap();
+            assert!(d < 1e-11, "{by}, {want}: {d}");
+        }
+    }
+}
+
+/// The pin's `far_apart_weights_are_bounded_soundly` (#34756): one weight of 1e4 or 1e-6 among
+/// ones still gives a finite bound of at least every sampled gap.
+#[test]
+fn far_apart_weights_are_bounded_soundly() {
+    let s = hill();
+    for heavy in [1e4, 1e-6] {
+        let mut w = vec![1.0; 20];
+        w[2 * 4 + 1] = heavy;
+        let r = surface(hill_points(), Some(w), 1.0);
+        let seen = sampled(&r, &s);
+        for want in [0.0, 0.01, f64::INFINITY] {
+            let d = r.distance_within(&s, want).unwrap();
+            assert!(d.is_finite() && d >= seen, "{heavy}, {want}: {d} {seen}");
+        }
+    }
+}
+
+/// The pin's `a_subnormal_surface_is_bounded_soundly` (#34756): the absolute rounding of a
+/// radius of 1e-310 is counted.
+#[test]
+fn a_subnormal_surface_is_bounded_soundly() {
+    let (arc, parabola, halfway) = arc_and_parabola(1e-310);
+    for want in [0.0, f64::INFINITY] {
+        let d = arc.distance_within(&parabola, want).unwrap();
+        assert!(d >= halfway, "{d} {halfway}");
+    }
+}
+
+/// The pin's `the_rational_bound_follows_the_size_not_the_place` (#34756).
+#[test]
+fn the_rational_bound_follows_the_size_not_the_place() {
+    let (arc, parabola, _) = arc_and_parabola(10.0);
+    let near = arc.distance(&parabola).unwrap();
+    let far = moved_x(&arc, 1e6)
+        .distance(&moved_x(&parabola, 1e6))
+        .unwrap();
+    assert!((far - near).abs() <= 1e-6 * near, "{far} {near}");
+}
+
+/// The pin's `weights_past_the_floating_range_are_refused_not_read` (#34756): a bilinear patch
+/// weighted 1e308 at u = 0 and 9e307 at u = 1 is `x = 0.009 u / (1 - 0.1 u)`, at most 2.6334e-4
+/// from `0.01 u`: a bound given is at least that, or the bound overflows.
+#[test]
+fn weights_past_the_floating_range_are_refused_not_read() {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.01, 0.0, 0.0],
+            [0.01, 1.0, 0.0],
+        ],
+    )
+    .unwrap();
+    let w = Net::new(2, 2, vec![1e308, 1e308, 9e307, 9e307]).unwrap();
+    let r = NurbsSurface::new(k.clone(), k.clone(), net.clone(), Some(w)).unwrap();
+    let p = NurbsSurface::new(k.clone(), k, net, None).unwrap();
+    for want in [0.0, 1e-6, f64::INFINITY] {
+        match r.distance_within(&p, want) {
+            Ok(d) => assert!(d >= 2.6334e-4, "{d}"),
+            Err(e) => assert!(
+                matches!(
+                    e,
+                    NurbsSurfaceError::Deviation {
+                        cause: DeviationError::BoundOverflows,
+                        ..
+                    }
+                ),
+                "{e:?}"
+            ),
+        }
+    }
+}
+
+/// The pin's `a_quarter_without_a_bound_leaves_its_piece_s` (#34756): a piece whose denominator
+/// runs from 1 to 1e-300 has a bound of its own; the quarter at the light end, its error above
+/// its least denominator, has none, and the piece's stands.
+#[test]
+fn a_quarter_without_a_bound_leaves_its_piece_s() {
+    let piece = Piece {
+        degrees: (1, 0),
+        n: vec![[1.0; 3]; 2],
+        w: vec![[1.0], [1e-300]],
+        e_n: 0.0,
+        e_w: 0.0,
+    };
+    let own = piece.hull_bound().unwrap().unwrap();
+    let mut splits = RATIONAL_SPLITS;
+    let got = piece_bound(&piece, 0.0, 0, &mut splits).unwrap();
+    assert_eq!(got, Some(own));
+    assert!(splits < RATIONAL_SPLITS, "it was quartered");
+}
+
+/// The quarters of `x = i`, `y = j` (coefficients at their own places, a map linear each way) are
+/// the same map over each quarter of the square, the first at the origin.
+#[test]
+fn a_piece_is_quartered_at_its_middle() {
+    let grid = |u0: f64, v0: f64, step: f64| -> Vec<[f64; 2]> {
+        (0..3_u8)
+            .flat_map(|i| {
+                (0..5_u8).map(move |j| [u0 + step * f64::from(i), v0 + step * f64::from(j)])
+            })
+            .collect()
+    };
+    let got = quartered(&grid(0.0, 0.0, 1.0), (2, 4));
+    assert_eq!(
+        got,
+        [
+            grid(0.0, 0.0, 0.5),
+            grid(0.0, 2.0, 0.5),
+            grid(1.0, 0.0, 0.5),
+            grid(1.0, 2.0, 0.5)
+        ]
+    );
+}

@@ -143430,3 +143430,26 @@ so its last row may clear the plane where its first does not. Open as PF6762 (mo
 
 Tests: `faces_cross_periods.rs` (the crossing found, and a wall within its record clean, on four turns). Sampled: none.
 Retries: none.
+
+
+## PF6413 as built (2026-12-22): a face on a rational surface rebuilt within its tolerance
+
+The pin's #34756. `edit_faces` and `rebuild_face` already refitted a rational face (a revolve, an analytic face's exact form)
+to a polynomial net under a certified bound; what the pin does beyond that is now here:
+
+- `NurbsSurface::distance_within(other, want)`: where either surface is rational, a common Bezier patch whose bound is above
+  `want` is quartered, at most 4 times deep and 4096 times a call (the pin's `piece_bound` and its two constants). A piece's
+  bound is the longest point `N_ij / W_ij` of its hull (`hull_bound`), no larger than the longest numerator over the least
+  denominator taken before. Every piece's bound is proved; the caps only stop the refinement. `distance` asks for no
+  refinement. `edit_faces` asks for the caller's tolerance; past it the refusal is `NetRefusal::PastTolerance` with the bound.
+- A rational side whose points are one point is that point in the refit, whatever its weights (`exact_pole`).
+- A rational boundary row whose weights are all exactly 1 is held, as a polynomial one is (`held_row`); any other is not, and
+  its edge follows or is refused (`HeldEdge`).
+- Kept from before, wider than the pin: both surfaces may be rational, and an analytic face is rebuilt on its exact form.
+- The exact form of a cone has its apex row one point to rounding (not bit for bit), so the refit's is too.
+- Tests: the pin's for the bound (`scx-nurbs-surface` `deviation/tests.rs`), the refit, pole and held row
+  (`rebuild_tests.rs`); in `scx-local` `tests/face_rebuild.rs` a sphere, cylinder, cone and torus against their closed
+  forms (points, volume, Full check), the whole turn of the pin's issue, a tolerance only the refined bound meets, and a held
+  row of weights 1.
+- sampled: none. retries: none. slow-downs: a rational refit whose whole-patch bound is above the tolerance now costs the
+  quarterings, where it was refused before.
