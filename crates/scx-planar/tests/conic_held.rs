@@ -10,7 +10,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::tidy::meet_at_shared_ends;
-use scx_planar::{Region, RegionOp, Segment, SegmentKind, boolean, join};
+use scx_planar::{MIN_CONIC_WEIGHT, Region, RegionOp, Segment, SegmentKind, boolean, join};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -578,6 +578,40 @@ fn an_ellipse_arc_ends_at_the_joint_it_is_moved_to() {
             let line = Segment::line(bit, far);
             let s = meet_at_shared_ends(vec![line, arc], 1e-6)[1];
             assert_eq!((s.kind(), s.end()), (SegmentKind::Ellipse, bit), "{at}");
+        }
+    }
+}
+
+/// Just below a half turn the rational form's middle weight, the cosine of half the sweep, passes
+/// [`MIN_CONIC_WEIGHT`]. Above it the arc is the conic that ends at the joint. Not above it no single
+/// conic holds the arc: it is still the ellipse that misses the joint, as at a half turn and more,
+/// until such an arc is split (PF6690, open).
+#[test]
+fn an_arc_short_of_a_half_turn_ends_at_its_joint_down_to_the_least_weight() {
+    let (ratio, moved) = (0.02, 2.5e-7);
+    let on = |phi: f64| {
+        let (sin, cos) = scx_num::fmath::sin_cos(phi);
+        p(10.0 * cos, 10.0 * ratio * sin)
+    };
+    let (sin, cos) = scx_num::fmath::sin_cos(0.8);
+    let to = on(0.8) + *Vec2::new(ratio * cos, sin).normalized().unwrap() * moved;
+    for (short, held) in [(1e-6, true), (3e-9, true), (1e-9, false), (0.0, false)] {
+        let from = on(0.8 - core::f64::consts::PI + short);
+        let major = Vec2::new(10.0, 0.0);
+        let arc = Segment::ellipse(p(0.0, 0.0), major, ratio, [from, on(0.8)], Sense::Forward);
+        assert_eq!(0.5 * short > MIN_CONIC_WEIGHT, held);
+        for (arc, end) in [(arc, 1), (arc.reversed(), 0)] {
+            let line = Segment::line(to, p(0.0, 50.0));
+            let s = meet_at_shared_ends(vec![line, arc], 1e-6)[1];
+            assert_eq!([s.start(), s.end()][end], to, "{short}");
+            let miss = end_misses(&s)[end];
+            if held {
+                assert_eq!(s.kind(), SegmentKind::Conic, "{short}");
+                assert!(miss <= 1e-12, "{miss}: {short}");
+            } else {
+                assert_eq!(s.kind(), SegmentKind::Ellipse, "{short}");
+                assert!((miss - 6.24984e-6).abs() < 1e-10, "{miss}: {short}");
+            }
         }
     }
 }

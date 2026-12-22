@@ -143467,8 +143467,14 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   makes it a conic, and one of a last bit does not.
 - It is the one function for it: `join`, `meet_at_shared_ends`, `Segment::with_end` (region joints, pinches, drawn loops) and the sheet metal
   rip each had their own copy.
-- Open: an arc of a half turn or more has no single rational form with a positive weight and is moved as before. Cutting (`Segment::part`)
+- Scope: arcs with a single rational form, its middle weight (the cosine of half the sweep) above `MIN_CONIC_WEIGHT`, 1e-9. Open: every arc that
+  fails the test and has no such form, so of a half turn or more and within 2e-9 of one below it, is moved as before and can miss its
+  joint. It is to be split. 10 by 0.2, 1e-9 short of a half turn and moved 2.5e-7: 6.25e-6 off the joint.
+- The test's limit is told from the arc's own point, so at an end that lay off its ellipse it takes in that distance.
+- Cutting (`Segment::part`)
   puts its ends on the curve as computed, so what it reads back is off by rounding times half the axes' ratio; it is not changed.
-- tests: `an_ellipse_arc_ends_at_the_joint_it_is_moved_to`.
+- tests: `an_ellipse_arc_ends_at_the_joint_it_is_moved_to`, `an_arc_short_of_a_half_turn_ends_at_its_joint_down_to_the_least_weight`;
+  `a_thin_ellipse_arc_ending_at_a_moved_joint_extrudes_closed` (scx-make: the region's area and the solid's volume by closed form, and its
+  contract).
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.

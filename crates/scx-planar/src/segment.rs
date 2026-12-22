@@ -736,7 +736,9 @@ impl Segment {
     /// back from its ends, and on a thin one an end moved a little across the curve reads far along
     /// it. Else it is the rational form of the arc it was, with its end control points moved, so it
     /// ends there and no point of it moves further than its ends do; the pin moves its `Seg2::Conic`
-    /// so. An arc of a half turn or more has no such form and is an ellipse arc still (PF6690).
+    /// so. The form needs a middle weight, the cosine of half the sweep, above [`MIN_CONIC_WEIGHT`]:
+    /// an arc within 2e-9 of a half turn, or of more, has none, and is an ellipse arc still, which
+    /// can miss its end (PF6690, open: such an arc is to be split).
     #[must_use]
     pub fn with_ends(self, [start, end]: [Point2; 2]) -> Self {
         match self {
@@ -769,7 +771,8 @@ impl Segment {
     }
 
     /// An ellipse arc between other ends, as [`Segment::with_ends`] says. `None` for any other kind,
-    /// for an arc of a half turn or more that would not end there, and out of an `f64`'s range.
+    /// and for an arc that would not end there and has no single rational form: of a half turn or
+    /// more, of a middle weight not above [`MIN_CONIC_WEIGHT`], or out of an `f64`'s range.
     fn ellipse_between(&self, ends: [Point2; 2]) -> Option<Self> {
         let Self::Ellipse {
             centre,
@@ -794,7 +797,7 @@ impl Segment {
             end: phi0 + sweep,
         };
         // How far an end moves is told from the arc's own points, so an end that lay off its
-        // ellipse and is not moved stays.
+        // ellipse and is not moved stays: the endpoint test's limit there takes in that distance.
         let on = [arc.start, arc.end].map(|phi| centre + from_centre(phi));
         // perf: two enclosed points an ellipse arc whose end moves.
         if let Some(kept) = ellipse_of(&arc, on, ends) {
