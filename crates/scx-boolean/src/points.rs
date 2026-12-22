@@ -523,7 +523,7 @@ pub(crate) struct Merged {
 }
 
 /// PF3279, route (A) of the coordinator's 12-12 ruling: the vertex of `side` that the crossing
-/// `c` of `side`'s edge with the other side's face is the touch of, if any. `c` holds an edge
+/// (or touch) `c` of `side`'s edge with the other side's face is the touch of, if any. `c` holds an edge
 /// `g` of `side` at `tg` (inside it, not read as an end by [`own_end`]) and a face `f` of the
 /// other side; it is that vertex's touch when an end `v` of `g` is a corner where the two
 /// operands' rims meet (another contact holds `v` on an edge or vertex of `f`'s boundary), and
@@ -549,7 +549,18 @@ pub(crate) struct Merged {
 /// from the corner, which main builds through), and a piece whose length bracket is not
 /// found is never read.
 ///
-/// perf: per crossing of an edge inside it with a face, a set lookup per end; where an end
+/// A touch `c` (`c.tangent`: `g` reaches `f`'s surface and turns back; row `PF6388`) has no
+/// such length: its angle to the face is zero, so any piece passes that test, and nearness
+/// alone does not say whose the touch is (a block's upright touches a cylinder `2e-5` short of
+/// its end, on the line along which the wall beside it touches the cylinder: a place of the
+/// section). It is the vertex's only where the other side says so itself: an edge of its own
+/// leaves that corner, does not bound `f`, and `g` runs along it, proved, from the corner
+/// through the touch ([`runs_with`]). That edge meets `f` at the corner alone, so `g`, which
+/// is one with it there, does too. The case it was found on: a fitted round on a ball leaves
+/// the ball by its fitting error at its rail, so the ball's seam, along which the fill's own
+/// seam runs from the rail, touches the round again just inside.
+///
+/// perf: per crossing or touch of an edge inside it with a face, a set lookup per end; where an end
 /// is held, a scan of the contacts, a length bound, a surface foot and two derivative and
 /// normal enclosures, then the piece's proof (a surface foot per end, more per halving).
 pub(crate) fn face_touch_of_vertex(
@@ -561,9 +572,6 @@ pub(crate) fn face_touch_of_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
-    if c.tangent {
-        return Ok(None);
-    }
     for side in Side::BOTH {
         let other = side.other();
         let (On::Edge { edge: g, t: tg }, On::Face { face: f, .. }) =
@@ -602,6 +610,20 @@ pub(crate) fn face_touch_of_vertex(
                         }
                 });
             if !held {
+                continue;
+            }
+            if c.tangent
+                && !runs_with(
+                    ops,
+                    contacts,
+                    (side, g, v),
+                    (tg, tv),
+                    f,
+                    c.reach,
+                    budget,
+                    stop,
+                )?
+            {
                 continue;
             }
             // rod-review-4 item 1 (the coordinator's "PF3279 item 1" ruling, option (a)): the
@@ -655,6 +677,67 @@ pub(crate) fn face_touch_of_vertex(
         }
     }
     Ok(None)
+}
+
+/// Whether the edge `g` of `side` runs, from its end `v` (at `tv`) to `tg`, along an edge of
+/// the other side that starts at a vertex held with `v` and does not bound `f`: every point of
+/// the piece proved within `reach` of that edge ([`piece_near`]).
+///
+/// perf: a scan of the contacts and of the other side's edges, asked only of a touch beside a
+/// held corner of `f`; per edge at that corner, the piece's proof.
+#[allow(clippy::too_many_arguments)]
+fn runs_with(
+    ops: Operands<'_>,
+    contacts: &[Contact],
+    (side, g, v): (Side, EdgeId, VertexId),
+    (tg, tv): (f64, f64),
+    f: FaceId,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let other = side.other();
+    let Some(EdgeShape::Curve { curve: gc, .. }) = ops.of(side).edge(g).map(scx_brep::Edge::shape)
+    else {
+        return Ok(false);
+    };
+    let corners: BTreeSet<VertexId> = contacts
+        .iter()
+        .filter(|k| matches!(member(k, side).on, On::Vertex(w) if w == v))
+        .filter_map(|k| match member(k, other).on {
+            On::Vertex(u) => Some(u),
+            _ => None,
+        })
+        .collect();
+    for e in ops.of(other).edges() {
+        if !e.ends().iter().any(|u| corners.contains(u)) || e.fins().any(|fin| fin.face == f) {
+            continue;
+        }
+        let EdgeShape::Curve {
+            curve: ec,
+            interval: ei,
+        } = e.shape()
+        else {
+            continue;
+        };
+        // the distance to the edge, not to its curve run on
+        let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+            let inv = ec
+                .invert_within(p, Some(ei), budget, stop)
+                .map_err(|x| curve_error(x, e.id(), other))?;
+            let ends = [ei.min(), ei.max()].map(|t| ec.point(t).distance(p));
+            let end = ends[0].min(ends[1]);
+            Ok(if inv.is_inside() {
+                inv.foot().distance.min(end)
+            } else {
+                end
+            })
+        };
+        if piece_near(gc, (tg, tv), reach, &near, budget).map_err(|x| x.into_boolean(g, side))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What the operands cannot tell apart about the piece of edge `ge` of `side` from its

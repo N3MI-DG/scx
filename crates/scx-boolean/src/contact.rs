@@ -1138,7 +1138,8 @@ pub(crate) fn interferences(
         found.contacts.extend(unnamed);
         let on_lying = touches_on_lying(ops, found, budget, stop)?;
         found.contacts.extend(on_lying);
-        // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
+        // PF3279: a crossing (PF6388: or a touch) that is an end vertex's touch on the face is
+        // that vertex's.
         let held: BTreeSet<(Side, VertexId)> = found
             .contacts
             .iter()
