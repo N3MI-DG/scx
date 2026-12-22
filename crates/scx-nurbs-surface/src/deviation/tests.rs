@@ -488,10 +488,10 @@ fn a_piece_s_own_error_is_kept_by_its_quarters() {
 /// with the gap is not. Powers of two scale exactly, so the bound is the same to the bit.
 #[test]
 fn a_common_size_of_the_weights_is_no_part_of_the_bound() {
-    let gap = 1.0 / (1 << 20) as f64;
+    let gap = 1.0 / f64::from(1 << 20);
     for shape in [[1.0; 4], [1.3, 0.7, 1.1, 1.9]] {
         let square = |z: f64, e: i32| {
-            let k = 2.0_f64.powi(e);
+            let k = scx_num::fmath::powi(2.0, e);
             bilinear(flat(0.0, [0.0, 0.0, z]), Some(shape.map(|w| w * k)))
         };
         for want in [0.0, 1e-9, f64::INFINITY] {
@@ -518,8 +518,12 @@ fn a_common_size_of_the_weights_is_no_part_of_the_bound() {
 /// any exact scaling: the bound is a coarser one or a refusal, never under the gap.
 #[test]
 fn products_of_weights_lost_below_the_range_are_no_bound() {
-    let gap = 1.0 / (1 << 20) as f64;
-    for low in [2.0_f64.powi(-530), 2.0_f64.powi(-1000), f64::from_bits(1)] {
+    let gap = 1.0 / f64::from(1 << 20);
+    for low in [
+        scx_num::fmath::powi(2.0, -530),
+        scx_num::fmath::powi(2.0, -1000),
+        f64::from_bits(1),
+    ] {
         for weights in [[1.0, 1.0, low, low], [low, 1.0, low, low], [low; 4]] {
             let a = bilinear(flat(0.0, [0.0; 3]), Some(weights));
             let b = bilinear(flat(0.0, [0.0, 0.0, gap]), Some(weights));
