@@ -147645,15 +147645,16 @@ alone, and a round end meets the notch's walls tangent.
 - Test: `repin_c6_offset.rs` `a_round_ended_notch_shelled_past_the_back_leaves_two_cavities` (ignored before).
 - sampled: none. retries: the feature split's own (RD54), as for any notch. slow-downs: none; the split runs only where the offset refused.
 
-## PF6656 and PF6158 together (12-22): either bend's corners each decide for themselves
+## PF6656 and PF6158 together (12-22): one route, each bend with its own conditions
 
-- PF6158's corner (the concave edge odd, two convex beside it) and PF6656's (the convex edge odd) are one rule in
-  `corner::saddle::rolled`: the corner takes the two passes unless its one pass is sure to be the ring torus, whatever its floor;
-  its room is read off the body the first pass built; what cannot be rolled is refused by name. PF6158's own conditions (a floor
-  that bends both ways, sides proved planes, room foretold, every corner of the plan of one kind) are gone.
-- The concave corner's builder takes either bend as the odd one, so `one_pass_rolls` does too, and holds it to the torus.
-- The rounds that go first are grouped a bend at a time. Both bends go first in one blend where corners of either kind ask for it (a
-  notch's concave upright beside a post's convex ones). A group that holds another rolled corner's pair edge is refused `Shared`: it
+- Both go through `corner::saddle::rolled`, `RollRefused` and the two passes of `saddle_passes`. A convex odd edge (PF6656) takes them unless its one
+  pass is sure to be the ring torus, whatever its floor; its room is read off the body the first pass built.
+- **A concave odd edge keeps PF6158's conditions** (`foretold`): a floor that bends both ways, sides proved planes, room foretold, every such corner
+  of the plan meeting them, and no corner of another kind. Else each keeps the route it had.
+- **Tried and dropped: one rule for either bend.** Without those conditions the full run failed 24 tests that main passes: corners between
+  planes, on cylinders, spheres and nets went into two passes and were refused `Shared` or `EndSliver`, ended as `Full`, or built another
+  volume (a sphere's floor, `K` 1: 862.708378 against the pin's 862.733400). Which of those volumes is the rolled ball's was not worked out.
+- The rounds that go first are grouped a bend at a time. A group that holds another rolled corner's pair edge is refused `Shared`: it
   would have to go after that corner's odd round.
 - **Not here (row PF7198):** `insert::passes` still picks one order for every Mixed corner of a plan. A post's foot is rounded about its
   sharp uprights where a notch anywhere on the body takes the plan off the one call: 1.2268 mm^3 too full, clean.

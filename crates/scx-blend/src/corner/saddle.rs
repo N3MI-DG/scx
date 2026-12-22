@@ -44,13 +44,16 @@
 //! corners, three directions and two lengths each.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_num::budget::{Budget, Stop};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::certified::gamma;
-use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
-use scx_surface::Surface;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{Surface, SurfaceError};
 
 use super::{away, ball_round, plane_round, same_radius, size_of};
+use crate::flat::Halt;
 use crate::insert::RollRefusedWhy;
 use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
@@ -65,6 +68,11 @@ const HALF_WEDGE: f64 = 1e-4;
 /// How many times nearer square than the ring torus's own test the stored planes stand where
 /// the one pass is taken for it ([`one_pass_rolls`]).
 const RING_MARGIN: f64 = 4.0;
+
+/// A floor bends both ways where its lesser principal curvature is past this share of its
+/// greater ([`foretold`]): a plane's and a cylinder's lesser is nought, their NURBS images' within
+/// their nets' error of it.
+const CURVED: f64 = 1e-3;
 
 /// The pin's margin below the fold radius (`1 - 1e-6`).
 const FOLD_MARGIN: f64 = 1e-6;
@@ -124,6 +132,9 @@ struct RolledCorner {
     corner: SaddleCorner,
     /// Whether the one pass builds something else than the rolled ball here.
     needs: bool,
+    /// Of a corner whose odd edge is concave ([`foretold`]): the odd round's setback along each
+    /// pair edge and the pair runs' spans.
+    room: Option<(f64, [f64; 2])>,
 }
 
 /// What [`rolled`] reads of one corner of the plan.
@@ -155,7 +166,7 @@ enum Read {
 /// of the asked radius on a sphere and leaves the corner a sharp notch where a seam runs
 /// through it (bug:pin-sphere-box-mixed-corner-not-rolled).
 ///
-/// **Which corners** (row `PF6656`). Each corner decides for itself. The one pass's patch is the
+/// **Which corners** (row `PF6656`), the convex edge odd. Each corner decides for itself. The one pass's patch is the
 /// ball's own sweep only where it is written as the ring torus ([`one_pass_rolls`]: three
 /// planes, the odd edge square to the floor, below the fold); everywhere else it is a
 /// patch fitted between the rounds, tangent to them and of another radius inside, also on a flat
@@ -183,11 +194,19 @@ enum Read {
 /// a short link inside the setback, which is no feature of the solid), its span to the run's
 /// far end; the second pass rounds what the first left of the whole run.
 ///
+/// **A concave odd edge** (row `PF6158`) keeps conditions of its own ([`foretold`]): the floor bends
+/// both ways, the odd edge is a line between proved planes, and the odd rounds' setbacks leave room
+/// on every pair run. They are taken only together, where every such corner meets them and the plan
+/// has no corner of another kind and none of the saddle passes'; else each of them keeps its own
+/// route, as a corner of another kind.
+///
 /// `held` are the vertices the saddle passes ([`saddle`]) take: they need nothing here. `None`
-/// where no corner needs the two passes. Work: topology, three directions a corner.
+/// where no corner needs the two passes. Work: topology, three directions a corner; for a concave
+/// odd edge one foot on its floor and its sides' plane proofs.
 ///
 /// # Errors
 ///
+/// A spent budget or a stop in [`foretold`];
 /// [`InsertError::RollRefused`] where a corner needs the two passes and cannot take them;
 /// [`InsertError::Full`] as [`pair_run`].
 pub(crate) fn rolled(
@@ -196,6 +215,9 @@ pub(crate) fn rolled(
     asks: &[BlendAsk],
     opts: &crate::BlendOptions,
     held: &[VertexId],
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Saddle>, InsertError> {
     let mut found: Vec<RolledCorner> = Vec::new();
     // the asked edges ending on a corner that is not rolled, and the refusals of corners the
@@ -210,7 +232,18 @@ pub(crate) fn rolled(
             continue;
         }
         let v = c.vertex();
-        match rolled_corner(body, plan, asks, opts, c, held.contains(&v))? {
+        let read = rolled_corner(
+            body,
+            plan,
+            asks,
+            opts,
+            c,
+            held.contains(&v),
+            promotes,
+            budget,
+            stop,
+        )?;
+        match read {
             Read::Other => elsewhere.extend(c.blended()),
             Read::Corner(corner) => found.push(*corner),
             Read::Refused(why, true) => {
@@ -218,6 +251,27 @@ pub(crate) fn rolled(
             }
             // right in one pass, but not to be rolled with its group
             Read::Refused(why, false) => refused.push((v, why, c.blended().to_vec())),
+        }
+    }
+    // the corners of a concave odd edge go together or not at all
+    let tol = body.resolution().approx().mm();
+    let setback_on = |run: &[EdgeId]| -> f64 {
+        found
+            .iter()
+            .filter_map(|c| Some((c, c.room?.0)))
+            .filter(|(c, _)| c.corner.runs.iter().flatten().any(|e| run.contains(e)))
+            .map(|(_, setback)| setback)
+            .sum()
+    };
+    let roomy = found.iter().all(|c| {
+        c.room.is_none_or(|(_, spans)| {
+            (c.corner.runs.iter().zip(spans)).all(|(run, span)| setback_on(run) + ROOM * tol < span)
+        })
+    });
+    if !(roomy && elsewhere.is_empty() && held.is_empty()) {
+        for c in found.extract_if(.., |c| c.room.is_some()) {
+            elsewhere.push(c.corner.odd);
+            elsewhere.extend(c.corner.pair);
         }
     }
     // the bends of the rounds that go first: both only where corners of either kind need it
@@ -272,6 +326,7 @@ pub(crate) fn rolled(
 }
 
 /// Corner `c` as [`rolled`] reads it; `held` where the saddle passes take it.
+#[allow(clippy::too_many_arguments)]
 fn rolled_corner(
     body: &Brep,
     plan: &Plan,
@@ -279,6 +334,9 @@ fn rolled_corner(
     opts: &crate::BlendOptions,
     c: &crate::Corner,
     held: bool,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Read, InsertError> {
     let seam = |e: EdgeId| {
         body.edge(e).is_some_and(|edge| {
@@ -311,7 +369,7 @@ fn rolled_corner(
         return Ok(Read::Other);
     }
     let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
-    let (Some(_), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
+    let (Some(big_r), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
         return Ok(Read::Other);
     };
     // one radius along the pair, so the second pass rolls one ball along the arc
@@ -319,10 +377,10 @@ fn rolled_corner(
         return Ok(Read::Other);
     }
     let (fa, fb, fo) = (faces_of(a), faces_of(b), faces_of(odd));
-    let mut floor = fa.iter().filter(|f| fb.contains(f) && !fo.contains(f));
-    if floor.next().is_none() || floor.next().is_some() {
+    let mut floors = fa.iter().filter(|f| fb.contains(f) && !fo.contains(f));
+    let (Some(&floor), None) = (floors.next(), floors.next()) else {
         return Ok(Read::Other);
-    }
+    };
     // each pair edge's side of the odd edge
     let side = |fs: &[FaceId]| -> Option<FaceId> {
         let mut on = fs.iter().copied().filter(|f| fo.contains(f));
@@ -335,15 +393,36 @@ fn rolled_corner(
     if sa == sb {
         return Ok(Read::Other);
     }
-    let one_pass = one_pass_rolls(body, plan, asks, c);
-    let needs = !(held || one_pass);
+    let convex_odd = matches!(convex[..], [_]);
+    let needs = !held && (!convex_odd || !one_pass_rolls(body, plan, asks, c));
     // each pair edge run on through the vertices where only a seam parts it, to the
     // run's far end (row PF6274)
     let (Some(run_a), Some(run_b)) = (
         pair_run(body, plan, asks, v, a, r)?,
         pair_run(body, plan, asks, v, b, r)?,
     ) else {
-        return Ok(Read::Refused(RollRefusedWhy::Closed, needs));
+        return Ok(if convex_odd {
+            Read::Refused(RollRefusedWhy::Closed, needs)
+        } else {
+            Read::Other
+        });
+    };
+    let room = if convex_odd {
+        None
+    } else {
+        let ends = [&run_a, &run_b].map(|run| run_end(body, v, run));
+        let at = Concave {
+            vertex: v,
+            odd,
+            sides: [sa, sb],
+            floor,
+            radii: [big_r, r],
+            ends,
+        };
+        let Some(room) = foretold(body, &at, promotes, budget, stop)? else {
+            return Ok(Read::Other);
+        };
+        Some(room)
     };
     Ok(Read::Corner(Box::new(RolledCorner {
         corner: SaddleCorner {
@@ -355,11 +434,144 @@ fn rolled_corner(
             along: Along::Arc,
         },
         needs,
+        room,
     })))
 }
 
-/// Whether the one pass builds the ball's own sweep at the corner `c`, one round `odd` of radius
-/// `R` between two of one radius `r` that bend the other way, either way round: the ring torus of
+/// A corner of a concave odd edge between two convex ones, as [`foretold`] reads it.
+struct Concave {
+    vertex: VertexId,
+    odd: EdgeId,
+    /// The odd edge's faces, and the face the pair shares.
+    sides: [FaceId; 2],
+    floor: FaceId,
+    /// The odd round's radius and the pair's.
+    radii: [f64; 2],
+    /// The pair runs' far ends.
+    ends: [Option<Point3>; 2],
+}
+
+/// The far end of the pair run `run` from `v`.
+fn run_end(body: &Brep, v: VertexId, run: &[EdgeId]) -> Option<Point3> {
+    let end = run.iter().try_fold(v, |from, &e| {
+        let [s, t] = body.edge(e)?.ends();
+        Some(if s == from { t } else { s })
+    })?;
+    body.vertex(end).map(scx_brep::Vertex::point)
+}
+
+/// The conditions a corner of a concave odd edge is rolled under (row `PF6158`: a torus cut by
+/// a box), its odd round's setback along each pair edge and the runs' spans off the odd edge's
+/// line; `None` where they do not hold and the corner keeps its own route. The floor bends both
+/// ways at the vertex, read from its own geometry, so a face and its NURBS image are one answer;
+/// the odd edge is a line between two sides each proved a plane over its face, so the odd round
+/// leaves each along a line at its setback `R cot(phi / 2)` (`phi` the sides' wedge). With
+/// geometry promotion disabled (`promotes` false, row `PF6194`) the odd edge must be a stored
+/// line and the sides stored planes.
+///
+/// # Errors
+///
+/// A spent budget or a stop; [`InsertError::Full`] where a NURBS floor's search fails inside
+/// (scx's own defect).
+fn foretold(
+    body: &Brep,
+    c: &Concave,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, [f64; 2])>, InsertError> {
+    let resolution = body.resolution().approx();
+    let ([big_r, r], [Some(end_a), Some(end_b)]) = (c.radii, c.ends) else {
+        return Ok(None);
+    };
+    let (Some(floor), Some(at), Some(acc)) = (
+        body.face(c.floor),
+        body.vertex(c.vertex).map(scx_brep::Vertex::point),
+        Accuracy::new(resolution),
+    ) else {
+        return Ok(None);
+    };
+    let Some(k) = bends(floor.surface(), at, budget, stop)? else {
+        return Ok(None);
+    };
+    let line = || {
+        body.edge(c.odd).is_some_and(|x| {
+            matches!(
+                x.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        })
+    };
+    if !bends_both_ways(k, r, resolution.mm()) || !(promotes || line()) {
+        return Ok(None);
+    }
+    let Ok((dir, _)) = away(body, c.odd, c.vertex) else {
+        return Ok(None);
+    };
+    for side in c.sides {
+        let stored = || {
+            body.face(side)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        if !promotes && !stored() {
+            return Ok(None);
+        }
+        match crate::flat::proved_plane(body, side, acc, budget, stop) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(None),
+            Err(Halt::Exhausted(x)) => return Err(x.into()),
+            Err(Halt::Stopped) => return Err(Stopped.into()),
+        }
+    }
+    let off = |end: Point3| -> Vec3 {
+        let w = end - at;
+        w - dir * w.dot(dir)
+    };
+    let (ua, ub) = (off(end_a), off(end_b));
+    let (la, lb) = (ua.length(), ub.length());
+    if !(la > 0.0 && lb > 0.0) {
+        return Ok(None);
+    }
+    // the half wedge from the sides' angle: cos phi = ua . ub
+    let cos_phi = (ua.dot(ub) / (la * lb)).clamp(-1.0, 1.0);
+    let (sin_h, cos_h) = (
+        ((1.0 - cos_phi) / 2.0).sqrt(),
+        ((1.0 + cos_phi) / 2.0).sqrt(),
+    );
+    Ok((sin_h > HALF_WEDGE && cos_h > HALF_WEDGE).then(|| (big_r * cos_h / sin_h, [la, lb])))
+}
+
+/// The principal curvatures of `surface` at `p`'s foot on it
+/// ([`scx_surface::Surface::principal_curvatures`]); `None` where it has no normal there.
+fn bends(
+    surface: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, InsertError> {
+    let uv = match surface.invert(p, None, None, budget, stop) {
+        Ok(uv) => uv.into_foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+        Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+        Err(_) => return Err(InsertError::Full),
+    };
+    Ok(surface.principal_curvatures(uv, [Approach::Above; 2]))
+}
+
+/// Whether principal curvatures `k` bend a floor both ways for a ball of radius `r` at
+/// tolerance `tol`: each resolved, bending the floor by more than twice the tolerance across
+/// the ball's width (`|k| r^2 / 2 > 2 tol`, past any rounding of a flat direction: a plane's
+/// NURBS image reads 1e-17), and the lesser past [`CURVED`] of the greater.
+fn bends_both_ways(k: [f64; 2], r: f64, tol: f64) -> bool {
+    let (lo, hi) = (k[0].abs().min(k[1].abs()), k[0].abs().max(k[1].abs()));
+    lo * r * r / 2.0 > 2.0 * tol && lo > CURVED * hi
+}
+
+/// Whether the one pass builds the ball's own sweep at the corner `c`, a convex round `odd` of radius
+/// `R` between two concave ones of one radius `r`: the ring torus of
 /// [`crate::mixed::concave_nxn`] (rows `PF2253`, `PF2308`). The two passes would give the same
 /// solid. `false` where it is not certain, and the two passes are taken.
 ///
@@ -396,7 +608,7 @@ pub(crate) fn one_pass_rolls(
             .collect()
     };
     let (convex, concave) = (of(Bend::Convex), of(Bend::Concave));
-    let ((&[odd], &[a, b]) | (&[a, b], &[odd])) = (convex.as_slice(), concave.as_slice()) else {
+    let (&[odd], &[a, b]) = (convex.as_slice(), concave.as_slice()) else {
         return false;
     };
     if c.blended().len() != 3
