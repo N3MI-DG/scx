@@ -147345,4 +147345,6 @@ is without the sampled knots' change, the fourth with it:
 - The rounds that go first are grouped a bend at a time. Both bends go first in one blend where corners of either kind ask for it (a
   notch's concave upright beside a post's convex ones). A group that holds another rolled corner's pair edge is refused `Shared`: it
   would have to go after that corner's odd round.
+- **Not here (row PF7198):** `insert::passes` still picks one order for every Mixed corner of a plan. A post's foot is rounded about its
+  sharp uprights where a notch anywhere on the body takes the plan off the one call: 1.2268 mm^3 too full, clean.
 - A second pass's refusal names the request's own ask (`asks_as_given`), then the asked edge its piece came from (`TraceError::on`).
