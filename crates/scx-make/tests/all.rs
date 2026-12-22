@@ -163,6 +163,7 @@ mod sc_b33_make;
 mod sc_b9_curves;
 mod sc_b9_make;
 mod sc_c23_groove_weld;
+mod sc_c23_weld_passes;
 mod sc_coped_distance;
 mod sc_d10_sweep;
 mod sc_d8_loft_tip;

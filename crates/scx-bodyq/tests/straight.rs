@@ -263,3 +263,39 @@ fn the_direction_into_a_face_from_its_edge_is_the_face_s_inward_side() {
     let toward = Vec3::new(-p.x, -p.y, 0.0) / 4.0;
     assert!((cap - toward).length() < 1e-12, "{cap:?} {toward:?}");
 }
+
+/// SolidCraft's `faces_past_the_direction_search_s_budget_are_undecided` (#22066, PF6460): sixty 10 mm
+/// plates, their tops spread round y and each tilted off square to y by 0.9 of what the zone allows,
+/// are past the search's rows: a direction may exist, so none is said to be missing.
+#[test]
+fn plates_past_the_search_s_rows_are_undecided() {
+    let alpha = 0.9 * zone() / (2.0 * 10.0 * 2.0_f64.sqrt());
+    let plates: Vec<(Brep, BlockFaces)> = (0..60)
+        .map(|k| {
+            let (s, c) = scx_num::fmath::sin_cos(core::f64::consts::TAU * f64::from(k) / 60.0);
+            let frame = Frame::toward_y(Point3::ORIGIN, Vec3::new(c, alpha, s), Vec3::Y).unwrap();
+            boxed(&frame, [10.0, 10.0, 1.0])
+        })
+        .collect();
+    let faces: Vec<(&Brep, FaceId)> = plates.iter().map(|(b, f)| (b, f.top)).collect();
+    assert_eq!(straight(&faces), Straight::Undecided);
+}
+
+/// SolidCraft's `a_plate_a_little_off_straight_along_the_joint_has_the_other_wall_read_as_drifting`
+/// (#22033, PF6460): two walls turned 0.01 from each other about the outer face's normal run along
+/// no direction with that face; one wall and the outer face run along the wall's own plate.
+#[test]
+fn walls_of_plates_turned_apart_run_along_no_one_direction() {
+    let (s, c) = (scx_num::fmath::sin(0.01), scx_num::fmath::cos(0.01));
+    let off = Frame::new(Point3::ORIGIN, Vec3::new(-s, 0.0, c), Vec3::new(c, 0.0, s)).unwrap();
+    let (left, l) = boxed(&off, [39.0, 6.0, 120.0]);
+    let (right, r) = boxed(&Frame::WORLD, [39.0, 6.0, 120.0]);
+    let ([_, wall, outer, _], [_, _, _, other]) = (l.sides, r.sides);
+    let (direction, _) = along(straight(&[(&left, wall), (&left, outer)]));
+    assert!(
+        (direction - Vec3::new(-s, 0.0, c)).length() < 1e-14,
+        "{direction:?}"
+    );
+    let all = straight(&[(&left, wall), (&left, outer), (&right, other)]);
+    assert!(matches!(all, Straight::NotStraight { .. }), "{all:?}");
+}
