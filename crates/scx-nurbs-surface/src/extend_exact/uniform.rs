@@ -14,11 +14,12 @@
 //! bounds what it comes to in the distance itself, on the piece the surface was grown by.
 
 use scx_num::certified::UNIT;
+use scx_num::eft::two_prod;
 use scx_num::expansion::Expansion;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::{H, SideRows};
-use crate::{NurbsSurface, ParamAxis};
+use crate::{Net, NurbsSurface, ParamAxis};
 
 impl SideRows {
     /// Whether the rows across the side are translates of one another, square to the direction
@@ -40,7 +41,8 @@ struct Moved {
     row: Vec<Vec3>,
     /// `T_i`.
     by: Vec<Vec3>,
-    /// The farthest a control point is from its `R_j + T_i`, the reading's rounding included.
+    /// The farthest a control point is from its `R_j + T_i`, the reading's rounding included, and
+    /// with weights how far the stored `w P`, which the surface is evaluated from, is from `P`.
     off: f64,
     /// The most a weight is from its row's times its column's over the first, over that.
     weight_off: f64,
@@ -84,8 +86,9 @@ impl Moved {
         // each difference and product above rounds once
         let read = 8.0 * UNIT;
         off += read * (longest(&row) + longest(&by));
-        if weights.is_some() {
+        if let Some((weights, weighted)) = weights.zip(net.weighted_points()) {
             weight_off += read;
+            off += (1.0 + read) * restated(net.points(), weights, weighted)?;
         }
         (off.is_finite() && weight_off < 0.01).then_some(Self {
             row,
@@ -94,6 +97,22 @@ impl Moved {
             weight_off,
         })
     }
+}
+
+/// The farthest a stored `w P` is from `w` times the stored `P`, over `w`.
+fn restated(points: &Net<[f64; 3]>, weights: &Net<f64>, weighted: &Net<[f64; 3]>) -> Option<f64> {
+    let mut most = 0.0_f64;
+    for i in 0..points.nrows() {
+        for j in 0..points.ncols() {
+            let (p, &w, h) = (points.get(i, j)?, weights.get(i, j)?, weighted.get(i, j)?);
+            let [(ax, bx), (ay, by), (az, bz)] = p.map(|x| two_prod(x, w));
+            let [hx, hy, hz] = *h;
+            // `w P` as stored is a rounding of the product, so each first difference is exact
+            let apart = Vec3::new((hx - ax) - bx, (hy - ay) - by, (hz - az) - bz);
+            most = most.max(apart.length() / w);
+        }
+    }
+    Some(most)
 }
 
 fn longest(v: &[Vec3]) -> f64 {
@@ -475,6 +494,22 @@ mod tests {
             let b = by(&rows, Some(&w), ParamAxis::V);
             assert!((1e-7..1e-4).contains(&b), "{b}");
         }
+    }
+
+    /// Row `PF6493`, review 1222sE: the surface is evaluated from the stored `w P`. At `K = 0.6 2^30`
+    /// the points of these rows are one row moved by 1, but `5 K` rounds by `2^-23`: no less uneven
+    /// than a fifth of that.
+    #[test]
+    fn weighted_points_stored_rounded_are_uneven_by_it() {
+        let far = 0.6 * 1_073_741_824.0;
+        let row = |y: f64| [-1.0, 0.0, 1.0].map(|z| [1.0, y, z / 8192.0]).to_vec();
+        let n = net(&[row(far), row(far + 1.0)], Some(&[1.0, 1.0, 5.0]));
+        assert_eq!(
+            n.weighted_points().unwrap().get(0, 2).unwrap()[1],
+            3_221_225_472.0
+        );
+        let by = uneven_by(&n, ParamAxis::V, 0.0).unwrap();
+        assert!((0.2 / 8_388_608.0..1e-5).contains(&by), "{by}");
     }
 
     /// Weights that differ from row to row by a millionth are as uneven as that.
