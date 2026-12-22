@@ -148398,7 +148398,9 @@ As built (`scx-plastic` `emboss/slab.rs`):
 - What decides is proved: faces' heights enclosed, an edge's lowest and highest point (`Curve::ends_along`), and that the next face goes down square to the edge it is met at, over all of the edge the
   letter's prism reaches (`scx_bodyq::descent_along`): heights alone let through a face that rises from a sloping edge and lies under its upper end (t2's control, 1222mA).
   A plane is a level ledge where it goes less than the resolution down over all of it in the prism's box, not by an angle: a step that falls 2.5e-6 for each mm
-  falls 2.5e-5 under a letter 10 past its edge, and is cut (t2's control, 1222qA). A curved face beyond a level edge is told by its heights. Not decided is refused:
+  falls 2.5e-5 under a letter 10 past its edge, and is cut (t2's control, 1222qA). What is claimed of a ledge is the drop going
+  straight away from the edge, not of every way across it. A curved face beyond a level edge is told by its heights: a ledge where its lowest is less than the resolution under the edge's
+  highest, so from any point of the edge. Not decided is refused:
   `EmbossCause::Turns`, with the profile, the face and a point of it. That is a cylinder that turns with its axis not in the wall's plane, a sphere or torus that is a trough, a spline side that can be level.
 
 Volume removed by a letter 6 x 4, 2 past the edge. The pin refuses every one of these ("the sketch is not fitting the selected target face").
@@ -148438,5 +148440,9 @@ A letter 6 x 4, 2 past the edge, sunk 2, and one 30 x 6 along a rod of radius 10
 | rod, 1 / 4 / 16 holes, sunk 2 | 5.54 / 21.7 / 86.6 | 2.75 / 10.5 / 37.7 |
 | rod, 1 / 4 / 16 holes, raised 2 | 5.90 / 22.2 / 88.6 | 2.38 / 8.92 / 33.0 |
 
-slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Discs stay 4 to 9 times the pin (PF6780): the time is in the general surface intersection.
+**A leaning side on a hole's rim.** The boolean carries a span's open end along a circular edge it runs beside within the coincidence, for an ellipse as for a circle
+(`scx_curve::circle_gap::ellipse_on_arc`). Both read the piece in the rim's own frame with every rounding held, the stored axes' included, and its angles from the arc's middle: a piece whose place is
+lost to cancellation, or an arc whose parameters are so large that whole turns round the angle away, is not on the rim (t2's controls, 1222rI). `circle_on_arc` had the second fault on main (PF7180).
+
+slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Over holes the work is 2 to 10 times less than main's. How discs compare with the pin is PF6780: the time is in the general surface intersection.
 sampled: none new. retries: none.

@@ -9,7 +9,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{AXIS_TOLERANCE, Frame};
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
@@ -245,8 +245,8 @@ fn whole_gap(a: &Circle, b: &Circle) -> f64 {
 
 /// Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the piece
 /// within `reach` of the circle `b` by [`arc_gap`], and its angles on `b` inside `interval`,
-/// widened by what is left of `reach` at that gap. Only the piece counts: the two circles may
-/// part beyond it (two pins overlapping by the resolution, `PF740`).
+/// widened by what is left of `reach` at that gap ([`Arc`]). Only the piece counts: the two
+/// circles may part beyond it (two pins overlapping by the resolution, `PF740`).
 #[must_use]
 pub fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64) -> bool {
     let (ra, rb) = (a.radius().mm(), b.radius().mm());
@@ -260,47 +260,51 @@ pub fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, re
     if interval.max() - interval.min() >= TAU {
         return true;
     }
-    let fb = b.frame();
-    let angle = |s: f64| {
-        let d = a.point(s) - fb.origin();
-        fmath::atan2(
-            d.dot(fb.y().as_vec()) * b.sense().sign(),
-            d.dot(fb.x().as_vec()),
-        )
-    };
     // The angle turns one way, so the piece's angles are those between its ends', and at most
-    // `ra / (rb - reach)` times as fast as `a`'s own: over steps of less than a quarter turn
+    // `ra / (rb - reach)` times as fast as `a`'s own: over steps of less than half a turn
     // each turn is the short way between the step's ends.
     let len = t.max() - t.min();
-    let most = len * ra / (rb - reach);
-    if most > 2.0 * TAU || !turns_one_way(a, t, b) {
+    let rate = ra / (rb - reach);
+    if len * rate > 2.0 * TAU || !turns_one_way(a, t, b) {
         return false;
     }
-    let steps = (most / 1.5).ceil().max(1.0);
-    let start = angle(t.min());
-    let (mut at, mut turned) = (start, 0.0);
+    let steps = (len * rate / 1.5).ceil().max(1.0);
+    let on = Arc { b, interval };
+    let first = on.local(&Curve::Circle(*a), t.min());
+    let (mut from, mut s, mut turned) = (first, t.min(), Ivl::from(0.0));
     let mut k = 1.0;
     while k <= steps {
-        let next = angle(if k < steps {
+        let next = if k < steps {
             t.min() + len * (k / steps)
         } else {
             t.max()
-        });
-        turned += (next - at + PI).rem_euclid(TAU) - PI;
-        at = next;
+        };
+        // Far from zero the step's own ends are rounded.
+        if (next - s) * rate > 3.0 {
+            return false;
+        }
+        let to = on.local(&Curve::Circle(*a), next);
+        turned = turned + turn(from, to);
+        (from, s) = (to, next);
         k += 1.0;
     }
-    let slack = (reach * reach - gap * gap).max(0.0).sqrt() / rb;
-    let lo = interval.min() - slack;
-    let first = start + turned.min(0.0);
-    lo + (first - lo).rem_euclid(TAU) + turned.abs() <= interval.max() + slack
+    // A point `gap` off the circle, its foot `u` past the arc's end, is within
+    // `hypot(gap, u sqrt(rb (rb + gap)))` of that end.
+    let left = Ivl::from(reach).square() - Ivl::from(gap).square();
+    let slack =
+        (Ivl::from(left.lo.max(0.0)) / (Ivl::from(rb) * (Ivl::from(rb) + Ivl::from(gap)))).sqrt();
+    on.holds(first, turned, slack.lo)
 }
 
 /// Whether every point of the ellipse `a` over `t`, a short piece, is within `reach` of the circle `b`
 /// over `interval`. The piece is within its sagitta of its chord (the larger semi-axis times
 /// `1 - cos(sweep / 2)`); a point of the chord is no further from the chord between its ends' feet on `b`
 /// than the further end is from its foot; and that chord is within `b`'s own sagitta of `b`. Their
-/// sum is the bound. `false` for a piece that sweeps more than a quarter turn of either.
+/// sum is the bound, and what is left of `reach` may be spent past the arc's ends. `false` for a piece
+/// that sweeps more than a quarter turn of either.
+///
+/// Every step is an enclosure ([`Arc`]), so a piece whose place is lost in rounding (an ellipse whose
+/// centre and axis cancel) is not on the arc.
 #[must_use]
 pub fn ellipse_on_arc(
     a: &Ellipse,
@@ -309,37 +313,115 @@ pub fn ellipse_on_arc(
     interval: Extent1d,
     reach: f64,
 ) -> bool {
-    let sweep = t.max() - t.min();
-    let (rb, on) = (b.radius().mm(), b.frame());
-    if sweep > FRAC_PI_2 || rb <= reach {
+    let sweep = Ivl::from(t.max()) - Ivl::from(t.min());
+    let rb = b.radius().mm();
+    // (written so that a bound that is not a number refuses)
+    let within = |x: f64, most: f64| x <= most;
+    if !within(sweep.hi, FRAC_PI_2) || rb <= reach {
         return false;
     }
-    // each end's angle on `b`, and its distance from its foot there
-    let foot = |s: f64| {
-        let d = a.point(s) - on.origin();
-        let [x, y, z] = [on.x(), on.y(), on.z()].map(|axis| d.dot(axis.as_vec()));
-        (
-            fmath::atan2(y * b.sense().sign(), x),
-            fmath::hypot(fmath::hypot(x, y) - rb, z),
-        )
-    };
-    let ((first, p), (last, q)) = (foot(t.min()), foot(t.max()));
-    let turned = (last - first + PI).rem_euclid(TAU) - PI;
-    if turned.abs() > FRAC_PI_2 {
+    let on = Arc { b, interval };
+    let [first, last] = [t.min(), t.max()].map(|s| on.local(&Curve::Ellipse(*a), s));
+    let turned = turn(first, last);
+    if !within(turned.mag(), FRAC_PI_2) {
         return false;
     }
-    let sagitta = |r: f64, sweep: f64| {
-        let s = fmath::sin(sweep / 4.0);
-        2.0 * r * s * s
+    let sagitta = |r: Ivl, sweep: Ivl| {
+        let (s, _) = (sweep * Ivl::from(0.25)).sin_cos();
+        Ivl::from(2.0) * r * s.square()
     };
+    let longer = Ivl::from(a.semi_x().mm().max(a.semi_y().mm())) * near(1.0);
+    let ends = on.off(first).hi.max(on.off(last).hi);
     let gap =
-        p.max(q) + sagitta(a.semi_x().mm().max(a.semi_y().mm()), sweep) + sagitta(rb, turned.abs());
-    if gap > reach {
-        return false;
+        Ivl::from(ends) + sagitta(longer, sweep) + sagitta(Ivl::from(rb), Ivl::from(turned.mag()));
+    let left = Ivl::from(reach) - Ivl::from(gap.hi);
+    left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
+}
+
+/// `x`, a coordinate of a frame's axis, as an enclosure of that of an exact orthonormal frame the
+/// stored one rounds. `x` and `z` are each within half of [`AXIS_TOLERANCE`] of unit length, and turned by
+/// half of it each they are square, so `y`, their product, is within all of it and its own rounding.
+fn near(x: f64) -> Ivl {
+    Ivl::new(x - 2.0 * AXIS_TOLERANCE, x + 2.0 * AXIS_TOLERANCE)
+}
+
+/// `(sin t, cos t)`, each to its last place at any size of `t` (the reduction is exact), where an
+/// interval's own sine gives up far from zero.
+fn direction(t: f64) -> (Ivl, Ivl) {
+    let (sin, cos) = fmath::sin_cos(t);
+    (Ivl::checked(sin, sin), Ivl::checked(cos, cos))
+}
+
+/// The angle from the direction `p` to `q`, both in one circle's frame, the short way: all of
+/// `[-pi, pi]` where they may stand opposite, or either may be on the axis.
+fn turn(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Ivl {
+    Ivl::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y)
+}
+
+/// An arc of a circle, and points and angles enclosed in its own frame: what is far from zero (a
+/// centre, an angle's whole turns) is taken off first, and what rounding is left, the axes'
+/// included, is held in the enclosure.
+struct Arc<'a> {
+    b: &'a Circle,
+    interval: Extent1d,
+}
+
+impl Arc<'_> {
+    /// The point of `curve`, a circle or an ellipse, at `t` in the circle's frame, its angle there
+    /// growing with the circle's parameter; the whole line in each coordinate for any other curve.
+    fn local(&self, curve: &Curve, t: f64) -> Vec3<Ivl> {
+        let (frame, rx, ry): (&Frame, f64, f64) = match curve {
+            Curve::Circle(c) => {
+                let r = c.radius().mm();
+                (c.frame(), r, r * c.sense().sign())
+            }
+            Curve::Ellipse(e) => (
+                e.frame(),
+                e.semi_x().mm(),
+                e.semi_y().mm() * e.sense().sign(),
+            ),
+            _ => return Vec3::from([Ivl::whole(); 3]),
+        };
+        let on = self.b.frame();
+        let (sin, cos) = direction(t);
+        let (x, y) = (frame.x().as_vec().map(near), frame.y().as_vec().map(near));
+        let (c, o) = (
+            frame.origin().to_vec().map(Ivl::from),
+            on.origin().to_vec().map(Ivl::from),
+        );
+        let d = (c - o) + x * (Ivl::from(rx) * cos) + y * (Ivl::from(ry) * sin);
+        let along = |axis: Vec3| d.dot(axis.map(near));
+        Vec3::from([
+            along(on.x().as_vec()),
+            along(on.y().as_vec()) * Ivl::from(self.b.sense().sign()),
+            along(on.z().as_vec()),
+        ])
     }
-    let least = first + turned.min(0.0);
-    let lo = interval.min();
-    interval.max() - lo >= TAU || lo + (least - lo).rem_euclid(TAU) + turned.abs() <= interval.max()
+
+    /// The distance from the circle of the point `p` ([`Self::local`]).
+    fn off(&self, p: Vec3<Ivl>) -> Ivl {
+        let rho = (p.x.square() + p.y.square()).sqrt();
+        ((rho - Ivl::from(self.b.radius().mm())).square() + p.z.square()).sqrt()
+    }
+
+    /// Whether the angles from `first`'s on through `turned` are all proved inside the arc, an arc
+    /// widened by `slack` at each end. They are read from the arc's middle, so no whole turn is
+    /// counted at the size of its parameters.
+    fn holds(&self, first: Vec3<Ivl>, turned: Ivl, slack: f64) -> bool {
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        if hi - lo >= TAU {
+            return true;
+        }
+        let mid = self.interval.mid();
+        let (sin, cos) = direction(mid);
+        let at = turn(Vec3::from([cos, sin, Ivl::from(0.0)]), first);
+        let slack = Ivl::from(slack);
+        let before = Ivl::from(mid) - Ivl::from(lo) + slack;
+        let after = Ivl::from(hi) - Ivl::from(mid) + slack;
+        let least = at + Ivl::from(turned.lo.min(0.0)) + before;
+        let most = after - at - Ivl::from(turned.hi.max(0.0));
+        least.lo >= 0.0 && most.lo >= 0.0
+    }
 }
 
 /// Whether the angle of `a`'s point about `b`'s axis never turns back over `t`: its rate's

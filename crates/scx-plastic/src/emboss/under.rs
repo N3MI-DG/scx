@@ -242,8 +242,9 @@ pub(super) struct Falling {
     pub(super) faces: BTreeSet<FaceId>,
 }
 
-/// Whether `face`, its heights along `n` in `h`, goes further down from `edge` in the box `reach`. One that
-/// goes less than `tol` down there is a ledge. `None` where neither is proved.
+/// Whether `face`, its heights along `n` in `h`, goes further down from `edge` in the box `reach`, going
+/// straight away from the edge. One that goes less than `tol` down so, from any point of it, is a ledge.
+/// `None` where neither is proved.
 fn further_down(
     body: &Brep,
     (edge, face): (Edge<'_>, Face<'_>),
@@ -256,7 +257,7 @@ fn further_down(
     let ends = if plane { None } else { edge_heights(edge, n) };
     // From a level edge the heights of a curved face can say it, whatever its slope at the edge.
     if let Some((lo, hi)) = ends.filter(|(lo, hi)| hi - lo <= tol) {
-        if h.lo >= lo - tol {
+        if h.lo >= hi - tol {
             return Ok(Some(false));
         }
         if h.hi <= hi + tol {
@@ -283,7 +284,7 @@ fn further_down(
         Ok(Descent::Down) => Ok(Some(true)),
         Ok(Descent::Up | Descent::Clear) => Ok(Some(false)),
         // A plane goes no further down. Any other face may yet.
-        Ok(Descent::Level) if plane || ends.is_some_and(|(lo, _)| h.lo >= lo - tol) => {
+        Ok(Descent::Level) if plane || ends.is_some_and(|(_, hi)| h.lo >= hi - tol) => {
             Ok(Some(false))
         }
         Ok(_) | Err(BodyqError::Unsupported(_)) => Ok(None),

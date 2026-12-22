@@ -501,6 +501,120 @@ fn ellipse_on_arc_bounds_a_short_piece_by_its_ends_and_sagittas() {
     ));
 }
 
+/// PF6779 (t2, 1222rI): an ellipse of semi-axes 1e12 and 1e6, its centre 1e12 to the side, that passes
+/// 5e-6 inside a rim of radius 10. Its cosine is 1 to rounding a hundred-millionth of a turn on, where it
+/// is truly 4.5e-5 inside: the place is lost, so it is not on the rim. The same ellipse a million times
+/// smaller has its place, and is told both ways.
+#[test]
+fn ellipse_on_arc_refuses_a_place_lost_in_rounding() {
+    use scx_curve::circle_gap::ellipse_on_arc;
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let at = |c: f64| Frame::new(pt([c, 0.0, 0.0]), up, x).unwrap();
+    let rim = Circle::new(at(0.0), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let whole = q(0.0, TAU);
+    let cut = |a: f64| {
+        let (a, b) = (Length::from_mm(a), Length::from_mm(a * 1e-6));
+        Ellipse::new(at(10.0 - a.mm()), a, b, Sense::Forward).unwrap()
+    };
+    // `10 - 2 a sin^2(t / 2)` across and `1e-6 a sin(t)` up, from the rim
+    let off = |a: f64, t: f64| {
+        let s = fmath::sin(t / 2.0);
+        let (x, y) = (10.0 - 2.0 * a * s * s, 1e-6 * a * fmath::sin(t));
+        (fmath::hypot(x, y) - 10.0).abs()
+    };
+    assert!((off(1e12, 1e-8) - 4.5e-5).abs() < 1e-9);
+    assert!(!ellipse_on_arc(
+        &cut(1e12),
+        q(1e-8, 1.01e-8),
+        &rim,
+        whole,
+        1e-5
+    ));
+    assert!(off(1e6, 1e-6) < 6e-7 && off(1e6, 1e-5) > 4.9e-5);
+    assert!(ellipse_on_arc(
+        &cut(1e6),
+        q(1e-6, 1.01e-6),
+        &rim,
+        whole,
+        1e-5
+    ));
+    assert!(!ellipse_on_arc(
+        &cut(1e6),
+        q(1e-5, 1.01e-5),
+        &rim,
+        whole,
+        1e-5
+    ));
+}
+
+/// PF7180 (t2, 1222rI): a rim's arc counted from 2^52, two radians long. It starts 2.0777712 past a whole
+/// number of turns (in 40 digits), and doubles there are 1 apart, so a place on it is told only once the turns
+/// are taken off: a piece just inside either end is on it, and one a tenth outside either is not. The angle
+/// -2 is 2.2054 past its start, a fifth outside.
+#[test]
+fn a_piece_on_an_arc_far_from_zero_is_told_by_its_place_in_the_turn() {
+    use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let far = 4_503_599_627_370_496.0_f64;
+    let start = fmath::atan2(fmath::sin(far), fmath::cos(far));
+    assert!((start - 2.077_771_2).abs() < 1e-6);
+    let frame = Frame::new(
+        pt([0.0; 3]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (r, near) = (Length::from_mm(10.0), Length::from_mm(10.0 - 1e-6));
+    let rim = Circle::new(frame, r, Sense::Forward).unwrap();
+    let oval = Ellipse::new(frame, r, near, Sense::Forward).unwrap();
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let arc = q(far, far + 2.0);
+    for (at, on) in [
+        (start + 1e-3, true),
+        (start + 1.0, true),
+        (start + 1.998, true),
+        (start - 0.1, false),
+        (start + 2.1, false),
+        (-2.0, false),
+        (start - 5e-4, false),
+        (start + 1.9995, false),
+    ] {
+        let piece = q(at, at + 1e-3);
+        assert_eq!(circle_on_arc(&rim, piece, &rim, arc, 1e-5), on, "{at}");
+        assert_eq!(ellipse_on_arc(&oval, piece, &rim, arc, 1e-5), on, "{at}");
+    }
+}
+
+/// `circle_on_arc` against t2's first control (1222rI): a circle of radius 1e12 whose centre is as far to the
+/// side cancels the same way, and its bound counts that rounding.
+#[test]
+fn circle_on_arc_refuses_a_place_lost_in_rounding() {
+    use scx_curve::Circle;
+    use scx_curve::circle_gap::circle_on_arc;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let circle = |c: f64, r: f64| {
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(pt([c, 0.0, 0.0]), up, x).unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let (rim, wide) = (circle(0.0, 10.0), circle(10.0 - 1e12, 1e12));
+    let whole = q(0.0, TAU);
+    for t in [q(1e-8, 1.01e-8), q(0.0, 1e-14)] {
+        assert!(!circle_on_arc(&wide, t, &rim, whole, 1e-5));
+    }
+}
+
 /// `PF1179`: a bore's rim exactly the tolerance inside a clipped sphere's rim, one plane, one
 /// centre away from the origin, is on the rim's whole arc at the coincidence reach (the
 /// tolerance plus the rounding of copies at the operands' size): `circle_on_arc`'s certified
