@@ -53,6 +53,11 @@ fn crossed_by(from: [f64; 3], dir: Vec3, r: f64) -> Brep {
 
 /// [`crossed_by`] with the bore's and the hole's axis and seam directions given.
 fn crossed_seams(from: [f64; 3], dir: Vec3, r: f64, on: [(Vec3, Vec3); 2]) -> Brep {
+    crossed_long(from, dir, (r, 70.0), on)
+}
+
+/// [`crossed_seams`], the hole of radius `r` made `long`.
+fn crossed_long(from: [f64; 3], dir: Vec3, (r, long): (f64, f64), on: [(Vec3, Vec3); 2]) -> Brep {
     let [(bore_z, bore_x), (hole_z, hole_x)] = on;
     let at =
         |o: [f64; 3], z: Vec3, x: Vec3| Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
@@ -78,12 +83,12 @@ fn crossed_seams(from: [f64; 3], dir: Vec3, r: f64, on: [(Vec3, Vec3); 2]) -> Br
         from
     } else {
         [
-            from[0] + 70.0 * dir.x,
-            from[1] + 70.0 * dir.y,
-            from[2] + 70.0 * dir.z,
+            from[0] + long * dir.x,
+            from[1] + long * dir.y,
+            from[2] + long * dir.z,
         ]
     };
-    let cross = with_cx(|cx| scx_make::cylinder(&at(from, hole_z, hole_x), mm(r), mm(70.0), cx))
+    let cross = with_cx(|cx| scx_make::cylinder(&at(from, hole_z, hole_x), mm(r), mm(long), cx))
         .unwrap()
         .body;
     let b = with_cx(|cx| boolean(&block, &bore, BooleanOp::Subtract, cx))
@@ -173,6 +178,35 @@ fn a_crossed_bore_deletes_within_a_reach_that_covers_the_gap() {
         }
         // One face with no reach grows without bound and closes the gap alone.
         assert!(rel(vol(&within(&[(f, 0.1)]).unwrap().body), plain) <= 1e-12);
+    }
+}
+
+/// The same cut with the hole's origin 1 and 1000 before the block along its axis: two reaches
+/// that fall twice the tolerance short of the bore's 8 are refused, two of 4 are enough.
+#[test]
+fn a_crossed_bore_s_reach_does_not_hang_on_the_hole_s_origin() {
+    for x in [-1.0, -1000.0] {
+        let on = [(Vec3::Z, Vec3::X), (Vec3::X, Vec3::Y)];
+        let b = crossed_long([x, 20.0, 10.0], Vec3::X, (2.0, 61.0 - x), on);
+        let bore = walls(&b, 4.0);
+        let hole = walls(&b, 2.0);
+        assert_eq!(hole.len(), 2);
+        let within = |each: f64| {
+            let reach: BTreeMap<_, _> = hole.iter().map(|&f| (f, mm(each))).collect();
+            with_cx(|cx| delete_faces_within(&b, &bore, &reach, cx))
+        };
+        let short = within(4.0 - 2e-5);
+        assert!(
+            matches!(
+                short,
+                Err(LocalError::Refused(LocalRefusal::Delete(
+                    DeleteRefusal::InsufficientReach { .. }
+                )))
+            ),
+            "{x}: {short:?}"
+        );
+        let v = vol(&within(4.0).unwrap_or_else(|e| panic!("{x}: {e}")).body);
+        assert!(rel(v, 48_000.0 - PI * 4.0 * 60.0) <= 1e-9, "{x}: {v}");
     }
 }
 

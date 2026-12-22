@@ -39,7 +39,9 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface};
 
 use super::{
@@ -156,22 +158,34 @@ fn round(body: &Brep, run: &[Bound], wall: &Cylinder) -> Result<Option<f64>, Loc
     Ok(((turns.abs() - 1.0).abs() < 0.25).then(|| turns.signum()))
 }
 
-/// An upper bound of the longest run of a ruling of `wall` between its mouths on the deleted
+/// An upper bound, rounded outward, of the longest run of a ruling of `wall` between its mouths on the deleted
 /// `faces`. Where they are one cylinder it is that cylinder's chord along the wall's axis,
 /// longest on the ruling nearest its own axis (the wall's rulings stand off that axis by every
 /// distance within the wall's radius of the two axes'). It is never more than the faces' box
-/// along the axis, which alone bounds it over any other faces.
+/// along the axis, which alone bounds it over any other faces. Heights are read from a corner of
+/// the faces' box, not from the wall's origin, which may lie so far along the axis that they
+/// round away.
 fn longest_gap(work: &Work<'_, '_>, faces: &[FaceId], wall: &Cylinder) -> Result<f64, LocalError> {
     let body = work.body;
-    let (o, k) = (wall.frame().origin(), wall.frame().z().as_vec());
+    let exact = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let apart = |a: Point3, b: Point3| {
+        Vec3::new(
+            Ivl::from(a.x) - Ivl::from(b.x),
+            Ivl::from(a.y) - Ivl::from(b.y),
+            Ivl::from(a.z) - Ivl::from(b.z),
+        )
+    };
+    let k = exact(wall.frame().z().as_vec());
+    let mut base: Option<Vec3<Ivl>> = None;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for &g in faces {
-        for q in work.held.corners(&gap_box(body, work.held, g)?) {
-            let h = (q - o).dot(k);
-            (lo, hi) = (lo.min(h), hi.max(h));
+        for q in work.held.corners_over(&gap_box(body, work.held, g)?) {
+            let from = *base.get_or_insert_with(|| q.map(|x| Ivl::from(x.mid())));
+            let h = (q - from).dot(k);
+            (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
         }
     }
-    let boxed = hi - lo;
+    let boxed = ((Ivl::from(hi) - Ivl::from(lo)) / k.norm()).hi;
     let first = *nth(faces, 0)?;
     for &g in faces {
         if g != first && !one_surface(work, first, g)? {
@@ -181,11 +195,19 @@ fn longest_gap(work: &Work<'_, '_>, faces: &[FaceId], wall: &Cylinder) -> Result
     let Some(Surface::Cylinder(bore)) = body.face(first).map(scx_brep::Face::surface) else {
         return Ok(boxed);
     };
-    let n = k.cross(bore.frame().z().as_vec());
-    let sin = n.length();
-    let off = ((o - bore.frame().origin()).dot(n) / sin).abs();
-    let (r, near) = (bore.radius().mm(), (off - wall.radius().mm()).max(0.0));
-    let chord = 2.0 * (r * r - near * near).sqrt() / sin;
+    let m = exact(bore.frame().z().as_vec());
+    let n = k.cross(m);
+    // The sine of the angle between the axes, whose directions have length 1 to rounding only.
+    let long = n.norm();
+    let sin = long / (k.norm() * m.norm());
+    if !sin.is_positive() {
+        return Ok(boxed);
+    }
+    let off = apart(wall.frame().origin(), bore.frame().origin()).dot(n) / long;
+    let least = Ivl::from(off.mig()) - Ivl::from(wall.radius().mm());
+    let (r, near) = (Ivl::from(bore.radius().mm()), Ivl::from(least.lo.max(0.0)));
+    let square = (r * r - near * near).hi.max(0.0);
+    let chord = (Ivl::from(2.0) * Ivl::from(square).sqrt() / sin).hi;
     Ok(if chord.is_finite() {
         chord.min(boxed)
     } else {
@@ -278,10 +300,8 @@ pub(super) fn close(
     // mouths, no longer than that gap, so within one face's reach of its mouth or within the
     // other's of the other.
     if reach.contains_key(&m0.face) || reach.contains_key(&m1.face) {
-        let (o, surface) = (wall.frame().origin(), Surface::Cylinder(wall));
-        let far = o + axis * longest_gap(work, faces, &wall)?;
-        let ends = [(m0.face, &surface, o), (m1.face, &surface, far)];
-        if !crate::reach::ring(ends, true, faces, reach, work.tol)? {
+        let gap = longest_gap(work, faces, &wall)?;
+        if !crate::reach::wall([m0.face, m1.face], gap, faces, reach, work.tol)? {
             return Ok(None);
         }
     }
@@ -323,4 +343,95 @@ pub(super) fn close(
     ed.new.entry(nth(&m0.run, 0)?.pos).or_default().extend(list);
     plan.fuse.push((m0.face, m1.face));
     Ok(Some(Reach::whole(patch)))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+
+    use super::*;
+    use crate::delete::{Distances, planning};
+    use crate::error::LocalRefusal;
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    /// The gap a hole of radius 2 along x leaves in a bore of radius 4 is 8, and the longest run
+    /// along x over the block's top as well is the block's 60, wherever along its axis the hole's
+    /// origin lies: at 1e12, heights read from it are 1.2e-4 apart.
+    #[test]
+    fn the_longest_gap_does_not_hang_on_the_wall_s_origin() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let block = scx_make::block(&Frame::WORLD, [60.0, 40.0, 20.0].map(mm), &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let at = Frame::new(Point3::new(30.0, 20.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let bore = scx_make::cylinder(&at, mm(4.0), mm(22.0), &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let body = boolean(&block, &bore, BooleanOp::Subtract, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let with = |keep: &dyn Fn(&scx_brep::Face<'_, scx_brep::Finished>) -> bool| -> Vec<FaceId> {
+            body.faces()
+                .filter(|f| keep(f))
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        let round = with(&|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let mut wide = with(&|f| f.uses().all(|u| u.start().point().z > 19.0));
+        assert_eq!(wide.len(), 1);
+        wide.extend(&round);
+        let res = doc.resolution();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let tol = res.xsect().mm();
+        let work = planning(&body, (res, tol), &mut budget, &stop, Distances::Automatic);
+        for d in [0.0, 1e3, 1e6, 1e9, 1e12, -1e12] {
+            let at = Frame::new(Point3::new(d, 20.0, 10.0), Vec3::X, Vec3::Y).unwrap();
+            let hole = Cylinder::new(at, mm(2.0), Sense::Forward).unwrap();
+            let gap = longest_gap(&work, &round, &hole).unwrap();
+            assert!((8.0..=8.0 + 1e-9).contains(&gap), "{d}: {gap}");
+            let boxed = longest_gap(&work, &wide, &hole).unwrap();
+            assert!((60.0..=60.0 + 1e-3).contains(&boxed), "{d}: {boxed}");
+        }
+    }
+
+    /// Two reaches of 4 fall short of 8.00004 by twice the tolerance, and what is named
+    /// covers it; of 8 rounded up they do not fall short. (Added to an origin at 1e12 and taken off
+    /// again, 8.00004 is 8.)
+    #[test]
+    fn a_shortfall_past_the_tolerance_is_refused() {
+        let doc = Document::default();
+        let body = scx_make::block(&Frame::WORLD, [mm(1.0); 3], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let ids: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        let (f, g) = (*nth(&ids, 0).unwrap(), *nth(&ids, 1).unwrap());
+        let tol = doc.resolution().xsect().mm();
+        let read = |gap: f64, a: f64, b: f64| {
+            let reach = BTreeMap::from([(f, mm(a)), (g, mm(b))]);
+            crate::reach::wall([f, g], gap, &ids, &reach, tol)
+        };
+        let gap = 8.000_04;
+        assert!(gap - 8.0 > tol);
+        let Err(LocalError::Refused(LocalRefusal::Delete(
+            crate::delete::DeleteRefusal::InsufficientReach { supports, .. },
+        ))) = read(gap, 4.0, 4.0)
+        else {
+            panic!("two reaches of 4 pass {gap}");
+        };
+        let named: Vec<f64> = supports.iter().map(|s| s.sufficient.mm()).collect();
+        assert!(named.iter().sum::<f64>() >= gap, "{named:?}");
+        let (a, b) = (*nth(&named, 0).unwrap(), *nth(&named, 1).unwrap());
+        assert!(matches!(read(gap, a, b), Ok(true)));
+        assert!(matches!(read(8.0_f64.next_up(), 4.0, 4.0), Ok(true)));
+    }
 }
