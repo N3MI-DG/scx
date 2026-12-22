@@ -82,7 +82,9 @@ fn after_rim_round(rj: f64) -> (Brep, Vec<BTreeSet<VertexId>>) {
 /// round reaches 0.5: both are at tube angle 120 degrees there, (9.5, 4.330127) in (rho, z).
 /// Between those points the band has width, so it is four patches, each touching its two
 /// neighbours at a point and nowhere else. Just below, at 0.499, the band is one patch and no
-/// vertex stands at the middles. The points file compares measures only (PF6363).
+/// vertex stands at the middles. The points file compares measures only. Four faces is the
+/// right split: a face's inside is one connected piece, and the band's is four there (PF6363,
+/// docs/12 `band-pinched-to-points-kept-as-one-face`: the pin keeps one).
 #[test]
 fn the_band_between_the_rounds_splits_where_it_pinches() {
     let (_, whole) = after_rim_round(0.499);

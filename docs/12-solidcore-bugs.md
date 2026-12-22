@@ -297,6 +297,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
 - [`union-splits-foot-arcs-mid-face`](#union-splits-foot-arcs-mid-face): a box through a ball's top united with it gets a vertex in the middle of two of its four foot arcs; scx has none there.
 - [`offset-face-continued-ruled-past-unmoved-neighbour`](#offset-face-continued-ruled-past-unmoved-neighbour): a spline or revolved face moved in, short of a neighbour that stays, is continued along its end tangents to meet it; scx continues the face's own surface.
+- [`band-pinched-to-points-kept-as-one-face`](#band-pinched-to-points-kept-as-one-face): a band between two rounds that pinches to nothing at four points is kept as one face, though its inside is four separate pieces.
 
 **Suspected**
 
@@ -2824,6 +2825,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Why scx's is kept: it is the standing rule for every offset face (`scx-offset` `margin.rs`, "Where offsets part": only a neighbour offset too parts from the face, and only there is the continuation Ruled as the pin's, row PF2409, ruled 12-10/12-11); a face moved up to a neighbour that stays keeps its own shape, as if the curve had been drawn longer and trimmed. The difference is 1.7e-4 of the volume, a foot 0.0082 apart on the plane.
 - Evidence: scx-offset `tests/moved_face_extend.rs` `a_revolved_arcs_wall_moved_either_way_meets_the_planes_at_its_ends`; pin probe of `solidcore_ops::offset_faces` on the same plain values.
 - Seen: pin 6b3886e7c2.
+
+### `band-pinched-to-points-kept-as-one-face`
+
+**The band of the groove's wall left between two rounds, where it pinches to nothing at four points, is kept as one face whose inside falls into four pieces.**
+
+- Input: the case lab's `torus_groove_rim` point `after_rim_round_0_5` (rows `PF6361`, `PF6363`): the block with a torus groove 12 / 5 and the ball of radius 10 in it, the groove's upper rim rounded 1, then the upper circle where ball and torus meet rounded 0.5.
+- Truth: both rounds touch the wall at tube angle 120 degrees at the four cube-face middles, `(9.5, 4.330127)` in `(rho, z)`, so the band's two boundary circles meet at four points and its inside is four pieces. A face's inside is one connected piece (ISO 10303-42), and loops that touch are joined into one only where they touch as a tree (docs/04, 12-04); four touches round a ring are not one. Past 0.5 the band is four pieces with no touch at all.
+- solidcore (pin 784a872481): 31 faces, the band one pinched face; its own check passes and the volume is right (6541.821523581).
+- scx: 34 faces, the band four faces sharing the four vertices, Full clean; volume within 5e-6 mm3 of the pin's.
+- Row: none (scx right; `scx-lab` `tests/groove_sphere.rs` holds the split). Seen: pin 784a872481.
 
 ## Suspected
 
