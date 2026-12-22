@@ -53,7 +53,8 @@
 //!   profile drawn square to a helix whose edge is held as spans a hair off it (a coil's seam,
 //!   2.9e-5 rad) so builds as drawn, not moved square. Its walls crease along the section at
 //!   a joint where the path's curvature jumps (the carrying turn `kappa B` jumps there), so
-//!   its skin is cut at each such joint the zone can see (PF2847, `Walk::creased`), as the
+//!   its skin is cut at each such joint where they turn enough to be an edge (PF2847, PF6371,
+//!   `Walk::creased`), as the
 //!   exact sweep's walls meet there on an edge; the pin skins across and rounds the crease
 //!   (`bug:oblique-skin-rounds-joint-crease`). An open chain's sheet is cut the same way
 //!   (PF2862, `scx_make::loft::loft_sheet_with_corners`).
@@ -187,6 +188,7 @@ use scx_make::{
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, DecisionSite, Owed};
 use scx_num::certified::gamma;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -214,6 +216,12 @@ pub const SUBSTEPS: usize = 8;
 const RAMP: f64 = 2.0;
 /// Samples of a free-form span's tangent for its turn (the station count).
 const TURN_SAMPLES: usize = 64;
+/// The most a cubic spline through the points of a kinked line strays from it, over the kink's
+/// step in slope times the spacing beside it, as sampled (PF6371): computed for even spacing
+/// 0.085, spacing doubling away from the kink 0.089, one side twice as fine as the other 0.113.
+/// No bound for every spacing: how far the skin runs from the swept surface between its
+/// stations is owed in every mode ([`Owed::PathSkin`]).
+const KINK_ROUNDED: f64 = 0.125;
 /// The degree of a closed path's tube across its sections (the solid loft's, `loft`'s
 /// `MAX_DEGREE`).
 const ROUND_DEGREE: usize = 3;
@@ -1655,6 +1663,14 @@ struct Walk<'a> {
     closed: bool,
 }
 
+/// An upper bound of the sine of the angle a wall turns by at a joint, less than a quarter
+/// turn, from `step >= |d x E|` and `across <= |n . V'|` (derived at [`Walk::creased`], for any
+/// law); `None` where they do not bound it so.
+fn wall_turn(step: f64, across: f64) -> Option<f64> {
+    let sine = step / across * (1.0 + gamma(4));
+    (across > 0.0 && step >= 0.0 && sine < 1.0).then_some(sine)
+}
+
 impl<'a> Walk<'a> {
     /// The walk of `segs`, its joints read for a section reaching at most `reach`
     /// (`scx_make::is_smooth_joint`, the exact sweep's rule).
@@ -2231,21 +2247,48 @@ impl<'a> Walk<'a> {
     }
 
     /// The joints (fractions, of [`Walk::joints`]) where an oblique profile's walls crease
-    /// past the zone (PF2847, [`creases`]): the carrying turn `kappa B` jumps there by `|t x
-    /// dk|`, `dk` the jump in the path's curvature vector, so a point `w` of the profile
-    /// changes its speed by at most `|dk| |w|` across the section there; one skin through the
-    /// stations either side of it, at most `h` apart along the path, then rounds the crease
-    /// off by less than `|dk| reach h`. A joint is cut where that may pass the zone: a jump of
-    /// curvature, not the rounding between two spans of one circle's cubic approximation (of
-    /// one curvature at both ends).
+    /// (PF2847, [`creases`]), and the stations that hold one skin across the others (PF6371).
+    ///
+    /// **The turn of a wall at a joint, under any law** ([`wall_turn`]). At the point `w` of the
+    /// outline, off the path's, the section's unit tangent is `d`, square to the section's
+    /// normal `n`, and the point moves at `V`: the wall's normal is along `N = d x V`. Across
+    /// the joint `d` and `n` stay (the sections are continuous) and `V` steps to `V'`. Write
+    /// `V' = a V + E` with `a > 0`, whatever part of the step runs along `V`: it turns nothing.
+    /// Then `N' = a N + d x E`, so `N'` lies within `|d x E|` of the line of `N`, and the sine
+    /// of the turn is at most `|d x E| / |N'|`. As `d` is square to `n`, `|d x V'| >= |n . V'|`.
+    /// So the sine is at most `|d x E| / |n . V'|`. The speed `|V'|` is no such bound: where a
+    /// side of the profile runs nearly along the tangent, `|d x V'|` is far below it. A law
+    /// that turns or scales the section adds its own velocity to `V`, its step to `E`.
+    ///
+    /// **Carried rigidly** by the rotation-minimising frame, `V = t + (t x k) x w = t (1 - k .
+    /// w) + k (t . w)`, `k` the path's curvature vector, and `t . w` and `n . t` keep their
+    /// values all along the path. With `|w| <= reach`, the plane's origin within `offset` of
+    /// the path: `|t . w| <= side = reach |n x t0| + offset`, and
+    ///
+    /// - `n . V = n . t + w . (n x (t x k))`, so `|n . V| >= |n . t0| - |k| reach`
+    ///   ([`Walk::lean`]'s fold bound keeps it above 0);
+    /// - where the curvature steps by `dk`, `V' - V = dk (t . w) - t (dk . w)`, and `t = (V - k
+    ///   (t . w)) / (1 - k . w)`: so `a = (1 - k' . w) / (1 - k . w) > 0` and `E = (t . w) (dk +
+    ///   k (dk . w) / (1 - k . w))`, `|d x E| <= |E| <= |dk| side (1 + |k| reach / (1 - |k|
+    ///   reach))`.
+    ///
+    /// - A turn that may reach the angle under which two faces run on smoothly
+    ///   ([`PARALLEL_ANGLE_RAD`]) is an edge of the body: the skin is cut there.
+    /// - Under it the walls have no edge there. One cubic skin across the joint rounds the
+    ///   step off by about [`KINK_ROUNDED`] of the step times the stations' spacing beside
+    ///   it (sampled, part of what [`Owed::PathSkin`] owes); where that may pass the zone, stations are added either side, the nearest close
+    ///   enough and each next twice as far, up to the spacing there was. A drawn helix's fit
+    ///   spline steps so at every fit point (0.06 degrees, its frame 1.8 degrees off the
+    ///   profile), where the jump alone cut its walls into a face a span.
     fn creased(
         &self,
         joints: &[f64],
         at: &[f64],
-        reach: f64,
+        (reach, side, across): (f64, f64, f64),
         zone: f64,
-    ) -> Result<Vec<f64>, PathSweepCause> {
-        let mut out = Vec::new();
+    ) -> Result<(Vec<f64>, Vec<f64>), PathSweepCause> {
+        let smooth = fmath::sin(PARALLEL_ANGLE_RAD);
+        let (mut cut, mut added) = (Vec::new(), Vec::new());
         for (j, &u) in joints.iter().enumerate() {
             let (Some(a), Some(b)) = (self.segs.get(j), self.segs.get(j + 1)) else {
                 return Err(PathCause::Interval.into());
@@ -2253,19 +2296,38 @@ impl<'a> Walk<'a> {
             let (Some((_, ka)), Some((kb, _))) = (a.curvatures(), b.curvatures()) else {
                 return Err(PathCause::Interval.into());
             };
+            let most = ka.length().max(kb.length());
+            let bend = most * reach * (1.0 + gamma(8));
+            let jump = (kb - ka).length() + gamma(64) * most;
+            let step = jump * side * (1.0 + bend / (1.0 - bend)) * (1.0 + gamma(16));
+            // also where the fold bound leaves nothing to tell the turn by
+            if wall_turn(step, across - bend - gamma(8)).is_none_or(|sine| sine >= smooth) {
+                cut.push(u);
+                continue;
+            }
             // the stations beside the joint, which is one of them
             let k = at.partition_point(|&x| x < u);
-            let before = k
-                .checked_sub(1)
-                .and_then(|i| at.get(i))
-                .map_or(0.0, |&x| u - x);
-            let after = at.get(k + 1).map_or(0.0, |&x| x - u);
-            let h = before.max(after) * self.total;
-            if (kb - ka).length() * reach * h > zone {
-                out.push(u);
+            let before = k.checked_sub(1).and_then(|i| at.get(i)).map(|&x| u - x);
+            let after = at.get(k + 1).map(|&x| x - u);
+            let near = zone / (KINK_ROUNDED * step * self.total);
+            for (gap, way) in [(before, -1.0), (after, 1.0)] {
+                let Some(gap) = gap else { continue };
+                // perf: a few more sections beside such a joint, once a halving of the gap
+                // (none where the step is within the rounding: `near` is then past the gap)
+                if gap > near {
+                    let mut d = near;
+                    while 2.0 * d <= gap {
+                        added.push(u + way * d);
+                        d *= 2.0;
+                    }
+                    if d == near {
+                        // less than twice too far apart: halved
+                        added.push(u + way * 0.5 * gap);
+                    }
+                }
             }
         }
-        Ok(out)
+        Ok((cut, added))
     }
 
     /// Whether the pin's station rule places the stations (PF3626): a path with a free-form
@@ -2410,7 +2472,13 @@ impl<'a> Walk<'a> {
         // sections enough for the skin's degree across them on its own, `ROUND_DEGREE + 1`,
         // but one too short to hold them clear of its joints
         let creased = if oblique {
-            self.creased(&joints, &at, reach, zone)?
+            let (n, t) = (plane.z().as_vec(), t0.as_vec());
+            let side = reach * n.cross(t).length() + offset + gamma(8) * reach;
+            let sizes = (reach + offset, side, n.dot(t).abs());
+            let (cut, added) = self.creased(&joints, &at, sizes, zone)?;
+            at.extend(added);
+            at.sort_by(f64::total_cmp);
+            cut
         } else {
             Vec::new()
         };

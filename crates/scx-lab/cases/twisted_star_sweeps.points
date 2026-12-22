@@ -552,8 +552,7 @@ point arc10_untwisted_nurbs
   scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
 
 point helix_fitted
-  note The helix as a drawn 3D spline (R19f): scx cuts every wall at each of the 48 spans, 770 faces against 18.
-  row PF6371
+  note The helix as a drawn 3D spline (R19f): V = A L cos(lean), the spline leaving 1.79 degrees off the profile's normal (tests/swept.rs). 50 faces: an edge at the first and last inner fit points, where the walls crease. The pin's lab route refuses it, SolidCraft's builds 18 faces at 7953.381180.
   mode sample
   param L 10.0
   param ang 90.0
@@ -574,12 +573,10 @@ point helix_fitted
   param twist 0.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":0,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":5336.9340902594095,"edges":1552,"faces":770,"outcome":"differs","rank":2,"vertices":784,"volume":7953.381553285034}
+  expect truth 7953.381606485 tol 0.0003 bug oblique-skin-rounds-joint-crease
 
 point helix_fitted_nurbs
-  note NURBS twin of helix_fitted: The helix as a drawn 3D spline (R19f): scx cuts every wall at each of the 48 spans, 770 faces against 18.
-  row PF6371
+  note NURBS twin of helix_fitted: The helix as a drawn 3D spline (R19f): V = A L cos(lean), the spline leaving 1.79 degrees off the profile's normal (tests/swept.rs). 50 faces: an edge at the first and last inner fit points, where the walls crease. The pin's lab route refuses it, SolidCraft's builds 18 faces at 7953.381180.
   mode sample
   param L 10.0
   param ang 90.0
@@ -600,8 +597,7 @@ point helix_fitted_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":0,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":5336.9340902594095,"edges":1552,"faces":770,"outcome":"differs","rank":2,"vertices":784,"volume":7953.381553285034}
+  expect truth 7953.381606485 tol 0.0003 bug oblique-skin-rounds-joint-crease
 
 point arc9_untwisted
   note The tip reaches 1 past the bend's axis: V = A rp th + 2 th M, M = 0.134855013 the tip's first moment past the axis (Simpson, tests/swept.rs a_section_past_the_arcs_axis): 1706.468221. The pin counts that part negative.
