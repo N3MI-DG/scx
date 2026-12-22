@@ -3181,6 +3181,7 @@ impl Grid {
                 }
             }
         }
+        off_boundary(s)?;
         // A pole's line crossed: one more point on it, the pole's.
         for &c in &self.creases {
             let mut k = 0;
@@ -3627,6 +3628,59 @@ impl Grid {
 /// A band of rows of a grid's cells, `(first, past the last)`, and its runs of columns, each
 /// `(first, past the last, bend)` ([`Grid::blocks`]).
 type Band = ((usize, usize), Vec<(usize, usize, Bend)>);
+
+/// Takes out the inner points that lie on a boundary segment along a parameter line: where a
+/// crease runs a hair inside a side of the face (a net's joint knot at `u = 2e-13`, the side's
+/// pcurve at 0), [`Grid::constrain`] moves the side's points onto it, and the lattice's points
+/// laid between the two are left on the boundary, a crack or a twin of a boundary point
+/// (PF6396). The crease stays: the side's corners take its limits from the face's side.
+fn off_boundary(s: &mut Points) -> Result<(), ()> {
+    // The stretches of a line `u = at` and `v = at` the segments cover: `(at, from, to)`, sorted,
+    // a line's own apart. A line at `-0` is the one at `0`: the two compare equal below, so they
+    // are one key here (`+ 0.0`), or the sort would split the line's segments in two.
+    let mut runs: [Vec<(f64, f64, f64)>; 2] = [Vec::new(), Vec::new()];
+    let [us, vs] = &mut runs;
+    for &[a, b] in &s.segments {
+        let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
+            return Err(());
+        };
+        if p.x == q.x {
+            us.push((p.x + 0.0, p.y.min(q.y), p.y.max(q.y)));
+        }
+        if p.y == q.y {
+            vs.push((p.y + 0.0, p.x.min(q.x), p.x.max(q.x)));
+        }
+    }
+    for r in &mut runs {
+        r.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        // Segments that touch or overlap are one stretch: moved onto the line, a short one can
+        // lie inside a longer one, and would hide it from the lookup.
+        r.dedup_by(|next, run| {
+            let joins = next.0 == run.0 && next.1 <= run.2;
+            if joins {
+                run.2 = run.2.max(next.2);
+            }
+            joins
+        });
+    }
+    // A line's stretches are apart, so the last to start by `y` holds it if any does.
+    let on = |r: &[(f64, f64, f64)], x: f64, y: f64| {
+        let k = r.partition_point(|&(at, from, _)| at < x || (at == x && from <= y));
+        k.checked_sub(1)
+            .and_then(|k| r.get(k))
+            .is_some_and(|&(at, _, to)| at == x && y <= to)
+    };
+    let [us, vs] = &runs;
+    let gone: Vec<bool> =
+        s.uv.iter()
+            .zip(&s.mesh)
+            .map(|(p, mesh)| mesh.is_none() && (on(us, p.x, p.y) || on(vs, p.y, p.x)))
+            .collect();
+    if gone.contains(&true) {
+        s.drop(&gone).ok_or(())?;
+    }
+    Ok(())
+}
 
 /// The refusal for a lattice that needs `needed` points at least ([`Grid::lattice`]): the
 /// budget's where it has fewer left, else the face's too fine for a mesh's index.
@@ -5099,6 +5153,135 @@ mod tests {
                 assert_eq!(s.uv.get(6..), Some(&[Point2::new(0.5, 0.5)][..]));
             }
         }
+    }
+
+    #[test]
+    fn a_lattice_point_snapped_onto_a_side_with_it_is_taken_out() {
+        // The face's left side runs a hair before the crease: its points are moved onto the
+        // crease, and so is the lattice point between the two, which is then on the side. The
+        // same where the point was laid on the crease itself. One inside the face stays.
+        let (surface, grid) = creased();
+        for off in [f64::EPSILON, 2.27e-13, 9e-10] {
+            for part in [0.25, 1.0] {
+                let x = 0.5 - off;
+                let ring = [(x, 0.0), (1.0, 0.0), (1.0, 1.0), (x, 1.0), (x, 0.5)];
+                let mut s = polygon(&surface, &ring);
+                for (u, v) in [(x + part * off, 0.3), (0.75, 0.3)] {
+                    let uv = Point2::new(u, v);
+                    s.push(uv, surface.point(uv), None, false);
+                }
+                grid.constrain(&surface, &mut s).unwrap();
+                assert_eq!(s.uv.get(5..), Some(&[Point2::new(0.75, 0.3)][..]), "{off}");
+                // The side's points are the body's, shared with the face across it.
+                let ids = [Some(0), Some(1), Some(2), Some(3), Some(4), None];
+                assert_eq!(s.mesh, ids, "{off}");
+                assert_eq!(
+                    s.segments,
+                    [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]],
+                    "{off}"
+                );
+                assert!(s.creases.is_empty(), "{off}: a slit along the side");
+                assert_eq!([s.uv[0].x, s.uv[3].x, s.uv[4].x], [0.5; 3], "{off}");
+            }
+        }
+    }
+
+    /// [`off_boundary`] on the polygon `ring` and the inner points `inner`, the first of them
+    /// laid before the ring's: the inner points left. The ring keeps its points, their mesh
+    /// indices and its segments.
+    fn left_inside(ring: &[(f64, f64)], inner: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        let (surface, _) = creased();
+        let mut s = Points::default();
+        let (first, rest) = inner.split_first().unwrap();
+        let lay = |s: &mut Points, &(x, y): &(f64, f64), mesh| {
+            let uv = Point2::new(x, y);
+            s.push(uv, surface.point(uv), mesh, false);
+        };
+        lay(&mut s, first, None);
+        let n = ring.len() as u32;
+        for (i, p) in (0u32..).zip(ring) {
+            lay(&mut s, p, Some(i));
+            s.segments.push([1 + i, 1 + (i + 1) % n]);
+        }
+        for p in rest {
+            lay(&mut s, p, None);
+        }
+        let named = |s: &Points| -> Vec<[Option<u32>; 2]> {
+            let id = |i: u32| s.mesh[i as usize];
+            s.segments.iter().map(|&[a, b]| [id(a), id(b)]).collect()
+        };
+        let before = named(&s);
+        off_boundary(&mut s).unwrap();
+        assert_eq!(named(&s), before, "a segment's ends");
+        let held: Vec<_> = s.uv.iter().zip(&s.mesh).collect();
+        let of_ring = held.iter().filter_map(|(p, m)| m.map(|m| (m, p.x, p.y)));
+        let want = (0u32..).zip(ring).map(|(i, &(x, y))| (i, x, y));
+        assert!(of_ring.eq(want), "the ring's points: {held:?}");
+        let inside = held.iter().filter(|(_, m)| m.is_none());
+        inside.map(|(p, _)| (p.x, p.y)).collect()
+    }
+
+    #[test]
+    fn a_side_split_between_the_two_zeros_is_one_line() {
+        // The left side runs through (0, 1), (0, 0.5), (0, 0), some of the three at -0: first
+        // with the upper half from -0 and the lower at 0. A point on either half is on the side,
+        // whichever zero the half or the point carries, and along either parameter.
+        let swap = |p: &[(f64, f64)]| p.iter().map(|&(x, y)| (y, x)).collect::<Vec<_>>();
+        for zeros in [
+            [-0.0, 0.0, 0.0],
+            [0.0, 0.0, -0.0],
+            [-0.0, -0.0, 0.0],
+            [0.0; 3],
+        ] {
+            let [top, middle, foot] = zeros;
+            for ring in [
+                [
+                    (top, 1.0),
+                    (middle, 0.5),
+                    (foot, 0.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                [
+                    (foot, 0.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                    (top, 1.0),
+                    (middle, 0.5),
+                ],
+            ] {
+                let inner = [
+                    (0.0, 0.75),
+                    (-0.0, 0.75),
+                    (0.0, 0.25),
+                    (-0.0, 0.25),
+                    (0.5, 0.75),
+                ];
+                assert_eq!(left_inside(&ring, &inner), [(0.5, 0.75)], "{zeros:?}");
+                let left = left_inside(&swap(&ring), &swap(&inner));
+                assert_eq!(left, [(0.75, 0.5)], "{zeros:?} along v");
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_segment_inside_a_longer_one_does_not_hide_it() {
+        // Two pieces of the boundary on the line u = 0, the short one [0.2, 0.3] within the
+        // long one [0, 1]; and a third [2, 3] apart from both. A point past the short one is on
+        // the long one still, and one between the stretches is on neither.
+        let ring = [
+            (0.0, 0.0),
+            (0.0, 1.0),
+            (0.5, 0.7),
+            (0.0, 0.3),
+            (0.0, 0.2),
+            (0.5, 0.1),
+            (0.0, 2.0),
+            (0.0, 3.0),
+            (1.0, 1.5),
+        ];
+        let inner = [(0.0, 0.6), (0.0, 0.25), (0.0, 1.5), (0.0, 2.5), (0.0, 3.5)];
+        assert_eq!(left_inside(&ring, &inner), [(0.0, 1.5), (0.0, 3.5)]);
     }
 
     #[test]

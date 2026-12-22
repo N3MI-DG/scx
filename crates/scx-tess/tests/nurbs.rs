@@ -1394,3 +1394,134 @@ fn nearest(surface: &Surface, x: Point3, uv: Point2, lo: Point2, hi: Point2) -> 
     }
     surface.point(q).distance(x)
 }
+
+/// The seed-0 block with its top a degree-2 net grown past one side of the face, C0 at a double
+/// knot `by` (in parts of the face's span) inside that side: a valley along the side, folding
+/// there. `far` takes the face's far side, else its near one. And the top face's id.
+fn grown(axis: ParamAxis, far: bool, by: f64) -> (Brep, FaceId) {
+    let doc = Document::default();
+    let found = generate(Kind::Block, 0, 1).unwrap().draft;
+    let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let top = found
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.z_min() > 0.5))
+        .unwrap();
+    let id = top.id();
+    let uv = top.uv_box().unwrap();
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    let rec = d.face_mut(id).unwrap();
+    let Surface::Plane(plane) = rec.surface.clone() else {
+        panic!("the block's top is a plane");
+    };
+    let flat = Surface::Plane(plane);
+    let at = |u: f64, v: f64| flat.point(Point2::new(u, v));
+    let p0 = at(0.0, 0.0);
+    let n: Vec3 = (at(1.0, 0.0) - p0)
+        .cross(at(0.0, 1.0) - p0)
+        .normalized()
+        .unwrap()
+        .into();
+    // Across the side: the leg past it, the joint's row, the face's own bump. The joint's height
+    // is the one that puts the leg on the plane at the side, `t` along the leg.
+    let t = 0.2 / (0.2 + by);
+    let joint = -2.0 * (1.0 - t) * 0.3 / t;
+    let (mut across, mut up) = (
+        [-0.2, -0.2, -0.2, by, by, 1.0, 1.0, 1.0],
+        [0.0, 0.3, joint, 0.5, 0.0],
+    );
+    if far {
+        across = across.map(|k| 1.0 - k);
+        across.reverse();
+        up.reverse();
+    }
+    let along = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let bump = [0.0, 1.0, 0.0];
+    let (ku, cu, kv, cv): (&[f64], &[f64], &[f64], &[f64]) = match axis {
+        ParamAxis::U => (&across, &up, &along, &bump),
+        ParamAxis::V => (&along, &bump, &across, &up),
+    };
+    let xu = greville(ku, uv.x_min(), uv.x_max());
+    let xv = greville(kv, uv.y_min(), uv.y_max());
+    let mut pts = Vec::new();
+    for (i, &u) in xu.iter().enumerate() {
+        for (j, &v) in xv.iter().enumerate() {
+            let p = at(u, v) + n * (H * cu[i] * cv[j]);
+            pts.push([p.x, p.y, p.z]);
+        }
+    }
+    let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
+    let ku = KnotVector::new(2, scale(ku, uv.x_min(), uv.x_max())).unwrap();
+    let kv = KnotVector::new(2, scale(kv, uv.y_min(), uv.y_max())).unwrap();
+    let net = Net::new(xu.len(), xv.len(), pts).unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+    (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
+}
+
+/// PF6396 (a chamfer's net, its joint knot at `u = 2.27e-13` where its end rib runs at 0): a
+/// C0 knot line a hair inside a side of the face. The side's points and the lattice's between
+/// the two were moved onto the line together, and the face cracked along the side. Each side of
+/// each parameter meshes closed within the chord and the angle, from a rounding inside the side
+/// to a crease well clear of it, which stays: no triangle crosses it.
+#[test]
+fn a_crease_a_hair_inside_a_side_meshes_closed() {
+    use scx_tess::display_mesh;
+    let stop = Stop::new();
+    let closed = |p: &[Point3], t: &[[u32; 3]], what: &str| {
+        let m = oracle::Mesh {
+            vertices: p.iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: t.to_vec(),
+        };
+        let v = oracle::violations(&m, oracle::Limits::default());
+        assert!(v.is_empty(), "{what}: {v:?}");
+    };
+    for (axis, far) in [
+        (ParamAxis::U, false),
+        (ParamAxis::U, true),
+        (ParamAxis::V, false),
+        (ParamAxis::V, true),
+    ] {
+        // 2e-9 and 3e-9 are past the snap for the side, not for a lattice point part way.
+        for by in [
+            0.0, 4e-16, 2.27e-13, 1e-11, 9e-10, 2e-9, 3e-9, 1e-8, 1e-6, 1e-3,
+        ] {
+            let (body, top) = grown(axis, far, by);
+            let uv = body.face(top).unwrap().uv_box().unwrap();
+            let uv_of = top_uv(top);
+            for spec in [spec(0.01), spec(0.01).with_angle(0.3).unwrap()] {
+                let what = format!("{axis:?} far {far} by {by:e} angle {:?}", spec.angle());
+                let mesh = mesh_of(&body, &spec).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                closed(&mesh.positions, &mesh.triangles, &what);
+                for (f, b) in &mesh.chord_bound {
+                    assert!(b.mm() <= 0.01 * (1.0 + 1e-9), "{what}: {f:?} bound {b:?}");
+                }
+                let shown = display_mesh(&body, &spec, &mut Budget::unlimited(), &stop)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .0;
+                closed(shown.positions(), shown.triangles(), &what);
+                // Within the zone the side's points are on the crease in `uv` alone (PF3190).
+                if by < 1e-3 {
+                    continue;
+                }
+                let inside = |p: Point3| {
+                    let q = uv_of(p);
+                    let (x, lo, hi) = match axis {
+                        ParamAxis::U => (q.x, uv.x_min(), uv.x_max()),
+                        ParamAxis::V => (q.y, uv.y_min(), uv.y_max()),
+                    };
+                    let x = (x - lo) / (hi - lo);
+                    (if far { 1.0 - x } else { x }) - by
+                };
+                for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
+                    if *f != scx_tess::face_index(top) {
+                        continue;
+                    }
+                    let d = t.map(|c| inside(mesh.positions[c as usize]));
+                    assert!(
+                        d.iter().all(|x| *x <= 1e-9) || d.iter().all(|x| *x >= -1e-9),
+                        "{what}: a triangle crosses the crease: {d:?}"
+                    );
+                }
+            }
+        }
+    }
+}
