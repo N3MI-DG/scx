@@ -150,7 +150,7 @@ pub(super) fn led_across(
         return Ok(swapped);
     }
     let (curve, span) = crate::chain::curve_of(body, seam)?;
-    Ok(swapped.led_by(scx_surface::blend::RolledOff {
+    let lead = scx_surface::blend::RolledOff {
         surface: was.shared().clone(),
         seam: curve.clone(),
         span,
@@ -158,8 +158,9 @@ pub(super) fn led_across(
         seed: at,
         past: None,
         vertex: None,
-        before: was.lead().map(|earlier| Arc::new(earlier.clone())),
-    }))
+        before: None,
+    };
+    Ok(swapped.led_over(was, lead))
 }
 
 /// The run of `tracer`'s edge with slot `k`'s support swapped for a smooth neighbour's

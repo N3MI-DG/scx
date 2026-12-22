@@ -255,17 +255,32 @@ impl Support {
         self
     }
 
-    /// The same support with `lead` in place of its first ([`Support::lead`]), the others kept;
-    /// led by `lead` alone where it had none. Added behind it ([`Support::led_by`]) it would
-    /// never be read: a station takes the first lead that holds there.
+    /// The same support led by `leads` alone, in place of its own. A lead changed and added
+    /// behind the one it was made from ([`Support::led_by`]) would never be read: a station
+    /// takes the first lead that holds there.
     #[must_use]
-    pub fn led_first_by(mut self, lead: RolledOff) -> Self {
-        let own = Arc::make_mut(self.leads.get_or_insert_default());
-        match own.first_mut() {
-            Some(first) => *first = lead,
-            None => own.push(lead),
-        }
+    pub fn led_only_by(mut self, leads: Vec<RolledOff>) -> Self {
+        self.leads = (!leads.is_empty()).then(|| Arc::new(leads));
         self
+    }
+
+    /// The support led over `off` (`lead`, rolled off at every station) and over what `off`
+    /// itself was led over at each: a lead for each of `off`'s, holding where that one holds
+    /// ([`RolledOff::past`]), then `lead` alone where none of them does. `off`'s first lead
+    /// taken for every station would be the wrong end's on a link run on past both its ends.
+    #[must_use]
+    pub fn led_over(self, off: &Self, lead: RolledOff) -> Self {
+        let mut leads: Vec<RolledOff> = (off.leads().iter())
+            .map(|earlier| RolledOff {
+                past: earlier.past,
+                before: Some(Arc::new(earlier.clone())),
+                ..lead.clone()
+            })
+            .collect();
+        if off.leads().iter().all(|earlier| earlier.past.is_some()) {
+            leads.push(lead);
+        }
+        self.led_by_all(leads)
     }
 
     /// The face rolled off before this support, where a chamfer held from the edge rolled on

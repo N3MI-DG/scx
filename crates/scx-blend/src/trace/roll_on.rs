@@ -793,18 +793,18 @@ fn march_piece(
                 Some(seam) => {
                     seam_edge = Some(seam);
                     let (curve, span) = curve_of(body, seam)?;
-                    round_s.led_by(scx_surface::blend::RolledOff {
-                        surface: pick(own.supports(), swap).shared().clone(),
+                    let off_s = pick(own.supports(), swap);
+                    let lead = scx_surface::blend::RolledOff {
+                        surface: off_s.shared().clone(),
                         seam: curve.clone(),
                         span,
                         fin: crate::chain::fin_sense(body, seam, off)?,
                         seed: *pick(&before.uv(), swap),
                         past: None,
                         vertex: None,
-                        before: pick(own.supports(), swap)
-                            .lead()
-                            .map(|earlier| Arc::new(earlier.clone())),
-                    })
+                        before: None,
+                    };
+                    round_s.led_over(off_s, lead)
                 }
                 None => round_s,
             }
@@ -1794,9 +1794,14 @@ pub(super) fn at_seam_vertex(
     t_v: f64,
     tol: f64,
 ) -> [Support; 2] {
-    let Some(lead) = pick(&pair, swap).lead() else {
+    let leads = pick(&pair, swap).leads();
+    let Ok((curve, span)) = curve_of(body, seam) else {
         return pair;
     };
+    let is_lead = |lead: &scx_surface::blend::RolledOff| *curve == lead.seam && span == lead.span;
+    if !leads.iter().any(is_lead) {
+        return pair;
+    }
     let Some(v) = body.vertex(vertex) else {
         return pair;
     };
@@ -1805,13 +1810,11 @@ pub(super) fn at_seam_vertex(
         return pair;
     };
     let ends = edge.ends();
-    let is_lead =
-        curve_of(body, seam).is_ok_and(|(curve, span)| *curve == lead.seam && span == lead.span);
     let spine_at = spine.jet::<1>(t_v, Approach::Above).point.distance(p);
-    if !is_lead || !(spine_at <= tol) {
+    if !(spine_at <= tol) {
         return pair;
     }
-    let [a, b] = lead.span.map(|s| lead.seam.point(s).distance(p) <= tol);
+    let [a, b] = span.map(|s| curve.point(s).distance(p) <= tol);
     let at_end = match (a, b) {
         (false, true) => true,
         (true, false) => false,
@@ -1820,13 +1823,18 @@ pub(super) fn at_seam_vertex(
     if ends.get(usize::from(at_end)) != Some(&vertex) {
         return pair;
     }
-    let mut lead = lead.clone();
-    lead.vertex = Some(scx_surface::blend::SeamVertex { t: t_v, at_end });
+    let met = Some(scx_surface::blend::SeamVertex { t: t_v, at_end });
+    let leads = (leads.iter().cloned())
+        .map(|lead| scx_surface::blend::RolledOff {
+            vertex: if is_lead(&lead) { met } else { lead.vertex },
+            ..lead
+        })
+        .collect();
     let [s0, s1] = pair;
     if swap == 0 {
-        [s0.led_first_by(lead), s1]
+        [s0.led_only_by(leads), s1]
     } else {
-        [s0, s1.led_first_by(lead)]
+        [s0, s1.led_only_by(leads)]
     }
 }
 

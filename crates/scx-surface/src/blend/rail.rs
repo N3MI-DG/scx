@@ -929,18 +929,15 @@ impl Blend {
         };
         let (lo, hi) = n.split(line.axis, line.knot).ok()?;
         let cut = if below { lo } else { hi };
-        // row PF5695: the piece keeps the face rolled off that leads the support (a held
+        // row PF5695: the piece keeps each face rolled off that leads the support (a held
         // chamfer's neighbour run on a NURBS round, chain_beside_a_window's slope link on
         // the round: cut at a knot line its foot was read on the round alone again)
-        let cut_s = Support::new(
+        *s = Support::new(
             Arc::new(Surface::Nurbs(Arc::new(cut))),
             s.side(),
             s.rail().clone(),
-        );
-        *s = match s.lead() {
-            Some(lead) => cut_s.led_by(lead.clone()),
-            None => cut_s,
-        };
+        )
+        .led_only_by(s.leads().to_vec());
         let uncut = match self.uncut.as_deref() {
             Some(u) => {
                 let mut cuts = u.cuts.clone();

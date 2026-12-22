@@ -675,7 +675,7 @@ fn first_leg_of(
     d: Vec3,
     uv: Point2,
 ) -> Option<(&Surface, Vec3, Point2)> {
-    match s.lead().filter(|lead| lead.holds(t)) {
+    match s.lead_at(t) {
         None => Some((s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
         Some(lead) => first_leg(lead, s.surface(), t, c, d, uv),
     }

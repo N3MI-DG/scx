@@ -1919,6 +1919,39 @@ fn an_earlier_lead_is_judged_at_the_station_not_the_seam_s_root() {
     }
 }
 
+/// Row `PF1992`: a support rolled onto off one led past each end of its link is led, at each
+/// station, over the lead that held there on the support left ([`super::super::Support::led_over`]):
+/// the start's before the first joint, the end's past the second, none between. Its first
+/// lead read everywhere was the start's past the end too.
+#[test]
+fn a_support_rolled_onto_keeps_the_leads_of_each_end() {
+    let plane = |z: f64| {
+        let (o, up) = (Point3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0));
+        Surface::Plane(Plane::new(
+            Frame::new(o, up, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ))
+    };
+    let lead = |z: f64, past| super::super::RolledOff {
+        surface: Arc::new(plane(z)),
+        seam: Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap()),
+        span: [-1.0, 1.0],
+        fin: Sense::Forward,
+        seed: Point2::new(0.0, 0.0),
+        past,
+        vertex: None,
+        before: None,
+    };
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+    let bare = |z: f64| Support::new(Arc::new(plane(z)), Side::Front, rail.clone());
+    let (start, end) = (lead(1.0, Some((0.0, false))), lead(2.0, Some((1.0, true))));
+    let off = bare(3.0).led_by_all(vec![start.clone(), end.clone()]);
+    let on = bare(4.0).led_over(&off, lead(3.0, None));
+    let before = |t: f64| on.lead_at(t).unwrap().before.as_deref().cloned();
+    assert_eq!(before(-0.5), Some(start));
+    assert_eq!(before(0.5), None);
+    assert_eq!(before(1.5), Some(end));
+}
+
 /// [`super::led_arc`]'s length alone (its gradient is the station's, tested there).
 fn led_len(
     lead: &super::super::RolledOff,
