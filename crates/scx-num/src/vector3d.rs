@@ -764,6 +764,16 @@ impl Vec3 {
         ))
     }
 
+    /// A direction square to this one, the app's rule for a cross axis nobody chose (not
+    /// upstream): square to X too, or to Y where this points within about 26 degrees of X
+    /// (`|x| >= 0.9`, read on the vector as it is, so give it unit). Z for a vector with no
+    /// direction. A saved design's axes follow from this rule, so it does not change.
+    #[must_use]
+    pub fn any_perp(self) -> UnitVec3 {
+        let across = if self.x.abs() < 0.9 { Self::X } else { Self::Y };
+        self.cross(across).normalized().unwrap_or(UnitVec3::Z)
+    }
+
     /// The cosine between two directions, each longer than `min_length` (the pin's,
     /// #21872). `None` for a length not finite or not above `min_length`, or a `min_length`
     /// negative or not finite.
@@ -912,6 +922,30 @@ impl Vec3 {
             }
         }
         false
+    }
+
+    /// Whether `self` and `o` run parallel, either way along, to within `max_angle` radians, an
+    /// angle of exactly `max_angle` included (not upstream; [`Vec3::is_parallel_to`] leaves it
+    /// out). A vector with no length, or a number that is not finite, is parallel to nothing.
+    #[must_use]
+    pub fn is_parallel_within(self, o: Self, max_angle: f64) -> bool {
+        self.angle_between(o)
+            .is_ok_and(|a| a <= max_angle || a >= PI - max_angle)
+    }
+
+    /// Whether `self` is parallel (either way along) or square to at least one of `normals`, to
+    /// within `max_angle` radians, an angle of exactly `max_angle` included (not upstream;
+    /// [`Vec3::is_parallel_to`] and [`Vec3::is_perpendicular_to`] leave it out). `false` for no
+    /// normals; a vector with no length, or a number that is not finite, is neither to anything.
+    #[must_use]
+    pub fn square_or_parallel_to_any(self, normals: &[Self], max_angle: f64) -> bool {
+        let square = |n: Self| {
+            self.angle_between(n)
+                .is_ok_and(|a| (a - PI / 2.0).abs() <= max_angle)
+        };
+        normals
+            .iter()
+            .any(|&n| self.is_parallel_within(n, max_angle) || square(n))
     }
 
     /// The vector projected along the unit `plane_normal` onto the plane
