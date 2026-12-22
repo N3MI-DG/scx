@@ -6517,3 +6517,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6158): builds both to within 1e-8 of the truth's own size, under Sample and Prove.
 - Where no round exists both refuse: `r` 1 with `k` 0.7 and less (0.991 is the largest at `k` 0.7), `r` 1.5 with `k` 1 or 1.5. scx names the size that fits, solidcore gives `NotSolidBecause(Invalid)`.
 - Row: none for the pin (scx right). Seen: pin 784a872481; every size here run again at pin 4ea5c83307, the same: both refused, the four with no round refused, 1 and 1 and 0.5 and 0.5 built.
+
+### `shell-cut-end-landing-on-the-wall-behind-refused`
+
+**solidcore refuses to hollow a block with a flat notch or a slot at the one wall where the cut's end, moved in, lands on the moved face behind it; it builds the walls on either side.**
+- Input: the block 80 x 40 x 10 shelled closed by 2 inward, less a through notch 6 wide from the front to y = 36, or a slot 10 wide and 12 long into the front with its floor at z = 4 (4 = 2 + 2 behind each).
+- Truth: the cavity is the inset 76 x 36 x 6 less the grown cut; a strip of no width is left out. Material 15584 (notch) and 15872 (slot), between the walls on either side.
+- solidcore (pin 784a872481, through SolidCraft's `shell`, every fix on): both refused ("do not close into a solid"; "reaches half the width between two opposite faces"). With the end 0.5 further on it builds 15554 and 15812, the same rule's volumes. On SolidCraft's rounded plate (#32553, #32555) it builds the landing.
+- scx (PF5723): builds all four at those volumes, Full clean: `crates/scx-offset/tests/repin_c6_offset.rs` `a_cut_whose_end_lands_on_the_wall_behind_it_shells`.
+- Row: none (scx right). Seen: pin 784a872481.

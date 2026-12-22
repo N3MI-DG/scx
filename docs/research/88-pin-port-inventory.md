@@ -147458,3 +147458,70 @@ as the analytic body does (PF6346), in Sample and Prove.
   (3.86 / 17.0), so the post stays behind the pin.
 - Tests: `capped_foot_twin.rs` (nine), scx-boolean `src/tests/touch_beside_corner.rs` (six: the corner's touch, both ends
   on the face, a real return, false facts, the cubic's two trims, the split seam; both orders) and `tests/touch_beside_corner.rs`.
+
+
+
+
+## PF5723 as built (12-22): a slot's moved floor landing on the face below it
+
+SolidCraft's `issue_32553` and `issue_32555` (`shell_barrel.rs`): a plate with rounded uprights and a rounded bottom
+edge, a slot cut down into its front, shelled open at its top. scx refused 11 of their walls.
+
+- **The geometry.** The front wall's offset runs from the moved slot floor (`h - t`) down to the moved bottom round's top
+  (`r`), or past the round's radius (`t >= r`, the round dropped from the cavity's source) to the moved bottom (`t`). Where
+  the two heights agree that strip has no width: the wall's one loop runs along itself. Past it the loop crosses itself.
+- **The split, chosen up front** (`crate::landing`). The heights are read from the body's supports before anything is
+  offset, on the body (`shell::hollow`) and on the source a round was dropped from (`drop::hollow_dropped`). A slot that lands
+  or passes is split off alone: the offset of the body with it filled, less its material grown out. It is taken only for a
+  feature of planes square to each other, whose strip's foot reaches past it on both sides, and with every other face more
+  than two walls behind it; anything else keeps the ordinary route.
+- **What stays refused.** Every other feature stays in the filled body, whose offset passes the ordinary gate, so a pinch
+  the slot has no part in (a round-ended notch tangent to the back wall, a hole tangent to a side) is refused there as it is
+  alone, whichever loop or face it is on. That refusal is the shell's. No contact read from an offset admits the split.
+- Tests: `scx-offset` `repin_c6_offset.rs` (the 11 walls, two of them ignored tests before; both landings from 1e-2 to 1e-9
+  on either side; a flat notch and a slot alone, turned too; both beside each kind of pinch, in either order; a round-ended
+  notch tangent to the back, still refused).
+- The pin (784a872481) builds the 11 walls and those at 1.99 and 2.01, 2.99, 3 and 3.01 beside the landings, each at the
+  closed form these tests hold scx to, to 1e-9. It refuses every pinch above, with a landed cut beside it or not. A flat notch or
+  slot in a plain block it refuses at the landing itself and builds past it (docs/12
+  `shell-cut-end-landing-on-the-wall-behind-refused`).
+- A body of planes alone keeps its own routes, which read it whole from its faces' sides: they build a landed cut there on main
+  already, also beside a flange, a rib or a pocket whose wall is thinner than the cavity's, or in a plate of no room, where the
+  split of the cut alone refuses.
+- RD54's retry (`Owed::ScxRetry`) runs beside a landed slot in one place (`features::split`): the body with the slot filled is
+  offset, that offset refuses `TopologyChanges`, and its cavity is then that body's own feature split, as for its shell with no slot
+  in it. No other refusal reaches it, and none is taken for the slot. Of the 636 shells below it builds a blind hole near a
+  corner, a pocket whose floor is thinner than two walls, and, open at the top, a rib along the block's edge or half across it (with
+  a notch only); a rib right across or a plate of no room refuses there as on main.
+- Once a landed slot is found the split is the shell's only route: an empty cavity is `NoSolid`, a step that refuses is the
+  shell's refusal, and a made offset too near the slot is `ShellWhy::LandedCut`. Tests force each on the body and on the source a
+  round was dropped from (`landing.rs`). How far a face stands from the slot is measured from the slot's own planes, and
+  the rounding of the body's coordinates is charged to it, so a part far from the origin answers alike.
+- Where a rib or flange the wall closes stands on the body with the slot filled (`landing::rib_closes`, read from its planes: a
+  crest no wider than two walls between walls facing away from each other), the offset face by face would lose the crest and its
+  walls. That body's cavity is then the union of its faces' moved sides (`terms::cavity`), once it is proved to be the union of
+  its sides: no offset is tried and no retry is owed. On main a drilled block with a rib 3 wide and a flat notch landing in its
+  back, closed by 2, went to that same reading (`by_terms`) after the offset's refusal: 16732.4956 and 16702.4956 mm3, the closed
+  form 80 x 40 x 10 + 960 - 90 pi - 6 x 36 x 10 less (76 x 36 x 6 - 150 pi - 10 x 36 x 6), and 30 less at y = 36.5. A slot
+  in the notch's place, which main refuses, builds too. A rib whose shoulder is open is not read so, and keeps RD54's split.
+- Main against this branch on 636 shells (22 bodies, plain and drilled, no cut and 4 cuts, closed, open at the top or at the foot):
+  none lost, none of another volume, 39 gained, each at the closed form, and 109 that owed a retry owe none.
+- Cost of the operation, instructions, release: the plate landing at 2 is 376 M and the one that drops its round 159 M (main refuses
+  both; the pin 3,709 M and 8,864 M). A shell with no landed cut reads its floors for under 1% (136.21 M against 136.16 M on a
+  rounded plate). On a block of planes the split of the cut took 53 M where the body's own route takes 9.5 M, for the same
+  solid, which is the other reason those bodies keep it.
+- sampled: none. retries: none new; RD54's for the rest of the body, as above.
+
+## PF6814 as built (12-22): a round-ended notch in a shell's feature split
+
+A 40 x 40 x 10 block with a notch 6 wide, its end a half round 4 from the back, shelled closed past 2: the round's offset passes
+the back wall's and the cavity is two. scx refused `TopologyChanges`: `features::notches` joined faces across concave edges
+alone, and a round end meets the notch's walls tangent.
+
+- A hollow round (a cylinder with its material outside) tangent to a notch's face is now of the notch, so the feature split
+  takes it. The round end of a slot and a fillet at a notch's floor are both such rounds. A notch joined so whose deletion refuses is
+  not split off, as a pocket is not, so no body that had a split loses it there.
+- At 2 exactly the cavity would pinch along a line, and stays refused.
+- The pin (4ea5c83307, through SolidCraft's shell) refuses 2 and builds 2.001, 2.1 and 2.5, at the closed form the test holds scx to.
+- Test: `repin_c6_offset.rs` `a_round_ended_notch_shelled_past_the_back_leaves_two_cavities` (ignored before).
+- sampled: none. retries: the feature split's own (RD54), as for any notch. slow-downs: none; the split runs only where the offset refused.
