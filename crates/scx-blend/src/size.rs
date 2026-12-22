@@ -1099,10 +1099,19 @@ pub enum SizeError {
         edge: EdgeId,
     },
     /// A two-distance fillet ([`crate::two_distance_conic`], row `PF1391`) at an edge whose
-    /// faces are not both straight in the section square to it (two planes, or a plane and a
-    /// cylinder meeting in a circle): the pin's "the selected edge does not admit an exact
-    /// conic blend".
+    /// faces hold no one section all along it: not two planes, nor faces about the axis of the
+    /// circle they meet in (a plane with a cylinder or a cone, or a sphere with any of these or
+    /// another sphere): the pin's "the selected edge does not admit an exact conic blend".
     ConicNotStraight {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A two-distance fillet at an edge between faces that bend in the section
+    /// ([`Section::Conic`], row `PF6515`): its setbacks along the faces' curves fold there, so
+    /// no conic tangent to both faces at those feet fills the wedge, or the edge's tangent chain
+    /// does not hold one such section. The straight section's conic would be another round (the
+    /// pin's #33476, a bored ball's rim asked 3 along the ball and 0.1 down the bore).
+    ConicFolds {
         /// The edge.
         edge: EdgeId,
     },
@@ -1156,6 +1165,7 @@ impl SizeError {
             Self::ChamferThroughFace { .. } => "size_chamfer_through_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
             Self::ConicNotStraight { .. } => "size_conic_not_straight",
+            Self::ConicFolds { .. } => "size_conic_folds",
             Self::ConicNoRoom { .. } => "size_conic_no_room",
         }
     }
@@ -1269,8 +1279,13 @@ impl fmt::Display for SizeError {
             ),
             Self::ConicNotStraight { .. } => write!(
                 f,
-                "the two-distance fillet's faces at the edge are not two planes or a plane and \
-                 a cylinder meeting in a circle"
+                "the two-distance fillet's faces at the edge are not two planes or two faces \
+                 about the axis of the circle they meet in"
+            ),
+            Self::ConicFolds { .. } => write!(
+                f,
+                "the two-distance fillet's setbacks at the edge fold along its curved faces: no \
+                 round of those distances is tangent to both"
             ),
             Self::ConicNoRoom { fits, .. } => write!(
                 f,
@@ -1303,7 +1318,8 @@ impl scx_brep::Located for SizeError {
             | Self::LawBreaks { edge }
             | Self::LawChain { edge }
             | Self::AngleNotHeld { edge }
-            | Self::ConicNotStraight { edge } => edge.loci(),
+            | Self::ConicNotStraight { edge }
+            | Self::ConicFolds { edge } => edge.loci(),
             Self::NotAlong { edge, face }
             | Self::ChamferThroughFace { edge, face }
             | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),

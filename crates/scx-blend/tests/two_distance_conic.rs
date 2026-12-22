@@ -644,7 +644,6 @@ fn conic_polygon(u1: [f64; 2], u2: [f64; 2], a: f64, b: f64) -> Vec<(f64, f64)> 
 /// first distance runs along is read from the new edges, as the pin's straight-edge test
 /// does.
 #[test]
-#[ignore = "PF4359: a plane and cone rim is refused ConicNotStraight"]
 fn two_distance_fillet_of_a_pointed_cone_rim_takes_unequal_setbacks() {
     let (radius, height): (f64, f64) = (10.0, 15.0);
     let doc = Document::default();
