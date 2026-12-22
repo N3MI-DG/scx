@@ -145999,3 +145999,16 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
+## PF6777 as built, slice 3 (12-22, area-lab-side-edges-3d): a round on a wall that runs on past the vertex
+
+- Case: a wing whose underside is an arc, on a block whose wall runs on 8 below the vertex, the outline split there. One side of the
+  round's end is a cliff, the other support runs on. Main built 5 of 8 such bodies wrong (a square end that left up to 0.389 mm^3 of
+  the sharp corner) and refused 3; all 8 now build, in both proof modes.
+- `free_cap::crowded_sides` reads each side of a crowded end: a cliff, or a support running on (a flat seam counts). One of each ends
+  the round on the cliff's curved end face, continued (`Held::meets` is then the support itself).
+- That support's rail ends where it crosses the end face's surface nearest the vertex (`runout::end_surface_nearest`; the pin's
+  `rail_crossing_nearest`), not at its leave, the wall's lower edge. `overflow::past_cap` takes that leave as past the end.
+- `corner::cap_by` cuts a support that runs on by an end face's plane: a three-plane underside, the pin's 18.262573 and 18.036109.
+- Truth: the arc's height integrated over the round's section, to 1e-6 mm^3; both rails' ends.
+- Not built: the whole (unsplit) level arch curving down, refused `Unrolled` as on main.
+- sampled: the crossing is found by the run-out's scan and bisection, as the other run-out ends. retries: none.
