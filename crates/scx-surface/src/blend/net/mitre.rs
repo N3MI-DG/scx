@@ -109,6 +109,7 @@ pub(super) fn frame(blend: &Blend, layout: Layout) -> Option<Mitre> {
     let [za, zb] = [a, b].map(|c| c.frame().z().as_vec());
     // Recognition only. All departures from the ideal frame, including
     // the axis locations and the actual ellipse, enter the proof below.
+    // How far the ellipse may depart is decided by `Mitre::follows`.
     let round = 64. * f64::EPSILON;
     if za.dot(zb).abs() > round {
         return None;
@@ -168,7 +169,7 @@ pub(super) fn frame(blend: &Blend, layout: Layout) -> Option<Mitre> {
     // Each rational quarter turn uses the same rounded sine and cosine.
     let scale =
         (Ivl::from(2.).sqrt() * Ivl::from(core::f64::consts::FRAC_1_SQRT_2)).hull(Ivl::from(1.));
-    Some(Mitre {
+    let mitre = Mitre {
         rims,
         basis,
         origin: orig,
@@ -176,10 +177,68 @@ pub(super) fn frame(blend: &Blend, layout: Layout) -> Option<Mitre> {
         q,
         radius: Ivl::from(a.radius().mm()) * scale,
         r: Ivl::from(r.mm()),
-    })
+    };
+    // Any other spine keeps the four-foot proof from the start.
+    mitre.follows(round).then_some(mitre)
 }
 
+/// The widest half-width of the normal-angle box about the spine parameter.
+const WIDTH: f64 = 0.125;
+
+/// The same half-width as a share of `|cos t|`, which bounds it near a pole.
+const POLE_WIDTH: f64 = 0.25;
+
 impl Mitre {
+    /// Whether the spine is near enough to the intersection of the two offsets for the angle
+    /// box of [`Self::over`] to hold the station at every parameter `t` off the poles.
+    ///
+    /// The offsets of nominal rims meet in `P cos a + Q sin a`, with `P = (x + y) h`,
+    /// `Q = z h` and `h = R - r`. The spine is `p cos t + q sin t`. With `a = t + d` the
+    /// station's plane gives `G(d) = 0`, where, for `p` along `P` and `q` along `Q`,
+    ///
+    /// ```text
+    /// G(0)  = sin t cos t ((Q - q).q - (P - p).p)
+    /// G'(d) = A sin t sin a + B cos t cos a,   A = P.p,  B = Q.q
+    /// ```
+    ///
+    /// Newton's image of the box `|d| <= w` about zero is within `|G(0)| / min G'`. Put
+    /// `J = G'(0) = A sin^2 t + B cos^2 t`, which is at least `2 sqrt(A B) |sin t cos t|`.
+    /// Then `G' >= J m` on the box, `m = cos w - sin w (A + B) / (2 sqrt(A B))`, and the image
+    /// is at most `E / (2 sqrt(A B) m)`, `E` being the bracket of `G(0)`. Where
+    /// `|cos t| < 1/2` the box shrinks to `|cos t| / 4`; there `J >= 3 A / 4`, so the image is
+    /// at most `4 E |cos t| / (3 A m)`.
+    ///
+    /// Both images must fill at most half their box. The other half is for the width of a
+    /// span's parameter and for the rounding and the frame errors that the proof encloses.
+    /// This limits a spine stretched along its long axis to about 7 per cent. It is a test of
+    /// the geometry, not of the proof's outcome: a spine that passes is never tried again.
+    fn follows(&self, round: f64) -> bool {
+        let h = self.radius - self.r;
+        let [x, y, z] = self.basis;
+        let (big_p, big_q) = ((x + y) * h, z * h);
+        let (a, b) = (big_p.dot(self.p), big_q.dot(self.q));
+        if !(a.lo > 0. && b.lo > 0.) {
+            return false;
+        }
+        let mean = (a * b).sqrt() * Ivl::from(2.);
+        // The axes must agree to rounding: a tilt leaves a term of `G(0)` that does not
+        // vanish at a pole with the box. This is recognition, as in `frame`, so it reads the
+        // middle of each product: in a turned frame the enclosures of the directions alone
+        // are wider than the tilt allowed. Their width enters the proof.
+        let tilt = |u: V, v: V| (u.dot(v) * h).mid().abs();
+        let tilt = tilt(x + y, self.q).max(tilt(z, self.p));
+        if tilt > round * mean.lo {
+            return false;
+        }
+        let (sw, cw) = Ivl::from(WIDTH).sin_cos();
+        let m = cw - sw * (a + b) / mean;
+        let e = (big_q - self.q).dot(self.q) - (big_p - self.p).dot(self.p);
+        let half = Ivl::from(0.5) * m;
+        let inner = mean * half * Ivl::from(WIDTH);
+        let outer = a * Ivl::from(0.75) * half * Ivl::from(POLE_WIDTH);
+        e.mag() <= inner.lo.min(outer.lo)
+    }
+
     // A construction target for the cubic interpolation term alone.
     // Balance the two relative margins: roundoff / target equals
     // target / allowance. Use one relative rounding unit of the rim
@@ -253,7 +312,7 @@ impl Mitre {
         o: Vec3,
     ) -> Option<Vec<Hom<Ser>>> {
         let (_, cost) = ts.sin_cos();
-        let width = 0.125_f64.min(0.25 * cost.lo.max(-cost.hi));
+        let width = WIDTH.min(POLE_WIDTH * cost.lo.max(-cost.hi));
         if !(width > 0.) {
             return None;
         }
