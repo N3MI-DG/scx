@@ -29,6 +29,8 @@
 //!   away, so there are at most as many rounds as lines: an event update, not a retry);
 //! - an arc must meet its neighbours smoothly, unless every segment of the loop is an arc: there
 //!   the moved circles at a sharp corner are cut where they cross nearest the old corner.
+//!   The two walls there meet in a conic, so the pin's refuses it too; where the moved arc and
+//!   line meet at one height is a section, [`crate::offset`]'s (the pin's `section_loop`).
 //!
 //! | SolidCraft's kernel at the pin | here |
 //! |---|---|
