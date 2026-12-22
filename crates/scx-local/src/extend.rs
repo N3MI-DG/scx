@@ -248,8 +248,8 @@ pub enum ExtendRefusal {
     },
     /// Several edges of one face are picked, and one step of the surface past one of them does
     /// not move it the distance all along ([`Measure::AllAlong`]): pick one at a time (row
-    /// `PF6909` builds those that share no corner), or ask [`Measure::AtMiddle`], which grows
-    /// them together unless they meet at a pole or an apex. The face.
+    /// `PF6909` builds those that share no corner), or ask [`Measure::AtMiddle`], which can
+    /// grow several together (not where they meet at a pole or an apex). The face.
     SeveralUneven(FaceId),
     /// The surface has room for the moved edge, but ends before the edge beside it, `neighbour`,
     /// is carried on to meet it. No distance is named: how far the edge could move is set by

@@ -960,7 +960,7 @@ impl fmt::Display for ExtendRefusal {
             }
             Self::SurfaceEnds { .. } => "the face's surface ends before the edge is moved that far",
             Self::SeveralUneven(_) => {
-                "several edges are picked on a face that does not grow evenly past them: pick one edge at a time, or ask for the distance at the middle of each edge, which grows them together unless they meet at a pole or an apex"
+                "several edges are picked on a face that does not grow evenly past them: pick one edge at a time, or ask for the distance at the middle of each edge, which can grow several together"
             }
             Self::NeighbourEnds { .. } => {
                 "the face's surface ends before the edge beside the moved one is carried on to meet it"
