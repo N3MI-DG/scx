@@ -1418,10 +1418,7 @@ impl Work<'_, '_, '_> {
             let id = self.draft.add_edge(g)?;
             self.draft.derive(id, Origin::Edge(first))?;
             let [on_round, on_face] = &b.pcurves;
-            let on = |k: usize,
-                      pcurve: &scx_curve::Curve2,
-                      sense: Sense|
-             -> Result<EdgeUse, InsertError> {
+            let on = |k: usize, pcurve: &Curve2, sense: Sense| -> Result<EdgeUse, InsertError> {
                 let mut u = EdgeUse::new(
                     id,
                     sense,
@@ -1458,13 +1455,6 @@ impl Work<'_, '_, '_> {
         }
         Err(bad())
     }
-}
-
-/// The torus's whole turn about its axis between the section's angles `vs` (radians), in the
-/// torus's own parameters, which are turns.
-fn band(t: &Torus, vs: Extent1d) -> Option<Extent2d> {
-    let [lo, hi] = [vs.min(), vs.max()].map(|v| t.from_step(Point2::new(0.0, v)).y);
-    Extent2d::from_bounds(0.0, lo, 1.0, hi)
 }
 
 /// The refusal `bad` as the one that has the caller look for the size that stays on the wall.

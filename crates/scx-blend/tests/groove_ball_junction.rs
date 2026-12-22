@@ -312,7 +312,7 @@ fn rolled_past_the_rim_the_cube_cuts_the_round() {
             EdgeOverflow::RollPast,
             Proofs::Sample,
         )
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{r}: {e:?}"));
         full_clean(&got);
         let v = volume(&got) - base;
         assert!((v - added).abs() < 5e-5, "{r}: adds {v}, not {added}");
