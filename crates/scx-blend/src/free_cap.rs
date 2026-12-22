@@ -68,7 +68,7 @@ use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
@@ -2167,6 +2167,42 @@ impl Frame {
     }
 }
 
+/// The most cells [`cut_cells`] makes, so that most of [`CELLS`] is left to halve them with.
+const CUT_CELLS: usize = CELLS / 4;
+
+/// The box `uv` cut at each of `cuts` (the axis, 0 or 1, and the parameter there) strictly inside
+/// it, by cells that together cover all of it. `None` where it has no area, or as soon as the cuts
+/// read make more than [`CUT_CELLS`] cells: the box is then taken whole.
+fn cut_cells(uv: Extent2d, cuts: impl IntoIterator<Item = (usize, f64)>) -> Option<Vec<Extent2d>> {
+    let mut lines = [[uv.x_min(), uv.x_max()], [uv.y_min(), uv.y_max()]].map(Vec::from);
+    if !lines.iter().all(|line| line.is_sorted_by(|a, b| a < b)) {
+        return None;
+    }
+    for (k, at) in cuts {
+        let line = lines.get_mut(k)?;
+        // the end lines are never passed, and a NaN is before them all
+        let i = line.partition_point(|&x| x < at);
+        if i == 0 || line.get(i).is_none_or(|&x| x <= at) {
+            continue;
+        }
+        line.insert(i, at);
+        if lines.iter().map(|line| line.len() - 1).product::<usize>() > CUT_CELLS {
+            return None;
+        }
+    }
+    let [us, vs] = &lines;
+    let mut cells = Vec::with_capacity(CUT_CELLS);
+    for u in us.windows(2) {
+        for v in vs.windows(2) {
+            let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                return None;
+            };
+            cells.push(Extent2d::from_bounds(u0, v0, u1, v1)?);
+        }
+    }
+    Some(cells)
+}
+
 /// `cell` halved across its longer side; `None` where the middle is not strictly inside
 /// (the cell no wider than the rounding allows).
 fn halves(cell: Extent2d) -> Option<[Extent2d; 2]> {
@@ -2552,14 +2588,17 @@ impl Triangle {
     /// (the pin's adaptive subdivision by an enclosure, as [`Frame::face`]; no retry).
     ///
     /// A face touching the plane along a line near the triangle (a support's spoke) is left
-    /// unproved by its cells: the closed forms of [`Self::clear_of`] take those.
+    /// unproved by its halves, which straddle the line to the last: the closed forms of
+    /// [`Self::clear_of`] take the analytic ones, and where the line is an edge of the face on an
+    /// iso line of its surface (a cylinder's NURBS image beside the wall it is tangent to, row
+    /// PF6773) the cells are cut beside it first ([`Self::beside_edges`]).
     fn clear_over_cells(&self, f: scx_brep::Face<'_>) -> bool {
         let Some(uv) = f.uv_box() else {
             return false;
         };
         let s = f.surface();
         let grow = f.accuracy().map_or(0.0, |x| x.length().mm());
-        let mut cells = vec![uv];
+        let mut cells = cut_cells(uv, self.beside_edges(f, uv)).unwrap_or_else(|| vec![uv]);
         let mut left = CELLS;
         while let Some(cell) = cells.pop() {
             if left == 0 {
@@ -2596,6 +2635,48 @@ impl Triangle {
             }
         }
         true
+    }
+
+    /// Where to cut the uv box `uv` of face `f` (the axis, 0 or 1, and the parameter): either side
+    /// of each iso line an edge of `f` near the triangle runs along, so that the strip holding the
+    /// line casts a shadow narrower than the tolerance and the cells beside it lie on one side of
+    /// the edge. Where a cut falls decides nothing by itself: every cell is proved as any other.
+    fn beside_edges<'a>(
+        &'a self,
+        f: scx_brep::Face<'a>,
+        uv: Extent2d,
+    ) -> impl Iterator<Item = (usize, f64)> + 'a {
+        let s = f.surface();
+        let near = Extent3d::hull([self.o, self.feet[0], self.feet[1]]);
+        let sides = [uv.size().x, uv.size().y];
+        f.loops()
+            .flat_map(scx_brep::Loop::uses)
+            .filter(move |u| {
+                near.zip(u.edge().bounding_box())
+                    .is_none_or(|(a, b)| a.intersect(b).is_some())
+            })
+            .filter_map(|u| match u.geom() {
+                UseGeom::Pcurve { curve, interval } => Some((curve, interval)),
+                UseGeom::Point(_) => None,
+            })
+            .flat_map(move |(curve, interval)| {
+                let on = curve.enclose_over(interval.min(), interval.max());
+                let at = curve.point(interval.mid());
+                let axes = [
+                    (on.x, sides[0], Vec2::new(1.0, 0.0)),
+                    (on.y, sides[1], Vec2::new(0.0, 1.0)),
+                ];
+                axes.into_iter()
+                    .enumerate()
+                    // an iso line, to the rounding of a pcurve
+                    .filter(|(_, (x, side, _))| x.hi - x.lo <= 1e-9 * side)
+                    .flat_map(move |(k, (x, side, along))| {
+                        let h = 1e-6 * side;
+                        let speed = s.point(at + along * h).distance(s.point(at)) / h;
+                        let step = 0.25 * self.tol / speed;
+                        [(k, x.lo - step), (k, x.hi + step)]
+                    })
+            })
     }
 
     /// Whether the plane face `f` misses the open triangle, in the box `bx`, by its edges
@@ -3312,6 +3393,44 @@ mod tests {
     /// Face `f` of `body`.
     fn face_of(body: &Brep, f: FaceId) -> scx_brep::Face<'_> {
         body.face(f).expect("face")
+    }
+
+    /// Row `PF6773`: a box is cut only at lines strictly inside it, each once, into cells that
+    /// cover it; a box with no area, or cut into too many, is left whole, and no more cuts are
+    /// read than that takes (the supply here has no end).
+    #[test]
+    fn a_box_is_cut_into_cells_that_cover_it_or_left_whole() {
+        let uv = Extent2d::from_bounds(0.0, 0.0, 4.0, 2.0).expect("box");
+        let cuts = [
+            (0, 3.0),
+            (0, 1.0),
+            (0, 3.0),
+            (0, 0.0),
+            (0, 4.0),
+            (0, -1.0),
+            (0, 5.0),
+            (0, f64::NAN),
+            (1, f64::INFINITY),
+            (1, f64::NEG_INFINITY),
+            (1, 0.5),
+        ];
+        let cells = cut_cells(uv, cuts).expect("cells");
+        let mut want = Vec::new();
+        for [u0, u1] in [[0.0, 1.0], [1.0, 3.0], [3.0, 4.0]] {
+            for [v0, v1] in [[0.0, 0.5], [0.5, 2.0]] {
+                want.push(Extent2d::from_bounds(u0, v0, u1, v1).expect("cell"));
+            }
+        }
+        assert_eq!(cells, want);
+        assert_eq!(cut_cells(uv, []), Some(vec![uv]));
+        // cuts without an end on one axis, and on both
+        let dense = (2..).map(|k| 1.0 / f64::from(k));
+        assert_eq!(cut_cells(uv, dense.clone().map(|x| (0, x))), None);
+        assert_eq!(cut_cells(uv, dense.flat_map(|x| [(0, x), (1, x)])), None);
+        for [x, y] in [[0.0, 2.0], [4.0, 0.0], [0.0, 0.0]] {
+            let flat = Extent2d::from_bounds(0.0, 0.0, x, y).expect("box");
+            assert_eq!(cut_cells(flat, [(0, 0.0), (1, 1.0)]), None, "{x} {y}");
+        }
     }
 
     /// Row `PF1291`: faces the closed forms do not take (a cone, a tilted cylinder, a torus),

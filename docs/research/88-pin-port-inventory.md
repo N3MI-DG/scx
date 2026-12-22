@@ -144822,3 +144822,17 @@ Slow-downs: none.
   side it lies on (a control: it passes, and shows no fault the slice mends). `sphere_box_every_edge.rs`: the box at turn 0 in
   Prove, with geometry promotion, built and Full clean.
 - **Left.** The pairs the check leaves undecided on the twins under Prove with promotion off, and at 45 degrees with it.
+
+## PF6773 as built (12-22): a cap beside a net tangent to its plane
+
+- `556-fillet-edge-ending-on-curved-boss#3` on the NURBS image was refused with `geom_end_plane` since the merge of
+  PF6272: the ledge class, read from the stored surface, takes the boss's net, and the cap built beside it was not proved
+  clear of the boss. The boss touches the cap's plane along the spoke, so halved cells straddle that line at every size.
+- `Triangle::clear_over_cells` starts from the face's box cut beside each iso line an edge near the triangle runs along
+  (`Triangle::beside_edges`, `cut_cells`), and each cell is proved as before. Only cuts strictly inside the box count, each once.
+  The cells always cover the box: one with no area, or cut into more than a quarter of the cells a face is given, is taken whole,
+  decided while the cuts are read. The twin has the own body's 11 faces and its volume.
+- tests: `a_box_is_cut_into_cells_that_cover_it_or_left_whole` (cuts without an end, and boxes with no area),
+  `a_blend_ends_on_a_boss_of_any_seam_and_radius` (now on the NURBS twins, round and chamfer, with geometry promotion on and
+  disabled; the radius 12 twin's top plane against its boss is the one pair left undecided by the full check, before the blend as after it).
+- sampled: none. retries: none. slow-downs: a face that reaches the cells reads its pcurves near the triangle once; not measured.
