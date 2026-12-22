@@ -155,6 +155,9 @@ pub(super) fn shape_of(
     if !matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
         return Ok(analytic(face.surface()));
     }
+    // perf: recognising the kind is paid once a face and search, whole torus nets the most
+    // (row PF6542: a ring over a plate, both NURBS, 44M to 201M instructions; a ball, 27M to
+    // 44M). The rounds alone were cheaper there and read up to 0.0087 too far.
     let read = crate::face_surface::of_face(face)?.recognized_kinds(
         face.accuracy().unwrap_or(resolution),
         RecognizeKinds::AllButCone,

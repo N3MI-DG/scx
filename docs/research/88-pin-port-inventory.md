@@ -143414,4 +143414,11 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   the coped tube; the NURBS forms of one body, the other and both; the certified bracket).
 - Whether a point is inside its face is asked only of a pair nearer than the best, as the pin does (main asked every
   round).
+- Op alone, instructions, Sample, gaps 0 / 1e-5 / 1e-2 (main, now, the pin with its own meshes' seeds): rod by rod 460M
+  / 459M / 438M, 1.8M / 7.6M / 7.6M, 17M / 252M / 243M; rod on plate 493M / 293M / 298M, 1.7M / 6.2M / 6.5M, 9M / 225M
+  / 224M; shaft in bore 462M / 441M / 437M, 1.3M / 7.6M / 7.5M, 173M / 296M / 304M; ball on plate 4.4M / 4.4M / 4.6M,
+  0.8M / 1.0M / 1.1M, 13M / 14M / 13M; ball by rod 5.2M, 0.9M / 1.2M / 1.2M, 12M / 15M / 12M; ring on plate 441M / 442M
+  / 439M, 0.7M / 2.3M / 2.3M, 33M.
+- slow-downs: NURBS forms of round bodies, for recognising them: ring on plate 44M to 172M-201M, ball on plate 27M to
+  35M-45M, ball by rod 33M to 55M-60M, shaft in bore 23M-38M to 25M-43M. Rods by rods and on plates got cheaper.
 - sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.
