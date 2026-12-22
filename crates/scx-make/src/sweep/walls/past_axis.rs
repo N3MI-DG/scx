@@ -394,12 +394,10 @@ impl Bent {
                     let mut at = Vec::with_capacity(2);
                     for section in &sections {
                         let [a, z] = ends.map(|(t, q)| tip(t, section, q));
-                        at.push((
-                            *section,
-                            a.zip(z).ok_or(MakeError::Defect(Defect::Interval))?,
-                        ));
+                        let (a, z) = a.zip(z).ok_or(MakeError::Defect(Defect::Interval))?;
+                        at.push((*section, [a, z]));
                     }
-                    b.off = self.stands_off(b, wall, (&place, &at))?;
+                    b.off = self.stands_off(b, wall, &place, &at)?;
                 }
             }
             out.cut.insert(i, CutItem { bits, sectors });
@@ -449,7 +447,8 @@ impl Bent {
         &self,
         bit: &Bit,
         wall: Option<&Sector>,
-        (mitre, at): (&Place, &[(Place, (Point3, Point3))]),
+        mitre: &Place,
+        at: &[(Place, [Point3; 2])],
     ) -> Result<f64, MakeError> {
         let defect = || MakeError::Defect(Defect::Interval);
         let turn = match self.run {
@@ -461,15 +460,10 @@ impl Bent {
         let mut apart = |a: Point3<Ivl>, b: Point3<Ivl>| {
             let d = b - a;
             let gap = (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
-            // (a gap that is not a number is no bound)
-            most = if gap.is_finite() {
-                most.max(gap)
-            } else {
-                f64::NAN
-            };
+            // a gap that is not a number is no bound, whatever the others are
+            most = most.max(if gap.is_finite() { gap } else { f64::INFINITY });
         };
-        for ((section, (from, to)), u) in at.iter().zip([0.0, turn]) {
-            let ends = [*from, *to];
+        for (&(ref section, ends), u) in at.iter().zip([0.0, turn]) {
             if let Some(g) = &bit.circle {
                 let place = if bit.far { mitre } else { section };
                 let (curve, along) = super::arc_curve(place, g, None)?;
@@ -520,7 +514,7 @@ impl Bent {
                 }
             }
         }
-        if most.is_nan() {
+        if most.is_infinite() {
             return Err(defect());
         }
         Ok(most)
