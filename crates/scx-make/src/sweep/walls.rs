@@ -360,11 +360,16 @@ pub(super) fn built(
     if let (Profile::Region(region), true) = (profile, plan.oblique && plan.crossing < 0.0) {
         let mirror = super::placed::mirrored(region, doc.resolution(), |at| {
             MakeError::Unsupported(Unsupported::Segment(at))
-        })?;
+        })
+        .map_err(|e| crate::pieces::error_of_held(e, region))?;
         let back = super::placed::turned_over(frame)?;
-        // the mirror is built from the loops as stored: the joins go with them
+        // the mirror is built from the loops as stored: the joins go with them, and what it
+        // answers comes back to the pieces as given
         let stored = profile.stored_joins(joins);
-        return built(Profile::Region(&mirror), &stored, &back, path, doc);
+        let mut made = built(Profile::Region(&mirror), &stored, &back, path, doc)
+            .map_err(|e| crate::pieces::error_as_held(e, &mirror, region))?;
+        crate::pieces::sweep_as_held(&mirror, region, &mut made.faces);
+        return Ok(made);
     }
     // A pinched region (`Region::with_pinches`, PF1656) along one straight line is the pin's
     // linear sweep (`ops::sweep::sweep_placed`'s `path_as_line` route, `create_linear_sweep`):
