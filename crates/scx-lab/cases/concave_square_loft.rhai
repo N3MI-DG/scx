@@ -33,7 +33,8 @@
 // 6.5e-6 of it with split on at sag 2). The four seam rounds are far apart and independent (one
 // removes a quarter of what all four do). The sag of a square's side is at most
 // 10 (sqrt 2 - 1) = 4.1421: past it neighbouring arcs cross at their corner (refused by `arcs`);
-// from about 4.13 a corner's leave runs along its sides and both kernels refuse the loft.
+// from about 4.13 a corner's leave runs along its sides and scx refuses the loft, limited or
+// not. solidcore refuses it from 4.125.
 //
 // Counts (derived, gated on the loft and on the seam rounds alone): n pieces (4, or 8 split)
 // make n walls and two caps, n + 2 faces; the base outline's n edges, the top circle cut into n

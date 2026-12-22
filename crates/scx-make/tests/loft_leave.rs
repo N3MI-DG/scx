@@ -752,7 +752,7 @@ fn edge_reach(b: &Brep) -> f64 {
 
 /// PF6128 (Brett 12-22, D99; `bug:loft-swells-at-a-narrow-corner`): the concave square lofted
 /// to a circle r 5 at z 20, 15° and 30°. By default its corner seams swing out as the corner
-/// closes, to 193.6 at sag 4.125 (0.2°), from a section that reaches 10. With
+/// closes, to 193.6 at sag 4.125 (0.34°), from a section that reaches 10. With
 /// [`Loft::with_limited_swell`] the walls stay within a third of the corner's way to the circle
 /// of the free loft. The volumes and the seams' reach are the closed forms' (the two cubic skins
 /// written from the arcs' and the circle's own control points and the corner's mitre, blended
