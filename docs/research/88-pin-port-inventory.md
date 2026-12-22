@@ -142261,3 +142261,21 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   (`half_disc_outward_corner_rules`), which `scx_taper::extrude` builds holes with too.
 - tests: scx-taper `a_half_disc_with_a_square_hole_is_its_outline_less_the_hole`, the pin's #32786 case under each rule.
   sampled: none. retries: none. slow-downs: none.
+## PF6539 as built (2026-12-22)
+
+- Case: a wall 3 thick with a window through it, the window's outer top edge chamfered deeper than the wall. The run-on past
+  a narrow end face (row PF2702, `narrow_end::run_out`) went on past the window's sides, which the edge runs into, and
+  capped the chamfer square where they end: 159.12 taken at 3.2 (sides leaning 0.2, whole corners) where the wedge
+  between the sides' planes holds 155.16. The body passed the Full check.
+- Pin: refuses 3.2 and 5, naming 2.99.
+- Here: `run_out` answers only an end face that faces out along the edge's run-out direction. A wall facing the chain is no
+  end of the part.
+- Only a planar end face has an outward normal here (`runout::outward`); any other end face is read as before.
+- Against main over 7 windows, 10 sizes, 4 blends (280 answers): the 140 rounds are the same. 42 chamfers differ, all of
+  sides leaning out (0.2, 0.5) and past the thickness, where main is wrong. 36 are refused. 6 at size 16, past the wall's
+  top, build the wedge's own volume, `2 (15 + m x) min(15, 16 - x)` over x from 0 to 3: `1290 + 377 m / 3`, 1315.1333 and
+  1352.8333. One of the 6 is not right for its setting: with filled corners and `WallFoot::Stop` it takes the cut-under
+  volume, where stopping on the corners takes 1312.5067. Main does the same there with sides at 0 and -0.2.
+- Left: with filled corners the refusal names no size (0), the pin 2.99 (row PF4948).
+- Test: `chamfer_past_slivers.rs` `a_window_chamfer_deeper_than_the_wall_is_not_run_on_past_the_sides`.
+- retries: none. sampled: none. slow-downs: none (one outward normal read where a run-on is asked).
