@@ -143462,6 +143462,8 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   rule of the 3-D placement (`start_and_sweep`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
 - Equal angles are a circle too. SolidCraft's two readers differ there: the 3-D one draws the circle, the 2-D one
   gives an arc of no length (docs/12 `dxf-arc-of-equal-angles-lost`).
+- Expected answer changed: the corpus's `zero-sweep arc`, 30 to 390 degrees, was a `Degenerate` skip; that is a whole turn.
+  An arc whose ends fall on one point (1.7e-9 long at 1e9) takes its place.
 - tests: `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
   for the block, which `expand` places as any circle).
 - sampled: none. retries: none. slow-downs: none (one remainder an arc).

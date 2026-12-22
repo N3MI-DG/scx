@@ -1002,14 +1002,15 @@ pub fn skipped_cases() -> Vec<Case> {
             "Degenerate",
         ),
         mk(
-            "zero-sweep arc",
+            // 1.7e-9 long where an `f64` steps by 1.2e-7: its ends are one point.
+            "arc shorter than its place can hold",
             vec![
                 t(0, "ARC"),
-                r(10, 0.0),
-                r(20, 0.0),
+                r(10, 1e9),
+                r(20, 1e9),
                 r(40, 1.0),
                 r(50, 30.0),
-                r(51, 390.0),
+                r(51, 30.000_000_1),
             ],
             "ARC",
             "Degenerate",
