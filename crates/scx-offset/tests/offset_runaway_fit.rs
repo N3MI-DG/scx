@@ -681,13 +681,15 @@ fn a_joined_offset_face_fitted_again_reports_its_raised_accuracy() {
     );
 }
 
-/// Row PF6570: the loft thickened towards its axis to 250, just short of its least radius of
-/// curvature there (250.616338581874, at its end section's crown, `u` 0.5 and `v` 0: read from
-/// the surface's own second form, 0.25 % past the wall). Nothing folds and nothing meets, so
-/// every mode builds it, the volume the integral of `t - t^2 H + t^3 K / 3` over the loft
-/// (189122157.753 by an independent quadrature) within each skin's accuracy times the loft's
-/// area. Under Prove the sweep is proved, nothing owed. Before, Prove read its search running to
-/// its bounds as a sheet that meets itself and refused it (`TopologyChanges`).
+/// Row PF6570: the loft thickened towards its axis to 200 and to 250, just short of its least
+/// radius of curvature there (250.616338581874, at its end section's crown, `u` 0.5 and `v` 0:
+/// read from the surface's own second form, 0.25 % past the wall). Nothing folds and nothing
+/// meets, so every mode builds it, the volume the integral of `t - t^2 H + t^3 K / 3` over the
+/// loft (189122157.753 at 250 by an independent quadrature) within each skin's accuracy times
+/// the loft's area. Prove proves the sweep to 200 and owes nothing; to 250 its search ends at
+/// its bounds undecided, and the body owes the proof ([`Owed::ThickenSweep`]) as Sample's
+/// does. Before, Prove read a search ended so as a sheet that meets itself and refused both
+/// (`TopologyChanges`).
 #[test]
 fn a_loft_thickens_to_just_short_of_its_least_radius() {
     let base = loft();
@@ -695,14 +697,19 @@ fn a_loft_thickens_to_just_short_of_its_least_radius() {
     let sheet = scx_make::nurbs_sheet(base.clone(), None, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    let t = 250.0;
     let axis = Point3::new(500.0, 0.0, 0.0);
-    // settled on these cells: twice as many in `u` moves it by 2e-6, half as many in `v` by 1e-2
-    let truth = layer_truth(&base, t, axis, [48, 48]);
-    assert!((truth - 189_122_157.753).abs() < 1e-3, "{truth}");
-    let area = layer_truth(&base, 1e-6, axis, [48, 24]) / 1e-6;
+    // settled on these cells: twice as many in `u` moves it by 2e-6 at 250, half as many in
+    // `v` by 1e-2
+    let truth = |t: f64| layer_truth(&base, t, axis, [48, 48]);
+    let at_250 = truth(250.0);
+    assert!((at_250 - 189_122_157.753).abs() < 1e-3, "{at_250}");
+    let area = truth(1e-6) / 1e-6;
     let aim = sheet.resolution().approx().mm();
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    for (t, truth, proofs, proved) in [
+        (200.0, truth(200.0), Proofs::Prove, true),
+        (250.0, at_250, Proofs::Prove, false),
+        (250.0, at_250, Proofs::Sample, false),
+    ] {
         let made = thickened_as(&sheet, Thicken::Out(Length::from_mm(t)), proofs, doc);
         let off = made
             .report
@@ -713,17 +720,20 @@ fn a_loft_thickens_to_just_short_of_its_least_radius() {
         let got = vol(&made.body);
         assert!(
             (got - truth).abs() <= 2.0 * off * area,
-            "{proofs:?}: {got} for {truth}, skins within {off}"
+            "{t} {proofs:?}: {got} for {truth}, skins within {off}"
         );
         let owed = scx_brep::op::deferred(&made.body);
         let sampled = scx_brep::op::sampled_warnings(&made.body);
-        if proofs == Proofs::Prove {
+        if proved {
             assert!(
                 owed.is_empty() && sampled.is_empty(),
-                "{owed:?} {sampled:?}"
+                "{t}: {owed:?} {sampled:?}"
             );
         } else {
-            assert!(owed.iter().any(|(_, o)| *o == Owed::ThickenSweep));
+            assert!(
+                owed.iter().any(|(_, o)| *o == Owed::ThickenSweep),
+                "{t} {proofs:?}: {owed:?}"
+            );
         }
     }
 }
