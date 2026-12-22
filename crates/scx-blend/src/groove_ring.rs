@@ -54,8 +54,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{
-    Contact as Meets, CurveSurfaceHit, PcurveAim, PcurveFit, PcurveFitError, Plane, Surface,
-    SurfaceError, Torus, extend_by_margin, fit_pcurve, intersect_curve,
+    Contact as Meets, CurveSurfaceHit, Definition, PcurveAim, PcurveFit, PcurveFitError, Plane,
+    Surface, SurfaceError, Torus, extend_by_margin, fit_pcurve, intersect_curve,
 };
 
 use crate::crease_trim::Creased;
@@ -704,12 +704,14 @@ impl Work<'_, '_, '_> {
         }
         let sides = sides.ok_or_else(bad)?;
         let smooth = FaceRecord::new(torus, sides, Vec::new());
+        let mut joints: Vec<EdgeId> = Vec::new();
         for ((run, net), rail) in nets.iter().zip(&rails) {
             let surface = Surface::Nurbs(Arc::clone(&net.surface));
             let mut uses = Vec::new();
             let mut on = On::Rim(run.flat.face);
             if run.flat.lead > 0.0 {
-                let crests = self.onto_rounds(run, net, first)?;
+                let (crests, ends) = self.onto_rounds(run, net, first)?;
+                joints.extend(ends);
                 for (a, _) in &crests {
                     let along = line(
                         a,
@@ -744,7 +746,8 @@ impl Work<'_, '_, '_> {
             let id = self.face(&surface, uses, sides, g.face, first)?;
             faces.push((id, Some(on)));
         }
-        self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
+        let gone = edges.iter().chain(&wall.dropped).chain(&ball.dropped);
+        self.clear(gone.chain(&joints))?;
         Ok(faces)
     }
 
@@ -832,7 +835,8 @@ impl Work<'_, '_, '_> {
     }
 
     /// Writes the ball's contact on the rim's round over `run` into that round's faces, in the
-    /// place of the dropped edges: its edges, each with its face. Where the round is several
+    /// place of the dropped edges: its edges, each with its face, and the pieces of the edges
+    /// between two of them no face uses any more. Where the round is several
     /// faces (cut at the wall's seam), the edge between two is cut where the contact crosses
     /// it, in its own plane, and its end on the wall goes.
     fn onto_rounds(
@@ -840,12 +844,13 @@ impl Work<'_, '_, '_> {
         run: &Run,
         net: &RimNet,
         first: EdgeId,
-    ) -> Result<Vec<(Arc1, FaceId)>, InsertError> {
+    ) -> Result<(Vec<(Arc1, FaceId)>, Vec<EdgeId>), InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
         let crest = Curve::Nurbs(Arc::clone(&net.crest));
         let mut out = Vec::new();
         let mut gone: Vec<EdgeId> = run.rim.iter().map(|p| p.edge).collect();
+        let mut joints = Vec::new();
         let mut from = (run.over.min(), run.ends[0]);
         let mut parts: Vec<(FaceId, Extent1d, [VertexId; 2])> = Vec::new();
         for p in run.rim.windows(2) {
@@ -866,6 +871,7 @@ impl Work<'_, '_, '_> {
                 .ok_or_else(bad)?;
             let (s, v, end) = self.cut_joint(joint, p.ends[1], &crest, run, net)?;
             gone.push(end);
+            joints.push(end);
             let over = Extent1d::new(from.0, s).ok_or_else(bad)?;
             parts.push((p.face, over, [from.1, v]));
             from = (s, v);
@@ -878,8 +884,7 @@ impl Work<'_, '_, '_> {
             self.replace(face, &gone, &arc)?;
             out.push((arc, face));
         }
-        self.clear(gone.iter())?;
-        Ok(out)
+        Ok((out, joints))
     }
 
     /// Cuts the edge `joint` between two faces of the rim's round where `crest` crosses it: the
@@ -1004,13 +1009,17 @@ impl Work<'_, '_, '_> {
             // the way the circle's own parameter runs
             Curve::Circle(c).point(std::f64::consts::FRAC_PI_2) - c.frame().origin(),
         );
+        let angle = |t: f64| {
+            let w = g.centre + run.flat.out * run.flat.off + run.flat.along * t - o;
+            fmath::atan2(w.dot(quarter) / c.radius().mm(), w.dot(zero))
+        };
+        // on the edge's turn at the run's middle, and from there on without a jump
+        let middle = near(angle(a.over.mid()) - interval.mid()) + interval.mid();
         let mut at: Vec<(f64, [f64; 2])> = Vec::new();
         for k in 0..=STATIONS {
             let share = f64::from(k) / f64::from(STATIONS);
             let t = a.over.min() + (a.over.max() - a.over.min()) * share;
-            let w = g.centre + run.flat.out * run.flat.off + run.flat.along * t - o;
-            let y = w.dot(quarter) / c.radius().mm();
-            let angle = near(fmath::atan2(y, w.dot(zero)) - interval.mid()) + interval.mid();
+            let angle = near(angle(t) - middle) + middle;
             let uv = curve.point(t);
             at.push((angle, [uv.x, uv.y]));
         }
@@ -1822,9 +1831,9 @@ fn flats(
             continue;
         }
         let Some(face) = body.face(f) else { continue };
-        if !matches!(face.surface(), Surface::Nurbs(_)) {
+        let Surface::Procedural(round) = face.surface() else {
             continue;
-        }
+        };
         let beside: BTreeSet<FaceId> = face
             .uses()
             .flat_map(|u| u.edge().fins())
@@ -1835,50 +1844,87 @@ fn flats(
         for p in beside {
             found.extend(plane(p)?);
         }
-        if let [x] = found.as_slice()
-            && let Some(x) = rounded(body, g, f, *x, tol)
-        {
+        let zone = cx.doc.resolution().zone().mm();
+        if let Some(x) = rounded(round, g, &found, cx.promotes(), zone) {
             out.insert(f, x);
         }
     }
     Ok(out)
 }
 
-/// `flat` with its rim rounded by the face `f` between it and the wall, by a ball in the
-/// material: at a point `p` of their edge with the wall, `n` the wall's normal into the
-/// material, the ball's centre `p + l n` is `l` short of the flat face, so
-/// `l = (off - p.out) / (1 + n.out)`. `None` where the edges' ends and middles do not give one
-/// `l`: a face that is no round of one ball. That the face is that round where the ball rolls
-/// on it is then held by the contact itself, which must lie on it ([`Work::on`]).
-fn rounded(body: &Brep, g: &Groove, f: FaceId, flat: Flat, tol: f64) -> Option<Flat> {
-    let mut lead: Option<f64> = None;
-    let edges = body.face(f)?.uses().map(scx_brep::Use::edge);
-    for e in edges.filter(|e| e.fins().any(|x| x.face == g.face)) {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
+/// The one of `flats` whose rim with `g`'s wall `round` is the round of, by the ball its
+/// definition rolls; `None` where the definition is no ball of one size between the two.
+///
+/// The size, the two supports and the side of each the ball lies on are the definition's own,
+/// so nothing is measured on the face: a ball of radius `l` in the material touches the wall
+/// with its centre `minor + l` from the tube's circle and the flat face with its centre
+/// `off - l` from the axis. That is the curve [`crate::groove_net`] turns about, and the round
+/// is the tube of radius `l` about it: a ball whose centre lies `r + l` from the curve, square
+/// to it, is tangent to the tube. (The face itself is that tube within its net's own bound,
+/// which it states.) The supports are the groove's faces where they agree to `zone`: a moved
+/// body's are moved with it, each rounded on its own.
+fn rounded(
+    round: &scx_surface::Procedural,
+    g: &Groove,
+    flats: &[Flat],
+    promotes: bool,
+    zone: f64,
+) -> Option<Flat> {
+    let Definition::Blend(b) = round.definition() else {
+        return None;
+    };
+    let (blend, place) = (b.base().blend(), b.place());
+    let own = crate::turn::circle_of(blend)?;
+    let [scale, _, _] = place.axis_lengths();
+    let lead = own * scale;
+    let (mut on_wall, mut on_flat) = (false, None);
+    for s in blend.supports() {
+        let surface = match s.surface() {
+            x @ (Surface::Torus(_) | Surface::Plane(_)) => x,
+            _ => s.analytic().filter(|_| promotes)?,
         };
-        for t in [interval.min(), interval.mid(), interval.max()] {
-            let w = curve.point(t) - g.centre;
-            let radial = crate::crease::unit(w - g.axis * w.dot(g.axis))?;
-            let n = (w - radial * g.major) * (1.0 / g.minor);
-            let l = (flat.off - w.dot(flat.out)) / (1.0 + n.dot(flat.out));
-            if !l.is_finite() || lead.is_some_and(|x| (x - l).abs() > ONE_BALL * tol) {
-                return None;
+        if !s.leads().is_empty() {
+            return None;
+        }
+        // one foot anywhere on the support, and the ball's centre over it
+        let foot = surface.point(Point2::ORIGIN);
+        let n = Vec3::from(surface.normal(Point2::ORIGIN, ABOVE)?);
+        let centre = place.apply(foot + n * (s.side().sign() * own)) - g.centre;
+        match surface.transformed(place).ok()?.0 {
+            Surface::Torus(t) => {
+                let reach = g.major + g.minor;
+                let same = (t.frame().origin() - g.centre).length() <= zone
+                    && Vec3::from(t.frame().z()).cross(g.axis).length() * reach <= zone
+                    && (t.major().mm() - g.major).abs() <= zone
+                    && (t.minor().mm() - g.minor).abs() <= zone;
+                let up = centre.dot(g.axis);
+                let from_tube = (centre - g.axis * up).length() - g.major;
+                let away = (from_tube * from_tube + up * up).sqrt();
+                if !same || (away - (g.minor + lead)).abs() > zone {
+                    return None;
+                }
+                on_wall = true;
             }
-            lead.get_or_insert(l);
+            Surface::Plane(p) => {
+                let n = Vec3::from(p.frame().z());
+                let at = p.frame().origin() - g.centre;
+                on_flat = flats.iter().find(|f| {
+                    let off = f.out * f.off;
+                    (at - off).dot(f.out).abs() <= zone
+                        && n.cross(f.out).length() * (at - off).length().max(f.off) <= zone
+                        && (centre.dot(f.out) - (f.off - lead)).abs() <= zone
+                });
+            }
+            _ => return None,
         }
     }
-    let lead = lead.filter(|l| *l > ONE_BALL * tol && *l < flat.off)?;
+    let flat = on_flat.filter(|f| on_wall && lead < f.off)?;
     Some(Flat {
         off: flat.off - lead,
         lead,
-        ..flat
+        ..*flat
     })
 }
-
-/// How far apart, in the document's tolerances, the radii read along one round's edge may be:
-/// the edge's own error, magnified by the shallow angle it is read at.
-const ONE_BALL: f64 = 64.0;
 
 /// The middle point of edge `e`.
 fn middle(body: &Brep, e: EdgeId) -> Option<Point3> {

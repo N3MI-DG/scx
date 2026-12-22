@@ -383,10 +383,12 @@ impl OnRim {
             budget.charge(1)?;
             if let Some(s) = self.span(a, b).filter(|s| s.gap <= share) {
                 spans.push(s);
-            } else if b - a <= narrowest {
-                return Ok(None);
             } else {
+                // a very short run far from 0 is halved down to adjacent numbers first
                 let m = 0.5 * (a + b);
+                if b - a <= narrowest || !(a < m && m < b) {
+                    return Ok(None);
+                }
                 left.push([m, b]);
                 left.push([a, m]);
             }
@@ -559,6 +561,25 @@ mod tests {
         let far = Point3::new(1.2e6, 0.0, 0.0);
         assert!(moved(far) > within);
         assert!(net(&on, far, run, within).is_none());
+    }
+
+    /// A run a few numbers wide, far from 0, whose spans cannot keep the promise: refused where
+    /// a half would be the span itself, not halved on until the budget is spent.
+    #[test]
+    fn a_run_a_few_numbers_wide_is_refused_not_halved_for_ever() {
+        let a = 4.5_f64;
+        let run = Extent1d::new(a, a + 3.0 * f64::EPSILON * 4.0).unwrap();
+        let on = rolled(1.785, Extent1d::new(-a, a).unwrap());
+        // under any gap: the stored points' own rounding is more
+        let within = 1e-300;
+        let made = on.net(
+            Point3::ORIGIN,
+            run,
+            within,
+            &mut Budget::new(1_000),
+            &Stop::new(),
+        );
+        assert!(matches!(made, Ok(None)), "{made:?}");
     }
 
     /// The enclosure holds the exact square of a distance one bit off a round number, whose
