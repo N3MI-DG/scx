@@ -238,7 +238,7 @@ pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
-    Check, CurveKind, PcurveError, PhasedRow, RowGap, Standing, SurfaceKind, circle_row_gap,
+    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
     flat_projection, is_chart_image, is_projection, near_form, pcurve_of, pcurve_of_projection,
     pcurve_standing, pcurve_through, phased_helix, phased_row, rounding_covers_radius, row_on_wall,
     row_path, ruling_past_apex, samples_bound_a_turn, spline_off_plane, standing_of,

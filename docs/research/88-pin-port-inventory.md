@@ -143837,8 +143837,10 @@ the one ball touches the two rounds on two circles through the same two feet. Th
   which lies outside between the circles, is not settled, so that edge too is owed `Owed::RibTangentEnd`.
 - `turn::rib_on_net`: the fitted pcurve's proved distance goes with the rib (`Rib::stands`); its use had no bound and
   read as exact. A closed form on a net carries one too: the form is taken along a control row within the tolerance of
-  the circle, and `scx_surface::circle_row_gap` gives the distance its certificate read (`turn::form_stands`); none only
-  where the row is the circle's own arc, to rounding. Every face that shares the edge brings its own distance and the uses record the largest
+  the circle, and `turn::form_stands` gives an upper bound of the distance, always: no form is shown to be the curve
+  itself. `scx_surface::circle_row_gap` reads a circle's row from the circle's centre, in radii; a line's or a spline's
+  gap is searched with both moved to the curve's middle. What the reading rounds by is of the round's size, not of its
+  distance from the origin, so a lift at x = 1e9 is recorded as one at the origin is. Every face that shares the edge brings its own distance and the uses record the largest
   (`Insert::stood_on`); only the first face's was kept.
 - tests: `tests/law_chain.rs` (volumes from an integral with no kernel, 1e-5; arcs bending out and in); the lab's
   chain points and their NURBS twins now build.
