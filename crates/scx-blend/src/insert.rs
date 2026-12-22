@@ -24963,7 +24963,7 @@ fn surface_net(surface: &Surface) -> Option<Surface> {
 
 /// Holds `off` for edge `id` in `stood`, the larger where it holds one already: one bound
 /// for all the edge's uses, whichever face came first.
-fn stand(stood: &mut Vec<(EdgeId, f64)>, id: EdgeId, off: f64) {
+pub(crate) fn stand(stood: &mut Vec<(EdgeId, f64)>, id: EdgeId, off: f64) {
     match stood.iter_mut().find(|s| s.0 == id) {
         Some((_, had)) => *had = had.max(off),
         None => stood.push((id, off)),

@@ -143836,7 +143836,9 @@ the one ball touches the two rounds on two circles through the same two feet. Th
   tolerance (`law_corner::on_one`). If either does not, the crossing is marched. Where and how often the two cross, and
   which lies outside between the circles, is not settled, so that edge too is owed `Owed::RibTangentEnd`.
 - `turn::rib_on_net`: the fitted pcurve's proved distance goes with the rib (`Rib::stands`); its use had no bound and
-  read as exact. Every face that shares the edge brings its own distance and the uses record the largest
+  read as exact. A closed form on a net carries one too: the form is taken along a control row within the tolerance of
+  the circle, and `scx_surface::circle_row_gap` gives the distance its certificate read (`turn::form_stands`); none only
+  where the row is the circle's own arc, to rounding. Every face that shares the edge brings its own distance and the uses record the largest
   (`Insert::stood_on`); only the first face's was kept.
 - tests: `tests/law_chain.rs` (volumes from an integral with no kernel, 1e-5; arcs bending out and in); the lab's
   chain points and their NURBS twins now build.

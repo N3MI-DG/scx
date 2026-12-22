@@ -262,8 +262,8 @@ pub(crate) fn solve(
                         end_on(all, [a, b], v, ribs)?;
                         return Ok(None);
                     }
-                    // off one of the pieces by more than the tolerance: the crossing is apart
-                    // from the circles
+                    // not proved on both pieces: that says nothing of where they cross, so the
+                    // crossing is marched
                     Err(CornerError::Pcurve(_)) => {}
                     Err(e) => return Err(e),
                 }
@@ -525,7 +525,8 @@ fn set(
 
 /// One touch circle's arc as the rib of both pieces: a cone's or a cylinder's where one of
 /// them is one, on which it is exact, else the first's. Each rib holds the whole arc on its
-/// own piece, in closed form or within its own proved distance ([`Rib::stands`]).
+/// own piece: in closed form on a cone or a cylinder, within its own proved distance on a net
+/// ([`Rib::stands`], none where the net's row is the circle itself).
 ///
 /// # Errors
 ///
