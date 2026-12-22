@@ -141789,3 +141789,18 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+
+## area-forms-conv-1 as built (12-22): PF6470, PF6471, PF6472, three SolidCraft Forms conversions
+
+No kernel change: scx already made these bodies, and SolidCraft's port read or rebuilt them its own way.
+
+- PF6470: SolidCraft kept its own pole atlas, which cuts a singular cell on the pin's diagonal and refused the
+  point-sized row that gives. `scx_make::nurbs_sheet_recharted` cuts such a cell through its corner (PF2551).
+  SolidCraft now calls it.
+- PF6471, PF6472: scx writes a pole as a collapsed edge, the pin's sheet drops the side. SolidCraft read a pole as an
+  unsewn edge of a quad cap, and asked it for a curve.
+- tests: `rechart::a_five_sided_face_takes_pole_charts_at_its_corners_and_sews` (the five-sided face of SolidCraft's
+  test, both proof modes: corners at the cubic B-spline's limit points, 25 faces, 31 vertices, 55 curves of which 20
+  open, 10 poles, Full clean).
+- sampled: none. retries: none. slow-downs: none (no kernel code).
