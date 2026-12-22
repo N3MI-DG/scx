@@ -17,7 +17,11 @@
 //! it runs the side at the edge's quarter points too, decided before anything is proved; a
 //! side of several spans (an arc past a quarter turn that is one side) has no such form and its
 //! pcurve is fitted ([`spline_pcurve`]), to half the zone, as every fitted use is. Either way
-//! the largest distance of the face from the edge, `|S(p(t)) - C(t)|`, is certified.
+//! the largest distance of the face from the edge, `|S(p(t)) - C(t)|`, is certified: a straight
+//! pcurve's by [`pcurve_edge_gap`], a fit's by the fit, and an arc's as the side's distance from
+//! the arc written on the side's own parameter by the same map, which is the arc exactly
+//! ([`scx_nurbs::deviation::distance_within`], two rational curves; as
+//! [`scx_surface::pcurve_of`] certifies a circle on a net's row).
 //!
 //! The pin's pcurves here are always straight lines: its arc edges carry a NURBS form and run
 //! in that form's parameter; an arc here runs in its angle.
@@ -35,6 +39,7 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, GapError, PcurveAim, Short, Surface, pcurve_edge_gap, spline_pcurve};
 
 /// A side of a patch sheet as its face runs it.
@@ -68,7 +73,11 @@ pub(super) fn pcurve_on(
     stop: &Stop,
 ) -> Result<(Curve2, f64), Off> {
     let zone = res.zone().mm();
-    if let Some(pc) = closed_form(curve, over, side, ends, res.approx().mm(), budget, stop) {
+    if let Some((pc, known)) = closed_form(curve, over, side, ends, res.approx().mm(), budget, stop)
+    {
+        if let Some(gap) = known {
+            return Ok((pc, gap));
+        }
         let gap = pcurve_edge_gap(
             side.surface,
             &pc,
@@ -109,7 +118,8 @@ pub(super) fn pcurve_on(
 
 /// The side's pcurve in the edge's parameter where it has a closed form (module docs), its
 /// constants read at the ends and the middle; `None` where the form misses the side by more
-/// than `tol` at a quarter point, or the side is no iso line.
+/// than `tol` at a quarter point, or the side is no iso line. An arc's comes with its certified
+/// distance.
 fn closed_form(
     curve: &Curve,
     over: Extent1d,
@@ -118,7 +128,7 @@ fn closed_form(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Curve2> {
+) -> Option<(Curve2, Option<f64>)> {
     let (axis, a, b, other) = if from.x == to.x {
         (AngleAxis::V, from.y, to.y, from.x)
     } else if from.y == to.y {
@@ -133,12 +143,16 @@ fn closed_form(
         (side.surface.point(q) - curve.point(at(f))).length() <= tol
     };
     let everywhere = |pc: &Curve2| [0.25, 0.5, 0.75].iter().all(|&f| holds(pc, f));
-    let round = matches!(curve, Curve::Circle(_) | Curve::Ellipse(_));
-    if !round {
+    let centre = match curve {
+        Curve::Circle(c) => Some(c.frame().origin()),
+        Curve::Ellipse(e) => Some(e.frame().origin()),
+        _ => None,
+    };
+    if centre.is_none() {
         let dir = (to - from) / (t1 - t0);
         let line = Curve2::Line(Line2::new(from - dir * t0, dir).ok()?);
         if everywhere(&line) {
-            return Some(line);
+            return Some((line, None));
         }
     }
     // Where the side stands at the edge's middle.
@@ -155,7 +169,7 @@ fn closed_form(
     if !(share > 0.0 && share < 1.0) {
         return None;
     }
-    let pc = if round {
+    if let Some(centre) = centre {
         // With `x = t - tm`, `T = tan(h / 2)` at the half extent `h` and `n = tan(mu / 2)` for
         // the arc's middle `tm + mu`, the map is `m + k (tan((x - mu) / 2) + n)`, whose rises
         // to the ends are `k T (1 + n^2) / (1 +- n T)`: their ratio gives `n`, then `k`.
@@ -173,16 +187,46 @@ fn closed_form(
         } else {
             (middle, Sense::Reversed)
         };
-        Curve2::AngleLine(AngleLine2::on_arc(arcs, m + k * n, axis, start, sense, other).ok()?)
-    } else {
-        // Half way along the edge the weighted mean of the ends is `share` of the way.
-        let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).ok()?;
-        let line = NurbsCurve::new(
-            knots,
-            vec![[from.x, from.y], [to.x, to.y]],
-            Some(vec![2.0 * (1.0 - share), 2.0 * share]),
-        );
-        Curve2::Nurbs(Arc::new(line.ok()?))
-    };
-    everywhere(&pc).then_some(pc)
+        let line = AngleLine2::on_arc(arcs, m + k * n, axis, start, sense, other).ok()?;
+        let pc = Curve2::AngleLine(line);
+        if !everywhere(&pc) {
+            return None;
+        }
+        // The arc on the side's parameter: its standard form's weights `1, cos h, 1` under the
+        // map that puts the middle at `share`.
+        let (c, r) = (fmath::cos(h), (1.0 - share) / share);
+        let mut net = vec![
+            curve.point(t0),
+            centre + (curve.point(at(0.5)) - centre) / c,
+            curve.point(t1),
+        ];
+        let mut weights = vec![1.0, r * c, r * r];
+        if a > b {
+            net.reverse();
+            weights.reverse();
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let knots = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).ok()?;
+        let points = net.into_iter().map(|p| [p.x, p.y, p.z]).collect();
+        let arc = NurbsCurve::new(knots, points, Some(weights)).ok()?;
+        let Surface::Nurbs(net) = side.surface else {
+            return None;
+        };
+        let fixed = match axis {
+            AngleAxis::U => ParamAxis::V,
+            AngleAxis::V => ParamAxis::U,
+        };
+        let row = net.iso(fixed, other).ok()?;
+        let gap = scx_nurbs::deviation::distance_within(&row, &arc, [lo, hi]).ok()?;
+        return Some((pc, Some(gap)));
+    }
+    // Half way along the edge the weighted mean of the ends is `share` of the way.
+    let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).ok()?;
+    let line = NurbsCurve::new(
+        knots,
+        vec![[from.x, from.y], [to.x, to.y]],
+        Some(vec![2.0 * (1.0 - share), 2.0 * share]),
+    );
+    let pc = Curve2::Nurbs(Arc::new(line.ok()?));
+    everywhere(&pc).then_some((pc, None))
 }

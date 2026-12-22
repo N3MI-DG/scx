@@ -2311,6 +2311,15 @@ fn join_in(
 ) -> Result<Joined, Fail> {
     let res = doc.resolution();
     let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
+    // The pin's `refuse_flat_corners`: a patch with no normal at a corner fails the check, and
+    // the closing stitch with it.
+    if let Some(at) = s
+        .brep
+        .faces()
+        .find_map(|f| scx_surface::flat_corners(f.surface()).first().copied())
+    {
+        return Err(Fail::Item(PatchCause::FlatCorner { edges, at }));
+    }
     let (corner, mut border) = match &s.pieces {
         Some(p) => (
             corner_vertices(body, s, &s.brep, res)?,

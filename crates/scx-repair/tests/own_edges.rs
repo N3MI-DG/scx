@@ -243,12 +243,12 @@ fn twin(c: &Case, d: &Document) -> Case {
     Case { open, rim }
 }
 
-/// `c`'s rim filled at `g`, and what every fill owes: each rim edge kept under its id on its
+/// `c`'s rim filled at `g` through `through`, and what every fill owes: each rim edge kept under its id on its
 /// own curve, the edges round the patch on those curves alone and covering each rim edge's
 /// interval once, no edge raised, every use's recorded distance within the zone, and the check
 /// clean.
-fn filled(name: &str, c: &Case, g: Continuity, d: &Document) -> Patched {
-    let p = with_cx(d, |cx| patch_loop(&c.open, &c.rim, g, &[], 0.0, cx))
+fn filled(name: &str, c: &Case, g: Continuity, through: &[Point3], d: &Document) -> Patched {
+    let p = with_cx(d, |cx| patch_loop(&c.open, &c.rim, g, through, 0.0, cx))
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     let b = &p.done.body;
     let patch = &p.holes[0].faces;
@@ -309,15 +309,32 @@ fn all(c: Case, d: &Document) -> Vec<(&'static str, Case)> {
     ]
 }
 
+/// The whole square again: the rim is held within the zone, so the area to its length times
+/// that.
+fn flat(name: &str, p: &Patched) {
+    let got = area(&p.done.body);
+    assert!((got - 1600.0).abs() <= 16.0 * PI * ZONE, "{name}: {got}");
+}
+
 #[test]
 fn a_disc_missing_from_a_plane_is_filled_flat_on_its_circle() {
     let d = doc();
     for (name, c) in all(holed_plane(&d), &d) {
-        let p = filled(name, &c, Continuity::G1, &d);
-        assert_eq!(p.holes[0].fill, Fill::Iso, "{name}");
-        let got = area(&p.done.body);
-        // The rim moves by at most the zone, so the area by its length times that.
-        assert!((got - 1600.0).abs() <= 16.0 * PI * ZONE, "{name}: {got}");
+        let p = filled(name, &c, Continuity::G1, &[], &d);
+        assert_eq!(p.holes[0].fill, Fill::Matched, "{name}");
+        flat(name, &p);
+        // Through the disc's centre it is the general fill's ring, the circle in quarters.
+        let EdgeShape::Curve { curve, interval } = c.open.edge(c.rim[0]).unwrap().shape() else {
+            panic!("{name}");
+        };
+        let [a, b] = [0.0, 0.5].map(|f| curve.point(interval.min() + interval.length() * f));
+        let p = filled(name, &c, Continuity::G0, &[a.lerp(b, 0.5)], &d);
+        assert_eq!(
+            (p.holes[0].fill, p.holes[0].faces.len()),
+            (Fill::Iso, 5),
+            "{name}"
+        );
+        flat(name, &p);
     }
 }
 
@@ -330,7 +347,7 @@ fn a_cut_ball_s_round_rim_stays_its_circle() {
     let high = low + PI * 64.0 * (100.0 / 6.0 - 6.0) / 3.0;
     let mut first = None;
     for (name, c) in all(cut_ball(&d), &d) {
-        let p = filled(name, &c, Continuity::G1, &d);
+        let p = filled(name, &c, Continuity::G1, &[], &d);
         let h = &p.holes[0];
         assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 5), "{name}");
         for j in h.joins.iter().chain(&h.inner) {
@@ -354,7 +371,7 @@ fn a_rim_of_lines_and_arcs_is_filled_on_them() {
     let d = doc();
     let want = PI * 5.0 * 20.0;
     for (name, c) in all(half_post(&d), &d) {
-        let p = filled(name, &c, Continuity::G0, &d);
+        let p = filled(name, &c, Continuity::G0, &[], &d);
         assert_eq!(p.holes[0].fill, Fill::Coons, "{name}");
         let got = area(&p.done.body);
         assert!((got - want).abs() <= 1e-9 * want, "{name}: {got}");

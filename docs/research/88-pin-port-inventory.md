@@ -142325,3 +142325,33 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
   `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.
+
+## PF6637 as built (12-22): a patch is bounded by the body's own edges
+
+- The pin's fills assemble the patch on the loop's own edge records (SolidCraft kernel-solidcore `fill.rs`,
+  `patch_body` and `quilt_body` at 54472e42f5): each side is the edge's curve over the piece's interval, cut where
+  the patch has a vertex inside it. scx's plane, support and matched fills did so; the Coons, n-sided, tangent and
+  general (`iso_fill`) fills gave the hole the sheet's NURBS sides instead, so a circle became rational arcs on
+  `[0, 1]`, and wrote the neighbours' pcurves again. SolidCraft could not name the edge a side came from
+  (`rim_sources`, four Forms tests).
+- `scx_repair::patch::join_in` now keeps every hole edge: curve, parameter, accuracy and id. Where the sheet has a
+  vertex inside it (an n-sided patch's middle, a centred fill's halves, the quarters of a loop of one edge) the edge
+  is cut there (`Draft::split_edge`), the first piece keeping the id, each new piece and vertex derived from the
+  edge. Nothing round the hole is written.
+- The patch's face is held to each piece by a pcurve in the edge's own parameter (`patch/rim.rs`). A side is an iso
+  line of the sheet in its NURBS parameter, so the map between the two is affine or linear rational for a line or a
+  NURBS curve (a straight pcurve, weighted where rational), and linear rational in `tan(t / 2)` for a circle or
+  ellipse over one span (`AngleLine2` on one arc). A side of several spans has no such form and is fitted
+  (`spline_pcurve`, to half the zone). An arc's distance is its net row's from the arc on the same parameter
+  (`deviation::distance_within`), the way `pcurve_of` certifies a circle on a net's row. Which is decided from the side's quarter points before anything is proved.
+  The distance is certified and recorded on the use: past the fill's tolerance (at least the zone) the patch is
+  refused, `PatchCause::OffFill`; past the edge's reach the edge is raised, `Measured`.
+- `PatchCause::FlatCorner`: the pin's `refuse_flat_corners` (#27709), asked of every such sheet before it is joined: a
+  patch with no normal at a corner (a loop of arcs meeting in cusps) fails the check and the closing stitch.
+- Pin difference: the pin's pcurves on these patches are always straight lines, its arc edges carrying a NURBS form
+  whose parameter their intervals are in; scx's circles run in their angle, hence the arc form.
+- tests: `scx-repair/tests/own_edges.rs`: a disc missing from a plane (G1, the plane's area), a cut ball's round rim
+  (G1, its volume between the cut ball's and the tangent cone's), half a post's side (lines and arcs, `pi r h`), each
+  as made, moved and turned, on its NURBS twin, and the twin moved; every edge round the patch on a rim edge's own
+  curve, the pieces covering its interval once, the full check clean.
+- sampled: none new. retries: none.
