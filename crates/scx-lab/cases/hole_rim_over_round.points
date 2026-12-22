@@ -290,7 +290,7 @@ point rim_round_2_4_nurbs
   scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":8,"outcome":"trace_ball_folds","rank":0,"volume":null}
 
 point past_break_out
-  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976: near y = 25 the foot runs past the round's lower end, so the chamfer is cut by the bottom and the block's bottom-left edge is left open there (Brett's ruling, PF6216; it replaces PF6116's refusal). scx builds it at 20488.739840 mm3 (a section integrator apart from the kernel). The pin refuses NoRoom.
+  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976: near y = 25 the foot runs past the round's lower end, so the chamfer is cut by the bottom and the block's bottom-left edge is cut in two there, one closed solid (PF6216; it replaces PF6116's refusal). scx builds it at 20488.739840 mm3 (a section integrator apart from the kernel). The pin refuses NoRoom.
   row PF6216
   mode sample
   param R 10.0

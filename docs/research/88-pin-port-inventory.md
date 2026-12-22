@@ -144288,7 +144288,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 
 - Case: `hole_rim_over_round`, R 10, chamfer 10 pi / 3 and wider. The foot on the round reaches the round's
   lower end and the hole breaks out through the block's bottom-left edge. scx refused (`blend_unrolled`), as the
-  pin does (`NoRoom`). Brett's ruling: the chamfer is built and leaves the edge open there.
+  pin does (`NoRoom`). The chamfer is built and cuts that edge in two: one closed solid.
 - Round a closed chain the plan continues every face of the links, not only the one along the chain
   (`plan_body`), so the round's rail runs on on its cylinder as the wall's runs on below the bottom. The crease
   trim then cuts the sheet at the bottom and the round, by row `PF5366`'s route (`insert::leaves_closed_not_line`) as

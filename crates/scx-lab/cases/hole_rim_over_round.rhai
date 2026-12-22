@@ -21,7 +21,7 @@
 // limits it; on the other side the chain is top, round, left face (10 - R tall) and its
 // end at the bottom edge, or the top's edge at the front and back faces. Each section has
 // its own room; past it the hole breaks out: the last face is continued too, the bottom
-// trims the chamfer and the block's bottom-left edge is left open there (Brett's ruling,
+// trims the chamfer, which cuts the block's bottom-left edge in two: one closed solid (row
 // PF6216; built at R 10, not yet where the foot crosses onto the left face). Local limits
 // at y = 25: R 10, hx 10: 10 pi / 3 = 10.471976 (the round's lower end); R 8: 8 (pi/2 -
 // asin(3/8)) + 2 = 11.491196; R 6: 6 (pi/2 - asin(1/6)) + 4 = 12.420089: a chamfer is

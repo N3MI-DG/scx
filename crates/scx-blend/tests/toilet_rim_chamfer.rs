@@ -568,7 +568,7 @@ fn bottom_left(body: &Brep) -> Vec<[f64; 2]> {
 /// 10.472 the foot on the round runs out at the round's lower end `(0, 25, 0)` and the hole
 /// breaks out through the block's left edge. The chamfer keeps its law on the round and the
 /// wall carried on below the bottom (D59, as past the wall's foot, row `PF5366`), the bottom
-/// trims it, and the block's bottom-left edge is left open there in two pieces. At the
+/// trims it, and the block's bottom-left edge stops at the cut on either side: one closed solid. At the
 /// break-out itself, just past it and far past it. The pin refuses every one.
 ///
 /// Truth: a section integrator apart from the kernel (each section traced along both faces by
@@ -583,7 +583,7 @@ fn bottom_left(body: &Brep) -> Vec<[f64; 2]> {
 /// Gauss-Legendre and by the traced section, which agree to 1e-9. The two pieces mirror each other
 /// about `y = 25`.
 #[test]
-fn the_toilet_rim_chamfer_past_the_break_out_leaves_the_bottom_edge_open() {
+fn the_toilet_rim_chamfer_past_the_break_out_cuts_the_bottom_edge_in_two() {
     use scx_num::cert::Proofs::{Prove, Sample};
     built_at(
         true,
