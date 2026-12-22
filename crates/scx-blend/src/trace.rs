@@ -5162,13 +5162,12 @@ fn run<R: Reach>(
     // station by station, exact instead of a net fitted to them. Not on a side that rolls over
     // or a run past the link's end along another edge, whose sections are not this edge's
     let constant = match at_held {
-        Some(held)
+        Some(_)
             if ran_on.iter().all(Option::is_none)
                 && reading.faces.iter().all(|f| rims.onto(e, *f).is_none()) =>
         {
-            crate::chamfer_section::held_constant(body, e, &reading, held.map(Length::mm), |f| {
-                rims.analytic(f).map(|a| &**a)
-            })?
+            let stand_in = |f: FaceId| rims.analytic(f).map(|a| &**a);
+            crate::chamfer_section::held_constant(body, e, &reading, asked, stand_in, budget, stop)?
         }
         _ => None,
     };

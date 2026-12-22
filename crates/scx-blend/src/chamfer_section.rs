@@ -1111,53 +1111,31 @@ pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> b
         .all(|s| crate::meridian::coaxial(s, o, z, tol))
 }
 
-/// Row `PF1992`: the constant offsets that hold a chamfer's distances `d` (in the reading's
-/// face order) at every station of an edge whose faces' sections square to it are exactly
-/// lines or circles, the same all along it ([`scx_surface::blend::sections_exact`]: a cylinder
-/// cut along its generator, a sphere or torus beside a coaxial face), at the link's own wedge;
-/// `None` for other faces, and where the section has no chamfer of those distances
-/// ([`Section::NoChamfer`]), which is held station by station. The feet are the asked distances
-/// along the faces' sections, the law of [`scx_surface::blend::Size::Chords`]
-/// ([`Size::held_law`]), read once: the blend is then the closed form the held sections are
-/// fitted to. `stand_in` gives the analytic surface a face stands for, where the plan read one.
+/// Row `PF1992`: the constant offsets that hold the distances of a chamfer `size` at every
+/// station of an edge whose faces' sections square to it are exactly lines or circles, the same
+/// all along it ([`scx_surface::blend::sections_exact`]: a cylinder cut along its generator, a
+/// sphere or torus beside a coaxial face), at the link's own wedge ([`measured`]); `None` for
+/// other faces, and where the section has no chamfer of those distances and no face is in its
+/// way, which is held station by station. The feet are the asked distances along the faces'
+/// sections, the law of [`scx_surface::blend::Size::Chords`] ([`Size::held_law`]), read once:
+/// the blend is then the closed form the held sections are fitted to. `stand_in` gives the
+/// analytic surface a face stands for, where the plan read one.
 ///
 /// # Errors
 ///
-/// As [`bends_at`].
+/// As [`measured`]: [`SizeError::ChamferThroughFace`] for distances past the face in the way.
 pub(crate) fn held_constant<'s>(
     body: &'s Brep,
     e: EdgeId,
     r: &Reading,
-    d: [f64; 2],
+    size: &Size,
     stand_in: impl Fn(FaceId) -> Option<&'s Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Curved>, TraceError> {
-    let surface = |f: FaceId| {
-        stand_in(f)
-            .or_else(|| body.face(f).map(scx_brep::Face::surface))
-            .ok_or(TraceError::NotTwoFaces { edge: e })
-    };
-    let [f0, f1] = r.faces;
-    if !scx_surface::blend::sections_exact([surface(f0)?, surface(f1)?], [r.p, r.p]) {
-        return Ok(None);
-    }
-    let Some(([m0, _], kappa)) = bends_at(body, e, r)? else {
-        return Ok(None);
-    };
     let [b0, b1] = r.into;
     let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-    Ok(match offsets(wedge, kappa, Asked::Distances(d)) {
-        Section::Fits {
-            offsets,
-            setbacks,
-            feet,
-        } => Some(Curved {
-            offsets,
-            setbacks,
-            feet: feet.map(|f| r.p + b0 * f.x + m0 * f.y),
-            along_first: offsets,
-        }),
-        Section::NoChamfer(_) => None,
-    })
+    Ok(measured(body, e, r, wedge, size, stand_in, budget, stop)?.curved())
 }
 
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
