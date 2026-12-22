@@ -93,6 +93,7 @@ mod long_coil;
 mod lune_box;
 mod mixed_split;
 mod near_tangent_cubic_wall;
+mod nearest_free_form;
 mod nurbs_sheet_stitch;
 mod one_wall_twice;
 mod outline_cuts_rims;
