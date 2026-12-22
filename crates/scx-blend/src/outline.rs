@@ -606,11 +606,10 @@ pub(crate) fn keep(
     {
         return Err(refused);
     }
-    let (support, _) =
-        crate::on_edge::kept_support(body, &t, def_res).ok_or(InsertError::KeptEdge {
-            chain: 0,
-            cause: CreaseError::NoRound,
-        })?;
+    let (support, _) = crate::on_edge::kept_support(&t, def_res).ok_or(InsertError::KeptEdge {
+        chain: 0,
+        cause: CreaseError::NoRound,
+    })?;
     let rim_curve = match body.edge(t.far).map(scx_brep::Edge::shape) {
         Some(EdgeShape::Curve { curve, .. }) => curve.clone(),
         _ => {
@@ -731,7 +730,7 @@ fn rolled_blend(body: &Brep, t: &Touch, res: Resolution) -> Option<Blend> {
     let Curve::Circle(c) = &t.spine else {
         return None;
     };
-    let (kept, _) = crate::on_edge::kept_support(body, t, res)?;
+    let (kept, _) = crate::on_edge::kept_support(t, res)?;
     let s_off = body.face(t.off)?.surface().clone();
     let a: Vec3 = t.sect.frame.y().into();
     let o = t.sect.frame.origin();
@@ -1132,7 +1131,7 @@ fn touch(
             for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
-                    None => crate::on_edge::end_cut(body, *g, at, &line, tol),
+                    None => crate::on_edge::end_cut(body, *g, at, &line, tol, budget, stop),
                 };
                 let Some(cut) = cut else {
                     return Ok(None);
@@ -1152,9 +1151,13 @@ fn touch(
         }
         Spine::Turned { .. } => (0.0, Vec::new(), 0.0),
     };
+    let Some(kept_as) = body.face(kept).map(|f| f.surface().clone()) else {
+        return Ok(None);
+    };
     Ok(Some(Touch {
         edge: e,
         kept,
+        kept_as,
         off,
         onto,
         far,
@@ -1322,9 +1325,13 @@ fn rolled(
     ) {
         return Ok(None);
     }
+    let Some(kept_as) = body.face(kept).map(|f| f.surface().clone()) else {
+        return Ok(None);
+    };
     Ok(Some(Touch {
         edge: e,
         kept,
+        kept_as,
         off,
         onto,
         far,

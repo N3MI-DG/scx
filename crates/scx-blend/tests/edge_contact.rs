@@ -25,6 +25,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -82,8 +83,17 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 }
 
 fn rounded(body: &Brep, asks: &[(Vec<EdgeId>, f64)]) -> Result<Blended, InsertError> {
+    rounded_in(Settings::new().proofs, body, asks)
+}
+
+fn rounded_in(
+    proofs: Proofs,
+    body: &Brep,
+    asks: &[(Vec<EdgeId>, f64)],
+) -> Result<Blended, InsertError> {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks: Vec<BlendAsk> = asks
         .iter()
@@ -342,6 +352,26 @@ fn an_l_bracket_past_both_faces_is_refused() {
 /// ball touching no wall (docs/12 `boss-rim-edge-roll-refused`).
 #[test]
 fn a_round_past_a_shallow_boss_rolls_on_its_rim() {
+    let (body, e) = shallow_boss();
+    let got = rounded(&body, &[(vec![e], 0.6)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    close(vol(out) - vol(&body), shallow_boss_added(), 1e-11);
+    assert_eq!(got.made.len(), 1);
+    assert!(matches!(
+        out.face(got.made[0].face()).unwrap().surface(),
+        Surface::Torus(_)
+    ));
+}
+
+/// What the ball of radius 0.6 adds round [`shallow_boss`]'s foot (Pappus).
+fn shallow_boss_added() -> f64 {
+    let (_, moment) = rolled([4.0, 0.0], [1.0, 0.0], [0.0, 1.0], [4.0, 0.3], 0.6);
+    2.0 * PI * moment
+}
+
+/// A boss of radius 4 and height 0.3 on a 20 x 20 x 2 plate, and its foot circle.
+fn shallow_boss() -> (Brep, EdgeId) {
     let doc = Document::default();
     let plate = slab(&[[-10.0, 0.0], [10.0, 0.0], [10.0, 2.0], [-10.0, 2.0]]);
     let up = Frame::new(
@@ -369,16 +399,7 @@ fn a_round_past_a_shallow_boss_rolls_on_its_rim() {
         })
         .unwrap()
         .id();
-    let got = rounded(&body, &[(vec![e], 0.6)]).unwrap();
-    let out = &got.done.body;
-    sound(out);
-    let (_, moment) = rolled([4.0, 0.0], [1.0, 0.0], [0.0, 1.0], [4.0, 0.3], 0.6);
-    close(vol(out) - vol(&body), 2.0 * PI * moment, 1e-11);
-    assert_eq!(got.made.len(), 1);
-    assert!(matches!(
-        out.face(got.made[0].face()).unwrap().surface(),
-        Surface::Torus(_)
-    ));
+    (body, e)
 }
 
 /// The ring `13 <= rho <= 14` (z from -2 to 0) with a tab on its top: the ring's sector
@@ -488,6 +509,23 @@ fn a_round_past_a_ring_tab_rolls_on_its_edge_and_ends_on_the_ring_s_cylinders() 
 /// an oblique end face as on a square one).
 #[test]
 fn a_round_past_a_rib_with_slanted_ends_ends_on_them() {
+    let (body, e) = slanted_rib();
+    for r in [1.25, 2.0] {
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(
+            vol(out) - vol(&body),
+            20.0 * edge_contact_section(r, 1.0),
+            1e-11,
+        );
+        assert_eq!(got.made.len(), 1);
+    }
+}
+
+/// A rib 2 wide and 1 high on a 20 x 20 x 2 plate, both ended by planes leaning along the
+/// rib's width (0.5 along per 1 across), and its foot edge at x = 1.
+fn slanted_rib() -> (Brep, EdgeId) {
     let doc = Document::default();
     let k = 0.5;
     let prism = |pts: &[[f64; 2]], z0: f64, h: f64| {
@@ -535,18 +573,8 @@ fn a_round_past_a_rib_with_slanted_ends_ends_on_them() {
     let body = scx_boolean::boolean(&plate, &rib, scx_boolean::BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
-    for r in [1.25, 2.0] {
-        let e = edge_at(&body, Point3::new(1.0, k, 0.0));
-        let got = rounded(&body, &[(vec![e], r)]).unwrap();
-        let out = &got.done.body;
-        sound(out);
-        close(
-            vol(out) - vol(&body),
-            20.0 * edge_contact_section(r, 1.0),
-            1e-11,
-        );
-        assert_eq!(got.made.len(), 1);
-    }
+    let e = edge_at(&body, Point3::new(1.0, k, 0.0));
+    (body, e)
 }
 
 /// `int_0^x sqrt(R^2 - u^2) du`.
@@ -942,4 +970,113 @@ fn edge_contact_rounds_over_a_floor_hole_build_under_mitre_first() {
             got.done.report.warnings
         );
     }
+}
+
+/// Bodies mixing planes, cylinders and NURBS surfaces (row PF5502): `body` with each one of its
+/// faces on its exact NURBS image, with all but each one, and with all. `e` rounded at `r` on
+/// each, in both proof modes, adds `want`, as on `body` itself: the ball touches the far edge
+/// whatever the faces are written as. Rolled past the edge it would add more.
+fn every_mix_adds(body: &Brep, e: EdgeId, r: f64, want: f64) {
+    let mut wrong = Vec::new();
+    for (name, nets) in mixes(body) {
+        let mixed = scx_bodyq::nurbs_twin_of(body, &nets).unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            match rounded_in(proofs, &mixed, &[(vec![e], r)]) {
+                Ok(got) => {
+                    let out = &got.done.body;
+                    sound(out);
+                    let added = vol(out) - vol(&mixed);
+                    if (added - want).abs() > 1e-9 * want.max(1.0) || got.made.len() != 1 {
+                        wrong.push(format!(
+                            "{name} {proofs:?}: added {added}, {} made, {:?}",
+                            got.made.len(),
+                            got.done.report.warnings
+                        ));
+                    }
+                }
+                Err(e) => wrong.push(format!("{name} {proofs:?}: {e:?}")),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "r {r}, want {want}:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The faces of `body` to write as nets, by name: all of them, each one, and all but each one.
+fn mixes(body: &Brep) -> Vec<(String, Vec<scx_brep::FaceId>)> {
+    let ids: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    let mut mixes: Vec<(String, Vec<_>)> = vec![("all".into(), ids.clone())];
+    for (i, &f) in ids.iter().enumerate() {
+        mixes.push((format!("only {i}"), vec![f]));
+        let rest = ids.iter().copied().filter(|&x| x != f).collect();
+        mixes.push((format!("all but {i}"), rest));
+    }
+    mixes
+}
+
+/// The rib of [`rib`] on mixed faces. Any one face written as a net, even one far from the
+/// edge, sent the round to the crease trim, which rolled it on past the top edge and added
+/// `20 (r - c)` more (r 5: 40; `c` the foot's distance from the wall).
+#[test]
+fn a_round_past_a_rib_s_side_reads_its_faces_as_they_are_written() {
+    let body = rib(1.0);
+    let e = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    for r in [1.25, 2.0, 5.0] {
+        every_mix_adds(&body, e, r, 20.0 * edge_contact_section(r, 1.0));
+    }
+}
+
+/// Ends that cut the strip askew, on mixed faces.
+#[test]
+fn a_round_past_a_rib_with_slanted_ends_reads_its_faces_as_they_are_written() {
+    let (body, e) = slanted_rib();
+    every_mix_adds(&body, e, 2.0, 20.0 * edge_contact_section(2.0, 1.0));
+}
+
+/// A circle edge: the wall rolled off is a cylinder, or its rational net.
+#[test]
+fn a_round_past_a_shallow_boss_reads_its_faces_as_they_are_written() {
+    let (body, e) = shallow_boss();
+    every_mix_adds(&body, e, 0.6, shallow_boss_added());
+}
+
+/// The L wall just past its height, on mixed faces.
+#[test]
+fn a_round_just_past_an_l_wall_reads_its_faces_as_they_are_written() {
+    let (body, e) = l_bracket(2.0, 20.0, 10.0);
+    every_mix_adds(&body, e, 8.1, 20.0 * edge_contact_section(8.1, 8.0));
+}
+
+/// An L bracket `thick` thick, `floor` wide and `wall` high, 20 long, and its inside edge.
+fn l_bracket(thick: f64, floor: f64, wall: f64) -> (Brep, EdgeId) {
+    let body = slab(&[
+        [0.0, 0.0],
+        [floor, 0.0],
+        [floor, thick],
+        [thick, thick],
+        [thick, wall],
+        [0.0, wall],
+    ]);
+    let e = edge_at(&body, Point3::new(thick, 0.0, thick));
+    (body, e)
+}
+
+/// Past both inside faces no ball touches: refused on mixed faces as on planes.
+#[test]
+fn an_l_bracket_past_both_faces_is_refused_however_its_faces_are_written() {
+    let (body, e) = l_bracket(5.0, 40.0, 40.0);
+    let mut built = Vec::new();
+    for (name, nets) in mixes(&body) {
+        let mixed = scx_bodyq::nurbs_twin_of(&body, &nets).unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if let Ok(got) = rounded_in(proofs, &mixed, &[(vec![e], 36.0)]) {
+                let added = vol(&got.done.body) - vol(&mixed);
+                built.push(format!("{name} {proofs:?}: added {added}"));
+            }
+        }
+    }
+    assert!(built.is_empty(), "{}", built.join("\n"));
 }

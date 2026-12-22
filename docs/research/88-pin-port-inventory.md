@@ -146841,3 +146841,43 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   area read between the straight sides where they stand (at either drawing's or between, within the zone);
   `profiles::tests`, a long run with a slow start at either end and both, and the step's length either side of the gap.
 - sampled: no new site. retries: none. splits: none.
+
+
+
+
+## PF5502 as built (12-22): the edge roll on bodies mixing planes and nets
+
+- Wrong before: a concave round wider than its wall, on a body with any one face written as a net, was built rolled past the
+  wall's top edge (a rib 1 high, r 1.25 and 2: 6.664 and 15.433 added; right 6.159 and 10.074;
+  the excess is `20 (r - c)`, `c` the foot's distance from the wall, so 40 at r 5, where 19.125 is right).
+- Two causes, one fallback. (1) `on_edge::gates` read the kept face, the face rolled off and the ends by kind, so a net there was
+  no roll. (2) A Boolean writes every net of a body that is a plane, cone or sphere as that surface; the roll's reach check took
+  each such far face for one the union had reached, and dropped the right body. Either way the crease trim built the round past
+  the edge.
+- Built: `flat::read_as` (over the face) and `flat::whole_plane` (over the whole net, for a cut that runs past the face) read the
+  faces; `on_edge::only_read` tells a face only written again from one reached; a decided roll that is not built is refused
+  (`RollWhy::FarEdge`) and no longer handed to the crease trim, which has no right answer for it. RD72's retry is gone.
+- A foot past the end of a net it rests on is off the surface, not only off the trim: `roll` now refuses both (`OffFace`), so
+  an L bracket whose two inside faces are both too short is refused on nets as on planes (it built with the foot in the air).
+- Tests (scx-blend `edge_contact.rs`), each on every body with one face, all but one and all faces as nets, in Prove and Sample,
+  against closed forms: the rib (r 1.25, 2, 5), the slanted ends, the round boss, the L wall; the L bracket stays refused.
+- sampled: none (each reading is `recognize`'s certificate). retries: RD72 removed (three `ScxRetry` sites). slow-downs: one
+  recognition per net the gates read, none on an analytic face; costs below. solidcore bugs: none new.
+- The size named by a `RollWhy::FarEdge` refusal is the faces' fit, checked by building it, as for `RollWhy::Concave`. The one case
+  in the suite that reaches it: the notch round 13.1 beside a low floor round (`roll_end_off_face.rs`), its floor 10 wide and its
+  wall 13 high, so the rail leaves the floor first: 10 less the pin's margin 0.01, 9.99, which builds.
+- What the old fallback answered: with it made to fail, the whole suite of the base had one failure, that same notch, refused either
+  way. No body of the suite was built through it. On 115 further rounds (walls passed by 1e-8 to 1e-2, a channel's walls, a post
+  under the round, a square boss and pocket with one to four edges asked), Sample and Prove, base and branch give the same answers but for
+  the L wall all in nets passed by 1e-4 to 1e-2, which the base refused and which now builds. Every wrong body the base
+  built in the mixed-face tests here owed its retry.
+- The pin (4ea5c83307), the rib and the boss with one face, all but one and all faces as nets: the rib is right on every one
+  (6.15928, 10.07362, 19.12472); the boss at 0.6 is refused on every one, as on planes (docs/12 `boss-rim-edge-roll-refused`).
+- Cost, instructions of the blend alone (release, Sample), the rib on a plate with a hole of n sides, base and branch:
+
+  | body | r 0.9 (no roll) | r 2 (rolls) |
+  |---|---|---|
+  | n 600, analytic | 29.4M, 29.4M | 181.5M, 181.5M |
+  | n 600, the faces at the edge as nets | 249.5M, 249.9M | 2754M refused, 308.6M |
+  | n 600, all 610 faces as nets | 521.9M, 521.9M | 6534M refused, 581.1M |
+  | n 4, all 14 faces as nets | 194.1M, 194.1M | 675.3M refused, 69.9M |
