@@ -425,13 +425,16 @@ fn a_wall_round_a_flat_floor_s_rim_is_clear() {
     each_place(|m, round| ringed([1.0, 1.0], On::Rim, m, round), clear);
 }
 
-/// Down from the rim and up again through the floor half a millimetre in, all the way round. The
-/// search does not always trace that circle to its end; it is never taken for clear.
+/// Down from the rim and up again through the floor half a millimetre in, all the way round. With
+/// the floor's face first the search does not trace that circle to its end, and says so.
 #[test]
 fn a_wall_round_a_floor_s_rim_that_comes_back_through_the_floor_is_not_clear() {
     each_place(
         |m, round| ringed([-1.0, 2.0], On::Rim, m, round),
         |name, f| {
+            if name.contains("turned round true") {
+                crossed(name, f);
+            }
             assert!(
                 !f.list.is_empty() || !f.undecided.is_empty(),
                 "{name}: {f:?}"
