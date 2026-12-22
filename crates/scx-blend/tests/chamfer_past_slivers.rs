@@ -94,3 +94,36 @@ fn a_window_chamfer_over_the_wall_s_top_takes_the_wedge_between_the_sides() {
         }
     }
 }
+
+#[test]
+fn zz_probe() {
+    for m in [0.2, 0.0, -0.2] {
+        for cut_at in [CORNER_CUT_AT, WALL] {
+            for d in [2.8, 2.99, 3.0, 3.2, 4.0, 5.0, 8.0, 14.0] {
+                let b = wall_with_window(m, cut_at);
+                let e = [edge_at(&b, [0.0, 0.0, CEILING])];
+                // the wedge x + (z - 45) < d between the sides' planes, within the wall
+                let t = d.min(WALL);
+                let want =
+                    30.0 * (d * t - t * t / 2.0) + 2.0 * m * (d * t * t / 2.0 - t * t * t / 3.0);
+                for (how, r) in [
+                    ("under", chamfer_cut_under(&b, &e, d)),
+                    ("stop", chamfer(&b, &e, d)),
+                ] {
+                    match r {
+                        Ok(x) => eprintln!(
+                            "TBL m {m} at {cut_at} d {d} want {want:.6} {how} took {:.6} faces {}",
+                            vol(&b) - vol(&x),
+                            x.faces().len()
+                        ),
+                        Err(x) => eprintln!(
+                            "TBL m {m} at {cut_at} d {d} want {want:.6} {how} {}",
+                            format!("{x:?}").chars().take(120).collect::<String>()
+                        ),
+                    }
+                }
+            }
+        }
+    }
+    panic!("probe");
+}
