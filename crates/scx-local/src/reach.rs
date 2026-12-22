@@ -38,7 +38,9 @@
 //! does a ring whose supports are not coaxial cylinders or cones meeting inside the gap (a rim
 //! round's plane and cylinder: the pin's annular closure takes only the coaxial pair, and
 //! extends any other ring's supports by the reach, `ext_surface_rebuild`), each support from
-//! its rails to the new closed edge. A loop drop grows nothing and meets any reach; so does a
+//! its rails to the new closed edge. A rebuild's neighbours (a block's sides past its rounds) and
+//! an extended closure's (six flats past the ball that cut them off, a ball past its flat to the
+//! pole) are measured over the new edges and the spokes' added parts too (PF6441). A loop drop grows nothing and meets any reach; so does a
 //! cap rim, whose face grows over a footprint inside its own outer loop (the pin extends no
 //! surface there).
 //!

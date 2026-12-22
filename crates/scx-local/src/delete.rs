@@ -3218,9 +3218,10 @@ fn close(
     cx: &mut Cx<'_>,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
-    // Whether a face that must grow has a limit the caller holds it to. The rebuild and the
-    // extended closure measure no growth, so neither may close such a gap on its new terms.
-    let limited = strict && cycles.iter().flatten().any(|b| reach.contains_key(&b.face));
+    // What the rebuild and the extended closures measure their growth against
+    // ([`planned_reach`]): a reach that is not strict bounds neither ([`delete_by`]).
+    let none = BTreeMap::new();
+    let limits = if strict { reach } else { &none };
     if cycles.iter().all(|c| whole_loop(body, c)) {
         // Every loop's sense first: no answer here hangs on the order the cycles come in.
         let mut outer = Vec::with_capacity(cycles.len());
@@ -3230,16 +3231,16 @@ fn close(
         if outer.contains(&true) {
             if !outer.contains(&false) {
                 // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
-                if let Some(reach) = rebuild::close(work, faces, cycles, limited, plan)? {
+                if let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)? {
                     return Ok(reach);
                 }
                 // The whole outer loops of several faces that meet nowhere across the gap
                 // (discs a ball's face holds apart, off a cube's corners and edges): their
                 // surfaces extended and cut by each other close it ([`extended`]).
                 if cycles.len() > 1
-                    && !limited
                     && distinct_faces(cycles)
-                    && let Some(reach) = extended::close(work, faces, &cycles.concat(), plan, cx)?
+                    && let Some(reach) =
+                        extended::close(work, faces, &cycles.concat(), limits, plan, cx)?
                 {
                     return Ok(reach);
                 }
@@ -3326,7 +3327,7 @@ fn close(
     }
     // Neighbours joined round a cycle by kept edges, every round between two of them ([`rebuild`]).
     if cycles.len() > 1
-        && let Some(reach) = rebuild::close(work, faces, cycles, limited, plan)?
+        && let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)?
     {
         return Ok(reach);
     }
@@ -3370,7 +3371,7 @@ fn close(
     // extended-surface rebuild (`remove_extending_neighbours` adds its feature as
     // `RebuildBrepType::ExtendSurface`, [`extended`]); no collapse is tried first.
     if let Some(face) = curved_wrap(work.body, c) {
-        return match extended::close(work, faces, c, plan, cx)? {
+        return match extended::close(work, faces, c, limits, plan, cx)? {
             Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::RepeatedNeighbour { face }.into()),
         };
@@ -3404,7 +3405,7 @@ fn close(
                 // One neighbour round a sphere's whole turn (a ball's flat), or a cone's
                 // narrowing toward the gap: the pin's extended-surface rebuild runs it on to its
                 // pole or apex ([`extended::pole`]).
-                if let Some(reach) = extended::pole(work, c, plan, cx)? {
+                if let Some(reach) = extended::pole(work, faces, c, limits, plan, cx)? {
                     return Ok(reach);
                 }
                 // One neighbour round a NURBS surface's, a cylinder's or a ring torus's whole
@@ -3426,7 +3427,7 @@ fn close(
             match banded(work, faces, cycles, reach, plan, e.into()) {
                 Err(LocalError::Unsupported(LocalCause::Delete(
                     DeleteUnsupported::NeighbourCount { faces: f, count },
-                ))) => match extended::close(work, faces, c, plan, cx)? {
+                ))) => match extended::close(work, faces, c, limits, plan, cx)? {
                     Some(reach) => Ok(reach),
                     None => Err(DeleteUnsupported::NeighbourCount { faces: f, count }.into()),
                 },
@@ -3439,7 +3440,7 @@ fn close(
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
             count: 2,
-        }))) => match extended::close(work, faces, c, plan, cx)? {
+        }))) => match extended::close(work, faces, c, limits, plan, cx)? {
             Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into()),
         },
@@ -3448,7 +3449,7 @@ fn close(
         // (extended_surface_8_LShape_II: a slot's two floors parallel, its walls tangent).
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::TangentMeet {
             edge,
-        }))) => match extended::close(work, faces, c, plan, cx)? {
+        }))) => match extended::close(work, faces, c, limits, plan, cx)? {
             Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::TangentMeet { edge }.into()),
         },
@@ -5646,6 +5647,67 @@ fn grown_reach(
         supports,
     }
     .into())
+}
+
+/// The faces that grow together (one, or neighbours that become one face, which grow from all
+/// their old boundaries) and the new edges they grow to, by index into the plan's.
+type GrownTo = (Vec<FaceId>, Vec<usize>);
+
+/// The growth of a closure in `plan` against `limits` ([`grown_reach`]): each of `parts` to its
+/// new edges, and each face beside one of `spokes` over what the spoke gains, read in the
+/// spoke's old interval's period. A face in several parts is measured over them all.
+fn planned_reach(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    (parts, spokes): (&[GrownTo], &BTreeSet<EdgeId>),
+    limits: &BTreeMap<FaceId, Length>,
+    plan: &Plan,
+) -> Result<(), LocalError> {
+    type Growth = (BTreeSet<FaceId>, Vec<(Curve, f64, f64)>);
+    let mut by: BTreeMap<FaceId, Growth> = BTreeMap::new();
+    for (together, edges) in parts {
+        for f in together.iter().filter(|f| limits.contains_key(f)) {
+            let at = by.entry(*f).or_default();
+            at.0.extend(together);
+            for &i in edges {
+                let (c, ivl, _) = nth(&plan.edges, i)?;
+                at.1.push((c.clone(), ivl.min(), ivl.max()));
+            }
+        }
+    }
+    if by.is_empty() {
+        return Ok(());
+    }
+    for e in spokes {
+        let Some((c, ivl)) = plan.spokes.get(e) else {
+            continue;
+        };
+        let edge = work.body.edge(*e).ok_or_else(|| absent((*e).into()))?;
+        let EdgeShape::Curve { interval: was, .. } = edge.shape() else {
+            return Err(absent((*e).into()));
+        };
+        let shift = c
+            .domain()
+            .period()
+            .map_or(0.0, |per| ((was.mid() - ivl.mid()) / per).round() * per);
+        let new =
+            Extent1d::new(ivl.min() + shift, ivl.max() + shift).ok_or(LocalDefect::Boundary)?;
+        let added = growth(work, c, new, *was)?;
+        for f in edge.fins() {
+            if let Some(at) = by.get_mut(&f.face) {
+                at.1.extend(added.iter().map(|(lo, hi, _)| (c.clone(), *lo, *hi)));
+            }
+        }
+    }
+    let mut each = Vec::with_capacity(by.len());
+    for (f, (from, pieces)) in by {
+        let mut old = Vec::new();
+        for g in from {
+            old.extend(face_curves(work.body, g)?);
+        }
+        each.push((f, old, pieces));
+    }
+    grown_reach(work, faces, &each, limits)
 }
 
 /// How far the points of `pieces` (each a curve between two parameters) lie from the nearest

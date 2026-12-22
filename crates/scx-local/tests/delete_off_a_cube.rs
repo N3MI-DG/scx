@@ -1,17 +1,26 @@
 // Written for solidcorex. Apache-2.0.
-//! `delete_faces` where every neighbour of the gap loses its whole outer loop, from plain values.
+//! `delete_faces` where every neighbour of the gap loses its whole outer loop, and the reach that
+//! closures of three or more neighbours, or of one run on to its pole, are held to, from plain
+//! values.
 //!
 //! - The cube of 40 less what lies past a ball of 25 about its middle: the ball's one face holds
 //!   the six flats apart, each a disc of radius `sqrt(25^2 - 20^2) = 15`. Deleted, the flats run
-//!   on to the cube again, 13.28 past the disc at a corner and 5 at a side's middle. A caller's
-//!   limit on any flat holds: the closure measures no growth, so it is refused.
+//!   on to the cube again, `20 sqrt(2) - 15 = 13.28` past the disc at a corner.
 //! - The cube of 40 with every edge cut back by 8 at 45 degrees. Deleted, the cube again; a
-//!   post that ends in the corner the cuts took off, away from every new edge, is met.
-#![allow(clippy::unwrap_used, clippy::panic)]
+//!   post that ends in the corner the cuts took off, away from every new edge, is met. Each
+//!   flat's corner runs on `8 sqrt(2)`.
+//! - The cube of 40 halved across its diagonal, `x + y + z = 60`: the one cut meets all six
+//!   flats. Deleted, three flats run on from a corner cut off along `u + v = 60` to that corner,
+//!   `10 sqrt(2)`, and three from the triangle `u + v <= 20` to the far corner, `30 sqrt(2)`.
+//! - The cube of 40 with a pocket of 30 whose floor's edges are cut back by 3: each wall runs on
+//!   3, the floor `3 sqrt(2)` at its corners.
+//! - The ball of 25 cut flat at `z = 20`, a rim of radius 15: the ball runs on to its pole,
+//!   `sqrt(15^2 + 5^2)` from the rim.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
 
-use core::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+use core::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 use std::collections::BTreeMap;
 
 use common::{mm, rel, with_cx};
@@ -88,29 +97,164 @@ fn a_ball_off_a_cube_gives_the_cube() {
     assert!(rel(vol(&within(&b, &round, &[]).unwrap()), 64_000.0) <= 1e-9);
 }
 
-/// Every flat held to 0.1, and each of them alone.
+/// `faces` delete to a clean solid of volume `want` with each face of `need` (with how far it
+/// must grow) held to a little more than that, all at once and alone; held to a little less,
+/// each alone is refused, naming a reach that is enough and is what it needs.
+fn held(b: &Brep, faces: &[FaceId], need: &[(FaceId, f64)], want: f64) {
+    let slack = 1e-3;
+    let builds = |given: &[(FaceId, f64)]| {
+        let out = within(b, faces, given).unwrap();
+        full_clean(&out);
+        assert!(rel(vol(&out), want) <= 1e-9, "{given:?}: {}", vol(&out));
+    };
+    let supports = |given: &[(FaceId, f64)]| match within(b, faces, given) {
+        Err(LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+            supports,
+            ..
+        }))) => supports,
+        other => panic!("{given:?}: {other:?}"),
+    };
+    let enough: Vec<_> = need.iter().map(|&(f, l)| (f, l + slack)).collect();
+    builds(&[]);
+    builds(&enough);
+    for &(f, l) in need {
+        builds(&[(f, l + slack)]);
+        let said = supports(&[(f, l - slack)]);
+        assert_eq!(said.len(), 1);
+        assert_eq!((said[0].face, said[0].available), (f, Some(mm(l - slack))));
+        let named = said[0].sufficient.mm();
+        assert!((l - 1e-9..=l + 1e-4).contains(&named), "{named} for {l}");
+        // One short among enough is refused all the same.
+        let mixed: Vec<_> = enough
+            .iter()
+            .map(|&(g, e)| (g, if g == f { l - slack } else { e }))
+            .collect();
+        assert_eq!(supports(&mixed).len(), need.len());
+    }
+    let all: Vec<_> = need.iter().map(|&(f, _)| (f, 0.1)).collect();
+    assert_eq!(supports(&all).len(), need.len());
+}
+
+/// What of `b` lies on the side of the plane through `p` that `n` points away from.
+fn cut_off(b: &Brep, p: [f64; 3], n: Vec3) -> Brep {
+    let n = n * (1.0 / n.length());
+    let across = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+    let x = n.cross(across);
+    let x = x * (1.0 / x.length());
+    let corner = Point3::new(p[0], p[1], p[2]) - x * 100.0 - n.cross(x) * 100.0;
+    let at = Frame::new(corner, n, x).unwrap();
+    let slab = with_cx(|cx| scx_make::block(&at, [200.0, 200.0, 100.0].map(mm), cx))
+        .unwrap()
+        .body;
+    of(b, &slab, BooleanOp::Subtract)
+}
+
+/// The faces of `b` on a plane square to no axis.
+fn slanted(b: &Brep) -> Vec<FaceId> {
+    faces_where(b, |s| match s {
+        Surface::Plane(p) => {
+            let n = p.frame().z();
+            [n.x, n.y, n.z].iter().all(|c| c.abs() < 0.9)
+        }
+        _ => false,
+    })
+}
+
+/// The plane faces of `b` square to an axis, each with its axis and its height along it.
+fn square(b: &Brep) -> Vec<(FaceId, usize, f64)> {
+    b.faces()
+        .filter_map(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return None;
+            };
+            let (n, o) = (p.frame().z(), p.frame().origin());
+            let axis = [n.x, n.y, n.z].iter().position(|c| c.abs() > 0.99)?;
+            Some((f.id(), axis, [o.x, o.y, o.z][axis]))
+        })
+        .collect()
+}
+
 #[test]
 fn a_ball_off_a_cube_keeps_to_the_reach_given() {
     let (b, round, flats) = ball_and_flats();
-    let all: Vec<_> = flats.iter().map(|&f| (f, 0.1)).collect();
-    let mut asks = vec![all.clone()];
-    asks.extend(all.iter().map(|&x| vec![x]));
-    for given in asks {
-        let e = within(&b, &round, &given).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose { .. }))
-            ),
-            "{given:?}: {e:?}"
-        );
-    }
+    let need: Vec<_> = flats.iter().map(|&f| (f, 20.0 * SQRT_2 - 15.0)).collect();
+    held(&b, &round, &need, 64_000.0);
 }
 
-/// The cube of 40 from the origin with its twelve edges cut back by 8, and a gallows on its far
-/// side whose post comes down to height `z` over the cut at `x = 0`, `z = 40`: `x` 1.5 to 3.5,
-/// where the cut face is at most 35.5 high. Its parts differ in width, so no face spans two.
-fn cut_cube_under_a_post(z: f64) -> (Brep, Vec<FaceId>) {
+#[test]
+fn a_cube_past_its_cut_edges_keeps_to_the_reach_given() {
+    let b = cut_cube();
+    let need: Vec<_> = square(&b)
+        .into_iter()
+        .map(|(f, ..)| (f, 8.0 * SQRT_2))
+        .collect();
+    assert_eq!(need.len(), 6);
+    held(&b, &slanted(&b), &need, 64_000.0);
+}
+
+#[test]
+fn half_a_cube_keeps_to_the_reach_given() {
+    let b = cut_off(
+        &between([0.0; 3], [40.0; 3]),
+        [20.0; 3],
+        Vec3::X + Vec3::Y + Vec3::Z,
+    );
+    assert!(rel(vol(&b), 32_000.0) <= 1e-9);
+    let need: Vec<_> = square(&b)
+        .into_iter()
+        .map(|(f, _, at)| (f, if at < 1.0 { 10.0 } else { 30.0 } * SQRT_2))
+        .collect();
+    assert_eq!(need.len(), 6);
+    let cut = slanted(&b);
+    assert_eq!(cut.len(), 1);
+    held(&b, &cut, &need, 64_000.0);
+}
+
+#[test]
+fn a_pocket_s_walls_and_floor_keep_to_the_reach_given() {
+    let mut pocket = between([5.0, 5.0, 10.0], [35.0, 35.0, 50.0]);
+    for (x, y, n) in [
+        (8.0, 20.0, -Vec3::X),
+        (32.0, 20.0, Vec3::X),
+        (20.0, 8.0, -Vec3::Y),
+        (20.0, 32.0, Vec3::Y),
+    ] {
+        pocket = cut_off(&pocket, [x, y, 10.0], n - Vec3::Z);
+    }
+    let b = of(&between([0.0; 3], [40.0; 3]), &pocket, BooleanOp::Subtract);
+    let need: Vec<_> = square(&b)
+        .into_iter()
+        .filter_map(|(f, axis, at)| match axis {
+            2 if (at - 10.0).abs() < 1e-9 => Some((f, 3.0 * SQRT_2)),
+            0 | 1 if (4.0..36.0).contains(&at) => Some((f, 3.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(need.len(), 5);
+    let cuts = slanted(&b);
+    assert_eq!(cuts.len(), 4);
+    held(&b, &cuts, &need, 64_000.0 - 27_000.0);
+}
+
+#[test]
+fn a_ball_past_its_flat_keeps_to_the_reach_given() {
+    let ball = with_cx(|cx| scx_make::sphere(&Frame::WORLD, mm(25.0), cx))
+        .unwrap()
+        .body;
+    let b = cut_off(&ball, [0.0, 0.0, 20.0], Vec3::Z);
+    let flat = faces_where(&b, |s| matches!(s, Surface::Plane(_)));
+    let round = faces_where(&b, |s| matches!(s, Surface::Sphere(_)));
+    assert_eq!((flat.len(), round.len()), (1, 1));
+    held(
+        &b,
+        &flat,
+        &[(round[0], 250.0_f64.sqrt())],
+        4.0 / 3.0 * PI * 15_625.0,
+    );
+}
+
+/// The cube of 40 from the origin with its twelve edges cut back by 8.
+fn cut_cube() -> Brep {
     let mut b = between([0.0; 3], [40.0; 3]);
     let half = 32.0 * FRAC_1_SQRT_2;
     for (z, x, y) in [
@@ -126,6 +270,13 @@ fn cut_cube_under_a_post(z: f64) -> (Brep, Vec<FaceId>) {
         let prism = with_cx(|cx| scx_make::block(&at, size, cx)).unwrap().body;
         b = of(&b, &prism, BooleanOp::Intersect);
     }
+    b
+}
+
+/// [`cut_cube`] and a gallows on its far side whose post comes down to height `z` over the cut at
+/// `x = 0`, `z = 40`: `x` 1.5 to 3.5, where the cut face is at most 35.5 high. Its parts differ in width, so no face spans two.
+fn cut_cube_under_a_post(z: f64) -> (Brep, Vec<FaceId>) {
+    let mut b = cut_cube();
     for (lo, hi) in [
         ([35.0, 18.0, 18.0], [60.0, 22.0, 22.0]),
         ([56.0, 17.0, 18.0], [60.0, 23.0, 60.0]),
@@ -134,13 +285,7 @@ fn cut_cube_under_a_post(z: f64) -> (Brep, Vec<FaceId>) {
     ] {
         b = of(&b, &between(lo, hi), BooleanOp::Union);
     }
-    let cuts = faces_where(&b, |s| match s {
-        Surface::Plane(p) => {
-            let n = p.frame().z();
-            [n.x, n.y, n.z].iter().all(|c| c.abs() < 0.9)
-        }
-        _ => false,
-    });
+    let cuts = slanted(&b);
     assert_eq!(cuts.len(), 12);
     (b, cuts)
 }

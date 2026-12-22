@@ -54,12 +54,13 @@ use scx_curve::Line;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, Reach, arc,
-    edge_middle, gap_box, gap_face, nth, span_of,
+    edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent, is_analytic};
@@ -101,20 +102,20 @@ fn triple(a: FaceId, b: FaceId, c: FaceId) -> Triple {
 /// Plans the rebuild of a piece (module docs); `None` where its shape does not fit. The reach is
 /// in pieces where they are shown to hold all the heal adds or takes off ([`Cover::pieces`]: a
 /// floor round's ring inside a shelled box, whose one box holds the box's outer upright
-/// rounds), else one box over them all. Where a neighbour's growth is `limited` it is one box
-/// too: the growth is not measured here, so no gap closes that the one box refuses.
+/// rounds), else one box over them all. Each neighbour grows to its new edges and over its
+/// spokes' added parts, held to `limits` ([`planned_reach`]).
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
-    limited: bool,
+    limits: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Option<Reach>, LocalError> {
     let Some(shape) = shape(work, faces, cycles, plan)? else {
         return Ok(None);
     };
-    let cover = build(work, faces, cycles, &shape, plan)?;
-    if !limited && let Some(parts) = cover.pieces(work, faces, cycles)? {
+    let cover = build(work, faces, cycles, &shape, limits, plan)?;
+    if let Some(parts) = cover.pieces(work, faces, cycles)? {
         return Ok(Some(Reach::fine(parts)));
     }
     Ok(Some(Reach::whole(cover.whole)))
@@ -536,6 +537,7 @@ fn build(
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
     shape: &Shape,
+    limits: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Cover, LocalError> {
     let body = work.body;
@@ -795,6 +797,12 @@ fn build(
     for (curve, ivl, ends, ..) in made {
         plan.edges.push((curve, ivl, ends));
     }
+    // Each neighbour grows to its new edges and over its spokes' added parts.
+    let mut grown = Vec::with_capacity(2 * strips.len());
+    for (i, s) in strips.iter().enumerate() {
+        grown.extend(s.between.map(|n| (vec![n], vec![base + i])));
+    }
+    planned_reach(work, faces, (&grown, &spoked), limits, plan)?;
     for (_, (p, ends)) in fresh {
         plan.fresh.push((p, ends));
     }
