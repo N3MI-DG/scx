@@ -23,15 +23,20 @@ The three case-lab jobs (`lab`, `lab-view`, `lab-pin`) are decided here for ever
   full lane     the jobs whose crates the changed paths can reach: crates/scx-lab/ runs lab, and
                 also the viewer and the pin comparison, which compile its library and read its
                 cases, unless only its tests/ or baselines/ changed; crates/scx-lab-pin/ runs
-                lab-pin and the viewer, which links it; crates/scx-lab-view/ runs the viewer. All
-                three when in doubt: no paths, an odd path, or a new crates/scx-lab* name. A
-                branch name that holds `lab` also asks for all three.
+                lab-pin and the viewer, which links it; crates/scx-lab-view/ runs the viewer. What
+                the three jobs are built with runs all three: .github/ (the workflow, this file,
+                the pin's checkout), the root .cargo/ (its linker script too), rust-toolchain.toml
+                and clippy.toml. xtask's warm_target.rs runs lab and the viewer, which keep build
+                disks. All three when in doubt: no paths, an odd path, or a new crates/scx-lab*
+                name. A branch name that holds `lab` also asks for all three, in this lane only.
+                A kernel crate, or the root Cargo.toml it reads, does not: the gate checks those.
 
 Usage: ci_lane.py [--ref REF] [--head NAME] [-z] < paths
 Reads the changed paths (one per line, or NUL-separated with -z; give a rename's old and new path
 both) and prints `lane=`, `light=`, `lab=`, `view=` and `pin=` lines for $GITHUB_OUTPUT; the last
 three say whether `lab`, `lab-view` and `lab-pin` must run. NAME is a pull request's branch, which
-its REF does not carry. With no paths at all the answer is the one for doubt: full, every lab job.
+its REF does not carry. Case does not matter in a gate's, a `-full` or a `lab` name, as in the
+workflow's own conditions; only refs/heads/main itself is main. With no paths at all the answer is the one for doubt: full, every lab job.
 The coordinator's side runs this same file from main's tree: its merge check accepts a lane PASS
 only while the branch's diff stays inside the lane, and its record is a PASS only when the lab jobs
 named here ran.
@@ -45,6 +50,11 @@ ANY = "crates/scx-lab"
 # Lab files the viewer and the pin comparison never build in or read: the lab's own test programs
 # and its pinned baselines.
 LAB_ONLY = ("crates/scx-lab/tests/", "crates/scx-lab/baselines/")
+# What every case-lab job is built with, whatever crate changed.
+SHARED = (".github/", ".cargo/")
+SHARED_FILES = ("rust-toolchain.toml", "clippy.toml")
+# Marks and seals the build disks of `lab` and `lab-view`; `lab-pin` has none.
+WARM = "xtask/src/warm_target.rs"
 MAIN = "refs/heads/main"
 GATE = "refs/heads/ci/gate-"
 ALL = (True, True, True)
@@ -62,7 +72,11 @@ def lab_jobs(paths):
     for p in paths:
         if not plain(p):
             return ALL
-        if p.startswith(LAB):
+        if p.startswith(SHARED) or p in SHARED_FILES:
+            return ALL
+        if p == WARM:
+            lab = view = True
+        elif p.startswith(LAB):
             lab = True
             if not p.startswith(LAB_ONLY):
                 view = pin = True
@@ -79,6 +93,7 @@ def decide(paths, ref="", head=""):
     """(lane, lab, view, pin) for the changed paths of a push or pull request to `ref`."""
     if ref == MAIN:
         return ("full", True, True, False)
+    ref, head = ref.lower(), head.lower()
     if ref.startswith(GATE):
         return ("full", *ALL)
     paths = [p for p in paths if p != ""]

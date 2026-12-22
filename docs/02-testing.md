@@ -583,7 +583,7 @@ their own that the kernel never depends on, so a change only to them does not ru
 jobs. `gate`'s lane step lists the paths the change touches against the main it was made on (a
 queued request `ci/<name>` names that commit in `refs/ci-base/<name>`; a pull request has its base;
 anything else is compared with main) and `.github/scripts/ci_lane.py` picks the lane, its path
-rules unit-tested in `lint` (`test_ci_lane.py`):
+rules unit-tested in `lint` (`test_ci_lane.py`, and the step itself in `test_lane_step.py`):
 
 | Lane | Changed paths | Jobs |
 |---|---|---|
@@ -602,10 +602,14 @@ In the full lane the same step decides the case lab's three jobs (`lab`, `lab-vi
 | the change touches `crates/scx-lab/**` | all three; only `lab` when every such path is under its `tests/` or `baselines/` |
 | the change touches `crates/scx-lab-pin/**` | `lab-pin`, and `lab-view`, which links it |
 | the change touches `crates/scx-lab-view/**` | `lab-view` |
+| the change touches what all three are built with: `.github/**` (the workflow, `ci_lane.py`, the pin's checkout), the root `.cargo/**`, `rust-toolchain.toml`, `clippy.toml` | all three |
+| the change touches `xtask/src/warm_target.rs`, which marks the build disks | `lab` and `lab-view` |
 | any doubt, as above, or a new `crates/scx-lab*` name | all three |
 | anything else | none |
 
-A branch name that holds `lab` asks for all three as well; no name takes one away. A kernel change
+In the full lane a branch name that holds `lab`, in any case, asks for all three as well; no name
+takes one away, and a light lane stays as its paths say. A queued request whose base commit does not
+read is never compared with another base: it runs full with all three. A kernel change
 can move a lab point without touching the lab: its own run does not check that (the `lab` job is
 about 1000 s on a runner of its own, against about 1250 s for `tests`, so it adds no wall time but
 about half as much runner time again), and the merge gate does, before main moves. Name the branch

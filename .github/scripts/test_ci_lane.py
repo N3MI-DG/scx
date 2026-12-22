@@ -58,7 +58,7 @@ class Lanes(unittest.TestCase):
     def test_full_lane_runs_the_lab_jobs_the_paths_reach(self):
         for paths, jobs in [
             ([K], (False, False, False)),
-            ([K, "docs/02-testing.md", ".github/workflows/ci.yml"], (False, False, False)),
+            ([K, "docs/02-testing.md", "Cargo.toml", "Cargo.lock", "xtask/src/main.rs"], (False, False, False)),
             ([K, L], (True, True, True)),
             ([K, "crates/scx-lab/cases/box.points"], (True, True, True)),
             ([K, LT, LB], (True, False, False)),
@@ -70,6 +70,26 @@ class Lanes(unittest.TestCase):
         ]:
             for order in (paths, paths[::-1]):
                 self.assertEqual(self.lane(order), ("full", *jobs), order)
+
+    def test_what_the_lab_jobs_are_built_with_runs_them(self):
+        for shared in [
+            ".github/workflows/ci.yml",
+            ".github/scripts/ci_lane.py",
+            ".github/scripts/pin.sh",
+            ".github/actions/pin/action.yml",
+            ".cargo/config.toml",
+            ".cargo/link-x86_64-linux.sh",
+            "rust-toolchain.toml",
+            "clippy.toml",
+        ]:
+            for paths in ([shared], [K, shared], [shared, K], [LT, shared], [shared, V]):
+                self.assertEqual(self.lane(paths), ("full", True, True, True), paths)
+        # only `lab` and `lab-view` keep a build disk
+        self.assertEqual(self.lane([K, "xtask/src/warm_target.rs"]), ("full", True, True, False))
+        self.assertEqual(self.lane(["xtask/src/warm_target.rs", P]), ("full", True, True, True))
+        # the same names elsewhere are not those files
+        for other in ["crates/scx-num/.cargo/config.toml", "crates/scx-num/clippy.toml", "docs/.github/x", "rust-toolchain.toml.md"]:
+            self.assertEqual(self.lane([other]), ("full", False, False, False), other)
 
     def test_doubt_runs_every_lab_job(self):
         for odd in ["crates/scx-lab-view/../scx-num/src/lib.rs", "/crates/scx-lab-view/x", "crates/scx-lab-view//x", "crates/scx-lab/./x"]:
@@ -100,6 +120,12 @@ class Lanes(unittest.TestCase):
         self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "lab-fix"), every)
         self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "fix"), ("full", False, False, False))
         self.assertEqual(ci_lane.decide([K, L], "refs/pull/7/merge", "fix"), every)
+        # in any case, as the workflow's `contains` reads it
+        self.assertEqual(self.lane([K], "refs/heads/ci/area-LAB-x-1"), every)
+        self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "Lab-fix"), every)
+        self.assertEqual(self.lane([V], "refs/heads/ci/Gate-7"), every)
+        self.assertEqual(self.lane([V], "refs/heads/ci/area-x-1-FULL"), ("full", False, True, False))
+        self.assertEqual(self.lane([K], "refs/heads/Main"), ("full", False, False, False))
         # a light lane stays as its paths say
         self.assertEqual(self.lane([LT], "refs/heads/ci/area-lab-x-1"), ("lab", True, False, False))
 

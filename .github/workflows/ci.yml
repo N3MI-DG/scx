@@ -77,7 +77,8 @@ jobs:
           echo "no earlier run of this tree ran everything and passed: everything runs"
       # The lane: .github/scripts/ci_lane.py over the paths this change touches against the main it
       # was made on. A request from the coordinator's queue (branch ci/<name>) names that commit in
-      # refs/ci-base/<name>; a pull request has its base; anything else is compared with main.
+      # refs/ci-base/<name>, and one without it runs full with every lab job, never against another
+      # base; a pull request has its base; anything else is compared with main.
       # Main and the merge gates always run full, and so does any doubt (no answer, an API error,
       # 300 files or more, where GitHub's compare stops listing them): every light job's `if` reads
       # `light == 'true'` and every full job's `light != 'true'`. The case lab's jobs run unless the
@@ -106,8 +107,12 @@ jobs:
             base=$PR_BASE; head=$PR_HEAD
           else
             head=$GITHUB_SHA; base=
-            case $REF in refs/heads/ci/*) base=$(git ls-remote origin "refs/ci-base/${REF#refs/heads/ci/}" | cut -f1 | head -1);; esac
-            [ -n "$base" ] || base=main
+            case $REF in
+              refs/heads/ci/*)
+                base=$(git ls-remote origin "refs/ci-base/${REF#refs/heads/ci/}" | cut -f1 | head -1) || base=
+                [ -n "$base" ] || full "the request's base, refs/ci-base/${REF#refs/heads/ci/}, did not read";;
+              *) base=main;;
+            esac
           fi
           # per_page=1: the files (up to 300) come with the first page whatever its size
           gh api "repos/$REPO/compare/$base...$head?per_page=1" > compare.json || full "no answer from compare $base...$head"
