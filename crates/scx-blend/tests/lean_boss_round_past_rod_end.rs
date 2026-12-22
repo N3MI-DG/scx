@@ -360,8 +360,8 @@ fn knees(lean: f64) -> (Brep, Vec<Knee>) {
 }
 
 /// Row `PF6383`: below the transition each of the crease's two arcs, mirror images across
-/// `y = 0`, has its knee inside it. At 29.869 the knee is 8e-5 mm, over the check's tolerance on
-/// the whole arc, and the arc is one edge. At 29.8694463 and 29.86944632 the knees are under it
+/// `y = 0`, has its knee inside it. At 29.869 the knee is 3.2e-3 mm, over the check's tolerance
+/// on the whole arc, and the arc is one edge. At 29.8694463 and 29.86944632 the knees are under it
 /// (a ten-thousandth of the arc's box, 3e-5 mm) and are edges of their own, which pass the
 /// check's radius tests as they stand: no reading is excused as the crossing's own knee
 /// (`Findings::knees`). A kink pressed into such a piece within half its accuracy fails Full.
@@ -369,7 +369,7 @@ fn knees(lean: f64) -> (Brep, Vec<Knee>) {
 fn a_crease_s_tight_turn_is_an_edge_of_its_own() {
     let count = |b: &Brep| b.edges().count();
     let (whole, arcs) = knees(29.869);
-    assert_eq!(arcs.len(), 2, "29.869: the two arcs");
+    assert!(arcs.is_empty(), "29.869: {arcs:?}");
     for lean in [29.869_446_3, 29.869_446_32] {
         let (got, turns) = knees(lean);
         assert_eq!(

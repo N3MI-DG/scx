@@ -144873,11 +144873,19 @@ rounded onto the knot was read from the span past it. The integrand jumped there
   ends for which neither it nor what is left reads so. Same curve, trims and record. The pieces meet the ordinary tests;
   no reading is excused (`Findings::knees` is empty). As a rib that bends so at its end (PF4052), after the pin's
   `split_sharp_ends`; the pin refuses this blend.
-- The result has two vertices and two edges more on each such arc. At 29.869 (knee 8e-5 mm) the arc stays whole.
+- The result has two vertices and two edges more on each such arc. At 29.869 (knee 3.2e-3 mm) the arc stays whole.
+- The check (`cross`, "Blend faces"): a round is not asked against a face where a shared edge reads as a smooth joint
+  at its middle and has no proved bands (`Asked::AsIs`). A turn cut off as its own edge reads so where its middle falls
+  near the tangency (29.86944632 under Prove: undecided, `SsiRefused`). An edge the faces leave as a crease at either
+  end (`creased_at_an_end`) is no such joint, and the pair is asked on its nets. It only asks more: no finding is dropped.
 - PF6104: the crescent's searches give a spent budget as spent (`crease_ring`'s
   `a_budget_short_of_the_crescent_s_searches_is_spent_not_a_refusal`).
 - Tests: scx-check `knee_sharper` (`an_edge_too_short_to_show_its_sharper_turn_is_no_true_knee`,
   `a_short_bump_on_a_long_crossing_is_no_true_knee`); scx-blend `lean_boss_round_past_rod_end`
   (`just_below_the_dip_s_lower_transition_builds`, `a_crease_s_tight_turn_is_an_edge_of_its_own`).
 - sampled: none new (where to cut is chosen from readings; the check judges the pieces). retries: none; the halving is a
-  search for the cut, on the finished geometry. slow-downs: each crease's readings, ten a knot span on three curves.
+  search for the cut, on the finished geometry. slow-downs
+  (instructions, before -> after): the blend 0.1 to 1.1% more (14.41e9 -> 14.51e9 at 29.86944632 under Prove), but 13.75e9 ->
+  14.67e9 at 29.869 under Sample, whose cause is not found; the Full check at 29.8694463 under Prove 56.3e9 -> 78.5e9, the
+  turns' faces asked; at 29.86944632 1.7 million units of work for 0.72 million, instructions not measured. The pin refuses
+  these blends (`TooLarge`) at 83e9 (29.869).
