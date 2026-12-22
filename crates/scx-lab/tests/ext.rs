@@ -382,32 +382,49 @@ fn box_sphere_cap_small_ball_blends_have_their_closed_form() {
 /// `V + S s + M s^2 + 4/3 pi s^3`: `S` its area (the six planes and the sphere's part, `3 / p` of
 /// the sphere's cones' volume), `M` the sphere's part over `p` and half of each edge's length
 /// times its turn (12 cube edges, a quarter turn; the six circles' arcs, `acos(b / p)`).
-/// 7700.942481508, 74 faces: the 14, 24 tori, 12 cylinders and 24 ball corners.
+/// 7700.942481508, 74 faces: the 14, 24 tori, 12 cylinders and 24 ball corners. The same
+/// formula holds rounded 0.25 there (docs/12 `pin-round-at-the-arcs-touch-refused`), and with
+/// every edge rounded 5e-7 above the touch, where 12 cube edges 0.0075 long are picked too.
 #[test]
 fn box_sphere_cap_at_the_touch_is_rounded_by_the_rolling_ball() {
-    let (s, pi, r) = (1.0_f64, core::f64::consts::PI, 200.0_f64.sqrt());
-    let at = |blend| [("R", Value::Num(r)), ("blend", text(blend))];
-    let (v, faces) = built(BOX_SPHERE_CAP, &at("none"));
-    let want = cube_and_ball(r, [0.0; 3]);
+    let (pi, touch) = (core::f64::consts::PI, 200.0_f64.sqrt());
+    let (v, faces) = built(
+        BOX_SPHERE_CAP,
+        &[("R", Value::Num(touch)), ("blend", text("none"))],
+    );
+    let want = cube_and_ball(touch, [0.0; 3]);
     assert!((v - want).abs() <= 1e-6, "{v} {want}");
     assert_eq!(faces, 14);
 
-    let (b, p) = (10.0 - s, r - s);
-    // K is the case's own shape at another scale
-    let k = cube_and_ball(p * 10.0 / b, [0.0; 3]) * (b / 10.0) * (b / 10.0) * (b / 10.0);
-    let q = (p * p - b * b).sqrt();
-    let arcs = 2.0 * pi - 8.0 * fmath::acos(b / q);
-    let half = (q * q - b * b).sqrt();
-    // each face: the square's part inside its circle, a sector and two triangles a side
-    let plane = arcs * q * q / 2.0 + 4.0 * b * half;
-    let ball = (3.0 * k - 6.0 * b * plane) / p;
-    let bent =
-        ball / p + (12.0 * 2.0 * half * pi / 2.0 + 6.0 * q * arcs * fmath::acos(b / p)) / 2.0;
-    let want = k + (6.0 * plane + ball) * s + bent * s * s + 4.0 / 3.0 * pi * s * s * s;
-    assert!((want - 7_700.942_481_508).abs() <= 1e-6, "{want}");
-    let (v, faces) = built(BOX_SPHERE_CAP, &at("round"));
-    assert!((v - want).abs() <= 1e-6, "{v} {want}");
-    assert_eq!(faces, 74);
+    for (r, s, edges, known) in [
+        (touch, 1.0_f64, "arcs", 7_700.942_481_508),
+        (touch, 0.25, "arcs", 7_719.685_182_923),
+        (touch + 5e-7, 1.0, "all", 7_700.942_621_552),
+    ] {
+        let (b, p) = (10.0 - s, r - s);
+        // K is the case's own shape at another scale
+        let k = cube_and_ball(p * 10.0 / b, [0.0; 3]) * (b / 10.0) * (b / 10.0) * (b / 10.0);
+        let q = (p * p - b * b).sqrt();
+        let arcs = 2.0 * pi - 8.0 * fmath::acos(b / q);
+        let half = (q * q - b * b).sqrt();
+        // each face: the square's part inside its circle, a sector and two triangles a side
+        let plane = arcs * q * q / 2.0 + 4.0 * b * half;
+        let ball = (3.0 * k - 6.0 * b * plane) / p;
+        let bent =
+            ball / p + (12.0 * 2.0 * half * pi / 2.0 + 6.0 * q * arcs * fmath::acos(b / p)) / 2.0;
+        let want = k + (6.0 * plane + ball) * s + bent * s * s + 4.0 / 3.0 * pi * s * s * s;
+        assert!((want - known).abs() <= 1e-6, "R {r} s {s}: {want}");
+        let (v, faces) = built(
+            BOX_SPHERE_CAP,
+            &[
+                ("R", Value::Num(r)),
+                ("s", Value::Num(s)),
+                ("edges", text(edges)),
+            ],
+        );
+        assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
+        assert_eq!(faces, 74, "R {r} s {s}");
+    }
 }
 
 const HOLE_RIM_OVER_ROUND: &str = include_str!("../cases/hole_rim_over_round.rhai");

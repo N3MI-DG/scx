@@ -18,6 +18,13 @@
 //   R < a sqrt 2   the triangles have merged: one sphere face with 6 whole circles, 7 faces, none of
 //                  the cube's own edges left (so `edges` all is the same as arcs). Down to R = a, where
 //                  the ball would only touch the faces.
+// The 14 faces and 12 vertices are expected at a sqrt 2 itself, the nearest number to it. Within
+// 1e-5 mm of it, above or below, only a clean body is: 5e-7 above, each cube edge left is already
+// 0.0075 mm long and scx keeps it (24 vertices); 5e-7 below, the circles are nearer each other than
+// a vertex is wide and both kernels let them touch (12 vertices).
+//
+// `edges` all takes the cube edges that are in the unblended body, by the faces they came from and
+// their bend, never by the distances above: the pick stays whole on both sides of a touch.
 //
 // Off centre, each cube face, edge and corner is cut or not by its own distance from the ball's
 // centre, d = a - x for the face +x and so on, the root sum of squares for an edge or a corner:
@@ -43,8 +50,8 @@
 //   distances from the ball's centre, so their two blends end at different points of the edge.
 // The pin is the reference (scx and the pin agree to 1e-9 at R 15: round 0.5/1/2
 // 7899.542408 / 7895.887372 / 7880.336833, chamfer 0.5/1 7885.028941 / 7838.932004, 38 faces).
-// Chamfer 2 at R 15 is refused by both kernels (scx names 1.18 mm as the largest that fits): an
-// expected refusal, not a kernel row.
+// Chamfer 2 at R 15 is refused by both kernels, but its body exists: past sqrt(R^2 - a^2) - a =
+// 1.18 the chamfers from the two ends of a cube edge use it up (row PF6404).
 
 describe("box_sphere_cap", "Cube intersected with a sphere, centred or offset; the arcs where the sphere cuts the cube's faces rounded or chamfered");
 
@@ -56,11 +63,11 @@ let s     = param("s", 1.0, #{ min: 0.1, max: 2.5, unit: "mm" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
 let edges = choice("edges", "arcs", ["arcs", "all"]);
 const A = 10.0;
-// a distance this near R is a touch, whose faces are not counted (mm)
+// a distance this near R is a touch, whose faces are not counted (mm): it decides what is
+// expected, never which edges are picked
 const TOUCH = 0.00001;
 
-// The cube's six faces, and each one's distance from the ball's centre.
-let names = ["-x", "+x", "-y", "+y", "-z", "+z"];
+// Each cube face's distance from the ball's centre: -x, +x, -y, +y, -z, +z.
 let dist = [A + x, A - x, A + y, A - y, A + z, A - z];
 
 // The faces, edges and corners the ball leaves, and the groups its caps make (each cap's
@@ -68,7 +75,7 @@ let dist = [A + x, A - x, A + y, A - y, A + z, A - z];
 let touch = false;
 let group = [0, 1, 2, 3, 4, 5];
 let caps = 0;
-let left = [];
+let left = 0;
 let corners = 0;
 for i in 0..6 {
     let di = dist[i];
@@ -81,7 +88,7 @@ for i in 0..6 {
         if dij > R - TOUCH && dij < R + TOUCH {
             touch = true;
         } else if dij < R {
-            left.push([names[i], names[j]]);
+            left += 1;
             let gone = if group[i] > group[j] { group[i] } else { group[j] };
             let kept = if group[i] > group[j] { group[j] } else { group[i] };
             for m in 0..6 {
@@ -99,15 +106,16 @@ let groups = 0;
 for i in 0..6 {
     if dist[i] < R && group[i] == i { groups += 1; }
 }
-let pieces = 1 + groups - caps + left.len() - corners;
+let pieces = 1 + groups - caps + left - corners;
 
 let cube = box(frame([-A, -A, -A], [0.0, 0.0, 1.0]), 2.0 * A, 2.0 * A, 2.0 * A);
 let ball = sphere(frame([x, y, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), R);
 let body = intersect(cube, ball);
 let centred = x == 0.0 && y == 0.0 && z == 0.0;
 let middle = A * sqrt(2.0);
-if centred && R > middle - 0.000001 && R < middle + 0.000001 {
-    // the touch at the middles of the cube's edges (header)
+if centred && R == middle {
+    // the touch at the middles of the cube's edges, at the nearest R there is to it (header);
+    // a little above or below it, a clean body only
     expect(body, #{ check: "clean", faces: 14, vertices: 12 });
 } else if touch {
     expect(body, #{ check: "clean" });
@@ -119,10 +127,11 @@ show(body);
 if blend != "none" {
     let js = [between(cube, ball)];
     if edges == "all" {
-        // the cube's edges the ball leaves, each between two of the cube's named faces
-        for p in left {
-            js.push(between(face(cube, p[0]), face(cube, p[1])));
-        }
+        // Read from the body, not from the distances: every convex edge of the cube's faces,
+        // which is the arcs again (each edge is taken once) and every piece of a cube edge
+        // there is, a quarter turn each, however short. One whose bend is not proved makes the
+        // blend not made (lab_bend_undecided), never a smaller pick.
+        js.push(convex(cube));
     }
     let out = if blend == "round" { round(body, js, s) } else { chamfer(body, js, s) };
 
@@ -132,7 +141,7 @@ if blend != "none" {
     } else {
         sqrt(R * R - A * A) - s
     };
-    if centred && !touch && left.len() == 12 && edges == "arcs" && line > A {
+    if centred && !touch && left == 12 && edges == "arcs" && line > A {
         expect(out, #{ check: "clean", faces: 38 });
     } else {
         expect(out, #{ check: "clean" });
