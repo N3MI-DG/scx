@@ -2994,6 +2994,24 @@ fn pcurves_meet([a, b]: [&Curve2; 2], start: [f64; 2]) -> Option<(f64, f64)> {
     (r.length() <= EFF_ZERO * (1.0 + at.x.abs().max(at.y.abs()))).then_some((s, t))
 }
 
+/// The side of the spine parameter `t`, an end of the round between `rails`, that the round
+/// lies on: below at its high parameter, above at its low one, whichever way the chain is
+/// walked (row PF6407: the ends are told by their parameters, not their order). A touch
+/// circle there is the round's own only as its own side's centres run.
+fn into_kept(t: f64, rails: &[FaceRail; 2]) -> Approach {
+    kept_side(t, rails.each_ref().map(|r| r.over))
+}
+
+/// [`into_kept`] for rails over `overs`.
+fn kept_side(t: f64, overs: [Extent1d; 2]) -> Approach {
+    let [a, b] = overs;
+    if t + t > a.min().min(b.min()) + a.max().max(b.max()) {
+        Approach::Below
+    } else {
+        Approach::Above
+    }
+}
+
 /// Checks that each rail of `run` at spine parameter `t` (the open end `v`'s section) lies
 /// within `reach` of a free edge of its support at `v` ([`EndKind::Open`]): the section is
 /// then the end between the free edges, as the pin's interpolated end curve is where the free
@@ -6320,7 +6338,7 @@ impl Ctx<'_> {
                 },
                 EndAt::Join(vertex, t) => FaceEnd::Join {
                     vertex,
-                    rib: self.round_section(&surface, t, budget)?,
+                    rib: self.round_section(&surface, t, into_kept(t, &rails), budget)?,
                 },
                 EndAt::JoinCut(vertex, _) if let Some(conic) = self.run.cones_meet(end) => {
                     FaceEnd::Join {
@@ -6347,7 +6365,7 @@ impl Ctx<'_> {
                 },
                 EndAt::Seam(vertex, t) => FaceEnd::Seam {
                     vertex,
-                    rib: self.round_section(&surface, t, budget)?,
+                    rib: self.round_section(&surface, t, into_kept(t, &rails), budget)?,
                 },
                 EndAt::Cut(vertex, f) => {
                     let rib = self.round_cut(
@@ -6405,12 +6423,12 @@ impl Ctx<'_> {
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t, wall) => FaceEnd::Capped {
                     vertex,
-                    rib: self.round_section(&surface, t, budget)?,
+                    rib: self.round_section(&surface, t, into_kept(t, &rails), budget)?,
                     wall,
                 },
                 EndAt::Open(vertex, t) => FaceEnd::Open {
                     vertex,
-                    rib: self.round_section(&surface, t, budget)?,
+                    rib: self.round_section(&surface, t, into_kept(t, &rails), budget)?,
                 },
                 EndAt::OpenCut(vertex, frame) => FaceEnd::Open {
                     vertex,
@@ -6599,11 +6617,13 @@ impl Ctx<'_> {
         })
     }
 
-    /// The section of a round at `t`: the ball's arc (or the chord) between the feet.
+    /// The section of a round at `t`: the ball's arc (or the chord) between the feet, a
+    /// varying ball's touch circle read from `side`, the side the round lies on ([`into_kept`]).
     fn round_section(
         &self,
         surface: &Surface,
         t: f64,
+        side: Approach,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         budget.charge(1)?;
@@ -6627,7 +6647,7 @@ impl Ctx<'_> {
         // a rolling ball of varying radius's section is its touch circle (row PF1092)
         let (c, r) = self
             .blend
-            .section_circle(&st, Approach::Above)
+            .section_circle(&st, side)
             .map_err(|cause| GeomError::Station { edge: e, cause })?;
         self.rib_between(surface, [f0, f1], c, r)
     }
@@ -12345,9 +12365,9 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        FaceRail, Leg, Lift, Off, Projected, ends_meet, in_face_box, leaves_at, lift_over,
-        nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected, to_feet,
-        within_reach,
+        FaceRail, Leg, Lift, Off, Projected, ends_meet, in_face_box, kept_side, leaves_at,
+        lift_over, nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected,
+        to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
@@ -12356,11 +12376,30 @@ mod tests {
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, Surface};
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// Row PF6407 (t2 1222aQ): a round's section at its high parameter is read from below and
+    /// at its low one from above, wherever its rails end beside each other, so whichever of
+    /// its ends the chain names first.
+    #[test]
+    fn a_rounds_end_sections_are_read_from_its_own_side() {
+        let over = |a, b| Extent1d::new(a, b).unwrap();
+        let overs = [over(-3.0, 5.0), over(-3.1, 5.2)];
+        for overs in [overs, [overs[1], overs[0]]] {
+            for (t, side) in [
+                (5.2, Approach::Below),
+                (5.0, Approach::Below),
+                (-3.0, Approach::Above),
+                (-3.1, Approach::Above),
+            ] {
+                assert_eq!(kept_side(t, overs), side, "{t}");
+            }
+        }
+    }
 
     /// Row PF5970: a rail's pcurve on the round (the row `v = 1`) and a cut's crossing it at
     /// one degree, the shallow meeting at `case_32`'s groove tip, meet at their one common point

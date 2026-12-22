@@ -118,10 +118,10 @@ use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
 };
 use crate::Surface;
-use crate::health::creased_at;
 
 mod coarse;
 mod definition;
+mod lines;
 mod revolve;
 mod ser;
 mod smooth;
@@ -850,14 +850,14 @@ impl Blend {
     ///   middle, and its onset is solved there; a dip between two of the scan's stations is
     ///   found so. A building round never reaches the floor, so it reads no middle.
     /// - A span whose feet meet a knot line of a NURBS support is proved on every piece they
-    ///   may stand on ([`progress_across`], row PF6407): the seam between two quarters of a
-    ///   wall is not a fold.
+    ///   may stand on ([`lines::progress_across`], row PF6407), the pieces proved to meet
+    ///   smoothly where the feet cross: the seam between two quarters of a wall is not a fold.
+    ///   One not so proved is undecided, in every mode.
     ///
     /// `None` where every span is proved. `Some(radius)` at the fold's onset, or, for a span
     /// still unproved at the floor, the radius at its middle (undecided, refused). Decided from
     /// the law and supports before any net. A fold is [`BALLS_FOLD_BASIS`] (owed
-    /// [`Owed::BallsFold`]); `None` is certified, save that the wall is taken as smooth across a
-    /// knot line it crosses as [`creased_at`] reads it (sampled).
+    /// [`Owed::BallsFold`]); `None` is certified.
     ///
     /// # Errors
     ///
@@ -889,8 +889,7 @@ impl Blend {
             .collect();
         while let Some((a, b, depth)) = stack.pop() {
             stop.check()?;
-            let least =
-                progress_over(self, a, b, &seeds).or_else(|| progress_across(self, a, b, &seeds));
+            let least = progress_over(self, a, b, &seeds);
             if least.is_some_and(|lo| lo > 0.0) {
                 continue;
             }
@@ -1293,133 +1292,39 @@ fn least_progress(
 /// `[a, b]`: the centres' and radii's series over the span, the arc in the hull of its two
 /// arcs' control points (their weights above zero). `None` where the span's feet are not
 /// proved.
+///
+/// The route is chosen from where the feet stand: a span whose feet come near a knot line of a
+/// NURBS support is proved piece by piece ([`lines::progress_across`]), any other in the one
+/// piece about its middle station.
 fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
-    let sm = seeds.station(blend, 0.5 * (a + b)).ok()?;
-    let x = station_x(&sm);
-    let ts = Ivl::new(a, b);
-    let ov = station::over(blend, ts, Approach::Above, x)?;
-    progress_on(blend, ts, x, OFF_LINES, &ov)
-}
-
-/// [`progress_over`] where the feet meet interior knot lines of their NURBS supports over the
-/// span (row PF6407: a half-cylinder's wall as its NURBS twin has a knot line down its
-/// middle, where no box about a station lies in one piece however short the span).
-///
-/// Each piece is a polynomial read on past the line ([`station::homes_on`]). The span is
-/// proved on the piece its middle station stands on, over the whole span; where that piece's
-/// feet pass a line, on the piece beyond it too, over the whole span, and so on. Every
-/// station of the span then stands on a piece proved, whatever the parameter the line is
-/// crossed at: the feet leave a piece only where they stand on the line, where the two pieces
-/// are one surface, and the box the next piece's root is alone in holds them there
-/// ([`breaks::within`]). A foot no further past a line than [`station::on_knot`] stands on it
-/// (the pin's margin), so a run that ends on a line is not judged by the piece past its end.
-///
-/// `None` where no line is met, one coordinate meets two, a support creases across one
-/// ([`creased_at`]: the ball rolls on the crease there, on neither piece), or a piece's feet
-/// are not proved.
-fn progress_across(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
-    // perf: only a NURBS support has knot lines
-    if !(blend.supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_))) {
-        return None;
-    }
     let mid = 0.5 * (a + b);
     let x = station_x(&seeds.station(blend, mid).ok()?);
-    let ends = [a, b].map(|t| seeds.station(blend, t).ok().map(|s| station_x(&s)));
-    let [Some(xa), Some(xb)] = ends else {
-        return None;
-    };
-    let mut first = OFF_LINES;
-    for (s, (support, sides)) in blend.supports().iter().zip(&mut first).enumerate() {
-        let Surface::Nurbs(n) = support.surface() else {
-            continue;
-        };
-        for ((c, axis), side) in [ParamAxis::U, ParamAxis::V]
-            .into_iter()
-            .enumerate()
-            .zip(sides)
-        {
-            let q = 2 * s + c;
-            let at = |x: &[f64; 4]| x.get(q).copied();
-            let (p0, p1, pm) = (at(&xa)?, at(&xb)?, at(&x)?);
-            let (lo, hi) = (p0.min(p1).min(pm), p0.max(p1).max(pm));
-            let kv = n.knot_vector(axis);
-            let dom = kv.domain();
-            let mut met = kv
-                .breakpoints()
-                .map(|(k, _)| k)
-                .filter(|&k| dom.min() < k && k < dom.max())
-                .filter(|&k| {
-                    let near = station::on_knot(k);
-                    lo - near <= k && k <= hi + near
-                });
-            let Some(k) = met.next() else {
-                continue;
-            };
-            if met.next().is_some() || creased_at(n, axis, k) {
-                return None;
-            }
-            let from = if pm < k {
-                Approach::Below
-            } else {
-                Approach::Above
-            };
-            *side = Some((from, k));
+    // perf: only a NURBS support has knot lines, so only it reads the span's end stations
+    if (blend.supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_))) {
+        let end = |t: f64| seeds.station(blend, t).map_or(x, |s| station_x(&s));
+        let met = lines::lines_met(blend, [end(a), x, end(b)])?;
+        if on_a_line(met) {
+            return lines::progress_across(blend, [a, b], x, met);
         }
-    }
-    if !on_a_line(first) {
-        return None;
     }
     let ts = Ivl::new(a, b);
-    let boxed = |lines: Lines| -> Option<([f64; 4], Over)> {
-        let x = station::point_root_on(blend, mid, Approach::Above, x, lines)?;
-        let ov = station::over_met_on(blend, ts, Approach::Above, x, lines).ok()?;
-        Some((x, ov))
-    };
-    let (x0, ov0) = boxed(first)?;
-    let mut pieces = vec![(first, x0, ov0)];
-    let mut least = f64::INFINITY;
-    let mut next = 0;
-    // at most one piece per choice of side, sixteen
-    while let Some((lines, x, ov)) = pieces.get(next) {
-        least = least.min(progress_on(blend, ts, *x, *lines, ov)?);
-        let (lines, root) = (*lines, ov.root);
-        next += 1;
-        for (q, foot) in root.iter().enumerate() {
-            let mut beyond = lines;
-            let Some(Some((side, k))) = beyond.get_mut(q / 2).and_then(|l| l.get_mut(q % 2)) else {
-                continue;
-            };
-            let k = *k;
-            let near = station::on_knot(k);
-            let (past, other) = match *side {
-                Approach::Below => (foot.hi > k + near, Approach::Above),
-                Approach::Above => (foot.lo < k - near, Approach::Below),
-            };
-            if !past {
-                continue;
-            }
-            *side = other;
-            if !pieces.iter().any(|(l, ..)| *l == beyond) {
-                let (x, ov) = boxed(beyond)?;
-                pieces.push((beyond, x, ov));
-            }
-            let (.., o) = pieces.iter().find(|(l, ..)| *l == beyond)?;
-            // the feet where the line is crossed
-            let mut on = root;
-            if let Some(foot) = on.get_mut(q) {
-                *foot = Ivl::from(k);
-            }
-            if !breaks::within(on, o.region) {
-                return None;
-            }
-        }
-    }
-    least.is_finite().then_some(least)
+    let ov = station::over(blend, ts, Approach::Above, x)?;
+    progress_on(blend, ts, x, OFF_LINES, &ov).map(|p| p.least)
+}
+
+/// What [`progress_on`] proves over a span on one piece of each support.
+struct Progress {
+    /// The least progress ([`progress_over`]).
+    least: f64,
+    /// The largest radius.
+    radius: f64,
+    /// For each support, a lower bound on the largest coordinate of every foot on it.
+    feet: [f64; 2],
 }
 
 /// The bound of [`progress_over`] from the feet's box `ov` over `ts` about `x`, the feet on
 /// `lines` read on their sides.
-fn progress_on(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines, ov: &Over) -> Option<f64> {
+fn progress_on(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines, ov: &Over) -> Option<Progress> {
     let sol = station_solved_on(blend, ts, Approach::Above, x, lines, ov, 3)?;
     let feet = &sol.feet;
     let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
@@ -1437,8 +1342,16 @@ fn progress_on(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines, ov: &Over) -> 
         let p = Vec3::new(x / w, y / w, z / w);
         most = most.max((p - c).dot(cpp).hi);
     }
-    let lo = a0.lo - most;
-    lo.is_finite().then_some(lo)
+    let least = a0.lo - most;
+    let feet = feet.f.map(|f| {
+        let p = at(f, 0);
+        p.x.mig().max(p.y.mig()).max(p.z.mig())
+    });
+    least.is_finite().then_some(Progress {
+        least,
+        radius: r.mag(),
+        feet,
+    })
 }
 
 /// The control points of the section at the station `s`, in `f64`.

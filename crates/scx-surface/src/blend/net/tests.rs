@@ -14,6 +14,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -1701,6 +1702,265 @@ fn a_touch_circle_on_a_walls_knot_line_is_the_cylinders() {
             "{on_cylinder:?} vs {on_twin:?}"
         );
         assert!((on_cylinder.1 - on_twin.1).abs() <= 1e-12);
+    }
+}
+
+/// A wall standing near `y = 0`, the ball on its `+y` side: `u` runs along `x` on the knots
+/// `along`, `v` along `z` on the knots `up` (degree 1), its points `[i along][j up]`.
+fn standing_wall(degree: usize, along: &[f64], up: &[f64], points: &[[f64; 3]]) -> Surface {
+    let u = KnotVector::new(degree, along.to_vec()).unwrap();
+    let v = KnotVector::new(1, up.to_vec()).unwrap();
+    let rows = up.len() - 2;
+    let net = Net::new(points.len() / rows, rows, points.to_vec()).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+}
+
+/// The rolling ball of the linear radius law `values` over `x` from 0 to 20 between the plane
+/// `z = 0` and `wall` ([`standing_wall`]), whose foot at `x = 10` is near `at`.
+fn wall_law_round(wall: Surface, at: Point2, values: [f64; 2]) -> Blend {
+    let law = Law::new(Measure::Radius, LawRound::RollingBall, &values, 0.0, 0.05).unwrap();
+    let rail = Line2::new(Point2::new(at.x - 10.0, at.y), Vec2::new(1.0, 0.0)).unwrap();
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(Arc::new(wall), Side::Back, Curve2::Line(rail)),
+        ],
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Law(law),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Truth row (PF6407, t2 1222aQ): a wall flat to `x = 19.5` and, past a `C1` knot line there,
+/// `y = a s^2 (1 - s / 0.75)`, `s = x - 19.5`: at the line its curvature is `2 a`, hollow
+/// toward the ball. The knot stands at `1e6` and `x` runs 1000 to one in `u`, so the run's end,
+/// half a unit past the line, is `5e-4` past it in `u`, inside the margin a foot is looked for
+/// near a knot by (`1e-9 (1 + |k|)`, `1e-3`). A ball of radius 1.4 to 1.6 does not fit the hollow
+/// of radius 0.5 (`a = 1`) and does fit one of radius 5 (`a = 0.1`) and the flat wall: the
+/// piece past the line is judged however near the feet end to it.
+#[test]
+fn a_hollow_just_past_a_far_off_knot_is_judged() {
+    let k = 1.0e6;
+    let (lo, hi) = (k - 0.0195, k + 0.01);
+    let along = [lo, lo, lo, lo, k, k, hi, hi, hi, hi];
+    let round = |a: f64| {
+        // the second piece's Bezier heights over `s` from 0 to 10
+        let high = [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            a * 100.0 / 3.0,
+            a * (100.0 - 1000.0 / 0.75),
+        ];
+        let x = [0.0, 6.5, 13.0, 19.5 + 10.0 / 3.0, 19.5 + 20.0 / 3.0, 29.5];
+        let points: Vec<[f64; 3]> = x
+            .iter()
+            .zip(high)
+            .flat_map(|(&x, y)| [[x, y, 0.0], [x, y, 10.0]])
+            .collect();
+        let wall = standing_wall(3, &along, &[0.0, 0.0, 10.0, 10.0], &points);
+        wall_law_round(wall, Point2::new(lo + 0.01, 1.5), [1.4, 1.6])
+    };
+    let stop = Stop::new();
+    for a in [0.0, 0.1] {
+        assert_eq!(
+            round(a).balls_fold(run(0.0, 20.0), &stop).unwrap(),
+            None,
+            "{a}"
+        );
+    }
+    let got = round(1.0).balls_fold(run(0.0, 20.0), &stop).unwrap();
+    assert!(got.is_some_and(|r| (1.4..=1.6).contains(&r)), "{got:?}");
+}
+
+/// Two knot lines `4e-4` apart at `1e6`, both within the margin a foot is looked for near a
+/// knot by, on a flat wall: each span is judged across the line its feet reach.
+#[test]
+fn two_knot_lines_nearer_than_the_margin_are_no_fold() {
+    let k = 1.0e6;
+    let along = [k - 0.01, k - 0.01, k, k + 4e-4, k + 0.02, k + 0.02];
+    let points: Vec<[f64; 3]> = [0.0, 10.0, 10.4, 30.0]
+        .iter()
+        .flat_map(|&x| [[x, 0.0, 0.0], [x, 0.0, 10.0]])
+        .collect();
+    let wall = standing_wall(1, &along, &[0.0, 0.0, 10.0, 10.0], &points);
+    let b = wall_law_round(wall, Point2::new(k, 2.5), [2.0, 3.0]);
+    assert_eq!(b.balls_fold(run(0.0, 20.0), &Stop::new()).unwrap(), None);
+}
+
+/// Truth row (PF6407, t2 1222aQ): two flat walls meeting on a full knot at 0.75 degrees, less
+/// than the surface check calls a crease. A ball of radius 2.5 has two centres off the line,
+/// 0.033 apart: hollow, it cannot stand in the corner; proud, it rolls on it. Neither is a round
+/// of the two walls alone, so neither is clear. With no angle the line is no fold.
+#[test]
+fn a_wall_bent_less_than_a_degree_at_a_knot_is_not_clear() {
+    let slope = fmath::tan(0.75_f64.to_radians());
+    let stop = Stop::new();
+    for (bend, clear) in [(0.0, true), (slope, false), (-slope, false)] {
+        let points: Vec<[f64; 3]> = [(0.0, 0.0), (10.0, 0.0), (30.0, 20.0 * bend)]
+            .iter()
+            .flat_map(|&(x, y)| [[x, y, 0.0], [x, y, 10.0]])
+            .collect();
+        let along = [0.0, 0.0, 10.0, 30.0, 30.0];
+        let wall = standing_wall(1, &along, &[0.0, 0.0, 10.0, 10.0], &points);
+        let b = wall_law_round(wall, Point2::new(10.0, 2.5), [2.0, 3.0]);
+        let got = b.balls_fold(run(0.0, 20.0), &stop).unwrap();
+        assert_eq!(got.is_none(), clear, "{bend}: {got:?}");
+    }
+}
+
+/// Truth row (PF6407, t2 1222aQ): a wall with a knot line each way, `x = 10` and `z = 2.5`, the
+/// ball's foot crossing both at one station (its height is the radius, 2 to 3 over the run).
+/// Flat, it is clear; with the part past `x = 10` turned by 0.75 degrees from `z = 2.5` up (less
+/// below), the feet cross the corner onto a turned wall, and it is not.
+#[test]
+fn a_bend_met_at_a_corner_of_two_knot_lines_is_not_clear() {
+    let slope = fmath::tan(0.75_f64.to_radians());
+    let stop = Stop::new();
+    for (bend, clear) in [(0.0, true), (slope, false), (-slope, false)] {
+        let y = 10.5 * bend;
+        let points = [
+            [0.0, 0.0, -10.0],
+            [0.0, 0.0, 2.5],
+            [0.0, 0.0, 5.0],
+            [10.0, 0.0, -10.0],
+            [10.0, 0.0, 2.5],
+            [10.0, 0.0, 5.0],
+            [20.5, 0.0, -10.0],
+            [20.5, y, 2.5],
+            [20.5, y, 5.0],
+        ];
+        let along = [0.0, 0.0, 10.0, 20.5, 20.5];
+        let wall = standing_wall(1, &along, &[-10.0, -10.0, 2.5, 5.0, 5.0], &points);
+        let b = wall_law_round(wall, Point2::new(10.0, 2.5), [2.0, 3.0]);
+        let got = b.balls_fold(run(0.0, 20.0), &stop).unwrap();
+        assert_eq!(got.is_none(), clear, "{bend}: {got:?}");
+    }
+}
+
+/// The bound on the unit normals across a knot line ([`super::lines::normals_apart`]): two
+/// quarters of a cylinder's rational twin agree to rounding over the wall's whole height, also
+/// on knots moved to `1e6` and off the origin by as much; two flats at 0.75 degrees stand
+/// `2 sin(0.375 degrees)` apart, enclosed from above to 0.01 %; a simple knot of a degree 2
+/// direction joins by construction.
+#[test]
+fn the_normals_across_a_knot_line_are_enclosed() {
+    use super::lines::normals_apart;
+    use core::f64::consts::PI;
+    let along = Ivl::new(0.0, 10.0);
+    for (o, tol) in [(Point3::ORIGIN, 1e-13), (Point3::new(1e6, -1e6, 0.0), 1e-8)] {
+        let cylinder =
+            Cylinder::new(frame(o, Vec3::new(0.0, 0.0, 1.0)), mm(10.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 10.0 * PI, 10.0).unwrap();
+        let twin = Surface::Cylinder(cylinder).to_nurbs(&over).unwrap();
+        let k = twin
+            .knot_vector(ParamAxis::U)
+            .breakpoints()
+            .map(|(k, _)| k)
+            .find(|&k| k > 0.0 && k < 10.0 * PI)
+            .unwrap();
+        let apart = normals_apart(&twin, ParamAxis::U, k, along, None).unwrap();
+        assert!(apart <= tol, "{apart:e}");
+    }
+    let slope = fmath::tan(0.75_f64.to_radians());
+    let bent = |k: f64| {
+        let points: Vec<[f64; 3]> = [(0.0, 0.0), (10.0, 0.0), (30.0, 20.0 * slope)]
+            .iter()
+            .flat_map(|&(x, y)| [[x, y, 0.0], [x, y, 10.0]])
+            .collect();
+        let knots = [k - 1.0, k - 1.0, k, k + 0.25, k + 0.25];
+        standing_wall(1, &knots, &[0.0, 0.0, 10.0, 10.0], &points)
+    };
+    let want = 2.0 * fmath::sin(0.375_f64.to_radians());
+    for k in [0.0, 1.0e6] {
+        let Surface::Nurbs(n) = bent(k) else {
+            unreachable!("a NURBS wall")
+        };
+        let apart = normals_apart(&n, ParamAxis::U, k, along, None).unwrap();
+        // the bound's `sqrt 2` for `1 / cos(a / 2)`
+        let most = want * core::f64::consts::SQRT_2 * 1.0001;
+        assert!(want <= apart && apart <= most, "{apart}");
+    }
+    let points: Vec<[f64; 3]> = [(0.0, 0.0), (5.0, 0.0), (15.0, 0.0), (20.0, 4.0)]
+        .iter()
+        .flat_map(|&(x, y)| [[x, y, 0.0], [x, y, 10.0]])
+        .collect();
+    let knots = [0.0, 0.0, 0.0, 10.0, 20.0, 20.0, 20.0];
+    let Surface::Nurbs(n) = standing_wall(2, &knots, &[0.0, 0.0, 10.0, 10.0], &points) else {
+        unreachable!("a NURBS wall")
+    };
+    assert_eq!(
+        normals_apart(&n, ParamAxis::U, 10.0, along, None),
+        Some(0.0)
+    );
+}
+
+/// Truth row (PF6407, t2 1222aQ): a touch circle at a spine's knot where the spine starts to
+/// bend is its own side's. The spine is `x = t` to 10 and `y = 0.04 (t - 10)^2` past it, the
+/// supports `z = 0` and `y = 0`, the radius 2.5 there and growing by `r' = 0.05`. The centre's
+/// tangent is `(1 - 0.08 r, r', r')` above the knot (the station's plane turns at 0.08) and
+/// `(1, r', r')` below. The same spine run backwards gives each circle from the other side, so a
+/// round ending at its high parameter reads it from below and one starting there from above.
+#[test]
+fn a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides() {
+    let points = [
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        [20.0, 4.0, 0.0],
+    ];
+    let blend = |backwards: bool| {
+        let (mut p, mut law) = (points.to_vec(), vec![2.0, 3.0]);
+        if backwards {
+            p.reverse();
+            law.reverse();
+        }
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 10.0, 20.0, 20.0, 20.0]).unwrap();
+        let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, p, None).unwrap()));
+        let law = Law::new(Measure::Radius, LawRound::RollingBall, &law, 0.0, 0.05).unwrap();
+        let on =
+            |z: Vec3| Support::new(Arc::new(plane(Point3::ORIGIN, z)), Side::Front, edge_rail());
+        Blend::new(
+            [on(Vec3::new(0.0, 0.0, 1.0)), on(Vec3::new(0.0, 1.0, 0.0))],
+            spine,
+            Size::Law(law),
+            Section::Circle,
+        )
+        .unwrap()
+    };
+    let (r, dr) = (2.5, 0.05);
+    let want = |along: f64| {
+        let d = Vec3::new(along, dr, dr);
+        // from the centre to the foot on `z = 0`
+        let m = Vec3::new(0.0, 0.0, -r);
+        let off = d * (m.dot(d) / d.dot(d));
+        (Point3::new(10.0, r, r) + off, (m - off).length())
+    };
+    let (straight, bending) = (want(1.0), want(1.0 - 0.08 * r));
+    assert!((straight.0 - bending.0).length() > 0.02);
+    for (backwards, side, (centre, radius)) in [
+        (false, Approach::Below, straight),
+        (false, Approach::Above, bending),
+        (true, Approach::Above, straight),
+        (true, Approach::Below, bending),
+    ] {
+        let b = blend(backwards);
+        let st = super::station::solve(&b, 10.0).unwrap();
+        let (c, got) = b.section_circle(&st, side).unwrap();
+        assert!(
+            (c - centre).length() <= 1e-9,
+            "{backwards} {side:?}: {c:?} vs {centre:?}"
+        );
+        assert!(
+            (got - radius).abs() <= 1e-9,
+            "{backwards} {side:?}: {got} vs {radius}"
+        );
     }
 }
 
