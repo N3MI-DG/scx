@@ -41,10 +41,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Hull1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, hypot, sin_cos};
+use scx_num::frame::Sense;
 use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Alignment, Point3, Vec3};
 
 use crate::profiles::{ProfilesError, find_profiles};
 use crate::region::Region;
@@ -692,6 +693,29 @@ pub struct Arc3 {
 }
 
 impl Arc3 {
+    /// Whether a polyline from `first` to `last` runs from the arc's start to its end, each
+    /// within `tol` (SolidCraft's `arc_plane::samples_span_arc`).
+    #[must_use]
+    pub fn spans(&self, first: Point3, last: Point3, tol: f64) -> bool {
+        first.distance(self.start) <= tol && last.distance(self.end) <= tol
+    }
+
+    /// Which way the arc runs in the plane through `on` with unit normal `n`, seen from the
+    /// side `n` points to, when it lies in it: its centre within `tol` of the plane, its
+    /// normal within `max_angle` radians of `n` either way, and its radius finite and longer
+    /// than `tol`. `None` when it does not (SolidCraft's `arc_plane::arc_sense_in_plane`, whose
+    /// `reversed` is [`Sense::Reversed`]).
+    #[must_use]
+    pub fn sense_in_plane(&self, on: Point3, n: Vec3, tol: f64, max_angle: f64) -> Option<Sense> {
+        let fits =
+            self.radius.is_finite() && self.radius > tol && (self.centre - on).dot(n).abs() <= tol;
+        match self.normal.alignment(n, max_angle) {
+            Alignment::Same if fits => Some(Sense::Forward),
+            Alignment::Opposite if fits => Some(Sense::Reversed),
+            _ => None,
+        }
+    }
+
     /// The sweep from `start` to `end` counter-clockwise about the normal, in `(0, 2π]`.
     #[must_use]
     pub fn sweep(&self) -> f64 {
