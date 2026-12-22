@@ -8,7 +8,8 @@
 //! # The proof
 //!
 //! The round is a [`Blend`] of a circular section and a constant radius `r`, one of its supports
-//! the very cone the other face lies on, its ball on the cone's inner side. Each point of its
+//! the very cone the other face lies on (the surface the ball rolls on, not one it stands for),
+//! its ball on the cone's inner side. Each point of its
 //! surface lies on the ball of radius `r` about a centre `c` standing `r` off the cone at the
 //! rail's point `f` there ([`Blend`]'s definition of a station). Write `h` for the distance
 //! inside the cone's surface, of the nappe `f` is on, `a` for the cone's half-angle and `R` for
@@ -190,9 +191,13 @@ pub(crate) fn rail_row(cone: &Cone, round: &Surface) -> Option<f64> {
 
 /// Where `s` is `cone` with the ball on its inner side, read at the rail's `t`: how far the two
 /// cones may stand apart over `net`.
+///
+/// The support's own surface only, not the cone it may stand for ([`Support::analytic`]): the ball
+/// is tangent to the surface it rolls on, and the rail is in that surface's parameters. A stand-in
+/// is proved within a distance and to the same side, which bounds neither the angle at the foot
+/// nor where the cone's parameters are.
 fn stands_inside(cone: &Cone, s: &Support, t: f64, net: &NurbsSurface<3>) -> Option<f64> {
-    let ((Surface::Cone(of), _) | (_, Some(Surface::Cone(of)))) = (s.surface(), s.analytic())
-    else {
+    let Surface::Cone(of) = s.surface() else {
         return None;
     };
     let between = apart(cone, of, net)?;
