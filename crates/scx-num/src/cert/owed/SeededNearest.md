@@ -9,13 +9,15 @@ nearer end), and beside that pair the points at which the two features face each
 their axes and centres (`contact/sampled/facing.rs`, the pin's #33138 `settle_from_cores` with
 `cad-geom/src/facing.rs`: closed forms against a plane and between two cylinders, at most 32
 rounds from a core otherwise), since projections between features nearly side by side hardly turn
-towards their nearest pair; a face point off its face is dropped. The nearest kept pair is the
-witness and its distance the answer. A minimum no seed leads to is missed, and a settle may stop
-at a pair only locally nearest. At or near a contact the projections also converge slowly, by
-about the gap over the radius a round and slower than any fixed ratio where the features touch, so
-where no facing pair exists (two free-form faces, two cones, some of a free-form face with a
-stored one) the 400 rounds end short of the nearest pair and `d` reads too far: a `d` above 0 does
-not show that the bodies are clear of each other (row PF6726, a joint search over both faces). The
+towards their nearest pair; a face point off its face is dropped. A pair with a free-form face or
+a cone is searched instead by moving both its points at once (`contact/sampled/joint.rs`, row
+PF6726, no pin method: the pin's rounds read too far there): half the squared distance is
+minimised over both features' parameters by damped Newton steps, at most 128 of them, from the
+seed and, between two faces, from the middles of at most 128 pairs of their spans, the nearest
+boxes first. The nearest kept pair is the witness and its distance the answer. A minimum no seed
+or span's middle leads to is missed, a search may stop at a pair only locally nearest, and an edge
+fitted to its faces has the rounds alone: a `d` above 0 does not show that the bodies are clear of
+each other. The
 bracket is `[0, d]`: the witness's points are boundary points, so `d` bounds the gap above;
 nothing is proved below it.
 Arms prove+sample: `scx_bodyq::faces_contact`'s certified best-first search is the Prove arm
