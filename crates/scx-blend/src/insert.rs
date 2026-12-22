@@ -601,9 +601,10 @@ pub enum InsertError {
         vertex: VertexId,
         /// The concave edge the convex round runs beside.
         edge: EdgeId,
-        /// The side with no normal, or no foot of the ball's centre, there.
+        /// The side with no normal, or no foot of the ball's centre, there, or one the ball all but
+        /// touches so far along the run that whether it clears it is not settled.
         side: FaceId,
-        /// Why the foot was not found; `None` where the side has no normal there.
+        /// Why the foot was not found; `None` otherwise.
         cause: Option<SurfaceError>,
     },
     /// The round between two plane faces that only touch at a vertex of the chain was not cut
