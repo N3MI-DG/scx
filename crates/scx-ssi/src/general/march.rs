@@ -1109,8 +1109,9 @@ fn on_share<T>(
     let cap = share.min(budget.remaining());
     let mut own = Budget::new(cap);
     let got = work(&mut own);
-    let spent = own.used().min(cap);
-    budget.charge(spent)?;
+    // A charge that failed on what the caller had left has failed on the caller's budget too.
+    let spent = own.used().min(share);
+    budget.record(spent);
     match got {
         Err(SsiError::Budget(_)) if cap == share => Ok((None, spent)),
         other => other.map(|g| (g, spent)),

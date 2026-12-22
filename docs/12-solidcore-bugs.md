@@ -6234,3 +6234,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481): `ContinuesInto` at R 14.2 (round 0.2 to 2, chamfer 0.1 to 1.5), `BlendFailed` at R 14.5 (round 1.15 up, chamfer 0.6 up) and R 15 chamfer 2. At the size that leaves a point of each edge (R 15 round 2.5) it builds. The body less the six circles' turned sections, by its Booleans: 7720.732413355 at R 14.2 round 1.5.
 - scx (PF6404): builds the round from 1 and the chamfer from 0.1 at R 14.2, and the R 14.5 and R 15 sizes; it still refuses R 14.2 round 0.2 to 0.75, but for 0.3 under Sample (PF6453). Row: PF6404 (scx's own refusal, fixed). Evidence: crates/scx-blend/tests/arcs_used_up.rs.
 - Seen: pin 784a872481.
+### `chamfer-offset-grazing-ball-recess-refused`
+
+**solidcore refuses two thin bands of a chamfer's inward offset where it grazes the rim of a ball recess. scx builds the closed form in both.**
+- Input: block 21 x 23.5 x 20 at (-10.5, -11.75, -10) less the ball of radius 3 at (8, 7, -2), the vertical edge at (10.5, 11.75) chamfered 1, then the chamfer face offset by `d`. The moved plane reaches the recess circle on x = 10.5 at `d` = -1.4790465.
+- Truth: the block less the corner prism (legs `1 - d√2`, height 20) less the ball's part inside, whose two caps are disjoint above that `d`: 9663.576831 at -1.479036, 9663.493596 at -1.48.
+- solidcore (pin 784a872481, fixes on, offset_faces): refuses `d` = -1.479036, 1e-5 short of the rim (`Unsound`, 2 check failures), and `d` = -1.48, 1e-3 past it (`LoopsCross { crossing: Unmerged }`). It builds -1.43, -1.478946, -1.479146, -1.485 and beyond at the truth.
+- scx (row PF6377): builds both, Full clean, at the truth. Before PF6377 `scx_offset::direct` left the chamfer whole through the ball from about -1.4194 to the rim (`FacesCross`), and `offset_faces` refused there.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/recess_breakthrough.rs. Seen: pin 784a872481.

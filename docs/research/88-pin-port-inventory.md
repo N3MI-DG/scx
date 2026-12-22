@@ -144279,7 +144279,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - **Now:** at a corner whose control point both nets hold twice (`corner::rests_at`, exact, so the same wherever the body
   lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks.
 - **A stop:** one pair of faces spends at most `PAIR_WORK` (2^24) units, whatever the check's budget. Past it the pair is
-  `Why::Exhausted`, its faces named, and the other pairs are checked.
+  `Why::Ceiling` (row PF6377; `Why::Exhausted` before it), its faces named, and the other pairs are checked.
 - Pin: none to compare; its check asks no pair of faces.
 - Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
 - sampled: none. retries: none. slow-downs: none found.
@@ -144596,3 +144596,67 @@ The pin builds one of them (radius 1000, 0.05 rad, `e = 4.5e-4`: 725.39919, the 
 
 Tests: `sweep.rs` `a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name`. Sampled: none. Retries: none.
 Slow-downs: none.
+
+## PF6377 as built (12-22, area-lab-offset-recess-8a): a move that breaks through a face behind it
+
+- Case: a block 21 x 23.5 x 20 less a ball that opens through a side wall, the edge beside it chamfered, the chamfer
+  face then moved in by a direct edit. The local edit keeps the topology it is given, so from the point where the moved
+  plane reaches the ball behind the wall (about -1.4194) to the rim it left the chamfer whole through the ball: a body
+  with `FacesCross` under Full. `offset_faces` refused there.
+- Route, the pin's order (`detect_breakthrough` on the built offset): the local edit is made; a level move into the
+  material is read for a moved face passing through a face it shared no edge with (`breakthrough::read`); then one of two
+  routes. A crossing is opened by winding number (`breakthrough::opened`, PF4854's route, the made body set aside).
+  Everything else goes to a gate on what the edit changed (`join::gate_since`, the pin's `refuse_unsound`), whose refusal
+  is final. No refusal starts another construction. `offset_faces` and the direct edit read by the same function.
+- Why the made body is read and not the input: whether the two faces cross depends on where the moved face ends, which
+  its neighbours, run to the new plane, decide. That is the local edit itself. No proof that no test of the input
+  could do it, only that it would work out the same trims.
+- Walls brought to touch (a grown pocket's side on the moved side) are refused as `WallsTouch`, as before, and not opened.
+- What the gate cannot settle is owed, not refused: the body stands with `Owed::EditPairs` and its typed warning, under
+  Prove too. The pin's gate samples.
+- The caller's work limit is not such a pair: a search it cut short ends the edit as `Exhausted`, in the reading and in the
+  gate alike (`join::crossings`), before anything is chosen, owed or searched again (docs/01, "Budget and `Stop`"). So does
+  the deletion on the winding route, whose exhaustion or stop read as a pocket that cannot be filled. `scx_check` now says
+  which limit left a pair open. `Why::Exhausted` is the caller's: a charge failed on the pair's share of the budget, or on
+  the part of it a band's optional finer proof has. It then holds for every way the pair is left open, a refusal by the
+  intersector for a band that was not proved and a tied fold among them. `Why::Ceiling`, new, is a search's own limit
+  (`PAIR_WORK`, the 2^24 units one pair may spend; 65,536 pieces; a solve's branches). More budget settles the first and
+  not the second. A pair's grant is its fair share of the caller's budget or `PAIR_WORK`, the less, and `cross::Grant` keeps
+  which: a charge failed on it, or on a finer proof's part of it, is named by that. So an edit with no work limit whose pair
+  reaches 2^24 owes the pair and is not refused as out of budget. A refusal with no charge failed
+  stays what it was, and is owed. Every check that reads pairs of faces reports by it.
+- What a proof spends is charged to the pair whether it succeeds or not: a band's finer counts are capped by what the
+  counts before them left of the pair's budget, and the plane crease's proof, whose misses were free, is charged for them
+  (up to 4,096 units a pair).
+- Corners first (`polygons`): a face with straight edges lies in the hull of its corners. A convex solid of plane faces is
+  passed from its corners alone, and in any other body a pair with one face wholly on one side of the other's plane, and a
+  convex loop of lines, are passed without the search. The convex reading takes two faces that share one side, one corner
+  or nothing, and leaves any other body to the search. Bodies and loops of up to 64 corners; it changes the cost only.
+- Sweep of six ball placements, chamfers 1 and 2.5, both modes, 2,228 edits, on the slice's first form (area-offset-recess-5a,
+  before the work limit was kept and the convex reading narrowed; not run again): the 16 that built a
+  body failing Full are clean at the truth and no other outcome changed. All 1,464 bodies built are within 2e-14 of
+  the truth. 764 are refused, all of them on main too; the pin was not asked those.
+- Cost, on that same first form, not measured again: op only, instructions:u on one P-core, best of 3 (scx: dev profile, debug assertions off; pin: release, single
+  run, the first op of its process):
+
+| Case | main Sample | Sample | main Prove | Prove | pin |
+|---|---|---|---|---|---|
+| box, top +1 | 0.49M | 0.49M | 0.49M | 0.49M | 663M |
+| plain bevel -0.3 | 0.886M | 0.902M | 0.857M | 0.874M | 362M |
+| 16 holes, top +1 | 3.77M | 3.77M | 3.77M | 3.77M | 11,876M |
+| 16 holes, side +1 | 0.83M | 0.83M | 0.83M | 0.83M | 3,438M |
+| 16 holes, one bore -0.2 | 3.51M | 6.49M | 2.49M | 4.97M | 2,904M |
+| recess, short of it | 1.25M | 1.94M | 1.20M | 1.83M | 753M |
+| recess, breakthrough | 1.24M | 83.8M | 1.17M | 79.0M | 1,232M |
+| undercut slot, breakthrough | 1.18M | 79.3M | 1.12M | 74.8M | 565M |
+
+- Main's two breakthrough figures buy only the local edit; for the recess that is the body that fails Full.
+- Tests: `scx-offset/tests/recess_breakthrough.rs` (closed forms, both proofs), `polygons` and `direct` unit tests
+  (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work). Budget sweeps in both
+  modes: a breakthrough, a clear edit beside the ball, and a touch at the allowance, which owes `EditPairs` at any limit
+  that fits its search. On the band's own path: a lifted pair that loses its band to the budget
+  (`scx-make` `a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused`, with the pair's cap set below and above
+  the caller's share), a first count that leaves less than
+  the finer share and a local ceiling with budget left (`scx-check` `the_finer_counts_spend_no_more_than_the_first_left`).
+- sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
+  recess 1.55x, the breakthroughs 68x of main; all below the pin).
