@@ -254,6 +254,7 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
                 wires: done.wires,
                 spans: done.spans,
                 held: done.held,
+                limited: None,
             },
         },
     })

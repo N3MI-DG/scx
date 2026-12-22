@@ -241,6 +241,7 @@ pub(super) fn guided(
                 wires: done.wires,
                 spans: done.spans,
                 held: done.held,
+                limited: None,
             },
         },
     })

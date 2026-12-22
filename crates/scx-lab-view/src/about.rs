@@ -374,7 +374,12 @@ pub fn node_label(case: &Case, i: usize) -> String {
                     num(l.strength[1])
                 )
             };
-            format!("loft {} to {}{ends}", profile_about(a), profile_about(b))
+            let swell = if l.limited { ", swell limited" } else { "" };
+            format!(
+                "loft {} to {}{ends}{swell}",
+                profile_about(a),
+                profile_about(b)
+            )
         }
         Some(Node::Swept(s)) => {
             use scx_lab::swept::Path;

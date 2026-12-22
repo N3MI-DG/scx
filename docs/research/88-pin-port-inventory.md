@@ -142854,3 +142854,25 @@ strip tried was 50 body sizes long, and halved while it folded.
   are the same (compared on those boxes, on chains and on 2,000 random sets).
 - test `a_sheet_given_closed_with_a_wire_or_a_lone_vertex_is_not_filled`: such a sheet is left void by `Want::Closed`
   with its wire or vertex, and refused by `Want::Solid` (`SolidOperand`).
+
+## PF6128 as built (12-22): a loft's swell can be limited
+
+Ruled by Brett (D99): a loft with end angles keeps the pin's shape by default, and a user can limit how far it swells.
+`Loft::with_limited_swell` (`Swell::Limited`; default `Swell::AsAsked`).
+
+- **Not a port.** The pin has no such rule. The default is the pin's law, its code path unchanged.
+- **Law** (`loft/leave/near.rs`, module doc): `E = P + K t (1 - t) F`, `P` the loft as asked, `F` the free one, both
+  homogeneous. One `K >= 0`, the least a coefficientwise proof takes for `|E - F| <= D` at the same parameters; `K = 0`
+  returns `P`, bit for bit. `D` is a third of the longest first-to-last control point displacement of the free loft,
+  times the larger strength (at least 1). The end's points and derivatives, and every section between, are `P`'s.
+- **What the result says.** `LoftCertificate::limited`: `None` unless the option is set and an end has an active leave
+  (not the free loft's angle 0 and strength 1); else the distance from the free loft proved (`within`, not the reach) and whether the walls were drawn back.
+- **Where.** `loft` and `loft_uncapped`. A lofted sheet (`loft_sheet_with_ends`, `loft_capped`) takes no `Loft`, so it has
+  no limit. The other lofts that take a `Loft` refuse a leave, so they have nothing to limit.
+- **One `K` for the whole wall:** one narrow corner flattens its ordinary neighbours. A `K` that varies round the section
+  is another law, not built.
+- **Refusals.** At sag 4.13 and 4.14 the limited loft is refused as the default is. Those are examples: regularity is
+  checked on the walls chosen, so neither option's successes are shown to include the other's.
+- `stop` is asked before each cell of the coefficient and rounding passes.
+- **Measured against the pin** and the volumes: `bug:loft-swells-at-a-narrow-corner`.
+- sampled: none. retries: none.

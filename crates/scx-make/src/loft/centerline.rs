@@ -450,6 +450,7 @@ fn skin_along(
             wires: wires.len(),
             spans: Vec::new(),
             held: Vec::new(),
+            limited: None,
         },
     })
 }

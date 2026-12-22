@@ -36,7 +36,8 @@
 //!   junction circles). Each edge is read at its ends and seven parameters between, and all
 //!   nine readings must pass; a crossing between two readings is not seen, so the case must
 //!   keep its edges separated by the plane;
-//! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1] }])`,
+//! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1],
+//!   limit_swell: true }])`,
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
 //!   ([`crate::loft`], PF6126);
@@ -166,9 +167,9 @@ fn finite(x: f64, what: &str) -> Fallible<f64> {
     }
 }
 
-/// A loft's ends from its options map (`#{ leave: [a0, a1], strength: [s0, s1] }`, either key
-/// left out for its default: no angle, strength 1; `()` for an end's angle 0), any other key
-/// refused.
+/// A loft's ends and swell from its options map (`#{ leave: [a0, a1], strength: [s0, s1],
+/// limit_swell: true }`, any key left out for its default: no angle, strength 1, `false`; `()` for
+/// an end's angle 0), any other key refused.
 fn loft_of(
     at: [Place; 2],
     profiles: [crate::taper::Profile; 2],
@@ -176,7 +177,7 @@ fn loft_of(
 ) -> Fallible<crate::loft::Loft> {
     if let Some(k) = how
         .keys()
-        .find(|k| !["leave", "strength"].contains(&k.as_str()))
+        .find(|k| !["leave", "strength", "limit_swell"].contains(&k.as_str()))
     {
         return fail(format!("loft: unknown option {k}"));
     }
@@ -201,11 +202,17 @@ fn loft_of(
             _ => fail(format!("loft {key}: not [first, last]")),
         }
     };
+    let limited = match how.get("limit_swell").map(Dynamic::as_bool) {
+        None => false,
+        Some(Ok(on)) => on,
+        Some(Err(_)) => return fail("loft limit_swell: not true or false".to_string()),
+    };
     Ok(crate::loft::Loft {
         at,
         profiles,
         leave: pair("leave", 0.0)?,
         strength: pair("strength", 1.0)?,
+        limited,
     })
 }
 

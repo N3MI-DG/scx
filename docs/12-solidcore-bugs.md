@@ -303,6 +303,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Suspected**
 
+- [`loft-swells-at-a-narrow-corner`](#loft-swells-at-a-narrow-corner): a loft with an end angle swells far outside its sections where a section has a very narrow corner, on solidcore and scx alike.
 - [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle, on solidcore and scx alike.
 - [`round-refused-just-before-two-rounds-meet`](#round-refused-just-before-two-rounds-meet): two rounds of one blend that nearly meet across a thin band are refused while the band is still wider than the resolution.
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
@@ -2865,6 +2866,27 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
 
+### `loft-swells-at-a-narrow-corner`
+
+**A loft with an end angle swells far outside its sections where a section has a very narrow corner.** A user expects a body near the drawn sections. scx does the same by default, on purpose (ruled by Brett, 12-22, D99, row PF6128: keep today's shape), and has an option that limits the swell.
+
+- Input: a 20 x 20 square whose sides are concave arcs, `sag` deep at their middles, at z 0, lofted to a circle of radius 5 at z 20, leaving at 15 degrees and arriving at 30, strength 1 (case lab `concave_square_loft`, `split` off). The square reaches 10 along x and y; its corners close as `sag` nears 10 (sqrt 2 - 1) = 4.1421.
+- Why: both walls at a corner leave at the asked angle, so the corner's edge leaves along the one line both hold, `1 / sin(half the corner's angle)` long in the section's plane. That length has no bound as the corner closes, and the cubic between the sections follows it.
+- Truth: none settled. The walls do leave at the asked angle; no rule says how far the loft may stand from its sections. The figures below are the closed form of this loft (two cubic skins from the sections' own control points), integrated apart from both kernels, and both kernels meet it.
+- solidcore and scx by default, and scx with `Loft::with_limited_swell` (volumes in mm^3, reach the farthest an edge goes along x or y, in mm):
+
+  | sag | corner | solidcore | scx default | reach | scx limited | reach |
+  |---|---|---|---|---|---|---|
+  | 2 | 44.8 deg | 5278.116014 | 5278.116014 | 10.22 | 5278.116014 (the same loft) | 10.22 |
+  | 4 | 2.8 deg | 21135.135311 | 21135.135311 | 30.61 | 5279.921829 | 14.17 |
+  | 4.11 | 0.63 deg | 200307.767504 | 200307.767504 | 107.08 | 4897.315058 | 14.66 |
+  | 4.125 | 0.34 deg | `Refused` | 625222.580381 | 193.60 | 4786.683411 | 14.74 |
+  | 4.13, 4.135, 4.14 | 0.24 to 0.04 deg | `Refused` | refused, `loft_end_along_side` | | the same refusal | |
+
+- The reach columns are measured on the bodies. What the limit proves is another figure: every point of the walls is within 7.33 mm (a third of the corner's way to the circle) of the free loft's point at the same parameters.
+- The limit draws the whole wall in by one amount, so one very narrow corner flattens the ordinary corners beside it too. That is why it is an option and not the default.
+- Row: PF6128. Seen: pin 784a872481. Evidence: `scx-make/tests/loft_leave.rs::a_limited_swell_keeps_a_near_cusp_loft_near_its_sections`, `a_limited_swell_is_refused_along_a_side_as_the_default_is`.
+
 ### `loft-changes-at-a-smooth-split`
 
 **A smooth vertex in the middle of a section's side changes a loft, though it does not change the section.** A user may not expect it: a sketch line that touches an arc at its middle cuts the arc in two, and turning that line into a construction line changes the solid. scx does the same, on purpose (ruled by Brett, 12-21, row PF6127: keep the pin's answer).
@@ -2881,7 +2903,7 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
   | 3 | 4785.556802 / 4785.340991 | 5416.284768 | -12% |
   | 4 | 6703.821065 | 21135.135311 | -68% |
 
-  At sag 4 the square's corners are 2.8 degrees, and the corner's leave (row PF6128) adds to the difference.
+  At sag 4 the square's corners are 2.8 degrees, and the corner's leave (`bug:loft-swells-at-a-narrow-corner`) adds to the difference.
 - Cause: two parts. The skin blends the sections' rational control rows, so cutting an arc in two changes the weights and which points of the two sections are joined (this alone moves the free loft). Then `skin_ends.rs` `skin_leaving` turns the free skin's derivative control point by control point, each about the section's tangent at that point's own parameter. The cut adds control points and a knot, so other coefficients are turned about other tangents. scx's `loft/leave.rs` is its port.
 - Row: PF6390 (tier X) is the later design: an incidental smooth split leaves the shape alone. It has to settle the free skin as well as the leave.
 - Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does`.
