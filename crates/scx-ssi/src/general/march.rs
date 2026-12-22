@@ -4658,10 +4658,20 @@ mod rim_end_tests {
                 Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
             })
             .collect();
+        arcs_of([&floor, wall], [&ea, &eb], &seeds, rule)
+    }
+
+    /// The ends in `x` of every arc of two surfaces over `extents`, from `seeds`.
+    fn arcs_of(
+        surfaces: [&Surface; 2],
+        extents: [&Extent2d; 2],
+        seeds: &[Seed],
+        rule: Rule,
+    ) -> Result<Vec<[f64; 2]>, SsiError> {
         let got = march(
-            [&floor, wall],
-            [&ea, &eb],
-            &seeds,
+            surfaces,
+            extents,
+            seeds,
             &[],
             &[],
             &[],
@@ -4746,6 +4756,87 @@ mod rim_end_tests {
                     (x[0] - want[0]).abs() < 1e-7 && (x[1] - want[1]).abs() < 1e-7,
                     "{up} {seeds:?}: {x:?}"
                 );
+            }
+        }
+    }
+
+    /// `A(u, v) = (F(u) + sqrt 3 v, v, 0)` and `B(w, s) = (3.25 T - F(w) - sqrt 3 s, 0, s)`
+    /// over `u`, `w` in `[0, 12]`, for the coincidence `T`: two planes crossing along `x` from
+    /// 0 to `3.25 T`, with an end on the low edge of each. `F` rises from 0, unevenly as
+    /// `T (1 + u/2 - max(1 - 2u, 0)^3)`, a cubic with a simple knot at 1/2 (13 times as fast at
+    /// the edge as past the knot), or evenly to the same `7 T`.
+    fn two_planes(even: bool) -> [Surface; 2] {
+        let (ku, x) = if even {
+            (
+                KnotVector::new(1, vec![0.0, 0.0, 12.0, 12.0]).unwrap(),
+                vec![0.0, 7.0],
+            )
+        } else {
+            let ku = vec![0.0, 0.0, 0.0, 0.0, 0.5, 12.0, 12.0, 12.0, 12.0];
+            // the blossoms of `1 + u/2` at the knot triples, less `(1 - 2u)^3`'s, which is 1 at
+            // the first and 0 at every triple that holds the knot
+            let x = vec![
+                0.0,
+                1.0 + 0.25 / 3.0,
+                1.0 + 6.25 / 3.0,
+                1.0 + 12.25 / 3.0,
+                7.0,
+            ];
+            (KnotVector::new(3, ku).unwrap(), x)
+        };
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let slant = 3.0_f64.sqrt();
+        let net = |at: &dyn Fn(f64, f64) -> [f64; 3]| {
+            let points = x.iter().flat_map(|&f| [-1.0, 1.0].map(|v| at(TOL * f, v)));
+            let net = Net::new(x.len(), 2, points.collect()).unwrap();
+            let s = NurbsSurface::new(ku.clone(), kv.clone(), net, None).unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
+        [
+            net(&|f, v| [f + slant * v, v, 0.0]),
+            net(&|f, s| [3.25 * TOL - f - slant * s, 0.0, s]),
+        ]
+    }
+
+    /// Row PF6573, t2's control: a seed 1.5 and one 1.75 coincidences from the ends of a segment
+    /// 3.25 long ([`two_planes`]), each on the edges it runs to. The depth over the speed there
+    /// reads half and three quarters of a coincidence, as the curve is 13 times slower in `u` at
+    /// the edge than at the seed: the segment was taken for a grazed corner and lost. The even
+    /// planes are the same two.
+    #[test]
+    fn a_segment_longer_than_the_coincidence_is_not_a_grazed_corner() {
+        // where `x = 1.5 T` and `1.75 T` fall in `u` and in `w`, unevenly and evenly
+        let uneven = [[1.0, 1.5], [1.5, 1.0]];
+        let per = 12.0 / 7.0;
+        let evenly = [[1.5 * per, 1.75 * per], [1.75 * per, 1.5 * per]];
+        for (even, at) in [(false, uneven), (true, evenly)] {
+            let [a, b] = two_planes(even);
+            let e = Extent2d::from_bounds(0.0, -1.0, 12.0, 1.0).unwrap();
+            for flip in [false, true] {
+                let (p, q) = if flip { (&b, &a) } else { (&a, &b) };
+                for picks in [&[0][..], &[1], &[0, 1], &[1, 0]] {
+                    let seeds: Vec<Seed> = picks
+                        .iter()
+                        .map(|&i: &usize| {
+                            let mut uv = at[i].map(|u| Point2::new(u, 0.0));
+                            if flip {
+                                uv.reverse();
+                            }
+                            let x = TOL * [1.5, 1.75][i];
+                            Seed::found(Point3::new(x, 0.0, 0.0), uv, Site::Interior)
+                        })
+                        .collect();
+                    for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                        let got = arcs_of([p, q], [&e, &e], &seeds, rule);
+                        let got = got.unwrap();
+                        assert!(
+                            got.len() == 1
+                                && got[0][0].abs() < 1e-3 * TOL
+                                && (got[0][1] - 3.25 * TOL).abs() < 1e-3 * TOL,
+                            "even {even}, flip {flip}, {picks:?}, {rule:?}: {got:?}"
+                        );
+                    }
+                }
             }
         }
     }
