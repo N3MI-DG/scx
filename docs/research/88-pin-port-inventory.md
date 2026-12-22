@@ -147272,3 +147272,15 @@ is without the sampled knots' change, the fourth with it:
 | 0.5 / 0.5 | 15.37G | 17.99G | 15.07G | 8.52G | 1.77 |
 | 0.5 / 1 | 14.62G | 17.89G | 15.16G | 8.68G | 1.75 |
 | 0.5 / 0.25 | 13.60G | 19.29G | 16.34G | 48.47G, refused | - |
+
+## PF6656 and PF6158 together (12-22): either bend's corners each decide for themselves
+
+- PF6158's corner (the concave edge odd, two convex beside it) and PF6656's (the convex edge odd) are one rule in
+  `corner::saddle::rolled`: the corner takes the two passes unless its one pass is sure to be the ring torus, whatever its floor;
+  its room is read off the body the first pass built; what cannot be rolled is refused by name. PF6158's own conditions (a floor
+  that bends both ways, sides proved planes, room foretold, every corner of the plan of one kind) are gone.
+- The concave corner's builder takes either bend as the odd one, so `one_pass_rolls` does too, and holds it to the torus.
+- The rounds that go first are grouped a bend at a time. Both bends go first in one blend where corners of either kind ask for it (a
+  notch's concave upright beside a post's convex ones). A group that holds another rolled corner's pair edge is refused `Shared`: it
+  would have to go after that corner's odd round.
+- A second pass's refusal names the request's own ask (`asks_as_given`), then the asked edge its piece came from (`TraceError::on`).
