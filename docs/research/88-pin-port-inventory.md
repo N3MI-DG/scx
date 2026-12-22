@@ -143433,12 +143433,12 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
 - Whether a point is inside its face is asked only of a pair nearer than the best, as the pin does (main asked every
   round).
 - Op alone, instructions, Sample, gaps 0 / 1e-5 / 1e-2 (main, now, the pin with its own meshes' seeds): rod by rod 460M
-  / 459M / 438M, 1.8M / 7.6M / 7.6M, 17M / 252M / 243M; rod on plate 493M / 293M / 298M, 1.7M / 6.2M / 6.5M, 9M / 225M
-  / 224M; shaft in bore 462M / 441M / 437M, 1.3M / 7.6M / 7.5M, 173M / 296M / 304M; ball on plate 4.4M / 4.4M / 4.6M,
-  0.8M / 1.0M / 1.1M, 13M / 14M / 13M; ball by rod 5.2M, 0.9M / 1.2M / 1.2M, 12M / 15M / 12M; ring on plate 441M / 442M
-  / 439M, 0.7M / 2.3M / 2.3M, 33M.
-- NURBS forms of both, same units, main then now: ball on plate 27M, now 25M; ball by rod 32M-33M now; ring on plate
-  40M-41M now; shaft in bore 24M / 23M / 39M, now 22M / 22M / 38M; rod by rod 212M-221M / 215M / 214M, now 64M / 128M /
+  / 459M / 438M, 1.9M / 7.8M / 7.8M, 17M / 252M / 243M; rod on plate 493M / 293M / 298M, 1.8M / 6.5M / 6.5M, 9M / 225M
+  / 224M; shaft in bore 462M / 441M / 437M, 1.1M / 7.8M / 7.8M, 173M / 296M / 304M; ball on plate 4.4M / 4.4M / 4.6M,
+  0.9M / 1.1M / 1.1M, 13M / 14M / 13M; ball by rod 5.2M, 1.0M / 1.3M / 1.3M, 12M / 15M / 12M; ring on plate 441M / 442M
+  / 439M, 0.8M / 2.4M / 2.4M, 33M.
+- NURBS forms of both, same units, main then now: ball on plate 27M, now 25M; ball by rod 33M, now 32M-33M; ring
+  on plate 42M, now 40M-41M; shaft in bore 24M / 23M / 39M, now 22M / 22M / 38M; rod by rod 212M-221M / 215M / 214M, now 64M / 128M /
   126M; rod on plate 369M / 360M / 364M, now 32M / 126M / 124M. Main's and these are from different hosts.
 - slow-downs: up to 128 more units and 32 rounds from a core for each pair of features with one (by work: a ring beside
   a stored plate as NURBS, 6 079 to 6 362; a NURBS shaft in a stored bore, 21 724 to 34 054, the most, for nothing).
