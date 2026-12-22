@@ -152,7 +152,10 @@ fn across(s: &NurbsSurface<3>, uv: [f64; 2], along_u: bool) -> f64 {
 /// Every number of the net: its points' coordinates, then its weights.
 fn flat(s: &NurbsSurface<3>) -> Vec<f64> {
     let points = s.points().points().iter().flatten();
-    let weights = s.weights().into_iter().flat_map(|w| w.points());
+    let weights = s
+        .weights()
+        .into_iter()
+        .flat_map(scx_nurbs_surface::Net::points);
     points.chain(weights).copied().collect()
 }
 
