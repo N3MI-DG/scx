@@ -228,7 +228,7 @@ fn whole_ends(body: &Brep, own: &[Face<'_>]) -> BTreeSet<FaceId> {
                 && g.uses().all(|u| on_wall(u.edge()))
                 && g.record().is_bounded_region() == Some(true)
         })
-        .map(|g| g.id())
+        .map(Face::id)
         .collect()
 }
 
