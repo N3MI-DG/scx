@@ -729,7 +729,7 @@ point cyl_chamfer_nurbs
   param zA 8.0
   pin {"area":5665.548950761239,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.259106421538}
   expect known
-  scx {"area":5665.501094002324,"edges":10,"faces":7,"outcome":"warned","rank":3,"vertices":6,"volume":25105.182834922853}
+  scx {"area":5665.501071706128,"edges":10,"faces":7,"outcome":"warned","rank":3,"vertices":6,"volume":25105.182834922853}
 
 point cyl_chamfer_prove
   note cyl_chamfer under Prove: option F truth 25105.411001; scx removes 0.22817 more (PF6268); target test groove_hosts.rs the_rim_chamfer_on_a_rod_is_option_f, ignored while owed.
@@ -796,7 +796,7 @@ point torus_chamfer_nurbs
   param zA 8.0
   pin {"area":13828.091119820323,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69059.6715443762}
   expect known
-  scx {"area":13828.09111562224,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69059.67155043647}
+  scx {"area":13828.091111030599,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69059.67155043647}
   twin scx PF6337 shape right=analytic
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
@@ -832,7 +832,7 @@ point rod_plane_nurbs
   param zA 8.0
   pin {"area":3759.8154050031358,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027855}
   expect known
-  scx {"area":3765.2412945196334,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.790712705915}
+  scx {"area":3765.241199057115,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.79071270591}
 
 point rod_plane_prove
   note rod_plane under Prove: D59 truth 15076.664129291 mm3 (removes 2.980607940). Known on PF1992: scx keeps one offset, 0.854.
@@ -866,7 +866,7 @@ point rod_plane_prove_nurbs
   param zA 8.0
   pin {"area":3759.8154076281585,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":15076.680173027846}
   expect known
-  scx {"area":3765.2412945196334,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.790712705915}
+  scx {"area":3765.241199057115,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.79071270591}
 
 point rod_plane_5
   note rod_plane at half 5: D59 truth removes 2.799285813, 12783.454322631 mm3 (wrap_truth.py NOCLIP=1). Known on PF1992: scx keeps one offset at the narrowest wedge, 2.370.
@@ -900,7 +900,7 @@ point rod_plane_5_nurbs
   param zA 8.0
   pin {"area":3175.5767668753565,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.454482867319}
   expect known
-  scx {"area":3176.4552157460757,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":12783.883296560087}
+  scx {"area":3176.455152752314,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":12783.883296560089}
 
 point cyl_tilt_groove
   note PF6376: the rod with its slit turned 20 degrees about z (tilt reached the torus only before). The cut is the untilted one over cos 20: 25119.156274 (tests/groove_hosts.rs), both kernels to 1e-9.

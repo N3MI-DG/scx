@@ -595,8 +595,11 @@ invalid), build a derived `truth` the pin misses (`expect truth V tol T bug SLUG
 a derivation written in the point's note, the pin's miss in docs/12; the pin's distance is
 reported, never failed, and its reaching V is reported so the entry is reviewed (one volume does not retire an entry
 that names other cases); PF6093), or a
-`known` failure owned by a row. CI's lab job checks them all; `scx-lab points adopt` records a
-fixed known failure as `match` or `ahead` and never rewrites a truth's V or T. `scx-lab-pin
+`known` point owned by an open row: a measured failure (scx refuses, its body fails the check, or is off a derived volume), or
+an open truth question (scx builds a valid body, and no derivation says yet whether it is right); its note is to say
+which, and it holds only while scx's volume is the recorded one (PF7099). CI's lab job checks them all; `scx-lab points adopt` records a
+known refusal that now builds, or a known invalid body now valid, as `match` or `ahead`. It never rewrites a truth's V or T, nor a
+known point that records a valid body: a changed one (outcome, volume, area, a measure lost) is judged by a person. `scx-lab-pin
 points twins --write` (and `points add`) writes one NURBS twin per input (mode and values), never
 for an input any truth point holds, whatever other names share it: that twin is written by hand.
 
