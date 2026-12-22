@@ -22,6 +22,7 @@
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
+//! | a NURBS curve on a flat NURBS surface whose map is affine (a plane's exact net, a flat face of a read file) | the NURBS curve of its control points through the inverse map |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
@@ -759,7 +760,13 @@ pub fn pcurve_standing(
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
         let periodic = |a: ParamAxis| seamed(s, a);
-        let pc = iso_line(c, s, periodic, points[0], over, tol).ok_or(no_form)?;
+        // an affine net has the curve's image whether or not it is an iso line, which is told
+        // first for its simpler form; a curve standing off the net's plane has neither
+        let Some(pc) = iso_line(c, s, periodic, points[0], over, tol) else {
+            let pc = on_affine_net(c, s).ok_or(no_form)?;
+            let fit = lifted(&pc, curve, surface, &ts, &points, tol).map_err(|_| no_form)?;
+            return Ok((pc, fit));
+        };
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
     }
@@ -3148,6 +3155,68 @@ fn tube_circle(
     let start = place(alpha, s, over.min(), va, v);
     let line = AngleLine2::new(va, AngleAxis::V, start, s, azimuth(axes, d, ua, u), 0.0).ok()?;
     Some(Curve2::AngleLine(line))
+}
+
+/// A NURBS curve on a net whose map is affine, `S(u, v) = O + u X + v Y` ([`affine_net`]): the
+/// NURBS curve of its control points through the inverse map, on its own knots and weights
+/// (an affine map of a B-spline is the B-spline of the mapped points). Exact for a curve in
+/// the net's plane; the caller's lifting check tells one off it.
+fn on_affine_net(c: &NurbsCurve<3>, s: &NurbsSurface<3>) -> Option<Curve2> {
+    let (o, x, y) = affine_net(s)?;
+    // the dual basis of (x, y) in their plane
+    let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+    let det = xx * yy - xy * xy;
+    if !(det > 0.0) {
+        return None;
+    }
+    let (dx, dy) = ((x * yy - y * xy) / det, (y * xx - x * xy) / det);
+    let points = c.points().iter().map(|&p| {
+        let d = Point3::from_array(p) - o;
+        [d.dot(dx), d.dot(dy)]
+    });
+    let weights = c.weights().map(<[f64]>::to_vec);
+    let n = NurbsCurve::new(c.knot_vector().clone(), points.collect(), weights).ok()?;
+    Some(Curve2::Nurbs(Arc::new(n)))
+}
+
+/// The affine map `O + u X + v Y` a clamped net without weights is (`O`, `X`, `Y`): every
+/// control point is that map's at its Greville parameters, which reproduce it exactly, to the
+/// rounding of its coordinates. `None` for any other net.
+fn affine_net(s: &NurbsSurface<3>) -> Option<(Point3, Vec3, Vec3)> {
+    if s.weights().is_some() {
+        return None;
+    }
+    let at = |axis: ParamAxis| {
+        let k = s.knot_vector(axis);
+        let p = k.degree();
+        (0..k.point_count())
+            .map(|i| Some(k.knots().get(i + 1..=i + p)?.iter().sum::<f64>() / p as f64))
+            .collect::<Option<Vec<f64>>>()
+    };
+    let (us, vs) = (at(ParamAxis::U)?, at(ParamAxis::V)?);
+    let net = s.points();
+    let point = |i: usize, j: usize| net.get(i, j).map(|&p| Point3::from_array(p));
+    let (iu, jv) = (us.len().checked_sub(1)?, vs.len().checked_sub(1)?);
+    let (u0, u1) = (*us.first()?, *us.last()?);
+    let (v0, v1) = (*vs.first()?, *vs.last()?);
+    let p00 = point(0, 0)?;
+    let x = (point(iu, 0)? - p00) / (u1 - u0);
+    let y = (point(0, jv)? - p00) / (v1 - v0);
+    let size = net
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    let slack = 64.0 * f64::EPSILON * size;
+    for (i, &u) in us.iter().enumerate() {
+        for (j, &v) in vs.iter().enumerate() {
+            let q = p00 + x * (u - u0) + y * (v - v0);
+            if !((point(i, j)? - q).length() <= slack) {
+                return None;
+            }
+        }
+    }
+    Some((p00 - x * u0 - y * v0, x, y))
 }
 
 /// A curve on a plane through the plane's affine uv, `((p - O) . X, (p - O) . Y)`: exact
