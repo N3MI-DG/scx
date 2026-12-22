@@ -714,8 +714,8 @@ fn curved_faces_to_the_chord_alone_take_far_fewer_triangles_within_the_chord() {
     }
 }
 
-/// Both kinds of face unshaped is the mesh with no smallest angle asked, triangle for
-/// triangle.
+/// Both kinds of face unshaped, on a body with no pole, is the mesh with no smallest angle
+/// asked, triangle for triangle.
 #[test]
 fn compact_flat_faces_and_curved_faces_to_the_chord_are_the_unshaped_mesh() {
     let part = run(
@@ -756,7 +756,7 @@ fn a_flat_spline_face_is_shaped_in_compact_mode_as_a_curved_face() {
         .0;
     let chord = 525f64.sqrt() * 2e-4;
     let (m, stats) = mesh_with(&b, &export(chord).with_faces(PlanarFaces::Compact));
-    assert_eq!((stats.planar, stats.curved), (5, 1));
+    assert_eq!((stats.planar, stats.curved + stats.grid), (5, 1));
     assert!(stats.unshaped.is_empty(), "{:?}", stats.unshaped);
     assert_eq!(open_sides(&m, 1e-7), 0);
     assert!((measure(&m).0 - 1000.0).abs() < 1e-6);
@@ -825,6 +825,7 @@ fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
     };
     let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
     assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
+    assert!(to_chord.triangles.len() <= shaped.triangles.len());
     for t in &to_chord.triangles {
         let off = 10.0 - from_origin(corners(&to_chord, t));
         assert!(off <= chord * 1.0001, "a facet {off} off the sphere");

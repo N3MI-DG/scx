@@ -936,6 +936,7 @@ fn rounds<T>(
     let mut points = Points::default();
     // Read by each face as its kind is shaped ([`mesh_face`]).
     points.shape = None;
+    points.fan = spec.pole_angle();
     points.tol = spec.chord().mm();
     points.vertices = body.vertices().len();
     points.written = uv.written.then(Vec::new);

@@ -244,14 +244,11 @@ impl TessSpec {
         self.size_field.as_ref()
     }
 
-    /// The smallest angle some face is shaped to, in radians: `None` where none is asked, or
-    /// where neither kind of face is shaped ([`FaceModes`]).
+    /// The smallest angle asked, in radians: what each kind of face shaped ([`FaceModes`]) is
+    /// shaped to ([`TessSpec::planar_min_angle`], [`TessSpec::curved_min_angle`]).
     #[must_use]
     pub const fn min_angle(&self) -> Option<f64> {
-        match (self.faces.planar, self.faces.curved) {
-            (PlanarFaces::Compact, CurvedFaces::Chord) => None,
-            _ => self.min_angle,
-        }
+        self.min_angle
     }
 
     /// The smallest angle a face on a plane is shaped to, in radians.
@@ -270,6 +267,18 @@ impl TessSpec {
             CurvedFaces::Shaped => self.min_angle,
             CurvedFaces::Chord => None,
         }
+    }
+
+    /// The angle a curved face's poles are fanned at, in radians (the pin's `ring_angle`):
+    /// the smallest angle it is shaped to; for a face to the chord alone, which asks none, a
+    /// quarter turn, so a pole's ring starts at its fewest sides and is divided only where a
+    /// side sags past the chord. `None` where the spec asks no angle: no pole is fanned.
+    #[must_use]
+    pub fn pole_angle(&self) -> Option<f64> {
+        self.min_angle.map(|asked| match self.faces.curved {
+            CurvedFaces::Shaped => asked,
+            CurvedFaces::Chord => core::f64::consts::FRAC_PI_2,
+        })
     }
 
     /// The chord bound.
