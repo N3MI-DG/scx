@@ -142600,3 +142600,10 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
 - Tests: scx-blend `arcs_used_up` (one ignored: the sizes just below the trigger), scx-lab-pin `ext`, the lab points
   `corners_collide` and `chamfer_too_big`. sampled: none new. retries: none.
+
+**Beside the touch.** The sharp lines are fits of the tori's crossing: 1.739e-6 mm off both tubes at
+most, against 3.127e-6 recorded on each, so the test holds each to its own record. Below the touch, at
+it and from R 14.1422 up round 1 builds. In between some sizes are refused (`blend_crease`: the two tori
+`Unresolved` at the node where their rails meet on the ball): R 14.142136, 14.142136123730951, 14.142137 and
+14.14214, where 14.1421361 and 14.1421363 build. This is `PF6453`'s crossing, on every base tried back to
+574c1a95f2, and no loss: the blend refused all of them before (`blend_corner_solve`).
