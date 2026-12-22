@@ -18,13 +18,13 @@ use scx_bodyq::{
     BodyqError, BodyqRefusal, IsoPiece, MAX_ISO_COUNT, Running, face_sketch_plane, iso_grid,
     iso_pieces, iso_through,
 };
-use scx_brep::iso_face::{box_loops, iso_sheet};
+use scx_brep::iso_face::{Loops, box_loops, iso_sheet};
 use scx_brep::{Brep, Document, FaceId};
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -221,20 +221,26 @@ fn an_iso_grid_spaces_count_lines_each_way_inside_the_extent() {
 /// turn of it.
 fn revolution_sheet(a: Point3, b: Point3) -> (Brep, FaceId) {
     let g = Curve::Line(Line::through(a, b).unwrap());
+    let over = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
+    revolved(&g, over, box_loops(&over).unwrap())
+}
+
+/// One face bounded by `loops` inside `over`, on the revolution of `g` about the z axis through
+/// `(0, 0, 3)`: a closed curve's whole period, a line's `[0, 1]`.
+fn revolved(g: &Curve, over: Extent2d, loops: Loops) -> (Brep, FaceId) {
     let r = Revolution::new(
-        &g,
-        Extent1d::new(0.0, 1.0).unwrap(),
+        g,
+        Extent1d::new(0.0, g.domain().period().unwrap_or(1.0)).unwrap(),
         Point3::new(0.0, 0.0, 3.0),
         Vec3::Z,
     )
     .unwrap();
     let s = Surface::Procedural(Arc::new(Procedural::new(r).unwrap()));
-    let over = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
     let net = s.to_nurbs(&over).unwrap();
     iso_sheet(
         &s,
         &net,
-        box_loops(&over).unwrap(),
+        loops,
         true,
         &mut Budget::unlimited(),
         Document::default(),
@@ -261,6 +267,123 @@ fn a_flat_revolution_is_a_sketch_plane_and_a_curved_one_is_not() {
         face_sketch_plane(&curved, face, &mut budget(), &Stop::new()).unwrap(),
         None
     );
+}
+
+/// Parts of a turn whose ends lie a hair either side of the revolution's cut, and one a hair
+/// short of a turn: each iso line is read where it is asked, the ones inside the hair too, and
+/// a disc's part is flat where a cone's is not.
+#[test]
+fn a_part_of_a_turn_by_the_cut_keeps_all_of_itself() {
+    let hair = 1e-12;
+    let line = |b: Point3| Curve::Line(Line::through(Point3::new(1.0, 0.0, 3.0), b).unwrap());
+    let (disc, cone) = (
+        line(Point3::new(3.0, 0.0, 3.0)),
+        line(Point3::new(3.0, 0.0, 4.0)),
+    );
+    for (u0, u1, at) in [
+        (-hair, 0.25, [-hair, -0.5 * hair, 0.0, 0.2]),
+        (0.75, 1.0 + hair, [1.0 + hair, 1.0 + 0.5 * hair, 1.0, 0.8]),
+        (0.0, 1.0 - 1e-9, [0.0, 1.0 - 1e-9, 0.5, 1.0 - 2e-9]),
+    ] {
+        let over = Extent2d::from_bounds(u0, 0.0, u1, 1.0).unwrap();
+        let (body, face) = revolved(&disc, over, box_loops(&over).unwrap());
+        for fixed in at {
+            let got = iso_pieces(&body, face, Running::V, fixed, &mut budget(), &Stop::new())
+                .unwrap_or_else(|e| panic!("{u0}..{u1} at {fixed}: {e:?}"));
+            assert_eq!(got.len(), 1, "{u0}..{u1} at {fixed}: {got:?}");
+            assert_on_surface(&body, face, Running::V, fixed, &got[0]);
+        }
+        let round = iso_pieces(&body, face, Running::U, 0.5, &mut budget(), &Stop::new()).unwrap();
+        assert_eq!(round.len(), 1, "{round:?}");
+        assert_on_surface(&body, face, Running::U, 0.5, &round[0]);
+        let flat = |body: &Brep, face| {
+            face_sketch_plane(body, face, &mut budget(), &Stop::new())
+                .unwrap()
+                .is_some()
+        };
+        assert!(flat(&body, face));
+        let (body, face) = revolved(&cone, over, box_loops(&over).unwrap());
+        assert!(!flat(&body, face));
+    }
+}
+
+/// Faces that run a whole turn from elsewhere than the cut in one direction, around a cone (`u`)
+/// and around a torus's tube (`v`): a strip that steps up in the middle, so that its two ends lie
+/// apart on their one meridian and each line along the turn is a proper part of it that crosses
+/// the cut. The faces' boxes pass the turn by their enclosures' rounding. Each line comes back
+/// over the span the outline leaves it, its ends the surface's points there.
+#[test]
+fn a_line_across_the_cut_of_a_whole_turn_keeps_all_of_itself() {
+    let slant =
+        Curve::Line(Line::through(Point3::new(3.0, 0.0, 3.0), Point3::new(5.0, 0.0, 5.0)).unwrap());
+    let ring = Frame::new(
+        Point3::new(5.0, 0.0, 3.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tube = Curve::Circle(Circle::new(ring, mm(1.0), Sense::Forward).unwrap());
+    // The turn, and where the strip's upper side starts and its lower side ends.
+    for (lo, hi, up, down) in [
+        (-0.3, 0.7, -0.1, 0.2),
+        (-0.7, 0.3, -0.2, 0.1),
+        (0.4, 1.4, 0.8, 1.2),
+    ] {
+        for (g, running) in [(&slant, Running::U), (&tube, Running::V)] {
+            // `t` along the turn, `w` across it.
+            let at = |t: f64, w: f64| match running {
+                Running::U => Point2::new(t, w),
+                Running::V => Point2::new(w, t),
+            };
+            let mut c = [
+                at(lo, 0.0),
+                at(down, 0.0),
+                at(down, 0.3),
+                at(hi, 0.3),
+                at(hi, 0.5),
+                at(up, 0.5),
+                at(up, 0.2),
+                at(lo, 0.2),
+            ];
+            if running == Running::V {
+                c.reverse();
+            }
+            let sides = (0..c.len()).map(|k| [c[k], c[(k + 1) % c.len()]]).collect();
+            let (p, q) = (at(lo, 0.0), at(hi, 0.5));
+            let over = Extent2d::from_bounds(p.x, p.y, q.x, q.y).unwrap();
+            let (body, face) = revolved(g, over, vec![sides]);
+            let bx = body.face(face).unwrap().uv_box().unwrap();
+            let around = match running {
+                Running::U => bx.x_interval(),
+                Running::V => bx.y_interval(),
+            };
+            assert!(around.max() - around.min() > 1.0, "{running:?}: {bx:?}");
+            let one = |running, fixed: f64| {
+                let got = iso_pieces(&body, face, running, fixed, &mut budget(), &Stop::new())
+                    .unwrap_or_else(|e| panic!("{running:?} {lo}..{hi} at {fixed}: {e:?}"));
+                assert_eq!(got.len(), 1, "{running:?} {lo}..{hi} at {fixed}: {got:?}");
+                assert_on_surface(&body, face, running, fixed, &got[0]);
+                got[0].span
+            };
+            for (w, [from, to]) in [(0.1, [lo, down]), (0.25, [up, down]), (0.4, [up, hi])] {
+                let span = one(running, w);
+                assert!(
+                    (span.min() - from).abs() < 1e-14 && (span.max() - to).abs() < 1e-14,
+                    "{running:?} {lo}..{hi} at {w}: {span:?}"
+                );
+            }
+            // Lines across the turn, by its two ends and at the cut.
+            let across = match running {
+                Running::U => Running::V,
+                Running::V => Running::U,
+            };
+            for fixed in [lo + 1e-3, if hi > 1.0 { 1.0 } else { 0.0 }, hi - 1e-3] {
+                one(across, fixed);
+            }
+            let plane = face_sketch_plane(&body, face, &mut budget(), &Stop::new()).unwrap();
+            assert!(plane.is_none());
+        }
+    }
 }
 
 #[test]

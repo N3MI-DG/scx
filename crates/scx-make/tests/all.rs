@@ -247,6 +247,7 @@ mod tube_caps_union;
 mod twisted_cut;
 mod twisted_square_cut;
 mod utah_teapot;
+mod vase_flat_faces;
 mod vertex_on_spline_rim;
 mod wall_of_revolved_cones;
 mod wedge;
