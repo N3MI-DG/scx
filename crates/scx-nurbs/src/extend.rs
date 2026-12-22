@@ -20,12 +20,6 @@
 //! order across it; the knot of multiplicity `p` there is the representation's, not a crease.
 //! The low end is the same on the reversed curve (negation is exact).
 //!
-//! Where the extension is far shorter than the end span, the joint at `b` leaves a last span
-//! too short to read anything off but its rounding. [`CompatibleCurves::extended_even_bounded`]
-//! writes the same polynomials with the joint at the middle of `[U[k], e]` where `e - b` is less
-//! than `b - U[k]`, so no new span is shorter than half the end span; the knots and points of
-//! the end piece are then its blossoms over the new spans, no longer the curve's own.
-//!
 //! The new points are rounded once per de Boor level, as any evaluation is; the arguments
 //! lie past the span, so each level extrapolates and the rounding grows with the length of
 //! the extension against the end span's knots. [`CompatibleCurves::extended_bounded`] carries
@@ -59,41 +53,32 @@ struct Continuation<'a> {
     /// The last non-empty span: `U[span] < U[span + 1] = high`.
     span: usize,
     high: f64,
-    /// The interior knot the end piece and its continuation meet at (module docs).
-    joint: f64,
     end: f64,
 }
 
 impl<'a> Continuation<'a> {
-    fn new(knots: &'a KnotVector, end: f64, even: bool) -> Self {
+    fn new(knots: &'a KnotVector, end: f64) -> Self {
         let high = knots.domain().max();
         let u = knots.knots();
         // `U[p] < high`, so at least `p + 1` knots lie below it and the span is at least `p`.
         let span = u.partition_point(|&k| k < high).saturating_sub(1);
-        let from = u.get(span).copied().unwrap_or(high);
-        let joint = if even && end - high < high - from {
-            0.5 * from + 0.5 * end
-        } else {
-            high
-        };
         Self {
             knots: u,
             degree: knots.degree(),
             span,
             high,
-            joint,
             end,
         }
     }
 
-    /// `U[..=span]`, then `joint` `p` times and `end` `p + 1` times.
+    /// `U[..=span]`, then `high` `p` times and `end` `p + 1` times.
     fn knots(&self) -> Result<KnotVector> {
         let p = self.degree;
         let kept = self.knots.get(..=self.span).ok_or(SHORT)?;
         let knots = kept
             .iter()
             .copied()
-            .chain(core::iter::repeat_n(self.joint, p))
+            .chain(core::iter::repeat_n(self.high, p))
             .chain(core::iter::repeat_n(self.end, p + 1))
             .collect();
         KnotVector::new(p, knots)
@@ -142,15 +127,15 @@ impl<'a> Continuation<'a> {
         let mut scratch = Vec::with_capacity(p + 1);
         let mut bound = err;
         // The points whose window `U[i+1..=i+p]` reaches past `span`: kept where the old
-        // window past `span` is the joint already (at the clamped end), else the blossom.
+        // window past `span` is `high` already (clamped end knots), else the blossom.
         for i in k - p + 1..=k {
             let past = self.knots.get(k + 1..=i + p)?;
-            if self.joint == self.high && past.iter().all(|&t| t == self.high) {
+            if past.iter().all(|&t| t == self.high) {
                 out.push(*old.get(i)?);
             } else {
                 args.clear();
                 args.extend_from_slice(self.knots.get(i + 1..=k)?);
-                args.extend(core::iter::repeat_n(self.joint, i + p - k));
+                args.extend(core::iter::repeat_n(self.high, i + p - k));
                 let (x, e) = self.blossom(base, &args, err, &mut scratch)?;
                 out.push(x);
                 bound = bound.max(e);
@@ -158,7 +143,7 @@ impl<'a> Continuation<'a> {
         }
         for j in 1..=p {
             args.clear();
-            args.extend(core::iter::repeat_n(self.joint, p - j));
+            args.extend(core::iter::repeat_n(self.high, p - j));
             args.extend(core::iter::repeat_n(self.end, j));
             let (x, e) = self.blossom(base, &args, err, &mut scratch)?;
             out.push(x);
@@ -304,7 +289,7 @@ impl<const D: usize> NurbsCurve<D> {
 
     /// The curve continued past its high end to `end`.
     fn continued(&self, end: f64) -> Result<Self> {
-        let plan = Continuation::new(self.knot_vector(), end, false);
+        let plan = Continuation::new(self.knot_vector(), end);
         let knots = plan.knots()?;
         match self.weights().zip(self.weighted_points()) {
             None => Self::new(
@@ -344,38 +329,21 @@ impl<const D: usize> CompatibleCurves<D> {
     ///
     /// Those of [`Self::extended`].
     pub fn extended_bounded(&self, to: Extent1d, err: f64) -> Result<(Self, f64)> {
-        self.extended_with(to, err, false)
-    }
-
-    /// [`Self::extended_bounded`] with no span left shorter than half the end span it
-    /// continues (module docs): the same curves, for a reader that takes them span by span. Where
-    /// the joint moves off the old end, the end piece's points are written anew over its new
-    /// spans, and the bound counts them.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::extended`].
-    pub fn extended_even_bounded(&self, to: Extent1d, err: f64) -> Result<(Self, f64)> {
-        self.extended_with(to, err, true)
-    }
-
-    /// [`Self::extended_bounded`], or with `even` [`Self::extended_even_bounded`].
-    fn extended_with(&self, to: Extent1d, err: f64, even: bool) -> Result<(Self, f64)> {
         let (high, low) = ends(self.knot_vector().domain(), to);
         let (mut curves, mut bound) = match high {
-            Some(e) => self.continued(e, err, even)?,
+            Some(e) => self.continued(e, err)?,
             None => (self.clone(), err),
         };
         if let Some(e) = low {
-            let (c, b) = curves.reversed().continued(e, bound, even)?;
+            let (c, b) = curves.reversed().continued(e, bound)?;
             (curves, bound) = (c.reversed(), b);
         }
         Ok((curves, bound))
     }
 
     /// Every curve continued past the high end to `end`, with the bound from `err`.
-    fn continued(&self, end: f64, err: f64, even: bool) -> Result<(Self, f64)> {
-        let plan = Continuation::new(self.knot_vector(), end, even);
+    fn continued(&self, end: f64, err: f64) -> Result<(Self, f64)> {
+        let plan = Continuation::new(self.knot_vector(), end);
         let knots = plan.knots()?;
         let n = self.knot_vector().point_count();
         let m = knots.point_count();
@@ -661,30 +629,6 @@ mod tests {
                 assert!((a - b).abs() <= bound + slack, "{p:?} {w:?} {bound}");
             }
         }
-        // past the end by less than the span: the joint at the middle, the same polynomial
-        let (x, bound) = curves.extended_even_bounded(ext(0.0, 0.5), 0.0).unwrap();
-        assert_eq!(
-            x.knot_vector().knots(),
-            [0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.5]
-        );
-        let want = [
-            blossom(0.0, 0.0),
-            blossom(0.0, 0.25),
-            blossom(0.25, 0.25),
-            blossom(0.25, 0.5),
-            blossom(0.5, 0.5),
-        ];
-        assert_eq!(x.points().len(), want.len());
-        for (p, w) in x.points().iter().zip(want) {
-            for (a, b) in p.iter().zip(w) {
-                assert!((a - b).abs() <= bound + slack, "{p:?} {w:?} {bound}");
-            }
-        }
-        // by the span or more: the joint at the old end
-        assert_eq!(
-            curves.extended_even_bounded(ext(-2.0, 1.0), 0.0).unwrap(),
-            curves.extended_bounded(ext(-2.0, 1.0), 0.0).unwrap()
-        );
         let (_, from) = curves.extended_bounded(ext(-2.0, 1.0), 1e-9).unwrap();
         assert!(from >= 1e-9 && from > bound);
         let (_, none) = curves.extended_bounded(ext(0.0, 0.3), 1e-9).unwrap();
