@@ -61,10 +61,10 @@ impl Groove {
             Some((*f, s.analytic().unwrap_or(own)))
         };
         let [a, b] = [read(&faces[0])?, read(&faces[1])?];
-        let (face, torus, sphere) = match (a, b) {
-            ((f, Surface::Torus(t)), (_, Surface::Sphere(s)))
-            | ((_, Surface::Sphere(s)), (f, Surface::Torus(t))) => (f, t, s),
-            _ => return None,
+        let (((face, Surface::Torus(torus)), (_, Surface::Sphere(sphere)))
+        | ((_, Surface::Sphere(sphere)), (face, Surface::Torus(torus)))) = (a, b)
+        else {
+            return None;
         };
         let (centre, axis) = (torus.frame().origin(), Vec3::from(torus.frame().z()));
         let ball = sphere.frame().origin();
