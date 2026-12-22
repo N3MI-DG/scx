@@ -451,6 +451,21 @@ pub struct KnotCrossing {
     pub x: [Ivl; 4],
 }
 
+/// The cubic of Bezier controls `c` over `[lo, hi]` at `t`, enclosed: the parameter normalised
+/// and de Casteljau's steps taken in outward-rounded intervals, so controls that cancel are
+/// bounded by what they lose (row `PF6410`).
+fn cubic_at(c: [Point2; 4], [lo, hi]: [f64; 2], t: f64) -> [Ivl; 2] {
+    let lo = Ivl::from(lo);
+    let s = (Ivl::from(t) - lo) / (Ivl::from(hi) - lo);
+    let r = Ivl::from(1.0) - s;
+    [c.map(|p| p.x), c.map(|p| p.y)].map(|c| {
+        let [a, b, c, d] = c.map(Ivl::from);
+        let step = |a: Ivl, b: Ivl| a * r + b * s;
+        let (ab, bc, cd) = (step(a, b), step(b, c), step(c, d));
+        step(step(ab, bc), step(bc, cd))
+    })
+}
+
 impl Blend {
     /// The rails' crossing of `line` near the station `s` ([`KnotCrossing`]): Newton's
     /// root of the pinned system from `s`, then Krawczyk's test about it.
@@ -1700,23 +1715,18 @@ impl Blend {
         if !(lo < hi && lo <= t && t <= hi) {
             return None;
         }
-        let s = (t - lo) / (hi - lo);
-        let r = 1.0 - s;
-        let weights = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
-        let [p, q] = span.controls.map(|c| {
-            c.iter()
-                .zip(weights)
-                .fold([0.0; 2], |[u, v], (c, w)| [u + w * c.x, v + w * c.y])
-        });
+        // the traced feet's box: the stored cubic at `t`, enclosed, and as far round it as the
+        // feet may stand
+        let [p, q] = span.controls.map(|c| cubic_at(c, [lo, hi], t));
         let stored = [p[0], p[1], q[0], q[1]];
-        let st = station::solve_from(self, t, stored).ok()?;
-        let y = station_x(&st);
-        // the traced feet's box, wider by the cubic's rounding here
         let traced: [Ivl; 4] = core::array::from_fn(|i| {
-            let (c, d) = (at4(stored, i), at4(span.deviation, i));
-            let d = d + 16.0 * f64::EPSILON * (1.0 + c.abs());
-            Ivl::new(c - d, c + d)
+            let d = at4(span.deviation, i);
+            at4i(stored, i) + Ivl::new(-d, d)
         });
+        // Newton's seed, proved by nothing here
+        let seed = stored.map(Ivl::mid);
+        let st = station::solve_from(self, t, seed).ok()?;
+        let y = station_x(&st);
         let radius: [f64; 4] = core::array::from_fn(|i| {
             let (c, b) = (at4(y, i), at4i(traced, i));
             sweep((b.lo - c).abs().max((b.hi - c).abs()), c)

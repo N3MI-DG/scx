@@ -70,6 +70,7 @@
 use core::f64::consts::TAU;
 use core::fmt;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -109,6 +110,7 @@ use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, plan_overflow};
+use crate::rail_apart::Beside;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
@@ -12166,6 +12168,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         railed: Vec::new(),
+        rests: RefCell::new(Vec::new()),
         pieces: Vec::new(),
         collapsed: Vec::new(),
         kept: Vec::new(),
@@ -12224,6 +12227,7 @@ fn once_routed(
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     let feet_shared = core::mem::take(&mut ins.feet_shared);
     retried.append(&mut ins.retried);
+    let rests = ins.rests.take();
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
     // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
@@ -12266,6 +12270,9 @@ fn once_routed(
     // the operation only for the pass that is made: the blend records them on its result
     for owed in retried {
         cx.scratch.owe(owed, None);
+    }
+    for owed in rests {
+        cx.scratch.rest_on(owed);
     }
     // the gaps gone, named on their side faces for the blend's report (`blend_picked_once`)
     for (face, _) in gaps_gone {
@@ -13148,6 +13155,9 @@ struct Insert<'a> {
     /// Each edge written from a traced run's rail (row `PF6410`), with the run's chain and
     /// edge and the rail's index ([`Insert::rail_apart`]).
     railed: Vec<(EdgeId, usize, EdgeId, usize)>,
+    /// What the evidence owes that told a rail from the edge beside it (row `PF6410`,
+    /// [`Insert::rail_apart`]), each kind once: noted on the operation for the pass that is made.
+    rests: RefCell<Vec<Owed>>,
     /// Each edge split where a rail touches it or it touches an edge (row `PF3143`), with
     /// the piece split off ([`Insert::touch_edges_across`]).
     pieces: Vec<(EdgeId, EdgeId)>,
@@ -23931,85 +23941,49 @@ impl Insert<'_> {
         if ea != eb {
             return Ok(Some(false));
         }
-        if self.rail_apart(p, q, budget)? || self.rail_apart(q, p, budget)? {
+        if self.rail_apart([p, q], budget)? {
             return Ok(Some(false));
         }
         self.on_one_curve([p, q], budget)
     }
 
-    /// Row `PF6410`: whether rail edge `p` is proved another edge than `q` at one of its run's
-    /// stations: it stands off `q`'s curve there by more than the plan's tolerance and what
-    /// both may be off by allow ([`crate::rail_apart::stands_off`]), whatever the whole reach,
-    /// which the loosest span of any run sets. A chamfer's rail that touches a rim at both its
-    /// ends and runs 6.7e-4 under it between them bounds a strip of wall. `p` is charged its
-    /// error at the station ([`crate::trace::Run::bound_solved`]), `q` its own all along
-    /// ([`Insert::off_by`]): two rails of one curve with unequal errors are not told apart.
-    /// `false` where `p` is no traced rail, `q`'s error is not known, or no station proves it.
+    /// Row `PF6410`: whether one of the edges is a traced rail proved another edge than the
+    /// other, an edge of the body ([`crate::rail_apart::told_apart`]). What the proof's evidence
+    /// owes is kept for the result ([`Insert::rests`]).
     // perf: one station and one point-to-curve gap per span of a rail left beside an edge with
     // its ends, up to the first that proves them apart (row PF6410)
-    fn rail_apart(&self, p: EdgeId, q: EdgeId, budget: &mut Budget) -> Result<bool, InsertError> {
-        let shape = |e: EdgeId| match self.draft.edge(e).map(|g| &g.geometry().shape) {
-            Some(EdgeShape::Curve { curve, interval }) => Some((curve, *interval)),
-            _ => None,
-        };
-        let (Some((run, j)), Some((rail, over)), Some((other, along)), Some(theirs)) =
-            (self.rail_run(p), shape(p), shape(q), self.off_by(q))
-        else {
+    fn rail_apart(&self, pair: [EdgeId; 2], budget: &mut Budget) -> Result<bool, InsertError> {
+        let [Some(p), Some(q)] = pair.map(|e| self.beside(e)) else {
             return Ok(false);
         };
-        let ends = [along.min(), along.max()].map(|t| other.point(t));
-        for s in run.spans() {
-            // each span's middle: the ends of the edge are its vertices, which are shared
-            let [a, b] = s.t();
-            let (a, b) = (a.max(over.min()), b.min(over.max()));
-            if a >= b {
-                continue;
-            }
-            spend(budget, self.stop)?;
-            let t = 0.5 * (a + b);
-            let at = rail.point(t);
-            let Some(off) = run.bound_solved(j, t, at) else {
-                continue;
-            };
-            let allowed = vertex_reach(self.tol, off + theirs);
-            // `q` may stop short of `p` by the reach its end was joined within: near an end
-            // the gap is read along the curve, and proves nothing
-            if ends.iter().any(|e| at.distance(*e) <= self.reach + allowed) {
-                continue;
-            }
-            if crate::rail_apart::stands_off(at, other, &along, allowed, budget, self.stop)? {
-                return Ok(true);
+        let reach = [self.tol, self.reach];
+        let Some(owes) = crate::rail_apart::told_apart([&p, &q], reach, budget, self.stop)? else {
+            return Ok(false);
+        };
+        let mut rests = self.rests.borrow_mut();
+        for owed in owes.into_iter().flatten() {
+            if !rests.contains(&owed) {
+                rests.push(owed);
             }
         }
-        Ok(false)
+        Ok(true)
     }
 
-    /// The run edge `e` was written from as a traced rail, and the rail's index.
-    fn rail_run(&self, e: EdgeId) -> Option<(&crate::trace::Run, usize)> {
-        let &(_, chain, edge, j) = self.railed.iter().find(|x| x.0 == e)?;
-        let trace = self.plan.chains().get(chain)?.trace()?;
-        let run = trace.runs().iter().find(|run| run.edge() == edge)?;
-        Some((run, j))
-    }
-
-    /// How far edge `e`'s curve may stand from the curve it stands for, all along it: a traced
-    /// rail's run's bound, or the accuracy of an edge of the body (or a piece of one) whose
-    /// curve is unchanged. `None` for any other edge.
-    fn off_by(&self, e: EdgeId) -> Option<f64> {
-        if let Some((run, _)) = self.rail_run(e) {
-            return Some(run.bound()).filter(|b| b.is_finite());
+    /// What is known of where edge `e` stands: a rail's trace, or the body's own edge.
+    fn beside(&self, e: EdgeId) -> Option<Beside<'_>> {
+        let EdgeShape::Curve { curve, interval } = &self.draft.edge(e)?.geometry().shape else {
+            return None;
+        };
+        if let Some(&(_, chain, edge, rail)) = self.railed.iter().find(|x| x.0 == e) {
+            let trace = self.plan.chains().get(chain)?.trace()?;
+            let run = trace.runs().iter().find(|run| run.edge() == edge)?;
+            return Some(Beside::rail(curve, *interval, run, rail));
         }
         let mut old = e;
         while let Some(&(from, _)) = self.pieces.iter().find(|x| x.1 == old) {
             old = from;
         }
-        let was = self.body.edge(old)?;
-        match (&self.draft.edge(e)?.geometry().shape, was.shape()) {
-            (EdgeShape::Curve { curve, .. }, EdgeShape::Curve { curve: c, .. }) if curve == c => {
-                Some(crate::chain::accuracy(self.body, was))
-            }
-            _ => None,
-        }
+        Beside::kept(curve, *interval, self.body, self.body.edge(old)?)
     }
 
     /// [`Insert::coincident`] to `within` in place of the reach: two pieces of rails that

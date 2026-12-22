@@ -1745,3 +1745,22 @@ fn a_station_is_given_only_on_the_branch_its_span_was_traced_on() {
         assert!(b.station_on(1.5, &stored(side, [2e-2; 4])).is_none());
     }
 }
+
+/// PF6410 (t2 1221zzYM): controls that cancel. `[-1e9, -1e9, 1e9, 1e9]` over `[0, 1]` is
+/// `1e9 (6 s^2 - 4 s^3 - 1)`, which at `s = 1/2 + h` is `1e9 (3 h - 4 h^3)`: `3e9 h` to a
+/// rounding for `h = 2^-53`. Summed in `f64` it is 3.5e-8 off; the enclosure holds it, over a
+/// shifted range too.
+#[test]
+fn a_cubic_whose_controls_cancel_is_enclosed() {
+    let c = [-1e9, -1e9, 1e9, 1e9].map(|x| Point2::new(x, -x));
+    for [lo, hi, scale] in [[0.0, 1.0, 1.0], [2.0, 4.0, 0.5]] {
+        let t = f64::midpoint(lo, hi).next_up();
+        let h = (t - f64::midpoint(lo, hi)) * scale;
+        let want = 3e9 * h;
+        let [x, y] = super::cubic_at(c, [lo, hi], t);
+        assert!(x.lo < want && want < x.hi, "{x:?} {want}");
+        assert!(y.lo < -want && -want < y.hi, "{y:?} {want}");
+        // no wider than its operations' roundings on numbers of 1e9
+        assert!(x.hi - x.lo < 1e-5, "{x:?}");
+    }
+}

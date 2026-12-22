@@ -216,6 +216,9 @@ fn keeps_the_strip(a: [f64; 2], size: f64, [want, left]: [f64; 2], faces: usize)
 
 /// PF6410: the outline split at the pocket's sides, where the strip is highest. Each half of
 /// the wall touches the rim inside it and is two strips.
+/// The Full check has no finding and leaves two kinds of question undecided, counted apart: 14
+/// crossings of a procedural face with another face, and the order of the faces round 10 edges of
+/// one. The pocket before its chamfer already leaves six of the second kind.
 /// Row PF1992 will change this answer: with the size measured along the wall the chamfer uses the
 /// wall up, and no strip is left.
 #[test]
