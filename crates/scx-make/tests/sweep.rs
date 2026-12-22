@@ -9017,7 +9017,9 @@ fn mitred_fault(
         &mut PlainCx::new().cx(&doc()),
         scx_check::Scope::Full,
     );
-    let clean = full.as_ref().is_ok_and(scx_check::Report::is_clean);
+    let clean = full
+        .as_ref()
+        .is_ok_and(|f| f.list.is_empty() && f.undecided.is_empty());
     let bad = violations(&m.body.edit(), Tolerance::default());
     let volume = measure_to(&m.body, 1e-13).map(|v| v.volume);
     let right = volume.as_ref().is_ok_and(|v| (v - truth).abs() <= 1e-9);
@@ -9119,11 +9121,16 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
         let k = fmath::tan(0.5 * theta);
         // a round bar of radius 3, its far cap `e` high
         let c = 3.0 - e;
-        let round = region(&[vec![Segment::circle(
-            Point2::new(radius - c, 0.0),
-            3.0,
-            Sense::Forward,
-        )]]);
+        let round = Region::new(
+            vec![Segment::circle(
+                Point2::new(radius - c, 0.0),
+                3.0,
+                Sense::Forward,
+            )],
+            Vec::new(),
+            doc().resolution(),
+        )
+        .unwrap();
         let h = (9.0 - c * c).sqrt();
         let far = 2.0 / 3.0 * h * h * h - c * (9.0 * fmath::atan2(h, c) - c * h);
         let truth = mitred_volume(9.0 * PI, c * 9.0 * PI + far, far, theta, 20.0);
