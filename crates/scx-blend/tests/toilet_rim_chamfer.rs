@@ -19,7 +19,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -27,6 +27,8 @@ use scx_check::{Class, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -858,12 +860,18 @@ fn the_toilet_rim_round_past_its_room_is_refused() {
     let Err(e) = got else {
         panic!("built");
     };
-    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused, "{e:?}");
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e:?}");
 }
 
 /// The toilet as the case lab builds it (`hole_rim_over_round`): the hole cut before the
 /// block's top-left edge is rounded, and the hole's top rim (three edges).
 fn toilet_holed_first() -> (Brep, Vec<EdgeId>) {
+    holed_beside_round(10.0, 10.0)
+}
+
+/// The block 50 x 50 x 10 with a hole of radius 5 about `(hx, 25)`, then its top-left edge
+/// rounded `big`, and the hole's top rim.
+fn holed_beside_round(big: f64, hx: f64) -> (Brep, Vec<EdgeId>) {
     let doc = Document::default();
     let b = block(
         &up(Point3::ORIGIN),
@@ -873,7 +881,7 @@ fn toilet_holed_first() -> (Brep, Vec<EdgeId>) {
     .unwrap()
     .body;
     let hole = cylinder(
-        &up(Point3::new(10.0, 25.0, -1.0)),
+        &up(Point3::new(hx, 25.0, -1.0)),
         mm(5.0),
         mm(12.0),
         &mut PlainCx::new().cx(&doc),
@@ -891,11 +899,13 @@ fn toilet_holed_first() -> (Brep, Vec<EdgeId>) {
         &holed,
         &[BlendAsk {
             edges: top_edge,
-            size: Size::Radius(mm(10.0)),
+            size: Size::Radius(mm(big)),
             section: Section::Circle,
         }],
     );
-    let rim = edges(&rounded, |q| (off_axis(q) - 5.0).abs() < 1e-7 && q.z > 1.0);
+    let rim = edges(&rounded, |q| {
+        (scx_num::fmath::hypot(q.x - hx, q.y - 25.0) - 5.0).abs() < 1e-7 && q.z > 1.0
+    });
     (rounded, rim)
 }
 
@@ -975,7 +985,7 @@ fn the_toilet_rim_chamfer_cut_first_past_the_wall_height_is_clean() {
         (10.4, 20_541.038_213),
         (10.42, TRUTH_10_42),
     ] {
-        for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
             let doc = Document::default();
             let settings = Settings::new().with_proofs(proofs);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -1059,7 +1069,7 @@ fn the_toilet_rim_chamfer_cut_first_past_the_wall_height_is_clean() {
 #[test]
 fn the_toilet_rim_chamfer_cut_first_short_of_the_wall_height_keeps_its_sections() {
     let (b, rim) = toilet_holed_first();
-    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(proofs);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -1107,7 +1117,7 @@ const TRUTH_9_7: f64 = 20_903.743_223;
 /// hole cut first) and in [`toilet`]'s.
 #[test]
 fn the_toilet_rim_chamfer_short_of_the_wall_height_by_a_little_is_built() {
-    use scx_num::cert::Proofs::{Prove, Sample};
+    use Proofs::{Prove, Sample};
     let cases = [
         (toilet_holed_first(), 9.8, TRUTH_9_8, Prove),
         (toilet_holed_first(), 9.8, TRUTH_9_8, Sample),
@@ -1151,3 +1161,102 @@ const TRUTH_9_8: f64 = 20_852.627_418;
 
 /// The same at 9.9: removed 2352.975388 / 2353.066011, Richardson 2353.096218.
 const TRUTH_9_9: f64 = 20_801.185_543;
+
+/// The rim of the hole at `(20, 25)` beside a round `big` of the block's edge, rounded `d`.
+fn rim_round_beside(
+    big: f64,
+    d: f64,
+    proofs: Proofs,
+    edge_overflow: EdgeOverflow,
+) -> Result<Brep, scx_blend::InsertError> {
+    let (b, rim) = holed_beside_round(big, 20.0);
+    assert_eq!(rim.len(), 1, "the rim lies whole on the flat top");
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    blend_with(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        }],
+        &opts,
+        &mut cx,
+    )
+    .map(|done| done.done.body)
+}
+
+/// Row PF6114: a round of a hole's rim larger than the block is thick touches the hole's
+/// bottom edge and the flat top, `w = sqrt(20 d - 100)` from the rim. The flat is `15 - big`
+/// wide on the side of the earlier round, and past it the ball would roll inside a round
+/// smaller than itself: no ball fits, and the torus only cuts that round at a crease. Refused
+/// as too large. The size named is the largest whose contact stays on the flat: `15 - big` up
+/// to the thickness 10 (`w = d` there), else `(w^2 + 100) / 20` at `w = 15 - big`, which for
+/// `big` 4 is 11.05.
+#[test]
+fn a_hole_rim_round_whose_ball_leaves_the_flat_onto_a_smaller_round_is_refused() {
+    for (big, ds, room) in [
+        (10.0, &[10.5, 11.0, 12.0][..], 5.0),
+        (8.0, &[10.5, 11.0], 7.0),
+        (6.0, &[10.5, 12.0], 9.0),
+        (4.0, &[11.06, 11.1, 12.0], 11.05),
+    ] {
+        for &d in ds {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let e = rim_round_beside(big, d, proofs, EdgeOverflow::KeepEdges)
+                    .map(|b| vol(&b))
+                    .unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Refused, "{big} {d} {proofs:?}: {e:?}");
+                let scx_blend::InsertError::TooLarge { fits, .. } = e else {
+                    panic!("{big} {d} {proofs:?}: {e:?}");
+                };
+                assert!((fits - room).abs() < 1e-6, "{big} {d} {proofs:?}: {fits}");
+            }
+            // rolled past the bottom edge the ball leaves the flat all the more
+            let past = rim_round_beside(big, d, Proofs::Sample, EdgeOverflow::RollPast);
+            assert!(
+                past.is_err(),
+                "{big} {d}: rolled past, {:?}",
+                past.map(|b| vol(&b))
+            );
+        }
+    }
+}
+
+/// The sizes up to that room build, Full clean, to the volume of the ring the ball takes
+/// away: the rounded block less `pi rho(z)^2` over its height, `rho(z) = c - sqrt(d^2 - (z -
+/// 10 + d)^2)`, `c = 5 + sqrt(20 d - 100)`, in closed form.
+#[test]
+fn a_hole_rim_round_past_the_thickness_builds_while_its_ball_stays_on_the_flat() {
+    for d in [10.5_f64, 11.0, 11.04, 11.05] {
+        let c = 5.0 + (20.0 * d - 100.0).sqrt();
+        // the integral of rho^2 = c^2 - 2 c sqrt(d^2 - y^2) + d^2 - y^2 over y = z - 10 + d,
+        // from d - 10 to d
+        let from = d - 10.0;
+        let under = |y: f64| {
+            0.5 * (y * (d * d - y * y).max(0.0).sqrt() + d * d * scx_num::fmath::asin(y / d))
+        };
+        let rho2 = 10.0 * (c * c + d * d)
+            - 2.0 * c * (under(d) - under(from))
+            - (d * d * d - from * from * from) / 3.0;
+        let pi = core::f64::consts::PI;
+        let truth = 25_000.0 - (1.0 - pi / 4.0) * 16.0 * 50.0 - pi * rho2;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = rim_round_beside(4.0, d, proofs, EdgeOverflow::KeepEdges).unwrap();
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{d} {proofs:?}: {report:?}");
+            assert!(report.list.is_empty(), "{d} {proofs:?}: {:?}", report.list);
+            let v = vol(&made);
+            assert!((v - truth).abs() < 1e-6, "{d} {proofs:?}: {v} {truth}");
+        }
+    }
+}

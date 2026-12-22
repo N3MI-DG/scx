@@ -24,7 +24,10 @@
 //! takes must stay clear of the axis (`on_edge::folds`: a ring torus, or a spindle torus
 //! whose arc keeps to the apple, row `PF6105`, where the pin rolls past); and the surface
 //! tangent to the ball along the rim (the face turned about it, or the wall's cylinder leaned
-//! into a cone) must turn the face's normal by less than a right angle. Only a round asked
+//! into a cone) must turn the face's normal by less than a right angle. About a closed rim the
+//! ball's contact circle must not run off the kept face over a smooth edge ([`contact_stays`],
+//! row PF6114): no ball about the axis touches the face beyond, and the round is refused as too
+//! large, naming the size whose contact stays on the face. Only a round asked
 //! alone (one edge, one constant circular round) whose ends are cut by planes is taken, as the
 //! pin takes only a lone round: every other face at its edge's ends planar, or, beyond the pin
 //! (row `PF6378`), a cylinder the round ends beside on the plane tangent to it there (a lip's
@@ -105,7 +108,7 @@ use crate::crease::CreaseError;
 use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
-    MadeFill, Overflow, Plan,
+    MadeFill, Overflow, Plan, RollWhy,
 };
 
 /// What [`keep`] answers: the body, its changes, the made faces and fills (none).
@@ -524,6 +527,164 @@ fn contact_on_face(
         }
     }
     true
+}
+
+/// Refuses the ball of radius `r` about a closed rim `e` whose contact circle on the planar
+/// `kept` face (radius `f.x` about the axis `(o, a)`) runs off that face over a smooth edge
+/// (row PF6114: a hole's rim beside an earlier round of the block's edge). Past the edge the
+/// ball would have to roll on the face beyond, which a torus about the axis does not touch:
+/// trimmed there, it would meet that face at a crease and be tangent to nothing. A sharp edge
+/// is the cliff overflow's, trimmed at its crease; a smooth edge onto the same plane only
+/// splits the face, so the face past it is read in its place.
+///
+/// Where the face beyond curves tighter toward the ball than its radius no ball rolls there
+/// ([`InsertError::TooLarge`]), and the size named is the largest whose contact stays on the
+/// face: with `w` from the rim to the nearest such edge and `h` the height of the wall the
+/// ball passes, `(w^2 + h^2) / 2h` for a ball through the wall's far edge (`w >= h`), else
+/// `w`, the ball touching both faces. A face that would carry the ball is a roll-over this
+/// round does not make ([`RollWhy::Rollover`]).
+///
+/// # Errors
+///
+/// The refusal; a spent budget or a stop.
+#[allow(clippy::too_many_arguments)] // the round's section, each read
+fn contact_stays(
+    body: &Brep,
+    plan: &Plan,
+    (e, kept): (EdgeId, FaceId),
+    (o, a): (Point3, Vec3),
+    [p, f, q]: [Point2; 3],
+    sect: &Sect,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let tol = body.resolution().zone().mm();
+    let outward = f.x > p.x;
+    let on_axis = o + a * (sect.lift(p) - o).dot(a);
+    // the smooth edge nearest the rim that the contact circle crosses: its distance from the
+    // rim, the edge, the face it bounds and its nearest point
+    let mut nearest: Option<(f64, EdgeId, FaceId, Option<Point3>)> = None;
+    let mut faces = vec![kept];
+    let mut next = 0;
+    while let Some(&face) = faces.get(next) {
+        next += 1;
+        for x in face_edges(body, face) {
+            if x == e {
+                continue;
+            }
+            budget.charge(1)?;
+            let Some((d, at)) = nearest_reach(body, x, (o, a), on_axis, outward, budget, stop)?
+            else {
+                continue;
+            };
+            let crossed = if outward {
+                d < f.x - tol
+            } else {
+                d > f.x + tol
+            };
+            if !crossed {
+                continue;
+            }
+            match crate::chain::smooth_seam(body, x, budget, stop) {
+                Ok(true) => {}
+                Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                // an edge of one face, or not read there, is no smooth edge onto a face beyond
+                Ok(false) | Err(_) => continue,
+            }
+            let beyond = faces_of(body, x).into_iter().find(|g| *g != face);
+            if let Some(g) = beyond
+                && body
+                    .face(g)
+                    .is_some_and(|g| matches!(g.surface(), Surface::Plane(_)))
+            {
+                if !faces.contains(&g) {
+                    faces.push(g);
+                }
+                continue;
+            }
+            let w = (d - p.x).abs();
+            if nearest.is_none_or(|n| w < n.0) {
+                nearest = Some((w, x, face, at));
+            }
+        }
+    }
+    let Some((w, x, face, at)) = nearest else {
+        return Ok(());
+    };
+    let trace = |cause| InsertError::Plan(crate::PlanError::Read { edge: x, cause });
+    let (_, [t0, t1]) = crate::chain::curve_of(body, x).map_err(trace)?;
+    let rd = read(body, x, 0.5 * (t0 + t1), budget, stop).map_err(trace)?;
+    let folds = (0..2).any(|k| {
+        let (Some(&g), Some(&uv), Some(&n)) = (rd.faces.get(k), rd.uv.get(k), rd.n.get(k)) else {
+            return false;
+        };
+        g != face
+            && body.face(g).is_some_and(|g| {
+                r * crate::trace::curvature_toward(g.surface(), uv, -n) > 1.0 + crate::trace::FOCAL
+            })
+    });
+    if !folds {
+        return Err(InsertError::Unrolled {
+            overflow: Box::new(plan.overflows().first().copied().unwrap_or(Overflow::Off {
+                chain: 0,
+                edge: e,
+                face,
+            })),
+            why: RollWhy::Rollover { edge: x },
+        });
+    }
+    let h = (q.y - p.y).abs();
+    let fits = if w >= h {
+        (w * w + h * h) / (2.0 * h)
+    } else {
+        w
+    };
+    Err(InsertError::too_large_at(
+        e,
+        fits,
+        Some(crate::FitSite { face, at }),
+    ))
+}
+
+/// How near the axis `(o, a)` edge `x` of a face square to it comes (`outward`: its least
+/// distance, with the point there), or how far it goes: a line's or circle's by [`reach`], any
+/// other curve's least by its point nearest `on_axis`, the axis's point on the face, and its
+/// greatest by its box.
+fn nearest_reach(
+    body: &Brep,
+    x: EdgeId,
+    axis: (Point3, Vec3),
+    on_axis: Point3,
+    outward: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Option<Point3>)>, InsertError> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(None);
+    };
+    let Some([lo, hi, ..]) = reach(body, x, axis) else {
+        return Ok(None);
+    };
+    if !outward {
+        return Ok(Some((hi, None)));
+    }
+    let at = match crate::foot::on_curve(curve.invert_within(on_axis, Some(interval), budget, stop))
+    {
+        Ok(i) => {
+            let f = i.foot();
+            Some((f.distance, f.point))
+        }
+        Err(crate::foot::Footless::Unread(_)) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let exact = matches!(curve, Curve::Line(_) | Curve::Circle(_));
+    Ok(Some(match at {
+        Some((_, p)) if exact => (lo, Some(p)),
+        Some((d, p)) => (d, Some(p)),
+        None => (lo, None),
+    }))
 }
 
 /// The ball of `plan`'s lone round touching a face's far edge, where the round keeps it
@@ -1068,6 +1229,19 @@ fn touch(
         Spine::Turned { .. } => {
             if !(c.x > tol) || crate::on_edge::folds(c, f, q, r, tol) {
                 return Ok(None);
+            }
+            if let (Spine::Turned { o, a }, true) = (spine, closed) {
+                contact_stays(
+                    body,
+                    plan,
+                    (e, kept),
+                    (o, a),
+                    [p, f, q],
+                    &sect,
+                    r,
+                    budget,
+                    stop,
+                )?;
             }
         }
     }
