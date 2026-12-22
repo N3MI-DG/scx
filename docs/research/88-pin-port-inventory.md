@@ -141805,7 +141805,8 @@ or new external dependency; determinism by plain f64 and `fmath`.
   13005.080471, the pin's volumes), four at r 1 (31 faces, 14101.589025), the middles of the wall rounds on closed forms.
 - Chosen up front where the plan shows it (`insert::blend_rims`, `corner::curved_rim::cut_off`): where a default
   setback at such a corner does not fit on an edge there (`closed_setbacks`, `TooLong`) the single pass is sure to
-  refuse, so the passes go first (five scallops). The pin tries the single pass to learn it.
+  refuse, so the passes go first (five scallops). The pin tries the single pass to learn it. Where the passes do not
+  build either (the lens boss at 4 / 2) that setback refusal, on the body asked, is the answer.
 - retries: where the setbacks fit and the fill itself is not certified (`Planar(NotCertified)` at a corner of the plan;
   four scallops) the passes run after that refusal, the pin's own order, and owe `Owed::PinRetry` on each face made
   (RD109). Any other refusal, or one at another vertex, stands; a defect, a spent budget or a stop in the passes is told.

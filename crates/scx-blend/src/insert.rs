@@ -9959,8 +9959,8 @@ struct RimPlan {
 ///
 /// # Errors
 ///
-/// The refusal of the route taken; after a failed pass its refusal, unless a rim pass finds a
-/// defect, spends the budget or is stopped.
+/// The single pass's refusal, or the corner's own where its setbacks do not fit and the passes
+/// do not build either; a defect, a spent budget or a stop of any step.
 // perf: on the refusal of RD109 only, the rim's blend and the walls' blend (PF6517)
 fn blend_rims(
     body: &Brep,
@@ -9984,8 +9984,9 @@ fn blend_rims(
     let mut before = left.used();
     let noted = cx.scratch.owed_mark();
     let mut made = if let Some((vertex, why)) = rim.cut_off {
+        // where the passes do not build either, the corner's own refusal, read from the plan on
+        // the body asked: a pass's names the edges of the body between
         cx.metered(&mut left, |cx| rim_passes(body, &rim, asks, opts, cx))?
-            // the rim's turn at a wall left no mitre: the corner's own refusal
             .ok_or(InsertError::Fill {
                 vertex,
                 cause: FillError::Hole(crate::setback::HoleError::Setback(why)),
@@ -9994,19 +9995,11 @@ fn blend_rims(
         match cx.metered(&mut left, |cx| blend_past_touching(body, asks, opts, cx)) {
             Err(refused) if corner::curved_rim::uncertified(&refused, &rim.saddle) => {
                 before = left.used();
-                let mut made =
-                    match cx.metered(&mut left, |cx| rim_passes(body, &rim, asks, opts, cx)) {
-                        Ok(Some(made)) => made,
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                ErrorKind::Defect | ErrorKind::Exhausted | ErrorKind::Cancelled
-                            ) =>
-                        {
-                            return Err(e);
-                        }
-                        Ok(None) | Err(_) => return Err(refused),
-                    };
+                let Some(mut made) =
+                    cx.metered(&mut left, |cx| rim_passes(body, &rim, asks, opts, cx))?
+                else {
+                    return Err(refused);
+                };
                 for m in &made.made {
                     cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
                 }
@@ -10061,12 +10054,12 @@ fn rim_plan(
     }))
 }
 
-/// The two passes of `rim` ([`saddle_passes`]), what they noted dropped with a refusal. `None`
-/// where the first left no mitre at a wall.
+/// The two passes of `rim` ([`saddle_passes`]), what they noted dropped where they do not build.
+/// `None` where a pass refuses or the first left no mitre at a wall.
 ///
 /// # Errors
 ///
-/// As [`saddle_passes`].
+/// A defect, a spent budget or a stop.
 fn rim_passes(
     body: &Brep,
     rim: &RimPlan,
@@ -10081,7 +10074,17 @@ fn rim_passes(
     if !matches!(made, Ok(Some(_))) {
         drop(cx.scratch.take_warnings(noted));
     }
-    made
+    match made {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                ErrorKind::Defect | ErrorKind::Exhausted | ErrorKind::Cancelled
+            ) =>
+        {
+            Ok(None)
+        }
+        made => made,
+    }
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
