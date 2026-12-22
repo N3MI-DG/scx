@@ -20,11 +20,12 @@ use std::f64::consts::{PI, SQRT_2};
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
     Brep, Document, FaceId,
-    op::{Cx, PlainCx, Scratch},
+    op::{Cx, NoTrace, PlainCx, Scratch, Settings},
 };
 use scx_local::Motion;
 use scx_num::{
     budget::{Budget, Stop},
+    cert::Proofs,
     frame::Frame,
     math::Affine,
     units::Length,
@@ -62,6 +63,11 @@ fn stock(cx: &mut Cx<'_>) -> (Brep, FaceId) {
 
 /// `cut` with its edge at `x = 10.5, y = 11.75` chamfered by 1, and the chamfer's face.
 fn chamfered(cut: &Brep, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    chamfered_by(cut, 1., cx)
+}
+
+/// [`chamfered`] by `c`.
+fn chamfered_by(cut: &Brep, c: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let edge = cut
         .edges()
         .find(|e| {
@@ -74,7 +80,7 @@ fn chamfered(cut: &Brep, cx: &mut Cx<'_>) -> (Brep, FaceId) {
         .id();
     let ask = BlendAsk {
         edges: vec![edge],
-        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.))),
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(c))),
         section: Section::Chord,
     };
     let body = scx_blend::blend(cut, &[ask], cx).unwrap().done.body;
@@ -325,4 +331,62 @@ fn a_direct_offset_through_an_undercut_slot_opens_it() {
     let want = 21. * 23.5 * 20. - 10. * 4.25 * 4.25 - (40. + 8. - 4. * 0.125);
     let v = volume(&done.body);
     assert!((v - want).abs() < 1e-6, "{v} against {want}");
+}
+
+/// The block less the ball of radius 3 about `(x, y, z)`, its edge chamfered by `c`.
+fn recessed(at: [f64; 3], c: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let block = scx_make::block(
+        &frame(-10.5, -11.75, -10.),
+        [mm(21.), mm(23.5), mm(20.)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let ball = scx_make::sphere(&frame(at[0], at[1], at[2]), mm(R), cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    chamfered_by(&cut, c, cx)
+}
+
+/// The bodies #215's sweep found crossing themselves: eight placements, each `1e-4` outside
+/// the rim of the recess in its side wall (`x = 10.5` or `y = 11.75`), under both proofs. A
+/// larger chamfer moved less far ends on the same plane.
+#[test]
+fn every_offset_found_past_a_recess_rim_is_the_closed_form() {
+    let doc = Document::default();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let set = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+        for [x, y] in [[8., 7.], [6., 9.5]] {
+            // The recess reaches `out` past its wall; the circle's top is at `reach` along it.
+            let out: f64 = (x + R - 10.5_f64).max(y + R - 11.75);
+            let half = (R * R - (R - out) * (R - out)).sqrt();
+            let reach = x + y + (R - out) + half;
+            for z in [-2., 4.] {
+                for c in [1., 2.5] {
+                    let (body, lid) = recessed([x, y, z], c, cx);
+                    let d = (reach - (22.25 - c)) / SQRT_2 + 1e-4;
+                    let done = direct::move_faces(&body, &[lid], Motion::Offset(mm(d)), cx);
+                    let done = done.unwrap();
+                    let at = format!("{proofs:?} {x} {y} {z} c {c} d {d}");
+                    let k = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+                    assert!(
+                        k.is_clean() && k.class == scx_check::Class::Solid,
+                        "{at}: {k:?}"
+                    );
+                    let cap = |h: f64| PI * h * h * (3. * R - h) / 3.;
+                    let leg = c - d * SQRT_2;
+                    let past = R - (22.25 - leg - x - y) / SQRT_2;
+                    let ball = 4. / 3. * PI * R * R * R - cap(out) - cap(past);
+                    let want = 21. * 23.5 * 20. - 10. * leg * leg - ball;
+                    let v = volume(&done.body);
+                    assert!((v - want).abs() < 1e-6, "{at}: {v} against {want}");
+                }
+            }
+        }
+    }
 }
