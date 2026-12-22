@@ -5035,18 +5035,19 @@ fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
     Some((lower, len3(sub3(p, at(&a)))))
 }
 
-/// `PseudoBox::distance_to_point` is the exact distance (TV3b); the pin's plane
-/// intersections assume square faces and on a skew box can answer more or less than the
-/// distance. The check: containment and classification agree with the pin, and scx's
-/// distance lies between the face-plane lower bound and the descent's upper bound, and
-/// agrees with the descent.
+/// `PseudoBox::distance_to_point` is the exact distance (TV3b). So is the pin's since
+/// 4ea5c83307 (#33910), to rounding, but for a point so far off that the square of its distance
+/// overflows: there it answers `f64::MAX` on a skew box, and infinity from an edge or corner of
+/// a square one. The check: containment and
+/// classification agree with the pin; scx's distance is the true one, as [`pb_distance_bounds`]
+/// brackets it with neither kernel's code; and the pin's is too, or is one of
+/// those two overflows.
 /// `bug:distance-to-skew-box-assumes-square`.
 pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
     crate::harness::RecBetter {
-        reason: "the pin's distance to a skew box intersects face planes as if square",
+        reason: "the pin's distance from a box to a far point overflows",
         check: |(r, p, _), x, pin| {
             use crate::harness::{Item, Verdict, want};
-            // The pin's answer is its fingerprint: the same shape as scx's, the distance last.
             let Some(x) = x else {
                 return if *pin == want(None::<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>)
                 {
@@ -5061,28 +5062,83 @@ pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
                 || pin.bits.len() != n
                 || n == 0
                 || ox.bits[..n - 1] != pin.bits[..n - 1]
-                || !matches!(pin.bits[n - 1], Item::F(_))
             {
                 return Err(
                     "containment or classification differs, or only one takes the box".into(),
                 );
             }
+            // The pin's answer is its fingerprint: the same shape as scx's, the distance last.
+            let pin_d = match pin.bits.last() {
+                Some(Item::F(b)) => f64::from_bits(*b),
+                _ => return Err("the pin's answer holds no distance".into()),
+            };
             if !finite(p) {
-                return if x.2.is_nan() {
+                // scx's NaN is by intent (`distance_to_point`'s doc); the pin gives a number
+                if !x.2.is_nan() {
+                    return Err(format!("distance {} of a point not finite", x.2));
+                }
+                return if pin_d == 0.0 {
+                    Ok(Verdict::Labelled("a point not finite: scx NaN, the pin 0"))
+                } else if pin_d == f64::MAX {
                     Ok(Verdict::Labelled(
-                        "a point not finite has no distance (NaN)",
+                        "a point not finite: scx NaN, the pin f64::MAX",
+                    ))
+                } else if pin_d == f64::INFINITY {
+                    Ok(Verdict::Labelled(
+                        "a point not finite: scx NaN, the pin infinity",
                     ))
                 } else {
-                    Err(format!("distance {} of a point not finite", x.2))
+                    Err(format!("a point not finite: scx NaN, the pin {pin_d}"))
                 };
             }
-            let (lower, upper) = pb_distance_bounds(r, *p).ok_or("the basis spans a box")?;
+            // The truth is neither kernel's: `pb_distance_bounds`, this test's own bracket. For a
+            // far point it is taken on the box and point scaled by 2^-600 (exact), so that no
+            // square or sum in it overflows; `s` is the scale of every length below.
+            let far = r.i.iter().flatten().chain(p).any(|c| c.abs() > 1e150);
+            let s = if far {
+                f64::from_bits(0x1A70_0000_0000_0000)
+            } else {
+                1.0
+            };
+            let scaled = BoxR {
+                b: r.b,
+                i: r.i.map(|i| i.map(|c| c * s)),
+            };
+            let q = p.map(|c| c * s);
+            let (lower, upper) = pb_distance_bounds(&scaled, q).ok_or("the basis spans a box")?;
+            let slack = 1e-9 * (s + upper + biggest(&q));
+            let near = 1e-7 * (s + upper);
+            let is_true = |d: f64| {
+                if d == f64::INFINITY {
+                    // right where the distance itself is past f64's range
+                    return upper * (1.0 + 1e-9) / s == f64::INFINITY;
+                }
+                let d = d * s;
+                d >= lower - slack && d <= upper + slack && (upper - d).abs() <= near
+            };
             let d = x.2;
-            let slack = 1e-9 * (1.0 + upper + biggest(p));
-            if d < lower - slack || d > upper + slack || upper - d > 1e-7 * (1.0 + upper) {
-                return Err(format!("distance {d}, bounds [{lower}, {upper}]"));
+            if !is_true(d) {
+                return Err(format!(
+                    "distance {d}, bounds [{lower:e}, {upper:e}] / {s:e}"
+                ));
             }
-            Ok(Verdict::Defect)
+            if is_true(pin_d) {
+                return Ok(Verdict::Labelled(
+                    "the pin's distance is the true one too, apart in rounding",
+                ));
+            }
+            // the overflowed square is infinite: the distance to an edge or corner of a square
+            // box, and on a skew one never less than the f64::MAX its search over faces starts at
+            let true_d = upper / s;
+            if far
+                && true_d * true_d == f64::INFINITY
+                && (pin_d == f64::MAX || pin_d == f64::INFINITY)
+            {
+                return Ok(Verdict::Defect);
+            }
+            Err(format!(
+                "the pin's distance {pin_d:e}, scx's {d:e}, the true one {true_d:e}: not an overflow"
+            ))
         },
     }
 }

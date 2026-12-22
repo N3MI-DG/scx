@@ -2263,10 +2263,10 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 - Input: a pseudo-box whose axes are not square.
 - Truth: the distance to the parallelepiped.
-- solidcore: treats its faces as square.
+- solidcore: treated its faces as square: up to 0.58 too large or 0.83 too small on a 45-degree box (#33910). For a point so far off that the square of its distance overflows (`(1e300, 1e300, 1e300)`: 1.7320508e300) it still answers `f64::MAX` on a skew box, and infinity from an edge or corner of a square one.
 - scx: right.
 - Evidence: `pin_defects::pb_point_queries`.
-- Seen: current pin.
+- Seen: pin 54472e42f5 and earlier. Fixed in the pin at #33910 (pin 4ea5c83307): on a skew box it measures to the six faces. The overflow for far points remains.
 
 ### `axis-of-two-close-boxes-lost`
 
