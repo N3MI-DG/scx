@@ -76,7 +76,28 @@ fn run(
 
 /// [`run`] with the distance met at the edge's middle.
 fn at_middle(b: &Brep, e: EdgeId, d: f64) -> Result<Done<Extended>, LocalError> {
-    with_cx(|cx| extend_sheet(b, &[e], mm(d), Continuation::Natural, Measure::AtMiddle, cx))
+    all_at_middle(b, &[e], d)
+}
+
+/// [`at_middle`] for several edges.
+fn all_at_middle(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Done<Extended>, LocalError> {
+    with_cx(|cx| {
+        extend_sheet(
+            b,
+            edges,
+            mm(d),
+            Continuation::Natural,
+            Measure::AtMiddle,
+            cx,
+        )
+    })
+}
+
+/// Several edges of `b`'s one face, one of them uneven, asked all along: refused by name (D102).
+fn refused_together(b: &Brep, edges: &[EdgeId], d: f64) {
+    let err = run(b, edges, d, Continuation::Natural).unwrap_err();
+    let face = b.faces().next().unwrap().id();
+    assert_eq!(refusal(err), ExtendRefusal::SeveralUneven(face), "{d}");
 }
 
 fn natural(b: &Brep, e: EdgeId, d: f64) -> Brep {
@@ -743,14 +764,23 @@ fn quarter_cylinder() -> Brep {
 /// A ruling or meridian and the parallel beside it, both picked, the first turned past a
 /// quarter turn and past half of one: the corner is on the turned curve, though the far side
 /// of the axis is nearer to where it was. The areas are the closed forms of
-/// [`a_side_turned_past_half_a_turn_ends_on_the_turned_curve`] with the parallel moved too.
+/// [`a_side_turned_past_half_a_turn_ends_on_the_turned_curve`] with the parallel moved too, the
+/// distance met at the middle. All along, a cylinder's is the same; a cone's and a sphere's are
+/// refused.
 #[test]
 fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
-    let grown = |b: &Brep, picks: [[f64; 3]; 2], d: f64, want: f64| {
+    let grown = |b: &Brep, picks: [[f64; 3]; 2], d: f64, want: f64, even: bool| {
         let picks = picks.map(|p| edge_through(b, p));
-        let out = run(b, &picks, d, Continuation::Natural)
-            .unwrap_or_else(|err| panic!("{d}: {err}"))
-            .body;
+        if !even {
+            refused_together(b, &picks, d);
+        }
+        let out = if even {
+            run(b, &picks, d, Continuation::Natural)
+        } else {
+            all_at_middle(b, &picks, d)
+        }
+        .unwrap_or_else(|err| panic!("{d}: {err}"))
+        .body;
         let got = total_area(&out);
         assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
         assert_eq!(counts(&out), counts(b));
@@ -760,7 +790,7 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
     let h = 10.0 * fmath::cos(PI / 4.0);
     for d in [25.0, 40.0] {
         let want = 10.0 * (PI / 2.0 + d / 10.0) * (20.0 + d);
-        grown(&b, [[10.0, 0.0, 9.0], [h, h, 20.0]], d, want);
+        grown(&b, [[10.0, 0.0, 9.0], [h, h, 20.0]], d, want, true);
     }
     let picks = [[10.0, 0.0, 9.0], [h, h, 20.0]].map(|p| edge_through(&b, p));
     let err = run(&b, &picks, 48.0, Continuation::Natural).unwrap_err();
@@ -774,7 +804,7 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
         let v1 = 10.0 + d * fmath::cos(a);
         let turned = PI / 2.0 + d / rad(5.0);
         let want = turned / 2.0 * (rad(0.0) + rad(v1)) * v1 / fmath::cos(a);
-        grown(&b, [[rad(4.0), 0.0, 4.0], [h, h, 10.0]], d, want);
+        grown(&b, [[rad(4.0), 0.0, 4.0], [h, h, 10.0]], d, want, false);
     }
     let r = 4.0;
     let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
@@ -784,12 +814,12 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
     for d in [2.5, 4.0] {
         let turned = PI / 2.0 + d / (r * fmath::cos(1.3));
         let want = turned * r * r * (fmath::sin(1.4) - fmath::sin(1.2 - d / r));
-        grown(&b, [meridian, [h, h, r * fmath::sin(1.2)]], d, want);
+        grown(&b, [meridian, [h, h, r * fmath::sin(1.2)]], d, want, false);
     }
 }
 
 /// A sphere's octant and a quarter cone from its apex, both sides that meet at the pole or the
-/// apex picked: not taken yet, and refused at that vertex.
+/// apex picked: not taken yet at the middle, and refused at that vertex; refused all along.
 #[test]
 fn two_picked_edges_meeting_at_a_pole_or_an_apex_are_refused_there() {
     let q = PI / 2.0;
@@ -811,7 +841,8 @@ fn two_picked_edges_meeting_at_a_pole_or_an_apex_are_refused_there() {
     ] {
         let picks = picks.map(|p| edge_through(&b, p));
         for d in [1.0, 4.0] {
-            let err = run(&b, &picks, d, Continuation::Natural).unwrap_err();
+            refused_together(&b, &picks, d);
+            let err = all_at_middle(&b, &picks, d).unwrap_err();
             let LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Vertex(v))) = err
             else {
                 panic!("{d}: {err:?}")
