@@ -36,7 +36,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, SetBack, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, VertexId, carry};
@@ -809,9 +811,11 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             size,
             overflow,
             law,
+            setback,
         }) => {
             let m = get(*body)?;
             let edges = blend_edges(case, i, m, from)?;
+            let setbacks = setback.map_or_else(Vec::new, |d| set_back(&m.body, &edges, d));
             let (size, section, asked) = match (kind, law) {
                 (BlendKind::Round, Some(law)) => {
                     let (start, run) = law_run(&m.body, &edges, law.start)
@@ -849,6 +853,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
                     Some(Overflow::RollPast) => EdgeOverflow::RollPast,
                 },
+                setbacks,
                 ..BlendOptions::default()
             };
             let done = blend_with(&m.body, &[ask], &options, cx)
@@ -880,6 +885,29 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// Every corner where three or more of `edges` meet, set `d` back along each of them there
+/// (PF6565; the pin takes the corner's vertex and one distance).
+fn set_back(body: &Brep, edges: &[EdgeId], d: f64) -> Vec<SetBack> {
+    let ends = |e: EdgeId| body.edge(e).map(|e| e.ends());
+    let met = |v: VertexId| {
+        let at = |e: &&EdgeId| ends(**e).is_some_and(|x| x.contains(&v));
+        edges.iter().filter(at).count()
+    };
+    edges
+        .iter()
+        .flat_map(|&edge| {
+            let ends: BTreeSet<VertexId> = ends(edge).into_iter().flatten().collect();
+            ends.into_iter().map(move |v| (edge, v))
+        })
+        .filter(|&(_, v)| met(v) >= 3)
+        .map(|(edge, v)| SetBack {
+            edge,
+            vertex: Some(v),
+            distance: mm(d),
+        })
+        .collect()
 }
 
 /// Where a round's law starts and its edges in order from there (PF6354), as SolidCraft's
