@@ -144836,3 +144836,49 @@ Slow-downs: none.
   `a_blend_ends_on_a_boss_of_any_seam_and_radius` (now on the NURBS twins, round and chamfer, with geometry promotion on and
   disabled; the radius 12 twin's top plane against its boss is the one pair left undecided by the full check, before the blend as after it).
 - sampled: none. retries: none. slow-downs: a face that reaches the cells reads its pcurves near the triangle once; not measured.
+
+## PF6524 as built (12-22): whether two shells of a body touch is their faces' distance
+
+A Full check asks each pair of faces of shells apart that shares no vertex for its least distance, each face closed and
+trimmed (`cross::near_touch`, on `scx_bodyq::faces_contact`): within the pair's allowance is `ShellsTouch`, past it is
+clean, a bracket still holding the allowance at a thousandth of it is undecided. Before, a point near both faces was
+enough: two blocks side by side 1.5 allowances apart had 8 pairs of faces reported touching, corner to corner 6. A pair that
+shares a vertex is read as before.
+
+The search (`scx_bodyq::contact`):
+- Bounds along the nearest pair found, the pin's `pair_lower` and requeue (`Axis`); square to either part at its middle
+  (`square_gap`); and between profiles about an axis, a torus cell's an arc of its tube and a ball cell's the arc between
+  its circles (`contact/profile.rs`, `Arc`): distances between arcs, segments and circles in closed form. A ball a hair
+  past a cone's wall crossed the wall's circle in cells the size of the gap (49 238 pairs), and takes 36 by its arc.
+- An edge ends where its curve ends, a collapsed one where its uses' uv put it on the surface (`ends`, `collapsed`), each
+  worked out once a search. A vertex stored at a ball's pole a zone past the rim is no point of the face.
+- A pair is split before a witness is looked for, and none is where every part is proved past the allowance, dropped or
+  set aside. A witness back where it started stops there.
+- A cell is set aside by the way that faces the other part, not its `u` and `v` alone, and one near a plane face's rim keeps to the box
+  of the face's edges: a rod's cap turned 37 degrees and hung two allowances under a plane took 1 380 363 units
+  against 405 straight. The cell's partials are kept from one
+  pair to the next (12 x 12 plates: 20 889 M instructions to 4 002 M).
+
+What a boolean stores for a rim one zone from a pole or a seam: the edge there may be the seam itself, within its own
+accuracy, the zone. The stored edge bounds the face, so the face reaches it (`pole_contact.rs`, `stored`).
+
+Tests: `shells_near.rs`, `pole_contact.rs` (each touching pole beside one cut away), unit tests in `contact/profile.rs`.
+Where a budget runs out before the rims are queued, the search proves no floor and says the budget ran out. Before, it took
+the queue's least for one, and an empty queue for a body without a boundary (`thin.rs`,
+`any_budget_too_small_is_a_short_answer`).
+
+Sampled: none. Retries: none. Slow-downs, in seconds on CI beside main's gate of the same base:
+
+| test (scx-offset but the last) | main | here |
+|---|---|---|
+| a ring projection's band of two lumps on a tube | 9.1 | 23.2 |
+| a body revolved from one spline | 17.2 | 26.8 |
+| an eighth in builds | 14.3 | 23.7 |
+| a lemon from an apex to an apex | 11.7 | 19.3 |
+| a fully rounded block hollows (two tests) | 0.4, 0.5 | 1.7, 1.7 |
+| a chamfered tray's corner cones | 0.7 | 2.3 |
+| a torus by a rim round the tube (scx-boolean) | 0.6 | 1.6 |
+
+All tests together take 1 % more. The ring and the four short ones are past twice their time. Over half of the ring's is `contains_uv` of the witnesses'
+feet, on cylinder faces trimmed by section curves in the wall's chart. Trying the edges in the order of their boxes did not
+help. Open: fewer rounds a witness, or a cheaper side of a trim.
