@@ -273,7 +273,10 @@ pub(super) fn close(
         return Ok(None);
     };
     let interval = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
-    // The two faces' reaches, against the longest gap between their mouths.
+    // The two faces' reaches, against the longest gap between their mouths. That holds for the
+    // whole of the wall added, not only its edges: each point of it lies on a ruling between the
+    // mouths, no longer than that gap, so within one face's reach of its mouth or within the
+    // other's of the other.
     if reach.contains_key(&m0.face) || reach.contains_key(&m1.face) {
         let (o, surface) = (wall.frame().origin(), Surface::Cylinder(wall));
         let far = o + axis * longest_gap(work, faces, &wall)?;
@@ -303,6 +306,7 @@ pub(super) fn close(
     // The near face's seam runs on to the far mouth's seam vertex.
     for b in &whole {
         plan.drops.entry(b.face).or_default().insert(b.lp);
+        plan.filled.insert((b.face, b.lp));
     }
     plan.spokes.insert(seam, (Curve::Line(line), interval));
     plan.merges.insert(m0.at, m1.at);
