@@ -762,6 +762,8 @@ pub(super) struct Holds<'a> {
     /// Every piece its own wall, the sections' runs not joined
     /// ([`loft_piecewise`](super::loft_piecewise)'s correspondence).
     pub(super) piecewise: bool,
+    /// No caps: the walls alone ([`loft_uncapped`](super::loft_uncapped)).
+    pub(super) uncapped: bool,
 }
 
 /// A loft's sections matched.
