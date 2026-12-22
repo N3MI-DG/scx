@@ -1029,3 +1029,49 @@ fn a_root_at_the_reach_from_a_nets_side_is_left_undecided() {
     assert!(at.is_none(), "{at:?}");
     assert!(matches!(under, Some(LineDip::One(_))), "{under:?}");
 }
+
+/// PF5027 (review): a start near the net is no root of it. The wall `y = x^2 / 100 - 2000 x^4`
+/// over `x` in `[-0.02, 0.02]`, 4e7 long, rises to 1.25e-8 at most, and the line `y = 1e-6`
+/// passes over it and never meets it. The parabola of the wall's bend at `x = 0` puts two
+/// crossings at `x = -0.01` and `0.01`, where the wall is 2e-5 under the line: farther than
+/// the reach, but within the gap a foot on so long a net is known to. The touch stands,
+/// whether both starts are on the line's interval or one is past its end.
+#[test]
+fn a_line_over_a_long_wall_it_never_meets_is_no_dip() {
+    use crate::faceface::net_line_crossings;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    // Bezier points of the quartic over [-0.02, 0.02], swept along z
+    let row = [
+        [-0.02, -0.000_316],
+        [-0.01, 0.000_32],
+        [0.0, -0.000_32 - 0.000_004 / 3.0],
+        [0.01, 0.000_32],
+        [0.02, -0.000_316],
+    ];
+    let points = row
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 4e7]])
+        .collect();
+    let ku = KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(std::sync::Arc::new(net));
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-6, 2e7), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for over in [[-0.02, 0.02], [-0.02, 0.005], [-0.005, 0.02]] {
+        let dip = net_line_crossings(
+            &line,
+            Extent1d::new(over[0], over[1]).unwrap(),
+            &wall,
+            0.0,
+            1e-5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(dip.is_none(), "over {over:?}: {dip:?}");
+    }
+}
