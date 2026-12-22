@@ -312,6 +312,7 @@ fn whole_section(
         scx_bodyq::outward_normal(body, f, foot.uv)
     };
     let normals = normal(c, budget).and_then(|out| Ok((out, normal(e, budget)?)));
+    eprintln!("SEAM v {v:?} c {c:?} e {e:?} normals {normals:?}");
     let class = normals.and_then(|n| {
         let (Some(out), Some(other)) = n else {
             return Ok(None);
@@ -334,6 +335,7 @@ fn whole_section(
             };
         }
     };
+    eprintln!("SEAM class {class:?}");
     let on_e = |x: EdgeId| body.edge(x).is_some_and(|x| x.fins().any(|f| f.face == e));
     let on_rim = match class {
         PointClass::On(Entity::Edge(x)) => on_e(x),
@@ -388,14 +390,34 @@ pub(crate) fn off_crowded_ends(
     let mut joins: Vec<EdgeJoin> = Vec::new();
     let mut turned: Vec<FaceId> = Vec::new();
     for f in seams {
-        let Some(band) = band(body, f, asks) else {
+        let hull = band(body, f, asks);
+        eprintln!(
+            "SEAM face {f:?} surface {} band {hull:?} room {:?}",
+            format!("{:?}", body.face(f).map(|x| x.surface().domain())),
+            hull.as_ref().map(|h| seam_room_beside(body, f, h))
+        );
+        if let Some(x) = body.face(f) {
+            for u in x.record().loops.iter().flat_map(|l| &l.uses) {
+                eprintln!(
+                    "SEAM   use {:?} {}",
+                    u.edge,
+                    format!("{:?}", u.geom)
+                        .chars()
+                        .take(400)
+                        .collect::<String>()
+                );
+            }
+        }
+        let Some(band) = hull else {
             continue;
         };
         let Ok(room @ SeamRoom::Turn { .. }) = seam_room_beside(body, f, &band) else {
             continue;
         };
         // a refused turn leaves the draft as it was
-        if let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) {
+        let t = turn_seam(&mut draft, f, &room, cx.doc);
+        eprintln!("SEAM turn {:?}", t.as_ref().map(|t| t.joins().len()));
+        if let Ok(t) = t {
             turned.push(f);
             joins.extend_from_slice(t.joins());
         }
