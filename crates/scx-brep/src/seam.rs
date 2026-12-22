@@ -836,42 +836,53 @@ impl Hull {
         self.whole || self.arcs.iter().any(|&(s, w)| (t - s).rem_euclid(1.0) <= w)
     }
 
-    /// The widest arc of angles the hull leaves free: the whole turn for an empty hull,
-    /// `None` for a whole one.
-    #[must_use]
-    pub fn widest_gap(&self) -> Option<Gap> {
+    /// The arcs of angles the hull leaves free, by where they start round from the seam, the
+    /// one the seam may lie in last: the whole turn for an empty hull, none for a whole one.
+    fn gaps(&self) -> Vec<Gap> {
         if self.whole {
-            return None;
-        }
-        if self.arcs.is_empty() {
-            return Some(Gap::WHOLE);
+            return Vec::new();
         }
         let mut arcs = self.arcs.clone();
         arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
         // Sweep once round, from the first arc's start, keeping the covered end.
-        let &(first, w0) = arcs.first()?;
+        let Some(&(first, w0)) = arcs.first() else {
+            return vec![Gap::WHOLE];
+        };
+        let mut gaps = Vec::new();
         let mut end = first + w0;
-        let mut best: Option<Gap> = None;
-        for &(s, w) in arcs.iter().skip(1) {
+        let ends = arcs.iter().skip(1).copied().chain([(first + 1.0, 0.0)]);
+        for (s, w) in ends {
             if s > end {
-                let g = Gap {
+                gaps.push(Gap {
                     start: end.rem_euclid(1.0),
                     width: s - end,
-                };
-                if best.is_none_or(|b| g.width > b.width) {
-                    best = Some(g);
-                }
+                });
             }
             end = end.max(s + w);
         }
-        let last = first + 1.0 - end;
-        if last > 0.0 && best.is_none_or(|b| last > b.width) {
-            best = Some(Gap {
-                start: end.rem_euclid(1.0),
-                width: last,
-            });
-        }
-        best
+        gaps
+    }
+
+    /// The widest arc of angles the hull leaves free: the whole turn for an empty hull,
+    /// `None` for a whole one.
+    #[must_use]
+    pub fn widest_gap(&self) -> Option<Gap> {
+        self.gaps()
+            .into_iter()
+            .reduce(|best, g| if g.width > best.width { g } else { best })
+    }
+
+    /// The gap a seam is placed in: the widest, or as wide a one that the seam is in the middle
+    /// third of already. Each end of a gap is short of the free arc's by up to the tolerance
+    /// angle, so two gaps within two of those of each other are as wide as can be told, and a
+    /// seam is not turned from one to the other on their rounding (a half sphere between two
+    /// meridians, the seam midway round either side).
+    fn gap_for_seam(&self) -> Option<Gap> {
+        let widest = self.widest_gap()?;
+        let own = self.gaps().into_iter().find(|g| {
+            g.middle_third_holds(0.0) && g.width >= widest.width - 2.0 * self.tolerance_angle()
+        });
+        Some(own.unwrap_or(widest))
     }
 }
 
@@ -994,7 +1005,8 @@ impl Controls {
 }
 
 /// The place for a seam in `hull`'s widest gap: [`SeamRoom::Clear`] for an empty hull
-/// (every angle is free, the seam stays) or a seam already in the gap's middle third, else
+/// (every angle is free, the seam stays) or a seam already in the middle third of that gap or
+/// of one as wide within the hull's tolerance angles, else
 /// the coarsest dyadic turn inside the middle third, nearest its middle.
 ///
 /// # Errors
@@ -1002,7 +1014,7 @@ impl Controls {
 /// [`SeamError::NoGap`] (naming `face`) for a whole hull or a widest gap no wider than
 /// three of its tolerance angles.
 pub fn place(hull: &Hull, face: FaceId) -> Result<SeamRoom, SeamError> {
-    let gap = hull.widest_gap().ok_or(SeamError::NoGap { face })?;
+    let gap = hull.gap_for_seam().ok_or(SeamError::NoGap { face })?;
     if gap.width >= 1.0 {
         return Ok(SeamRoom::Clear { gap });
     }
@@ -3647,6 +3659,26 @@ mod tests {
         );
         assert!(!n.is_whole() && n.touches_axis());
         assert!(n.holds(0.0) && n.holds(0.5) && !n.holds(0.25) && !n.holds(0.75));
+    }
+
+    /// Two gaps as wide as each other within the hull's own widening: the seam stays in the one
+    /// it is in. A wider gap by more than that still takes it.
+    #[test]
+    fn a_seam_stays_in_one_of_two_gaps_as_wide() {
+        let face = FaceId::from_raw(0);
+        let room = |from: f64, to: f64| {
+            let mut h = Hull::new();
+            for degrees in [from, to] {
+                let (s, c) = fmath::sincosd(degrees);
+                h.add_points(&frame(), &[Point3::new(c, s, 0.0)], 1e-6);
+            }
+            place(&h, face).unwrap()
+        };
+        for (from, to) in [(90.0, 270.0), (90.0, 270.0 - 1e-5), (90.0, 270.0 + 1e-5)] {
+            assert!(matches!(room(from, to), SeamRoom::Clear { .. }), "{to}");
+        }
+        assert!(matches!(room(90.0, 271.0), SeamRoom::Turn { by: 0.5, .. }));
+        assert!(matches!(room(90.0, 269.0), SeamRoom::Clear { .. }));
     }
 
     /// The placement: the coarsest dyadic turn in the middle third, exact sines on the

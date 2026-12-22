@@ -143833,8 +143833,13 @@ those enclosures is refused. It replaces the meeting point of the end tangents s
 one large coordinate reached the others: a parabola's arc 2^42 up the axis, 1.197e-5 off its half-plane, passed for
 5e-6. `Hull` took the same solved point for every conic and now takes the same controls, its reach widened by their
 enclosures' width; an arc too straight for its tangents to be crossed no longer counts as the whole turn.
+
+`seam::place` keeps a seam already in the middle third of a gap as wide as the widest within twice the hull's
+tolerance angle, all that each gap's ends are known to. On a half sphere between two meridians the two gaps are equal,
+and the rounding of the hull's points chose: with the enclosed controls the seam would have been turned by half a turn,
+and again each time it was asked for.
 Tests: `seam::tests::an_open_conic_s_low_arc_is_bounded_whatever_its_height`, `a_hull_holds_an_arc_far_from_its_conic_s_vertex`,
-`a_conic_s_hull_holds_its_points`.
+`a_conic_s_hull_holds_its_points`, `a_seam_stays_in_one_of_two_gaps_as_wide`.
 
 `CutShape` never reaches a user as an operation's error. Every caller (the offset's and the replacement's turns clear
 of the loops, the Boolean's seam lift, the blend's turns off a seam) leaves a seam it cannot turn where it is and goes
