@@ -550,7 +550,7 @@ fn a_cone_s_ruling_moves_the_distance_all_along() {
         assert!((at - 2.0).abs() < 1e-5, "{at} at {p:?}");
     }
     let err = run(&b, &[ruling], 100.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(refusal(err), ExtendRefusal::TooFar(_)));
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// The cap of the sphere of radius 4 above latitude 30 degrees (a seam, a pole) grown by 0.8
@@ -605,10 +605,7 @@ fn a_sphere_s_meridian_moves_the_distance_all_along() {
         assert!((p.y + r * off).abs() < 1e-5, "{p:?}");
     }
     let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(
-        refusal(err),
-        ExtendRefusal::TooFar(_) | ExtendRefusal::Folds(_)
-    ));
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// Rulings and meridians turned past half a turn, and a meridian just under and just over
@@ -812,10 +809,7 @@ fn a_torus_s_meridian_moves_the_distance_all_along() {
         assert!(-p.y <= 1.0 && -p.y > 0.98, "{p:?}");
     }
     let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(
-        refusal(err),
-        ExtendRefusal::TooFar(_) | ExtendRefusal::Folds(_)
-    ));
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// The J: a square with a cut-out whose lower arm turns up to a tip `(2, 5)-(0, 5)`. The tip

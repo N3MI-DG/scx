@@ -913,6 +913,55 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
     ));
 }
 
+/// [`parabola`]'s offset by 0.2, and by 0.2 to its other side, grown 0.75 across the offset
+/// itself past either end of `u`, and with its `u` reversed (row `PF6493`): the offset's arc is
+/// the base's with `d` times the normal's turn, `d (atan 2b - atan 2a)`, so the new end is where
+/// that is 0.75 (closed form).
+#[test]
+fn an_offset_is_extended_by_the_distance_across_itself() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [0.2, -0.2] {
+        let made = Offset::new(
+            parabola(),
+            Length::from_mm(d),
+            dom,
+            1e-9,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let off = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
+        let (rev, _) = off.reversed(ParamAxis::U);
+        let turned = |x: f64| fmath::atan2(2.0 * x, 1.0);
+        for (s, dom, side) in [
+            (&off, dom, Boundary::UMax),
+            (&off, dom, Boundary::UMin),
+            (&rev, boxed(-1.0, 0.0, 0.0, 1.0), Boundary::UMax),
+        ] {
+            let e = scx_surface::extend_offset_across(
+                s,
+                dom,
+                side,
+                0.75,
+                ContinueAs::Natural,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let to = e.to.x_interval();
+            // the parabola is even: read from its vertex, or from x = 1
+            let (from, end) = match side {
+                Boundary::UMin => (0.0, -to.min()),
+                _ if dom.x_min() < 0.0 => (0.0, to.max()),
+                _ => (1.0, to.max()),
+            };
+            let ran = parabola_arc(end) - parabola_arc(from) + d * (turned(end) - turned(from));
+            assert!((ran - 0.75).abs() < 1e-7, "{d} {side:?}: {ran}");
+            assert!(e.bound < 1e-7, "{d} {side:?}: {}", e.bound);
+        }
+    }
+}
+
 /// The pin's `a_huge_sheet_extends_ruled_on_every_side_rational_or_not` (#13714, the
 /// coordinate-wise ruled bound, pin PF57's first half): a bilinear sheet about 1 across,
 /// polynomial and rational with every weight 1, extended Ruled by 5e8 past each side in turn,

@@ -3040,12 +3040,13 @@ impl Grow<'_, '_> {
         if !pieces.on_side(dom, side) {
             return Err(ExtendUnsupported::NotSide(e).into());
         }
-        // An offset grows by its base (the pin's `offset_extended`): one face, so the length
-        // is measured at the face's own side.
+        // An offset grows by its base (the pin's `offset_extended`), the distance measured
+        // across the offset (the pin measures it on the base): one face, so at the face's own
+        // side.
         let is_offset = matches!(&pieces.surface, Surface::Procedural(p)
             if matches!(p.definition(), Definition::Offset(_)));
         let by = if is_offset {
-            scx_surface::extend_offset_by_distance(
+            scx_surface::extend_offset_across(
                 &pieces.surface,
                 pieces.whole,
                 side,
