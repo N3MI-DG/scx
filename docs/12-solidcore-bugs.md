@@ -2572,6 +2572,7 @@ A torus cut by a cylinder that touches its inner equator from inside is another 
 - scx (row `PF1527`) measures each grown part against every edge of the face's old boundary over its own interval (`scx_local::delete::farthest`, `Curve::foot_within`): the notch refuses 1.77 naming 1.867 and builds at 1.9; the bitten top refuses 2.5 naming 2.744 and builds at 2.75 (`scx-local tests/delete.rs` `a_skewed_notch_s_cap_grows_as_far_as_its_bounded_edges_say`, `a_bitten_rim_round_s_faces_grow_within_their_reach`).
 
 Evidence: the two closed forms; research 88, "defeature6 slice 3 as built"; ruled 12-06 (PF1527, option a). Current pin.
+
 ### `strip-refused-above-resolution`
 
 **A blend that leaves a strip of the body over the resolution but within solidcore's sheet and body tolerances together is refused as `StripBelowResolution` in solidcore, and built in scx.** The body is the pin's bridged block (`issue_2404_build_near_size_bound.rs`): a 20 x 4 x 10 block less the slot `8 <= x <= 12, z <= 9`, its top front edge chamfered `s` just under the bound 5, which leaves a strip of the bridge's back `5 - s` high.
@@ -2580,6 +2581,7 @@ Evidence: the two closed forms; research 88, "defeature6 slice 3 as built"; rule
 - scx's resolution is 1e-5: those strips are 2.1e-5 to 7e-5 high, so scx builds each chamfer to the closed form within 1e-9 and each round as one solid that passes its check (`crates/scx-blend/tests/strip_below_resolution.rs`). Strips within the resolution (1e-5 under and less) are refused by both, by name, with the pin's fit.
 
 Evidence: the pin's own tests at the current pin; research 88, "blend-port1 port slice 1 as built".
+
 ### `one-torus-cut-twice-kept-as-two-faces`
 
 **Two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.** The body is the pin's `cusp_block` (#15049, #22569, solidcore-ops `tests/boolean.rs`): its cut 2 subtracts two curved triangles, each bounded by an arc of the circle of radius 30 about the origin in the plane y = 0, swept along the top arc (radius 86 about the x-parallel axis through (0, 0, -56)). The two arcs are pieces of one circle meeting at its top, the cusp (0, 0, 30), so the tools' walls are pieces of one torus (major radius 56, minor 30, that axis) meeting along its outer equator, where the block's top cylinder (radius 86 about the same axis) touches it and is cut away on both sides.
@@ -3032,6 +3034,7 @@ Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 1
 - scx cuts by both end faces and builds every body to the truth within 1e-10 of the body (`crates/scx-blend/tests/curved_end_face.rs`, `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`).
 
 Evidence: a run of the pin on that body, research 88, "fillet-corner port slice FC10-2 as built". Current pin.
+
 ### `open-end-off-its-cap-plane`
 
 **At an open corner of a sheet whose free edges leave the section through the corner's end, the pin ends the blend on a curve interpolated in the blend surface's parameters, not on the plane the free edges lie in.** The body is `sheet_tube.rs`'s `slanted_tube`: the walls x = 0, y = 0, x = 80, y = -80 of a prism whose top `z = 10 + x / 8` and bottom were taken off; the corner edge x = y = 0 is blended at 2. The pin's `calc_fillet_end` joins the rails' ends by a UV conic or Hermite curve whose UV tangents are the free edges' tangents dropped into the surface's parameters. For the chamfer that is a circular arc on the flat bevel (the UV tangent lines meet at the middle), so the sheet's open boundary leaves its plane. The truth is the closed prism blended and then cut by its top, the free edges' plane: the round's end is that plane's cut of the quarter cylinder, the chamfer's a straight line.
@@ -4273,6 +4276,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: as the new pin (rows PF4066, PF4306), 106418.0018140, Full clean, until ruling D59 (each foot along its face's section); since PF5212 the pin's counts, D59's 955.91 removed (`chamfer-across-g1-seam-creased`).
 - Evidence: research 88, "PF4306 + PF4066 as built".
 - Seen: pin ba1011fe0d; fixed at 1dd23931a8.
+
 ### `divide-cap-starves-the-range-end`
 
 **The pin's display mesh divides a face's direction and an edge depth first up to their caps: past a cap the lines (segments) all lie at the start, and the rest of the face (edge) is one interval.**
@@ -4438,6 +4442,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - The refusal costs 48.4G instructions.
 - scx: builds the truth with a band closure, the far wall as the cap (row PF2808; `scx-blend` `delete_corner_round`). Recorded beyond the pin as row PF4828 (X).
 - Evidence: research 88, "PF2808 as built (area-delete-faces-1)".
+
 ### `screw-off-hole-past-two-zones-union-refused`
 
 **The union of a plate and a screw whose shank stands 2.2e-5 to 1e-4 off its hole (tilted or not) is refused by the pin.**
@@ -4731,6 +4736,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). PF5237 made the notched cases build.
 - Evidence: scx-taper `tests/sc_d8_drafted.rs` (`a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped`).
 - Seen: pin 5f720d856c.
+
 ### `chamfer-across-g1-seam-creased`
 
 **An equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces whose rails turn and whose faces crease at those seams, though the rim is G1 and a chamfer measured from it is smooth there (to 0.03 degrees).**
@@ -4922,6 +4928,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: refused from r 0.5 (the user case's survey on the pin).
 - scx: builds r 0.1 to 1.15 on the blade at -y at the truth (`screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet`, r 1.15 to 1e-9); r 1.5 and 2 are refused `geom_run_out` (the run-out's support is not carried past its domain, PF5464).
 - Row: none for the pin; scx's r 1.5 and 2 are PF5464's (C1). Evidence: the derivation above and the scx test.
+
 ### `drop-verdict-takes-a-saddle`
 
 **solidcore's verdict on a local point drop (`drop_result_verdict`, `surface/surface/p7.rs:3376`) takes a point the local solve stopped at as the foot wherever the distance's gradient is within its tight tolerance, so a saddle or a farthest point of the distance is the drop's answer, with no global solve.**
@@ -5707,6 +5714,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5073): `fmath::log` rounds the quotient once; every power of 2, 3, 5, 7, 10 and 12 below `2^53` has its whole logarithm.
 - Evidence: scx-num `tests/fmath.rs::the_logarithm_of_a_power_of_the_base_is_whole`.
 - Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
 ### `pin-delete-extension-distance-passed`
 
 **solidcore closes a deleted face by extending its neighbours farther than the distance it is given, without saying so.**
@@ -5727,6 +5735,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, fixes on, `kernel-solidcore` `fair_faces`): `Ok`. The hole's edges are the same records at tolerance 1.4e-5, and the surface at their pcurves is up to 0.520 mm from them (0.471 with the edges kept). On the same sheet with no hole the edges stay exactly on it.
 - scx: a sheet with no hole gives the pin's energies; a face with a hole is refused by name (`NetUnsupported::Holes`, `Trimmed` for a trimmed border). A sheet of several whole faces round a hole fairs. `crates/scx-surfacing/tests/fair.rs` `a_face_with_a_hole_inside_its_net_is_refused`, `a_curved_ring_keeps_its_edges_and_with_tangent_its_normals_there`.
 - Row: none (scx refuses; fairing such a face with its trims held is beyond the pin). Seen: pin 784a872481.
+
 ### `pin-saddle-room-from-cosines`
 
 **solidcore reads how far a leaning upright round reaches along the floor edges from the cosines of their angles, so at thin angles it can take an edge that is too short for one long enough.**
@@ -5840,6 +5849,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5080): 100, from one pass over the strokes and a sort of those in line.
 - Evidence: scx-drawing `tests/in_line.rs` `a_chain_of_any_length_is_followed_to_its_end`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
 ### `controlled-sweep-past-arc-axis`
 
 **solidcore's controlled sweep round an arc builds a body that overlaps itself, valid by its own check, where the section reaches past the arc's axis: its volume is the plain Pappus figure, the part past the axis counted negative.**
