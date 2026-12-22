@@ -147791,3 +147791,43 @@ alone, and a round end meets the notch's walls tangent.
   33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
 - Limit, the pin's too: on an analytic face the working box ends at `3 d` or a full turn, so a long extension stays at the
   middle (sphere from 4, cone from 15) though the surface goes on.
+
+## PF6861 as built (12-22): a face's area is cut where its normal turns over
+
+- **The fault.** The area's integrand `|S_u x S_v|` has a crease where the normal passes through zero (a sheet that folds back over itself).
+  Between a range's end and its outermost node no sample sees it, and the rule and the one it is judged by agree on a wrong value. A flat net
+  face pushed over its own rim (closed form, `scx-mass` `tests/turned.rs`) came out up to 1.6e-4 short with a stated error of 1e-14.
+  solidcore has the same fault (docs/12 `area-misses-fold-beside-a-rim`), so there is no pin route to port.
+- **The rule** (`scx-mass` `turn.rs`). Both integrals of the area, along `v` and along `u`, compare the normal from node to node and on to
+  the range's ends. Where two neighbours point apart the range is cut at the turn, found by root finding. What is left between the two
+  sides of a turn, and what a turn too slight to cut for can hide, goes into the stated error. Where a net's degree bounds how far
+  the normal can move past the last node, the end is not read. Planes, cylinders, cones, spheres, tori and volumes are not watched.
+- **Not seen still.** Two turns between neighbouring nodes, and a crease that closes on itself between the ends of a window. The test is a
+  sampled read beside a sampled rule, not a proof.
+- **Checked.** 64 folded sheets (both directions, both ends, 8 folds, 2 accuracies) are within their stated errors, the largest miss 1.6e-11.
+- **Census.** Every face integral with an area term on a surface that is watched, over the full suites (23,738 tests, 839 difftests), was made
+  with and without the watch: none is lost, none gained, and only the folded sheets of `turned.rs` move by more than the error stated
+  without it. Those were measured again at a thousandth of the accuracy, and agree within the stated errors. Faces that move by less were not
+  compared with a truth.
+- **Cost** (instructions, release, one core, accuracy 1e-8, op alone; before -> after; solidcore on the same bodies through STEP):
+
+  | Body | Area | solidcore | Area and mass | solidcore |
+  |---|---|---|---|---|
+  | cylinder | 5.04M -> 5.22M (+3.6%) | 27.9M | 18.7M -> 18.9M (+0.8%) | 138M |
+  | torus | 7.73M -> 7.81M (+1.1%) | 175M | 120.8M -> 121.5M (+0.5%) | 685M |
+  | block, one bumped net | 16.1M -> 17.2M (+6.4%) | 27.9M | 32.4M -> 33.2M (+2.5%) | 90.8M |
+  | coil wire | 396M -> 424M (+7.1%) | 856M | 591M -> 617M (+4.4%) | 2967M |
+  | railed shell | 144.6G -> 151.1G (+4.5%) | 0.92G | 148.0G -> 154.4G (+4.4%) | 2.09G |
+
+  The shell's walls are offset surfaces here and fitted nets in the STEP file, so its two columns are not the same surfaces. That it is
+  far dearer here is older than this change; the rise is the reads at the ends (4.7% more evaluations).
+- `scx-nurbs-surface` `Bases` writes each basis once and keeps its place, where it was copied into the table and beside it: the same bits,
+  and about 3% off the coil.
+- **A bound on the first attempt.** `face::integrate`'s first attempt on an ordinary face had no limit. On a loft whose rail bends 1.5e-7 above
+  its section, two walls at 1e-9 took 486 million evaluations to give up, and the existing last attempt then half a million to
+  answer. Before the cut they failed at once (`StepControl`), so nothing showed it. The first attempt now ends at 10 million, four times the costliest seen to
+  converge; the loft's test went from 294 s to 16 s. A face that would converge only past that takes the last attempt instead, with
+  the inner integrals' error in its stated one.
+- perf: the reads at a range's ends; a range with a turn is integrated again from its cuts; up to 10 million evaluations before the last
+  attempt. sampled: none new. retries: none new (the cut is part of the rule); `Owed::ScxRetry`'s last attempt is reached by these
+  walls, and sooner. pin-shape: none.
