@@ -54,7 +54,7 @@ use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
-use super::region::Region;
+use super::region::{Region, may_share};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, normal,
@@ -214,7 +214,37 @@ pub(super) fn rim_stretch(
     let tol = coincident(res, acc[0], acc[1]).mm();
     let mut sides = Sides::imaged([a, b], [ae, be]);
     let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol, rule);
-    let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? else {
+    // Two patches that are one place over a region are asked for it before any search, as the
+    // pin asks its `CoincidenceCheck` first (row PF6628): over the region the critical points
+    // of the pair fill curves and areas, which the survey halves without end (a notch's top 1e-8
+    // off a sheet's wall, cut by the wall's seam: over 60 s, or a refusal once it reached one it
+    // could not decide). Chosen up front, by a side's point inside the other patch
+    // ([`may_share`]).
+    // perf: such a pair's sides are read here rather than after the survey, and are not read
+    // again; one with no region (a side touching along the other to second order) pays them
+    // before a survey that might have answered without.
+    let mut read = None;
+    if may_share(pair.s, pair.e, tol) {
+        let found = pair.rims(budget, stop)?;
+        read = Some(match found {
+            None => None,
+            Some(found) => match pair.shared(&found, budget, stop) {
+                Ok(Some((t, owed))) => {
+                    let delta = sides.images.map(|i| i.map(|(_, d)| d));
+                    return Ok(Ok(Ok((widened(t, delta), owed))));
+                }
+                Ok(None) => Some(found),
+                // The sides give no answer: known here, so not asked again after the survey.
+                Err(Cut::Undecided) => pair.touching(&found).is_some().then_some(found),
+                Err(Cut::End(e)) => return Err(e),
+            },
+        });
+    }
+    let on = if read.is_some() {
+        ALL_SIDES
+    } else if let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? {
+        on
+    } else {
         return Ok(Err(sides));
     };
     // Only the sides `sides_touch` leaves in may hold a rim stretch with a touch (a side left
@@ -226,7 +256,10 @@ pub(super) fn rim_stretch(
     // (row PF3007: run along a shared rim whose normals the cones cannot part, as a G1 or G2
     // join's, such pairs pay the search and then the survey as on main; a G2 round's rim on
     // its face about 2x main in pf1793, the slanted rods about 1.3x).
-    let some = pair.rims_on(on, budget, stop)?;
+    let some = match read {
+        Some(found) => found,
+        None => pair.rims_on(on, budget, stop)?,
+    };
     if some.as_ref().and_then(|f| pair.touching(f)).is_none() {
         if on == ALL_SIDES {
             sides.found = Found::Read(some);
@@ -457,16 +490,14 @@ impl Pair<'_> {
             })
     }
 
-    fn answer(
+    /// The region the patches share beside `found`'s stretches ([`Region::of`]).
+    fn region(
         &self,
-        mut found: Rims,
+        found: &Rims,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(Traced, Owed), Cut> {
-        let tol = self.tol;
-        // Every stretch is left out of the search; those round a shared region are no curves.
-        let beside = found.stretches.clone();
-        let region = Region::of(
+    ) -> Result<Option<Region<'_>>, Cut> {
+        Region::of(
             self.s,
             self.e,
             &found.stretches,
@@ -474,7 +505,40 @@ impl Pair<'_> {
             self.own,
             budget,
             stop,
-        )?;
+        )
+    }
+
+    fn answer(&self, found: Rims, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
+        let region = self.region(&found, budget, stop)?;
+        self.answer_beside(found, region, budget, stop)
+    }
+
+    /// The answer where the patches share a region beside `found`'s stretches, `None` where
+    /// they share none.
+    fn shared(
+        &self,
+        found: &Rims,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Traced, Owed)>, Cut> {
+        let Some(region) = self.region(found, budget, stop)? else {
+            return Ok(None);
+        };
+        self.answer_beside(found.clone(), Some(region), budget, stop)
+            .map(Some)
+    }
+
+    /// The answer from the sides `found` and the `region` read beside them.
+    fn answer_beside(
+        &self,
+        mut found: Rims,
+        region: Option<Region<'_>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Traced, Owed), Cut> {
+        let tol = self.tol;
+        // Every stretch is left out of the search; those round a shared region are no curves.
+        let beside = found.stretches.clone();
         if let Some(r) = &region {
             found.stretches = r.others(found.stretches);
         }

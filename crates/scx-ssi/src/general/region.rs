@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::math::UnitVec3;
+use scx_num::math::{EFF_ZERO_SQRT, UnitVec3};
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -43,12 +43,15 @@ use scx_surface::Surface;
 use super::field::periods;
 use super::loops::Side;
 use super::pieces::PiecePair;
-use super::rims::{Cut, Kind, Stretch, are_parallel, normal, ordered};
+use super::rims::{Cut, Kind, Stretch, are_parallel, is_coincident_at, normal, ordered};
 use super::same_place;
 use crate::SsiError;
 
 /// The most Newton steps to a foot near a known one.
 const FOOT_STEPS: usize = 12;
+
+/// The even steps along a side at whose inner ends [`may_share`] reads it.
+const GATE_STEPS: u8 = 8;
 
 /// Where on a piece, in its own parameters, its points are read against the other patch.
 const READ_AT: [[f64; 2]; 5] = [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
@@ -194,6 +197,50 @@ impl<'s> Region<'s> {
         }
         together || !apart
     }
+}
+
+/// Whether some point of a side of one patch lies inside the other and reads there as one place
+/// with it ([`is_coincident_at`]): the pair may share a region, and its sides are worth reading
+/// before the general search ([`super::rim_curves::rim_stretch`], row PF6628).
+///
+/// A region both patches cover is bounded by their sides, and unless the patches cover the same
+/// place whole, a side of one runs inside the other round it. Each side is read at
+/// [`GATE_STEPS`] even steps, inside its ends; a region no such point falls on goes to the
+/// search as before.
+// perf: per pair, two boxes and a point per step of each side; a foot (Newton's method) only for
+// the points inside the other's box, and the bends only for those on the other patch.
+pub(super) fn may_share(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> bool {
+    let ([a, b], [ea, eb]) = (s, e);
+    let (Some(ba), Some(bb)) = (a.box_over(*ea), b.box_over(*eb)) else {
+        return false;
+    };
+    if ba.are_disjoint(&bb, tol) {
+        return false;
+    }
+    [(0, a, ea, b, eb, bb), (1, b, eb, a, ea, ba)]
+        .into_iter()
+        .any(|(k, this, this_e, other, other_e, there)| {
+            (1..GATE_STEPS).any(|i| {
+                let f = f64::from(i) / f64::from(GATE_STEPS);
+                [[0.0, f], [1.0, f], [f, 0.0], [f, 1.0]]
+                    .into_iter()
+                    .any(|[x, y]| {
+                        let uv = this_e.evaluate(x, y);
+                        let p = this.point(uv);
+                        if !there.contains_point(p, tol) {
+                            return false;
+                        }
+                        let Some(at) = foot(other, other_e, other_e.mid(), p) else {
+                            return false;
+                        };
+                        let rim = EFF_ZERO_SQRT * other_e.max_dimension();
+                        !at.held
+                            && !other_e.is_point_on_boundary(at.uv, rim).0
+                            && (other.point(at.uv) - p).length() <= tol
+                            && is_coincident_at(s, ordered(k, [uv, at.uv]))
+                    })
+            })
+        })
 }
 
 /// The points of a patch the region is walked over: even steps between its sides.
