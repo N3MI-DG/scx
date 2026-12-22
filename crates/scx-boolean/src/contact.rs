@@ -1158,6 +1158,7 @@ pub(crate) fn interferences(
             let touch = crate::points::face_touch_of_vertex(
                 ops,
                 &touched,
+                given,
                 &found.contacts,
                 &held,
                 c,

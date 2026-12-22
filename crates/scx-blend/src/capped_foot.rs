@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The foot round of a boss on a net, taller than the boss (row `PF6388`): the rails on the
-//! boss's walls run past the walls' top edge, and the round is capped by the top's plane.
+//! boss's walls run past the walls' top edge, and the round is capped by the top.
 //!
 //! **The pin's method** (`rails_fit::concave_blend_walls_past`, then
 //! `FilletSession::trim_at_creases`): the rounds are traced on the walls continued, and their
@@ -9,8 +9,8 @@
 //! **Here** the fill is one solid `W`, given to the Boolean: every chain is traced with its
 //! wall continued ([`crate::plan::plan_walls`]), the rounds are mitred at the boss's uprights
 //! as the insert mitres them, and `W` is written ([`fronted_region`]) between the rounds, the
-//! walls continued and the ball's own surface. `W` is split by the top's plane, the part under
-//! it is united with the body. The Boolean makes the top's new faces and the history.
+//! walls continued and the ball's own surface. `W` is split by the top's own surface continued,
+//! the part under it is united with the body. The Boolean makes the top's new faces and the history.
 //!
 //! The route is read from the body and the plan ([`read`]) before anything is traced. `W` is
 //! united only where its box is proved clear of everything else the body holds ([`clear`]).
@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, Tool, boolean, split};
+use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, Tool, boolean_given, split};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line};
@@ -32,10 +32,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Surface};
+use scx_surface::Surface;
 
 use crate::crease_trim::Creased;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, fronted_region};
@@ -77,10 +77,10 @@ pub enum CappedFootError {
     },
     /// The fill was not written as a solid.
     Region(crate::RegionError),
-    /// The fill was not split by the top's plane.
+    /// The fill was not split by the top.
     Split(BooleanError),
-    /// None of the fill lies under the top.
-    NoneUnder,
+    /// The top, continued, does not divide the fill in two.
+    NotCut,
     /// The part of the fill under the top was not taken ([`Brep::part`]), by the kind of its
     /// failure.
     Under(ErrorKind),
@@ -110,6 +110,8 @@ pub enum FootPart {
     Walls,
     /// The base under the fill.
     Base,
+    /// The top, continued over the fill.
+    Top,
 }
 
 impl CappedFootError {
@@ -119,14 +121,16 @@ impl CappedFootError {
         match self {
             Self::Plan(e) => e.kind(),
             Self::Round(e) => e.kind(),
-            Self::Mitre { .. } | Self::Rounds | Self::Occupied | Self::Shape { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::Mitre { .. }
+            | Self::Rounds
+            | Self::Occupied
+            | Self::Shape { .. }
+            | Self::NotCut => ErrorKind::Unsupported,
             Self::Region(e) => e.kind(),
             Self::Split(e) | Self::Union(e) => e.kind(),
             Self::Seam(e) => e.kind(),
             Self::Under(kind) => *kind,
-            Self::NoneUnder | Self::NoRound => ErrorKind::Defect,
+            Self::NoRound => ErrorKind::Defect,
         }
     }
 }
@@ -140,6 +144,7 @@ impl core::fmt::Display for FootPart {
             Self::Rounds => "its rounds",
             Self::Walls => "its walls",
             Self::Base => "the face under it",
+            Self::Top => "the top over it",
         })
     }
 }
@@ -157,7 +162,7 @@ impl core::fmt::Display for CappedFootError {
             Self::Shape { part } => write!(f, "the fill is not laid out: {part}"),
             Self::Region(e) => write!(f, "the fill is not written: {e}"),
             Self::Split(e) => write!(f, "the fill is not split by the top: {e}"),
-            Self::NoneUnder => write!(f, "none of the fill lies under the top"),
+            Self::NotCut => write!(f, "the top, continued, does not divide the fill"),
             Self::Under(_) => write!(f, "the fill under the top is not taken"),
             Self::Seam(e) => write!(f, "the seam under the fill is not split: {e}"),
             Self::Union(e) => write!(f, "the fill is not united with the body: {e}"),
@@ -178,7 +183,7 @@ impl scx_brep::Located for CappedFootError {
             Self::Rounds
             | Self::Occupied
             | Self::Shape { .. }
-            | Self::NoneUnder
+            | Self::NotCut
             | Self::Under(_)
             | Self::NoRound => Vec::new(),
         }
@@ -197,38 +202,13 @@ struct Foot {
     uprights: BTreeMap<VertexId, EdgeId>,
 }
 
-/// The boss whose foot `plan` rounds, and its top's plane, where a round stands past its wall from the start:
+/// The boss whose foot `plan` rounds, where a round stands past its wall from the start:
 /// concave circle rounds on one face `base`, each chain along one wall, the walls (one of them
-/// a net; analytic walls are the crease trim's) meeting two and two along straight uprights,
-/// and every wall's other edges bordering one flat face, the top. `None` on any other plan.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn read(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<(Foot, Plane)>, InsertError> {
-    let tolerance = cx.doc.resolution().approx();
-    let Some(boss) = boss(body, plan, asks, tolerance.mm()) else {
-        return Ok(None);
-    };
-    // the top as a net is the plane it is proved within the resolution of
-    let Some(within) = Accuracy::new(tolerance) else {
-        return Ok(None);
-    };
-    match crate::flat::proved_plane(body, boss.top, within, budget, cx.stop) {
-        Ok(flat) => Ok(flat.map(|flat| (boss, flat))),
-        Err(crate::flat::Halt::Exhausted(x)) => Err(InsertError::Exhausted(x)),
-        Err(crate::flat::Halt::Stopped) => Err(InsertError::Stopped),
-    }
-}
-
-/// [`read`], the top not yet proved flat.
-fn boss(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<Foot> {
+/// a net; analytic walls are the crease trim's) meeting two and two along one edge each, their
+/// uprights, and every wall's other edges bordering one face, the top, a plane or a net. `None`
+/// on any other plan. Read from what the body stores: no net or curve is asked for the plane
+/// or the line it may be (row `PF6194`).
+fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Foot> {
     if !plan
         .overflows()
         .iter()
@@ -291,10 +271,9 @@ fn boss(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<Foot> {
                 let (Some(e), None) = (sides.next(), sides.next()) else {
                     return None;
                 };
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                if !matches!(e.shape(), EdgeShape::Curve { .. }) || e.ends()[0] == e.ends()[1] {
                     return None;
-                };
-                crate::flat::line_of(curve, *interval, tol)?;
+                }
                 uprights.insert(v, e.id());
             }
             _ => return None,
@@ -314,7 +293,11 @@ fn boss(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<Foot> {
     let (Some(top), None) = (tops.next(), tops.next()) else {
         return None;
     };
-    (top != base && !ring.contains(&top)).then_some(Foot {
+    let kind = matches!(
+        body.face(top)?.surface(),
+        Surface::Plane(_) | Surface::Nurbs(_)
+    );
+    (kind && top != base && !ring.contains(&top)).then_some(Foot {
         base,
         walls,
         top,
@@ -626,10 +609,10 @@ pub(crate) fn capped_foot(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let Some((foot, top)) = read(body, plan, asks, budget, cx)? else {
+    let Some(foot) = read(body, plan, asks) else {
         return Ok(None);
     };
-    match fill(body, asks, &foot, top, opts, budget, cx) {
+    match fill(body, asks, &foot, opts, budget, cx) {
         Ok(made) => Ok(Some(made)),
         Err(h) => {
             cx.stop.check()?;
@@ -643,7 +626,6 @@ fn fill(
     body: &Brep,
     asks: &[BlendAsk],
     foot: &Foot,
-    top: Plane,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -725,7 +707,7 @@ fn fill(
         }
     }
     let mut draft = Draft::default();
-    let (reaches, (seam, at)) =
+    let (reaches, Under { seam, at, middle }) =
         write(&mut draft, body, foot, &all, reach, budget, cx).map_err(|h| h.laid(draft.part))?;
     if !clear(body, foot, &reaches, tol) {
         return Err(Halt::No(CappedFootError::Occupied));
@@ -739,20 +721,17 @@ fn fill(
         *cx.doc,
     )
     .map_err(|e| Halt::No(CappedFootError::Region(e)))?;
-    // the part of `W` under the top
-    let by = Surface::Plane(top);
-    let up = {
-        let n: Vec3 = top.frame().z().into();
-        let along = foot_side(body, foot).ok_or_else(|| Halt::Not.laid(FootPart::Uprights))?
-            - top.frame().origin();
-        n.dot(along) < 0.0
-    };
+    // the part of `W` under the top: behind its surface, continued over all of `W`, where the
+    // face looks out of the body along its normal. A surface that ends inside `W` divides
+    // nothing, and leaves one side empty
+    let by = some(cap(body, foot, &reaches)).map_err(|h| h.laid(FootPart::Top))?;
+    let up = some(outward(body, foot.top)).map_err(|h| h.laid(FootPart::Top))? == Sense::Forward;
     let halves =
         split(&w, &Tool::Surface(&by), cx).map_err(|e| Halt::No(CappedFootError::Split(e)))?;
-    let under = if up { &halves.back } else { &halves.front };
-    if under.is_empty() {
-        return Err(Halt::No(CappedFootError::NoneUnder));
+    if halves.front.is_empty() || halves.back.is_empty() {
+        return Err(Halt::No(CappedFootError::NotCut));
     }
+    let under = if up { &halves.back } else { &halves.front };
     let kept = |f: FaceId| halves.done.changes.faces.kept(f);
     let mut owner: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
     for (f, e) in ids.iter().zip(&rounds) {
@@ -781,15 +760,23 @@ fn fill(
     }
     budget.charge(1)?;
     cx.stop.check()?;
-    // the base's seam is split where the fill's part of it ends, on the rail: a sampled round
-    // stands off the base by its bound there, so the seam run on whole touches the round again
-    // beside the rail (5e-4 mm in for 1.5e-7 on the 2 by 8 box). With an end there, and the
-    // fill's own seam leaving it the same way, the Boolean reads that touch as the end's
-    // (`face_touch_of_vertex`, row PF6388)
+    // the base's seam is split where the fill's part of it ends, on the rail, so that the
+    // body's piece and the fill's own seam are one edge: one curve over one interval. A sampled
+    // round stands off the base by its bound at the rail, so its surface touches the seam again
+    // beside it (5e-4 mm in for 1.5e-7 on the 2 by 8 box); stated one, the Boolean reads that
+    // touch as the rail's end, where the fill's seam meets the round
+    let over = some(body.edge(seam).and_then(|e| match e.shape() {
+        EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+        _ => None,
+    }))?;
     let cut = scx_local::split_edge(body, seam, at, cx)
         .map_err(|e| Halt::No(CappedFootError::Seam(e)))?
         .done;
-    let done = boolean(&cut.body, &part, BooleanOp::Union, cx)
+    let facts: Incidences = match (along(&cut.body, &over, middle), along(&part, &over, middle)) {
+        (Some(a), Some(b)) => [Fact::SameEdge { a, b }].into_iter().collect(),
+        _ => Incidences::NONE,
+    };
+    let done = boolean_given(&cut.body, &part, BooleanOp::Union, &facts, cx)
         .map_err(|e| Halt::No(CappedFootError::Union(e)))?;
     let (changes, rounds) = crate::crease::own_region(
         done.changes,
@@ -831,14 +818,42 @@ fn fill(
     Ok((done.body, changes, made, Vec::new()))
 }
 
-/// The direction of the upright at `v`, up from the foot.
-fn rise(body: &Brep, foot: &Foot, v: VertexId, tol: f64) -> Option<Vec3> {
+/// The edge of `body` on the curve `on` over an interval that holds `at`; `None` where there is
+/// not one.
+fn along(body: &Brep, on: &Curve, at: f64) -> Option<EdgeId> {
+    let mut held = body.edges().filter(|e| {
+        matches!(e.shape(), EdgeShape::Curve { curve, interval }
+            if interval.min() < at && at < interval.max() && curve == on)
+    });
+    match (held.next(), held.next()) {
+        (Some(e), None) => Some(e.id()),
+        _ => None,
+    }
+}
+
+/// The surface of the boss's top over all of the fill, which `boxes` hold: a plane as it is, a
+/// net continued past its face by the fill's own size. The cap follows the top's surface past
+/// the top's rim, as the walls' continuations do theirs, flat or not.
+fn cap(body: &Brep, foot: &Foot, boxes: &[Extent3d]) -> Option<Surface> {
+    let top = body.face(foot.top)?;
+    let s = top.surface();
+    if matches!(s, Surface::Plane(_)) {
+        return Some(s.clone());
+    }
+    let held = boxes.iter().copied().reduce(Extent3d::union)?;
+    let to = scx_surface::grown_by(s, top.uv_box()?, held.max_dimension());
+    Some(scx_surface::extend(s, to).ok()?.surface)
+}
+
+/// The direction of the upright at `v`, up from the foot: from its foot to its top. The fill's
+/// edges beside it run along this line, and each is laid on the wall continued within the
+/// resolution or the fill is refused, so an upright that is not straight is never taken for
+/// one.
+fn rise(body: &Brep, foot: &Foot, v: VertexId) -> Option<Vec3> {
     let e = body.edge(*foot.uprights.get(&v)?)?;
-    let EdgeShape::Curve { curve, interval } = e.shape() else {
-        return None;
-    };
-    let (_, dir) = crate::flat::line_of(curve, *interval, tol)?;
-    Some(if e.ends()[0] == v { dir } else { -dir })
+    let [a, b] = e.ends();
+    let far = if a == v { b } else { a };
+    Some(body.vertex(far)?.point() - body.vertex(v)?.point())
 }
 
 /// Where wall rail `r`, run on past an upright through `p` along `up` to its end `end`, crosses
@@ -881,7 +896,7 @@ fn to_uprights(
 ) -> Step<()> {
     let laid = || Halt::Not.laid(FootPart::Uprights);
     for v in foot.uprights.keys() {
-        let up = rise(body, foot, *v, tol).ok_or_else(laid)?;
+        let up = rise(body, foot, *v).ok_or_else(laid)?;
         let p = body.vertex(*v).ok_or_else(laid)?.point();
         let mut met = Vec::new();
         for at in crate::corner::ends_at(all, *v) {
@@ -917,13 +932,17 @@ fn to_uprights(
     Ok(())
 }
 
-/// A point of the foot: one end of an upright.
-fn foot_side(body: &Brep, foot: &Foot) -> Option<Point3> {
-    Some(body.vertex(*foot.uprights.keys().next()?)?.point())
+/// The base's seam under the fill.
+struct Under {
+    /// The seam.
+    seam: EdgeId,
+    /// Its parameter where `W`'s part of it ends, and one inside that part.
+    at: f64,
+    middle: f64,
 }
 
 /// `W` drafted from the mitred rounds `all`: per round a box that holds its part of `W`, and
-/// the base's seam with the parameter at which `W`'s part of it ends.
+/// the base's seam under it.
 #[allow(clippy::too_many_lines)]
 fn write(
     d: &mut Draft,
@@ -933,7 +952,7 @@ fn write(
     reach: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Step<(Vec<Extent3d>, (EdgeId, f64))> {
+) -> Step<(Vec<Extent3d>, Under)> {
     let tol = cx.doc.resolution().approx().mm();
     let base = some(body.face(foot.base))?;
     let mut at_foot: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -988,7 +1007,7 @@ fn write(
     // the uprights' direction, up from the foot
     let mut rises: BTreeMap<VertexId, Vec3> = BTreeMap::new();
     for v in foot.uprights.keys() {
-        rises.insert(*v, some(rise(body, foot, *v, tol))?);
+        rises.insert(*v, some(rise(body, foot, *v))?);
     }
     // per turn, the vertices its upright runs through, up from the foot: each wall's side of
     // it up to its own rail, and the piece between the two rails
@@ -1356,7 +1375,12 @@ fn write(
     });
     d.fronts.push(some(outward(body, foot.base))?.reversed());
     d.rounds.push(None);
-    Ok((boxes, (seam.edge, seam_ends)))
+    let under = Under {
+        seam: seam.edge,
+        at: seam_ends,
+        middle: 0.5 * (seam.from + seam_ends),
+    };
+    Ok((boxes, under))
 }
 
 /// The uv box of a round: its rails' and its ends' pcurves.

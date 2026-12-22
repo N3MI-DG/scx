@@ -50,6 +50,7 @@ use scx_num::budget::{Budget, Stop};
 
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
+use crate::given::Given;
 
 /// One merged point: where the operands meet, as one place.
 #[derive(Debug, Clone, PartialEq)]
@@ -549,19 +550,25 @@ pub(crate) struct Merged {
 /// from the corner, which main builds through), and a piece whose length bracket is not
 /// found is never read.
 ///
+/// A touch `c` (`c.tangent`: `g` reaches `f`'s surface and turns back) is a place of its own,
+/// but where the caller stated `g` one with an edge of the other side
+/// ([`Fact::SameEdge`](crate::Fact::SameEdge), row `PF6388`, [`Given::is_end_of`]).
+///
 /// perf: per crossing of an edge inside it with a face, a set lookup per end; where an end
 /// is held, a scan of the contacts, a length bound, a surface foot and two derivative and
 /// normal enclosures, then the piece's proof (a surface foot per end, more per halving).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn face_touch_of_vertex(
     ops: Operands<'_>,
     touched: &Touched,
+    given: &Given,
     contacts: &[Contact],
     held_vertices: &BTreeSet<(Side, VertexId)>,
     c: &Contact,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
-    if c.tangent {
+    if c.tangent && !given.states_edges() {
         return Ok(None);
     }
     for side in Side::BOTH {
@@ -601,7 +608,7 @@ pub(crate) fn face_touch_of_vertex(
                             On::Vertex(u) => parts.vertices.contains(&u),
                         }
                 });
-            if !held {
+            if !held || (c.tangent && !given.is_end_of(ops, contacts, (side, g, v), f)) {
                 continue;
             }
             // rod-review-4 item 1 (the coordinator's "PF3279 item 1" ruling, option (a)): the

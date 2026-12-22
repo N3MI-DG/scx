@@ -11861,7 +11861,7 @@ fn once(
         return Ok(made);
     }
     // the foot round of a boss on a net, taller than the boss (row PF6388): the rounds on the
-    // walls continued, cut by the top's plane and united; read from the body and the plan
+    // walls continued, cut by the top continued and united; read from the body and the plan
     if let Some(made) = crate::capped_foot::capped_foot(body, plan, asks, opts, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
