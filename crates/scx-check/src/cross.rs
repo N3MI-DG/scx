@@ -457,8 +457,8 @@
 //! whole joint, the faces' boxes within the allowance of each other there (rig 566's offset
 //! shell: 100k to 255k units a pair, most of its gate's work). So where a shared edge is a smooth
 //! joint, each face that is a plane, or a NURBS face whose surface `recognize_kinds` proves
-//! within the face's recorded accuracy of a plane over its uv box (the zone where none is
-//! recorded; nothing owed), is asked of the closed forms as that plane, over the box
+//! within the face's recorded accuracy of a plane over its uv box (at least the zone;
+//! nothing owed), is asked of the closed forms as that plane, over the box
 //! enclosing its points' projections on the plane (`plane_box`). Where they answer that the
 //! two are one plane, the pair is read by the coincident rule above (boundaries scored
 //! against the other face's `sd`, a piece of no width a touch), on the faces' own
@@ -473,8 +473,8 @@
 //! *A net on its partner's cylinder* (row `PF2992`). The same reading for a cylinder face and
 //! a NURBS face continuing it across a smooth joint (a sheared prism's wall on a body's own
 //! cylinder, joined to that body's wall along an ellipse): the net is read as the cylinder
-//! `recognize_kinds` proves within its recorded accuracy over its uv box (the zone where
-//! none is recorded; nothing owed), charted on that cylinder by the box holding its net's
+//! `recognize_kinds` proves within its recorded accuracy over its uv box (at least the
+//! zone; nothing owed), charted on that cylinder by the box holding its net's
 //! control points over one period of its box (`Cylinder::box_holding`, the box the boolean
 //! reads such a net on), and the cylinder face as itself over its own box. Where the closed
 //! forms answer that the two cylinders are one, the pair goes to the coincident rule on the
@@ -1039,8 +1039,8 @@ fn inside_box(face: Face<'_>) -> Option<Extent2d> {
 
 /// The surface of kind `kind` `face` lies on (module doc, "Flat faces as their planes" and "A
 /// net on its partner's cylinder"): its own surface where that is of the kind; for a NURBS
-/// face, the one `recognize_kinds` proves within the face's recorded accuracy (the zone where
-/// none is recorded) of every point of its surface over its uv box, with nothing owed; else
+/// face, the one `recognize_kinds` proves within the face's recorded accuracy (at least the
+/// zone) of every point of its surface over its uv box, with nothing owed; else
 /// `None` (none proved: the face is asked as itself, as before). The recognition's work is
 /// charged to `budget`.
 fn read_as(
@@ -1079,13 +1079,12 @@ fn read_as(
     }
 }
 
-/// The bound a NURBS face is read within at a smooth joint: its recorded accuracy, the zone
-/// where none is recorded (module doc, "Flat faces as their planes").
+/// The bound a NURBS face is read within at a smooth joint: the zone, or its recorded accuracy
+/// where that is wider (module doc, "Flat faces as their planes"). A record inside the zone does
+/// not narrow it: a face with no record is read within the zone, and one that states a gap of its
+/// trims far inside the zone (an import's) is no other.
 fn read_bound(face: Face<'_>, zone: f64) -> f64 {
-    face.accuracy()
-        .map(|a| a.length().mm())
-        .filter(|&a| a > 0.0)
-        .unwrap_or(zone)
+    face.accuracy().map_or(zone, |a| a.length().mm().max(zone))
 }
 
 /// Whether `face` lies within its [`read_bound`] of `partner`, the surface the other face of a

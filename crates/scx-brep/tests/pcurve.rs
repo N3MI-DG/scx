@@ -3192,43 +3192,140 @@ fn a_recorded_edges_ruling_covers_its_own_gap() {
     }
 }
 
-/// A sampled edge recorded at no distance keeps that record on a parallel of a cylinder: what a
-/// search of the parallel's gap leaves is rounding, and no gap.
-#[test]
-fn a_sampled_edge_on_its_parallel_keeps_its_record() {
-    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap());
+/// A radius-`r` circle at height 3 on the axis of a radius-10 cylinder, whose exact form there is a
+/// parallel, and the cylinder.
+fn parallel(r: f64) -> (Surface, Curve) {
     let at = Frame::new(Point3::new(0.0, 0.0, 3.0), Vec3::Z, Vec3::X).unwrap();
-    let c = Curve::Circle(Circle::new(at, mm(10.0), Sense::Forward).unwrap());
-    let basis = Basis::Sampled {
-        owed: Owed::NurbsEdgeFoot,
-    };
+    let cylinder = Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap();
+    let circle = Circle::new(at, mm(r), Sense::Forward).unwrap();
+    (Surface::Cylinder(cylinder), Curve::Circle(circle))
+}
+
+/// A record of no distance on each basis an edge may have.
+fn at_no_distance() -> [Recorded; 5] {
     let acc = Accuracy::new(mm(0.0)).unwrap();
-    let w = there_and_back(&s, &c, Some(Recorded { acc, basis }), false);
-    let uses: Vec<_> = w.records.iter().flat_map(|l| &l.uses).collect();
-    assert_eq!(uses.len(), 2);
-    for u in uses {
-        let kept = u.bound.as_ref().unwrap();
-        assert_eq!((kept.acc, kept.basis), (acc, basis));
+    let cert = Cert {
+        claim: Claim::CurveOnSurfaces,
+        bound: mm(0.0),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    };
+    let owed = Owed::NurbsEdgeFoot;
+    [
+        Basis::Certified(cert),
+        Basis::Unproven(cert),
+        Basis::Measured,
+        Basis::Stated,
+        Basis::Sampled { owed },
+    ]
+    .map(|basis| Recorded { acc, basis })
+}
+
+/// A circle 5.5e-9 outside its cylinder, its edge recorded at no distance: every search proves
+/// the gap is there, far inside the resolution as it is, and the use's record covers it whatever
+/// the edge's basis. A closer record is no licence to state less than is proved.
+#[test]
+fn a_gap_far_inside_the_zone_is_covered_on_every_basis() {
+    let off = 5.5e-9;
+    let (s, c) = parallel(10.0 + off);
+    for edge in at_no_distance() {
+        let w = there_and_back(&s, &c, Some(edge), false);
+        let uses: Vec<_> = w.records.iter().flat_map(|l| &l.uses).collect();
+        assert_eq!(uses.len(), 2);
+        for u in uses {
+            let r = u.bound.as_ref().unwrap();
+            let got = r.acc.length().mm();
+            assert!((off * (1.0 - 1e-6)..1.5 * off).contains(&got), "{got:e}");
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+        }
     }
 }
 
-/// The same of a spline on the cylinder at the nine samples and 3e-6 off it between them, its
-/// distance proved before its use is written, as an importer does: the use records that distance,
-/// though every sample reads it as on the surface.
+/// The same circle on its cylinder: its parallel is it by construction, so the use states no
+/// distance, on the edge's own basis, and a proof of it states rounding.
+#[test]
+fn a_true_zero_states_no_distance() {
+    let (s, c) = parallel(10.0);
+    for edge in at_no_distance() {
+        let w = there_and_back(&s, &c, Some(edge), false);
+        for u in w.records.iter().flat_map(|l| &l.uses) {
+            let r = u.bound.as_ref().unwrap();
+            assert_eq!(r.acc, edge.acc, "{edge:?}");
+            assert_eq!(r.basis.owed(), edge.basis.owed());
+        }
+    }
+    let w = there_and_back(&s, &c, None, true);
+    for u in w.records.iter().flat_map(|l| &l.uses) {
+        let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+            panic!("a circle's use");
+        };
+        assert!(u.bound.is_none(), "{:?}", u.bound);
+        let cert = (w.proofs.iter())
+            .find_map(|p| p.cert_for(&s, &c, &span(0.0, 1.0), pc))
+            .unwrap();
+        assert!(cert.bound.mm() < 1e-12, "{cert:?}");
+    }
+}
+
+/// The circle 5.5e-9 outside its cylinder with its distance proved, as an importer does: the use
+/// records the gap, and the proof handed on covers it.
+#[test]
+fn a_proved_gap_far_inside_the_zone_is_recorded_and_handed_on() {
+    let off = 5.5e-9;
+    let (s, c) = parallel(10.0 + off);
+    let w = there_and_back(&s, &c, None, true);
+    for u in w.records.iter().flat_map(|l| &l.uses) {
+        let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+            panic!("a circle's use");
+        };
+        let got = u.bound.as_ref().unwrap().acc.length().mm();
+        assert!(got >= off * (1.0 - 1e-6), "{got:e}");
+        let cert = (w.proofs.iter())
+            .find_map(|p| p.cert_for(&s, &c, &span(0.0, 1.0), pc))
+            .unwrap();
+        assert!(cert.bound.mm() >= off * (1.0 - 1e-6), "{cert:?}");
+    }
+}
+
+/// Splines on the cylinder at the nine samples and off it between them, 5e-9 (far inside the
+/// zone) and 3e-6, their distance proved before their use is written, as an importer does. The use
+/// records that distance, though every sample reads it as on the surface, and the proof handed
+/// on covers it too. One on the cylinder throughout records nothing.
 #[test]
 fn a_proved_spline_off_its_surface_between_samples_records_its_gap() {
     let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap());
-    let at = |k: i32| {
-        let out = if k % 2 == 1 { 3e-6 } else { 0.0 };
-        [10.0 + out, 0.0, f64::from(k)]
-    };
-    let w = there_and_back(&s, &spline(1, (0..=16).map(at).collect()), None, true);
-    let uses: Vec<_> = w.records.iter().flat_map(|l| &l.uses).collect();
-    assert_eq!(uses.len(), 2);
-    for u in uses {
-        let r = u.bound.as_ref().unwrap();
-        assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
-        let got = r.acc.length().mm();
-        assert!((3e-6 * (1.0 - 1e-6)..1e-5).contains(&got), "{got:e}");
+    for off in [0.0, 5e-9, 3e-6] {
+        let at = |k: i32| {
+            let out = if k % 2 == 1 { off } else { 0.0 };
+            [10.0 + out, 0.0, f64::from(k)]
+        };
+        let c = spline(1, (0..=16).map(at).collect());
+        let w = there_and_back(&s, &c, None, true);
+        let uses: Vec<_> = w.records.iter().flat_map(|l| &l.uses).collect();
+        assert_eq!(uses.len(), 2);
+        for u in uses {
+            let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+                panic!("a spline's use");
+            };
+            let proofs: Vec<f64> = (w.proofs.iter())
+                .filter_map(|p| p.cert_for(&s, &c, &span(0.0, 1.0), pc))
+                .map(|cert| cert.bound.mm())
+                .collect();
+            assert!(!proofs.is_empty(), "{off:e}");
+            assert!(
+                proofs.iter().all(|&p| p >= off * (1.0 - 1e-6)),
+                "{off:e}: {proofs:?}"
+            );
+            let Some(r) = u.bound.as_ref() else {
+                assert!(off == 0.0, "{off:e} is not recorded");
+                continue;
+            };
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+            let got = r.acc.length().mm();
+            assert!(
+                off > 0.0 && (off * (1.0 - 1e-6)..1e-5).contains(&got),
+                "{off:e}: {got:e}"
+            );
+        }
     }
 }
