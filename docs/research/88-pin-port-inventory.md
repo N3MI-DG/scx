@@ -144721,8 +144721,9 @@ Slow-downs: none.
   `eq_r`). `equal_sizes` had no floor at 1 mm, so 0.1 beside 0.1 + 5e-13 was one ball to the plan and two to the builder. The plan's
   chains read them so too (`plan::one_radius`): bit for bit, those two were a join of unequal rounds and refused in the second pass.
 - A rail that runs on past the vertex made the builder take the pin's fill at a corner whose planes stand square
-  (`concave_nxn`'s `pin_first`): `rim_over_corner.rs`'s foot, equal radii 1.9 to 4. That corner now rolls its ball in two passes, and the
-  test asserts the ring torus where it asserted a net.
+  (`concave_nxn`'s `pin_first`): `rim_over_corner.rs`'s foot, equal radii 1.9 to 4, where that net was 0.070 to 0.147 off the ball. At
+  radius 2 main gave 14962.159148; the closed form and the two passes give 14961.883211. The test asserts the ring torus and the closed
+  form where it asserted a net. The pin was not run on it, and the second pass's cost there was not measured.
 - What goes first: the convex rounds joined at their vertices, whole. A group that also ends on a corner of another kind (two concave
   radii) can go neither first nor second, and is refused (`RollRefusedWhy::Shared`).
 - Room is read off the body the first pass built (`insert::room_left`): each edge beside the corner keeps a piece longer than ten
@@ -144802,8 +144803,11 @@ Slow-downs: none.
   cheaper figures are for another solid. The first pass is 0.15 of the cylinder's 1.19; the rest is the junction's ten canal faces.
   What is done twice is the plan: traced whole to choose the route, then by each pass for its own edges (0.005 analytic, 0.4 to 0.8 on
   the nets, a tenth of the blend). One pass is enough only between stored planes, and is taken there up front.
-- tests: `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `rolled_corner_on_cylinder.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
+- The lab's points test builds up to 16 points at once, four before. In CI: lab job 1061 s and 23.2 GB peak (`VmHWM`) with 16, 1477 s and
+  11.1 GB with 4, both from the one queue. A point that panics fails the test with its own message.
+- tests: `rim_over_corner.rs` (changed), `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `rolled_corner_on_cylinder.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
 - sampled: none new. retries: none.
+
 ## PF6774 slice 1 as built (12-22): an intersection's memo of its pieces has a bound
 
 - An intersection's memo of its pieces (`scx-ssi`, `patch.rs`) kept every piece it was asked for, 16 GB on a plane tangent to a
