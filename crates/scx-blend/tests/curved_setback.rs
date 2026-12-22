@@ -1044,8 +1044,16 @@ fn a_rail_past_the_end_of_a_sharp_edge_is_refused() {
         "{got} is not {}",
         closed(2.0)
     );
-    let x = 4.0 - 5.0 * sin / cos;
-    let ellipse = edge_at(&whole, p(x, (100.0 - x * x).sqrt(), 5.0));
+    // the edge at the corner that runs down to the foot
+    let v = vertex_at(&whole, top);
+    let ellipse = whole
+        .edges()
+        .find(|e| {
+            let foot = |w| whole.vertex(w).is_some_and(|w| w.point().z.abs() < 1e-6);
+            e.ends().contains(&v) && e.ends().into_iter().any(foot)
+        })
+        .unwrap()
+        .id();
     let EdgeShape::Curve { curve, interval } = whole.edge(ellipse).unwrap().shape() else {
         panic!("the ellipse has a curve");
     };
