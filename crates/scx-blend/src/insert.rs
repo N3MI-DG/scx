@@ -1957,7 +1957,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// that names the size below which it fits: a face too tight or a ball folding, a ball as
 /// wide as its face or past an end, a rail below the resolution or past its axis, a blend
 /// run on into the part, a run-out rail past its side edge or end face) names it only where
-/// the blend builds at it: the fit is built once, every ask at it, and where that build is
+/// the blend builds at it: the fit is built once, every ask at it (a cause of one ask's own
+/// ball: that ask alone, the others as asked, whatever their sizes), and where that build is
 /// refused the refusal names no size, never one not shown to build (the pin's
 /// `blend_impl`, #27797, whose `TooLarge` carries every one of those causes;
 /// [`fit_named_if_built`], rows `PF3038`, `PF3315`, `PF3343`); under
@@ -2300,8 +2301,9 @@ enum FitIn {
 
 /// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
 /// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
-/// named in), and `refused` names a fit under it in that size ([`named_fit`]), the blend is
-/// built once with every ask at that fit (the same options). Where it builds, `refused`
+/// named in), or the refusal is one ask's own ([`at_named_fit`]), and `refused` names a fit
+/// under it in that size ([`named_fit`]), the blend is built once with every ask, or that ask
+/// alone, at that fit (the same options). Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
 /// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
@@ -2310,12 +2312,24 @@ enum FitIn {
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
 /// search").
+///
+/// **A ball folding round rounds of its own ask** (row `PF7081`) is the one case with more than
+/// one build. A ball that folds along an edge names the largest that does not, with everything
+/// else as asked. Where that ask also holds the rounds the ball rolls round, those shrink with
+/// it, and it folds again at the size named, naming a smaller one (every edge of a torus cut by
+/// a box, half 16: 1.5 names 1.325 beside uprights of 1.5, and 1.325 names 1.265 beside uprights
+/// of 1.325). Two such answers give the rate the limit falls at, so the next size tried is where
+/// the two would meet, a thousandth under it ([`meeting`]), until one builds: that is the size
+/// named. It is shown to build. That it is the largest is not proved: it is where the limits read
+/// say the ask's own is. After [`REFOLDS`] builds, or where they meet at no size, none is named.
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
 // on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a
 // fit (PF3343), measured in its 88 section; a strip below the resolution and a grazing cap
 // reaching here as itself (PF3394: the bridged block's round 1e-5 under its bound 46.8M ->
-// 85.6M instructions, the pin 376.9M), measured in its 88 section.
+// 85.6M instructions, the pin 376.9M), measured in its 88 section. A ball folding round rounds
+// of its own ask (PF7081): two to seven blends on the torus's corner, all but the last stopping
+// at the folding.
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2323,45 +2337,159 @@ fn fit_named_if_built(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
-    let Some(each) = at_named_fit(asks, &refused) else {
+    let Some(mut at) = NamedSize::of(asks, &refused) else {
         return refused;
     };
-    match blend_given(body, &each, opts, cx) {
-        Ok(_) => refused,
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
-        Err(_) => unnamed(refused),
+    let mut size = at.fits;
+    for _ in 0..REFOLDS {
+        let each = at.asks(asks, size);
+        let again = match blend_given(body, &each, opts, cx) {
+            Ok(_) => return at.name(refused, size),
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return e,
+            Err(e) => e,
+        };
+        let Some(next) = refolds(&refused, &again)
+            .then(|| NamedSize::of(&each, &again))
+            .flatten()
+        else {
+            break;
+        };
+        let Some(met) = meeting([at.asked, at.fits], [next.asked, next.fits]) else {
+            break;
+        };
+        // the sizes asked and named last; the refusal answered stays the first
+        at = NamedSize {
+            first: at.first,
+            ..next
+        };
+        size = met;
+    }
+    unnamed(refused)
+}
+
+/// The most sizes [`fit_named_if_built`] builds for one refusal: on the torus's corner two to
+/// five up to a wall 1.3 thick, and seven at a limit of 0.1 (row `PF7081`).
+const REFOLDS: usize = 8;
+
+/// The share a size read off two limits ([`meeting`]) is taken under where they meet: the line
+/// through them is not the limit's own curve.
+const UNDER: f64 = 1e-3;
+
+/// Whether `again`, the refusal at a size under `refused`'s, is the same ask's ball folding once
+/// more.
+fn refolds(refused: &InsertError, again: &InsertError) -> bool {
+    let folds = |e: &InsertError| match e {
+        InsertError::Plan(PlanError::Trace {
+            ask,
+            cause: crate::TraceError::BallFolds { .. },
+        }) => Some(*ask),
+        _ => None,
+    };
+    folds(refused).is_some() && folds(refused) == folds(again)
+}
+
+/// The size to try after an ask at `s0` was told that `f0` fits beside the rest, and at `s1`
+/// that `f1` does: where the line through the two meets the size asked, [`UNDER`] it, and no
+/// greater than `f1`, over which the ball is known to fold. `None` where the limit does not
+/// fall more slowly than the size, or they meet at no size.
+fn meeting([s0, f0]: [f64; 2], [s1, f1]: [f64; 2]) -> Option<f64> {
+    let rate = (f0 - f1) / (s0 - s1);
+    let met = ((f1 - rate * s1) / (1.0 - rate)).min(f1) * (1.0 - UNDER);
+    ((0.0..1.0).contains(&rate) && met.is_finite() && met > 0.0).then_some(met)
+}
+
+/// A refusal's size as the ask is given ([`at_named_fit`]).
+#[derive(Debug, Clone, Copy)]
+struct NamedSize {
+    /// The one ask it is a size of; `None` for every ask.
+    own: Option<usize>,
+    fit_in: FitIn,
+    /// The size asked.
+    asked: f64,
+    /// The size named, under it.
+    fits: f64,
+    /// The size first asked and the one first named ([`Self::name`]).
+    first: [f64; 2],
+}
+
+impl NamedSize {
+    /// The size `refused` names of `asks`; `None` where it names none under the size asked.
+    fn of(asks: &[BlendAsk], refused: &InsertError) -> Option<Self> {
+        // the ask's size and the size its fit is named in
+        let one = |s: &crate::Size| match s {
+            crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
+            crate::Size::ChordWidth(l) => Some((FitIn::ChordWidth, l.mm())),
+            crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((FitIn::Distance, l.mm())),
+            _ => None,
+        };
+        let own = match refused {
+            InsertError::Plan(PlanError::Trace { ask, .. }) => Some(*ask),
+            _ => None,
+        };
+        let (fit_in, asked) = match own {
+            Some(ask) => asks.get(ask).and_then(|a| one(&a.size)),
+            None => asks
+                .first()
+                .and_then(|a| one(&a.size))
+                .filter(|&first| asks.iter().all(|a| one(&a.size) == Some(first))),
+        }?;
+        let fits = named_fit(refused, fit_in, asked)?;
+        (fits.is_finite() && fits > 0.0 && fits < asked).then_some(Self {
+            own,
+            fit_in,
+            asked,
+            fits,
+            first: [asked, fits],
+        })
+    }
+
+    /// `asks` with the ask it names, or every one, at `size`.
+    fn asks(&self, asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
+        let at = Length::from_mm(size);
+        asks.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if self.own.is_some_and(|ask| ask != i) {
+                    return a.clone();
+                }
+                BlendAsk {
+                    size: match self.fit_in {
+                        FitIn::Radius => crate::Size::Radius(at),
+                        FitIn::ChordWidth => crate::Size::ChordWidth(at),
+                        FitIn::Distance => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
+                    },
+                    ..a.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// `refused`, the first refusal, naming `size`: itself where that is the size it names, else
+    /// a ball folding, its radius read by the ratio of the size to the one first asked.
+    fn name(&self, mut refused: InsertError, size: f64) -> InsertError {
+        let [asked, named] = self.first;
+        if size != named
+            && let InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::BallFolds { radius, fits, .. },
+                ..
+            }) = &mut refused
+        {
+            *fits = Some(*radius * (size / asked));
+        }
+        refused
     }
 }
 
-/// `asks` at the size `refused` names; `None` where they have no one size, or it names none
-/// under it.
+/// `asks` at the size `refused` names; `None` where it names none under the size asked.
+///
+/// A refusal of one ask's ball along its own edge ([`PlanError::Trace`]) names a size of that
+/// ask: it alone is taken at the size, the others kept (row `PF6158`: curves of 1.5 fit at
+/// 1.32 beside uprights of 1.5, and not beside uprights shrunk with them, round which the
+/// ball turns tighter). Any other refusal names one size of the whole request, so every ask is
+/// taken at it, and `None` where they have no one size.
 fn at_named_fit(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<BlendAsk>> {
-    // the ask's size and the size its fit is named in
-    let one = |s: &crate::Size| match s {
-        crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
-        crate::Size::ChordWidth(l) => Some((FitIn::ChordWidth, l.mm())),
-        crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((FitIn::Distance, l.mm())),
-        _ => None,
-    };
-    let first = asks.first().and_then(|a| one(&a.size));
-    let (fit_in, asked) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first))?;
-    let fits = named_fit(refused, fit_in, asked)?;
-    if !(fits.is_finite() && fits > 0.0 && fits < asked) {
-        return None;
-    }
-    let at = Length::from_mm(fits);
-    let each = asks
-        .iter()
-        .map(|a| BlendAsk {
-            size: match fit_in {
-                FitIn::Radius => crate::Size::Radius(at),
-                FitIn::ChordWidth => crate::Size::ChordWidth(at),
-                FitIn::Distance => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
-            },
-            ..a.clone()
-        })
-        .collect();
-    Some(each)
+    let named = NamedSize::of(asks, refused)?;
+    Some(named.asks(asks, named.fits))
 }
 
 /// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`; one that
@@ -2907,28 +3035,40 @@ impl OnePickEach {
         made
     }
 
-    /// `e` with each ask it names the index the caller gave it, the refusals it carries
-    /// (an [`InsertError::EndFaces`] pass's cause, a corner's Roll-over refusal) included.
-    fn error_as_given(&self, mut e: InsertError) -> InsertError {
-        self.as_given(&mut e);
-        e
+    /// `e` with each ask it names the index the caller gave it ([`asks_as_given`]).
+    fn error_as_given(&self, e: InsertError) -> InsertError {
+        asks_as_given(e, &self.given)
     }
 
-    /// [`Self::error_as_given`] in place.
-    fn as_given(&self, e: &mut InsertError) {
+    /// Kept ask `ask`'s index in the asks given.
+    fn given_of(&self, ask: usize) -> usize {
+        self.given.get(ask).copied().unwrap_or(ask)
+    }
+}
+
+/// `e`, a refusal of a blend of some of a request's asks, with each ask it names the index
+/// `places` gives it: the ask's place in the request, by its place in the blend. The refusals
+/// it carries (an [`InsertError::EndFaces`] pass's cause, a corner's Roll-over refusal) are
+/// named so too.
+///
+/// Every pass over a shortened list of asks names its refusal so before it is shown or read:
+/// [`at_named_fit`] takes the ask as an index in the caller's list (row `PF6158`).
+pub(crate) fn asks_as_given(mut e: InsertError, places: &[usize]) -> InsertError {
+    fn within(e: &mut InsertError, places: &[usize]) {
+        let given = |ask: usize| places.get(ask).copied().unwrap_or(ask);
         match e {
             InsertError::Plan(
                 PlanError::NoEdges { ask }
                 | PlanError::SweptNotRound { ask }
                 | PlanError::Trace { ask, .. },
-            ) => *ask = self.given_of(*ask),
-            InsertError::BreaksThrough(b) => b.ask_as(|ask| self.given_of(ask)),
-            InsertError::EndFaces { cause, .. } => self.as_given(cause),
+            ) => *ask = given(*ask),
+            InsertError::BreaksThrough(b) => b.ask_as(given),
+            InsertError::EndFaces { cause, .. } => within(cause, places),
             InsertError::RailsCross { rolled, .. }
             | InsertError::MixedRounds { rolled, .. }
             | InsertError::MixedOfFourEdges { rolled, .. } => {
                 if let Some(rolled) = rolled {
-                    self.as_given(rolled);
+                    within(rolled, places);
                 }
             }
             // `Swallowed`'s `Alone` is the refusal of a request of that one edge, its asks
@@ -2936,11 +3076,8 @@ impl OnePickEach {
             _ => {}
         }
     }
-
-    /// Kept ask `ask`'s index in the asks given.
-    fn given_of(&self, ask: usize) -> usize {
-        self.given.get(ask).copied().unwrap_or(ask)
-    }
+    within(&mut e, places);
+    e
 }
 
 /// `asks` with each edge picked again in an equal ask (the same size and section, the same
@@ -7760,7 +7897,7 @@ fn others_then_trimmed(
         .iter()
         .map(crate::chain::Link::edge)
         .collect();
-    let mut others = Vec::new();
+    let (mut others, mut places) = (Vec::new(), Vec::new());
     for (i, a) in asks.iter().enumerate() {
         let rest: Vec<EdgeId> = plan
             .chains()
@@ -7775,12 +7912,13 @@ fn others_then_trimmed(
                 size: a.size.clone(),
                 section: a.section,
             });
+            places.push(i);
         }
     }
     let first = match blend_once(body, &others, opts, cx) {
         Ok(b) => b,
         Err(e) if e.kind() == ErrorKind::Unsupported => return Ok(None),
-        Err(e) => return Err(e),
+        Err(e) => return Err(asks_as_given(e, &places)),
     };
     // the round's links as they were: the same edges between the same faces
     let kept = edges.iter().all(|&e| {
@@ -8738,7 +8876,7 @@ fn overflow_first(
         }
         (None, None) => blend_once(body, &lead_asks, opts, cx),
     }
-    .map_err(as_main)?;
+    .map_err(|e| as_main(asks_as_given(e, &lead_places)))?;
     // what the lead left of each other asked edge (the pin reads it by the edge's tag); row
     // PF3138 (review fix): where the lead cut an edge longer than the reach at which the
     // insert makes two new vertices one down to pieces each within it ([`short_of_reach`]),
@@ -8827,7 +8965,7 @@ fn overflow_first(
             ..inherited.opts.clone()
         };
         let then = blend_after(&done.body, &second, &opts, &earlier, cx)
-            .map_err(as_main)
+            .map_err(|e| as_main(asks_as_given(e, &places)))
             .map_err(|e| inherited.as_given(e))?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
         fills.extend(then.fills);
@@ -10067,7 +10205,8 @@ fn disputed_refusal(
 ///
 /// # Errors
 ///
-/// Either pass's refusal, as [`blend_once`] gives it; [`InsertError::Full`] where a saddle
+/// Either pass's refusal, as [`blend_once`] gives it, its asks named by their places in `asks`
+/// ([`asks_as_given`]); [`InsertError::Full`] where a saddle
 /// corner's pair keeps no piece or its arc is not found after a first pass that built, which
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input).
 fn saddle_first(
@@ -10078,8 +10217,8 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
-    // the pin's saddle corners of three plane rounds, else the convex rounds ending on a
-    // concave chain (row PF6218, `corner::saddle::rolled`): two kinds of corner the plan
+    // the pin's saddle corners of three plane rounds, else the rounds ending on a chain that
+    // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): two kinds of corner the plan
     // decides, never one tried after the other refused
     let saddle = match corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? {
         Some(saddle) => saddle,
@@ -10136,7 +10275,9 @@ fn saddle_passes(
     let (rest, rest_places) = part(false);
     // both passes on what `budget` has left, each noting its own work
     let mut left = Budget::new(budget.remaining());
-    let first = cx.metered(&mut left, |cx| blend_once(body, &lead, opts, cx))?;
+    let first = cx
+        .metered(&mut left, |cx| blend_once(body, &lead, opts, cx))
+        .map_err(|e| asks_as_given(e, &lead_places))?;
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
@@ -10224,8 +10365,8 @@ fn saddle_passes(
             // both, at R cot(theta) from the vertex along each pair edge (leaning, in an
             // ellipse's arc, at `corner::saddle::leaning_setbacks`); the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
-            // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
-            // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
+            // by ten tolerances, so each keeps a piece ending on the arc. A round ending on a chain
+            // of the other bend (`corner::saddle::rolled`, rows PF6218, PF6158) is a line between two
             // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
             // NURBS image within the resolution), its round leaving each side along a line at
             // R cot(phi / 2) off it, and was taken only where each pair edge's run (on through
@@ -10308,7 +10449,7 @@ fn saddle_passes(
         };
         let then = cx
             .metered(&mut left, |cx| blend_once(&done.body, &second, &opts, cx))
-            .map_err(|e| inherited.as_given(e))?;
+            .map_err(|e| asks_as_given(inherited.as_given(e), &places))?;
         // the first pass's faces as the second left them: the ones it took away dropped, the
         // ones it split carried to their pieces (the pin's `take_first_pass_faces`)
         crate::keep_features::carry_made(
@@ -25483,6 +25624,10 @@ fn against_rib(
     // taken from the pole, where the overrun is within the resolution
     let back = Extent1d::new(-over.max(), -over.min())?;
     let reversed = curve.reversed();
+    // the join's one section, this face's rib run back
+    let own = span == back
+        && (start - p1).length() <= res.approx().mm()
+        && (curve.point(over.max()) - p0).length() <= res.approx().mm();
     let pc = match pcurve_of(&reversed, f.surface(), back, res) {
         Err(PcurveError::CrossesPole { at })
             if (reversed.point(at) - reversed.point(back.min())).length() <= res.approx().mm() =>
@@ -25493,11 +25638,19 @@ fn against_rib(
         }
         // a round with no closed form (a procedural round between quadrics): the join's one
         // section is this face's own rib run back, where it spans the reversed edge's
-        // interval and its ends are the edge's (row BL33)
+        // interval, its ends are the edge's (row BL33) and it does not slip along the edge: a
+        // net's iso line runs its arc at the net's speed, the neighbour's section at another
+        // (row `PF6158`, up to 0.0156 mm between), and a slipped one is fitted below. Where
+        // no fit is proved the slipped rib stays, as the pin keeps it, for the gap's own
+        // check to judge ([`Insert::owe_between`])
         Err(PcurveError::NoClosedForm { .. })
-            if span == back
-                && (start - p1).length() <= res.approx().mm()
-                && (curve.point(over.max()) - p0).length() <= res.approx().mm() =>
+            if own
+                && !slips(
+                    |t| f.surface().point(rib.on_blend().point(t)),
+                    &reversed,
+                    back,
+                    reach,
+                ) =>
         {
             Ok(rib.on_blend().clone())
         }
@@ -25525,7 +25678,19 @@ fn against_rib(
                     stop,
                 )
             })
-            .unwrap_or(Err(side)),
+            .unwrap_or_else(|| {
+                if own {
+                    Ok((
+                        UseGeom::Pcurve {
+                            curve: rib.on_blend().reversed(),
+                            interval: over,
+                        },
+                        None,
+                    ))
+                } else {
+                    Err(side)
+                }
+            }),
         (Err(_), _) => Err(side),
     })
 }
@@ -25547,9 +25712,10 @@ fn against_rib(
 /// (two rational spans against one), meeting at the ends and the middle but up to 0.15 mm
 /// apart between. There the rib's pcurve is no trim of the edge, so the pcurve is the
 /// edge's own on this face, as for an interval that is not the rib's. That route is chosen
-/// from the slip test up front; the pin's keeping of the slipped line where no lifted trim
-/// is proved, and its second fit at the slip reach, are not ported: a fit refused here is
-/// refused by name ([`InsertError::Side`]).
+/// from the slip test up front; where no lifted trim is proved the pin keeps the slipped line,
+/// and so does this, for the gap's own check to judge ([`Insert::owe_between`]). The pin's
+/// second fit at the slip reach is not ported. An interval that is not the rib's has no line
+/// to keep: a fit refused there is refused by name ([`InsertError::Side`]).
 #[allow(clippy::too_many_arguments)]
 fn with_rib(
     f: &BlendFace,
@@ -25567,36 +25733,43 @@ fn with_rib(
     let own = [over.min(), 0.5 * (over.min() + over.max()), over.max()]
         .iter()
         .all(|&t| (rib.curve().point(t) - curve.point(t)).length() <= near);
-    if (over == rib.over() || own) && !slips(rib.curve(), curve, over, reach) {
+    // read where the use would put the edge, the pcurve's image: a rib whose curve is the
+    // edge's own may trace the same arc at another speed on its face (row `PF6158`)
+    let image = |t: f64| f.surface().point(rib.on_blend().point(t));
+    let own = over == rib.over() || own;
+    if own && !slips(image, curve, over, reach) {
         return None;
     }
-    let side = InsertError::Side { edge: f.edge() };
-    Some(
-        match (pcurve_of(curve, f.surface(), over, res), f.surface()) {
-            (Ok(pc), _) => Ok((
-                UseGeom::Pcurve {
-                    curve: pc,
-                    interval: over,
-                },
-                None,
-            )),
-            (Err(PcurveError::NoClosedForm { .. }), Surface::Procedural(p)) => p
-                .exact_net()
-                .and_then(|n| {
-                    on_net(
-                        &Surface::Nurbs(Arc::new(n.clone())),
-                        curve,
-                        over,
-                        res,
-                        tol,
-                        budget,
-                        stop,
-                    )
-                })
-                .unwrap_or(Err(side)),
-            (Err(_), _) => Err(side),
-        },
-    )
+    let placed = match (pcurve_of(curve, f.surface(), over, res), f.surface()) {
+        (Ok(pc), _) => Some(Ok((
+            UseGeom::Pcurve {
+                curve: pc,
+                interval: over,
+            },
+            None,
+        ))),
+        (Err(PcurveError::NoClosedForm { .. }), Surface::Procedural(p)) => {
+            p.exact_net().and_then(|n| {
+                on_net(
+                    &Surface::Nurbs(Arc::new(n.clone())),
+                    curve,
+                    over,
+                    res,
+                    tol,
+                    budget,
+                    stop,
+                )
+            })
+        }
+        (Err(_), _) => None,
+    };
+    match placed {
+        // no lifted trim is proved: the pin keeps the rib's own slipped line, which the gap's
+        // own check then judges ([`Insert::owe_between`])
+        None if own => None,
+        None => Some(Err(InsertError::Side { edge: f.edge() })),
+        placed => placed,
+    }
 }
 
 /// The steps a join's rib is read against its edge in, over the edge's interval (the pin's
@@ -25624,18 +25797,21 @@ fn slip_reach(join: bool, res: Resolution, tol: f64) -> f64 {
     if join { pin.min(res.xsect().mm()) } else { pin }
 }
 
-/// Whether `rib`, a join's section over the interval `over` of the edge `curve`, puts a point
-/// farther than `reach` from the edge's at the same parameter, at any of the [`SLIP_SAMPLES`]
-/// parameters inside `over` (the pin's slip test in `section_trim_on_other_round`, #27081).
-/// The rib's curve is read for its pcurve's image on the face: the pcurve is its section.
+/// Whether `image`, a join's section on its face over the interval `over` of the edge `curve`
+/// (its pcurve's image there), puts a point farther than `reach` from the edge's at the same
+/// parameter, at any of the [`SLIP_SAMPLES`] parameters inside `over` (the pin's slip test in
+/// `section_trim_on_other_round`, #27081). The image is read, not the rib's 3-D curve: a net's
+/// iso line and the rational arc that is its rib are one arc at two speeds (row `PF6158`: the
+/// two agree at the ends and the middle and stand 0.0156 mm apart between), and the use is the
+/// pcurve's.
 /// A point that does not evaluate (NaN) shows no slip, as the pin's comparison reads it.
 ///
 /// perf: `SLIP_SAMPLES - 1` points of each curve for each rib use over its own interval (the
 /// first face's too, whose rib is the edge's own curve: its points agree, at the same cost).
-fn slips(rib: &Curve, curve: &Curve, over: Extent1d, reach: f64) -> bool {
+fn slips(image: impl Fn(f64) -> Point3, curve: &Curve, over: Extent1d, reach: f64) -> bool {
     (1..SLIP_SAMPLES).any(|i| {
         let t = over.min() + (over.max() - over.min()) * (f64::from(i) / f64::from(SLIP_SAMPLES));
-        (rib.point(t) - curve.point(t)).length() > reach
+        (image(t) - curve.point(t)).length() > reach
     })
 }
 
@@ -27574,6 +27750,52 @@ mod tests {
         }
     }
 
+    /// Row `PF7081`: two limits, read at 1.5 and at the first one, meet at the limit of an ask
+    /// that takes its uprights down with it, a thousandth under; not over the last one read, and
+    /// nowhere where the limit falls as fast as the size, or to nothing first.
+    #[test]
+    fn two_limits_meet_at_the_asks_own() {
+        use super::meeting;
+        // the limit 0.5 + s / 4 meets s at 2/3
+        let of = |s: f64| [s, 0.5 + 0.25 * s];
+        let met = meeting(of(1.5), of(0.875)).unwrap();
+        assert!((met - 0.999 * 2.0 / 3.0).abs() < 1e-12, "{met}");
+        assert_eq!(meeting([1.5, 1.0], [1.0, 0.5]), None);
+        assert_eq!(meeting([1.5, 0.4], [0.4, 0.05]), None);
+    }
+
+    /// Row `PF6158`: a pass over some of a request's asks names its refusal by its own list,
+    /// and the size it fits is tried on the ask the request holds there: the round refused
+    /// (ask 2 of the request, ask 0 of its pass) is taken down, the others kept as asked.
+    #[test]
+    fn a_pass_s_refusal_is_fitted_on_the_ask_the_request_holds() {
+        use super::{BlendAsk, InsertError, PlanError, asks_as_given, at_named_fit};
+        let asks = [1.5, 0.25, 1.5].map(|r| BlendAsk {
+            edges: Vec::new(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        });
+        let of_pass = InsertError::Plan(PlanError::Trace {
+            ask: 0,
+            cause: crate::TraceError::BallFolds {
+                edge: scx_brep::EdgeId::from_raw(7),
+                radius: 1.5,
+                fits: Some(1.25),
+            },
+        });
+        let e = asks_as_given(of_pass, &[2]);
+        assert!(
+            matches!(e, InsertError::Plan(PlanError::Trace { ask: 2, .. })),
+            "{e:?}"
+        );
+        let radii: Vec<f64> = at_named_fit(&asks, &e)
+            .unwrap()
+            .iter()
+            .map(|a| a.size.radius().unwrap().mm())
+            .collect();
+        assert_eq!(radii, [1.5, 0.25, 1.25]);
+    }
+
     /// Row PF2639 (SolidCraft's sliver rim, face 24): a roll-on piece's crossing end and
     /// join end, 1.70 mm apart, each with its run's bound there (1e-6 and 1e-11), stay two
     /// vertices though the insert's whole reach (from the worst span of any run, 1.803) is
@@ -27898,11 +28120,11 @@ mod tests {
         assert!(chord > 0.15 && chord < 0.16, "{chord}");
         let tol = scx_num::units::Resolution::default().approx().mm();
         assert!(SLIP_REACH * tol < chord);
-        assert!(slips(&one, &two, over, SLIP_REACH * tol));
-        assert!(slips(&two, &one, over, SLIP_REACH * tol));
-        assert!(!slips(&one, &one, over, SLIP_REACH * tol));
+        assert!(slips(|t| one.point(t), &two, over, SLIP_REACH * tol));
+        assert!(slips(|t| two.point(t), &one, over, SLIP_REACH * tol));
+        assert!(!slips(|t| one.point(t), &one, over, SLIP_REACH * tol));
         // the arcs are nowhere a millimetre apart
-        assert!(!slips(&one, &two, over, 1.0));
+        assert!(!slips(|t| one.point(t), &two, over, 1.0));
     }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row

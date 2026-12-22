@@ -234,6 +234,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
+- [`pin-torus-box-corner-small-upright-refused`](#pin-torus-box-corner-small-upright-refused): every edge of a torus cut by a box rounded at once is refused where the upright edges' radius is smaller than the curves', though the ball fits.
 - [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
 
 **Low-level numbers**
@@ -6481,3 +6482,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5076): `scx_frames::joint_plate::Plate::hole_fits` counts the arc's own winding: right at every place asked, 1e-6 either side of the rim.
 - Evidence: scx-frames `tests/joint_plate.rs` `a_centre_just_inside_an_arc_is_on_the_plate`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
+
+### `pin-torus-box-corner-small-upright-refused`
+
+**solidcore refuses to round every edge of a torus cut by a box at once where the box's upright edges take a smaller radius than the cut curves, though a rolling ball goes round the corner.**
+- Input (case-lab `torus_box_corner`, row PF6158): a torus (radii 20 and 5 about z) less the box `|x|, |y| < 16`; in one blend the 16 cut curves rounded `r` and the 4 upright edges `k`: `r` 1 with `k` 0.9, and `r` 0.5 with `k` 0.25.
+- Truth: 7543.340989579 and 7578.508844199. The ball's centre is on the torus of tube `5 - r` and, at the corner, on the cylinder of radius `k + r` about the upright round's axis; the volume is `2 z dx^dy` over the torus outside the contact and over the arcs between the contacts (Gauss-Legendre, 24 to 96 points agreeing to 1e-9). The round does not fold: `r` times the centre curve's curvature on the corner's diagonal is 0.857 and 0.887.
+- solidcore (pin 784a872481, certifying off): `NotSolidBecause(Invalid)` at both, after its first pass builds. It builds `k >= r` (7545.050634 at 1 and 1, 7579.967353 at 0.5 and 0.5).
+- scx (PF6158): builds both to within 1e-8 of the truth's own size, under Sample and Prove.
+- Where no round exists both refuse: `r` 1 with `k` 0.7 and less (0.991 is the largest at `k` 0.7), `r` 1.5 with `k` 1 or 1.5. scx names the size that fits, solidcore gives `NotSolidBecause(Invalid)`.
+- Row: none for the pin (scx right). Seen: pin 784a872481; every size here run again at pin 4ea5c83307, the same: both refused, the four with no round refused, 1 and 1 and 0.5 and 0.5 built.
