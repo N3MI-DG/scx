@@ -320,7 +320,8 @@ pub struct LoftFaces {
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
     /// The sections two of whose segments may cross (
-    /// [`SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)), one a section.
+    /// [`SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not told apart
+    /// ([`SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)), one a section.
     pub warnings: Vec<Warning>,
 }
 

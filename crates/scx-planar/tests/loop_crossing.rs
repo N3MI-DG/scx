@@ -558,3 +558,57 @@ fn a_stop_is_an_error() {
     let e = loop_crossing(&square, res, &mut Budget::unlimited(), &stop).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled);
 }
+
+/// Arcs whose ends are on one ray from their centres to rounding, `n` of them, their centres
+/// `step` apart: each is asked against every other, `n (n - 1) / 2` pairs.
+fn unsettled(n: u32, step: f64) -> Vec<Segment> {
+    let arc = |k: u32| {
+        let c = p(f64::from(k) * step, 0.0);
+        let to = p(c.x + 1.0 + 1.0 / 1024.0, 0.0);
+        Segment::arc(c, p(c.x + 1.0, 0.0), to, Sense::Forward)
+    };
+    (0..n).map(arc).collect()
+}
+
+/// 100,000 arcs that must each be asked against every other, one on another and clear of each
+/// other, are 5e9 pairs: a small budget ends the search having listed no more than it paid for.
+#[test]
+fn a_small_budget_ends_a_search_of_many_unsettled_arcs() {
+    let res = Resolution::new(Length::from_mm(RES)).unwrap();
+    assert_ne!(asked(&unsettled(3, 4.0)), LoopCrossing::NoneFound);
+    for step in [0.0, 4.0] {
+        let drawn = unsettled(100_000, step);
+        for limit in [0, 1_000, 1_000_000] {
+            let mut budget = Budget::new(limit);
+            let e = loop_crossing(&drawn, res, &mut budget, &Stop::new()).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{step} {limit}");
+            assert_eq!(budget.used(), limit + 1, "{step} {limit}");
+        }
+    }
+}
+
+/// The same loops with no end to the budget are given up when the stop is set, whichever list is
+/// being made then.
+#[test]
+fn a_stop_ends_a_search_of_many_unsettled_arcs() {
+    let res = Resolution::new(Length::from_mm(RES)).unwrap();
+    for step in [0.0, 4.0] {
+        let drawn = unsettled(100_000, step);
+        let stop = Stop::new();
+        let e = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(core::time::Duration::from_millis(300));
+                stop.set();
+            });
+            loop_crossing(&drawn, res, &mut Budget::unlimited(), &stop).unwrap_err()
+        });
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{step}");
+    }
+}
+
+/// A segment with a coordinate no region takes is not looked at, which is said of it.
+#[test]
+fn a_segment_out_of_range_is_undecided() {
+    let far = lines(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1e12), (0.0, 1.0)]);
+    assert_eq!(asked(&far), LoopCrossing::Undecided { segments: [1, 1] });
+}

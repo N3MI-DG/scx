@@ -793,7 +793,8 @@ pub(super) struct Matched {
     /// folded, `folds`), and [`Owed::WallsFold`] where it sampled the walls for folds. The
     /// caller owes each on its operation (`Scratch::owe`).
     pub(super) owed: Vec<Owed>,
-    /// The sections two of whose segments may cross ([`WarningKind::SectionMayCross`]).
+    /// The sections two of whose segments may cross ([`WarningKind::SectionMayCross`]) or were not
+    /// told apart ([`WarningKind::SectionNotChecked`]).
     pub(super) warnings: Vec<Warning>,
 }
 
@@ -935,7 +936,7 @@ fn named_as_given(given: &[Section], mut e: LoftError) -> LoftError {
 
 /// Refuses a section with two segments proved to cross, as drawn and as the skin closes it
 /// ([`loop_crossing`](scx_planar::loop_crossing)): it bounds no one region. The warnings are of the
-/// sections where two may cross. Both name the segments of the `given` sections, whose points
+/// sections where two may cross, or whose search did not finish. All name the segments of the `given` sections, whose points
 /// `sections` leaves out.
 // perf: the box pairs of each section, one contact for each pair of neighbours and the certified
 // crossings of two that turn enough to meet again beside their corner, which no loft paid before.
@@ -950,18 +951,24 @@ fn not_crossed(
         return Err(LoftError::Defect(LoftDefect::Matching));
     };
     let mut warnings = Vec::new();
+    let mut warn = |kind| {
+        warnings.push(Warning {
+            entity: Entity::Region(RegionId::OUTSIDE),
+            kind,
+        });
+    };
     for (section, (as_given, s)) in given.iter().zip(sections).enumerate() {
         match scx_planar::loop_crossing(&s.segments, res, budget, stop) {
-            // A cusp or a touch is a profile, and builds. Where the search did not finish it found
-            // no crossing to name.
-            Ok(LoopCrossing::NoneFound | LoopCrossing::Undecided { .. }) => {}
+            // A cusp or a touch is a profile, and builds.
+            Ok(LoopCrossing::NoneFound) => {}
+            Ok(LoopCrossing::Undecided { segments }) => {
+                let segments = segments.map(|i| as_given.given(i));
+                warn(WarningKind::SectionNotChecked { section, segments });
+            }
             // A crossing the numbers do not settle builds as one: nothing says it is simple.
             Ok(LoopCrossing::Unresolved { segments, .. }) => {
                 let segments = segments.map(|i| as_given.given(i));
-                warnings.push(Warning {
-                    entity: Entity::Region(RegionId::OUTSIDE),
-                    kind: WarningKind::SectionMayCross { section, segments },
-                });
+                warn(WarningKind::SectionMayCross { section, segments });
             }
             Ok(LoopCrossing::Crosses { segments, .. }) => {
                 let segments = segments.map(|i| as_given.given(i));

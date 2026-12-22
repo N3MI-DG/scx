@@ -146004,7 +146004,7 @@ goes on refusing there.
 
 
 
-## PF6707 as built (12-22, area-loft-cross-1 to -3): a loft of a section proved to cross itself is refused
+## PF6707 as built (12-22, area-loft-cross-1 to -4): a loft of a section proved to cross itself is refused
 - Before: no section test existed. The row's refusal at sag 4.143 came from the corner's leave (`LoftRefusal::LeaveAlongSide`, a corner
   nearly closed), which stops applying once the corner is open again the other way round, so 4.16 and 4.2 were built. With free ends
   every sag past 4.142136 was built, and Full finds `RadialOrder` at the corners from 4.1422 on.
@@ -146025,7 +146025,8 @@ goes on refusing there.
 - `loft::section::matched` calls it, so every loft through it refuses alike (`LoftRefusal::SectionCrosses`): plain, piecewise, to a
   point, with rails, the walls alone, and the pairing queries. An unresolved one builds, as before,
   with `WarningKind::SectionMayCross` by section and segments (`LoftFaces::warnings`; the planar G1 sheet notes it on the scratch). An
-  undecided one builds and says nothing. Refusals and warnings count the segments as given, the points left out of the match too. Sheets through open or mixed sections
+  undecided one builds with `WarningKind::SectionNotChecked`, by section and the first such pair, where no pair of the section may cross;
+  under Prove and Sample alike, the search being one. A proved touch says nothing. Refusals and warnings count the segments as given, the points left out of the match too. Sheets through open or mixed sections
   do not come this way and are not asked.
 - The pin builds these with free ends: `bug:loft-section-crosses-itself`.
 - An arc is read by its own two ends, its last control point then moved onto the next side's start, as the skin does. Read again from the
@@ -146034,4 +146035,8 @@ goes on refusing there.
   centre to rounding tells no way round: undecided.
 - A conic and a cubic cusp whose numbers are rounded: 2e-3 and 2e-4 from the corner at 5 and 6 digits they cross and are refused, from 8
   digits on (2e-6) they are a corner. The transition is the resolution and the strip's width against the rounding; no digits are assumed.
+- No list outgrows what the budget paid for: one unit a segment, a step and a pair of the box tree's self-join
+  (`BoxTree::self_pairs_until`), a contact, and a pair asked; the stop is read with each. An arc asked against every other part gives its
+  pairs one part at a time. A segment with a coordinate a region does not take is undecided, not passed over.
+- Lofts made inside sweeps and blends (`sweep/skin.rs`, `path_sweep.rs`, `crease_trim.rs`) still drop both warnings: a row of its own.
 - Tests: scx-planar `loop_crossing.rs`, scx-make `loft_section_crosses.rs`. sampled: none. retries: none.

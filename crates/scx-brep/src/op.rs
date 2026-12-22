@@ -1244,6 +1244,19 @@ pub enum WarningKind {
         /// The two segments as given, the lesser first; the same twice for one against itself.
         segments: [usize; 2],
     },
+    /// Whether two segments of a loft's closed section cross was not decided: the search did not
+    /// finish, and found no place where they may
+    /// ([`SectionMayCross`](WarningKind::SectionMayCross) names those). The loft is built as if
+    /// they do not cross (row `PF6707`); on the outside region, the body as a whole. The first
+    /// such pair of a section, and only where none of its pairs may cross. Said whichever way the
+    /// operation proves, for the search is the same: a caller that samples need not show it.
+    SectionNotChecked {
+        /// The section, in loft order.
+        section: usize,
+        /// The two segments as given, the lesser first; the same twice for one against itself,
+        /// or for one whose numbers no search takes.
+        segments: [usize; 2],
+    },
     /// A sweep's path corner, numbered `corner` along the path, built as the union of its
     /// runs (the swept points and the corner's outer wedge), not mitred, where the mitre does
     /// not say how far a run is cut: next to an arc of more than a half turn whose run the

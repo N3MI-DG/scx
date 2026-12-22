@@ -201,7 +201,8 @@ pub struct ApexLoft {
     /// a way the crossing check cannot decide (the body is exact; its proof is owed).
     pub basis: Option<Basis>,
     /// The loft's warnings: a loop two of whose segments may cross
-    /// ([`WarningKind::SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)).
+    /// ([`WarningKind::SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not
+    /// told apart ([`WarningKind::SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)).
     pub warnings: Vec<scx_brep::op::Warning>,
 }
 

@@ -44,7 +44,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape, joint_reach};
 use crate::cross::{CrossError, Curve2, Meet, crossings};
-use crate::error::LoopId;
+use crate::error::{LoopId, PlanarError};
 use crate::general::{Param, sweep};
 use crate::profiles::{HALVINGS, halves};
 use crate::region::{Pending, check_numbers, contacts_until};
@@ -54,14 +54,15 @@ use crate::segment::Segment;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LoopCrossing {
     /// No crossing was found. Not a proof that the loop is simple: segments may touch, a cubic
-    /// that turns a half turn in every one of its parts may cross itself inside one, and a loop
-    /// with a coordinate a region does not take is not looked at.
+    /// that turns a half turn in every one of its parts may cross itself inside one.
     NoneFound,
     /// Nothing was found, and the search of two segments did not finish: the arithmetic could not
     /// settle what they do, or which way round an arc runs, its ends on one ray from its centre
-    /// to rounding.
+    /// to rounding. Or no search was made, for a segment a region does not take (a coordinate out
+    /// of its range, a circle among others): that one.
     Undecided {
-        /// The two segments, the lesser first; the same twice for one against itself.
+        /// The two segments, the lesser first; the same twice for one against itself, or for one
+        /// a region does not take.
         segments: [usize; 2],
     },
     /// Two segments may cross, which the numbers they are drawn with do not settle: a cusp or a
@@ -88,7 +89,9 @@ pub enum LoopCrossing {
 ///
 /// # Errors
 ///
-/// [`CrossError::Exhausted`] and [`CrossError::Stopped`], by `budget` or `stop`.
+/// [`CrossError::Exhausted`] and [`CrossError::Stopped`], by `budget` or `stop`: one unit is
+/// charged and the stop read for each segment, for each pair of them as it is found or asked, and
+/// as [`crossings`] does, so no list outgrows what was charged for it but by the segments' number.
 pub fn loop_crossing(
     segments: &[Segment],
     res: Resolution,
@@ -100,7 +103,7 @@ pub fn loop_crossing(
     let mut of = Vec::with_capacity(segments.len());
     let mut parts_of = Vec::with_capacity(segments.len());
     for (k, s) in segments.iter().enumerate() {
-        stop.check()?;
+        go_on(budget, stop)?;
         let first = drawn.len();
         halves(*s, HALVINGS, &mut drawn);
         of.resize(drawn.len(), k);
@@ -111,7 +114,7 @@ pub fn loop_crossing(
     let mut gaps = Vec::with_capacity(n);
     // The parts every other is asked against: an arc closed as a region closes it, whose contacts
     // would not be the drawn one's, and one whose way round its numbers do not tell.
-    let mut round = Vec::new();
+    let mut round = BTreeSet::new();
     for (k, (s, next)) in cut.iter_mut().zip(drawn.iter().cycle().skip(1)).enumerate() {
         if matches!(s, Segment::Circle { .. }) {
             gaps.push(0.0);
@@ -121,7 +124,7 @@ pub fn loop_crossing(
         gaps.push(s.end().distance(next));
         let closed = s.with_end(next);
         if !one_way_round(s) || turns_over(s, &closed) {
-            round.push(k);
+            round.insert(k);
         } else {
             *s = closed;
         }
@@ -131,33 +134,53 @@ pub fn loop_crossing(
         segments: cut,
         open: false,
     };
-    if check_numbers(&whole, true).is_err() {
-        return Ok(LoopCrossing::NoneFound);
+    if let Err(e) = check_numbers(&whole, true) {
+        let at = match e {
+            PlanarError::NotFinite { at }
+            | PlanarError::OutOfRange { at }
+            | PlanarError::CircleWithOthers { at } => of.get(at.segment),
+            _ => None,
+        };
+        return Ok(
+            at.map_or(LoopCrossing::NoneFound, |&k| LoopCrossing::Undecided {
+                segments: [k, k],
+            }),
+        );
     }
     let zone = res.zone().mm();
-    let near = contacts_until(core::slice::from_ref(&whole), zone, &[], || stop.check())?;
-    let mut asked: BTreeSet<(usize, usize)> = near
+    let found = contacts_until(core::slice::from_ref(&whole), zone, &[], || {
+        go_on(budget, stop)
+    })?;
+    let mut near: BTreeSet<(usize, usize)> = found
         .into_iter()
         .filter(|&(c, _, _)| c != Contact::Apart)
         .map(|(_, a, b)| (a.segment, b.segment))
         .collect();
-    for i in round {
-        asked.extend((0..n).filter(|&j| j != i).map(|j| (i.min(j), i.max(j))));
-    }
     let nexts = whole.segments.iter().cycle().skip(1);
     for (i, (s, next)) in whole.segments.iter().zip(nexts).enumerate() {
         stop.check()?;
         let j = (i + 1) % n;
         if i != j && may_meet_again(s, next, zone) {
-            asked.insert((i.min(j), i.max(j)));
+            near.insert((i.min(j), i.max(j)));
         }
     }
     // The curves of a whole segment, for a crossing may lie at a cut: made once, when first asked.
     let mut tracks: Vec<Option<Track>> = Vec::new();
     tracks.resize_with(segments.len(), || None);
     let mut doubt = LoopCrossing::NoneFound;
+    // The pairs asked, least first, the later parts of one part at a time: all of them for an arc
+    // of `round`, which listed together would be as many as the pairs of the loop.
+    let asked = (0..n).flat_map(|i| {
+        let later: BTreeSet<usize> = if round.contains(&i) {
+            (i + 1..n).collect()
+        } else {
+            let near = near.range((i, i + 1)..(i, n)).map(|&(_, j)| j);
+            near.chain(round.range(i + 1..).copied()).collect()
+        };
+        later.into_iter().map(move |j| (i, j))
+    });
     for (i, j) in asked {
-        stop.check()?;
+        go_on(budget, stop)?;
         let (Some(&p), Some(&q)) = (of.get(i), of.get(j)) else {
             continue;
         };
@@ -180,10 +203,14 @@ pub fn loop_crossing(
             let first = parts_of.get(k)?.start;
             tracks.get(k)?.as_ref()?.side(part - first)
         };
+        let segments = [p, q];
         let (Some(a), Some(b)) = (side(p, i), side(q, j)) else {
+            // An arc with no conics to it, its numbers degenerate.
+            if doubt == LoopCrossing::NoneFound {
+                doubt = LoopCrossing::Undecided { segments };
+            }
             continue;
         };
-        let segments = [p, q];
         let pair = Tracks {
             a,
             b,
@@ -207,6 +234,13 @@ pub fn loop_crossing(
         }
     }
     Ok(doubt)
+}
+
+/// One unit of `budget`, and `stop` read.
+fn go_on(budget: &mut Budget, stop: &Stop) -> Result<(), CrossError> {
+    budget.charge(1)?;
+    stop.check()?;
+    Ok(())
 }
 
 /// An arc's or an ellipse arc's signed sweep and its shorter semi-axis; `None` for other kinds.

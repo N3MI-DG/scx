@@ -297,3 +297,108 @@ fn a_section_that_may_cross_is_built_with_a_warning() {
     assert_eq!(warned(d, true), [(1, [0, 2])]);
     assert_eq!(warned(0.0, false), []);
 }
+
+/// The sections the search of which did not finish, and the pairs.
+fn not_checked(warnings: &[scx_brep::op::Warning]) -> Vec<(usize, [usize; 2])> {
+    let named = |w: &scx_brep::op::Warning| match w.kind {
+        WarningKind::SectionNotChecked { section, segments } => Some((section, segments)),
+        _ => None,
+    };
+    warnings.iter().filter_map(named).collect()
+}
+
+/// Checks what the loft from a circle to `sides`, and the one from `sides` to a point, say was
+/// not checked: the pair `want`, or nothing.
+fn assert_not_checked(sides: &[Segment], want: Option<[usize; 2]>, what: &str) {
+    let doc = Document::default();
+    let sections = [circle(0.0), at(20.0, sides.to_vec())];
+    let made = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let named: Vec<_> = want.iter().map(|&pair| (1, pair)).collect();
+    assert_eq!(not_checked(&made.warnings()), named, "{what}");
+    assert_eq!(may_cross(&sections), [], "{what}");
+    let up = [at(0.0, sides.to_vec())];
+    let apex = Point3::new(10.0, 3.0, 20.0);
+    let made = loft_to_point(&up, apex, LoftEnd::Free, &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{what} to a point: {e:?}"));
+    let named: Vec<_> = want.iter().map(|&pair| (0, pair)).collect();
+    assert_eq!(not_checked(&made.warnings()), named, "{what} to a point");
+}
+
+/// `sides` with a point drawn before them.
+fn dotted(sides: &[Segment]) -> Vec<Segment> {
+    let start = sides[0].start();
+    let mut dotted = vec![Segment::line(start, start)];
+    dotted.extend_from_slice(sides);
+    dotted
+}
+
+/// Two cubics that touch at their middles, `y = -(x - 10)^2 / 100` and its mirror, are a double
+/// meet no arithmetic with rounding settles, and no place where they cross is found: the loft
+/// says which pair was not checked, as given, a point before them counted. 1e-7 apart they are
+/// proved apart, and nothing is said.
+#[test]
+fn a_section_that_could_not_be_checked_is_built_with_a_warning_of_its_own() {
+    let waist = |off: f64| {
+        let side = |from: f64, to: f64, end: f64, middle: f64| Segment::Cubic {
+            start: p(from, end),
+            c1: p(from + (to - from) / 3.0, middle),
+            c2: p(to - (to - from) / 3.0, middle),
+            end: p(to, end),
+        };
+        let (low, high) = (-1.0, 1.0 + off);
+        vec![
+            side(0.0, 20.0, low, low + 4.0 / 3.0),
+            Segment::line(p(20.0, low), p(20.0, high)),
+            side(20.0, 0.0, high, high - 4.0 / 3.0),
+            Segment::line(p(0.0, high), p(0.0, low)),
+        ]
+    };
+    assert_not_checked(&waist(0.0), Some([0, 2]), "touching");
+    assert_not_checked(
+        &dotted(&waist(0.0)),
+        Some([1, 3]),
+        "touching, a point first",
+    );
+    assert_not_checked(&dotted(&waist(1e-7)), None, "apart");
+}
+
+/// A notch whose tip is on the side below it, or 1e-7 over it. Written as lines it is proved to
+/// touch or to stop short, and nothing is said; as conics with their apexes on their chords the
+/// two are a pair no search takes, and that is.
+#[test]
+fn a_proved_touch_is_not_said_to_be_unchecked() {
+    for off in [0.0, 1e-7] {
+        let notch = |conics: bool| -> Vec<Segment> {
+            let c = [
+                (0.0, 0.0),
+                (20.0, 0.0),
+                (20.0, 10.0),
+                (10.0, off),
+                (0.0, 10.0),
+            ];
+            let side = |i: usize| {
+                let (a, b) = (c[i], c[(i + 1) % 5]);
+                let (start, end) = (p(a.0, a.1), p(b.0, b.1));
+                if conics && matches!(i, 0 | 2) {
+                    // `Segment::conic` would make it a line.
+                    Segment::Conic {
+                        start,
+                        apex: start + (end - start) * 0.5,
+                        end,
+                        weight: 0.5,
+                    }
+                } else {
+                    Segment::line(start, end)
+                }
+            };
+            (0..5).map(side).collect()
+        };
+        assert_not_checked(&dotted(&notch(false)), None, &format!("lines, {off}"));
+        assert_not_checked(
+            &dotted(&notch(true)),
+            Some([1, 3]),
+            &format!("conics, {off}"),
+        );
+    }
+}
