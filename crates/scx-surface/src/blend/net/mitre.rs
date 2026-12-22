@@ -190,7 +190,8 @@ const POLE_WIDTH: f64 = 0.25;
 
 impl Mitre {
     /// Whether the spine is near enough to the intersection of the two offsets for the angle
-    /// box of [`Self::over`] to hold the station at every parameter `t` off the poles.
+    /// box of [`Self::over`]: with nominal, aligned rims the box then holds the station at
+    /// every parameter `t` off the poles.
     ///
     /// The offsets of nominal rims meet in `P cos a + Q sin a`, with `P = (x + y) h`,
     /// `Q = z h` and `h = R - r`. The spine is `p cos t + q sin t`. With `a = t + d` the
@@ -208,10 +209,13 @@ impl Mitre {
     /// `|cos t| < 1/2` the box shrinks to `|cos t| / 4`; there `J >= 3 A / 4`, so the image is
     /// at most `4 E |cos t| / (3 A m)`.
     ///
-    /// Both images must fill at most half their box. The other half is for the width of a
-    /// span's parameter and for the rounding and the frame errors that the proof encloses.
-    /// This limits a spine stretched along its long axis to about 7 per cent. It is a test of
-    /// the geometry, not of the proof's outcome: a spine that passes is never tried again.
+    /// Both images must fill at most half their box, which leaves room for the width of a
+    /// span's parameter and for rounding. This limits a spine stretched along its long axis
+    /// to about 7 per cent. The argument covers the nominal, aligned geometry only. It does
+    /// not bound the errors of the stored frames, and near enough to a pole they can outgrow
+    /// the box. The end checks and the strict inclusion in [`Self::over`] decide what is
+    /// certified. This only picks the proof, before any is tried, and a spine that passes is
+    /// not tried again with the other.
     fn follows(&self, round: f64) -> bool {
         let h = self.radius - self.r;
         let [x, y, z] = self.basis;
@@ -246,6 +250,9 @@ impl Mitre {
     // radius near tangency. Splitting cannot improve the rounding
     // already present in a station or a stored control point.
     pub(super) fn fit_target(&self, allow: f64) -> f64 {
+        // perf: a small round pays for the finer spans. At r 0.5 on rims of 4.7 a certified net
+        // over [-1.2, -0.3] takes 256 spans and 2.0 times the instructions of the four-foot
+        // proof's 163. At r 3.9 a full net takes 416 spans for 2139, and a quarter of them.
         (self.radius.hi * f64::EPSILON * allow).sqrt()
     }
 
