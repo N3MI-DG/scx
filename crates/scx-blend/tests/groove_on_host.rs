@@ -24,8 +24,8 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -100,7 +100,7 @@ fn chamfer_under(
     edges: &[EdgeId],
     s: f64,
     proofs: Proofs,
-) -> Result<Brep, InsertError> {
+) -> Result<(Brep, Vec<Warning>), InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
@@ -113,7 +113,7 @@ fn chamfer_under(
         size: Size::Chamfer(Chamfer::Equal(mm(s))),
         section: Section::Chord,
     };
-    blend(body, &[ask], &mut cx).map(|b| b.done.body)
+    blend(body, &[ask], &mut cx).map(|b| (b.done.body, b.done.report.warnings))
 }
 
 /// Both rims of the torus slit chamfered at `s` under `proofs`: a sound body of option F's
@@ -132,13 +132,18 @@ fn torus_cut_under(cut: Proofs, (z_a, half): (f64, f64), s: f64, proofs: Proofs,
     let body = grooved(true, z_a, half, cut);
     let rim = rims(&body);
     assert!(rim.len() >= 2, "{what}: rims {rim:?}");
-    let out = chamfer_under(&body, &rim, s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
-    sound(&what, &out);
+    let (out, _) = chamfer_under(&body, &rim, s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+    at_option_f(&what, &out, half, s, want);
+}
+
+/// `out` sound and of option F's volume `want`, both rims at walls leaning `half` chamfered `s`.
+fn at_option_f(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
+    sound(what, out);
     // each rail lies within the zone (1e-5) of its exact curve, which moves a section of
     // legs s by at most s * 1e-5 of area, along two rims each no longer than the host's
     // section, 2 pi R / cos(half); the torus's truth is good to 1e-5 besides
     let tol = 4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(half.to_radians()) + 1e-5;
-    let got = vol(&out);
+    let got = vol(out);
     assert!(
         (got - want).abs() < tol,
         "{what}: {got}, option F {want} (within {tol})"
@@ -156,6 +161,86 @@ fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     torus_at_option_f(8.0, 45.0, 0.3, Proofs::Prove, 69059.89578);
     torus_at_option_f(6.15, 5.0, 1.2, Proofs::Sample, 69036.95441);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Sample, 69010.15243);
+}
+
+/// Past s* (`(10 + zA) tan(half)` = 1.412942 at 5 degrees, zA 6.15) each bevel runs on round the
+/// tube and closes on itself: warned once a rim (D95), on the closing rail itself, a bevel to
+/// torus edge, where it passes nearest the bisector x = 0. That is the tube's lowest line, where
+/// the rim stands at x = -+s* and its normal plane cuts the tube flat (its sagitta over 1.5 mm
+/// is 3.2e-5), so the rail is s along x from it: x = +-(s - s*), good to 1e-4. Below s* the
+/// bevels meet and nothing is warned. The same whichever way round the rims are picked.
+#[test]
+fn the_torus_slits_run_round_is_warned_where_each_rail_closes() {
+    let (z_a, half) = (6.15, 5.0_f64);
+    let s_star = (10.0 + z_a) * fmath::tan(half.to_radians());
+    let body = grooved(true, z_a, half, Proofs::Sample);
+    let picked = rims(&body);
+    let reversed: Vec<EdgeId> = picked.iter().rev().copied().collect();
+    for (s, want, closes) in [(1.2, 69036.95441, false), (1.5, 69010.15243, true)] {
+        for edges in [&picked, &reversed] {
+            let what = format!("s {s}, picks {edges:?}");
+            let (out, warnings) = chamfer_under(&body, edges, s, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            at_option_f(&what, &out, half, s, want);
+            let mut ran: Vec<(Entity, [f64; 3])> = warnings
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::ChamferRanRound { at } => Some((w.entity, at.map(Mm::mm))),
+                    _ => None,
+                })
+                .collect();
+            ran.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            if !closes {
+                assert!(ran.is_empty(), "{what}: {ran:?}");
+                continue;
+            }
+            let [(left, l), (right, r)] = ran.as_slice() else {
+                panic!("{what}: {ran:?}");
+            };
+            assert_ne!(left, right, "{what}");
+            for (entity, at, side) in [(left, l, -1.0), (right, r, 1.0)] {
+                assert!(
+                    (at[0] - side * (s - s_star)).abs() < 1e-4
+                        && at[1].abs() < 0.2
+                        && (at[2] + 10.0).abs() < 0.01,
+                    "{what}: {at:?}"
+                );
+                let Entity::Edge(e) = entity else {
+                    panic!("{what}: {entity:?}");
+                };
+                let edge = out.edge(*e).unwrap();
+                let kinds: Vec<(bool, bool)> = edge
+                    .fins()
+                    .map(|f| match out.face(f.face).unwrap().surface() {
+                        Surface::Torus(_) => (true, false),
+                        Surface::Plane(_) => (false, true),
+                        _ => (false, false),
+                    })
+                    .collect();
+                // the torus and the bevel, no wall
+                assert!(
+                    kinds.contains(&(true, false)) && kinds.contains(&(false, false)),
+                    "{what}"
+                );
+                // the edge lies on its own side of the bisector and passes the point
+                let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    panic!("{what}: collapsed");
+                };
+                let points: Vec<_> = (0..=2048)
+                    .map(|i| {
+                        curve.point(interval.min() + interval.length() * f64::from(i) / 2048.0)
+                    })
+                    .collect();
+                assert!(points.iter().all(|p| p.x * side > 0.0), "{what}");
+                let p = scx_num::vector3d::Point3::new(at[0], at[1], at[2]);
+                // no point of the edge is more than half a step (under 0.03) from a sample
+                assert!(
+                    points.iter().any(|q| (*q - p).length() < 0.03),
+                    "{what}: {at:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Prove refuses a wall's whole-rim chamfer at s 1.2 (a rib ends at no rail's end) and at 1.5
