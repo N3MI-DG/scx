@@ -7908,8 +7908,10 @@ fn at_ends(body: &Brep, r: &Round, e: EdgeId) -> bool {
 
 /// `swath` on `f` run on past each end of the arc to the face's own rim there, continued
 /// ([`Swath::run_out`]): the end's cut leaves the round whole up to it, over a part of the face
-/// past the sweep where the rim leans out. A next edge that is blended too turns the round
-/// there, not past it. `false` where an end's rim is not a line read from its neighbour.
+/// past the sweep where the rim leans out. `false` where an end's rim is not a line read from
+/// its neighbour, or is blended too and turns there: the round runs on up to the two rounds'
+/// mitre, which is not read here. Where the chain runs on smoothly into it the round ends at
+/// the ray.
 fn ends_run_out(
     body: &Brep,
     plan: &Plan,
@@ -7929,7 +7931,15 @@ fn ends_run_out(
     let mut read = true;
     let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
     for edge in uses.filter_map(|u| body.edge(u.record().edge)) {
-        if edge.id() == r.edge || blended(edge.id()) {
+        if edge.id() == r.edge {
+            continue;
+        }
+        if blended(edge.id()) {
+            let turns = |v: &VertexId| {
+                plan.corner(*v)
+                    .is_none_or(|c| !matches!(c.kind(), CornerKind::Join(_)))
+            };
+            read &= !r.ends.iter().any(|v| edge.ends().contains(v) && turns(v));
             continue;
         }
         for (k, v) in r.ends.iter().enumerate() {
