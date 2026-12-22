@@ -430,3 +430,15 @@ fn fillet_top_is_picked_by_plane_on_the_pin() {
         s.json(false).line()
     );
 }
+
+/// The round of `post_cross_cut_seam`: the pin records one of its three cylinders as a cone of
+/// no angle, and the comparison names it a cylinder, as scx's reader opens it (PF6469).
+#[test]
+fn a_pin_cone_of_no_angle_is_a_cylinder() {
+    let s = case(
+        "post_cross_cut_seam",
+        &[("blend", text("round")), ("r", Value::Num(1.0))],
+    );
+    assert_eq!(s.pin.surfaces.get("cone"), None);
+    assert_eq!(s.pin.surfaces.get("cylinder"), Some(&3));
+}

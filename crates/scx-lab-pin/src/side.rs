@@ -901,12 +901,14 @@ fn needed(case: &Case) -> BTreeSet<usize> {
 
 /// A record face's surface kind, as the lab names scx's ([`scx_lab::run::surface_kind`]): a
 /// ball patch is a sphere's piece, a spline a NURBS, a placed revolution, blend or sweep a
-/// procedural surface.
+/// procedural surface. The pin records some of its cylinders as a cone of no angle (a round
+/// between planes among them): a cylinder, as scx's reader opens it (PF1247).
 #[must_use]
 pub fn surface_kind(s: &Surface) -> &'static str {
     match s {
         Surface::Plane { .. } | Surface::PlaneThrough { .. } => "plane",
         Surface::Cylinder { .. } => "cylinder",
+        Surface::Cone { half_angle, .. } if *half_angle == 0.0 => "cylinder",
         Surface::Cone { .. } => "cone",
         Surface::Sphere { .. } | Surface::BallPatch { .. } => "sphere",
         Surface::Torus { .. } => "torus",
