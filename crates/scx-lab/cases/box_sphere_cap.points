@@ -1040,8 +1040,6 @@ point offset_xyz_far_round_nurbs
   param z 6.0
   pin {"area":1545.799387433788,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":10,"volume":4593.092039924872}
   expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point corners_collide
   note Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse. Owed: the rounds cut where they meet, a sharp line, 7720.732413 (tests/ext.rs).
