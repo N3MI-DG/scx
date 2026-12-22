@@ -192,6 +192,8 @@ use scx_surface::blend::{
 };
 use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
+mod clear;
+
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, line_of};
@@ -1487,13 +1489,10 @@ fn prepare(
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     let gap = cx.doc.resolution().zone().mm();
-    // the pairs with a turned round, left to their regions' boxes (below)
-    let mut boxed: Option<(usize, Vec<(usize, usize)>)> = None;
-    if let Some(chain) = near {
-        match all_apart(&rounds, &ends_of, gap, budget)? {
-            Some(pairs) => boxed = Some((chain, pairs)),
-            None => return Err(refuse(RollWhy::Interacts { chain })),
-        }
+    if let Some(chain) = near
+        && !all_apart(&rounds, &ends_of, gap, budget)?
+    {
+        return Err(refuse(RollWhy::Interacts { chain }));
     }
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
@@ -1506,6 +1505,13 @@ fn prepare(
     // a turned round ended on a wall along its axis, the wall still over its other end
     let mut ends_of = ends_of;
     carry_wall_on(body, &rounds, &mut ends_of, tol).map_err(refuse)?;
+    // the pairs with a turned round, and the corners' pieces, before any region is made (row
+    // PF6244)
+    if let Some(chain) = near
+        && !clear::all_clear(&rounds, &ends_of, (tol, gap), budget)?.map_err(refuse)?
+    {
+        return Err(refuse(RollWhy::Interacts { chain }));
+    }
     // a wall's real foot carried down (row PF4003), one per chain ended on one: every round
     // of that chain is taken less it, as the pin's `F = B - (R \ P)`
     let mut feet: Vec<(usize, Brep)> = Vec::new();
@@ -1570,22 +1576,6 @@ fn prepare(
         let cliff = cuts.iter().flatten().any(|c| c.cliff.is_some());
         cliffs_of.push(if cliff { r.faces.map(Some) } else { [None; 2] });
     }
-    // a turned round's region and another's that meet at no vertex: proved apart by their
-    // boxes, the regions themselves now made (row PF6244), or the rounds may meet over a face
-    // both swallow
-    if let Some((chain, pairs)) = &boxed {
-        for &(i, j) in pairs {
-            budget.charge(1)?;
-            let held = |k: usize| {
-                regions
-                    .get(k)
-                    .and_then(|(w, _): &(Brep, FaceId)| w.bounding_box())
-            };
-            if !matches!((held(i), held(j)), (Some(a), Some(b)) if a.min_distance(&b) > gap) {
-                return Err(refuse(RollWhy::Interacts { chain: *chain }));
-            }
-        }
-    }
     // two circular rounds of unequal radii at a turn ([`crossed`]): their common part past
     // the corner, once for the two
     let mut pieces: Vec<Piece> = Vec::new();
@@ -1604,9 +1594,9 @@ fn prepare(
                 .get(j)
                 .into_iter()
                 .flatten()
-                .flatten()
-                .find_map(|c| c.crossing.filter(|b| b.with == r.edge));
-            let (Some(ob), Some(o)) = (ob, rounds.get(j)) else {
+                .enumerate()
+                .find_map(|(m, c)| Some((m, c.as_ref()?.crossing.filter(|b| b.with == r.edge)?)));
+            let (Some((m, ob)), Some(o)) = (ob, rounds.get(j)) else {
                 return Err(refuse(RollWhy::NotMirror { vertex: v }));
             };
             // once for the two, read from the round of the lower edge: the body's order, not
@@ -1627,6 +1617,18 @@ fn prepare(
                     });
                 }
             };
+            if let (Some(chain), Some(rc), Some(oc)) = (near, ends_cuts.get(i), ends_cuts.get(j)) {
+                budget.charge(1)?;
+                let stays = clear::piece_stays(&piece, [(rc, k), (oc, m)], body, gap, cx).map_err(
+                    |cause| InsertError::Crease {
+                        chain: r.chain,
+                        cause,
+                    },
+                )?;
+                if !stays {
+                    return Err(refuse(RollWhy::Interacts { chain }));
+                }
+            }
             pieces.push((i, j, piece));
         }
     }
@@ -6152,38 +6154,31 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
     })
 }
 
-/// Whether every two rounds' regions are proved apart ([`apart`]), their end cuts `ends`:
-/// the Booleans then take each away on its own, in any order. A turned round's region may
-/// pass a plane through its axis again, so a pair with one is read otherwise (row PF6244):
-/// two that meet at a vertex are that corner's, cut there by their end cuts as the corner's
-/// pieces are; any other such pair is answered (indices into `rounds`) to be proved apart by
-/// its regions' boxes once they are made. `None` where a pair of straight rounds is not proved
-/// apart.
+/// Whether every two straight rounds' regions are proved apart ([`apart`]), their end cuts
+/// `ends`: the Booleans then take each away on its own, in any order. A turned round's region
+/// may pass a plane through its axis again, so a pair with one is [`clear::all_clear`]'s, as the
+/// corner pieces are.
 fn all_apart(
     rounds: &[Round],
     ends: &[[Option<Cut>; 2]],
     gap: f64,
     budget: &mut Budget,
-) -> Result<Option<Vec<(usize, usize)>>, InsertError> {
+) -> Result<bool, InsertError> {
     let mut seen: Vec<(&Round, [Cut; 2])> = Vec::with_capacity(rounds.len());
-    let mut boxed = Vec::new();
     for (r, cuts) in rounds.iter().zip(ends) {
         let [Some(c0), Some(c1)] = *cuts else {
-            return Ok(None);
+            return Ok(false);
         };
-        for (j, (o, theirs)) in seen.iter().enumerate() {
+        for (o, theirs) in &seen {
             budget.charge(1)?;
-            if r.turned.is_some() || o.turned.is_some() {
-                if !r.ends.iter().any(|v| o.ends.contains(v)) {
-                    boxed.push((seen.len(), j));
-                }
-            } else if !apart((r, &[c0, c1]), (o, theirs), gap) {
-                return Ok(None);
+            let straight = r.turned.is_none() && o.turned.is_none();
+            if straight && !apart((r, &[c0, c1]), (o, theirs), gap) {
+                return Ok(false);
             }
         }
         seen.push((r, [c0, c1]));
     }
-    Ok(Some(boxed))
+    Ok(true)
 }
 
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
@@ -6197,7 +6192,7 @@ fn all_apart(
 ///   sides and ends are tried, the corners' heights bounded by intervals.
 ///
 /// A turned round is not read here: its region may pass a plane through its axis again
-/// ([`all_apart`] reads it).
+/// ([`clear::all_clear`] reads it).
 fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -> bool {
     if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
         return false;
@@ -6579,25 +6574,8 @@ fn corner_piece(
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
     let past = |x: &Round, reach: f64, cx: &mut Cx<'_>, budget: &mut Budget| {
-        let plane = |at: Point3, normal: Vec3| Cut {
-            at,
-            normal,
-            past: None,
-            cliff: None,
-            on: None,
-            gap: None,
-            crossing: None,
-            wall: None,
-            beside: None,
-            end_wall: None,
-            touches: false,
-        };
-        // the start cut keeps what is past it along the edge, the end cut what is before it:
         // the prism within the reach of the vertex either way
-        let cuts = [
-            plane(at - x.dir * reach, x.dir),
-            plane(at + x.dir * reach, -x.dir),
-        ];
+        let cuts = clear::window_cuts(x, at, reach);
         region(x, &cuts, &[], None, body, budget, cx)
     };
     // two turned rounds (row PF5936): each section turned about its own axis through the
@@ -6613,11 +6591,9 @@ fn corner_piece(
             let Some((reg, frame, x0)) = turned_profile(x, &t, cx)? else {
                 return Ok(None);
             };
-            let [near, _] = section_reach(x, x.start - t.centre, x0);
-            let span = reach / near;
-            if !(near > 0.0 && span.is_finite() && span < core::f64::consts::FRAC_PI_2) {
+            let Some(span) = clear::window(x, &t, reach, x0) else {
                 return Ok(None);
-            }
+            };
             let a = t.angle(x, v);
             let turn = Turn::Partial {
                 from: a - span,
@@ -7720,68 +7696,14 @@ fn turned_region(
         return Ok(Err(RollWhy::Section));
     };
     let [fa, fb] = r.feet;
-    // each end run on past its vertex where its cut leaves the section straddling the end
-    // face there ([`turned_cap`], [`run_past`]), or where it is cut on the wall of a turned
-    // round it crosses (row PF5936, [`crossed`]): to where the section is wholly past it
-    let mut ran = [0.0_f64; 2];
-    if !t.whole {
-        for ((k, cut), slot) in cuts.iter().enumerate().zip(&mut ran) {
-            let Some(c) = cut
-                .as_ref()
-                .filter(|c| c.past.is_some() || c.crossing.is_some())
-            else {
-                continue;
-            };
-            let end = if k == 0 { 0.0 } else { t.sweep };
-            match run_past(r, t, end, c.at, c.normal, tol) {
-                Some(x) => *slot = x,
-                None => return Ok(Err(RollWhy::Short { edge: r.edge })),
-            }
-        }
-    }
-    // a cut along the axis whose plane would clip the region at the edge's other end too
-    // (row PF2306: a boss's rim arc the long way round a plate's corner, ending on two of the
-    // plate's sides) is kept to its own part: the region is turned in two parts split where
-    // both cuts keep the whole section, each cut by its own end's plane, and the parts joined
-    // (a plane touching the edge, [`Cut::touches`], cuts nothing)
-    let along = |k: usize, c: &Cut| {
-        let end = if k == 0 { 0.0 } else { t.sweep };
-        !c.touches && c.normal.cross(t.turn(r.dir, end)).length() > 1e-9
-    };
-    let split = !t.whole
-        && cuts.iter().enumerate().any(|(k, c)| {
-            c.as_ref().is_some_and(|c| {
-                let other = if k == 0 { t.sweep } else { 0.0 };
-                along(k, c) && !section_kept(r, t, other, c.at, c.normal, tol)
-            })
-        });
-    let (from, to) = (-ran[0], t.sweep + ran[1]);
-    // the split: the middle of the longest stretch of the sweep where both cuts keep the whole
-    // section ([`kept_turns`]; [`turned_cap`] proved each keeps it somewhere). Where no turn
-    // keeps it from both, the two cuts' planes cross within the section all along the sweep: an
-    // arc shorter than its round is wide, both ends mitred on its neighbours at a turn (row
-    // PF6244, the dimple's side arcs 1.25 long chamfered 2). Neither plane then clips a part of
-    // the region the other keeps, so the region is the section turned whole and cut by both,
-    // the wedge between the two mitres, as a straight round's region between end planes
-    let middle = if split {
-        let mut spans = vec![(0.0, t.sweep)];
-        for c in cuts.iter().flatten().filter(|c| !c.touches) {
-            spans = kept_turns(r, t, c.at, c.normal, tol, spans);
-        }
-        spans
-            .into_iter()
-            .max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)))
-            .map(|(a, b)| 0.5 * (a + b))
-    } else {
-        None
-    };
-    let (split, middle) = match middle {
-        Some(m) => (true, m),
-        None => (false, 0.5 * t.sweep),
+    // the turns it covers, split where each end cut is kept to its own part
+    let clear::Turns { from, to, middle } = match clear::turns(r, t, cuts, tol) {
+        Ok(x) => x,
+        Err(why) => return Ok(Err(why)),
     };
     let halves: &[(Turn, &[usize])] = if t.whole {
         &[(Turn::Full, &[0, 1])]
-    } else if split {
+    } else if let Some(middle) = middle {
         &[
             (Turn::Partial { from, to: middle }, &[0]),
             (Turn::Partial { from: middle, to }, &[1]),
@@ -7801,7 +7723,7 @@ fn turned_region(
             let Some(c) = cuts.get(k).and_then(Option::as_ref) else {
                 continue;
             };
-            if !along(k, c) {
+            if !clear::along(r, t, k, c) {
                 continue;
             }
             let n = c.normal;

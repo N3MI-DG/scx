@@ -324,7 +324,8 @@ const WHOLE: f64 = 2_906.582_345_293;
 /// the line through the sphere's centre square to its wall, the wall foot `r` from the edge
 /// along the wall, the sphere foot `r` round the sphere's meridian (`r / R` rad); the removed
 /// volume is the union of the four turned wedges, each kept on the notch's side of its two
-/// neighbours' walls, cut by the slope. Grid midpoint quadrature of that indicator (independent
+/// neighbours' walls, and past both walls of a corner the common part of its two wedges, cut by
+/// the slope. Grid midpoint quadrature of that indicator (independent
 /// of both kernels; the cells the slope `z = y` halves counted half) at h 0.0125 mm: `removed`.
 /// Halving h from 0.025 moved it by 0.0023 (r 1.5) and 0.0019 (r 2): the allowance is 0.003. It
 /// is taken from the unblended part's own volume, 4000 less the ball's cap below the slope and
@@ -380,8 +381,10 @@ fn chamfers_of_2_are_trimmed_at_the_slope() {
 }
 
 /// Below the bridge (r 1) and on the larger dimple (R 10, r 2) the side chamfers' rails stay on
-/// the sphere and reach the notch's corners apart from their neighbours': refused naming the
-/// gap, as the pin refuses both (beyond the pin, row PF6244's controls).
+/// the sphere and reach the notch's corners apart from their neighbours': today both are refused
+/// naming the gap, as the pin refuses them (row PF6244's controls). Joining the two rails at a
+/// common sphere foot is ruled out (it falls outside the wedge); a corner carried out to the
+/// slope, as the wider chamfers' is, stays open: a missing capability, not a geometric limit.
 #[test]
 fn chamfers_whose_rails_end_apart_are_refused() {
     for (big, r) in [(9.2, 1.0), (10.0, 2.0)] {
@@ -397,5 +400,75 @@ fn chamfers_whose_rails_end_apart_are_refused() {
             ),
             "R {big} r {r}: {got:?}"
         );
+    }
+}
+
+/// The R 9.2 part with its left side cut away above `z = 10.3` up to `x = wall`: a ridge is left
+/// along the slope over the wall, `(wall, s, s)` from the step up.
+fn ridged(wall: f64) -> (Brep, Vec<EdgeId>) {
+    let step = block(
+        &frame([-1.0, -1.0, 10.3], Vec3::Z, Vec3::X),
+        [wall + 1.0, 22.0, 12.0],
+    );
+    let b = op(&body(9.2), &step, BooleanOp::Subtract);
+    let ridge: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            [e.start().point(), e.end().point()]
+                .iter()
+                .all(|p| (p.x - wall).abs() < 1e-6 && (p.y - p.z).abs() < 1e-6)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(ridge.len(), 1);
+    (b, ridge)
+}
+
+fn chamfered(b: &Brep, asks: &[(Vec<EdgeId>, f64)]) -> Result<Blended, InsertError> {
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|(edges, r)| BlendAsk {
+            edges: edges.clone(),
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(*r))),
+            section: Section::Chord,
+        })
+        .collect();
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
+}
+
+/// The break curves chamfered 1.5 together with a ridge beside them, 0.3 (row PF6244, t2). At
+/// `x = 3.9`, over the step at `z = 10.3`, the ridge's region is clear of the side chamfer (all
+/// under `z = 10`) and of the ceiling's (all past `x = 5`) but runs through the piece their
+/// corner adds past both. The two asks share no corner, so each is built as its own trim, and
+/// the part both take is taken once: Full clean, less removed than the two alone add up to, more
+/// than the dimple's alone, the same whichever ask is first. At `x = 2` the ridge is clear of
+/// all of them, and the removals add up. (Rounds of one trim are the clearance's own tests,
+/// `crease::clear`.)
+#[test]
+fn a_ridge_through_the_corners_added_piece_is_taken_once() {
+    for (wall, meets) in [(3.9, true), (2.0, false)] {
+        let (b, ridge) = ridged(wall);
+        let whole = clean_volume(&b);
+        let removed = |asks: &[(Vec<EdgeId>, f64)]| {
+            let out = chamfered(&b, asks).unwrap_or_else(|e| panic!("wall {wall}: {e:?}"));
+            whole - clean_volume(&out.done.body)
+        };
+        let (dimple, ridge) = ((break_edges(&b), 1.5), (ridge, 0.3));
+        let both = removed(&[dimple.clone(), ridge.clone()]);
+        let swapped = removed(&[ridge.clone(), dimple.clone()]);
+        let (one, two) = (removed(&[dimple]), removed(&[ridge]));
+        let slack = 1e-8 * whole;
+        let tag = format!("wall {wall}: {both} (swapped {swapped}) of {one} + {two}");
+        assert!((both - swapped).abs() <= slack, "{tag}");
+        assert!(two > 0.1 && both > one + 0.1, "{tag}");
+        if meets {
+            assert!(both < one + two - 1e-3, "{tag}");
+        } else {
+            assert!((both - one - two).abs() <= slack, "{tag}");
+        }
     }
 }
