@@ -143929,3 +143929,31 @@ Retries: none.
   0.46 G, 2.89 G; 13682 15.41 G, 0.49 G, 2.91 G. slow-downs: a sampled net has up to two more rows at such an end. Main
   refuses the three under Sample; other sampled rounds were not measured against main. Prove's nets take no such row.
 - sampled: no new site; the run's `SampledTrace` as before. retries: none.
+
+## PF6413 as built (2026-12-22): a face on a rational surface rebuilt within its tolerance
+
+The pin's #34756. `edit_faces` and `rebuild_face` already refitted a rational face (a revolve, an analytic face's exact form)
+to a polynomial net under a certified bound; what the pin does beyond that is now here:
+
+- `NurbsSurface::distance_within(other, want)`: where either surface is rational, a common Bezier patch whose bound is above
+  `want` is quartered, at most 4 times deep and 4096 times a call (the pin's `piece_bound` and its two constants). A piece's
+  bound is the longest point `N_ij / W_ij` of its hull (`hull_bound`), no larger than the longest numerator over the least
+  denominator taken before. Every piece's bound is proved; the caps only stop the refinement. The numerators are read from the
+  stored homogeneous points `H`, which the evaluator uses, moved into the frame as `H - w o` with error-free transforms and
+  their error counted; rebuilt as `w (P - o)` they left out the rounding of `H` at the surface's place (a flat patch weighted
+  1.3 at `y = 3 2^26` is `1.146e-8` off its own points, and was bounded by about `1e-15`). Each net is first scaled by the
+  exact power of two that brings its largest weight near 1, and what a product loses below the floating range is counted:
+  two squares `2^-20` apart with every weight `2^-530` were bounded at zero. `distance` asks for no
+  refinement. `edit_faces` asks for the caller's tolerance; past it the refusal is `NetRefusal::PastTolerance` with the bound.
+- A rational side whose points are one point is that point in the refit, whatever its weights (`exact_pole`).
+- A rational boundary row whose weights are all exactly 1 is held, as a polynomial one is (`held_row`); any other is not, and
+  its edge follows or is refused (`HeldEdge`).
+- Kept from before, wider than the pin: both surfaces may be rational, and an analytic face is rebuilt on its exact form.
+- The exact form of a cone has its apex row one point to rounding (not bit for bit), so the refit's is too.
+- Tests: the pin's for the bound (`scx-nurbs-surface` `deviation/tests.rs`), the refit, pole and held row
+  (`rebuild_tests.rs`); in `scx-local` `tests/face_rebuild.rs` a sphere, cylinder, cone and torus against their closed
+  forms (points, volume, Full check), two sewn panels with unit weights against the same without (PF6709), the whole turn of
+  the pin's issue, a tolerance only the refined bound meets, and a held
+  row of weights 1.
+- sampled: none. retries: none. slow-downs: a rational refit whose whole-patch bound is above the tolerance now costs the
+  quarterings, where it was refused before.
