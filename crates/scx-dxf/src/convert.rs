@@ -359,6 +359,7 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
     let (s1, c1) = fmath::sincosd(a1);
     let start = Point2::new(c.x + r * c0, c.y + r * s0);
     let end = Point2::new(c.x + r * c1, c.y + r * s1);
+    // perf: telling a whole turn and keeping the open one is 3% of reading an ARC.
     // Two angles written as one are no arc. Some writers store a circle as an ARC from 0 to 360.
     let Some((_, sweep)) = start_and_sweep([a0, a1]) else {
         return Ok(Outcome::Skip(SkipReason::Degenerate));

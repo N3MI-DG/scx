@@ -418,7 +418,7 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
 #[test]
 fn a_nearly_whole_arc_is_closed_when_the_import_asks() {
     // On a radius of 100, ends `gap` apart.
-    let turn = |gap: f64| 360.0 - 2.0 * (gap / 200.0).asin().to_degrees();
+    let turn = |gap: f64| 360.0 - 2.0 * fmath::asin(gap / 200.0).to_degrees();
     let arc = |radius: f64, a0: f64, a1: f64, normal: f64| {
         vec![
             t(0, "ARC"),
@@ -1455,7 +1455,7 @@ fn arrays_place_each_cell_along_the_rotated_axes() {
 /// insert at twice its size, and 0.004 at ten times.
 #[test]
 fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
-    let turn = 360.0 - 2.0 * (0.000_4_f64 / 20.0).asin().to_degrees();
+    let turn = 360.0 - 2.0 * fmath::asin(0.000_4 / 20.0).to_degrees();
     let body = vec![
         t(0, "ARC"),
         t(8, "0"),
