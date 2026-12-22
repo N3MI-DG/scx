@@ -1248,7 +1248,7 @@ pub enum WarningKind {
     /// finish, and found no place where they may
     /// ([`SectionMayCross`](WarningKind::SectionMayCross) names those). The loft is built as if
     /// they do not cross (row `PF6707`); on the outside region, the body as a whole. The first
-    /// such pair of a section, and only where none of its pairs may cross. Said whichever way the
+    /// such pair of a section, and only where no candidate crossing was found. Said whichever way the
     /// operation proves, for the search is the same: a caller that samples need not show it.
     SectionNotChecked {
         /// The section, in loft order.
