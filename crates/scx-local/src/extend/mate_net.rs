@@ -212,11 +212,11 @@ impl Grow<'_, '_> {
                 }
             };
             let mut edges = BTreeMap::new();
-            let span = self.span(e, Some(&piece), place(v0)?, place(v1)?, false)?;
+            let span = self.span(e, Some(&piece), None, place(v0)?, place(v1)?, false)?;
             edges.insert(e, span);
             for (_, nb, iso) in &ends {
                 let [a, b] = body.edge(*nb).ok_or_else(|| absent((*nb).into()))?.ends();
-                let span = self.span(*nb, Some(iso), place(a)?, place(b)?, false)?;
+                let span = self.span(*nb, Some(iso), None, place(a)?, place(b)?, false)?;
                 edges.insert(*nb, span);
             }
             return Ok(Plan {

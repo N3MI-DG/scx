@@ -141789,3 +141789,21 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF6568, PF6569 as built (12-22): a ruling or meridian turned past half a turn
+
+- Case: a face of a sphere, cone or cylinder whose meridian or ruling is extended (`scx_local::extend_sheet`). The edge
+  turns about the axis by `d / rho`, `rho` its middle's distance from the axis, and each side runs on to the plane
+  through the axis and the turned curve.
+- Why: that plane cuts a side twice, on the turned curve and half a turn from it. Past half a turn the far one comes
+  first, and only a cylinder's was passed over (it is off the new ruling). A sphere's two are one great circle, so
+  "on the new curve" cannot tell them apart: the radius 4 quarter patch to latitude 60 degrees, extended 12, lost half
+  a turn (area 26.234408). A cone's gave a corner off the new ruling (`LoopOpen` at 60 on the radius 10, 30 degree one).
+- Now: a hit counts on the turned curve's side of the axis (`Keep::Side`), one rule for all three. Two more of the same
+  kind, found by reading: the corner of a ruling and a parallel both picked was looked for near its old place, wrong
+  past a quarter turn; and the new curve's direction was compared with the old one's unturned, which turned a steep
+  meridian or a flat cone's ruling back near half a turn.
+- Law: the turned angle's sector, `theta R^2 (sin v1 - sin v0)` on a sphere: `16 sin(60) pi/2 + 4 d`, so 69.765592 at
+  12 and 85.765592 at 16; the cone 926.560137 at 60. Pin 784a872481 gives the same three.
+- Tests: scx-local `extend.rs` `a_side_turned_past_half_a_turn_ends_on_the_turned_curve`,
+  `a_corner_of_two_picked_edges_turns_with_the_ruling`, `a_flat_ruling_turned_across_the_axis_keeps_its_way`.

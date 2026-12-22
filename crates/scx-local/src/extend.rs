@@ -93,8 +93,8 @@
 //! box (the body's box grown by its diagonal and twice `by`, not a reach constant): one that
 //! never meets the wall there, or meets it only behind `v`, is refused
 //! ([`ExtendRefusal::NeverMeets`]). Where the wall meets the surface in a second curve (a
-//! torus's, a cylinder ruling's plane), only hits on the new curve count. An edge whose ends
-//! cross is refused ([`ExtendRefusal::Flips`]); a neighbour arc grown to a full turn wraps
+//! torus's, a turned ruling's or meridian's plane), only hits on the new curve count. An edge
+//! whose ends cross is refused ([`ExtendRefusal::Flips`]); a neighbour arc grown to a full turn wraps
 //! ([`ExtendRefusal::Wraps`]). Each plane face's new loops are checked for crossings exactly
 //! ([`scx_planar::Region::new`]), and a curved face's likewise in its uv when every pcurve is
 //! straight there and no loop crosses a seam (any other curved face is not checked); a
@@ -546,6 +546,43 @@ struct Moved {
     face: FaceId,
     curve: Curve,
     wall: Surface,
+    /// The turn that took a ruling or a meridian there.
+    turn: Option<Turn>,
+}
+
+/// A ruling's or meridian's turn about its surface's axis.
+#[derive(Clone, Copy)]
+struct Turn {
+    rot: Affine,
+    /// A point of the axis, and the direction from it, square to the axis, to the turned
+    /// curve.
+    base: Point3,
+    side: Vec3,
+}
+
+/// Which hits of a wall count, where it meets the face's surface in more than the new curve.
+enum Keep {
+    /// Those on this curve.
+    On(Curve),
+    /// Those on this turn's side of the axis.
+    Side(Turn),
+}
+
+impl Keep {
+    /// Whether the hit `p` counts, within `tol`.
+    fn holds(
+        &self,
+        p: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LocalError> {
+        match self {
+            Self::On(c) => on_curve(c, p, tol, budget, stop),
+            // a pole or an apex, on the axis, is on every side
+            Self::Side(t) => Ok((p - t.base).dot(t.side) >= -tol * t.side.length()),
+        }
+    }
 }
 
 /// A straight edge added along a curved neighbour's end tangent.
@@ -829,12 +866,13 @@ impl Grow<'_, '_> {
                 }
             };
             let (p0, p1) = (place(v0)?, place(v1)?);
+            let turn = moved.get(&e).and_then(|m| m.turn);
             let new = moved
                 .get(&e)
                 .map(|m| &m.curve)
                 .or_else(|| self.lines.get(&e))
                 .cloned();
-            edges.insert(e, self.span(e, new.as_ref(), p0, p1, v0 == v1)?);
+            edges.insert(e, self.span(e, new.as_ref(), turn, p0, p1, v0 == v1)?);
             faces.extend(edge.fins().map(|f| f.face));
         }
         Ok(Plan {
@@ -1133,6 +1171,7 @@ impl Grow<'_, '_> {
                     face,
                     curve: new.into(),
                     wall: Surface::Plane(wall),
+                    turn: None,
                 })
             }
             (Surface::Plane(pl), Curve::Circle(c)) => {
@@ -1152,6 +1191,7 @@ impl Grow<'_, '_> {
                     face,
                     curve: new.into(),
                     wall: Surface::Cylinder(wall),
+                    turn: None,
                 })
             }
             (Surface::Cylinder(cy), Curve::Circle(c)) => {
@@ -1175,6 +1215,7 @@ impl Grow<'_, '_> {
                     face,
                     curve: new.into(),
                     wall: Surface::Plane(wall),
+                    turn: None,
                 })
             }
             (Surface::Cylinder(cy), Curve::Line(l)) => {
@@ -1200,6 +1241,12 @@ impl Grow<'_, '_> {
                     face,
                     curve: new.into(),
                     wall: Surface::Plane(wall),
+                    turn: Some(Turn {
+                        rot: Affine::rotation(base, axis, phi)
+                            .map_err(|_| ExtendUnsupported::Curve(e))?,
+                        base,
+                        side: radial2,
+                    }),
                 })
             }
             (Surface::Cone(k), Curve::Line(_)) => {
@@ -1255,6 +1302,7 @@ impl Grow<'_, '_> {
                     face,
                     curve: new.into(),
                     wall,
+                    turn: None,
                 })
             }
             (Surface::Plane(_), Curve::Nurbs(_) | Curve::Ellipse(_)) => {
@@ -1286,6 +1334,7 @@ impl Grow<'_, '_> {
                     face,
                     curve: off.curve,
                     wall: Surface::Nurbs(Arc::clone(raised.shared_net())),
+                    turn: None,
                 })
             }
             _ => Err(ExtendUnsupported::Curve(e).into()),
@@ -1342,6 +1391,11 @@ impl Grow<'_, '_> {
             face,
             curve: new,
             wall: Surface::Plane(Plane::new(wall)),
+            turn: Some(Turn {
+                rot,
+                base,
+                side: r2,
+            }),
         })
     }
 
@@ -1403,12 +1457,16 @@ impl Grow<'_, '_> {
                 let c = wall_of(a)?.curve.clone();
                 let w = wall_of(b)?.wall.clone();
                 let corners = self.corners;
+                // Looked for from where a turn takes the corner: past a quarter turn the
+                // axis's far side is the nearer to where it was.
+                let turn = wall_of(a)?.turn.or(wall_of(b)?.turn);
+                let from = turn.map_or(old, |t| t.rot.apply(old));
                 let p = self
                     .work
-                    .hit(&c, &w, old, &corners)?
+                    .hit(&c, &w, from, &corners)?
                     .ok_or(ExtendRefusal::NeverMeets(b))?;
                 if let Some(on) = self.filter(wall_of(b)?)?
-                    && !on_curve(&on, p, self.work.tol, self.work.budget, self.work.stop)?
+                    && !on.holds(p, self.work.tol, self.work.budget, self.work.stop)?
                 {
                     return Err(ExtendRefusal::NeverMeets(b).into());
                 }
@@ -1670,22 +1728,22 @@ impl Grow<'_, '_> {
         Ok((curve.clone(), out))
     }
 
-    /// The new curve to keep a wall's hits on, where the wall meets the face's surface in
-    /// more than that curve: a torus's parallel's plane or cylinder meets it in a second
-    /// circle, and a cylinder's ruling's plane through the axis in the opposite ruling.
+    /// Which of a wall's hits count, where the wall meets the face's surface in more than the
+    /// new curve: a torus's parallel's plane or cylinder meets it in a second circle, and the
+    /// plane through the axis of a turned ruling or meridian in the opposite one, which a side
+    /// turned past half a turn crosses first. A sphere's two are one circle, so the axis's side
+    /// decides, not the curve.
     /// Elsewhere the wall meets the surface in the new curve alone and no hit is filtered
     /// (research 78, `LO8n` as built).
-    fn filter(&self, m: &Moved) -> Result<Option<Curve>, LocalError> {
+    fn filter(&self, m: &Moved) -> Result<Option<Keep>, LocalError> {
         // A mating surface may meet the face's surface in several pieces: the chosen one.
         if self.mating.is_some() {
-            return Ok(Some(m.curve.clone()));
+            return Ok(Some(Keep::On(m.curve.clone())));
         }
-        let twice = match self.work.surface_of(m.face)? {
-            Surface::Torus(_) => true,
-            Surface::Cylinder(_) => matches!(m.curve, Curve::Line(_)),
-            _ => false,
-        };
-        Ok(twice.then(|| m.curve.clone()))
+        Ok(match self.work.surface_of(m.face)? {
+            Surface::Torus(_) => Some(Keep::On(m.curve.clone())),
+            _ => m.turn.map(Keep::Side),
+        })
     }
 
     /// Where `k` crosses `wall` (on `on`, when given) going back from `from`, against `out`,
@@ -1697,7 +1755,7 @@ impl Grow<'_, '_> {
         from: Point3,
         out: Vec3,
         wall: &Surface,
-        on: Option<&Curve>,
+        on: Option<&Keep>,
         far: Option<Point3>,
     ) -> Result<Option<Point3>, LocalError> {
         let Some(far) = far else {
@@ -1755,7 +1813,7 @@ impl Grow<'_, '_> {
                 continue;
             }
             if let Some(c) = on
-                && !on_curve(c, *point, tol, self.work.budget, self.work.stop)?
+                && !c.holds(*point, tol, self.work.budget, self.work.stop)?
             {
                 continue;
             }
@@ -1808,6 +1866,7 @@ impl Grow<'_, '_> {
             face,
             curve,
             wall: mating,
+            turn: None,
         })
     }
 
@@ -1821,7 +1880,7 @@ impl Grow<'_, '_> {
         from: Point3,
         out: Vec3,
         wall: &Surface,
-        on: Option<&Curve>,
+        on: Option<&Keep>,
         far: Option<Point3>,
     ) -> Result<Option<Point3>, LocalError> {
         if far.is_some()
@@ -1877,7 +1936,7 @@ impl Grow<'_, '_> {
                 continue;
             }
             if let Some(c) = on
-                && !on_curve(c, *point, tol, self.work.budget, self.work.stop)?
+                && !c.holds(*point, tol, self.work.budget, self.work.stop)?
             {
                 continue;
             }
@@ -1888,12 +1947,13 @@ impl Grow<'_, '_> {
         Ok(best.map(|(_, p)| p))
     }
 
-    /// The edge's curve (its new one when given, turned to run as the old one did) over its
-    /// new ends; a closed edge takes a full turn.
+    /// The edge's curve (its new one when given, turned to run as the old one did, that one
+    /// taken round by `turn` first) over its new ends; a closed edge takes a full turn.
     fn span(
         &mut self,
         e: EdgeId,
         new: Option<&Curve>,
+        turn: Option<Turn>,
         p0: Point3,
         p1: Point3,
         closed: bool,
@@ -1963,6 +2023,7 @@ impl Grow<'_, '_> {
         }
         let mut curve = new.unwrap_or(old).clone();
         let old_dir = old.jet::<1>(interval.min(), Approach::Above).d[0];
+        let old_dir = turn.map_or(old_dir, |t| t.rot.apply_vec(old_dir));
         let mut t0 = curve
             .invert_within(p0, None, self.work.budget, self.work.stop)?
             .foot()
@@ -3105,12 +3166,13 @@ impl Grow<'_, '_> {
                 }
             };
             let (p0, p1) = (place(v0)?, place(v1)?);
+            let turn = moved.get(&h).and_then(|m| m.turn);
             let new = moved
                 .get(&h)
                 .map(|m| &m.curve)
                 .or_else(|| self.lines.get(&h))
                 .cloned();
-            let span = self.span(h, new.as_ref(), p0, p1, v0 == v1)?;
+            let span = self.span(h, new.as_ref(), turn, p0, p1, v0 == v1)?;
             plan.edges.insert(h, span);
         }
         plan.faces.extend(legs);
