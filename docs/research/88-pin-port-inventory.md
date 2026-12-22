@@ -147924,17 +147924,27 @@ alone, and a round end meets the notch's walls tangent.
   within 1.7e-3 mm3, where main and the pin build the rolled body, 0.28 to 2743.6 mm3 under it. Beside, 108 sizes a mode:
   105 in Sample and 104 in Prove, main and the pin 43. Refused: d 49.9 at 7 and 15, d 52 at 7, d 49 at 5 in Prove, and the
   touch at 0.25, which main builds rolled.
-- Prove's Full check leaves 13 bodies of right volume undecided, with no finding on any of the 260 runs (main: 3). The undecided
-  pairs looked at (seven of the 13) are the torus and the round where they touch (depth up to 1.0000061e-5 against 1.00000004e-5
+- Prove's Full check leaves 11 bodies of right volume undecided (PF7024), with no finding on any of the 260 runs (main: 3). The undecided
+  pairs looked at (seven, of the 13 there were before the last rebases) are the torus and the round where they touch (depth up to 1.0000061e-5 against 1.00000004e-5
   allowed) and the cone and the round along the rail (`SsiRefused`).
+- One gap for both checks of a stated contact: `tangent_along` (a plane, from the net) and `tangent_ball` (a cone, from the
+  round's definition) read the face through one `NetRead` (PF6977). What a point of the face may stray from the net's points is
+  in the ball's proof too (`NetRead::strayed`), and so is how far the cones' own points stand off the cones about their stored
+  axes (`tangent_ball::leaning`, as PF6987 has it for a plane).
+- The volume's stated bound at d 49.5 rounds 1 and 7 and d 49.9 round 1 is up to 2.3e-3 mm3 since PF6816 (1e-5 before): the crossing
+  beside an end vertex is that vertex now, two edges fewer, the volume the same within 1.3e-8. Why the bound
+  grows with it: not traced.
+- Touch 0.25 (PF7109): stage 2 states the section's right end, `touch_end` proves no contact there, and the trace ends 3.13e-3
+  short of it.
 - Not known: why d 49 round 5 (Prove) and d 49.9 rounds 7 and 15 are refused. Each is `SsiPair` Torus/Procedural, `Unresolved`; the
   stated node does not change them.
+- Case lab `cone_flat_rim`: 11 points and their NURBS twins. The rounds' twins are refused (PF7026); the unrounded body's at d 50
+  and 49.5 has 5 faces for 4 (PF7110, main the same).
 - NURBS twins (13 distances, rounds 1, 2, 5, 7, 10, 20, both modes): the same answers as main at every size, 26 right, 52 refused and
   none wrong a mode; read before the node and the rail's row were changed.
-- Costs (before the node was stated; instructions:u, release, blend alone, one reading; Sample main / this / pin, then Prove): touch at round 5 0.60 / 6.14 / 3.17 G,
-  2.65 / 7.11 / 12.09 G; at round 1 0.72 / 5.96 / 2.50 G, 10.5 / 8.31 / 15.5 G; d 55 at 5, not this route, 0.40 / 0.41 / 0.66 G.
-  Main and the pin build the other body at the touch.
-- sampled: `Owed::TangentContact` at the cone contact, pending. retries: none. slow-downs: Sample at the touch, 1.9 (round 5) and 2.4
+- Costs (instructions:u, release, blend alone, one reading, pin 6fc7c8262c; this / pin, Sample then Prove): touch at round 5
+  6.16 / 2.89 G, 7.12 / 11.49 G; at round 1 5.78 / 2.22 G, 8.35 / 14.77 G. Main and the pin build the other body at the touch.
+- sampled: `Owed::TangentContact` at the cone contact, pending. retries: none. slow-downs: Sample at the touch, 2.1 (round 5) and 2.6
   times (round 1) the pin: two rounds on plain bodies and four Booleans where the pin's roll takes one Boolean and one blend;
   what is left is the two rounds' own section and the uv fits. One edge-surface test and one contact proof per stated tangent
   contact, for every caller of `boolean_given` that states one.
