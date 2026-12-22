@@ -680,7 +680,7 @@ fn fill(
         .map(crate::Run::bound)
         .fold(0.0, f64::max);
     let reach = crate::insert::vertex_reach(tol, bound);
-    to_uprights(body, foot, &mut all, reach, res, tol)?;
+    to_uprights(body, foot, &mut all, reach, res)?;
     for c in &turns {
         budget.charge(1)?;
         let owed = crate::corner::mitre(
@@ -765,14 +765,14 @@ fn fill(
     // round stands off the base by its bound at the rail, so its surface touches the seam again
     // beside it (5e-4 mm in for 1.5e-7 on the 2 by 8 box); stated one, the Boolean reads that
     // touch as the rail's end, where the fill's seam meets the round
-    let over = some(body.edge(seam).and_then(|e| match e.shape() {
-        EdgeShape::Curve { curve, .. } => Some(curve.clone()),
-        _ => None,
-    }))?;
+    let Some(EdgeShape::Curve { curve: over, .. }) = body.edge(seam).map(scx_brep::Edge::shape)
+    else {
+        return Err(Halt::Not.laid(FootPart::Base));
+    };
     let cut = scx_local::split_edge(body, seam, at, cx)
         .map_err(|e| Halt::No(CappedFootError::Seam(e)))?
         .done;
-    let facts: Incidences = match (along(&cut.body, &over, middle), along(&part, &over, middle)) {
+    let facts: Incidences = match (along(&cut.body, over, middle), along(&part, over, middle)) {
         (Some(a), Some(b)) => [Fact::SameEdge { a, b }].into_iter().collect(),
         _ => Incidences::NONE,
     };
@@ -892,7 +892,6 @@ fn to_uprights(
     all: &mut [Vec<BlendFace>],
     reach: f64,
     res: Resolution,
-    tol: f64,
 ) -> Step<()> {
     let laid = || Halt::Not.laid(FootPart::Uprights);
     for v in foot.uprights.keys() {
