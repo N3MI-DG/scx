@@ -759,14 +759,21 @@ fn rise(body: &Brep, foot: &Foot, v: VertexId, tol: f64) -> Option<Vec3> {
     Some(if e.ends()[0] == v { dir } else { -dir })
 }
 
-/// Where wall rail `r`, run on past the upright at `v` from its middle to parameter `t`,
-/// crosses the upright's line, whatever its height on it: the parameter, on the wall's side.
-/// `None` where it does not cross it, or passes farther than `reach` from it.
-fn crossing(p: Point3, up: Vec3, r: &FaceRail, t: f64, reach: f64) -> Option<f64> {
+/// Where wall rail `r`, run on past an upright through `p` along `up` to its end `end`, crosses
+/// the upright's line, whatever its height on it: the parameter, on the wall's side. `None`
+/// where it does not cross it, or passes farther than `reach` from it.
+fn crossing(p: Point3, up: Vec3, r: &FaceRail, end: usize, reach: f64) -> Option<f64> {
     let across = |x: Point3| (x - p) - up * ((x - p).dot(up) / up.dot(up));
-    let n = across(r.curve().point(r.over().mid()));
+    let o = r.over();
+    // from the rail's other end, which stands on the wall's side of the upright: the middle of
+    // a round split by the base's seam can lie past it
+    let (mut out, mut inn) = if end == 0 {
+        (o.min(), o.max())
+    } else {
+        (o.max(), o.min())
+    };
+    let n = across(r.curve().point(inn));
     let g = |t: f64| (r.curve().point(t) - p).dot(n);
-    let (mut out, mut inn) = (t, r.over().mid());
     if !(g(out) < 0.0 && g(inn) > 0.0) {
         return None;
     }
@@ -777,9 +784,11 @@ fn crossing(p: Point3, up: Vec3, r: &FaceRail, t: f64, reach: f64) -> Option<f64
     (across(r.curve().point(inn)).length() <= reach).then_some(inn)
 }
 
-/// Each wall rail that runs on past an upright's line ended there: a rail that leaves its wall
-/// on the upright ends on it already, one that passes over the upright's top (the whole round
-/// past the wall) has no edge there to end on, and meets its neighbour's on the line continued.
+/// The two wall rails of each upright that cross its line at one point, both run on past it,
+/// ended there: rails that pass over the upright's top (the rounds wholly past the walls) have
+/// no edge there to end on, and meet on its line continued. Rails that cross the line apart are
+/// a stepped turn, whose mitre reads the crossings itself and needs the shorter round's rail
+/// past the upright.
 fn to_uprights(
     body: &Brep,
     foot: &Foot,
@@ -792,21 +801,34 @@ fn to_uprights(
     for v in foot.uprights.keys() {
         let up = rise(body, foot, *v, tol).ok_or_else(laid)?;
         let p = body.vertex(*v).ok_or_else(laid)?.point();
-        for (chain, k, end) in crate::corner::ends_at(all, *v) {
-            let f = all
-                .get_mut(chain)
-                .and_then(|c| c.get_mut(k))
-                .ok_or_else(laid)?;
-            let edge = f.edge;
-            for r in f.rails.iter_mut().filter(|r| r.face() != foot.base) {
-                let o = r.over();
-                let t = if end == 0 { o.min() } else { o.max() };
+        let mut met = Vec::new();
+        for at in crate::corner::ends_at(all, *v) {
+            let f = all.get(at.0).and_then(|c| c.get(at.1)).ok_or_else(laid)?;
+            for (i, r) in f.rails().iter().enumerate() {
+                if r.face() == foot.base {
+                    continue;
+                }
                 let near = reach + r.bound.filter(|b| b.is_finite()).unwrap_or(0.0);
-                if let Some(x) = crossing(p, up, r, t, near) {
-                    crate::turn::trim(body, r, end, x, res, edge)
-                        .map_err(|cause| Halt::No(CappedFootError::Mitre { vertex: *v, cause }))?;
+                if let Some(t) = crossing(p, up, r, at.2, near) {
+                    met.push((at, i, t, r.curve().point(t), near));
                 }
             }
+        }
+        let [a, b] = met.as_slice() else {
+            continue;
+        };
+        if !((a.3 - b.3).length() <= a.4 + b.4) {
+            continue;
+        }
+        for (at, i, t, ..) in met {
+            let f = all
+                .get_mut(at.0)
+                .and_then(|c| c.get_mut(at.1))
+                .ok_or_else(laid)?;
+            let edge = f.edge;
+            let r = f.rails.get_mut(i).ok_or_else(laid)?;
+            crate::turn::trim(body, r, at.2, t, res, edge)
+                .map_err(|cause| Halt::No(CappedFootError::Mitre { vertex: *v, cause }))?;
         }
     }
     Ok(())
@@ -930,7 +952,7 @@ fn write(
                     if tips.contains_key(&v) {
                         let p = some(body.vertex(v))?.point();
                         let up = *some(rises.get(&v))?;
-                        let inn = some(crossing(p, up, r, t, reach))?;
+                        let inn = some(crossing(p, up, r, usize::from(high), reach))?;
                         let x = r.curve().point(inn);
                         let x = d.vertex(x);
                         crossings.insert(v, x);
