@@ -3167,20 +3167,7 @@ fn ready(
     let edge = body.edge(e).ok_or(GeomError::Empty { edge: e })?;
     let verts = (edge.start().id(), edge.end().id());
     let leave = |j: usize, end: usize| leaves.iter().find(|l| l.rail() == j && l.end() == end);
-    // row PF2402: at an end where a rail crossed a split of its own surface, the end faces
-    // are read round from the face across it, which the rail ends on
-    let split_faces = |end: usize| {
-        let mut faces = run.faces();
-        let planned = crate::corner::planned_of(plan, e);
-        for (j, slot) in faces.iter_mut().enumerate() {
-            if let Some(c) = planned.and_then(|p| p.split_cross(e, j))
-                && c.end == end
-            {
-                *slot = c.onto;
-            }
-        }
-        faces
-    };
+    let split_faces = |end: usize| crate::corner::split_faces(plan, run, end);
     // each rail's run: from where it leaves (the certified window's middle), else the middle
     // of the trace's bracket where it met its face's boundary, else the traced end
     let mut runs = run.rails();
@@ -3708,6 +3695,54 @@ fn ready(
                 budget,
                 stop,
             )?;
+        }
+    }
+    // a round closed by one curved end face where the other support runs on past the vertex (row
+    // PF6777): that support's rail ends where it crosses the end face's surface, continued
+    // beside the vertex, not at its leave further on (the pin's `rail_crossing_nearest`)
+    for (end, v) in [(0, verts.0), (1, verts.1)] {
+        let Some((h, k)) = crate::free_cap::running_rail(plan, run, leaves, (v, end)) else {
+            continue;
+        };
+        let refused = GeomError::RunOut {
+            edge: e,
+            face: h.face,
+        };
+        let (Some(&span), Some(at)) = (runs.get(k), body.vertex(v)) else {
+            return Err(refused);
+        };
+        let t = crate::runout::end_surface_nearest(
+            run,
+            k,
+            body,
+            h.face,
+            (at.point(), span),
+            budget,
+            stop,
+        )
+        .map_err(|m| match m {
+            crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+            crate::runout::Missed::Stopped => GeomError::Stopped,
+            _ => refused,
+        })?
+        .ok_or(refused)?;
+        // past the leave the rail is off its support: the surface does not cut it there
+        let kept = leave(k, end).is_some_and(|l| {
+            let [a, b] = l.t();
+            if end == 0 { t > a.max(b) } else { t < a.min(b) }
+        });
+        if !kept {
+            return Err(refused);
+        }
+        // the crossing is the scan's: a pair of them within one cell is not seen
+        if let Some(slot) = owed.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = Some(Owed::RailEnd);
+        }
+        if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = t;
+        }
+        if let Some(slot) = crossed_past.get_mut(end) {
+            *slot = true;
         }
     }
     for (end, tb) in turned.iter().enumerate() {

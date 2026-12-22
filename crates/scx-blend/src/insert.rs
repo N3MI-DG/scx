@@ -4146,7 +4146,9 @@ const fn corner_refusal(e: &InsertError) -> bool {
 /// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
 /// on past its edges' ends after (its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`;
 /// coordinator 12-06, RD47): a refusal or a case not supported, never a defect, the budget,
-/// the stop, or the caller's own argument (the pin's `Argument`: a body of another document,
+/// the stop, an end no surface closes (the pin's `CornerUnsupported`, which it does not carry on
+/// after: carried on, the fill follows one side's end face and hangs past the other's, row
+/// PF6777), or the caller's own argument (the pin's `Argument`: a body of another document,
 /// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
 /// with no corner).
 fn carries_on(e: &InsertError) -> bool {
@@ -4154,7 +4156,7 @@ fn carries_on(e: &InsertError) -> bool {
         e,
         InsertError::OtherDocument
             | InsertError::ViaSetback {
-                why: SetbackWhy::AtEnd,
+                why: SetbackWhy::AtEnd | SetbackWhy::NoEndSurface,
                 ..
             }
             | InsertError::Plan(
@@ -7850,6 +7852,75 @@ fn others_then_trimmed(
     )))
 }
 
+/// Row `PF6364`: the rounds of `plan` but the junctions in grooves of `with`, blended on
+/// `budget` as their own plan, and those junctions written into that body, the rims' rounds
+/// giving way to them ([`crate::groove_ring::merged`]). The junctions reach nothing the others
+/// change but the rims' rounds, so which is written first changes no face: it is the junction
+/// that keeps its torus whole. One route, decided from the plan; either step's refusal is the
+/// answer.
+fn rims_give_way(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    with: &crate::groove_ring::Merging,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Blended, InsertError> {
+    let links = |c: &crate::Planned| -> Vec<EdgeId> {
+        let links = c.chain().links().iter();
+        links.map(crate::chain::Link::edge).collect()
+    };
+    let mut others = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let chains = plan.chains().iter().enumerate();
+        let edges: Vec<EdgeId> = chains
+            .filter(|(k, c)| !with.junctions.contains(k) && c.ask() == i)
+            .flat_map(|(_, c)| links(c))
+            .collect();
+        if !edges.is_empty() {
+            others.push(BlendAsk { edges, ..a.clone() });
+        }
+    }
+    let first = blend_metered(body, &others, opts, &[], cx, budget)?;
+    let (out, changes, new, fills) =
+        crate::groove_ring::merged(&first.done.body, plan, asks, with, &first.made, budget, cx)?;
+    crate::room::room(&out, &changes, &new, &fills, budget, cx)?;
+    // the rims' rounds, each piece the junction cut one into its own face
+    let mut all = Vec::with_capacity(first.made.len() + new.len());
+    for m in first.made {
+        let pieces = changes.faces.created.iter().filter(|(f, os)| {
+            os.contains(Origin::Face(m.face)) && !new.iter().any(|n| n.face == *f)
+        });
+        let pieces: Vec<FaceId> = pieces.map(|(f, _)| *f).collect();
+        for face in pieces {
+            all.push(MadeFace { face, ..m.clone() });
+        }
+        if out.face(m.face).is_some() {
+            all.push(m);
+        }
+    }
+    all.extend(new);
+    // named by the chains and the asks of the plan the caller asked
+    for m in &mut all {
+        let of = plan.chains().iter().enumerate();
+        if let Some((chain, c)) = of.into_iter().find(|(_, c)| links(c).contains(&m.edge)) {
+            m.chain = chain;
+            m.ask = c.ask();
+        }
+    }
+    all.sort_by_key(|m| m.chain);
+    let mut every = first.fills;
+    for f in &mut every {
+        f.carried(&changes, &out);
+    }
+    every.extend(fills);
+    let work = budget.used().saturating_sub(first.done.report.work);
+    let report = reported(&out, work);
+    let done = first.done.then(Done::new(out, changes, report));
+    Ok(Blended::new(done, all, every))
+}
+
 /// Row `PF4220`: how far apart a locally reached rail end and an edge's far vertex may stand
 /// and still be one point. `apart` is the ends' own reach, raised to `own`, the edge's
 /// recorded accuracy, and capped at `whole`, the insert's whole reach: never wider than the
@@ -8366,6 +8437,11 @@ fn blend_metered(
     // asked is built at other sizes, named on its edge (row PF4823)
     for w in plan.straight() {
         cx.scratch.note_warning(w);
+    }
+    // the round of a ball in a groove meeting the round of the groove's own rim (row PF6364):
+    // the junction first, the rim's round rolling on it, decided from the plan
+    if let Some(with) = crate::groove_ring::merging(body, &plan, asks, budget, cx)? {
+        return rims_give_way(body, &plan, asks, &with, opts, cx, budget);
     }
     // corners of three plane rounds with one odd round (row PF2160, the pin's
     // `mixed_saddle_passes`): the odd rounds first, then the others with the arcs they left,
@@ -11866,6 +11942,15 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a ball's round in a groove whose contact only meets the groove's rim, or the rim's round,
+    // in single points (row PF6364): the wall is left in one face between each two, whether the
+    // trace reads the contact short of the rim or past it
+    if crate::groove_ring::meets(body, plan, asks, budget, cx)? {
+        let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
+        let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     refuse_corners(body, plan, asks, opts, routes)?;
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
     // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the
@@ -14823,7 +14908,7 @@ impl Insert<'_> {
                     // where faces stand between the end faces, every edge but the side edges
                     // the rails end on keeps the vertex (row PF6777)
                     let kept = match c.held {
-                        Some(h) => !h.sides.contains(&x),
+                        Some(h) => !h.sides.contains(&Some(x)),
                         None => self
                             .draft
                             .edge(x)

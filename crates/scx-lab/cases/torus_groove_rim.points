@@ -493,7 +493,7 @@ point after_rim_round_0_5
   expect match
 
 point after_rim_round_0_501
-  note The upper rim rounded 1, then the junction 0.501, just past the limit 0.5: the two rounds would merge.
+  note The upper rim rounded 1, then the junction 0.501, just past 0.5, where the two contacts meet on the wall: the junction's ball rolls on over the rim's round.
   row PF6364
   mode sample
   param blend round
@@ -510,8 +510,27 @@ point after_rim_round_0_501
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect ahead
+
+point after_rim_round_1
+  note The upper rim rounded 1, then the junction 1 as its own operation: the junction's ball rolls on over the rim's round. By quadrature 6548.500836. In one blend (with_rim_round_1) the body is 6549.563931. The two orders give different bodies: whichever round is made second rolls on the first, which keeps its shape, and gives way to it. Here the rim is first.
+  row PF6364
+  mode sample
+  param blend round
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side upper
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
 
 point with_rim_round_0_6687
   note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds 0.668 and refuses here: docs/12 round-refused-just-before-two-rounds-meet.
@@ -534,7 +553,7 @@ point with_rim_round_0_6687
   expect ahead
 
 point with_rim_round_0_669
-  note The upper rim and the junction in one round 0.669, just past the size 0.6687369 where their contacts meet.
+  note The upper rim and the junction in one round 0.669, just past the size 0.6687369 where their contacts meet: the junction goes first and the rim's ball rolls on its round.
   row PF6364
   mode sample
   param blend round
@@ -551,8 +570,27 @@ point with_rim_round_0_669
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect ahead
+
+point with_rim_round_1
+  note The upper rim and the junction in one round 1. By quadrature 6549.563931. The rim rounded first as its own operation (after_rim_round_1) gives 6548.500836. The two orders give different bodies: whichever round is made second rolls on the first, which keeps its shape, and gives way to it. In one blend the junction is first, as the concave round is at a mixed corner.
+  row PF6364
+  mode sample
+  param blend round
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order with
+  param overflow default
+  param rc 11.0
+  param rim_side upper
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
 
 point after_rim_chamfer_0_1
   note The lower rim chamfered 1, then the lower junction rounded 0.1. The volumes are 0.4156 apart, all of it the rim chamfer's (half of rims_chamfer's gap, PF1992), and neither is the D59 truth. The point's allowance does not see the gap; tests/groove_sphere.rs holds scx's volume within 0.001 until PF1992.

@@ -62,7 +62,7 @@
 //! wall closes there on a collapsed edge, and there is no end cap. From one section the skin
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -319,6 +319,16 @@ pub struct LoftFaces {
     pub collapsed: Vec<(usize, EdgeId)>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
+    /// The sections two of whose segments may cross (
+    /// [`SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not told apart
+    /// ([`SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)), one a section.
+    pub warnings: Vec<Warning>,
+}
+
+impl crate::Record for LoftFaces {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
 }
 
 /// How far a loft's skin is from its wires and rails.
@@ -382,7 +392,8 @@ pub struct RailSpan {
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for fewer than two sections, a section
 /// open, degenerate or not finite, a square end's weight not finite and above 0, so large
 /// its derivative overflows, or with no side to leave to, or the second section's centre in the first's plane; the pairing's own
-/// refusals (a section that crosses itself); a body inside out both ways round
+/// refusals (a section proved to cross itself, [`LoftRefusal::SectionCrosses`]; one that may is
+/// built with a warning, [`LoftFaces::warnings`]); a body inside out both ways round
 /// ([`LoftRefusal::InsideOut`]); [`LoftError::Exhausted`] or
 /// [`LoftError::Stopped`] by `budget` or `stop`; and the constructor's defects.
 pub fn loft(
@@ -561,7 +572,8 @@ fn loft_within(
 /// the rulings up from shared corners and at the apex (`t = 1`). The face-crossing check
 /// (`scx_check::faces_cross`) leaves those pairs undecided at the apex, so this is not left to
 /// it. Through stations the walls are a skin like [`loft`]'s, and as there (and in the pin) no
-/// crossing check is made. A loop that crosses itself is not looked for, as in the pin.
+/// crossing check is made. A loop proved to cross itself is refused
+/// ([`LoftRefusal::SectionCrosses`]).
 pub fn loft_to_point(
     sections: &[Section],
     apex: Point3,
@@ -619,6 +631,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 held: Vec::new(),
                 limited: plan.limited,
             },
+            warnings: plan.warnings.clone(),
         },
     })
 }
@@ -666,6 +679,8 @@ pub(super) struct Plan {
     /// What the match owes (`Matched::owed`); the caller with the operation's `Cx` owes each
     /// ([`Plan::owe`]).
     pub(super) owed: Vec<Owed>,
+    /// The match's warnings (`Matched::warnings`), for the loft's faces ([`LoftFaces::warnings`]).
+    pub(super) warnings: Vec<Warning>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     corners: Vec<usize>,
     /// The walls alone, no caps ([`loft_uncapped`]).
@@ -823,6 +838,7 @@ impl Plan {
             joins,
             crossings,
             owed,
+            warnings,
             ..
         } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
@@ -901,6 +917,7 @@ impl Plan {
             crossings,
             sources,
             owed,
+            warnings,
             corners: to.corners.to_vec(),
             uncapped: to.uncapped,
             across,

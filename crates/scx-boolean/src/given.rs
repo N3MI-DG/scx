@@ -36,9 +36,10 @@
 //!   one side). Checked and used the same way, with the crossing's proof.
 //!
 //! - [`Fact::SameEdge`] (row `PF6388`): an edge of either operand is one edge, both on one
-//!   carrier over one interval. It is judged at once, in closed form: the carriers equal, the
-//!   intervals' ends within coincidence. It decides what the operands' geometry leaves open:
-//!   whose a touch of that edge beside its end is, where the other body's face has the end on
+//!   carrier over one interval. It is judged at once, by what is stored: the carriers equal and
+//!   the intervals equal, to the bit. Ends near each other do not make two trims one: a curve
+//!   that passes one place twice has two intervals whose ends are within coincidence, one with
+//!   a lobe the other has not. It decides what the operands' geometry leaves open: whose a touch of that edge beside its end is, where the other body's face has the end on
 //!   its rim and stands off it by its own accuracy (`Given::is_end_of`). It is the one fact
 //!   that may change the answer; what follows is of the others.
 //!
@@ -56,8 +57,9 @@
 //! no coincident overlap. Proved facts are true by the bound, so they are never the false
 //! ones; every other fact is judged by the same test that answers without it. A fact on an
 //! edge or face its operand does not have, on an edge with no curve, or on a third
-//! operand, is false too. The check of a stated edge fact whose edge and face stage 2 never
-//! pairs (their boxes apart, or the face in no pair) runs the same test on its own.
+//! operand, is false too, and so is a `SameEdge` whose stored curves or intervals differ. The
+//! check of a stated edge fact whose edge and face stage 2 never pairs (their boxes apart, or
+//! the face in no pair) runs the same test on its own.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,10 +136,9 @@ pub enum Fact {
         /// The other operand's face.
         face: FaceId,
     },
-    /// Edge `a` of operand 0 and edge `b` of operand 1 are one: one carrier (equal, not
-    /// near), over one interval, its ends within coincidence. What a caller states that built
-    /// one operand along an edge of the other (row `PF6388`: a blend's fill on the seam of the
-    /// face it stands on).
+    /// Edge `a` of operand 0 and edge `b` of operand 1 are one: one carrier over one interval,
+    /// both equal as stored, not near. What a caller states that built one operand along an edge
+    /// of the other (row `PF6388`: a blend's fill on the seam of the face it stands on).
     SameEdge {
         /// Operand 0's edge.
         a: EdgeId,
@@ -253,8 +254,14 @@ impl FromIterator<Fact> for Incidences {
     }
 }
 
-/// The Boolean `op` of `a` and `b` as [`boolean`](crate::boolean), with `facts` stated:
-/// the same body and changes when every fact is true, in less work where they hold.
+/// The Boolean `op` of `a` and `b` as [`boolean`](crate::boolean), with `facts` stated.
+///
+/// True facts about faces ([`Fact::FaceOnFace`], [`Fact::EdgeOnFace`], [`Fact::TangentAlong`],
+/// [`Fact::CrossesAlong`]) leave the body and changes as they are without them, in less work.
+/// A true [`Fact::SameEdge`] saves no work and can change the answer: a touch of the edge on a
+/// face of the other operand, beside the end the two share, is read as that end's and not as a
+/// place of its own. The Boolean can then build where [`boolean`](crate::boolean) refuses, or
+/// build a body without the vertex the touch would make.
 ///
 /// See the [module](self) for how each fact is checked and used.
 ///
@@ -262,9 +269,11 @@ impl FromIterator<Fact> for Incidences {
 ///
 /// [`BooleanRefusal::FalseFact`] for the first fact (in their order) found false: an edge
 /// the roots find leaving the face's surface, a face pair stage 4 does not find coincident
-/// over an area, or a fact naming an entity its operand does not have. Otherwise as
-/// [`boolean`](crate::boolean); a stated edge fact stage 2 does not test is checked on its
-/// own, so a NURBS edge or face in one is [`BooleanUnsupported::Nurbs`].
+/// over an area, two edges stated one whose stored curves or intervals differ, or a fact
+/// naming an entity its operand does not have. Otherwise as [`boolean`](crate::boolean). A
+/// stated edge-on-face fact stage 2 does not test is checked on its own by the same test, which
+/// reads NURBS edges and faces; one it cannot decide is [`BooleanUnsupported::Nurbs`], and a
+/// stated contact stage 4 does not prove [`BooleanUnsupported::TangentFact`].
 pub fn boolean_given(
     a: &Brep,
     b: &Brep,
@@ -499,30 +508,20 @@ impl Given {
     }
 }
 
-/// Whether operand 0's edge `a` and operand 1's edge `b` are one ([`Fact::SameEdge`]): equal
-/// carriers, and each end of the one interval within coincidence of the other's, nearer to it
-/// than to its other end.
+/// Whether operand 0's edge `a` and operand 1's edge `b` are one ([`Fact::SameEdge`]): the
+/// stored curves equal and the stored intervals equal. No allowance: [`Given::is_end_of`] carries
+/// what is known of the one edge over to the other, over all of it.
 fn one_edge(ops: Operands<'_>, a: EdgeId, b: EdgeId) -> bool {
     let (Some(ea), Some(eb)) = (ops.a.edge(a), ops.b.edge(b)) else {
         return false;
     };
-    let (
-        EdgeShape::Curve {
-            curve: ca,
-            interval: ia,
-        },
-        EdgeShape::Curve {
-            curve: cb,
-            interval: ib,
-        },
-    ) = (ea.shape(), eb.shape())
-    else {
-        return false;
-    };
-    let reach = ops.coincidence(recorded(ea.accuracy()), recorded(eb.accuracy()));
-    let half = 0.5 * ia.length().min(ib.length());
-    let at = |s: f64, t: f64| (s - t).abs() < half && (ca.point(s) - cb.point(t)).length() <= reach;
-    ca == cb && at(ia.min(), ib.min()) && at(ia.max(), ib.max())
+    matches!(
+        (ea.shape(), eb.shape()),
+        (
+            EdgeShape::Curve { curve: ca, interval: ia },
+            EdgeShape::Curve { curve: cb, interval: ib },
+        ) if ia == ib && ca == cb
+    )
 }
 
 /// The refusal of `fact`.

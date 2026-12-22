@@ -13,7 +13,7 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, CornerError, InsertError, Size, blend_with};
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope, Undecided};
@@ -253,60 +253,33 @@ fn orders_of(edges: &[EdgeId]) -> Vec<Vec<EdgeId>> {
     orders
 }
 
-/// At r 2, the case lab's report, under Sample (what SolidCraft runs): the pin's 17 faces and
+/// At r 2, the case lab's report, under Sample (what SolidCraft runs) and Prove: the pin's 17 faces and
 /// volume, Full clean, in every order of the picks (row `PF6256`: region by region, the first
-/// picked round owned the corner piece, and one order was refused at its NURBS edge).
+/// picked round owned the corner piece, and one order was refused at its NURBS edge). Prove refused every order until row
+/// `PF6816` (row `PF6279`; why that row's rule builds it was not traced).
 #[test]
 fn rounds_of_2_are_trimmed_at_the_slope_in_any_order() {
     let b = body(9.2);
     let edges = break_edges(&b);
     assert_eq!(edges.len(), 4);
-    let mut first: Option<f64> = None;
-    for order in orders_of(&edges) {
-        let out = blended_in(Proofs::Sample, &b, order.clone(), 2.0, Section::Circle)
-            .unwrap_or_else(|e| panic!("picks {order:?}: {e:?}"));
-        assert_eq!(out.done.body.faces().count(), 17, "picks {order:?}");
-        let v = clean_volume(&out.done.body);
-        assert!(
-            (v - 2_863.735_053_019_455).abs() <= 1e-3,
-            "picks {order:?}: {v} against the pin's"
-        );
-        let same = *first.get_or_insert(v);
-        assert!(
-            (v - same).abs() <= 1e-9 * same,
-            "picks {order:?}: {v} against {same}"
-        );
-    }
-}
-
-/// At r 2 under Prove the united tool's second union is refused, in every order, at the NURBS
-/// edge the side round's torus leaves on the ceiling plane, the same torus and plane coming
-/// again with the side round's region (row `PF6279`, open: scx-boolean's coincident faces
-/// along a NURBS edge). When the gap closes this becomes the Sample test's build.
-#[test]
-fn rounds_of_2_under_prove_are_refused_at_the_united_nurbs_edge() {
-    let b = body(9.2);
-    let edges = break_edges(&b);
-    for order in orders_of(&edges) {
-        let e = blended_in(Proofs::Prove, &b, order.clone(), 2.0, Section::Circle)
-            .err()
-            .unwrap_or_else(|| panic!("picks {order:?}: built; PF6279 closed, assert the build"));
-        assert!(
-            matches!(
-                &e,
-                InsertError::Crease {
-                    chain: 0,
-                    cause: scx_blend::CreaseError::Boolean(BooleanError::Unsupported(
-                        BooleanUnsupported::Nurbs {
-                            site: NurbsSite::AfterFoot(_),
-                            ..
-                        }
-                    )),
-                    ..
-                }
-            ),
-            "picks {order:?}: {e:?}"
-        );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let mut first: Option<f64> = None;
+        for order in orders_of(&edges) {
+            let what = format!("{proofs:?}, picks {order:?}");
+            let out = blended_in(proofs, &b, order, 2.0, Section::Circle)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_eq!(out.done.body.faces().count(), 17, "{what}");
+            let v = clean_volume(&out.done.body);
+            assert!(
+                (v - 2_863.735_053_019_455).abs() <= 1e-3,
+                "{what}: {v} against the pin's"
+            );
+            let same = *first.get_or_insert(v);
+            assert!(
+                (v - same).abs() <= 1e-9 * same,
+                "{what}: {v} against {same}"
+            );
+        }
     }
 }
 

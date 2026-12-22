@@ -317,11 +317,14 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`band-pinched-to-points-kept-as-one-face`](#band-pinched-to-points-kept-as-one-face): a band between two rounds that pinches to nothing at four points is kept as one face, though its inside is four separate pieces.
 - [`notch-round-named-size-far-under-what-fits`](#notch-round-named-size-far-under-what-fits): a round too large for a notch's floor is refused naming a size ten times under the largest that builds.
 - [`groove-junction-round-refused-past-the-rim`](#groove-junction-round-refused-past-the-rim): the round where a ball sits in a ring groove is refused once its contact passes the groove's rim, though the ball can still roll on the rim.
+- [`groove-rim-and-junction-rounds-refused-where-they-meet`](#groove-rim-and-junction-rounds-refused-where-they-meet): a ring groove's rim round and the round where a ball sits in it are refused once their contacts meet on the wall, though the second can roll on the first.
+- [`wedge-tip-past-the-section-kept`](#wedge-tip-past-the-section-kept): a wedge's tip 2e-5 past the line where another body's leaning end cuts its top stays in the result, held by its vertex tolerance.
 
 **Suspected**
 
 - [`loft-swells-at-a-narrow-corner`](#loft-swells-at-a-narrow-corner): a loft with an end angle swells far outside its sections where a section has a very narrow corner, on solidcore and scx alike.
 - [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle, on solidcore and scx alike.
+- [`loft-section-crosses-itself`](#loft-section-crosses-itself): a loft of an outline that crosses itself is built as a body whose walls cross.
 - [`round-refused-just-before-two-rounds-meet`](#round-refused-just-before-two-rounds-meet): two rounds of one blend that nearly meet across a thin band are refused while the band is still wider than the resolution.
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
 - [`tray-fillet-volume-low`](#tray-fillet-volume-low): a filleted tray may lose 1.4e-4 of its volume.
@@ -3041,9 +3044,28 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: builds both, the rim kept by default (ruled 12-22); past 25/14 refused naming it.
 - Evidence: scx-blend `tests/groove_ball_junction.rs`, scx-lab points `junction_round_1_1_keep_edges` and its neighbours. Row: none (scx right).
 
+### `wedge-tip-past-the-section-kept`
+
+**solidcore keeps a wedge's tip that stands 2e-5 past the line where the other body's end crosses its top. scx cuts it off there.**
+- Input: a prism one high whose top corner (0, 2e-5, 1) has edges of slopes 1/10 either side, intersected with a body that starts at the plane `z = 1 + y / 20`, its side at x = 1e-3.
+- Truth: the common part lies under the top where y < 0. The line y = 0 crosses the tip's two edges at x = +-2e-4 and passes 2e-5 below the tip, twice the resolution, so the tip is outside it. The two answers' volumes differ by about 1e-14 of the whole.
+- solidcore (pin 4ea5c83307): a valid body by its own check, the tip a vertex of its own held within its tolerance (1e-5) beside one of the two crossings. With the tip 5e-5 past the line it cuts it off, as scx does. At 2e-5 with the end leaning 0.1 it refuses (an intersection loop left open).
+- scx (PF3718): cuts the tip off at both, 9 vertices, Full clean, at the volume by hand; it builds the end leaning 0.1 too. Keeping the tip leaves two of its faces crossing there by scx's full check (`FacesCross`, 1.4e-5 to 7.6e-5), as scx's own answer did before.
+- Row: none (scx differs on purpose). Evidence: `crates/scx-boolean/tests/wedge_tip.rs`; research 88, "PF3718 as built". Seen: pin 4ea5c83307.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `groove-rim-and-junction-rounds-refused-where-they-meet`
+
+**A ring groove's rim round and the round where a ball meets the groove's wall are refused once the two leave no wall between them, though the second ball can roll on over the first round.** A user who rounds both edges by 1 gets nothing, one after the other or together.
+
+- Input: the body of `groove-junction-round-refused-past-the-rim`; its upper rim rounded 1 and then the junction past 0.5, or both picked in one round past 0.6687369 (scx-lab `torus_groove_rim`, points `after_rim_round_*` and `with_rim_round_*`).
+- Truth: over each cube face's middle the second round's ball leaves the wall over the smooth edge of the first round, rolls on it and comes back. The first round keeps its shape and the second gives way, so the order matters: at 1, the rim first and then the junction is 6548.500836 mm3; in one round the junction goes first, as the concave round does at a mixed corner, and the body is 6549.563931 (quadratures outside either kernel).
+- solidcore: `TooLarge` both ways.
+- scx (PF6364): builds both. One after the other up to 29/22 (rim round 1), where the contact reaches the round's corners; together up to 35/34, where the junction's round reaches the rim's own edge; past either it is refused naming a size that builds.
+- Evidence: scx-blend `tests/groove_ball_junction.rs`. Row: PF6364. Seen: pin 4ea5c83307.
 
 ### `loft-swells-at-a-narrow-corner`
 
@@ -3087,6 +3109,18 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 - Row: PF6390 (tier X) is the later design: an incidental smooth split leaves the shape alone. It has to settle the free skin as well as the leave.
 - Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does`.
 - Seen: SolidCraft's solidcore of 12-20 (the volumes); the rule read in the source at pin 784a872481.
+
+### `loft-section-crosses-itself`
+
+**A loft of an outline that crosses itself is built as a body whose walls cross.**
+
+- Input: a 20 x 20 square of concave arcs, each side one arc `sag` deep at its middle, at z 0, lofted to a circle of radius 5 at z 20 (row PF6707). Neighbours leave their corner at `2 atan(sag / 10)` to the square's sides, so past sag `10 (sqrt 2 - 1) = 4.142136` they cross. Also the four lines through (-10, -10), (10, -10), (-4, 10), (4, 10), lofted to themselves, to the square and to a point 20 above.
+- Truth: such an outline bounds no one region, so there is no solid. scx's full check of the bodies scx built before the refusal finds the fins at the corners out of order at sag 4.1422 and 4.143 (at 4.142 it finds nothing), and walls and cap edges that cross for the lines, all with free ends.
+- solidcore (54472e42f5, through SolidCraft's loft): builds every one with free ends. Past the limit one section gives two volumes, by the form its sides are written in: 2598.449517 as arcs and 2610.566794 as rational quadratics at sag 4.143, 2572.702901 and 2585.213639 at 4.2, 2205.917648 and 2224.720516 at 5 (at 4.142 both give 2611.011220). The lines give 2400 to themselves and 5050.637259 to the square. Lofted to a point, every crossing outline is a body it cannot give a volume for. Leaving at 15 degrees and arriving at 30 it refuses sags 4.142 to 4.2, for walls that may fold, and builds sag 5.
+- Cause: nothing asks whether a section crosses itself. The refusals with end angles are of the walls.
+- scx: refuses the section by name with the two segments (`LoftRefusal::SectionCrosses`), for a loft, a piecewise loft and a loft to a point, whatever the ends.
+- Evidence: `crates/scx-make/tests/loft_section_crosses.rs`, `crates/scx-planar/tests/loop_crossing.rs`.
+- Seen: current pin.
 
 ### `round-refused-just-before-two-rounds-meet`
 
@@ -6345,3 +6379,24 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (4ea5c83307): rounds build at 0.5, 1 and 1.2, `BlendFailed` at 1.5, 1.8, 2, 3 and 3.5; chamfers build to 3.7, `BlendFailed` at 3.9, 4, 6 and 8.
 - scx: builds rounds to 3.63 and chamfers to 8.63, Full clean, at those volumes in both modes; past the limits it refuses (`blend_mitre`, `blend_corner`) without naming the size. With every face a NURBS the chamfers build the same; the rounds from 2 up do not (`blend_finish`, `blend_mitre`, `blend_corner_solve`), where the pin refuses too.
 - Evidence: `crates/scx-blend/tests/slanted_cone_cut.rs`, the case lab's `slanted_cut`. Row: PF6829.
+
+### `pin-overhang-stops-at-reach`
+
+**SolidCraft's joint plate loses the weld line along a short member's side past 1.5 times that member's own reach and width, though the plate goes on.**
+- Input (`cad_geom::plate_layout::overhang_pieces`, clearance 0.5): a chord along x, 100 wide, reach 100, and a branch at 20 degrees, 100 wide, reach 1500, starting at the joint; the plate is `plate_outline`'s triangle (100, -50), (1409.54, 513.03), (-100, -50).
+- Truth (closed form): the chord's upper side edge, y = 50, lies under the plate and off the branch from x = (50 cos 20 + 50) / sin 20 = 283.564 to the plate's edge at x = 332.588, 49.024 long. The function's text: "each strip's side edges inside the boundary, outside the other strips".
+- SolidCraft (54472e42f5, `cad-geom` as at the pin 784a872481, run): 16.436, from x = 283.564 to 300. The side edge is only laid out to 1.5 (100 + 100) = 300.
+- What a user sees: the underside weld along the chord is listed short.
+- scx (PF5076): `scx_frames::joint_plate::Plate::overhangs` takes each side edge as far as the plate reaches: 49.024.
+- Evidence: scx-frames `tests/joint_plate.rs` `a_side_edge_runs_as_far_as_the_plate`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
+
+### `pin-hole-beside-an-arc-refused`
+
+**SolidCraft's hole test finds places inside a plate's arc edge off the plate, up to 8e-4 deep on a disc of radius 260: it reads the arc as chords.**
+- Input (`cad_geom::plate_layout::hole_point_valid`): a disc of radius 260 as one arc, edge distance 0, no other member; places from 1e-6 to 1e-3 inside the rim.
+- Truth: every one is on the disc.
+- SolidCraft (54472e42f5, as at the pin 784a872481, run): of 36,000 directions at depths 1e-6, 1e-5, 1e-4, 3e-4, 5e-4, 8e-4 and 1e-3, 177,600 of the 252,000 places are refused, the deepest at 8e-4: those between the arc and its chords. `Loop2Geom::contains` asks a polyline 1e-3 off the arc. An edge distance over 1e-3 hides it.
+- scx (PF5076): `scx_frames::joint_plate::Plate::hole_fits` counts the arc's own winding: right at every place asked, 1e-6 either side of the rim.
+- Evidence: scx-frames `tests/joint_plate.rs` `a_centre_just_inside_an_arc_is_on_the_plate`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.

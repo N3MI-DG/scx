@@ -438,7 +438,7 @@ pub(crate) fn flattens(route: &CornerRoute) -> bool {
             ..
         } | CornerRoute::ViaSetback {
             event: crate::CornerEvent::End(crate::EndKind::OnEndFace),
-            why: SetbackWhy::Crowded,
+            why: SetbackWhy::Crowded | SetbackWhy::NoEndSurface,
             ..
         } | CornerRoute::Unsupported {
             event: crate::CornerEvent::Turn(_) | crate::CornerEvent::Join(crate::JoinKind::Cliff),

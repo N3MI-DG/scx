@@ -770,10 +770,13 @@ fn fill(
         return Err(Halt::Not.laid(FootPart::Base));
     };
     let cut = scx_local::split_edge(body, seam, at, cx)
-        .map_err(|e| Halt::No(CappedFootError::Seam(e)))?
-        .done;
+        .map_err(|e| Halt::No(CappedFootError::Seam(e)))?;
+    // a fill that ends within the vertex at the seam's end cuts nothing: the two are near, not
+    // one, and are not stated so
+    let made = matches!(cut.at, scx_local::SplitAt::Made { .. });
+    let cut = cut.done;
     let facts: Incidences = match (along(&cut.body, over, middle), along(&part, over, middle)) {
-        (Some(a), Some(b)) => [Fact::SameEdge { a, b }].into_iter().collect(),
+        (Some(a), Some(b)) if made => [Fact::SameEdge { a, b }].into_iter().collect(),
         _ => Incidences::NONE,
     };
     let done = boolean_given(&cut.body, &part, BooleanOp::Union, &facts, cx)

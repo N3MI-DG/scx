@@ -741,6 +741,17 @@ impl Profile {
         }
     }
 
+    /// [`Profile::point`] for `t` inside `piece`, a stretch between two of the generator's
+    /// breaks: read on that piece alone, its ends' knots included; undefined where a knot lies
+    /// inside it ([`NurbsCurve::point_within`]).
+    fn point_within<T: Trig>(&self, t: T, piece: (f64, f64)) -> Point3<T> {
+        match &self.shape {
+            Shape::Closed(c) => c.point(t, 0.5 * (piece.0 + piece.1)),
+            Shape::Nurbs(n) => Point3::from_array(n.point_within(t, piece)),
+            Shape::Meridian(m) => m.point_within(t, piece),
+        }
+    }
+
     fn jet<const D: usize>(&self, t: f64, side: Approach) -> CurveJet<D> {
         match &self.shape {
             Shape::Closed(c) => c.jet(t, side),

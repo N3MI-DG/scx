@@ -6,9 +6,11 @@
 use scx_brep::{EdgeId, EdgeShape};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_testkit::bodies::made::{Region, Segment, Span, extrude, wire};
 
 use super::*;
 use crate::boolean::interfere_given;
@@ -210,7 +212,8 @@ fn a_touch_an_edge_returns_to_is_kept() {
     assert_eq!(both(&bodies, None), [vec![], vec![]]);
 }
 
-/// Two edges of one line, one after the other, are not one, nor are two on lines that cross.
+/// No other edge of the step is one with the fill's: not one after it on its line, nor one that
+/// crosses it.
 #[test]
 fn edges_that_are_not_one_are_refused_as_a_false_fact() {
     let on = straight();
@@ -226,4 +229,88 @@ fn edges_that_are_not_one_are_refused_as_a_false_fact() {
         others += 1;
     }
     assert!(others > 12, "{others}");
+}
+
+/// Whether edge `a` of `x` and edge `b` of `y` are taken as one, the same either way round;
+/// where they are not, the fact is refused as false.
+fn one((x, a): (&Brep, EdgeId), (y, b): (&Brep, EdgeId)) -> bool {
+    let judged = |x: &Brep, a: EdgeId, y: &Brep, b: EdgeId| {
+        let fact = Fact::SameEdge { a, b };
+        match Given::of(Operands { a: x, b: y }, &[fact].into_iter().collect()) {
+            Ok(given) => given.states_edges(),
+            Err(e) => {
+                assert_eq!(e, false_fact(fact));
+                false
+            }
+        }
+    };
+    let got = judged(x, a, y, b);
+    assert_eq!(got, judged(y, b, x, a));
+    got
+}
+
+/// One edge along `on` over `[from, to]`.
+fn trim(on: &Curve, from: f64, to: f64) -> (Brep, EdgeId) {
+    let body = wire(on, Extent1d::new(from, to).unwrap(), &Document::default()).unwrap();
+    let edge = body.edges().next().unwrap().id();
+    (body, edge)
+}
+
+/// The cubic `(x, x (1 - 8 t), 4 e t)`, `x = 192 t (1/4 - t)`, comes back at `t = 1/4` to
+/// within `e` of where it starts. Over `[0, 1]` and `[1/4, 1]` it has near starts and one end,
+/// and the starts' parameters are nearer than half of either interval; but the lobe before
+/// `1/4` stands 3 mm and more off the shorter trim, which has `x <= 0`.
+#[test]
+fn trims_of_one_curve_that_differ_by_a_lobe_are_not_one_edge() {
+    let e = 1e-7;
+    // the power form's coefficients read as Bezier points
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [16.0, 16.0, 4.0 * e / 3.0],
+        [-32.0, -160.0, 8.0 * e / 3.0],
+        [-144.0, 1008.0, 4.0 * e],
+    ];
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let on = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let (whole, a) = trim(&on, 0.0, 1.0);
+    let (short, b) = trim(&on, 0.25, 1.0);
+    let apart = on.point(0.0).distance(on.point(0.25));
+    let ops = Operands {
+        a: &whole,
+        b: &short,
+    };
+    assert!(
+        apart > 0.0 && apart <= ops.coincidence(None, None),
+        "{apart}"
+    );
+    assert!((on.point(0.125).x - 3.0).abs() < 1e-12);
+    assert!(!one((&whole, a), (&short, b)));
+    let (again, c) = trim(&on, 0.25, 1.0);
+    assert!(one((&short, b), (&again, c)));
+}
+
+/// A seam split where a fill on it ends: the piece the fill stands on is the fill's own edge,
+/// stored over the same interval; the other piece, the seam before it was split, and a trim one
+/// rounding longer are not.
+#[test]
+fn a_split_seam_s_piece_is_one_edge_with_the_fill_s_and_nothing_near_it_is() {
+    let on = round();
+    let [step, _] = step_and_fill(std::slice::from_ref(&on));
+    let seam = before_the_rail(&step, &on);
+    let EdgeShape::Curve { interval, .. } = step.edge(seam).unwrap().shape() else {
+        panic!("the seam has no curve");
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let t = from + 0.3 * (to - from);
+    let mut draft = step.edit();
+    let (_, rest) = draft.split_edge(seam, t).unwrap();
+    let (cut, _) = draft.finish(&Document::default()).unwrap();
+    for (own, other, [lo, hi]) in [(seam, rest, [from, t]), (rest, seam, [t, to])] {
+        let (fill, e) = trim(&on, lo, hi);
+        assert!(one((&cut, own), (&fill, e)));
+        assert!(!one((&cut, other), (&fill, e)));
+        assert!(!one((&step, seam), (&fill, e)));
+        let (longer, e) = trim(&on, lo, hi.next_up());
+        assert!(!one((&cut, own), (&longer, e)));
+    }
 }

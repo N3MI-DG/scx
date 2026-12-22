@@ -883,7 +883,7 @@ impl<'a> Meridian<'a> {
                 // generator's side kept, its end a pole (the pin's
                 // `generatrix_side_between_crossings`, solidcraft#28696, which cuts at every
                 // crossing not at an end and keeps the one stretch on the generatrix's side).
-                if m.factors(end, end).1 < 0.0 {
+                if m.factors(end, m.piece_at(end, side)).1 < 0.0 {
                     m.cut_at_axis(k == 1)?;
                 }
                 continue;
@@ -934,7 +934,7 @@ impl<'a> Meridian<'a> {
         } else {
             (range.min(), 1.0)
         };
-        let rho = |s: f64| self.factors(s, s).1;
+        let rho = |s: f64, piece: (f64, f64)| self.factors(s, piece).1;
         // The pieces between breaks as `(near, far)` from the apex, the nearest last (popped
         // first).
         let mut stack: Vec<(f64, f64)> = self
@@ -947,16 +947,16 @@ impl<'a> Meridian<'a> {
         }
         let mut pieces = stack.len();
         // `ρ~` rises leaving the apex over every piece the walk passes.
-        let far = loop {
+        let (near, far) = loop {
             let Some((near, far)) = stack.pop() else {
                 return Err(RevolvedError::CrossesAxis { at: end });
             };
             let (a, b) = if high { (far, near) } else { (near, far) };
             let mid = 0.5 * (a + b);
-            let (lam, _, slope) = self.factors(Ivl::new(a, b), mid);
+            let (lam, _, slope) = self.factors(Ivl::new(a, b), (a, b));
             if lam.is_positive() && (slope * Ivl::from(sense)).is_positive() {
-                if rho(far) > 0.0 {
-                    break far;
+                if rho(far, (a, b)) > 0.0 {
+                    break (near, far);
                 }
                 continue;
             }
@@ -967,34 +967,42 @@ impl<'a> Meridian<'a> {
             stack.push((mid, far));
             stack.push((near, mid));
         };
-        // Bisection to adjacent floats: `inside` keeps `ρ~ <= 0`, `outside` `ρ~ > 0`.
-        let (mut inside, mut outside) = (end, far);
+        // Bisection to adjacent floats over the last piece walked, where the crossing is (`ρ~`
+        // is not positive at the far end of any before it), read on that piece alone: `inside`
+        // keeps `ρ~ <= 0`, `outside` `ρ~ > 0`.
+        let last = if high { (far, near) } else { (near, far) };
+        let (mut inside, mut outside) = (near, far);
         loop {
             let mid = 0.5 * (inside + outside);
             if mid == inside || mid == outside {
                 break;
             }
-            if rho(mid) > 0.0 {
+            if rho(mid, last) > 0.0 {
                 outside = mid;
             } else {
                 inside = mid;
             }
         }
         // The cut at the side whose `ρ~` is nearer zero, the apex itself never.
-        let cut = if inside != end && rho(inside).abs() <= rho(outside).abs() {
+        let cut = if inside != end && rho(inside, last).abs() <= rho(outside, last).abs() {
             inside
         } else {
             outside
         };
-        let gap = rho(cut).abs();
         self.range = if high {
             Extent1d::new(range.min(), cut)
         } else {
             Extent1d::new(cut, range.max())
         }
         .ok_or(RevolvedError::CrossesAxis { at: cut })?;
-        self.cut_gap = gap;
-        let moved = Point3::from_array(self.offset_point(cut));
+        // The kept part's own end: its gap from the axis and its point are read on its side.
+        let kept = if high {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        self.cut_gap = self.factors(cut, self.piece_at(cut, kept)).1.abs();
+        let moved = Point3::from_array(self.offset_point(cut, kept));
         let z = self.x.cross(self.t);
         let pole = self.origin + z * (moved - self.origin).dot(z);
         if let Some(slot) = self.poles.get_mut(usize::from(high)) {
@@ -1003,9 +1011,10 @@ impl<'a> Meridian<'a> {
         Ok(())
     }
 
-    /// The offset's point at `s`, in `f64`, read off the generator (no pole put on the axis).
-    fn offset_point(&self, s: f64) -> [f64; 3] {
-        let g = self.profile.point_on(D1::u(s), s, Approach::Above);
+    /// The offset's point at `s`, in `f64`, read off the generator (no pole put on the axis),
+    /// the span at a break picked by `side`.
+    fn offset_point(&self, s: f64, side: Approach) -> [f64; 3] {
+        let g = self.profile.point_on(D1::u(s), s, side);
         let p = g.map(|c| c.v).to_vec();
         let n = self.t.cross(g.map(|c| c.du).to_vec());
         (p + n * (self.d / n.length())).to_array()
@@ -1206,6 +1215,18 @@ impl<'a> Meridian<'a> {
             .collect()
     }
 
+    /// The piece between two breaks the range leaves `s` by on `side`; one of no length, on
+    /// which nothing is defined, where the range has none there.
+    fn piece_at(&self, s: f64, side: Approach) -> (f64, f64) {
+        self.pieces()
+            .into_iter()
+            .find(|&(a, b)| match side {
+                Approach::Above => a <= s && s < b,
+                Approach::Below => a < s && s <= b,
+            })
+            .unwrap_or((s, s))
+    }
+
     /// `λ < 0` on every piece (module docs): the largest radius of curvature on the offset's
     /// side, `|d| / (1 - λ)` at the top of `λ`'s enclosure, or `None` where a piece is proved
     /// `λ > 0`, a piece's middle has `λ >= 0`, or a piece is left undecided.
@@ -1216,13 +1237,13 @@ impl<'a> Meridian<'a> {
         while let Some((a, b)) = queue.pop_front() {
             stop.check().map_err(|_| RevolvedError::Stopped)?;
             budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
-            let (lam, _, _) = self.factors(Ivl::new(a, b), 0.5 * (a + b));
+            let (lam, _, _) = self.factors(Ivl::new(a, b), (a, b));
             if lam.hi < 0.0 {
                 radius = radius.max(self.d.abs() / (1.0 - lam.hi));
                 continue;
             }
             let mid = 0.5 * (a + b);
-            let (at_mid, _, _) = self.factors(mid, mid);
+            let (at_mid, _, _) = self.factors(mid, (a, b));
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is no proof either
             if lam.is_positive() || !(at_mid < 0.0) || pieces >= MAX_PIECES || !(a < mid && mid < b)
             {
@@ -1237,7 +1258,7 @@ impl<'a> Meridian<'a> {
 
     /// Whether the piece `[a, b]` is proved regular: `λ > 0` and the radius condition.
     fn clear(&self, a: f64, b: f64) -> bool {
-        let (lam, rho, slope) = self.factors(Ivl::new(a, b), 0.5 * (a + b));
+        let (lam, rho, slope) = self.factors(Ivl::new(a, b), (a, b));
         lam.is_positive() && self.radius_holds(a, b, rho, slope)
     }
 
@@ -1257,8 +1278,9 @@ impl<'a> Meridian<'a> {
     /// At the middle of a piece that is not proved: a fold, a parallel through the axis or no
     /// tangent there is the refusal.
     fn at_point(&self, mid: f64, a: f64, b: f64) -> Result<(), RevolvedError> {
-        let (lam, rho, slope) = self.factors(mid, mid);
-        let (_, dg) = self.slope(mid, Approach::Above);
+        let (lam, rho, slope) = self.factors(mid, (a, b));
+        let dg = self.profile.point_within(D1::u(mid), (a, b));
+        let dg = dg.map(|c| c.du).to_vec();
         if !dg.length().positive() {
             return Err(RevolvedError::NoTangent { at: mid });
         }
@@ -1277,10 +1299,11 @@ impl<'a> Meridian<'a> {
     }
 
     /// `(λ, ρ~, ρ')` over `s` (module docs), the generator read in a dual of a dual for its
-    /// first two derivatives.
-    fn factors<T: Trig>(&self, s: T, near: f64) -> (T, T, T) {
+    /// first two derivatives, on the span of the knots `piece` lies in alone: `s` is inside
+    /// `piece`, and nothing is defined where a break lies inside that ([`Meridian::pieces`]).
+    fn factors<T: Trig>(&self, s: T, piece: (f64, f64)) -> (T, T, T) {
         let x = D1::u(D1::u(s));
-        let g = self.profile.point_on(x, near, Approach::Above);
+        let g = self.profile.point_within(x, piece);
         let p = g.map(|c| c.v.v).to_vec();
         let g1 = g.map(|c| c.v.du).to_vec();
         let g2 = g.map(|c| c.du.du).to_vec();
