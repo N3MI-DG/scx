@@ -275,7 +275,7 @@ fn drafted(
         let mark = cx.scratch.owed_mark();
         let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
         let faces =
-            general::solid(&mut b, region, taper.corner, cx).map_err(|e| e.as_given(region))?;
+            general::solid(&mut b, region, taper.corner, cx).map_err(|e| e.naming_given(region))?;
         for &(owed, f) in &b.owed {
             cx.scratch.owe(owed, Some(f.into()));
         }

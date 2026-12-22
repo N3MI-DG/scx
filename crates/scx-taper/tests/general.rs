@@ -17,7 +17,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -924,7 +924,7 @@ fn leaning_out_under_the_round_rule_each_corner_is_a_cone() {
 /// The largest distance, over a grid of the ruled face's surface, from the drafted wall it
 /// stands for: a point at height `z` is off the wall by how far its distance from the
 /// cubic (its foot found by Newton from the nearest of 2000 samples) differs from `|t| z`.
-fn ruled_off_wall(body: &Brep, face: scx_brep::FaceId, t: f64) -> f64 {
+fn ruled_off_wall(body: &Brep, face: FaceId, t: f64) -> f64 {
     let scx_surface::Surface::Nurbs(n) = body.face(face).unwrap().surface() else {
         panic!("not ruled");
     };
@@ -986,7 +986,7 @@ fn a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing() {
         let (body, f) = cornered_built(&r, h, t, corner);
         assert_eq!(body.faces().len(), 8);
         assert!(f.corners.is_empty());
-        let off = ruled_off_wall(&body, f.walls[0][3], t);
+        let off = ruled_off_wall(&body, f.walls[0][3][0], t);
         eprintln!("ruled wall off the drafted wall by at most {off:e} mm");
         assert!(off < 2e-3, "{off}");
         let v = volume(&body, Point3::new(2.5, 2.0, h / 2.0));
@@ -1347,7 +1347,8 @@ fn at_angle_zero_the_taper_is_the_straight_extrusion() {
             .unwrap();
             assert_eq!(m.faces.ends.len(), 1);
             assert!(m.faces.corners.is_empty());
-            assert_eq!(m.faces.walls, straight.faces.walls);
+            let one: Vec<Vec<FaceId>> = m.faces.walls.iter().map(|l| l.concat()).collect();
+            assert_eq!(one, straight.faces.walls);
             assert_eq!(m.body.faces().len(), straight.body.faces().len());
             for f in m.body.faces() {
                 assert!(
@@ -1518,5 +1519,120 @@ fn a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cros
         assert_eq!(owed, Some(scx_num::cert::Owed::RuledCorner), "{draft}");
         let e = cornered_taper(&r, 12.0, t, Corner::Extend).unwrap_err();
         assert_eq!(e.name(), "Folds", "{draft}: {e}");
+    }
+}
+
+/// An arc of the ellipse 1 by 0.02 over more than a half turn, one end 2.5e-7 off the line it
+/// meets, and four lines round to its start; `turned`, all of it the other way. The region holds
+/// the arc as two pieces, cut at the ellipse's left tip, where its radius of curvature is least.
+fn cut_at_the_tip(turned: bool) -> Vec<Segment> {
+    let (a, b, from) = (1.0, 0.02, 0.6);
+    let sweep = 1.5 * (PI - from);
+    let at = |t: f64, off: f64| {
+        let (sin, cos) = fmath::sin_cos(t);
+        let normal = Vec2::new(b * cos, a * sin).normalized().unwrap();
+        p(a * cos, b * sin) + *normal * off
+    };
+    let (start, end) = (at(from, 0.0), at(from + sweep, 0.0));
+    let major = Vec2::new(a, 0.0);
+    let arc = Segment::ellipse(p(0.0, 0.0), major, b / a, [start, end], Sense::Forward);
+    let (leave, back) = if turned {
+        (end, at(from, 2.5e-7))
+    } else {
+        (at(from + sweep, 2.5e-7), start)
+    };
+    let corners = [leave, p(1.0, -5.0), p(12.0, -5.0), p(12.0, 6.0), back];
+    let mut out = vec![arc];
+    out.extend(corners.windows(2).map(|w| Segment::line(w[0], w[1])));
+    if turned {
+        out = out.iter().rev().map(Segment::reversed).collect();
+    }
+    out
+}
+
+/// The least radius of curvature of `s` on its left, read at 4001 points and both ends.
+fn least_radius(s: &Segment) -> f64 {
+    let kappa = |t: f64| {
+        let v = s.derivatives(t, 2).unwrap();
+        let speed = v[0].length();
+        v[0].cross(v[1]) / (speed * speed * speed)
+    };
+    let most = (0..=4000).map(|k| kappa(f64::from(k) / 4000.0));
+    1.0 / most.fold(f64::MIN, f64::max)
+}
+
+/// A segment held as two pieces keeps a place of its own, so the lines after it keep theirs
+/// (PF6690). Each piece's wall is a face of the arc's, first to last as it was given. The volume
+/// is the offset integral, its coefficient `tan(θ/2)` over the corners and half the rest of the
+/// turning. The pieces' curvatures differ where they meet, at the tightest point: a taper that
+/// passes the one's least radius and not the other's is refused as a fold of the arc, as is one
+/// past both.
+#[test]
+fn a_split_arcs_walls_are_its_own_and_its_fold_is_found_on_each_side_of_the_cut() {
+    for turned in [false, true] {
+        let given = cut_at_the_tip(turned);
+        let arc = if turned { 4 } else { 0 };
+        let r = region(given.clone(), vec![]);
+        let stored = r.outer().segments();
+        assert_eq!(stored.len(), 6);
+        let n = stored.len();
+        let (mut c, mut sharp) = (0.0, 0.0);
+        for (k, s) in stored.iter().enumerate() {
+            let (u, v) = (s.derivative_at(1.0), stored[(k + 1) % n].derivative_at(0.0));
+            let turn = fmath::atan2(u.cross(v), u.dot(v));
+            c += fmath::tan(0.5 * turn);
+            sharp += turn;
+        }
+        c += 0.5 * (2.0 * PI - sharp);
+        let (area, len) = area_length(stored);
+        let radii: Vec<f64> = (0..n)
+            .filter(|&k| r.outer().sources().given_index(k) == Some(arc))
+            .map(|k| least_radius(&stored[k]))
+            .collect();
+        let [one, two] = radii[..] else {
+            panic!("{radii:?}")
+        };
+        let (low, high) = (one.min(two), one.max(two));
+        assert!((low - 4e-4).abs() < 1e-8 && high > low, "{radii:?}");
+
+        let h = 0.1;
+        {
+            let t = 0.9 * low / h;
+            let (body, f) = cornered_built(&r, h, t, Corner::Tangent);
+            // the arc and the line at each of its ends part: two planes a gap, each named for
+            // the segment it continues
+            assert_eq!(body.faces().len(), 8 + 4);
+            assert_eq!(f.corners.len(), 4);
+            for (g, planes) in [(arc, 2), ((arc + 1) % 5, 1), ((arc + 4) % 5, 1)] {
+                let of = f.corners.iter().filter(|(at, _)| at.segment == g);
+                assert_eq!(of.count(), planes, "{g}");
+            }
+            let walls = &f.walls[0];
+            assert_eq!(walls.len(), 5);
+            for (g, (faces, s)) in walls.iter().zip(&given).enumerate() {
+                assert_eq!(faces.len(), if g == arc { 2 } else { 1 });
+                // the middle of the segment's foot lies on its own wall
+                let q = s.point_at(0.4);
+                let near = scx_bodyq::closest_to_point(
+                    &body,
+                    faces,
+                    &[],
+                    Point3::new(q.x, q.y, 0.0),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                let off = near.unwrap().unwrap().distance.mm();
+                assert!(off <= 2e-6, "{g}: {off}");
+            }
+            let about = Point3::new(6.0, 0.0, 0.5 * h);
+            close(volume(&body, about), offset_volume(area, len, c, t, h), REL);
+        }
+        for d in [0.5 * (low + high), 1.05 * high] {
+            let e = cornered_taper(&r, h, d / h, Corner::Tangent).unwrap_err();
+            let TaperError::Refused(TaperRefusal::Folds { segment, .. }) = e else {
+                panic!("{e}");
+            };
+            assert_eq!(segment.segment, arc);
+        }
     }
 }

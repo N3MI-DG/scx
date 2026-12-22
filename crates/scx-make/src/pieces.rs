@@ -70,12 +70,15 @@ fn by_given((built, map): (Vec<Wall>, &SourceMap)) -> Vec<Wall> {
     if !map.is_split() {
         return built;
     }
-    map.by_given(built).into_iter().map(one_wall).collect()
+    map.by_given(built)
+        .into_iter()
+        .map(|w| one_wall(&w))
+        .collect()
 }
 
 /// The walls of one segment's pieces, first to last, as the segment's: their one wall where they
 /// share it, else every face in order.
-fn one_wall(pieces: Vec<Wall>) -> Wall {
+fn one_wall(pieces: &[Wall]) -> Wall {
     let mut left = pieces.iter();
     let first = left.next().cloned().unwrap_or(Wall::OnAxis);
     if left.all(|w| *w == first) {

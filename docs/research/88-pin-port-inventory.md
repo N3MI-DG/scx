@@ -147089,3 +147089,32 @@ sampled: none. retries: none. pin-shape: none.
   bodies, `an_order_wrong_by_an_estimated_lens_is_undecided` (the finish's two causes, the contract with and without the note, Full) and
   `a_note_from_another_edge_decides_no_order`; scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
 - sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.
+
+## PF6690 slice 3 as built (12-22): a loop knows which given segment each of its pieces came from
+
+- `Region::new` and `Polycurve::new` split an ellipse arc that no single conic holds at its joint, as `Region::drawn` did (slice 2). Each loop
+  and chain has a `SourceMap` (`Loop::sources`, `Polycurve::sources`): the segment given and the direction of every stored piece, how many
+  pieces a segment has, and the way back from a given segment to its pieces. `Region::through` composes the map of a region rebuilt from
+  another's pieces. A loop nothing was split in keeps two numbers and no list.
+- **Results are by the segment given**, one place a segment, so a segment after a split keeps its number: extrusion, sheet, prism, revolve,
+  screw, sweep, taper, region offset, Boolean sources, and the refusals that name a segment. Joins are asked for by the segment given too.
+- A cut inside one segment is made one wall without the curvature test that joins of two segments pass, since a joint moved by d changes the
+  curvature there by up to 2 d / |v|^2: far past the test's gap on an arc a hundredth of a millimetre long. It is one wall only where the
+  pieces share the point and leave and arrive along one tangent at a speed (`one_wall_over_cut`), and the wall is the pieces' own
+  piecewise rational curve, not the ellipse given.
+- Where it is not one wall the place holds the faces in order: `Wall::Pieces` in a revolve or sweep, the list a screw already gave. An
+  extrusion, which names one face a segment, refuses by name (`Unsupported::SplitWall`).
+- A taper keeps a wall for each piece: the curvatures differ across the cut, and each wall's own fold check reads its side up to the cut.
+  `TaperFaces::walls` and `FootedFaces::walls` hold a list a segment (one face but for a split arc). `blended_revolve` pairs pieces, and
+  refuses two regions whose segments are not split alike (`BlendedFault::Loops`).
+- `scx-record` holds no region, so no format changes.
+- tests: `given_pieces.rs` (scx-planar: each way round, each place in the loop, a hole, open and closed chains, composition, a Boolean, a
+  pinch), `given_walls.rs` (scx-make: extrusion, prism, sheet, revolve, screw, sweep),
+  `a_split_arcs_walls_are_its_own_and_its_fold_is_found_on_each_side_of_the_cut` (scx-taper),
+  `an_arc_the_region_splits_sweeps_to_one_wall` (scx-paths), `a_rip_keeps_the_numbers_past_an_arc_it_splits` (scx-sheetmetal).
+- sampled: none. retries: none. slow-downs: none measured where nothing is split (`Region::new`, 10,000 segments, best of
+  5 to 20: lines 17.75 ms before and 17.72 after, ellipse arcs 293 and 299). A split arc costs what its pieces do: ten arcs held as twenty
+  pieces take 7 ms, 6 on the commit before given the same pieces.
+- Open, not from this change: the contact check of two conics that meet takes longer the farther they lie from the origin. The same ten arcs
+  take 24 ms at 100 mm, 156 at 1 m and 303 at 5 m before, and 26, 161 and 268 after. A profile with thousands of split arcs is slow for it.
+  solidcore bugs: none.

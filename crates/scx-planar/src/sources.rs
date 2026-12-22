@@ -97,7 +97,7 @@ impl SourceMap {
 
     /// Whether a given segment was split, so that the loop holds more segments than were given.
     #[must_use]
-    pub const fn is_split(&self) -> bool {
+    pub fn is_split(&self) -> bool {
         self.numbered().is_some()
     }
 
@@ -308,10 +308,11 @@ mod tests {
             let built = m.built_joins(&joins, |_| false);
             assert_eq!(built, [false, true, false, false, false, true]);
             // the cut asked of is the one between the two, whichever way the loop runs
-            let built = m.built_joins(&[], |k| m.goes_on(k) && k == 3);
-            let third = [false, false, false, true, false, false];
-            let second = [false, false, true, false, false, false];
-            assert_eq!(built, if m.turned() { second } else { third });
+            let first = if m.turned() { 4 } else { 2 };
+            let built = m.built_joins(&[], |k| k == first);
+            assert_eq!(built, [false, false, true, false, false, false]);
+            let built = m.built_joins(&[], |k| k == 3);
+            assert_eq!(built, [false, false, false, true, false, false]);
         }
     }
 

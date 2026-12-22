@@ -107,7 +107,9 @@ pub enum Wall {
     /// pieces on a side, each piece its own face named by the segment, as the pin's
     /// `smlib_sweeps::halves_across` names each piece of the cut by the profile piece it lies
     /// on (any number of faces a segment); the side nearer the path first, each side's in the
-    /// order its loop runs. A revolve itself never names one.
+    /// order its loop runs. Or a segment the region holds as several pieces
+    /// ([`scx_planar::SourceMap`]) whose walls are not one: two faces or more, first to last as
+    /// the segment was given, from a revolve too.
     Pieces(Vec<FaceId>),
 }
 
