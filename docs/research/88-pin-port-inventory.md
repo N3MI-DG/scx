@@ -143551,6 +143551,23 @@ Retries: none.
   a wall's cut is not yet over the other's bevel, 0.000948 by counting points against each one's own rim station
   (zero at no tilt). scx and the pin both remove 0.243 too much: owned by PF1992. The two
   points stay `expect match` (the points file's `known` is for an answer the pin does not share); PF1992 makes them truths.
+- Review 1222dF's corrections (12-22):
+  - The spine's move is bounded on the control points as moved, not on the fading cubic: a rational piece's control
+    next to the joint goes `w_k / w_nb` times further than the cubic says (weights 1, 0.1, 0.01, 0.001 turned 1e-5: 1e-5
+    against 1e-6), so a move past the joint's gap could pass. Any control's move over the gap, or not finite, now
+    leaves the piece as it was. Test `a_rational_piece_is_not_moved_past_its_gap_by_its_weights`.
+  - A torus bevel that ran on round is warned (`ChamferRanRound`, D95) as the sphere's is, read from the part as cut:
+    its rail on the torus ends nowhere. The entity is that rail's edge, the point its nearest to the bisector.
+    Test `the_torus_slits_run_round_is_warned_where_each_rail_closes`.
+  - `mirrors` bounds how far the mirrored host stands from the host over the torus's whole surface (a rod's within
+    the part's reach): twice the centre's distance from the plane, plus the axis's turn times the reach, within one
+    zone. The cosine test it replaces took a plane 1e-5 rad off square, whose image stands 7e-4 off.
+  - `rim_loop` takes the one loop with an edge on the host passing the groove rim's middle within both edges'
+    accuracies (certified nearest point), where it took the first edge whose box held it; none or two refuse
+    (`GrooveTipError::RimLoop`).
+  - `groove_tip_in_sphere`'s `cut plane` box turns about the apex with `tilt` (its corner stood still, and the face
+    missed the apex by 1.364 at half 45, tilt 15). Unchamfered it is pi R^2 (40 + zA tan(half) / cos(tilt)) with one
+    whole ellipse for a rim: test `the_rod_cut_by_the_tilted_plane_is_its_closed_form`.
 - PF6341 (12-22, open): building F as the union over both walls of `(C_w ∩ K_w) ∪ (P ∩ H_w ∩ K_w)`, to drop the
   Boolean of two bodies sharing every face but the chamfer, was tried and dropped: at s 0.3 the volume and area are the
   same to 1e-9, but the torus face is split and made anew (20 edges against 19) where this route keeps it. In a
