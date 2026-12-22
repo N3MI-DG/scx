@@ -45,16 +45,17 @@
 //! pin's does when `DeleteTopologicalVertex` fails.
 //!
 //! **Cost.** One pass over the blend faces' edges, comparing the two surfaces' parameters; a
-//! second draft and finish only where a pair merges.
+//! second draft and finish only where a pair merges. Every candidate's work, a declined one's
+//! too, is charged to the operation's budget ([`share`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, KeptUses};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
 use crate::own_splits::{BUDGET, one_point_set, put, round_off, side_alike};
@@ -65,12 +66,14 @@ use crate::own_splits::{BUDGET, one_point_set, put, round_off, side_alike};
 ///
 /// # Errors
 ///
-/// [`InsertError::Finish`] where the merged draft does not finish.
+/// [`InsertError::Finish`] where the merged draft does not finish, [`InsertError::Exhausted`]
+/// where `budget`, the operation's, runs out, and [`InsertError::Stopped`].
 pub(crate) fn merged(
     input: &Brep,
     out: Brep,
     changes: Changes,
     made: &mut [MadeFace],
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(Brep, Changes), InsertError> {
     // the pass's own faces: every face of `out` that is not an input face or a piece of one
@@ -134,7 +137,11 @@ pub(crate) fn merged(
         let (cover, bound) = match (sl, sh) {
             (Surface::Plane(_), Surface::Plane(_)) if sl == sh => (sl.clone(), None),
             (Surface::Plane(_), Surface::Plane(_)) => match one_point_set(fl, fh, sl, sh) {
-                Some(round_off) if side_alike(fh, sh, sl, cx) => {
+                Some(round_off)
+                    if share(budget, BUDGET, cx.stop, |own| {
+                        side_alike(fh, sh, sl, own, cx)
+                    })? =>
+                {
                     (sl.clone(), Some(round_off.zone()))
                 }
                 _ => continue,
@@ -143,7 +150,7 @@ pub(crate) fn merged(
                 // the two as they stand in the draft, over what earlier merges gave them
                 let now = [(lo, sl), (hi, sh)].map(|(f, s)| grown.get(&f).unwrap_or(s));
                 let region = draft.face(hi).and_then(Face::uv_box);
-                match net_cover([fl, fh], now, region, cx)? {
+                match net_cover([fl, fh], now, region, budget, cx)? {
                     Some((cover, bound)) => (cover, Some(bound)),
                     None => continue,
                 }
@@ -156,8 +163,12 @@ pub(crate) fn merged(
         let put_on = draft
             .edit_face(lo, |rec| rec.surface = cover.clone())
             .is_some()
-            && bound
-                .is_none_or(|by: Length| put(&mut draft, hi, &(cover.clone(), by), cx).is_some());
+            && match bound {
+                None => true,
+                Some(by) => share(budget, BUDGET, cx.stop, |own| {
+                    put(&mut draft, hi, &(cover.clone(), by), own, cx).is_some()
+                })?,
+            };
         let joined = put_on
             .then(|| draft.merge_faces_across(e, &BTreeSet::new(), cx.doc).ok())
             .flatten();
@@ -196,6 +207,28 @@ pub(crate) fn merged(
     Ok((body, changes))
 }
 
+/// What `work` gives on an allowance of its own: `cap` units, or what `budget` has left where
+/// that is less. A merge is optional, so work that needs more than `cap` is the pair's to decline;
+/// whatever it did, declined or not, is charged to `budget`, whose own end is the caller's.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] where `budget` runs out, [`InsertError::Stopped`] where `stop` is
+/// set.
+fn share<T>(
+    budget: &mut Budget,
+    cap: u64,
+    stop: &Stop,
+    work: impl FnOnce(&mut Budget) -> T,
+) -> Result<T, InsertError> {
+    let mut own = Budget::new(cap.min(budget.remaining()));
+    let got = work(&mut own);
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    // past what `budget` had left exactly where that, and not `cap`, ended the work
+    budget.charge(own.used()).map_err(InsertError::Exhausted)?;
+    Ok(got)
+}
+
 /// The surface faces `lo` and `hi` of `out` go on where one of them is a NURBS surface (row
 /// `PF6007`), and the proved bound of `hi`'s distance from it: `now`, the one `lo` is on, run on
 /// over `region`, `hi`'s uv box on its own surface `over`
@@ -209,11 +242,12 @@ pub(crate) fn merged(
 ///
 /// # Errors
 ///
-/// [`InsertError::Stopped`] where the call is stopped.
+/// Those of [`share`].
 fn net_cover(
     [lo, hi]: [Face<'_>; 2],
     [now, over]: [&Surface; 2],
     region: Option<Extent2d>,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<(Surface, Length)>, InsertError> {
     if matches!(now, Surface::Plane(_)) && !cx.promotes() {
@@ -223,13 +257,13 @@ fn net_cover(
         return Ok(None);
     };
     let within = 3.0 * round_off.zone().mm();
-    let mut budget = Budget::new(BUDGET);
-    match now.continued_along(over, &region, within, &mut budget, cx.stop) {
-        Ok(Some(c)) => Ok(Some((c.surface, Length::from_mm(c.apart)))),
-        Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
-        // not proved, or [`BUDGET`]'s work spent: the two stay two faces
-        Ok(None) | Err(_) => Ok(None),
-    }
+    // not proved, or [`BUDGET`]'s work spent: the two stay two faces
+    share(budget, BUDGET, cx.stop, |own| {
+        let on = now.continued_along(over, &region, within, own, cx.stop);
+        on.ok()
+            .flatten()
+            .map(|c| (c.surface, Length::from_mm(c.apart)))
+    })
 }
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared

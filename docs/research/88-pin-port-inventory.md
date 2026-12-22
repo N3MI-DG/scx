@@ -144995,3 +144995,6 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
   sampled one is always declined, and left the caps apart under Sample alone.
 - `scx_surface::recognize` reads the normals on the surface as given, not on the net cut to the face: a cut 5e-14 from a knot
   leaves a span whose tangents are rounding.
+- **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
+  what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
+  stop, ends the operation (`made_merge::share`).

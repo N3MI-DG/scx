@@ -16,7 +16,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
-use super::merged;
+use super::{InsertError, merged, share};
 
 /// The block's length, its width and height 1.
 const LONG: f64 = 3.0;
@@ -38,7 +38,7 @@ fn top(b: &Brep) -> Vec<FaceId> {
 }
 
 /// The block over `0..3` by `0..1` by `0..1`, and it with its top cut at `cuts`, in that order.
-fn strips(cuts: [f64; 2]) -> (Brep, Brep) {
+fn strips(cuts: &[f64]) -> (Brep, Brep) {
     let frame = |o: Point3, z: Vec3, x: Vec3| Frame::new(o, z, x).unwrap();
     let (ex, ez) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
     with_cx(&Settings::new(), |cx| {
@@ -47,13 +47,13 @@ fn strips(cuts: [f64; 2]) -> (Brep, Brep) {
             .unwrap()
             .body;
         let mut cut = block.clone();
-        for x in cuts {
+        for &x in cuts {
             let tool = Surface::Plane(Plane::new(frame(Point3::new(x, 0.0, 0.0), ex, ez)));
             cut = split_faces(&cut, &top(&cut), &[Tool::Surface(&tool)], cx)
                 .unwrap()
                 .body;
         }
-        assert_eq!(top(&cut).len(), 3);
+        assert_eq!(top(&cut).len(), cuts.len() + 1);
         (block, cut)
     })
 }
@@ -129,10 +129,17 @@ fn settings(proofs: Proofs) -> Settings {
 #[test]
 fn a_chain_of_strips_on_nets_is_one_face_in_either_order() {
     for cuts in [[1.0, 2.0], [2.0, 1.0]] {
-        let (block, cut) = strips(cuts);
+        let (block, cut) = strips(&cuts);
         let (nets, ..) = on_nets(&cut, 0.0);
         let (out, _) = with_cx(&settings(Proofs::Prove), |cx| {
-            merged(&block, nets, Changes::default(), &mut [], cx)
+            merged(
+                &block,
+                nets,
+                Changes::default(),
+                &mut [],
+                &mut Budget::unlimited(),
+                cx,
+            )
         })
         .unwrap();
         let left = top(&out);
@@ -150,11 +157,18 @@ fn a_chain_of_strips_on_nets_is_one_face_in_either_order() {
 #[test]
 fn a_net_that_bends_under_the_next_strip_does_not_take_it() {
     for cuts in [[1.0, 2.0], [2.0, 1.0]] {
-        let (block, cut) = strips(cuts);
+        let (block, cut) = strips(&cuts);
         let (nets, lo, ends) = on_nets(&cut, 1e-7);
         let was = nets.face(lo).unwrap().surface().clone();
         let (out, _) = with_cx(&settings(Proofs::Prove), |cx| {
-            merged(&block, nets, Changes::default(), &mut [], cx)
+            merged(
+                &block,
+                nets,
+                Changes::default(),
+                &mut [],
+                &mut Budget::unlimited(),
+                cx,
+            )
         })
         .unwrap();
         let face = out.face(lo).unwrap();
@@ -169,7 +183,7 @@ fn a_net_that_bends_under_the_next_strip_does_not_take_it() {
 /// would come out analytic.
 #[test]
 fn a_plane_takes_a_net_s_strip_only_under_promotion() {
-    let (block, cut) = strips([1.0, 2.0]);
+    let (block, cut) = strips(&[1.0, 2.0]);
     let mut nets = cut.clone();
     let faces = top(&cut);
     let lo = *faces.iter().min().unwrap();
@@ -183,7 +197,14 @@ fn a_plane_takes_a_net_s_strip_only_under_promotion() {
     for promotes in [true, false] {
         let settings = Settings::new().with_geometry_promotion_disabled(!promotes);
         let (out, _) = with_cx(&settings, |cx| {
-            merged(&block, nets.clone(), Changes::default(), &mut [], cx)
+            merged(
+                &block,
+                nets.clone(),
+                Changes::default(),
+                &mut [],
+                &mut Budget::unlimited(),
+                cx,
+            )
         })
         .unwrap();
         let plane = out.face(lo).unwrap();
@@ -192,4 +213,73 @@ fn a_plane_takes_a_net_s_strip_only_under_promotion() {
         let one = (b.max().x - b.min().x) > 1.5;
         assert_eq!(one, promotes);
     }
+}
+
+/// What [`merged`] gives for `nets` made of `block` within `budget`, which is charged.
+fn within(block: &Brep, nets: &Brep, budget: &mut Budget) -> Result<Brep, InsertError> {
+    with_cx(&settings(Proofs::Prove), |cx| {
+        merged(block, nets.clone(), Changes::default(), &mut [], budget, cx).map(|(b, _)| b)
+    })
+}
+
+/// The merges of a chain are charged to one budget, the operation's: a limit each of them fits in
+/// alone, and the two together do not, ends the operation; it does not leave the strips split.
+#[test]
+fn a_chain_of_merges_is_held_to_the_operations_budget() {
+    let spent = |cuts: &[f64]| {
+        let (block, cut) = strips(cuts);
+        let (nets, ..) = on_nets(&cut, 0.0);
+        let mut budget = Budget::unlimited();
+        let out = within(&block, &nets, &mut budget).unwrap();
+        assert_eq!(top(&out).len(), 1, "{cuts:?}");
+        (block, nets, budget.used())
+    };
+    let alone = [1.0, 2.0].map(|x| spent(&[x]).2);
+    let (block, nets, both) = spent(&[1.0, 2.0]);
+    let limit = both - 1;
+    assert!(
+        alone.iter().all(|a| (1..limit).contains(a)),
+        "{alone:?} {both}"
+    );
+    assert!(within(&block, &nets, &mut Budget::new(both)).is_ok());
+    let mut budget = Budget::new(limit);
+    let got = within(&block, &nets, &mut budget);
+    assert!(
+        matches!(&got, Err(InsertError::Exhausted(x)) if x.limit == limit),
+        "{got:?}"
+    );
+}
+
+/// A candidate that is declined is charged too, and its work ends the operation where the budget
+/// does not hold it.
+#[test]
+fn a_declined_merge_is_charged() {
+    let (block, cut) = strips(&[1.0]);
+    let (nets, ..) = on_nets(&cut, 1e-7);
+    let mut budget = Budget::unlimited();
+    let out = within(&block, &nets, &mut budget).unwrap();
+    assert_eq!(top(&out).len(), 2);
+    let used = budget.used();
+    assert!(used > 1);
+    let got = within(&block, &nets, &mut Budget::new(used - 1));
+    assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+}
+
+/// Work past its own cap is the candidate's to decline, work past the operation's budget ends
+/// the operation, and so does a stop.
+#[test]
+fn a_candidates_cap_is_not_the_operations_end() {
+    let stop = Stop::new();
+    let work = |own: &mut Budget| (0..20).all(|_| own.charge(1).is_ok());
+    let mut budget = Budget::new(100);
+    assert!(!share(&mut budget, 10, &stop, work).unwrap());
+    assert_eq!(budget.used(), 11);
+    assert!(share(&mut budget, 50, &stop, work).unwrap());
+    assert_eq!(budget.used(), 31);
+    let mut budget = Budget::new(5);
+    let got = share(&mut budget, 10, &stop, work);
+    assert!(matches!(got, Err(InsertError::Exhausted(x)) if x.limit == 5));
+    stop.set();
+    let got = share(&mut Budget::new(100), 50, &stop, work);
+    assert!(matches!(got, Err(InsertError::Stopped)));
 }

@@ -155,7 +155,7 @@ pub(crate) fn out(
             .flat_map(|e| e.fins().map(|f| f.face))
             .collect();
         for (face, cover) in covers.0.iter().filter(|(f, _)| beside.contains(f)) {
-            put(&mut draft, *face, cover, cx)?;
+            put(&mut draft, *face, cover, &mut Budget::new(BUDGET), cx)?;
         }
         draft.merge_faces(&kept, cx.doc).ok()?;
         let held: Vec<VertexId> = at
@@ -315,10 +315,18 @@ impl Covers {
         // of the records' own numbers, not within the zone: two planes a near-straight kink
         // apart are two faces, and the kink stays an edge
         if let Some(round_off) = one_point_set(a, b, &sa, &sb)
-            && side_alike(b, &sb, &sa, cx)
+            && side_alike(b, &sb, &sa, &mut Budget::new(BUDGET), cx)
         {
             let cover = (sa.clone(), round_off.zone());
-            if put(&mut body.edit(), b.id(), &cover, cx).is_some() {
+            if put(
+                &mut body.edit(),
+                b.id(),
+                &cover,
+                &mut Budget::new(BUDGET),
+                cx,
+            )
+            .is_some()
+            {
                 self.0.insert(b.id(), cover);
                 return true;
             }
@@ -331,7 +339,15 @@ impl Covers {
                 continue;
             };
             let cover = (to.clone(), bound);
-            if put(&mut body.edit(), f.id(), &cover, cx).is_some() {
+            if put(
+                &mut body.edit(),
+                f.id(),
+                &cover,
+                &mut Budget::new(BUDGET),
+                cx,
+            )
+            .is_some()
+            {
                 self.0.insert(f.id(), cover);
                 return true;
             }
@@ -367,18 +383,20 @@ pub(crate) fn round_off(a: Face<'_>, b: Face<'_>) -> Option<(Extent3d, Resolutio
 
 /// Whether face `f`, on `own`, has the same side out as `to` where `to` meets it: their
 /// normals at the middle of `f`'s box and its foot on `to` point one way.
-pub(crate) fn side_alike(f: Face<'_>, own: &Surface, to: &Surface, cx: &Cx<'_>) -> bool {
+///
+/// The work is charged to `budget`; where it runs out, `false`.
+pub(crate) fn side_alike(
+    f: Face<'_>,
+    own: &Surface,
+    to: &Surface,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> bool {
     let side = [Approach::Above; 2];
     let Some(mid) = f.uv_box().map(|r| r.evaluate(0.5, 0.5)) else {
         return false;
     };
-    let Ok(foot) = to.invert(
-        own.point(mid),
-        None,
-        None,
-        &mut Budget::new(BUDGET),
-        cx.stop,
-    ) else {
+    let Ok(foot) = to.invert(own.point(mid), None, None, budget, cx.stop) else {
         return false;
     };
     match (own.normal(mid, side), to.normal(foot.foot().at, side)) {
@@ -430,11 +448,13 @@ pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> 
 
 /// Puts `face` on the surface that covers it in `draft`: its edges' records first (the
 /// edges it has in `draft`), then its pcurves written again. `None`, with the draft part
-/// changed, where an edge's curve stands off the surface by more than its reach.
+/// changed, where an edge's curve stands off the surface by more than its reach, or `budget`,
+/// charged with the pcurves' work, runs out.
 pub(crate) fn put(
     draft: &mut Draft,
     face: FaceId,
     (surface, bound): &(Surface, Length),
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Option<()> {
     let edges: BTreeSet<EdgeId> = draft
@@ -450,7 +470,6 @@ pub(crate) fn put(
     }
     draft.edit_face(face, |rec| rec.surface = surface.clone())?;
     let res = cx.doc.resolution();
-    let budget = &mut Budget::new(BUDGET);
     // on a net a blend's rail has no exact form, so its pcurve is fitted there, as the blend
     // writes it; an analytic surface takes its closed forms and projections. The move is
     // optional and wants a proved gap, so the fit is the certified one in both modes: a sampled
