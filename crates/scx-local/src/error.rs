@@ -509,6 +509,28 @@ impl fmt::Display for LocalError {
                 "edit refused: the body would be inside out (its shell encloses {volume} cubic mm \
                  on the wrong side)"
             ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::VerticesMeet { vertex, other })) => write!(
+                f,
+                "edit refused: it moves vertex {vertex} onto vertex {other}"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::LoopsCross { face })) => write!(
+                f,
+                "edit refused: the edges it moves cross on face {face}, which would bound no region"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::FacesCross { face, other })) => write!(
+                f,
+                "edit refused: face {face} would pass through face {other}"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::EdgeCrossed { edge })) => write!(
+                f,
+                "edit refused: the faces at edge {edge} would pass through each other"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::FaceFolds { face })) => {
+                write!(f, "edit refused: face {face} would fold over itself")
+            }
+            Self::Refused(LocalRefusal::Net(NetRefusal::Unsound { at })) => {
+                write!(f, "edit refused: it would leave no sound solid at {at}")
+            }
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,

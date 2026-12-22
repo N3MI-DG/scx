@@ -2322,7 +2322,7 @@ fn assert_full_but_pf3541(b: &Brep, what: &str) {
             face,
             a,
             b: other,
-            why: scx_check::Why::Precision | scx_check::Why::Exhausted,
+            why: scx_check::Why::Precision | scx_check::Why::Ceiling,
             ..
         } = u
         else {
@@ -2335,8 +2335,8 @@ fn assert_full_but_pf3541(b: &Brep, what: &str) {
     }
 }
 
-/// scx's Full check finds nothing and leaves undecided only radial orders whose budget ran
-/// out (`RadialOrder`, `Why::Exhausted`), and at a half turn the spindle wall's meridians
+/// scx's Full check finds nothing and leaves undecided only radial orders cut into the most
+/// pieces an edge gets (`RadialOrder`, `Why::Ceiling`), and at a half turn the spindle wall's meridians
 /// crossing (PF3541, as [`assert_full_but_pf3541`]): a lone bend's sides past its axis from a quarter
 /// turn on in a turned or far frame, which main refused (`CornerJoin`) and PF3544 builds.
 /// The order of the two walls about their shared meridian near the pole is the radial
@@ -2351,7 +2351,7 @@ fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
     for u in &found.undecided {
         match u {
             scx_check::Undecided::RadialOrder {
-                why: scx_check::Why::Exhausted,
+                why: scx_check::Why::Ceiling,
                 ..
             }
             | scx_check::Undecided::SsiRefused {
@@ -2363,7 +2363,7 @@ fn assert_full_but_radial_exhausted(b: &Brep, what: &str) {
                 face,
                 a,
                 b: other,
-                why: scx_check::Why::Precision | scx_check::Why::Exhausted,
+                why: scx_check::Why::Precision | scx_check::Why::Ceiling,
                 ..
             } => assert!(
                 meridians_of_a_spindle_wall(b, *face, [*a, *other]),

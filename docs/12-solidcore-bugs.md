@@ -112,6 +112,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
+- [`net-edit-through-a-wall-kept`](#net-edit-through-a-wall-kept): a face's control point moved so the face passes a little through another builds a body that crosses itself, and the check calls it valid.
+- [`net-edit-leaning-top-refused`](#net-edit-leaning-top-refused): a face's control point moved sideways, in the face's plane or above it, is refused as no solid though the face neither folds nor crosses anything.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
 - [`d-bar-on-bend-axis-short`](#d-bar-on-bend-axis-short): a bar whose inner edge lies on the axis of the D's half turn is refused, or built about 3 short of the swept set.
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
@@ -1385,6 +1387,24 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: the patch's normal at each corner of its net is decided from three net points (`scx_make::editable` `corner_faces_away`); a corner facing away by more than the zone refuses `EditableUnsupported::Folds` without sampling. Tests: `crates/scx-make/tests/editable_sheet.rs` `a_shallow_dart_whose_patch_folds_at_its_reflex_corner_is_refused`, `crates/scx-local/tests/net_edit_plane.rs` `a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds`.
 - Evidence: research 88, "PF2987 review fixes as built".
 - Seen: pin 8bab5bcad1 and earlier. Fixed in the pin at #33814 (pin 3c52d2d4a3): its fold test also reads the normal 1e-4 in from each corner of the box, which finds the dart's fold (refused "a planar face whose Coons patch folds"). scx's sampled fallback (`sampled_faces_front`) takes the same corner points; the pin's cases (t = 1.5, 1.95, 1.99 refused; 2.05, 2.5, 3 built) are in scx-local `net_edit_plane.rs` `a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds`.
+
+### `net-edit-through-a-wall-kept`
+
+**solidcore keeps a control-point edit that pushes a face through another by a little, and its check calls the body valid.**
+- Input: the block 2 x 3 x 1, its top one bicubic Bezier patch (`edit_faces`), the inner control point (2/3, 1, 1) moved by `move_face_cvs`: down by 5.1, or towards the wall x = 0 by `s` = 1.501 to 1.7 at height 0.5, and by 1.501 to 2 at height -1.
+- Truth: moved down by `d` the top dips `(4/9)^2 d` at most, so it passes the bottom from `d` = 81/16 = 5.0625. Moved sideways the top's x at v = 1/3 is `2 u - (4/9) s B1(u)`, whose slope at the wall is `2 - 4 s / 3`: from `s` = 1.5 it leaves the block through the wall, below their shared edge.
+- solidcore (pin 4ea5c83307, fixes on): builds each, valid by its own check. It refuses `d` = 8, `s` = 2 at height 0.5 and `s` = 4.67.
+- scx (PF5257, PF6870): refused by name (`NetRefusal::FacesCross`, `EdgeCrossed`). A dip that only touches the bottom is built, as solidcore does.
+- Row: none (scx differs on purpose). Evidence: crates/scx-local/tests/net_edit.rs `a_box_top_dipped_through_its_bottom_is_refused`, `a_box_top_pushed_out_through_its_wall_is_refused`. Seen: pin 4ea5c83307.
+
+### `net-edit-leaning-top-refused`
+
+**solidcore refuses a control-point edit whose face leans or slides without folding or crossing anything.**
+- Input: the same block and control point, moved sideways by `s` = 1 to 1.49 at the top's own height 1, or by 4.67 and 8.67 at height 2.
+- Truth: at height 1 the top's Jacobian is `3 (2 - s B1'(u) B1(v))`, positive everywhere while `s` < 1.5. At height 2 the top at one `v` has its points of one height at different x, and stands above the block, so it crosses neither itself nor a wall; the volume is 6 + 6/16.
+- solidcore (pin 4ea5c83307, fixes on): `NotSolidBecause(Invalid)` for each.
+- scx: builds them, Full clean, at volumes 6 and 6.375.
+- Row: none (scx is right). Evidence: crates/scx-local/tests/net_edit.rs `a_box_top_pushed_out_through_its_wall_is_refused`. Seen: pin 4ea5c83307.
 
 ### `sheet-sweep-drops-leg-along-path`
 
