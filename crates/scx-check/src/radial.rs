@@ -93,7 +93,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, one_period};
 
-use scx_num::cert::{Basis, BoundSite, Proofs};
+use scx_brep::radial_tie::Lens;
+use scx_num::cert::{Basis, BoundSite, Owed, Proofs};
 
 use crate::Scope;
 use crate::TIED;
@@ -309,24 +310,51 @@ impl<'a> Edgewise<'a> {
     /// between their two crossings (a lens under the reach, [`scx_brep::radial_tie`],
     /// PF3410): the build's and the finish's rule. Its sign is the bends' order (the one
     /// bending further counter-clockwise lies past), its size the directions'. `None` for
-    /// any other pair. Such a pair's order is the bends', not certified along the edge.
+    /// any other pair. Such a pair's order is the bends', not certified along the edge, and the
+    /// caller records what the lens owes.
     // perf: one closed form per untied pair with more than two fins.
-    pub(crate) fn lens_theta(&self, p: &Pair) -> Option<f64> {
+    pub(crate) fn lens_theta(&self, p: &Pair) -> Option<(f64, Lens)> {
         if p.tied() || self.pairs.len() < 2 {
             return None;
         }
         let (la, lb) = (self.legs.get(p.a)?, self.legs.get(p.b)?);
         let by_bend = (lb.leave.bend - la.leave.bend).signum();
-        if by_bend == p.theta.signum()
-            || !scx_brep::radial_tie::lens_tied(
-                p.theta.abs() + p.spread,
-                [la.leave, lb.leave],
-                self.reach,
-            )
-        {
+        if by_bend == p.theta.signum() {
             return None;
         }
-        Some(by_bend * p.theta.abs())
+        let lens = scx_brep::radial_tie::lens_tied(
+            p.theta.abs() + p.spread,
+            [la.leave, lb.leave],
+            self.reach,
+        )?;
+        Some((by_bend * p.theta.abs(), lens))
+    }
+
+    /// An untied pair's angle: a lens's where it is one ([`Edgewise::lens_theta`]), else as its
+    /// directions show it.
+    fn untied_theta(&self, p: &Pair) -> f64 {
+        self.lens_theta(p).map_or(p.theta, |(theta, _)| theta)
+    }
+
+    /// The proof owed by the pairs [`Edgewise::lens_theta`] orders, where one rests on an estimate.
+    pub(crate) fn lens_owed(&self) -> Option<Owed> {
+        self.pairs
+            .iter()
+            .find_map(|p| self.lens_theta(p).and_then(|(_, lens)| lens.owed()))
+    }
+
+    /// The proof owed by the pairs within their spread among three or more fins, taken in the order
+    /// of their bends ([`scx_brep::radial_tie::spread_tied`], row PF6972): for a reader that does not
+    /// certify them otherwise.
+    // perf: one closed form a tied pair with more than two fins
+    pub(crate) fn spread_owed(&self) -> Option<Owed> {
+        if self.pairs.len() < 2 {
+            return None;
+        }
+        self.pairs.iter().filter(|p| p.tied()).find_map(|p| {
+            let pair = [self.legs.get(p.a)?.leave, self.legs.get(p.b)?.leave];
+            scx_brep::radial_tie::spread_tied(p.theta.abs() + p.spread, pair, self.reach).owed()
+        })
     }
 
     /// Each consecutive pair's angle at `s`, read as the middle's are ([`Edgewise::new`]):
@@ -1415,11 +1443,32 @@ fn turns_once(thetas: &[f64]) -> bool {
     if thetas.len() < 2 {
         return true;
     }
-    let turn: f64 = thetas
-        .iter()
-        .map(|&t| if t > 0.0 { t } else { t + TAU })
-        .sum();
+    let turn: f64 = thetas.iter().map(|&t| gap(t)).sum();
     (0.5 * TAU..1.5 * TAU).contains(&turn)
+}
+
+/// The counter-clockwise gap of a pair whose angle is `theta`.
+fn gap(theta: f64) -> f64 {
+    if theta > 0.0 { theta } else { theta + TAU }
+}
+
+/// Whether the fins may turn once about the edge, each angle's sign an estimate where its flag says
+/// so (row PF6831): a ring out of order by those signs alone is not proved to be. An angle read
+/// either way is a gap of `|theta|` or of a turn less that, so the sum goes from the least to the
+/// most in steps of `TAU - 2 |theta|`, shorter than the turn [`turns_once`] takes it in, and one of
+/// them falls there where the two ends lie either side of it.
+fn may_turn_once(thetas: impl Iterator<Item = (f64, bool)>) -> bool {
+    let (mut least, mut most) = (0.0, 0.0);
+    for (theta, estimated) in thetas {
+        if estimated {
+            least += theta.abs();
+            most += TAU - theta.abs();
+        } else {
+            least += gap(theta);
+            most += gap(theta);
+        }
+    }
+    least < 1.5 * TAU && most >= 0.5 * TAU
 }
 
 /// One edge's order into `out`; `contact` is the body's contact tolerance, which a tie is
@@ -1446,8 +1495,25 @@ fn one(
         });
         return;
     };
+    settle(&w, edge, zone, contact, scope, proofs, budget, out);
+}
+
+/// The rest of [`one`], for the edge as `w` reads it.
+fn settle(
+    w: &Edgewise<'_>,
+    edge: Edge<'_>,
+    zone: f64,
+    contact: Length,
+    scope: Scope,
+    proofs: Proofs,
+    budget: &mut Budget,
+    out: &mut Found,
+) {
+    let id = edge.id();
     let two = w.pairs().len() == 1;
-    let thetas: Vec<f64> = if w.pairs().iter().any(|p| p.tied()) {
+    // Each pair's angle, and whether an untied pair's was read by the lens rule, its sign then the
+    // bends': the sections read every pair past the faces' band, whatever their directions.
+    let (thetas, by_lens): (Vec<f64>, bool) = if w.pairs().iter().any(|p| p.tied()) {
         // A two-fin fold is the contact classifier's; a tie among more fins is read past
         // the tangent faces' band where their sections allow, else not decided.
         if two {
@@ -1457,9 +1523,12 @@ fn one(
         // the sides of their shared tangent plane instead (PF3355); a ball inscribed in a
         // torus's tube, along the meridian of contact, by the torus's side of the ball
         // (PF4414).
-        let read = sections::tie_angles(&w, edge, zone, contact)
-            .or_else(|| sides::tie_angles(&w, contact))
-            .or_else(|| ball::tie_angles(&w, contact));
+        let read = sections::tie_angles(w, edge, zone, contact)
+            .map(|read| (read, false))
+            .or_else(|| {
+                let read = sides::tie_angles(w, contact).or_else(|| ball::tie_angles(w, contact));
+                read.map(|read| (read, true))
+            });
         let Some(read) = read else {
             out.undecided.push(Undecided::RadialOrder {
                 edge: id,
@@ -1470,12 +1539,26 @@ fn one(
         };
         read
     } else {
-        w.pairs()
-            .iter()
-            .map(|p| w.lens_theta(p).unwrap_or(p.theta))
-            .collect()
+        (w.pairs().iter().map(|p| w.untied_theta(p)).collect(), true)
     };
     if !turns_once(&thetas) {
+        // out of order by the sign an estimate gave a pair, and by nothing else: no proof of it
+        // under any mode (row PF6831)
+        let estimated =
+            |p: &Pair| by_lens && (w.lens_theta(p)).is_some_and(|(_, lens)| lens.owed().is_some());
+        if may_turn_once(
+            thetas
+                .iter()
+                .zip(w.pairs())
+                .map(|(&t, p)| (t, estimated(p))),
+        ) {
+            out.undecided.push(Undecided::RadialOrder {
+                edge: id,
+                at: w.interval(),
+                why: Why::Tangent,
+            });
+            return;
+        }
         let s = 0.5 * (w.lo + w.hi);
         out.list.push(Finding::RadialOrder {
             edge: id,
@@ -1484,6 +1567,9 @@ fn one(
         });
         return;
     }
+    // an order read by an estimated lens owes its proof under every mode (row PF6831); a pair
+    // within its spread was certified above by its faces' sections, or the edge left undecided
+    out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
     // A tied pair's order, read past the band, holds along the whole line edge: its faces'
     // sections are the same at every point of it. The others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())
@@ -1500,7 +1586,7 @@ fn one(
         .fork_bound_when(
             BoundSite::RadialOrderAtPoint,
             &mut *budget,
-            (&w, ask.as_slice()),
+            (w, ask.as_slice()),
             |_, _| Ok(scope == Scope::Feature),
             |budget, (w, ask)| Ok(w.certify(ask, budget)),
             |_, lic, (w, ask)| crate::sampled::radial_order_at_point(lic, w, ask),
@@ -1551,6 +1637,160 @@ mod tests {
 
     use super::kinked::{self, Cfg};
     use super::{Edgewise, ball_normal_about_axis, bends, crossed, kinks, smooth_normal};
+
+    /// Row PF6831: a sheet that leaves an edge a thousandth of a radian behind a plane and bends past
+    /// it, listed before the plane: a ring out of order by the bends alone. On a cylinder that is
+    /// proved, and found; where the bends are an estimate it is undecided, under every mode. A ring
+    /// that is out of order whichever way that pair lies is found all the same.
+    #[test]
+    fn a_ring_out_of_order_by_an_estimated_lens_is_undecided() {
+        use super::{Finding, Found, Pair, Proofs, Scope, Undecided, Why, settle};
+        use core::f64::consts::TAU;
+        let body = kinked::finish(generate(Kind::Touching, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 4).unwrap();
+        let zone = body.resolution().zone().mm();
+        let read = |angles: [f64; 4], quadric, proofs| {
+            let mut w = Edgewise::new(edge, zone).unwrap();
+            for (leg, bend) in w.legs.iter_mut().zip([1.0, 0.0, 0.0, 0.0]) {
+                leg.leave.bend = bend;
+                leg.leave.kmax = bend;
+                leg.leave.quadric = if bend == 0.0 { Some(0.0) } else { quadric };
+            }
+            w.pairs = (0..4)
+                .map(|a| {
+                    let b = (a + 1) % 4;
+                    let theta = angles[b] - angles[a];
+                    let theta = theta - TAU * (theta / TAU).round();
+                    Pair {
+                        a,
+                        b,
+                        theta,
+                        spread: 1e-5,
+                    }
+                })
+                .collect();
+            let mut out = Found::default();
+            let mut budget = Budget::unlimited();
+            let contact = scx_num::units::Length::from_mm(zone);
+            settle(
+                &w,
+                edge,
+                zone,
+                contact,
+                Scope::Full,
+                proofs,
+                &mut budget,
+                &mut out,
+            );
+            let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
+            let open = (out.undecided.iter()).any(|u| {
+                matches!(
+                    u,
+                    Undecided::RadialOrder {
+                        why: Why::Tangent,
+                        ..
+                    }
+                )
+            });
+            (found, open)
+        };
+        // the sheet, the plane, and two more
+        let ring = [0.0, 1e-3, 2.0, 4.0];
+        let worse = [0.0, 1e-3, 4.0, 2.0];
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            assert_eq!(read(ring, Some(0.0), proofs), (true, false), "{proofs:?}");
+            assert_eq!(read(ring, None, proofs), (false, true), "{proofs:?}");
+            for quadric in [Some(0.0), None] {
+                assert_eq!(read(worse, quadric, proofs), (true, false), "{proofs:?}");
+            }
+        }
+    }
+
+    /// Row PF6831: beside a cone and a cylinder touching along the edge, whose tie is read by their
+    /// sides ([`super::sides`]), a sheet a thousandth of a radian behind a plane that bends past it
+    /// is read by its bends all the same: listed before the plane it is out of order, by a proof on a
+    /// cylinder and by an estimate on a surface of no known form. By its directions it was in order.
+    #[test]
+    fn a_lens_beside_a_tie_is_read_by_its_bends() {
+        use super::{Finding, Found, Pair, Proofs, Scope, Undecided, Why, settle, sides};
+        use scx_curve::{Curve2, Line, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cone, Cylinder, Surface};
+
+        let body = kinked::finish(generate(Kind::Touching, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 4).unwrap();
+        let zone = body.resolution().zone().mm();
+        // the ruling through (0, 4, 0) of a cone of radius 4 to 1 over a height of 6, and a
+        // cylinder outside it on that ruling
+        let axis = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let slope = -scx_num::fmath::atan(0.5);
+        let cone = Cone::new(axis, Length::from_mm(4.0), slope, Sense::Forward).unwrap();
+        let s5 = 5.0f64.sqrt();
+        let along = Vec3::new(0.0, -1.0 / s5, 2.0 / s5);
+        let out = Vec3::new(0.0, 2.0 / s5, 1.0 / s5);
+        let start = Point3::new(0.0, 4.0, 0.0);
+        let frame = Frame::new(start + out, along, out).unwrap();
+        let cylinder = Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (cone, cylinder) = (Surface::Cone(cone), Surface::Cylinder(cylinder));
+        let line = Curve::Line(Line::new(start, along).unwrap());
+        let ruling =
+            |u: f64| Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+        let on_cone = ruling(0.25);
+        let on_cylinder = ruling(0.5);
+        for (quadric, says) in [(Some(0.0), (true, false)), (None, (false, true))] {
+            let mut w = Edgewise::new(edge, zone).unwrap();
+            (w.curve, w.lo, w.hi) = (&line, 1.0, 4.0);
+            for (leg, (surface, pc)) in
+                (w.legs.iter_mut()).zip([(&cone, &on_cone), (&cylinder, &on_cylinder)])
+            {
+                (leg.surface, leg.pc, leg.sense) = (surface, pc, Ivl::from(1.0));
+            }
+            for (leg, bend) in w.legs.iter_mut().skip(2).zip([1.0, 0.0]) {
+                (leg.leave.bend, leg.leave.kmax) = (bend, bend);
+                leg.leave.quadric = if bend == 0.0 { Some(0.0) } else { quadric };
+            }
+            w.pairs = [0.0, 2.0, 1e-3, -2.001]
+                .into_iter()
+                .enumerate()
+                .map(|(a, theta)| Pair {
+                    a,
+                    b: (a + 1) % 4,
+                    theta,
+                    spread: 1e-5,
+                })
+                .collect();
+            let contact = Length::from_mm(zone);
+            let read = sides::tie_angles(&w, contact).unwrap();
+            assert_eq!(read, [1e-5, 2.0, -1e-3, -2.001], "{quadric:?}");
+            let (mut out, mut budget) = (Found::default(), Budget::unlimited());
+            settle(
+                &w,
+                edge,
+                zone,
+                contact,
+                Scope::Full,
+                Proofs::Prove,
+                &mut budget,
+                &mut out,
+            );
+            let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
+            let open = (out.undecided.iter()).any(|u| {
+                let Undecided::RadialOrder { why, .. } = u else {
+                    return false;
+                };
+                *why == Why::Tangent
+            });
+            assert_eq!((found, open), says, "{quadric:?}");
+        }
+    }
 
     /// PF4171: the ball's normal box over a band of latitude about a pole
     /// ([`ball_normal_about_axis`]) holds `sense (p - o)` at every point of the band, the
