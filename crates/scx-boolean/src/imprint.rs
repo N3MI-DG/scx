@@ -4734,6 +4734,7 @@ mod loops_error_tests {
             pairs: Vec::new(),
             points: Vec::new(),
             spans: Vec::new(),
+            apart: Vec::new(),
             touched: crate::contact::Touched::default(),
             feet,
             ranged: BTreeSet::new(),
