@@ -2817,7 +2817,7 @@ pub(crate) fn plan_walls(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         false,
         TracePast::Beside(base),
         None,

@@ -18,6 +18,7 @@
 //! pcurve's bound (research 80, `BL45g`). A surface that does not close exactly is not
 //! unrolled, and the trace's seam refusal stands.
 
+use scx_curve::Curve2;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
