@@ -240,6 +240,40 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let cut = ball_less_strip(0, -d, d, 2.0 * R)
         .1
         .unwrap_or_else(|e| panic!("{tag}: {e}"));
+    for v in cut.vertices() {
+        println!("DUMP {:?} at {:?} acc {:?}", v.id(), v.point(), v.record());
+    }
+    for f in cut.faces() {
+        println!("DUMP {:?} {:?} box {:?}", f.id(), f.surface(), f.uv_box());
+        for u in f.uses() {
+            let e = u.edge();
+            let ends = match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    Some([curve.point(interval.min()), curve.point(interval.max())])
+                }
+                scx_brep::EdgeShape::Collapsed => None,
+            };
+            println!(
+                "DUMP   {:?} {:?}..{:?} curve ends {ends:?} acc {:?}",
+                e.id(),
+                e.start().id(),
+                e.end().id(),
+                e.accuracy()
+            );
+            let uv = match u.geom() {
+                scx_brep::UseGeom::Point(p) => vec![*p],
+                scx_brep::UseGeom::Pcurve { curve, interval } => {
+                    let (a, b) = (interval.min(), interval.max());
+                    [0.0, 1e-7, 1e-6, 0.5, 1.0 - 1e-6, 1.0 - 1e-7, 1.0]
+                        .map(|k| curve.point(a + (b - a) * k))
+                        .to_vec()
+                }
+            };
+            for p in uv {
+                println!("DUMP      uv {p:?} -> {:?}", f.surface().point(p));
+            }
+        }
+    }
     let mut cx_scratch = Scratch::new();
     let (settings, stop) = (Settings::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut cx_scratch, &stop, &NoTrace);
