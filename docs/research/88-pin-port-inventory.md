@@ -145999,3 +145999,30 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
+
+
+
+
+
+## PF6707 as built (12-22, area-loft-cross-1 and -2): a loft of a section proved to cross itself is refused
+- Before: no section test existed. The row's refusal at sag 4.143 came from the corner's leave (`LoftRefusal::LeaveAlongSide`, a corner
+  nearly closed), which stops applying once the corner is open again the other way round, so 4.16 and 4.2 were built. With free ends
+  every sag past 4.142136 was built, and Full finds `RadialOrder` at the corners from 4.1422 on.
+- `scx_planar::loop_crossing` answers `Crosses`, `Unresolved` (with the place) or `NoneFound`, which is no proof of a simple loop. The
+  pairs asked are those the region's contacts do not prove apart, and neighbours that may meet again within their joint's reach.
+- Why neighbours are asked again: `Region::new` gives what lies within `4 sqrt(r res) + 4 res` of a joint to the joint (0.048 mm here), so
+  it takes the square as simple up to sag 4.15. Which neighbours is a bound: the chord from the joint to a second meeting leaves it no
+  further from either side's tangent than that side turns, so a corner wider than the two turns together cannot have one there.
+- What counts as a crossing: `crossings` gives the places, on arcs written as rational quadratics and ends moved onto the next side's
+  start (as the skin closes the loop). There a rectangle of the two parameters, clear of the joint, must have a winding number of
+  `a(s) - b(t)` other than 0 while the difference stays further from 0 than the two sides are unsure: the gaps at their joints, the
+  difference of an arc's two end radii, the replaced ends and the rounding of the controls. Any two curves within that then meet inside.
+- So a cusp drawn to a few digits as arcs builds: a far end off its circle by `d` tilts an arc of radius `r` and length `l` at the cusp, and
+  the sides cross about `r d / l` from it, but the arc's own radii then differ by `d`. 4.1422 is refused: its strip is 3e-9 wide and the sides are unsure by about 1e-13.
+- Limit: sides with no redundant numbers (conics, cubics) are taken as drawn. A cusp between them whose rounding turns a tangent by `e`
+  crosses about `r e` from the corner, and is refused where that passes the resolution, as 4.1422 is; nothing in the numbers tells them apart.
+- `loft::section::matched` calls it, so every loft through it refuses alike (`LoftRefusal::SectionCrosses`): plain, piecewise, to a
+  point, with rails, the walls alone, and the pairing queries. An unresolved one builds, as before. Sheets through open or mixed sections
+  do not come this way and are not asked.
+- The pin builds these with free ends: `bug:loft-section-crosses-itself`.
+- Tests: scx-planar `loop_crossing.rs`, scx-make `loft_section_crosses.rs`. sampled: none. retries: none.

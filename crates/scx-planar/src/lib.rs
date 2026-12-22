@@ -82,6 +82,7 @@ mod general;
 mod join;
 pub mod line_split;
 pub mod loop_corner;
+mod loop_crossing;
 pub mod loop_lines;
 mod loop_offset;
 mod loose;
@@ -150,6 +151,7 @@ pub use general::{
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
+pub use loop_crossing::{LoopCrossing, loop_crossing};
 pub use loop_offset::{LoopOffsetError, offset_loop};
 pub use loose::LooseFault;
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};

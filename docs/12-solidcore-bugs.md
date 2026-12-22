@@ -321,6 +321,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`loft-swells-at-a-narrow-corner`](#loft-swells-at-a-narrow-corner): a loft with an end angle swells far outside its sections where a section has a very narrow corner, on solidcore and scx alike.
 - [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle, on solidcore and scx alike.
+- [`loft-section-crosses-itself`](#loft-section-crosses-itself): a loft of an outline that crosses itself is built as a body whose walls cross.
 - [`round-refused-just-before-two-rounds-meet`](#round-refused-just-before-two-rounds-meet): two rounds of one blend that nearly meet across a thin band are refused while the band is still wider than the resolution.
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
 - [`tray-fillet-volume-low`](#tray-fillet-volume-low): a filleted tray may lose 1.4e-4 of its volume.
@@ -3073,6 +3074,18 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 - Row: PF6390 (tier X) is the later design: an incidental smooth split leaves the shape alone. It has to settle the free skin as well as the leave.
 - Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does`.
 - Seen: SolidCraft's solidcore of 12-20 (the volumes); the rule read in the source at pin 784a872481.
+
+### `loft-section-crosses-itself`
+
+**A loft of an outline that crosses itself is built as a body whose walls cross.**
+
+- Input: a 20 x 20 square of concave arcs, each side one arc `sag` deep at its middle, at z 0, lofted to a circle of radius 5 at z 20 (row PF6707). Neighbours leave their corner at `2 atan(sag / 10)` to the square's sides, so past sag `10 (sqrt 2 - 1) = 4.142136` they cross. Also the four lines through (-10, -10), (10, -10), (-4, 10), (4, 10), lofted to themselves, to the square and to a point 20 above.
+- Truth: such an outline bounds no one region, so there is no solid. scx's full check of the bodies scx built before the refusal finds the fins at the corners out of order at sag 4.1422 and 4.143 (at 4.142 it finds nothing), and walls and cap edges that cross for the lines, all with free ends.
+- solidcore (54472e42f5, through SolidCraft's loft): builds every one with free ends. Past the limit one section gives two volumes, by the form its sides are written in: 2598.449517 as arcs and 2610.566794 as rational quadratics at sag 4.143, 2572.702901 and 2585.213639 at 4.2, 2205.917648 and 2224.720516 at 5 (at 4.142 both give 2611.011220). The lines give 2400 to themselves and 5050.637259 to the square. Lofted to a point, every crossing outline is a body it cannot give a volume for. Leaving at 15 degrees and arriving at 30 it refuses sags 4.142 to 4.2, for walls that may fold, and builds sag 5.
+- Cause: nothing asks whether a section crosses itself. The refusals with end angles are of the walls.
+- scx: refuses the section by name with the two segments (`LoftRefusal::SectionCrosses`), for a loft, a piecewise loft and a loft to a point, whatever the ends.
+- Evidence: `crates/scx-make/tests/loft_section_crosses.rs`, `crates/scx-planar/tests/loop_crossing.rs`.
+- Seen: current pin.
 
 ### `round-refused-just-before-two-rounds-meet`
 

@@ -909,7 +909,7 @@ pub fn touching_pairs(
 }
 
 /// Every pair of segments not proved apart, with its contact, the lesser reference first.
-fn contacts(
+pub(crate) fn contacts(
     loops: &[Pending],
     res: f64,
     pinches: &[Point2],

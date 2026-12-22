@@ -60,9 +60,10 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::Segment;
+use scx_planar::{CrossError, LoopCrossing, Segment};
 
 use super::connect::{
     Label, Pin, SectionPoint, Spot, one_or_two, one_order, pinned, spots, turned_breaks,
@@ -833,6 +834,7 @@ pub(super) fn matched(
     let kept: Vec<Section> = sections.iter().map(Section::without_points).collect();
     let sections = kept.as_slice();
     let (mut loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
+    not_crossed(sections, res, budget, stop)?;
     loops.piecewise = to.piecewise;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
     // One or two rails turn the smooth sections and circles of the loft.
@@ -899,6 +901,35 @@ pub(super) fn matched(
         crossings,
         owed,
     })
+}
+
+/// Refuses a section with two segments proved to cross, as drawn and as the skin closes it
+/// ([`loop_crossing`](scx_planar::loop_crossing)): it bounds no one region.
+// perf: the box pairs of each section, one contact for each pair of neighbours and the certified
+// crossings of two that turn enough to meet again beside their corner, which no loft paid before.
+fn not_crossed(
+    sections: &[Section],
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
+    let Some(res) = Resolution::new(Length::from_mm(res)) else {
+        return Err(LoftError::Defect(LoftDefect::Matching));
+    };
+    for (section, s) in sections.iter().enumerate() {
+        match scx_planar::loop_crossing(&s.segments, res, budget, stop) {
+            // A cusp or a touch is a profile, and builds. A crossing its numbers do not settle
+            // builds as one: nothing here says it is simple.
+            Ok(LoopCrossing::NoneFound | LoopCrossing::Unresolved { .. }) => {}
+            Ok(LoopCrossing::Crosses { segments, .. }) => {
+                return Err(LoftRefusal::SectionCrosses { section, segments }.into());
+            }
+            Err(CrossError::Exhausted(e)) => return Err(LoftError::Exhausted(e)),
+            Err(CrossError::Stopped(e)) => return Err(LoftError::Stopped(e)),
+            Err(_) => return Err(LoftError::Defect(LoftDefect::Matching)),
+        }
+    }
+    Ok(())
 }
 
 /// The sections as they are matched.

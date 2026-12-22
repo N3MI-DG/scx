@@ -382,7 +382,7 @@ pub struct RailSpan {
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for fewer than two sections, a section
 /// open, degenerate or not finite, a square end's weight not finite and above 0, so large
 /// its derivative overflows, or with no side to leave to, or the second section's centre in the first's plane; the pairing's own
-/// refusals (a section that crosses itself); a body inside out both ways round
+/// refusals (a section that crosses itself, [`LoftRefusal::SectionCrosses`]); a body inside out both ways round
 /// ([`LoftRefusal::InsideOut`]); [`LoftError::Exhausted`] or
 /// [`LoftError::Stopped`] by `budget` or `stop`; and the constructor's defects.
 pub fn loft(
@@ -561,7 +561,8 @@ fn loft_within(
 /// the rulings up from shared corners and at the apex (`t = 1`). The face-crossing check
 /// (`scx_check::faces_cross`) leaves those pairs undecided at the apex, so this is not left to
 /// it. Through stations the walls are a skin like [`loft`]'s, and as there (and in the pin) no
-/// crossing check is made. A loop that crosses itself is not looked for, as in the pin.
+/// crossing check is made. A loop proved to cross itself is refused
+/// ([`LoftRefusal::SectionCrosses`]).
 pub fn loft_to_point(
     sections: &[Section],
     apex: Point3,
