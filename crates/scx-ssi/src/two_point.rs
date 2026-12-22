@@ -1565,20 +1565,26 @@ mod tests {
     /// traced the way the caller heads it (the torus box's rib at vertex 7, whose start is
     /// 90.6 degrees off): a floor and the upright wall over the parabola with control points
     /// `(3, 0)`, `(6, 0)`, `(2.5, 4)`, which starts along `x` with its end behind it. Headed by
-    /// the chord the trace runs off the wall's end.
+    /// the chord the trace runs off the wall's end. So in the mirror `x = 5` too, where it starts
+    /// against `x`.
     #[test]
     fn a_trace_starts_the_way_it_is_headed() {
         let (floor, fe) = quad(|u, v| [u, v, 0.0]);
         let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
-        let points = [[3.0, 0.0], [6.0, 0.0], [2.5, 4.0]]
-            .iter()
-            .flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]])
-            .collect();
-        let net = Net::new(3, 2, points).unwrap();
-        let wall = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        // `x` as it is, and in the mirror
+        let at = |way: f64, x: f64| 5.0 + way * (x - 5.0);
+        let wall = |way: f64| {
+            let points = [[3.0, 0.0], [6.0, 0.0], [2.5, 4.0]]
+                .iter()
+                .flat_map(|&[x, y]| [[at(way, x), y, -1.0], [at(way, x), y, 1.0]])
+                .collect();
+            let net = Net::new(3, 2, points).unwrap();
+            let s = NurbsSurface::new(ku.clone(), kv.clone(), net, None).unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
         let we = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
-        let run = |heading: Option<Vec3>| {
+        let run = |way: f64, heading: Option<Vec3>| {
             Proofs::Sample
                 .fork_decision(
                     DecisionSite::MitreTrace,
@@ -1591,10 +1597,10 @@ mod tests {
                                 lic,
                                 &floor,
                                 &fe,
-                                &wall,
+                                &wall(way),
                                 &we,
-                                [Point2::new(3.0, 0.0), Point2::new(0.0, 0.0)],
-                                [Point2::new(2.5, 4.0), Point2::new(1.0, 0.0)],
+                                [Point2::new(at(way, 3.0), 0.0), Point2::new(0.0, 0.0)],
+                                [Point2::new(at(way, 2.5), 4.0), Point2::new(1.0, 0.0)],
                                 false,
                                 heading,
                                 1e-6,
@@ -1610,19 +1616,22 @@ mod tests {
                 .unwrap_or_else(|never| match never {})
                 .settle_with(|_| ())
         };
-        assert!(matches!(run(None), Err(BetweenMiss::Miss)));
-        let got = run(Some(Vec3::X)).unwrap();
-        let dom = got.curve.domain();
-        for i in 0..=100 {
-            let t = dom.min() + dom.length() * f64::from(i) / 100.0;
-            let p = got.curve.point(t, Approach::Above).unwrap();
-            let w = got.pcurves[1].point(t, Approach::Above).unwrap()[0];
-            let (x, y) = (3.0 + 6.0 * w - 6.5 * w * w, 4.0 * w * w);
-            let off = fmath::hypot(p[0] - x, p[1] - y).max(p[2].abs());
-            assert!(off <= 1e-5, "{i}: {p:?} {off:e}");
+        for way in [1.0, -1.0] {
+            assert!(matches!(run(way, None), Err(BetweenMiss::Miss)));
+            let got = run(way, Some(Vec3::X * way)).unwrap();
+            let dom = got.curve.domain();
+            for i in 0..=100 {
+                let t = dom.min() + dom.length() * f64::from(i) / 100.0;
+                let p = got.curve.point(t, Approach::Above).unwrap();
+                let w = got.pcurves[1].point(t, Approach::Above).unwrap()[0];
+                let (x, y) = (at(way, 3.0 + 6.0 * w - 6.5 * w * w), 4.0 * w * w);
+                let off = fmath::hypot(p[0] - x, p[1] - y).max(p[2].abs());
+                assert!(off <= 1e-5, "{way} {i}: {p:?} {off:e}");
+            }
+            let end = got.curve.point(dom.max(), Approach::Below).unwrap();
+            let off = fmath::hypot(end[0] - at(way, 2.5), end[1] - 4.0);
+            assert!(off <= 1e-9, "{way}: {end:?}");
         }
-        let end = got.curve.point(dom.max(), Approach::Below).unwrap();
-        assert!(fmath::hypot(end[0] - 2.5, end[1] - 4.0) <= 1e-9, "{end:?}");
     }
 
     /// A trace that ends on a tangent node of the two surfaces ends along the branch their

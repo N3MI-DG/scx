@@ -2212,7 +2212,8 @@ fn traced_mitre(
             // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
             // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
             let tol = within.mm();
-            // the branch's way from the side point to the crossing
+            // the branch's way from the side point to the crossing: its derivative there, its
+            // sign from which of the two comes first along the branch
             let ahead = if tc < tx {
                 Approach::Below
             } else {
