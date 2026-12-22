@@ -146146,7 +146146,7 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
 - In Sample a plain sweep round a smooth closed path made one skin for the whole loop; round a closed stadium of cubics its volume was
   1.1e-5 off and its wall up to 3.0e-3 mm, with a clean Full check. It is now cut where the path's straight and curved runs meet, as an
   open path is: 16 faces, the pin's count. Prove keeps its 4 faces, within 7.4e-5 mm.
-- Cost (M instructions, square 2.4 round the stadium): Sample 1727 to 2638, Prove 2647 to 2648, pin 1094 and 1386. Open sweeps are
+- Cost (M instructions, square 2.4 round the stadium): Sample 1727 to 2638, Prove 2647 to 2648, pin 6fc7c8262c 1088 and 1379. Open sweeps are
   unchanged. The gap to the pin is row PF7017.
 ## PF6893 as built (12-22, area-lab-fill-mirror-2): an n-sided patch is the same whichever way round its sides are given
 
@@ -147456,17 +147456,18 @@ as the analytic body does (PF6346), in Sample and Prove.
   that passes one place twice has near ends and a 3 mm lobe between its two trims). A
   body's face and an edge that does not bound it meet at shared vertices alone, so the touch is the rail's end's, unless
   both of the edge's ends are on the face or the edge leaves the face between. Every other Boolean reads a touch as before.
-- Cost, op alone, G instructions, release, Sample / Prove, on 1c32c57afb, its main 05654ba00b before and the pin 4ea5c83307
-  beside it: 2 x 8 r 1 54.9 / 166.7 (main refused at 1.02 / 1.42, pin 3.41 / 16.5: 16.1 and 10.1 times it); 2 x 2 r 1.5
-  30.7 / 156.2 (1.41 / 1.40, pin refuses); 2 x 3 r 1.5 35.5 / 133.5 (1.32 / 1.32, pin refuses). What built before costs the
-  same: 2 x 8 r 0.3 3.21 / 19.2 (pin 2.57 / 17.0), 6 x 4 r 1 3.88 / 31.6 (pin 2.71 / 22.3), both through `net_side_turn`, and
+- Cost, op alone (the body's conversion to nets not counted), G instructions, release, Sample / Prove, on 514a7c4dc2, its main
+  e278afb188 before and the pin 6fc7c8262c beside it: 2 x 8 r 1 55.3 / 166.4 (main refused at 0.99 / 1.39, pin 3.16 / 6.45: 17.5
+  and 25.8 times it); 2 x 2 r 1.5 30.7 / 155.9 (1.37 / 1.37, pin refuses); 2 x 3 r 1.5 35.5 / 133.3 (1.30 / 1.29, pin refuses).
+  What built before costs the same: 2 x 8 r 0.3 3.19 / 19.1 (pin 2.36 / 6.87: 1.35 and 2.78 times it), 6 x 4 r 1 3.86 / 31.5
+  (pin 2.51 / 15.5: 1.54 and 2.03 times it), both through `net_side_turn`, and
   nine ordinary Booleans.
   The cause on 2 x 8 r 1, Sample: 79 % is the Booleans' face pairs. In the union each round's net is searched against the
   ball's net, which it only touches along the rail the fill already holds. The rails are not stated as `TangentAlong`:
   stage 2 cannot decide a fitted rail on the ball's net, and stage 4 has no proof of net against net. Row PF6957.
-- A foot refused for a hole or a post in the fill costs 6.55 / 24.3 against main's 1.2 / 1.7: the second trace, the rounds
-  and the mitres come before the fill is known to be occupied. The pin refuses the hole (11.0 / 25.7) and builds the post
-  (3.86 / 17.0), so the post stays behind the pin.
+- A foot refused for a hole or a post in the fill costs 6.51 / 24.2 against main's 1.14 / 1.66: the second trace, the rounds
+  and the mitres come before the fill is known to be occupied. The pin refuses the hole (10.6 / 15.3) and builds the post
+  (3.58 / 6.88), so the post stays behind the pin.
 - Tests: `capped_foot_twin.rs` (nine), scx-boolean `src/tests/touch_beside_corner.rs` (six: the corner's touch, both ends
   on the face, a real return, false facts, the cubic's two trims, the split seam; both orders) and `tests/touch_beside_corner.rs`.
 
