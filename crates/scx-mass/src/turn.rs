@@ -38,7 +38,40 @@ const ROUNDINGS: f64 = 1e-13;
 
 /// The normals read at one parameter, each times the measure it stands for in the integral
 /// there, in one order at every parameter of a range.
-pub(crate) type Row = Vec<Vec3>;
+pub(crate) trait Row: Clone + Default {
+    /// Makes room for a new read.
+    fn clear(&mut self);
+    fn normals(&self) -> &[Vec3];
+}
+
+/// The one normal an inner integral reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct One([Vec3; 1]);
+
+impl One {
+    pub(crate) fn set(&mut self, n: Vec3) {
+        self.0 = [n];
+    }
+}
+
+impl Row for One {
+    fn clear(&mut self) {}
+
+    fn normals(&self) -> &[Vec3] {
+        &self.0
+    }
+}
+
+/// An outer integral's: one of each end of each inner window.
+impl Row for Vec<Vec3> {
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+
+    fn normals(&self) -> &[Vec3] {
+        self
+    }
+}
 
 /// Which end of a range normals are read at: from inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +83,11 @@ pub(crate) enum End {
 }
 
 /// What is asked of an integrand whose area components have a crease where its normals turn over.
-pub(crate) enum Ask<'s, 'r> {
+pub(crate) enum Ask<'s, 'r, R> {
     /// Its value, and with a row its normals there.
-    Sample(Sample<'s>, Option<&'r mut Row>),
+    Sample(Sample<'s>, Option<&'r mut R>),
     /// The normals alone, at the places the last sample read them.
-    Normals(End, &'r mut Row),
+    Normals(End, &'r mut R),
 }
 
 /// How a range is watched for turns.
@@ -71,7 +104,7 @@ pub(crate) struct Watch {
 }
 
 /// Two neighbouring reads.
-type Pair = ((f64, Row), (f64, Row));
+type Pair<R> = ((f64, R), (f64, R));
 
 /// Whether `a` and `b` point apart.
 fn apart(a: &Vec3, b: &Vec3) -> bool {
@@ -82,7 +115,7 @@ fn apart(a: &Vec3, b: &Vec3) -> bool {
 /// hide from a rule with no node between them. A normal running straight from `a` to `-b` meets
 /// zero `b gap / (a + b)` before the end; the rule sees it run on there with its sign, and
 /// misses twice the triangle past the zero.
-fn hidden(from: &Row, to: &Row, gap: f64) -> f64 {
+fn hidden(from: &[Vec3], to: &[Vec3], gap: f64) -> f64 {
     from.iter()
         .zip(to)
         .filter(|(a, b)| apart(a, b))
@@ -94,7 +127,7 @@ fn hidden(from: &Row, to: &Row, gap: f64) -> f64 {
 }
 
 /// The size of the integral between two nodes `gap` apart over the normals that turn over there.
-fn turned(from: &Row, to: &Row, gap: f64) -> f64 {
+fn turned(from: &[Vec3], to: &[Vec3], gap: f64) -> f64 {
     from.iter()
         .zip(to)
         .filter(|(a, b)| apart(a, b))
@@ -104,11 +137,11 @@ fn turned(from: &Row, to: &Row, gap: f64) -> f64 {
 
 /// The first pass of each rule over one part: its nodes in the rule's order, the centre, then
 /// each pair outward.
-struct Pass {
+struct Pass<R> {
     /// The nearest reads to the left and to the right of what is read next.
-    left: (f64, Row),
-    right: (f64, Row),
-    now: Row,
+    left: (f64, R),
+    right: (f64, R),
+    now: R,
     /// The nodes read of the rule, and which rule it is.
     read: u64,
     rule: usize,
@@ -119,15 +152,15 @@ struct Pass {
     held: f64,
     /// What turns not cut for can hide.
     hidden: f64,
-    found: Option<Pair>,
+    found: Option<Pair<R>>,
 }
 
-impl Pass {
+impl<R: Row> Pass<R> {
     fn new(held: f64) -> Self {
         Self {
-            left: (0.0, Row::new()),
-            right: (0.0, Row::new()),
-            now: Row::new(),
+            left: (0.0, R::default()),
+            right: (0.0, R::default()),
+            now: R::default(),
             read: 0,
             rule: 0,
             centre: 0.0,
@@ -140,7 +173,7 @@ impl Pass {
 
     /// Takes the row read at the node `x`; [`Fail::Cut`] where it turns over from its neighbour.
     fn node(&mut self, x: f64) -> Result<(), Fail> {
-        let size = |r: &Row| r.iter().fold(0.0, |m, n| larger(n.dot(*n), m));
+        let size = |r: &R| r.normals().iter().fold(0.0, |m, n| larger(n.dot(*n), m));
         self.read += 1;
         if self.read == 1 {
             self.centre = x;
@@ -158,7 +191,9 @@ impl Pass {
             &mut self.right
         };
         let gap = (x - side.0).abs();
-        if side.1.len() == self.now.len() && turned(&side.1, &self.now, gap) > self.held {
+        if side.1.normals().len() == self.now.normals().len()
+            && turned(side.1.normals(), self.now.normals(), gap) > self.held
+        {
             let (near, far) = (side.clone(), (x, self.now.clone()));
             self.found = Some(if before { (far, near) } else { (near, far) });
             return Err(Fail::Cut);
@@ -179,7 +214,7 @@ impl Pass {
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail>
     where
-        F: FnMut(f64, Ask<'_, '_>, &mut Meter<'_>) -> Result<(), Fail>,
+        F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
     {
         // A polynomial of degree `d` on `[-1, 1]` has a slope of at most `d^2` times its size
         // there (Markov); the size is a little over the largest at the nodes.
@@ -197,12 +232,12 @@ impl Pass {
             } else {
                 &self.right
             };
-            if cut || side.1.iter().all(|n| n.dot(*n) > least) {
+            if cut || side.1.normals().iter().all(|n| n.dot(*n) > least) {
                 continue;
             }
             self.now.clear();
             f(at, Ask::Normals(end, &mut self.now), meter)?;
-            let hides = hidden(&side.1, &self.now, (at - side.0).abs());
+            let hides = hidden(side.1.normals(), self.now.normals(), (at - side.0).abs());
             if hides > self.held {
                 let (near, far) = (side.clone(), (at, self.now.clone()));
                 self.found = Some(if end == End::Start {
@@ -229,8 +264,10 @@ struct Part {
 /// (module docs). `f` is any [`Ask`]'s answer.
 // perf: the normals at a range's two ends, where the outermost nodes' do not rule a turn out:
 // up to 2 surface reads beside an inner rule's 15, and 4 a window beside an outer rule's 105.
+// A part with a turn is integrated again from its cuts: what was read of it up to there is
+// dropped, at most one pass of each rule.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn integrate<F>(
+pub(crate) fn integrate<R, F>(
     rules: &[&Rule],
     (start, stop): (f64, f64),
     tol: Tol<'_>,
@@ -241,7 +278,8 @@ pub(crate) fn integrate<F>(
     f: &mut F,
 ) -> Result<(), Fail>
 where
-    F: FnMut(f64, Ask<'_, '_>, &mut Meter<'_>) -> Result<(), Fail>,
+    R: Row,
+    F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
 {
     let width = stop - start;
     let watched = watch.areas > 0 && width > ROUNDINGS * start.abs().max(stop.abs());
@@ -257,13 +295,14 @@ where
         );
     }
     let held = tol.accuracy * tol.floor.first().copied().unwrap_or(0.0);
-    let mut parts = vec![Part {
+    let mut whole = Some(Part {
         ends: (start, stop),
         cut: (false, false),
-    }];
+    });
+    let mut parts = Vec::new();
     let mut cuts = 0;
     let mut stated = 0.0;
-    while let Some(part) = parts.pop() {
+    while let Some(part) = whole.take().or_else(|| parts.pop()) {
         let (a, b) = part.ends;
         let share = (b - a) / width;
         let mut floor = [0.0; MAX_COMPONENTS];
@@ -328,16 +367,18 @@ where
 /// The first and the last place between the reads of `pair` where one of their normals turns
 /// over, one place where a crease lies square across the range, and what is left between the two
 /// sides of them.
-fn places<F>(
-    pair: &Pair,
+fn places<R, F>(
+    pair: &Pair<R>,
     held: f64,
     f: &mut F,
     meter: &mut Meter<'_>,
 ) -> Result<(f64, f64, f64), Fail>
 where
-    F: FnMut(f64, Ask<'_, '_>, &mut Meter<'_>) -> Result<(), Fail>,
+    R: Row,
+    F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
 {
     let ((lo, from), (hi, to)) = pair;
+    let (from, to) = (from.normals(), to.normals());
     let least = held / from.len().max(1) as f64;
     // where each turns, read straight between the two: only to choose the two to place
     let guess = |i: usize| -> Option<f64> {
@@ -364,24 +405,25 @@ where
 /// between the two sides it was found from: the root of its product with the difference of the
 /// two reads, which goes from below zero to above it, by regula falsi (Illinois), every third
 /// step a halving.
-fn place<F>(
-    ((lo, from), (hi, to)): &Pair,
+fn place<R, F>(
+    ((lo, from), (hi, to)): &Pair<R>,
     i: usize,
     held: f64,
     f: &mut F,
     meter: &mut Meter<'_>,
 ) -> Result<(f64, f64), Fail>
 where
-    F: FnMut(f64, Ask<'_, '_>, &mut Meter<'_>) -> Result<(), Fail>,
+    R: Row,
+    F: FnMut(f64, Ask<'_, '_, R>, &mut Meter<'_>) -> Result<(), Fail>,
 {
-    let entry = |r: &Row| r.get(i).copied().ok_or(Fail::NotFinite);
+    let entry = |r: &R| r.normals().get(i).copied().ok_or(Fail::NotFinite);
     let (a, b) = (entry(from)?, entry(to)?);
     let way = b - a;
     let (mut l, mut sl, mut gl) = (*lo, a.length(), a.dot(way));
     let (mut r, mut sr, mut gr) = (*hi, b.length(), b.dot(way));
     // which side the last step moved: the other's value is halved if it moves again
     let mut moved_left = None;
-    let mut row = Row::new();
+    let mut row = R::default();
     for step in 0..MAX_STEPS {
         if (sl + sr) * (r - l) <= PLACED * held {
             break;

@@ -57,7 +57,7 @@ use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
 use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
 use crate::rounding::{gamma, larger};
-use crate::turn::{self, Ask, End, Row, Watch};
+use crate::turn::{self, Ask, End, One, Watch};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
 const SAMPLES: u32 = 16;
@@ -702,7 +702,7 @@ struct Inner<'n> {
 #[derive(Default)]
 struct Reads {
     places: Vec<Place>,
-    normals: Row,
+    normals: Vec<Vec3>,
 }
 
 /// An end of an inner window.
@@ -726,7 +726,7 @@ impl Reads {
         (u, side): (f64, Approach),
         v: f64,
         scale: f64,
-        row: &mut Row,
+        row: &mut Vec<Vec3>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail> {
         meter.charge(self.places.len() as u64)?;
@@ -1551,7 +1551,7 @@ impl Inner<'_> {
                 g.get_mut(..n).unwrap_or_default(),
                 ge.get_mut(..n).unwrap_or_default(),
                 meter,
-                &mut |s, ask, meter| {
+                &mut |s, ask: Ask<'_, '_, One>, meter| {
                     let (out, row) = match ask {
                         Ask::Sample(out, row) => (out, row),
                         Ask::Normals(end, row) => {
@@ -1567,7 +1567,7 @@ impl Inner<'_> {
                                     *f = Some(n);
                                 }
                             }
-                            row.push(n);
+                            row.set(n);
                             return Ok(());
                         }
                     };
@@ -1583,7 +1583,7 @@ impl Inner<'_> {
                     let p = point - self.reference;
                     let nrm = su.cross(sv);
                     if let Some(row) = row {
-                        row.push(nrm);
+                        row.set(nrm);
                     }
                     if keeps {
                         for (f, at) in beside.iter_mut().zip(&outermost) {
